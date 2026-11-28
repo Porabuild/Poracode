@@ -1758,6 +1758,7 @@ msgid "Agent profile not found."
 msgstr "Profil d’agent introuvable."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1837,6 +1838,10 @@ msgstr "Les agents classent le travail délégué avec des tags de tâche. Les r
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "Les agents ont livré {summary} cette semaine"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Agents, skills, MCP, plugins, usage, and more"
+msgstr "Agents, compétences, MCP, plugins, utilisation et plus"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 msgid "agy CLI"
@@ -5351,6 +5356,10 @@ msgstr "Impossible d'enregistrer le souvenir."
 msgid "Couldn't save the shortcut."
 msgstr "Impossible d'enregistrer le raccourci."
 
+#: src/renderer/browser/remoteSettingsSync.ts
+msgid "Couldn't save this change on the host. Check your connection and permissions, then try again."
+msgstr "Impossible d’enregistrer cette modification sur l’hôte. Vérifiez la connexion et vos autorisations, puis réessayez."
+
 #: src/renderer/state/composerDrafts/persistenceError.ts
 msgid "Couldn't save this draft on this device. Your content is still in the composer."
 msgstr "Impossible d’enregistrer ce brouillon sur cet appareil. Votre contenu est toujours dans l’éditeur."
@@ -8017,6 +8026,10 @@ msgstr "Chemin du fichier sur le serveur"
 msgid "File renamed without content changes"
 msgstr "Fichier renommé sans modification du contenu"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "File search exclusions"
+msgstr "Exclusions de la recherche de fichiers"
+
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "File search unavailable"
@@ -8365,6 +8378,10 @@ msgstr "Suivre {0}"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "reprise"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Follow-up and archive behavior"
+msgstr "Comportement des suivis et de l’archivage"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -9692,6 +9709,10 @@ msgstr "Installer ACP + SDK dans {environment}"
 msgid "Install ACP in {environment}"
 msgstr "Installer ACP dans {environment}"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Install agents from the ACP registry"
+msgstr "Installer des agents depuis le registre ACP"
+
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
 msgstr "Installez et gérez les plugins natifs d’OpenCode."
@@ -10047,6 +10068,10 @@ msgstr "Garder le système éveillé tant qu’une condition sélectionnée s’
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
 msgstr "Continuer à attendre"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Keyboard shortcuts on this device"
+msgstr "Raccourcis clavier sur cet appareil"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Kill bash"
@@ -11570,8 +11595,6 @@ msgstr "Utilisation des modèles"
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Models"
 msgstr "Modèles"
 
@@ -14212,6 +14235,7 @@ msgstr "plugin.json vise une version d'Agent Plugins que cette build ne prend pa
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Plugins"
@@ -17029,12 +17053,8 @@ msgid "Schedules"
 msgstr "Planifications"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, and archived threads on the paired desktop"
-msgstr "Planifications, IA, agents et fils archivés sur l’ordinateur associé"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, crews, and Git on the paired desktop"
-msgstr "Planifications, IA, agents, équipes et Git sur l’ordinateur associé"
+msgid "Schedules, agents, skills, MCP, plugins, and more"
+msgstr "Planifications, agents, compétences, MCP, plugins et plus"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Science & education"
@@ -17105,6 +17125,7 @@ msgstr "SDK non installé"
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Search"
@@ -17732,6 +17753,10 @@ msgstr "Propriétaire de la connexion partagée"
 msgid "Shared notes across providers"
 msgstr "Notes partagées entre les fournisseurs"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Shared skills across agents"
+msgstr "Compétences partagées entre les agents"
+
 #. placeholder {0}: owner.displayName ?? owner.id
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shares {0}"
@@ -17759,6 +17784,7 @@ msgstr "Délai des commandes shell (secondes)"
 msgid "Ship crew"
 msgstr "Équipe de livraison"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Shortcuts"
@@ -18195,6 +18221,10 @@ msgstr "Tailles affichées dans le Composer Codex. La compaction démarre automa
 msgid "Skill"
 msgstr "Compétence"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Skill and MCP bundles"
+msgstr "Ensembles de compétences et de MCP"
+
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Skill availability"
@@ -18243,6 +18273,7 @@ msgstr "SKILL.md est trop volumineux."
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SkillsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -20794,6 +20825,7 @@ msgstr "Dock des tâches du fil"
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"

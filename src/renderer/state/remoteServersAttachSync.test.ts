@@ -21,6 +21,7 @@ vi.mock("@/renderer/browser/remoteBridge", () => ({
 }));
 vi.mock("@/renderer/browser/remoteSettingsSync", () => ({
   applyDesktopSettings: vi.fn<(...args: unknown[]) => void>(),
+  refreshDesktopSettings: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   resetDesktopSettings: (...args: unknown[]) => resetSettings(...args),
   pushDesktopSettingsDiff: vi.fn<(...args: unknown[]) => void>(),
 }));

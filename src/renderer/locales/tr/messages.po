@@ -1758,6 +1758,7 @@ msgid "Agent profile not found."
 msgstr "Aracı profili bulunamadı."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1837,6 +1838,10 @@ msgstr "Agentlar devredilen işi görev etiketleriyle sınıflandırır. Manuel 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "Ajanlar bu hafta {summary} tamamladı"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Agents, skills, MCP, plugins, usage, and more"
+msgstr "Ajanlar, beceriler, MCP, eklentiler, kullanım ve daha fazlası"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 msgid "agy CLI"
@@ -5351,6 +5356,10 @@ msgstr "Anı kaydedilemedi."
 msgid "Couldn't save the shortcut."
 msgstr "Kısayol kaydedilemedi."
 
+#: src/renderer/browser/remoteSettingsSync.ts
+msgid "Couldn't save this change on the host. Check your connection and permissions, then try again."
+msgstr "Bu değişiklik ana makineye kaydedilemedi. Bağlantıyı ve izinlerinizi kontrol edip yeniden deneyin."
+
 #: src/renderer/state/composerDrafts/persistenceError.ts
 msgid "Couldn't save this draft on this device. Your content is still in the composer."
 msgstr "Bu taslak bu cihaza kaydedilemedi. İçeriğiniz hâlâ düzenleyicide."
@@ -8017,6 +8026,10 @@ msgstr "Sunucudaki dosya yolu"
 msgid "File renamed without content changes"
 msgstr "Dosya içerik değişikliği olmadan yeniden adlandırıldı"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "File search exclusions"
+msgstr "Dosya araması hariç tutma kuralları"
+
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "File search unavailable"
@@ -8365,6 +8378,10 @@ msgstr "{0} hesabını takip edin"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "devam"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Follow-up and archive behavior"
+msgstr "Takip ve arşivleme davranışı"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -9692,6 +9709,10 @@ msgstr "ACP + SDK'yı {environment} ortamına yükle"
 msgid "Install ACP in {environment}"
 msgstr "ACP'yi {environment} ortamına yükle"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Install agents from the ACP registry"
+msgstr "ACP kaydından ajan yükleme"
+
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
 msgstr "Yerel OpenCode eklentilerini yükleyin ve yönetin."
@@ -10047,6 +10068,10 @@ msgstr "Seçilen koşullardan herhangi biri geçerli olduğu sürece sistemi uya
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
 msgstr "Beklemeye devam et"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Keyboard shortcuts on this device"
+msgstr "Bu cihazdaki klavye kısayolları"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Kill bash"
@@ -11571,8 +11596,6 @@ msgstr "Model kullanımı"
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Models"
 msgstr "Modeller"
 
@@ -14213,6 +14236,7 @@ msgstr "plugin.json, bu sürümün desteklemediği bir Agent Plugins sürümün�
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Plugins"
@@ -17030,12 +17054,8 @@ msgid "Schedules"
 msgstr "Zamanlamalar"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, and archived threads on the paired desktop"
-msgstr "Eşleştirilmiş masaüstündeki zamanlamalar, yapay zekâ, aracılar ve arşivlenmiş ileti dizileri"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, crews, and Git on the paired desktop"
-msgstr "Eşleştirilmiş masaüstündeki zamanlamalar, yapay zekâ, aracılar, ekipler ve Git"
+msgid "Schedules, agents, skills, MCP, plugins, and more"
+msgstr "Zamanlamalar, ajanlar, beceriler, MCP, eklentiler ve daha fazlası"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Science & education"
@@ -17106,6 +17126,7 @@ msgstr "SDK yüklü değil"
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Search"
@@ -17733,6 +17754,10 @@ msgstr "Paylaşılan giriş sahibi"
 msgid "Shared notes across providers"
 msgstr "Sağlayıcılar arasında paylaşılan notlar"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Shared skills across agents"
+msgstr "Ajanlar arasında paylaşılan beceriler"
+
 #. placeholder {0}: owner.displayName ?? owner.id
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shares {0}"
@@ -17760,6 +17785,7 @@ msgstr "Kabuk komutu zaman aşımı (saniye)"
 msgid "Ship crew"
 msgstr "Teslimat ekibi"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Shortcuts"
@@ -18196,6 +18222,10 @@ msgstr "Codex Composer’da gösterilen boyutlar. Sıkıştırma, seçilen pence
 msgid "Skill"
 msgstr "Beceri"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Skill and MCP bundles"
+msgstr "Beceri ve MCP paketleri"
+
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Skill availability"
@@ -18244,6 +18274,7 @@ msgstr "SKILL.md çok büyük."
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SkillsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -20795,6 +20826,7 @@ msgstr "Konu yapılacaklar yuvası"
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"

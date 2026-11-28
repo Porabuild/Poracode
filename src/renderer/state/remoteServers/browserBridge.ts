@@ -1,7 +1,10 @@
 import { isRemoteConnectionAuthorized } from "./transportFactories";
 import { setRemoteBridgeClient } from "@/renderer/browser/remoteBridge";
 import { setBrowserSocketSender } from "@/renderer/browser/browserMirror";
-import { applyDesktopSettings, resetDesktopSettings } from "@/renderer/browser/remoteSettingsSync";
+import {
+  refreshDesktopSettings,
+  resetDesktopSettings,
+} from "@/renderer/browser/remoteSettingsSync";
 import {
   applyNegotiatedHostCapabilities,
   UNKNOWN_HOST_CAPABILITIES,
@@ -219,14 +222,11 @@ export function syncDesktopBrowserBridgeClient(state: RemoteServersState): void 
     server.appVersion ?? null,
   );
   resetDesktopSettings();
-  void client
-    .settings()
-    .then((settings) => {
-      if (desktopBrowserBridgeClientKey === clientKey) applyDesktopSettings(settings);
-    })
-    .catch(() => {
+  void refreshDesktopSettings(client, () => desktopBrowserBridgeClientKey === clientKey).catch(
+    () => {
       if (desktopBrowserBridgeClientKey === clientKey) resetDesktopSettings();
-    });
+    },
+  );
 }
 
 export function __resetBrowserBridgeForTest(): void {

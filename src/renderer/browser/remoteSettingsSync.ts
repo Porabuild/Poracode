@@ -1,3 +1,4 @@
+import { msg } from "@lingui/core/macro";
 import { applyExternalSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
   REMOTE_SETTINGS_KEYS,
@@ -38,6 +39,16 @@ const additiveRemoteSettingsKeys = new Set<keyof RemoteSettings>([
 // desktopSettings, so a slow or failed earlier push can't clobber the value a
 // newer push already committed (nor a late push repopulate after a reset).
 let latestPushToken = 0;
+/**
+ * Orders what this bridge has learned about the host's settings. Every truth
+ * applied to the snapshot carries the clock value from when it was read or
+ * confirmed, so a host read issued before a newer truth was applied is known
+ * to be stale when it resolves. Without that, a slow read landing after a
+ * paired-host write would put the pre-write value back in the store, and the
+ * edit after that would push it to the host.
+ */
+let truthClock = 0;
+let appliedTruth = 0;
 
 /** Remote-editable values are JSON data (scalars plus the agent/model
  * records); structural comparison is what "changed" means here. */
@@ -49,42 +60,65 @@ function settingChanged(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** Applies the desktop's settings into the shared store (no write-back). */
-export function applyDesktopSettings(settings: RemoteSettings): void {
+// The host reports these for display only; this client keeps its own values.
+const clientOwnedSettingsKeys: ReadonlySet<keyof RemoteSettings> = new Set([
+  "newsLineEnabled",
+  "newsLineActivity",
+]);
+
+/**
+ * The part of a host settings document that belongs in the settings store: the
+ * keys it carries, minus the client-owned ones. `keys` narrows it to the keys
+ * an edit changed. A key the host leaves out stays out, because an optional
+ * key must be omitted rather than passed as `undefined`.
+ */
+function storeViewOf(
+  settings: RemoteSettings,
+  keys?: readonly (keyof RemoteSettings)[],
+): Partial<SharedSettingsInput> {
+  const view: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(settings)) {
+    if (value === undefined) continue;
+    if (clientOwnedSettingsKeys.has(key as keyof RemoteSettings)) continue;
+    if (keys && !keys.includes(key as keyof RemoteSettings)) continue;
+    view[key] = value;
+  }
+  return view as Partial<SharedSettingsInput>;
+}
+
+/**
+ * Reads the host's settings and applies them once the read settles, unless
+ * `isCurrent` turned false or a newer truth was applied in the meantime. The
+ * read is stamped here, when it is issued, for that second check. Rejects when
+ * the host cannot be read; the caller decides what that means for it.
+ */
+export function refreshDesktopSettings(
+  client: RemoteSettingsClient,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
+  const generation = settingsGeneration;
+  const read = ++truthClock;
+  return Promise.resolve()
+    .then(() => client.settings())
+    .then((settings) => {
+      if (isCurrent() && generation === settingsGeneration) applyDesktopSettings(settings, read);
+    });
+}
+
+/**
+ * Applies the desktop's settings into the shared store (no write-back).
+ * `read` is the stamp of the read that produced `settings`; a truth already in
+ * hand, such as a paired write's response, may leave it out.
+ */
+export function applyDesktopSettings(settings: RemoteSettings, read: number = ++truthClock): void {
   // A refresh fetched concurrently with an in-flight edit carries values from
   // before that edit; let the push response win instead of flip-flopping.
   if (pendingPushes > 0) return;
+  // The read predates a truth applied since, so it carries older values.
+  if (read < appliedTruth) return;
+  appliedTruth = read;
   desktopSettings = settings;
-  const {
-    usage,
-    searchUseIgnoreFiles,
-    searchExclude,
-    crews,
-    crossagentPausedProviders,
-    crossagentHiddenModels,
-    wslCrews,
-    autoArchiveDoneAfterDays,
-    prCreateMode,
-    memory,
-    installedPlugins,
-    newsLineEnabled: _hostNewsLineEnabled,
-    newsLineActivity: _hostNewsLineActivity,
-    ...requiredSettings
-  } = settings;
-  applyExternalSharedSettings({
-    ...requiredSettings,
-    ...(usage !== undefined ? { usage } : {}),
-    ...(searchUseIgnoreFiles !== undefined ? { searchUseIgnoreFiles } : {}),
-    ...(searchExclude !== undefined ? { searchExclude } : {}),
-    ...(crews !== undefined ? { crews } : {}),
-    ...(crossagentPausedProviders !== undefined ? { crossagentPausedProviders } : {}),
-    ...(crossagentHiddenModels !== undefined ? { crossagentHiddenModels } : {}),
-    ...(wslCrews !== undefined ? { wslCrews } : {}),
-    ...(autoArchiveDoneAfterDays !== undefined ? { autoArchiveDoneAfterDays } : {}),
-    ...(prCreateMode !== undefined ? { prCreateMode } : {}),
-    ...(memory !== undefined ? { memory } : {}),
-    ...(installedPlugins !== undefined ? { installedPlugins } : {}),
-  });
+  applyExternalSharedSettings(storeViewOf(settings));
 }
 
 /** Forget the synced snapshot (disconnect / switching desktops). */
@@ -95,6 +129,47 @@ export function resetDesktopSettings(): void {
   // Invalidate any in-flight push so its late resolution can't repopulate the
   // snapshot for a desktop we've since switched away from.
   latestPushToken += 1;
+}
+
+/** Identifies the current snapshot; changes whenever {@link resetDesktopSettings} runs. */
+export function readDesktopSettingsGeneration(): number {
+  return settingsGeneration;
+}
+
+/**
+ * Mirrors an edit that reached the host through its own client (a paired-host
+ * write) into this bridge's snapshot and the settings store.
+ *
+ * A remote client edits its bridge host two ways: most settings through the
+ * bridge, and some pages through the host's paired client. The two must agree
+ * on every key this client did not edit itself. Without the mirror the next
+ * push response teaches the bridge the host's new value while the store still
+ * holds the old one, and the edit after that reads as a local change and
+ * pushes the old value back, undoing the paired write.
+ *
+ * Once a snapshot exists only the edited keys are mirrored, so an unrelated
+ * local edit still in flight keeps its value. Before that the write's response
+ * is the host's whole truth and seeds the snapshot from it. `generation` must
+ * be the value read before the write started: a mirror that outlives a reset
+ * belongs to another host's snapshot.
+ */
+export function mirrorDesktopSettingsEdit(
+  settings: RemoteSettings,
+  keys: readonly (keyof RemoteSettings)[],
+  generation: number,
+): void {
+  if (generation !== settingsGeneration) return;
+  // The response confirms the host's truth now, after any read issued earlier.
+  appliedTruth = ++truthClock;
+  if (desktopSettings === null) {
+    desktopSettings = settings;
+    applyExternalSharedSettings(storeViewOf(settings));
+    return;
+  }
+  const edited = storeViewOf(settings, keys);
+  if (Object.keys(edited).length === 0) return;
+  desktopSettings = { ...desktopSettings, ...edited } as RemoteSettings;
+  applyExternalSharedSettings(edited);
 }
 
 /** Forwards changed remote-editable keys to the desktop. No-op until the
@@ -123,19 +198,48 @@ export function pushDesktopSettingsDiff(
   pendingPushes += 1;
   const generation = settingsGeneration;
   const token = ++latestPushToken;
+  let refused = false;
   client
     .updateSettings(patch)
     .then((next) => {
       // Ignore an out-of-order resolution from a superseded push.
-      if (generation === settingsGeneration && token === latestPushToken) desktopSettings = next;
+      if (generation === settingsGeneration && token === latestPushToken) {
+        appliedTruth = ++truthClock;
+        desktopSettings = next;
+      }
     })
     .catch(() => {
       // Only the latest push's failure invalidates the snapshot; an older push
       // failing after a newer one succeeded must not discard the newer value.
-      // Next hydration restores the desktop's truth.
-      if (generation === settingsGeneration && token === latestPushToken) desktopSettings = null;
+      if (generation === settingsGeneration && token === latestPushToken) {
+        desktopSettings = null;
+        refused = true;
+      }
     })
     .finally(() => {
-      if (generation === settingsGeneration) pendingPushes -= 1;
+      if (generation !== settingsGeneration) return;
+      pendingPushes -= 1;
+      if (refused) recoverFromRefusedEdit(client);
     });
+}
+
+/**
+ * Follows a push the host did not take, such as a write from a read-only
+ * pairing. The store still shows the unsaved edit and, with the snapshot
+ * gone, nothing more would be sent: tell the user, then read the host again.
+ * That read returns the store to what the host holds and revives the
+ * snapshot, unless a newer truth was applied in the meantime.
+ */
+function recoverFromRefusedEdit(client: RemoteSettingsClient): void {
+  void refreshDesktopSettings(client).catch(() => undefined);
+  // Loaded here rather than at startup: this path runs only on a failed write.
+  void Promise.all([import("@heroui/react"), import("@/renderer/i18n/i18n")])
+    .then(([{ toast }, { i18n }]) =>
+      toast.danger(
+        i18n._(
+          msg`Couldn't save this change on the host. Check your connection and permissions, then try again.`,
+        ),
+      ),
+    )
+    .catch(() => undefined);
 }

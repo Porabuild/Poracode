@@ -3,9 +3,15 @@ import { msg } from "@lingui/core/macro";
 import { create } from "zustand";
 import type { RemoteSettings, RemoteSettingsPatch } from "@/shared/remote";
 import { defaultSharedSettings } from "@/shared/settings";
+import { isRemoteSession } from "@/renderer/bridge";
+import {
+  mirrorDesktopSettingsEdit,
+  readDesktopSettingsGeneration,
+} from "@/renderer/browser/remoteSettingsSync";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useSharedSettings } from "./sharedSettingsStore";
 import { currentRemoteServerGeneration } from "./remoteServers/eventSocketRegistry";
+import { selectBrowserBridgeClientServer } from "./remoteServers/browserBridge";
 import { remoteConnectionKey } from "./remoteServers/types";
 import { useRemoteServersStore } from "./remoteServersStore";
 
@@ -30,6 +36,18 @@ function online(key: string, generation: number) {
 
 function publish(key: string, entry: Entry) {
   if (online(key, entry.generation)) useDocuments.setState({ [key]: entry });
+}
+
+/**
+ * True when `key` is the host this client's bridge serves settings for. A
+ * remote client then reaches that host two ways — through the bridge for most
+ * settings, and through its paired client from pages that scope to a host —
+ * and both views of it have to stay equal.
+ */
+function isBridgeSettingsHost(key: string): boolean {
+  if (!isRemoteSession()) return false;
+  const bridge = selectBrowserBridgeClientServer(useRemoteServersStore.getState());
+  return bridge !== undefined && remoteConnectionKey(bridge) === key;
 }
 
 export function refreshPairedHostSettings(key: string, generation: number): void {
@@ -64,6 +82,7 @@ export function editPairedHostSettings(
   edit: (current: RemoteSettings) => RemoteSettingsPatch | undefined,
 ): Promise<void> {
   const generation = currentRemoteServerGeneration(key);
+  const settingsGeneration = readDesktopSettingsGeneration();
   const queued = Promise.all([
     pendingWrites.get(key),
     pendingReads.get(JSON.stringify([key, generation])),
@@ -80,6 +99,15 @@ export function editPairedHostSettings(
       const patch = edit(before);
       const settings = patch ? await client.updateSettings(patch) : before;
       publish(key, { generation, settings });
+      // The bridge did not see this write. Mirror it, or its next push response
+      // would show a value the settings store never learned, and the store edit
+      // after that would push the old value back over this one.
+      if (patch && isBridgeSettingsHost(key))
+        mirrorDesktopSettingsEdit(
+          settings,
+          Object.keys(patch) as (keyof RemoteSettings)[],
+          settingsGeneration,
+        );
     });
   });
   const settled = next
