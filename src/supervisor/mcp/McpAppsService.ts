@@ -47,10 +47,24 @@ interface AppConnection {
   requests: Map<string, AbortController>;
 }
 
+function routeKey(host: string, server: McpServer, location: ProjectLocation): string {
+  return JSON.stringify([host, server, location]);
+}
+
+/**
+ * The upstream process a route owns: two routes with the same transport
+ * would contend for its port or lock.
+ */
+function serverProcessKey(server: McpServer): string {
+  return JSON.stringify(server.transport);
+}
+
 /** Supervisor-owned MCP connections shared by the provider and its inline apps. */
 export class McpAppsService {
   private readonly routes = new Map<string, Route>();
   private readonly sessions = new Map<string, AppConnection>();
+  /** Upstream retirements still in flight, keyed by server process (transport). */
+  private readonly retiringServers = new Map<string, Promise<void>>();
   private readonly work = new AsyncWorkTracker();
   private readonly server = createServer((req, res) => {
     void this.work
@@ -89,9 +103,22 @@ export class McpAppsService {
     const port = await this.start();
     if (this.stopping) throw new Error("MCP Apps service is shutting down.");
     const host = access.kind === "gateway" ? access.ip : "127.0.0.1";
+    // A stdio server can hold a fixed port or lock until it exits: open a
+    // server's successor only after every retirement of the same server process
+    // settles. A retirement registered after this lookup (a pooled last-member
+    // release or a later chained one) is still awaited.
+    const processKeys = servers.map(serverProcessKey);
+    for (;;) {
+      const pending = processKeys
+        .map((key) => this.retiringServers.get(key))
+        .filter((retiring): retiring is Promise<void> => retiring !== undefined);
+      if (pending.length === 0) break;
+      await Promise.all(pending);
+    }
+    if (this.stopping) throw new Error("MCP Apps service is shutting down.");
     const pooled = options?.pooled === true;
     return servers.map((server) => {
-      const key = JSON.stringify([host, server, location]);
+      const key = routeKey(host, server, location);
       let route = pooled
         ? [...this.routes.values()].find((existing) => existing.pooled && existing.key === key)
         : undefined;
@@ -202,15 +229,40 @@ export class McpAppsService {
       : undefined;
   }
 
-  async releaseThread(threadId: string): Promise<void> {
-    const closing: Promise<unknown>[] = [];
+  /**
+   * Revokes the thread's routes at once and retires their upstream MCP
+   * connections in the background. A stdio server that ignores stdin EOF
+   * holds the MCP client's close for 2 s, and 2 s more after SIGTERM when a
+   * wrapper's child keeps the pipes open; thread close must not wait for
+   * that. `dispose()` still joins these retirements through `work`, and
+   * `prepare()` opens a server's successor only after every retirement of
+   * the same server process settles.
+   */
+  releaseThread(threadId: string): Promise<void> {
     for (const route of this.routes.values()) {
       if (!route.threadIds.delete(threadId)) continue;
       if (route.threadIds.size > 0) continue;
       this.routes.delete(route.id);
-      for (const connection of route.sessions.values()) closing.push(this.retire(connection));
+      const retiring = [...route.sessions.values()].map((connection) =>
+        this.work
+          .run(() => this.retire(connection))
+          .catch((error: unknown) => {
+            console.warn("[supervisor] MCP server connection retirement failed:", error);
+          }),
+      );
+      if (retiring.length > 0) this.trackRetirement(serverProcessKey(route.server), retiring);
     }
-    await Promise.allSettled(closing);
+    return Promise.resolve();
+  }
+
+  private trackRetirement(key: string, retiring: Promise<void>[]): void {
+    const settled = Promise.all([Promise.resolve(this.retiringServers.get(key)), ...retiring]).then(
+      () => undefined,
+    );
+    this.retiringServers.set(key, settled);
+    void settled.then(() => {
+      if (this.retiringServers.get(key) === settled) this.retiringServers.delete(key);
+    });
   }
 
   dispose(): Promise<void> {
