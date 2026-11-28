@@ -5732,6 +5732,31 @@
         }
       },
       {
+        "id": "getAvailableWindowsShells",
+        "batch": "explicitly-desktop-only",
+        "ios": {
+          "wire": {
+            "disposition": "desktop-only",
+            "evidence": ["src/shared/remote/procedures.ts"]
+          },
+          "ui": {
+            "disposition": "desktop-only",
+            "evidence": ["src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx"]
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "desktop-only",
+            "evidence": ["src/shared/remote/procedures.ts"]
+          },
+          "ui": {
+            "disposition": "desktop-only",
+            "evidence": ["src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx"]
+          }
+        },
+        "note": "Windows host shell discovery is used by the desktop and web/PWA Terminal settings view when targeting a Windows host. Native mobile companion apps do not configure Windows host shells."
+      },
+      {
         "id": "refreshProviderUsage",
         "batch": "settings-integrations",
         "ios": {

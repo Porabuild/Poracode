@@ -3,11 +3,11 @@
   "contract": "poracode.remote",
   "protocolVersion": 15,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:3f97e831ce3258d382f9620ef796c8fbe6be7f1789596b543230f3598926046a",
-  "keyCount": 378,
+  "manifestHash": "sha256:4119cd9267af4cd8e2b4562d16a6ae8ce6d480587854b948ac3a6d9724f467f2",
+  "keyCount": 379,
   "counts": {
     "route": 128,
-    "procedure": 194,
+    "procedure": 195,
     "ws-client": 11,
     "ws-server": 12,
     "replay": 17,
@@ -249,6 +249,10 @@
     "procedure:getAgentHookPluginStatuses": {
       "kind": "procedure",
       "id": "getAgentHookPluginStatuses"
+    },
+    "procedure:getAvailableWindowsShells": {
+      "kind": "procedure",
+      "id": "getAvailableWindowsShells"
     },
     "procedure:getGitDiff": {
       "kind": "procedure",

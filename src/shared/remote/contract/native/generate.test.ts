@@ -146,23 +146,26 @@ describe("remote v3 native binding generator", () => {
         // Optional terminal-width metadata (ready columnChanges, cursorSync
         // terminalColumns, baseline-chunk terminalColumns) keeps wire
         // versions and moves the source hash while re-chunking both shards.
-        sourceHash: "sha256:026fa981d58fee99cceddc28247ff4c49140fc2c6baa8e2e4aecb1cf3f199ab2",
-        manifestHash: "sha256:d497d2d7a7342cb2f7d21370f6abb514ec08f9024ffa152546cbb2b4da7735c2",
+        // Additive host settings (autoMarkDoneOnPrMerge, staleThreadUnloadMinutes,
+        // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
+        // add one read procedure, two roots, five structural types, and one Kotlin shard.
+        sourceHash: "sha256:40e3e23b615aab32b9f263cd1ebab1802fb3d8d5650c51f60b8e36e0ef0eeccd",
+        manifestHash: "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec",
         counts: {
           routes: 128,
-          procedures: 194,
+          procedures: 195,
           voidProcedureResults: 67,
-          jsonProcedureResults: 127,
+          jsonProcedureResults: 128,
           webSocketClientVariants: 11,
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 12,
-          schemaRoots: 622,
-          structuralTypes: 1647,
+          schemaRoots: 624,
+          structuralTypes: 1652,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
           swiftFiles: 179,
-          kotlinFiles: 150,
+          kotlinFiles: 151,
           stateMachines: 5,
         },
       });
@@ -432,7 +435,7 @@ describe("remote v3 native binding generator", () => {
       const output = outputForAuthority().files;
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
-        expect(adapters).toHaveLength(622);
+        expect(adapters).toHaveLength(624);
         expect(
           adapters
             .map((adapter) => adapter.id)

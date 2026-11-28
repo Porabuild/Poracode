@@ -177,6 +177,10 @@ internal val schema_49162371ff415b49: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("steer"), JsonPrimitive("queue")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_493a9d7e2b512b64: RemoteSchema by lazy {
+    RemoteSchema(type = "integer", defaultValue = JsonPrimitive(0), minimum = 0.0, maximum = 9007199254740991.0, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_495564cff4cc6688: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_76767b687c50a873, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

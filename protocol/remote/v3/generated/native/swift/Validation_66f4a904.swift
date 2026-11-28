@@ -173,6 +173,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_493a9d7e2b512b64 = RemoteSchema(type: "integer", defaultValue: .int(0), minimum: 0.0, maximum: 9007199254740991.0, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_495564cff4cc6688 = RemoteSchema(type: "array", items: RemoteSchemas.schema_76767b687c50a873, unknownPolicy: .strip)
 }
 

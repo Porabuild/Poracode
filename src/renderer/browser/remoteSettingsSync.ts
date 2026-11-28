@@ -1,22 +1,26 @@
 import { msg } from "@lingui/core/macro";
-import { applyExternalSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import {
+  applyExternalSharedSettings,
+  useSharedSettings,
+} from "@/renderer/state/sharedSettingsStore";
 import {
   REMOTE_SETTINGS_KEYS,
   type RemoteSettingsClient,
   type RemoteSettings,
   type RemoteSettingsPatch,
 } from "@/shared/remote";
-import type { SharedSettingsInput } from "@/shared/settings";
+import type { SharedSettingsInput, UsageSettings } from "@/shared/settings";
 
 /**
  * Two-way sync for the desktop's remote-editable settings (AI helpers,
- * agent/model configuration, and persistent composer MCP enablement).
+ * agent/model configuration, host thread/git/shell policies, and persistent
+ * composer MCP enablement).
  * The browser client's settings store holds both kinds of keys: device-local ones that
  * live in this device's localStorage, and the remote keys mirrored here from
  * the paired desktop. Hydration pulls the desktop's values in (without
  * echoing a write); the bridge shim routes every store persist through
- * {@link pushDesktopSettingsDiff}, which forwards only the remote keys that
- * actually changed.
+ * {@link pushDesktopSettingsDiff}, which forwards only the host-owned remote
+ * keys that actually changed.
  */
 
 let desktopSettings: RemoteSettings | null = null;
@@ -31,6 +35,12 @@ const additiveRemoteSettingsKeys = new Set<keyof RemoteSettings>([
   "crossagentHiddenModels",
   "wslCrews",
   "autoArchiveDoneAfterDays",
+  "autoMarkDoneOnPrMerge",
+  "staleThreadUnloadMinutes",
+  "hostResourceAdmission",
+  "windowsShellPath",
+  "windowsInternalShellPath",
+  "windowsShellArguments",
   "prCreateMode",
   "memory",
   "installedPlugins",
@@ -60,11 +70,68 @@ function settingChanged(a: unknown, b: unknown): boolean {
   return true;
 }
 
-// The host reports these for display only; this client keeps its own values.
+// These remain on the wire for older hosts/clients, but each client owns its
+// own value locally instead of pulling or pushing it across hosts.
 const clientOwnedSettingsKeys: ReadonlySet<keyof RemoteSettings> = new Set([
   "newsLineEnabled",
   "newsLineActivity",
+  "followUpBehavior",
+  "prCreateMode",
 ]);
+
+const HOST_USAGE_KEYS = [
+  "autoRefresh",
+  "refreshIntervalMinutes",
+  "providerRefreshIntervals",
+  "disabledProviders",
+] as const satisfies readonly (keyof UsageSettings)[];
+
+function readClientUsageDisplay():
+  | Pick<
+      UsageSettings,
+      | "showInSidebar"
+      | "sidebarHiddenProviders"
+      | "showEstimatedCost"
+      | "providerOrder"
+      | "collapsedProviders"
+      | "selectedRingGroups"
+    >
+  | undefined {
+  const current = useSharedSettings?.getState?.()?.usage;
+  if (!current) return undefined;
+  return {
+    showInSidebar: current.showInSidebar,
+    sidebarHiddenProviders: current.sidebarHiddenProviders,
+    showEstimatedCost: current.showEstimatedCost,
+    providerOrder: current.providerOrder,
+    collapsedProviders: current.collapsedProviders,
+    selectedRingGroups: current.selectedRingGroups,
+  };
+}
+
+/** Combine host-owned collection policy with this client's local usage display preferences. */
+function projectHostUsage(hostUsage: UsageSettings): UsageSettings {
+  const clientDisplay = readClientUsageDisplay();
+  return clientDisplay ? { ...hostUsage, ...clientDisplay } : hostUsage;
+}
+
+function hostUsageChanged(localUsage: UsageSettings, syncedUsage: UsageSettings): boolean {
+  return HOST_USAGE_KEYS.some((field) => settingChanged(localUsage[field], syncedUsage[field]));
+}
+
+/** Build the wire `usage` object from local collection edits while keeping the host's display fields intact. */
+function mergeHostUsageForWire(
+  localUsage: UsageSettings,
+  syncedUsage: UsageSettings,
+): UsageSettings {
+  return {
+    ...syncedUsage,
+    autoRefresh: localUsage.autoRefresh,
+    refreshIntervalMinutes: localUsage.refreshIntervalMinutes,
+    providerRefreshIntervals: localUsage.providerRefreshIntervals,
+    disabledProviders: localUsage.disabledProviders,
+  };
+}
 
 /**
  * The part of a host settings document that belongs in the settings store: the
@@ -81,7 +148,7 @@ function storeViewOf(
     if (value === undefined) continue;
     if (clientOwnedSettingsKeys.has(key as keyof RemoteSettings)) continue;
     if (keys && !keys.includes(key as keyof RemoteSettings)) continue;
-    view[key] = value;
+    view[key] = key === "usage" ? projectHostUsage(value as UsageSettings) : value;
   }
   return view as Partial<SharedSettingsInput>;
 }
@@ -166,13 +233,18 @@ export function mirrorDesktopSettingsEdit(
     applyExternalSharedSettings(storeViewOf(settings));
     return;
   }
+  const rawEdited: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (settings[key] === undefined || clientOwnedSettingsKeys.has(key)) continue;
+    rawEdited[key] = settings[key];
+  }
   const edited = storeViewOf(settings, keys);
   if (Object.keys(edited).length === 0) return;
-  desktopSettings = { ...desktopSettings, ...edited } as RemoteSettings;
+  desktopSettings = { ...desktopSettings, ...rawEdited } as RemoteSettings;
   applyExternalSharedSettings(edited);
 }
 
-/** Forwards changed remote-editable keys to the desktop. No-op until the
+/** Forwards changed host-owned remote-editable keys to the desktop. No-op until the
  * desktop's settings have been hydrated, so local defaults never clobber it. */
 export function pushDesktopSettingsDiff(
   client: RemoteSettingsClient | null,
@@ -183,9 +255,20 @@ export function pushDesktopSettingsDiff(
   const patch: RemoteSettingsPatch = {};
   const merged: RemoteSettings = { ...synced };
   for (const key of REMOTE_SETTINGS_KEYS) {
+    if (clientOwnedSettingsKeys.has(key)) continue;
     // An omitted additive key identifies an older host. Do not repeatedly
     // send that host a field its remote-v3 settings schema cannot retain.
     if (additiveRemoteSettingsKeys.has(key) && synced[key] === undefined) continue;
+    if (key === "usage") {
+      const localUsage = settings.usage;
+      const syncedUsage = synced.usage;
+      if (localUsage && syncedUsage && hostUsageChanged(localUsage, syncedUsage)) {
+        const nextWireUsage = mergeHostUsageForWire(localUsage, syncedUsage);
+        patch.usage = nextWireUsage;
+        merged.usage = nextWireUsage;
+      }
+      continue;
+    }
     if (settingChanged(settings[key], synced[key])) {
       (patch as Record<string, unknown>)[key] = settings[key];
       (merged as Record<string, unknown>)[key] = settings[key];

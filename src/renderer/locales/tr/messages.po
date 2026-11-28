@@ -2199,6 +2199,10 @@ msgstr "Her iki modele uygulanır"
 msgid "Apply"
 msgstr "Uygula"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Apply a translucent tint to the sidebar."
+msgstr "Kenar çubuğuna yarı saydam bir ton uygular."
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "apply_patch aracı"
@@ -9153,6 +9157,14 @@ msgstr "Ana sayfa"
 msgid "Hooray"
 msgstr "Yaşasın"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Host"
+msgstr "Ana makine"
+
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "Host credential reference"
 msgstr "Ana makine kimlik bilgisi referansı"
@@ -10119,8 +10131,8 @@ msgid "Language"
 msgstr "Dil"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Language and sidebar shortcuts"
-msgstr "Dil ve kenar çubuğu kısayolları"
+#~ msgid "Language and sidebar shortcuts"
+#~ msgstr "Dil ve kenar çubuğu kısayolları"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -10131,6 +10143,10 @@ msgstr "Yapay zeka tarafından oluşturulan commit mesajları ve çekme isteği 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Language the speech model should expect when transcribing composer dictation."
 msgstr "Yazma alanı diktesini yazıya dökerken konuşma modelinin beklemesi gereken dil."
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Language, home scope, and shortcuts"
+msgstr "Dil, ana kapsam ve kısayollar"
 
 #. placeholder {0}: selected.languages.join(", ")
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -10630,6 +10646,7 @@ msgstr "Yükleniyor…"
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Local"
 msgstr "Yerel"
 
@@ -16970,6 +16987,14 @@ msgstr "Kaydedilen yazı tipi"
 msgid "Saved messages, including archived chats"
 msgstr "Arşivlenmiş sohbetler dahil kaydedilmiş mesajlar"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Saved on this app and unaffected when you switch hosts."
+msgstr "Bu uygulamada kaydedilir ve ana makineler arasında geçiş yaptığınızda etkilenmez."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
 msgstr "Kayıtlı parola işlemleri"
@@ -17707,6 +17732,7 @@ msgstr "Ayarlar henüz kullanılamadığı için değişiklikleriniz kaydedileme
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Settings unavailable"
@@ -18869,6 +18895,14 @@ msgstr "Gizli olarak sakla (beklemede şifrelenir)"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "Daha yeni bir Poracode biçiminde saklandı — korundu ama devre dışı"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Stored on the selected host and shared across its sessions."
+msgstr "Seçili ana makinede saklanır ve oturumları arasında paylaşılır."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
@@ -20320,6 +20354,11 @@ msgid "This desktop"
 msgstr "Bu masaüstü"
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "This device"
 msgstr "Bu cihaz"
 
@@ -21899,6 +21938,10 @@ msgstr "Gizli bağlamla yan sohbet kullanmak için uzak ana bilgisayarı güncel
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "Önce uzak sunucuyu güncelleyin."
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Update this host to configure Windows shells remotely."
+msgstr "Windows kabuklarını uzaktan yapılandırmak için bu ana makineyi güncelleyin."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Update this host to import its sessions."

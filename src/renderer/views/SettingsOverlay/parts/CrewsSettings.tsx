@@ -33,7 +33,6 @@ import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { parseMachineKey } from "@/shared/machines";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
-import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import {
   capabilitiesForPresentation,
@@ -83,7 +82,10 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
   const statuses = distro
     ? pools.wsl.filter((status) => status.envDistro === distro)
     : pools.windows;
-  const providerOrder = useSharedSettings((state) => state.providerOrder);
+  const providerOrder = useHostSetting(
+    machine?.host === "remote" ? machine.desktopId : undefined,
+    "providerOrder",
+  );
   const hiddenModels = useHostSetting(
     machine?.host === "remote" ? machine.desktopId : undefined,
     "hiddenModels",

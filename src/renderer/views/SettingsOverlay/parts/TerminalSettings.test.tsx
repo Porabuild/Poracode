@@ -17,10 +17,48 @@ const bridgeMock = vi.hoisted(() => ({
   ]),
 }));
 
+const adaptiveMock = vi.hoisted(() => ({
+  compact: false,
+}));
+
+const scopedHostMock = vi.hoisted(() => ({
+  settings: null as Record<string, unknown> | null,
+  update: vi.fn<(patch: Record<string, unknown>) => void>(),
+}));
+
+const remoteProcedureMock = vi.hoisted(() => ({
+  callRemoteProcedure: vi.fn<(name: string, payload: unknown) => Promise<unknown>>(),
+}));
+
+vi.mock("@/renderer/adaptiveLayout", () => ({
+  useCompactLayout: () => adaptiveMock.compact,
+}));
+
 vi.mock("@/renderer/bridge", () => ({
   isRemoteSession: bridgeMock.isRemoteSession,
   isWindows: bridgeMock.isWindows,
   readBridge: () => ({ getAvailableWindowsShells: bridgeMock.getAvailableWindowsShells }),
+}));
+
+vi.mock("@/renderer/state/remoteServersStore", () => ({
+  useRemoteServersStore: {
+    getState: () => ({
+      withClient: async (
+        _connectionKey: string,
+        fn: (client: {
+          callRemoteProcedure: typeof remoteProcedureMock.callRemoteProcedure;
+        }) => Promise<unknown>,
+      ) => fn({ callRemoteProcedure: remoteProcedureMock.callRemoteProcedure }),
+    }),
+  },
+}));
+
+vi.mock("./useScopedHostSettings", () => ({
+  useScopedHostSettings: (target: { connectionKey?: string; unavailable?: boolean }) => ({
+    remote: Boolean(target.connectionKey || target.unavailable),
+    settings: target.unavailable ? null : scopedHostMock.settings,
+    update: scopedHostMock.update,
+  }),
 }));
 
 import { WINDOWS_SHELL_AUTO } from "@/shared/settings";
@@ -31,6 +69,13 @@ describe("TerminalSettings", () => {
   beforeEach(() => {
     bridgeMock.isRemoteSession.mockReturnValue(false);
     bridgeMock.isWindows.mockReturnValue(true);
+    adaptiveMock.compact = false;
+    scopedHostMock.settings = null;
+    scopedHostMock.update.mockReset();
+    remoteProcedureMock.callRemoteProcedure.mockReset().mockResolvedValue([
+      { kind: "pwsh", path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", version: "7.5" },
+      { kind: "cmd", path: "C:\\Windows\\System32\\cmd.exe" },
+    ]);
     bridgeMock.getAvailableWindowsShells.mockReset().mockResolvedValue([
       { kind: "pwsh", path: "C:\\Program Files\\WindowsApps\\PowerShell\\pwsh.exe" },
       {
@@ -46,9 +91,12 @@ describe("TerminalSettings", () => {
     });
   });
 
-  it("shows desktop panel controls in local sessions", () => {
-    render(<TerminalSettings />);
+  it("shows desktop panel controls and Windows shells split by scope on a Windows host", () => {
+    render(<TerminalSettings hostLabel="Local" />);
 
+    expect(screen.getByText("This device")).toBeInTheDocument();
+    expect(screen.getByText("Host")).toBeInTheDocument();
+    expect(screen.getByText("Local")).toBeInTheDocument();
     expect(screen.getByText("Terminal position")).toBeInTheDocument();
     expect(screen.getByText("Auto-show terminal panel")).toBeInTheDocument();
     expect(screen.getByText("Browser pick target (CLI threads)")).toBeInTheDocument();
@@ -111,7 +159,7 @@ describe("TerminalSettings", () => {
 
     fireEvent.click(select);
     expect(
-      await screen.findByRole("option", { name: /^Windows PowerShell 5.1/u }),
+      await screen.findByRole("option", { name: /^Windows PowerShell 5\.1/u }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /recommended/iu })).toBeNull();
   });
@@ -214,21 +262,98 @@ describe("TerminalSettings", () => {
     });
   });
 
-  it("hides desktop panel controls in remote sessions", () => {
+  it("shows client terminal controls on wide remote sessions and hides Windows shells on non-Windows hosts", () => {
     bridgeMock.isRemoteSession.mockReturnValue(true);
 
-    render(<TerminalSettings />);
+    render(<TerminalSettings connectionKey="mac-1" hostPlatform="darwin" hostLabel="Mac" />);
 
-    expect(screen.queryByText("Terminal position")).not.toBeInTheDocument();
-    expect(screen.queryByText("Auto-show terminal panel")).not.toBeInTheDocument();
-    expect(screen.queryByText("Browser pick target (CLI threads)")).not.toBeInTheDocument();
-    expect(screen.queryByText("Windows shells")).not.toBeInTheDocument();
-    expect(screen.queryByText("Terminal panel shell")).not.toBeInTheDocument();
-    expect(screen.queryByText("Internal commands and agents")).not.toBeInTheDocument();
-    expect(screen.queryByText("Terminal shell arguments")).not.toBeInTheDocument();
-    expect(screen.queryByText("Collapse terminal composer")).not.toBeInTheDocument();
+    expect(screen.getByText("Terminal position")).toBeInTheDocument();
+    expect(screen.getByText("Auto-show terminal panel")).toBeInTheDocument();
+    expect(screen.getByText("Collapse terminal composer")).toBeInTheDocument();
+    expect(screen.getByText("Browser pick target (CLI threads)")).toBeInTheDocument();
     expect(screen.getByText("Agent terminal font size")).toBeInTheDocument();
     expect(screen.getByText("Terminal panel font size")).toBeInTheDocument();
     expect(screen.getByText("Terminal scroll speed")).toBeInTheDocument();
+    expect(screen.queryByText("Windows shells")).not.toBeInTheDocument();
+    expect(screen.queryByText("Host")).not.toBeInTheDocument();
+  });
+
+  it("hides Terminal position and Auto-show terminal panel in compact layouts", () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    adaptiveMock.compact = true;
+
+    render(<TerminalSettings connectionKey="mac-1" hostPlatform="darwin" />);
+
+    expect(screen.queryByText("Terminal position")).not.toBeInTheDocument();
+    expect(screen.queryByText("Auto-show terminal panel")).not.toBeInTheDocument();
+    expect(screen.getByText("Collapse terminal composer")).toBeInTheDocument();
+    expect(screen.getByText("Agent terminal font size")).toBeInTheDocument();
+  });
+
+  it("loads and updates Windows shells remotely when targeting a Windows host", async () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    scopedHostMock.settings = {
+      windowsShellPath: WINDOWS_SHELL_AUTO,
+      windowsInternalShellPath: WINDOWS_SHELL_AUTO,
+      windowsShellArguments: "",
+    };
+
+    render(<TerminalSettings connectionKey="win-1" hostPlatform="win32" hostLabel="Win Box" />);
+
+    expect(screen.getByText("This device")).toBeInTheDocument();
+    expect(screen.getByText("Host")).toBeInTheDocument();
+    expect(screen.getByText("Win Box")).toBeInTheDocument();
+    expect(remoteProcedureMock.callRemoteProcedure).toHaveBeenCalledWith(
+      "getAvailableWindowsShells",
+      {},
+    );
+
+    const select = screen.getByLabelText("Terminal panel shell");
+    await waitFor(() => expect(select).toHaveTextContent("PowerShell 7.5"));
+
+    fireEvent.change(screen.getByLabelText("Terminal shell arguments"), {
+      target: { value: "-NoProfile" },
+    });
+    expect(scopedHostMock.update).toHaveBeenCalledWith({ windowsShellArguments: "-NoProfile" });
+  });
+
+  it("defers Windows shell probe while remote host settings are unavailable and loads once hydrated", async () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    scopedHostMock.settings = null;
+
+    const { rerender } = render(
+      <TerminalSettings connectionKey="win-1" hostPlatform="win32" hostLabel="Win Box" />,
+    );
+
+    expect(screen.getByText("Settings unavailable")).toBeInTheDocument();
+    expect(remoteProcedureMock.callRemoteProcedure).not.toHaveBeenCalled();
+
+    scopedHostMock.settings = {
+      windowsShellPath: WINDOWS_SHELL_AUTO,
+      windowsInternalShellPath: WINDOWS_SHELL_AUTO,
+      windowsShellArguments: "",
+    };
+    rerender(<TerminalSettings connectionKey="win-1" hostPlatform="win32" hostLabel="Win Box" />);
+
+    expect(remoteProcedureMock.callRemoteProcedure).toHaveBeenCalledWith(
+      "getAvailableWindowsShells",
+      {},
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Terminal panel shell")).toHaveTextContent("PowerShell 7.5"),
+    );
+  });
+
+  it("shows an upgrade hint when an older Windows host omits Windows shell settings", () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    scopedHostMock.settings = {};
+
+    render(<TerminalSettings connectionKey="win-old" hostPlatform="win32" hostLabel="Old Win" />);
+
+    expect(
+      screen.getByText("Update this host to configure Windows shells remotely."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Windows shells")).not.toBeInTheDocument();
+    expect(remoteProcedureMock.callRemoteProcedure).not.toHaveBeenCalled();
   });
 });

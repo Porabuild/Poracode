@@ -85,7 +85,6 @@ export const NON_ROUTER_PROJECT_PROCEDURES = {
   listLocalPorts: "local-shell: inspects this machine's listening sockets and process owners",
   closeLocalPort: "local-shell: stops a validated socket owner on this machine",
   listWslDistros: "local-shell: enumerates this machine's WSL distros for location picking",
-  getAvailableWindowsShells: "local-shell: this machine's terminal shell inventory",
 
   // Keybindings and global shortcuts (accelerators registered by this main process)
   getKeybindings: "local-shell: keybindings consumed by this desktop's main-process accelerators",

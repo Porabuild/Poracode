@@ -170,11 +170,17 @@ vi.mock("./parts/SkillsSettings", () => ({
     </div>
   ),
 }));
-vi.mock("./parts/PluginsSettings", () => ({
-  PluginsSettings: (props: { connectionKey?: string }) => (
-    <div data-testid="plugin-host" data-plugin-host={props.connectionKey ?? "local"} />
-  ),
-}));
+vi.mock("./parts/PluginsSettings", async () => {
+  const { useEffect } = await import("react");
+  return {
+    PluginsSettings: (props: { connectionKey?: string }) => {
+      useEffect(() => {
+        mixedMounts.plugins += 1;
+      }, []);
+      return <div data-testid="plugin-host" data-plugin-host={props.connectionKey ?? "local"} />;
+    },
+  };
+});
 vi.mock("./parts/CrewsSettings", () => ({
   CrewsSettings: (props: { machineKey?: string }) => (
     <div data-testid="crews-host" data-crews-machine={props.machineKey ?? "local"}>
@@ -184,6 +190,7 @@ vi.mock("./parts/CrewsSettings", () => ({
 }));
 
 const profileMounts = vi.hoisted(() => ({ count: 0 }));
+const mixedMounts = vi.hoisted(() => ({ threads: 0, git: 0, plugins: 0 }));
 vi.mock("./parts/ProfileSettings", async () => {
   const { useEffect } = await import("react");
   return {
@@ -201,20 +208,66 @@ vi.mock("./parts/AppearanceSettings", () => ({
 }));
 
 vi.mock("./parts/TerminalSettings", () => ({
-  TerminalSettings: () => <div>Terminal</div>,
-}));
-
-vi.mock("./parts/ThreadSettings", () => ({
-  ThreadSettings: (props: { connectionKey?: string; unavailable?: boolean }) => (
-    <div data-testid="threads-target" data-target={scopedTarget(props)}>
-      Threads
+  TerminalSettings: (props: {
+    connectionKey?: string;
+    unavailable?: boolean;
+    hostLabel?: string;
+    hostPlatform?: string;
+  }) => (
+    <div
+      data-testid="terminal-target"
+      data-target={scopedTarget(props)}
+      data-host-label={props.hostLabel ?? ""}
+      data-host-platform={props.hostPlatform ?? ""}
+    >
+      Terminal
     </div>
   ),
 }));
 
-vi.mock("./parts/GitSettings", () => ({
-  GitSettings: () => <div>Git</div>,
-}));
+vi.mock("./parts/ThreadSettings", async () => {
+  const { useEffect } = await import("react");
+  return {
+    ThreadSettings: (props: {
+      connectionKey?: string;
+      unavailable?: boolean;
+      hostLabel?: string;
+    }) => {
+      useEffect(() => {
+        mixedMounts.threads += 1;
+      }, []);
+      return (
+        <div
+          data-testid="threads-target"
+          data-target={scopedTarget(props)}
+          data-host-label={props.hostLabel ?? ""}
+        >
+          Threads
+        </div>
+      );
+    },
+  };
+});
+
+vi.mock("./parts/GitSettings", async () => {
+  const { useEffect } = await import("react");
+  return {
+    GitSettings: (props: { connectionKey?: string; unavailable?: boolean; hostLabel?: string }) => {
+      useEffect(() => {
+        mixedMounts.git += 1;
+      }, []);
+      return (
+        <div
+          data-testid="git-target"
+          data-target={scopedTarget(props)}
+          data-host-label={props.hostLabel ?? ""}
+        >
+          Git
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock("./parts/NotificationSettings", () => ({
   NotificationSettings: () => <div>Notifications</div>,
@@ -772,7 +825,7 @@ describe("SettingsOverlay", () => {
     expect(within(main).queryByRole("button", { name: /^Git/ })).toBeNull();
     expect(desktopSettings).toHaveTextContent("Agents, skills, MCP, plugins, usage, and more");
     expect(within(main).getByRole("button", { name: /^General/ })).toHaveTextContent(
-      "Language and sidebar shortcuts",
+      "Language, home scope, and shortcuts",
     );
     // Keybindings act on this device's keyboard.
     expect(within(main).getByRole("button", { name: /^Shortcuts/ })).toHaveTextContent(
@@ -1454,5 +1507,165 @@ describe("SettingsOverlay", () => {
     render(<SettingsOverlay onClose={() => undefined} />);
 
     expect(screen.getByTestId("crews-host")).toHaveAttribute("data-crews-machine", "remote:mac");
+  });
+
+  it("keeps mixed Threads and Git pages mounted across host switches while updating host target", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    mixedMounts.threads = 0;
+    mixedMounts.git = 0;
+    const host = (desktopId: string, label: string, platform: "darwin" | "win32") => ({
+      desktopId,
+      label,
+      endpoint: `https://${desktopId}.example.test`,
+      accessToken: "token",
+      scopes: [],
+      platform,
+    });
+    useRemoteServersStore.setState({
+      servers: [host("pc", "PC", "win32"), host("mac", "Mac", "darwin")],
+      runtime: {
+        pc: { status: "online", projects: [], threads: [] },
+        mac: { status: "online", projects: [], threads: [] },
+      },
+    });
+    usePanelStore.getState().openSettingsSection("threads");
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "PC");
+    expect(mixedMounts.threads).toBe(1);
+
+    act(() => useSettingsHostStore.getState().choose("mac"));
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Mac");
+    expect(mixedMounts.threads).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Git/ }));
+    expect(screen.getByTestId("git-target")).toHaveAttribute("data-target", "mac");
+    expect(mixedMounts.git).toBe(1);
+
+    act(() => useSettingsHostStore.getState().choose("pc"));
+    expect(screen.getByTestId("git-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("git-target")).toHaveAttribute("data-host-label", "PC");
+    expect(mixedMounts.git).toBe(1);
+  });
+
+  it("shows the bottom host bar on Terminal only when a Windows host is available", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    const host = (desktopId: string, label: string, platform: "darwin" | "win32") => ({
+      desktopId,
+      label,
+      endpoint: `https://${desktopId}.example.test`,
+      accessToken: "token",
+      scopes: [],
+      platform,
+    });
+    useRemoteServersStore.setState({
+      servers: [host("mac-a", "Mac A", "darwin"), host("mac-b", "Mac B", "darwin")],
+      runtime: {
+        "mac-a": { status: "online", projects: [], threads: [] },
+        "mac-b": { status: "online", projects: [], threads: [] },
+      },
+    });
+    usePanelStore.getState().openSettingsSection("terminal");
+    const { rerender } = render(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.queryByTestId("machine-select")).toBeNull();
+
+    act(() => {
+      useRemoteServersStore.setState({
+        servers: [host("mac-a", "Mac A", "darwin"), host("win-pc", "Win PC", "win32")],
+        runtime: {
+          "mac-a": { status: "online", projects: [], threads: [] },
+          "win-pc": { status: "online", projects: [], threads: [] },
+        },
+      });
+    });
+    rerender(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByTestId("machine-select")).toBeInTheDocument();
+  });
+
+  it("syncs bottom MachineSelect with SettingsHostStore in remote PWA and remounts pure-host pages", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    mixedMounts.threads = 0;
+    mixedMounts.plugins = 0;
+    const host = (desktopId: string, label: string, platform: "darwin" | "win32") => ({
+      desktopId,
+      label,
+      endpoint: `https://${desktopId}.example.test`,
+      accessToken: "token",
+      scopes: [],
+      platform,
+    });
+    useRemoteServersStore.setState({
+      servers: [host("pc", "PC", "win32"), host("mac", "Mac", "darwin")],
+      runtime: {
+        pc: { status: "online", projects: [], threads: [] },
+        mac: { status: "online", projects: [], threads: [] },
+      },
+    });
+    usePanelStore.getState().openSettingsSection("threads");
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "PC");
+
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "Mac" }),
+    );
+    expect(useSettingsHostStore.getState().desktopId).toBe("mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Mac");
+    expect(mixedMounts.threads).toBe(1);
+
+    // Switching back via SettingsHostBar (on Profile) must keep Threads synchronized.
+    fireEvent.click(screen.getByRole("button", { name: /^Profile/ }));
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "PC" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Threads/ }));
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "PC");
+
+    // Pure-host sections like Plugins must remount when switching hosts via MachineSelect.
+    fireEvent.click(screen.getByRole("button", { name: /^Plugins/ }));
+    expect(screen.getByTestId("plugin-host")).toHaveAttribute("data-plugin-host", "local");
+    expect(mixedMounts.plugins).toBe(1);
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "Mac" }),
+    );
+    expect(mixedMounts.plugins).toBe(2);
+  });
+
+  it("shows hostLabel on desktop mixed pages only when paired hosts exist", () => {
+    usePanelStore.getState().openSettingsSection("threads");
+    const { rerender } = render(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "local");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "");
+
+    act(() => {
+      useRemoteServersStore.setState({
+        servers: [
+          {
+            desktopId: "mac",
+            label: "Studio Mac",
+            endpoint: "https://mac.example.test",
+            accessToken: "token",
+            scopes: [],
+            platform: "darwin",
+          },
+        ],
+        runtime: { mac: { status: "online", projects: [], threads: [] } },
+      });
+    });
+    rerender(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Local");
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "Studio Mac" }),
+    );
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Studio Mac");
   });
 });

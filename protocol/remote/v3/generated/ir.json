@@ -11,8 +11,8 @@
   "generatorVersion": 7,
   "inventory": {
     "blockedProcedureResults": [],
-    "jsonProcedureResults": 127,
-    "procedures": 194,
+    "jsonProcedureResults": 128,
+    "procedures": 195,
     "replayableEventTypes": 17,
     "routes": 128,
     "runtimeEventTypes": 16,
@@ -21,7 +21,7 @@
     "webSocketServerMessages": 12
   },
   "manifestFormatVersion": 1,
-  "manifestHash": "sha256:d497d2d7a7342cb2f7d21370f6abb514ec08f9024ffa152546cbb2b4da7735c2",
+  "manifestHash": "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec",
   "portableTransformIds": [
     "agent-settings.strip-sensitive",
     "push.routing.client-connection-id.lowercase",
@@ -15158,6 +15158,51 @@
               "installed",
               "bundledVersion",
               "canUninstall"
+            ],
+            "type": "object",
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        }
+      },
+      "scope": "session:read"
+    },
+    {
+      "name": "getAvailableWindowsShells",
+      "owner": "desktop",
+      "request": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": true,
+        "properties": {},
+        "type": "object",
+        "x-poracode-unknownFields": "strip"
+      },
+      "result": {
+        "kind": "json",
+        "schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "pwsh",
+                  "powershell",
+                  "cmd"
+                ],
+                "type": "string"
+              },
+              "path": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "kind"
             ],
             "type": "object",
             "x-poracode-unknownFields": "strip"
@@ -45079,6 +45124,7 @@
     "generateTitle",
     "getAgentConfigDefaults",
     "getAgentHookPluginStatuses",
+    "getAvailableWindowsShells",
     "getGitDiff",
     "getGitDiffBatch",
     "getGitFileContent",
@@ -74928,6 +74974,9 @@
                   "minimum": 0,
                   "type": "integer"
                 },
+                "autoMarkDoneOnPrMerge": {
+                  "type": "boolean"
+                },
                 "commitGenEffort": {
                   "type": "string"
                 },
@@ -75043,6 +75092,36 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "hostResourceAdmission": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "maxActiveAgentSessions": {
+                      "default": 0,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxActiveGenerationHelpers": {
+                      "default": 0,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxActiveTerminalShells": {
+                      "default": 0,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "maxActiveAgentSessions",
+                    "maxActiveTerminalShells",
+                    "maxActiveGenerationHelpers"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
                 },
                 "installedPlugins": {
                   "additionalProperties": {
@@ -75269,6 +75348,11 @@
                 "searchUseIgnoreFiles": {
                   "type": "boolean"
                 },
+                "staleThreadUnloadMinutes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "titleGenEffort": {
                   "type": "string"
                 },
@@ -75370,6 +75454,16 @@
                   ],
                   "type": "object",
                   "x-poracode-unknownFields": "strip"
+                },
+                "windowsInternalShellPath": {
+                  "type": "string"
+                },
+                "windowsShellArguments": {
+                  "maxLength": 8192,
+                  "type": "string"
+                },
+                "windowsShellPath": {
+                  "type": "string"
                 },
                 "worktreeBasePath": {
                   "type": "string"
@@ -75906,6 +76000,9 @@
               "minimum": 0,
               "type": "integer"
             },
+            "autoMarkDoneOnPrMerge": {
+              "type": "boolean"
+            },
             "commitGenEffort": {
               "type": "string"
             },
@@ -76016,6 +76113,31 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "hostResourceAdmission": {
+              "additionalProperties": true,
+              "properties": {
+                "maxActiveAgentSessions": {
+                  "default": 0,
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxActiveGenerationHelpers": {
+                  "default": 0,
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "maxActiveTerminalShells": {
+                  "default": 0,
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
             },
             "installedPlugins": {
               "additionalProperties": {
@@ -76208,6 +76330,11 @@
             "searchUseIgnoreFiles": {
               "type": "boolean"
             },
+            "staleThreadUnloadMinutes": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
             "titleGenEffort": {
               "type": "string"
             },
@@ -76297,6 +76424,16 @@
               },
               "type": "object",
               "x-poracode-unknownFields": "strip"
+            },
+            "windowsInternalShellPath": {
+              "type": "string"
+            },
+            "windowsShellArguments": {
+              "maxLength": 8192,
+              "type": "string"
+            },
+            "windowsShellPath": {
+              "type": "string"
             },
             "worktreeBasePath": {
               "type": "string"
@@ -76777,6 +76914,9 @@
                   "minimum": 0,
                   "type": "integer"
                 },
+                "autoMarkDoneOnPrMerge": {
+                  "type": "boolean"
+                },
                 "commitGenEffort": {
                   "type": "string"
                 },
@@ -76892,6 +77032,36 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "hostResourceAdmission": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "maxActiveAgentSessions": {
+                      "default": 0,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxActiveGenerationHelpers": {
+                      "default": 0,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxActiveTerminalShells": {
+                      "default": 0,
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "maxActiveAgentSessions",
+                    "maxActiveTerminalShells",
+                    "maxActiveGenerationHelpers"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
                 },
                 "installedPlugins": {
                   "additionalProperties": {
@@ -77118,6 +77288,11 @@
                 "searchUseIgnoreFiles": {
                   "type": "boolean"
                 },
+                "staleThreadUnloadMinutes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
                 "titleGenEffort": {
                   "type": "string"
                 },
@@ -77219,6 +77394,16 @@
                   ],
                   "type": "object",
                   "x-poracode-unknownFields": "strip"
+                },
+                "windowsInternalShellPath": {
+                  "type": "string"
+                },
+                "windowsShellArguments": {
+                  "maxLength": 8192,
+                  "type": "string"
+                },
+                "windowsShellPath": {
+                  "type": "string"
                 },
                 "worktreeBasePath": {
                   "type": "string"
@@ -95939,7 +96124,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:026fa981d58fee99cceddc28247ff4c49140fc2c6baa8e2e4aecb1cf3f199ab2",
+  "sourceHash": "sha256:40e3e23b615aab32b9f263cd1ebab1802fb3d8d5650c51f60b8e36e0ef0eeccd",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

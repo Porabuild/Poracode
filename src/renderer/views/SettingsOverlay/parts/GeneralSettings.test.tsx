@@ -6,12 +6,18 @@ const bridgeMock = vi.hoisted(() => ({
   isRemoteSession: vi.fn<() => boolean>(() => false),
   isWindows: vi.fn<() => boolean>(() => true),
 }));
+const adaptiveMock = vi.hoisted(() => ({
+  compact: false,
+}));
 const installMock = vi.hoisted(() => ({
   canInstall: false,
   ios: false,
   promptInstall: vi.fn<() => Promise<boolean>>(async () => true),
 }));
 
+vi.mock("@/renderer/adaptiveLayout", () => ({
+  useCompactLayout: () => adaptiveMock.compact,
+}));
 vi.mock("@/renderer/bridge", () => ({
   isRemoteSession: bridgeMock.isRemoteSession,
   isWindows: bridgeMock.isWindows,
@@ -30,6 +36,7 @@ describe("GeneralSettings", () => {
   beforeEach(() => {
     bridgeMock.isRemoteSession.mockReturnValue(false);
     bridgeMock.isWindows.mockReturnValue(true);
+    adaptiveMock.compact = false;
     useSharedSettings.setState({ launchAtStartup: true, startMinimized: true });
     installMock.canInstall = false;
     installMock.ios = false;
@@ -180,22 +187,31 @@ describe("GeneralSettings", () => {
     expect(screen.queryByText("Start minimized")).not.toBeInTheDocument();
   });
 
-  it("hides desktop-only editor LSP controls in remote sessions", () => {
+  it("shows client General controls while hiding OS-only desktop controls in remote sessions", () => {
     bridgeMock.isRemoteSession.mockReturnValue(true);
 
     render(<GeneralSettings />);
 
-    expect(screen.queryByText("Default new thread")).not.toBeInTheDocument();
-    expect(screen.queryByText("Home scope")).not.toBeInTheDocument();
+    expect(screen.getByText("Default new thread")).toBeInTheDocument();
+    expect(screen.getByText("Home scope")).toBeInTheDocument();
+    expect(screen.getByText("Sidebar shortcuts")).toBeInTheDocument();
     expect(screen.queryByText("Launch at startup")).not.toBeInTheDocument();
     expect(screen.queryByText("Start minimized")).not.toBeInTheDocument();
     expect(screen.queryByText("Editor LSP")).not.toBeInTheDocument();
-    expect(screen.getByText("Sidebar shortcuts")).toBeInTheDocument();
     expect(screen.queryByText("Prevent system sleep")).not.toBeInTheDocument();
     expect(screen.queryByText("Prevent screen lock")).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("switch", { name: "Keep display on during Computer Use" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Close to tray")).not.toBeInTheDocument();
+  });
+
+  it("hides side-by-side Default new thread in compact layouts while keeping Home scope", () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    adaptiveMock.compact = true;
+
+    render(<GeneralSettings />);
+
+    expect(screen.queryByText("Default new thread")).not.toBeInTheDocument();
+    expect(screen.getByText("Home scope")).toBeInTheDocument();
+    expect(screen.getByText("Sidebar shortcuts")).toBeInTheDocument();
   });
 
   it("offers the captured browser install prompt in remote sessions", () => {

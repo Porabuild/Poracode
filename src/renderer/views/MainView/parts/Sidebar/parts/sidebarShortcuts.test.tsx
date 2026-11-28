@@ -93,10 +93,19 @@ describe("settings sidebar shortcuts", () => {
     rerender(<Shortcuts all />);
     expect(screen.queryByRole("button", { name: "Remote Access" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remote Environments" })).toBeNull();
-    // Host-backed pages are open to remote Settings, but the shortcut catalog is
-    // shared with the native apps and keeps its shape.
-    for (const name of ["Plugins", "Skills", "MCP Servers", "Agent Registry"]) {
-      expect(screen.queryByRole("button", { name })).toBeNull();
+    for (const desktopOnly of ["Privacy", "Browser", "About"]) {
+      expect(screen.queryByRole("button", { name: desktopOnly })).toBeNull();
+    }
+    // Every visible PWA Settings page can be pinned as a client sidebar shortcut.
+    for (const name of [
+      "Plugins",
+      "Skills",
+      "MCP Servers",
+      "Agent Registry",
+      "Threads",
+      "Search",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
     expect(screen.getByRole("button", { name: "Agents · General" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Profile" })).toBeInTheDocument();

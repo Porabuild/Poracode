@@ -30,6 +30,7 @@ import { isApplyingHostOriginatedManagedRootMutation } from "@/renderer/state/ma
 import { entityHost, intentHost, type EntityHost } from "@/renderer/state/entityHost";
 import { presentThreadRemoval } from "@/renderer/state/threadRemovalPresentation";
 import { isRemoteProjectUnreachable } from "@/renderer/state/remoteServers/reachability";
+import { readPairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import { shouldConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
@@ -573,9 +574,7 @@ export async function unloadStoredThread(
 }
 
 export function sweepStaleThreads(): void {
-  const staleThreadUnloadMinutes = useSharedSettings.getState().staleThreadUnloadMinutes;
-  if (staleThreadUnloadMinutes <= 0) return;
-
+  const localStaleThreadUnloadMinutes = useSharedSettings.getState().staleThreadUnloadMinutes;
   const store = useAppStore.getState();
   const visibleThreadIds = new Set(store.view.kind === "thread" ? store.view.panes : []);
   for (const id of auxiliaryThreadIds()) visibleThreadIds.add(id);
@@ -585,12 +584,20 @@ export function sweepStaleThreads(): void {
       visibleThreadIds.add(candidate.threadId);
     }
   }
-  const staleBefore = Date.now() - staleThreadUnloadMinutes * 60_000;
+  const now = Date.now();
 
   for (const thread of store.threads) {
     if (visibleThreadIds.has(thread.id) || thread.status !== "idle" || !thread.sessionRef) {
       continue;
     }
+    const host = entityHost(thread);
+    const unloadMinutes = host?.connectionKey
+      ? (readPairedHostSettings(host.connectionKey)?.staleThreadUnloadMinutes ?? 0)
+      : localStaleThreadUnloadMinutes;
+    if (unloadMinutes <= 0) {
+      continue;
+    }
+    const staleBefore = now - unloadMinutes * 60_000;
     const updatedAtMs = new Date(thread.updatedAt).getTime();
     const lastViewedAtMs = store.lastViewedAtByThreadId[thread.id] ?? 0;
     const lastActiveMs = Math.max(updatedAtMs, lastViewedAtMs);

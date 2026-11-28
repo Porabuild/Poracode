@@ -281,6 +281,10 @@ internal val schema_96dbcc526b5fade7: RemoteSchema by lazy {
     RemoteSchema(type = "array", maxItems = 4096, items = schema_9909a6f0ceffadb2, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_974014615be544c7: RemoteSchema by lazy {
+    RemoteSchema(type = "object", properties = mapOf("maxActiveAgentSessions" to schema_493a9d7e2b512b64, "maxActiveGenerationHelpers" to schema_493a9d7e2b512b64, "maxActiveTerminalShells" to schema_493a9d7e2b512b64), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_9780f521bc1dee38: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("thread-events"), JsonPrimitive("thread-bytes"), JsonPrimitive("global-events"), JsonPrimitive("global-bytes"), JsonPrimitive("oversize"), JsonPrimitive("age"), JsonPrimitive("degraded"), JsonPrimitive("rebase-dropped"), JsonPrimitive("shutdown"), JsonPrimitive("unclean-epoch")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

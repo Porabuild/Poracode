@@ -187,6 +187,38 @@ data class ProceduregetAgentHookPluginStatusesResultU2DItem_0f487f7300(
 typealias ProceduregetAgentHookPluginStatusesResult_8408aa3e26 = List<ProceduregetAgentHookPluginStatusesResultU2DItem_0f487f7300>
 
 @Serializable
+class ProceduregetAvailableWindowsShellsRequest_81055c9199 {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+        ), listOf())
+    }
+}
+
+@Serializable
+enum class ProceduregetAvailableWindowsShellsResultU2DItemU2DKind_dd6c819e2d {
+    @SerialName("pwsh") PWSH,
+    @SerialName("powershell") POWERSHELL,
+    @SerialName("cmd") CMD,
+}
+
+@Serializable
+data class ProceduregetAvailableWindowsShellsResultU2DItem_077c3d6f68(
+    @SerialName("kind") val kind: ProceduregetAvailableWindowsShellsResultU2DItemU2DKind_dd6c819e2d,
+    @SerialName("path") val path: String,
+    @SerialName("version") val version: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("kind", "ProceduregetAvailableWindowsShellsResultU2DItemU2DKind_dd6c819e2d", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("path", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("version", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+typealias ProceduregetAvailableWindowsShellsResult_3aed26b912 = List<ProceduregetAvailableWindowsShellsResultU2DItem_077c3d6f68>
+
+@Serializable
 data class ProceduregetGitDiffBatchRequest_64e71691dc(
     @SerialName("projectLocation") val projectLocation: ProcedurebeginMcpServerOauthRequestU2DProjectLocation_080f9cc154,
     @SerialName("untrackedPaths") val untrackedPaths: RemoteField<List<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b>> = RemoteField.Missing,

@@ -89,6 +89,10 @@ internal val schema_7bf37fd7696952c8: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("itemType", "presentation"), properties = mapOf("itemType" to schema_7d62681c6488867d, "presentation" to schema_924966fa567a66ae), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_7c005d733590159d: RemoteSchema by lazy {
+    RemoteSchema(type = "string", maxLength = 8192, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_7c8fd050dd5e98a8: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("Bearer")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

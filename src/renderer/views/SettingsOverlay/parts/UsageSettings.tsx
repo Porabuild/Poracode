@@ -16,11 +16,12 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
+import { useSettingsHostStore } from "@/renderer/state/settingsHostStore";
 import { useUsageLoginStateStore } from "@/renderer/state/usageLoginStateStore";
 import { useUsageScopeStore } from "@/renderer/state/usageScopeStore";
 import { UsageDisplaySettings } from "./UsageDisplaySettings";
 import { HostUsageSettings } from "./HostUsageSettings";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
 import { UsageProviderRow } from "../../../components/providers/settings/UsageProviderRow";
 import { clampRefreshMinutes, MAX_REFRESH_MINUTES } from "./usageRefreshBounds";
 
@@ -31,12 +32,24 @@ export function UsageSettings() {
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
   const servers = useRemoteServersStore((state) => state.servers);
+  const settingsHostId = useSettingsHostStore((state) => state.desktopId);
+  const selectedRemoteServer =
+    (settingsHostId
+      ? servers.find((server) => remoteConnectionKey(server) === settingsHostId)
+      : undefined) ?? servers[0];
   const requestedId = useUsageScopeStore((state) => state.desktopId);
   const setRequestedId = useUsageScopeStore((state) => state.setDesktopId);
   // A remote client's bridge host is its current host: it collects the usage and
   // owns the tracking policy, so it gets the same page as the desktop's own host.
   // The overlay's host bar switches hosts by rebinding the bridge.
-  if (isRemoteSession()) return <CurrentHostUsageSettings selector={null} />;
+  if (isRemoteSession()) {
+    return (
+      <CurrentHostUsageSettings
+        selector={null}
+        {...(selectedRemoteServer?.label ? { hostLabel: selectedRemoteServer.label } : {})}
+      />
+    );
+  }
   // The wide layout docks the shared host bar over the page; the compact layout
   // has no room for it, so it keeps an inline row.
   const selector =
@@ -65,9 +78,21 @@ export function UsageSettings() {
       </SettingRow>
     ) : null;
   if (requestedId !== null) {
-    return <HostUsageSettings connectionId={requestedId} selector={selector} />;
+    const requestedServer = servers.find((server) => remoteConnectionKey(server) === requestedId);
+    return (
+      <HostUsageSettings
+        connectionId={requestedId}
+        selector={selector}
+        {...(requestedServer?.label ? { hostLabel: requestedServer.label } : {})}
+      />
+    );
   }
-  return <CurrentHostUsageSettings selector={selector} />;
+  return (
+    <CurrentHostUsageSettings
+      selector={selector}
+      {...(servers.length > 0 ? { hostLabel: t`Local` } : {})}
+    />
+  );
 }
 
 /**
@@ -75,7 +100,7 @@ export function UsageSettings() {
  * remote client's paired host. Tracking policy and snapshots both go through
  * the bridge, so the page is the same in either case.
  */
-function CurrentHostUsageSettings(props: { selector: ReactNode }) {
+function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: string }) {
   const { t } = useLingui();
   const autoRefresh = useSharedSettings((s) => s.usage.autoRefresh);
   const refreshIntervalMinutes = useSharedSettings((s) => s.usage.refreshIntervalMinutes);
@@ -146,6 +171,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode }) {
     <SettingsPage
       title={t`Provider Usage`}
       description={t`Track per-provider session, weekly, and monthly usage. Windows are reported by each provider; estimated cost is reconstructed from local logs.`}
+      bodyClassName="space-y-6"
       actions={
         <Tooltip>
           <Tooltip.Trigger>
@@ -167,182 +193,194 @@ function CurrentHostUsageSettings(props: { selector: ReactNode }) {
         </Tooltip>
       }
     >
-      {props.selector}
+      <SettingsScopeSection
+        title={t`This device`}
+        description={t`Saved on this app and unaffected when you switch hosts.`}
+      >
+        <UsageDisplaySettings />
+      </SettingsScopeSection>
 
-      <UsageDisplaySettings />
+      <SettingsScopeSection
+        divided
+        title={t`Host`}
+        {...(props.hostLabel ? { badge: props.hostLabel } : {})}
+        description={t`Stored on the selected host and shared across its sessions.`}
+      >
+        {props.selector}
 
-      <section className="space-y-2 pt-1">
-        <h3 className="text-xs font-semibold text-foreground/80">
-          <Trans>Refresh</Trans>
-        </h3>
-        <ContentSurface>
-          <SettingRow
-            anchorId="usage.autoRefreshMinutes"
-            className="px-4 py-3"
-            title={t`Default auto-refresh (minutes)`}
-            description={
-              <Trans>
-                The default background refresh cadence. Providers may use a slower default unless an
-                interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2
-                minutes.
-              </Trans>
-            }
-          >
-            <NumberField
-              aria-label={t`Auto-refresh interval in minutes, 0 to turn off`}
-              className="w-[140px] shrink-0"
-              minValue={0}
-              maxValue={MAX_REFRESH_MINUTES}
-              step={1}
-              value={autoRefresh ? refreshIntervalMinutes : 0}
-              onChange={(value) => {
-                if (value === undefined || Number.isNaN(value)) return;
-                const minutes = Math.floor(value);
-                startTransition(() => {
-                  if (minutes <= 0) {
-                    setUsageSetting("autoRefresh", false);
-                    return;
-                  }
-                  setUsageSetting("autoRefresh", true);
-                  setUsageSetting("refreshIntervalMinutes", clampRefreshMinutes(minutes));
-                });
-              }}
+        <section className="space-y-2 pt-1">
+          <h3 className="text-xs font-semibold text-foreground/80">
+            <Trans>Refresh</Trans>
+          </h3>
+          <ContentSurface>
+            <SettingRow
+              anchorId="usage.autoRefreshMinutes"
+              className="px-4 py-3"
+              title={t`Default auto-refresh (minutes)`}
+              description={
+                <Trans>
+                  The default background refresh cadence. Providers may use a slower default unless
+                  an interval is set below. Set to 0 to turn off (manual only). The minimum interval
+                  is 2 minutes.
+                </Trans>
+              }
             >
-              <NumberField.Group>
-                <NumberField.DecrementButton />
-                <NumberField.Input />
-                <NumberField.IncrementButton />
-              </NumberField.Group>
-            </NumberField>
-          </SettingRow>
-        </ContentSurface>
-      </section>
-
-      <section className="space-y-2 pt-1">
-        <div className="space-y-0.5">
-          <div className="flex items-center gap-2">
-            <h3 className="text-xs font-semibold text-foreground/80">
-              <Trans>Tracked providers</Trans>
-            </h3>
-            <span className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted">
-              {trackedProviders.length}
-            </span>
-          </div>
-          <p className="text-xs text-muted">
-            <Trans>
-              Turn tracking on or off per provider. Disabled providers are skipped by the
-              auto-refresh.
-            </Trans>
-          </p>
-        </div>
-
-        {trackedProviders.length === 0 ? (
-          <ContentSurface className="px-4 py-4 text-xs text-muted">
-            <Trans>
-              No providers are being tracked. Enable providers below to monitor quotas and cost.
-            </Trans>
+              <NumberField
+                aria-label={t`Auto-refresh interval in minutes, 0 to turn off`}
+                className="w-[140px] shrink-0"
+                minValue={0}
+                maxValue={MAX_REFRESH_MINUTES}
+                step={1}
+                value={autoRefresh ? refreshIntervalMinutes : 0}
+                onChange={(value) => {
+                  if (value === undefined || Number.isNaN(value)) return;
+                  const minutes = Math.floor(value);
+                  startTransition(() => {
+                    if (minutes <= 0) {
+                      setUsageSetting("autoRefresh", false);
+                      return;
+                    }
+                    setUsageSetting("autoRefresh", true);
+                    setUsageSetting("refreshIntervalMinutes", clampRefreshMinutes(minutes));
+                  });
+                }}
+              >
+                <NumberField.Group>
+                  <NumberField.DecrementButton />
+                  <NumberField.Input />
+                  <NumberField.IncrementButton />
+                </NumberField.Group>
+              </NumberField>
+            </SettingRow>
           </ContentSurface>
-        ) : (
-          <div className="space-y-2">
-            {trackedProviders.map((p) => (
-              <UsageProviderRow key={p.id} id={p.id} label={p.label} />
-            ))}
-          </div>
-        )}
+        </section>
 
-        {untrackedProviders.length > 0 ? (
-          <Disclosure
-            isExpanded={moreExpanded}
-            onExpandedChange={setMoreExpanded}
-            className="content-surface"
-          >
-            <Disclosure.Heading>
-              <Disclosure.Trigger className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--row-hover)]">
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-medium text-foreground">
-                    <Trans>More providers</Trans>
+        <section className="space-y-2 pt-1">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-semibold text-foreground/80">
+                <Trans>Tracked providers</Trans>
+              </h3>
+              <span className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted">
+                {trackedProviders.length}
+              </span>
+            </div>
+            <p className="text-xs text-muted">
+              <Trans>
+                Turn tracking on or off per provider. Disabled providers are skipped by the
+                auto-refresh.
+              </Trans>
+            </p>
+          </div>
+
+          {trackedProviders.length === 0 ? (
+            <ContentSurface className="px-4 py-4 text-xs text-muted">
+              <Trans>
+                No providers are being tracked. Enable providers below to monitor quotas and cost.
+              </Trans>
+            </ContentSurface>
+          ) : (
+            <div className="space-y-2">
+              {trackedProviders.map((p) => (
+                <UsageProviderRow key={p.id} id={p.id} label={p.label} />
+              ))}
+            </div>
+          )}
+
+          {untrackedProviders.length > 0 ? (
+            <Disclosure
+              isExpanded={moreExpanded}
+              onExpandedChange={setMoreExpanded}
+              className="content-surface"
+            >
+              <Disclosure.Heading>
+                <Disclosure.Trigger className="flex w-full min-w-0 items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--row-hover)]">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium text-foreground">
+                      <Trans>More providers</Trans>
+                    </span>
+                    <span className="block text-xs text-muted">
+                      <Trans>Turn on tracking to monitor quotas and cost.</Trans>
+                    </span>
                   </span>
-                  <span className="block text-xs text-muted">
-                    <Trans>Turn on tracking to monitor quotas and cost.</Trans>
+                  <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-xs tabular-nums text-muted">
+                    {untrackedProviders.length}
                   </span>
-                </span>
-                <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-xs tabular-nums text-muted">
-                  {untrackedProviders.length}
-                </span>
-                <Disclosure.Indicator className="size-4 shrink-0 text-muted" />
-              </Disclosure.Trigger>
-            </Disclosure.Heading>
-            <Disclosure.Content>
-              <Disclosure.Body className="border-t border-[var(--hairline-soft)] p-0">
-                {showUntrackedSearch ? (
-                  <div className="flex items-center gap-2 border-b border-[var(--hairline-soft)] px-4 py-2">
-                    <Search className="size-3.5 shrink-0 text-muted" />
-                    <input
-                      aria-label={t`Search more providers`}
-                      className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
-                      placeholder={t`Search providers…`}
-                      value={untrackedSearch}
-                      onChange={(event) => setUntrackedSearch(event.target.value)}
-                    />
-                    {untrackedSearch ? (
-                      <button
-                        type="button"
-                        aria-label={t`Clear search`}
-                        onClick={() => setUntrackedSearch("")}
-                        className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
-                      >
-                        <X className="size-3.5" />
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {filteredUntracked.length === 0 ? (
-                  <p className="px-4 py-4 text-center text-xs text-muted">
-                    <Trans>No providers found</Trans>
-                  </p>
-                ) : (
-                  <div className="divide-y divide-[var(--hairline-soft)]">
-                    {filteredUntracked.map((p) => {
-                      const label = p.label;
-                      return (
-                        <div
-                          key={p.id}
-                          className="flex min-h-[44px] items-center justify-between gap-3 px-4 py-2"
+                  <Disclosure.Indicator className="size-4 shrink-0 text-muted" />
+                </Disclosure.Trigger>
+              </Disclosure.Heading>
+              <Disclosure.Content>
+                <Disclosure.Body className="border-t border-[var(--hairline-soft)] p-0">
+                  {showUntrackedSearch ? (
+                    <div className="flex items-center gap-2 border-b border-[var(--hairline-soft)] px-4 py-2">
+                      <Search className="size-3.5 shrink-0 text-muted" />
+                      <input
+                        aria-label={t`Search more providers`}
+                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
+                        placeholder={t`Search providers…`}
+                        value={untrackedSearch}
+                        onChange={(event) => setUntrackedSearch(event.target.value)}
+                      />
+                      {untrackedSearch ? (
+                        <button
+                          type="button"
+                          aria-label={t`Clear search`}
+                          onClick={() => setUntrackedSearch("")}
+                          className="flex size-5 shrink-0 items-center justify-center rounded text-muted hover:text-foreground"
                         >
-                          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                            <span aria-hidden="true" className="inline-flex shrink-0">
-                              <ProviderIcon
-                                kind={p.id}
-                                fallbackLabel={label}
-                                className="size-4 text-foreground/80"
-                              />
-                            </span>
-                            <span className="min-w-0 truncate text-sm text-foreground">
-                              {label}
-                            </span>
+                          <X className="size-3.5" />
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {filteredUntracked.length === 0 ? (
+                    <p className="px-4 py-4 text-center text-xs text-muted">
+                      <Trans>No providers found</Trans>
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-[var(--hairline-soft)]">
+                      {filteredUntracked.map((p) => {
+                        const label = p.label;
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex min-h-[44px] items-center justify-between gap-3 px-4 py-2"
+                          >
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <span aria-hidden="true" className="inline-flex shrink-0">
+                                <ProviderIcon
+                                  kind={p.id}
+                                  fallbackLabel={label}
+                                  className="size-4 text-foreground/80"
+                                />
+                              </span>
+                              <span className="min-w-0 truncate text-sm text-foreground">
+                                {label}
+                              </span>
+                            </div>
+                            <ToggleSwitch
+                              aria-label={t`Track ${label} usage`}
+                              isSelected={false}
+                              onChange={(selected) => {
+                                if (!selected) return;
+                                const next = disabledProviders.filter((x) => x !== p.id);
+                                startTransition(() => {
+                                  setUsageSetting("disabledProviders", next);
+                                });
+                                void refreshAndMergeProviderUsage(p.id);
+                              }}
+                            />
                           </div>
-                          <ToggleSwitch
-                            aria-label={t`Track ${label} usage`}
-                            isSelected={false}
-                            onChange={(selected) => {
-                              if (!selected) return;
-                              const next = disabledProviders.filter((x) => x !== p.id);
-                              startTransition(() => {
-                                setUsageSetting("disabledProviders", next);
-                              });
-                              void refreshAndMergeProviderUsage(p.id);
-                            }}
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </Disclosure.Body>
-            </Disclosure.Content>
-          </Disclosure>
-        ) : null}
-      </section>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Disclosure.Body>
+              </Disclosure.Content>
+            </Disclosure>
+          ) : null}
+        </section>
+      </SettingsScopeSection>
     </SettingsPage>
   );
 }

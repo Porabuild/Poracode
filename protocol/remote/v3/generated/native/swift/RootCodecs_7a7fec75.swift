@@ -305,7 +305,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EHostU2DUpdateU2DInstallU2EResponse: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.host-update-install.response", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EHostU2DUpdateU2DInstallU2EResponse: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.host-update-install.response", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {

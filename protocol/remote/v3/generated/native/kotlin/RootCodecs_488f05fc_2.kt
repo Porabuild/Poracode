@@ -5,6 +5,12 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+val RemoteRootCodecs.procedureU2EGhListWorkflowRunsU2ERequest: RemoteRootCodec<ProcedureghListWorkflowRunsRequest_513dd8593f>
+    get() = RemoteRootCodec("procedure.ghListWorkflowRuns.request", serializer<ProcedureghListWorkflowRunsRequest_513dd8593f>(), schema_513dd8593f33208a)
+
+val RemoteRootCodecs.procedureU2EGhListWorkflowRunsU2EResult: RemoteRootCodec<ProcedureghListWorkflowRunsResult_bcff7a8919>
+    get() = RemoteRootCodec("procedure.ghListWorkflowRuns.result", serializer<ProcedureghListWorkflowRunsResult_bcff7a8919>(), schema_bcff7a89192b7e6a)
+
 val RemoteRootCodecs.procedureU2EGhListWorkflowsU2ERequest: RemoteRootCodec<ProcedureghListWorkflowsRequest_72429c4be5>
     get() = RemoteRootCodec("procedure.ghListWorkflows.request", serializer<ProcedureghListWorkflowsRequest_72429c4be5>(), schema_72429c4be55ff8fc)
 
@@ -227,8 +233,8 @@ val RemoteRootCodecs.procedureU2EInvokeThreadSessionActionU2ERequest: RemoteRoot
 val RemoteRootCodecs.procedureU2EInvokeThreadSessionActionU2EResult: RemoteRootCodec<ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D3U2DArguments_e6958017da>
     get() = RemoteRootCodec("procedure.invokeThreadSessionAction.result", serializer<ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D3U2DArguments_e6958017da>(), schema_e6958017dac6cd3b)
 
-val RemoteRootCodecs.procedureU2EListAcpRegistryU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199>
-    get() = RemoteRootCodec("procedure.listAcpRegistry.request", serializer<ProcedurelistAcpRegistryRequest_81055c9199>(), schema_81055c9199569630)
+val RemoteRootCodecs.procedureU2EListAcpRegistryU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199>
+    get() = RemoteRootCodec("procedure.listAcpRegistry.request", serializer<ProceduregetAvailableWindowsShellsRequest_81055c9199>(), schema_81055c9199569630)
 
 val RemoteRootCodecs.procedureU2EListAcpRegistryU2EResult: RemoteRootCodec<ProcedurelistAcpRegistryResult_9e8cac9740>
     get() = RemoteRootCodec("procedure.listAcpRegistry.result", serializer<ProcedurelistAcpRegistryResult_9e8cac9740>(), schema_9e8cac9740f0f3da)
@@ -442,9 +448,3 @@ val RemoteRootCodecs.procedureU2ESearchProjectFilesU2EResult: RemoteRootCodec<Pr
 
 val RemoteRootCodecs.procedureU2ESearchProjectTreeU2ERequest: RemoteRootCodec<ProceduresearchProjectTreeRequest_07862819eb>
     get() = RemoteRootCodec("procedure.searchProjectTree.request", serializer<ProceduresearchProjectTreeRequest_07862819eb>(), schema_07862819eb1c2071)
-
-val RemoteRootCodecs.procedureU2ESearchProjectTreeU2EResult: RemoteRootCodec<ProceduresearchProjectTreeResult_3f7d378803>
-    get() = RemoteRootCodec("procedure.searchProjectTree.result", serializer<ProceduresearchProjectTreeResult_3f7d378803>(), schema_3f7d378803511b06)
-
-val RemoteRootCodecs.procedureU2ESetAcpRegistryAgentAuthU2ERequest: RemoteRootCodec<ProceduresetAcpRegistryAgentAuthRequest_abad7b87a3>
-    get() = RemoteRootCodec("procedure.setAcpRegistryAgentAuth.request", serializer<ProceduresetAcpRegistryAgentAuthRequest_abad7b87a3>(), schema_abad7b87a3edad5d)

@@ -59,6 +59,8 @@ export const REMOTE_PROCEDURE_SPECS = {
   hexVoice: mutating(operate("desktop")),
   // Host-owned usage: collection and credentials stay on the addressed host.
   getProviderUsage: read("desktop"),
+  // Additive host-owned Windows shell inventory for remote Terminal settings.
+  getAvailableWindowsShells: read("desktop"),
   refreshProviderUsage: operate("desktop"),
   resolveLinkMetadata: read("desktop"),
   // Host CLI transcripts: paths and first prompts, so project-management scope.

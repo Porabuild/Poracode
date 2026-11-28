@@ -1,6 +1,14 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
+  static let procedureU2EGetProviderUsageU2ERequest: RemoteRootCodec<ProceduregetProviderUsageRequest_f2b9759b60> = .init(id: "procedure.getProviderUsage.request", schema: RemoteSchemas.schema_f2b9759b60404656)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EGetProviderUsageU2EResult: RemoteRootCodec<ProceduregetProviderUsageResult_bf64eabed7> = .init(id: "procedure.getProviderUsage.result", schema: RemoteSchemas.schema_bf64eabed7a187d3)
+}
+
+public extension RemoteRootCodecs {
   static let procedureU2EGetThreadFollowUpQueueU2ERequest: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d> = .init(id: "procedure.getThreadFollowUpQueue.request", schema: RemoteSchemas.schema_09b78d9c1d4c3a6b)
 }
 
@@ -438,12 +446,4 @@ public extension RemoteRootCodecs {
 
 public extension RemoteRootCodecs {
   static let procedureU2EInvokeThreadSessionActionU2EResult: RemoteRootCodec<ProcedurecontrolMcpAppRequestU2DActionU2DOptionU2D3U2DArguments_e6958017da> = .init(id: "procedure.invokeThreadSessionAction.result", schema: RemoteSchemas.schema_e6958017dac6cd3b)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EListAcpRegistryU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "procedure.listAcpRegistry.request", schema: RemoteSchemas.schema_81055c9199569630)
-}
-
-public extension RemoteRootCodecs {
-  static let procedureU2EListAcpRegistryU2EResult: RemoteRootCodec<ProcedurelistAcpRegistryResult_9e8cac9740> = .init(id: "procedure.listAcpRegistry.result", schema: RemoteSchemas.schema_9e8cac9740f0f3da)
 }

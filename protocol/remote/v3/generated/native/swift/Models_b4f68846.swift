@@ -204,13 +204,6 @@ public struct ProcedureinvokeThreadSessionActionRequest_f614b14ae0: Codable, Sen
   }
 }
 
-public struct ProcedurelistAcpRegistryRequest_81055c9199: Codable, Sendable, RemoteModelMetadata {
-  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
-  public static let fields: [RemoteFieldDescriptor] = [
-  ]
-  public static let semanticValidatorIds: [String] = []
-}
-
 public struct ProcedurelistAcpRegistryResultU2DAgentsU2DItemU2DDistributionU2DBinaryU2DValue_6cb914aa86: Codable, Sendable, RemoteModelMetadata {
   public var archive: String
   public var args: RemoteField<[ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b]> = .missing

@@ -41,6 +41,10 @@ internal val schema_dcf7bba14632f6b7: RemoteSchema by lazy {
     RemoteSchema(type = "integer", minimum = 1.0, maximum = 999.0, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_dd6c819e2d455e0f: RemoteSchema by lazy {
+    RemoteSchema(type = "string", literals = listOf(JsonPrimitive("pwsh"), JsonPrimitive("powershell"), JsonPrimitive("cmd")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_ddc83cdddf708141: RemoteSchema by lazy {
     RemoteSchema(type = "array", maxItems = 4096, items = schema_f58c7e25807a46fe, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -443,8 +447,4 @@ internal val schema_ea08f63f22aa2011: RemoteSchema by lazy {
 
 internal val schema_ea193ab85993872c: RemoteSchema by lazy {
     RemoteSchema(type = "integer", defaultValue = JsonPrimitive(5), minimum = 2.0, maximum = 120.0, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
-internal val schema_ea3d1d70c1876de4: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("account", "runtime"), properties = mapOf("account" to schema_5646cf57ff3aebe0, "runtime" to schema_080f9cc154af9e27), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

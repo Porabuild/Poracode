@@ -823,7 +823,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     !hasContent &&
     attachments.attachments.length === 0 &&
     !threadVoiceActive;
-  const followUpBehavior = useHostSetting(remoteDesktopId, "followUpBehavior");
+  const followUpBehavior = useSharedSettings((s) => s.followUpBehavior);
   const visiblePendingSteer = useDelayedPendingSteer(pendingSteer);
   const usesPendingSteerPath =
     !isConnecting && !usesTerminalPresentation && thread.status === "working";

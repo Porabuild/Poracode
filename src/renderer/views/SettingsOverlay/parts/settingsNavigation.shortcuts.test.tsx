@@ -18,15 +18,20 @@ vi.mock("@/renderer/state/agentStatusesStore", () => ({
 }));
 
 import { SIDEBAR_SHORTCUT_IDS } from "@/shared/settings";
-import { useSettingsShortcutDestinations } from "./settingsNavigation";
+import {
+  useNativeRemoteShortcutDestinations,
+  useSettingsShortcutDestinations,
+} from "./settingsNavigation";
 
 const fixture = JSON.parse(
   readFileSync("protocol/remote/v3/fixtures/client-home-shortcuts.json", "utf8"),
 ) as { core: string[]; remoteSettings: string[]; expectedIDs: string[] };
 
-describe("remote Settings shortcut catalog shared with native iOS", () => {
-  it("matches the complete remote PWA catalog with remote-environment management", () => {
-    const { result } = renderHook(useSettingsShortcutDestinations, { wrapper: I18nTestWrapper });
+describe("remote Settings shortcut catalog", () => {
+  it("keeps the native-shared catalog locked to the iOS fixture", () => {
+    const { result } = renderHook(useNativeRemoteShortcutDestinations, {
+      wrapper: I18nTestWrapper,
+    });
     const nativeSharedDestinations = result.current.filter(
       (destination) => destination.id !== "memory",
     );
@@ -38,5 +43,27 @@ describe("remote Settings shortcut catalog shared with native iOS", () => {
       ...SIDEBAR_SHORTCUT_IDS,
       ...nativeSharedDestinations.map((destination) => `settings:${destination.id}`),
     ]).toEqual(fixture.expectedIDs);
+  });
+
+  it("exposes every visible PWA Settings page in the web sidebar shortcut catalog", () => {
+    const { result } = renderHook(useSettingsShortcutDestinations, {
+      wrapper: I18nTestWrapper,
+    });
+    const ids = result.current.map((destination) => destination.id);
+    for (const section of [
+      "threads",
+      "search",
+      "shortcuts",
+      "acpRegistry",
+      "skills",
+      "mcpServers",
+      "plugins",
+      "remoteServers",
+    ]) {
+      expect(ids).toContain(section);
+    }
+    for (const desktopOnly of ["privacy", "browser", "about"]) {
+      expect(ids).not.toContain(desktopOnly);
+    }
   });
 });

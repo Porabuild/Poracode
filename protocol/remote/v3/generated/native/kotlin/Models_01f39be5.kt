@@ -226,6 +226,21 @@ enum class RoutesettingsU2DReadResponseU2DSettingsU2DFollowUpBehavior_6fcb1a55c0
 }
 
 @Serializable
+data class RoutesettingsU2DReadResponseU2DSettingsU2DHostResourceAdmission_055b174643(
+    @SerialName("maxActiveAgentSessions") val maxActiveAgentSessions: Long,
+    @SerialName("maxActiveGenerationHelpers") val maxActiveGenerationHelpers: Long,
+    @SerialName("maxActiveTerminalShells") val maxActiveTerminalShells: Long,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("maxActiveAgentSessions", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("maxActiveGenerationHelpers", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("maxActiveTerminalShells", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
 data class RoutesettingsU2DReadResponseU2DSettingsU2DInstalledPluginsU2DValue_343472a6ca(
     @SerialName("disabledMcpServerNames") val disabledMcpServerNames: List<String>,
     @SerialName("disabledSkillIds") val disabledSkillIds: List<String>,

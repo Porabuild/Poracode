@@ -1423,6 +1423,11 @@
       "scope": "session:read"
     },
     {
+      "name": "getAvailableWindowsShells",
+      "owner": "desktop",
+      "scope": "session:read"
+    },
+    {
       "name": "refreshProviderUsage",
       "owner": "desktop",
       "scope": "session:operate"

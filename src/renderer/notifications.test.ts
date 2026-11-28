@@ -18,6 +18,7 @@ const {
       notificationSound: true,
       notificationFilter: "unfocused",
       notificationStatuses: { done: true, needsAttention: true, error: true },
+      notifyL2Cli: true,
     },
   },
   toastMock: {
@@ -38,7 +39,7 @@ const {
     current: {
       view: { kind: "home" } as { kind: string; panes?: string[] },
       projects: [] as unknown[],
-      threads: [] as Array<{ id: string }>,
+      threads: [] as Array<{ id: string; threadStatusSource?: string }>,
     },
   },
 }));
@@ -142,6 +143,7 @@ describe("showUserNotification", () => {
       notificationSound: false,
       notificationFilter: "all",
       notificationStatuses: { done: true, needsAttention: true, error: true },
+      notifyL2Cli: true,
     };
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     toastMock.danger.mockClear();
@@ -217,6 +219,28 @@ describe("showUserNotification", () => {
     showUserNotification(notification({ category: "error", status: "error" }));
     expect(toastMock.danger).toHaveBeenCalledOnce();
   });
+
+  it("suppresses L2 CLI terminal_parse notifications on this client when notifyL2Cli is off", () => {
+    appState.current = {
+      view: { kind: "home" },
+      projects: [],
+      threads: [
+        { id: "cli-thread", threadStatusSource: "terminal_parse" },
+        { id: "structured-thread", threadStatusSource: "structured" },
+      ],
+    };
+    sharedSettingsState.current.notifyL2Cli = false;
+
+    showUserNotification(notification({ threadId: "cli-thread" }));
+    expect(toastMock.success).not.toHaveBeenCalled();
+
+    showUserNotification(notification({ threadId: "structured-thread" }));
+    expect(toastMock.success).toHaveBeenCalledOnce();
+
+    sharedSettingsState.current.notifyL2Cli = true;
+    showUserNotification(notification({ threadId: "cli-thread" }));
+    expect(toastMock.success).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("notification sound", () => {
@@ -226,6 +250,7 @@ describe("notification sound", () => {
       notificationSound: true,
       notificationFilter: "all",
       notificationStatuses: { done: true, needsAttention: true, error: true },
+      notifyL2Cli: true,
     };
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     toastMock.success.mockClear();
@@ -257,6 +282,7 @@ describe("showUserNotification native path", () => {
       notificationSound: false,
       notificationFilter: "unfocused",
       notificationStatuses: { done: true, needsAttention: true, error: true },
+      notifyL2Cli: true,
     };
     capabilityState.current.osNotifications = true;
     bridgeMock.remote = false;
@@ -298,6 +324,7 @@ describe("showUserNotification PWA path", () => {
       notificationSound: false,
       notificationFilter: "unfocused",
       notificationStatuses: { done: true, needsAttention: true, error: true },
+      notifyL2Cli: true,
     };
     bridgeMock.remote = true;
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
@@ -326,6 +353,20 @@ describe("showUserNotification PWA path", () => {
       switchWorkspace: true,
     });
     expect(notifications[0]!.close).toHaveBeenCalledOnce();
+  });
+
+  it("suppresses L2 CLI browser notifications in PWA when notifyL2Cli is off", () => {
+    const { notifications } = installBrowserNotification();
+    appState.current = {
+      view: { kind: "home" },
+      projects: [],
+      threads: [{ id: "thread-1", threadStatusSource: "terminal_parse" }],
+    };
+    sharedSettingsState.current.notifyL2Cli = false;
+
+    showUserNotification(notification());
+
+    expect(notifications).toHaveLength(0);
   });
 
   it("requests browser notification permission before showing the notification", async () => {

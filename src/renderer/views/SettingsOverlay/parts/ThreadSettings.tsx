@@ -3,14 +3,14 @@ import { NumberField } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { ThreadRemoveAction } from "@/shared/contracts";
 import type { FollowUpBehavior } from "@/shared/settings";
-import { isMac, isRemoteSession } from "@/renderer/bridge";
+import { isMac } from "@/renderer/bridge";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
   setConfirmThreadDelete,
   shouldConfirmThreadDelete,
 } from "@/renderer/state/threadDeletePreference";
 import { Select, ToggleSwitch } from "@/renderer/components/common";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
 import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 import { ResourceAdmissionSettings } from "./ResourceAdmissionSettings";
 import {
@@ -19,7 +19,12 @@ import {
   useLocalizedOptions,
 } from "./settingsOptions";
 
-export function ThreadSettings(props: SettingsHostTarget) {
+export interface ThreadSettingsProps extends SettingsHostTarget {
+  /** Human-readable name of the target host shown on the Host section badge. */
+  hostLabel?: string;
+}
+
+export function ThreadSettings(props: ThreadSettingsProps = {}) {
   const { t } = useLingui();
   const staleThreadUnloadMinutes = useSharedSettings((state) => state.staleThreadUnloadMinutes);
   const setStaleThreadUnloadMinutes = useSharedSettings(
@@ -35,24 +40,38 @@ export function ThreadSettings(props: SettingsHostTarget) {
   const setAutoMarkDoneOnPrMerge = useSharedSettings((state) => state.setAutoMarkDoneOnPrMerge);
   const followUpBehavior = useSharedSettings((state) => state.followUpBehavior);
   const setFollowUpBehavior = useSharedSettings((state) => state.setFollowUpBehavior);
+  const hostResourceAdmission = useSharedSettings((state) => state.hostResourceAdmission);
   const [confirmThreadDelete, setConfirmThreadDeleteState] = useState(shouldConfirmThreadDelete);
   const host = useScopedHostSettings(props);
-  // Idle unloading is a local renderer lifecycle policy. Archiving is host housekeeping.
-  const remote = isRemoteSession() || host.remote;
+
+  const staleMinutes = host.remote
+    ? host.settings?.staleThreadUnloadMinutes
+    : staleThreadUnloadMinutes;
   const archiveDays = host.remote
     ? host.settings?.autoArchiveDoneAfterDays
-    : remote
-      ? undefined
-      : autoArchiveDoneAfterDays;
-  const followUp = host.remote ? host.settings?.followUpBehavior : followUpBehavior;
+    : autoArchiveDoneAfterDays;
+  const markDoneOnMerge = host.remote
+    ? host.settings?.autoMarkDoneOnPrMerge
+    : autoMarkDoneOnPrMerge;
+  const resourceAdmission = host.remote
+    ? host.settings?.hostResourceAdmission
+    : hostResourceAdmission;
+  const hasHostThreadSettings =
+    staleMinutes !== undefined ||
+    archiveDays !== undefined ||
+    markDoneOnMerge !== undefined ||
+    resourceAdmission !== undefined;
 
   const followUpBehaviorOpts = useLocalizedOptions(followUpBehaviorOptions);
   const threadRemoveActionOpts = useLocalizedOptions(threadRemoveActionOptions);
   const followUpShortcut = isMac() ? t`Cmd+Enter` : t`Ctrl+Enter`;
 
   return (
-    <SettingsPage title={t`Threads`}>
-      {followUp !== undefined ? (
+    <SettingsPage title={t`Threads`} bodyClassName="space-y-6">
+      <SettingsScopeSection
+        title={t`This device`}
+        description={t`Saved on this app and unaffected when you switch hosts.`}
+      >
         <SettingRow
           anchorId="threads.followUpBehavior"
           title={t`Follow-up behavior`}
@@ -67,113 +86,15 @@ export function ThreadSettings(props: SettingsHostTarget) {
             aria-label={t`Follow-up behavior`}
             className="w-[160px] shrink-0"
             options={followUpBehaviorOpts}
-            value={followUp}
+            value={followUpBehavior}
             onChange={(value) => {
               startTransition(() => {
-                if (host.remote) host.update({ followUpBehavior: value as FollowUpBehavior });
-                else setFollowUpBehavior(value as FollowUpBehavior);
+                setFollowUpBehavior(value as FollowUpBehavior);
               });
             }}
           />
         </SettingRow>
-      ) : (
-        <p role="status">
-          <Trans>Settings unavailable</Trans>
-        </p>
-      )}
 
-      {!remote && (
-        <SettingRow
-          anchorId="threads.unloadIdleThreadsAfter"
-          title={t`Unload idle threads after`}
-          description={
-            <Trans>
-              Hidden resumable threads are swept every 5 minutes and unloaded after this idle age.
-            </Trans>
-          }
-        >
-          <NumberField
-            aria-label={t`Unload idle threads after (minutes)`}
-            className="w-[160px] shrink-0"
-            minValue={0}
-            step={10}
-            value={staleThreadUnloadMinutes}
-            onChange={(value) => {
-              if (value === undefined || Number.isNaN(value)) return;
-              startTransition(() => {
-                setStaleThreadUnloadMinutes(Math.max(0, Math.floor(value)));
-              });
-            }}
-          >
-            <NumberField.Group>
-              <NumberField.DecrementButton />
-              <NumberField.Input />
-              <NumberField.IncrementButton />
-            </NumberField.Group>
-          </NumberField>
-        </SettingRow>
-      )}
-
-      {archiveDays !== undefined && (
-        <SettingRow
-          anchorId="threads.autoArchiveDoneAfter"
-          title={t`Auto-archive done threads after`}
-          description={
-            <Trans>
-              Threads marked done that have not been touched for this many days are archived
-              automatically on app launch. Set to 0 to disable.
-            </Trans>
-          }
-        >
-          <NumberField
-            aria-label={t`Auto-archive done threads after (days)`}
-            className="w-[160px] shrink-0"
-            minValue={0}
-            maxValue={3650}
-            step={1}
-            value={archiveDays}
-            onChange={(value) => {
-              if (Number.isNaN(value)) return;
-              startTransition(() => {
-                const next = Math.max(0, Math.floor(value));
-                if (host.remote) host.update({ autoArchiveDoneAfterDays: next });
-                else setAutoArchiveDoneAfterDays(next);
-              });
-            }}
-          >
-            <NumberField.Group>
-              <NumberField.DecrementButton />
-              <NumberField.Input />
-              <NumberField.IncrementButton />
-            </NumberField.Group>
-          </NumberField>
-        </SettingRow>
-      )}
-
-      {!remote && (
-        <SettingRow
-          anchorId="threads.markDoneOnPrMerge"
-          title={t`Mark done when the pull request merges`}
-          description={
-            <Trans>
-              Worktree threads are marked done as soon as Poracode sees their pull request merge.
-              Threads mid-turn wait until the turn finishes.
-            </Trans>
-          }
-        >
-          <ToggleSwitch
-            aria-label={t`Mark done when the pull request merges`}
-            isSelected={autoMarkDoneOnPrMerge}
-            onChange={(selected) => {
-              startTransition(() => {
-                setAutoMarkDoneOnPrMerge(selected);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
-
-      {!remote && (
         <SettingRow
           anchorId="threads.defaultThreadRemoval"
           title={t`Default thread removal`}
@@ -191,9 +112,7 @@ export function ThreadSettings(props: SettingsHostTarget) {
             }}
           />
         </SettingRow>
-      )}
 
-      {!remote && (
         <SettingRow
           anchorId="threads.confirmThreadDelete"
           title={t`Confirm before deleting threads`}
@@ -208,12 +127,135 @@ export function ThreadSettings(props: SettingsHostTarget) {
             }}
           />
         </SettingRow>
-      )}
+      </SettingsScopeSection>
 
-      {/* Host execution-slot bounds are absent from the remote settings wire, so an
-          ordinary remote session cannot edit the paired host's policy; hide them
-          there instead of pretending a local edit reaches the host. */}
-      {!remote && <ResourceAdmissionSettings />}
+      <SettingsScopeSection
+        divided
+        title={t`Host`}
+        {...(props.hostLabel ? { badge: props.hostLabel } : {})}
+        description={t`Stored on the selected host and shared across its sessions.`}
+      >
+        {host.remote && (!host.settings || !hasHostThreadSettings) ? (
+          <p role="status" className="text-xs text-muted">
+            <Trans>Settings unavailable</Trans>
+          </p>
+        ) : (
+          <>
+            {staleMinutes !== undefined && (
+              <SettingRow
+                anchorId="threads.unloadIdleThreadsAfter"
+                title={t`Unload idle threads after`}
+                description={
+                  <Trans>
+                    Hidden resumable threads are swept every 5 minutes and unloaded after this idle
+                    age.
+                  </Trans>
+                }
+              >
+                <NumberField
+                  aria-label={t`Unload idle threads after (minutes)`}
+                  className="w-[160px] shrink-0"
+                  minValue={0}
+                  step={10}
+                  value={staleMinutes}
+                  onChange={(value) => {
+                    if (value === undefined || Number.isNaN(value)) return;
+                    const next = Math.max(0, Math.floor(value));
+                    startTransition(() => {
+                      if (host.remote) host.update({ staleThreadUnloadMinutes: next });
+                      else setStaleThreadUnloadMinutes(next);
+                    });
+                  }}
+                >
+                  <NumberField.Group>
+                    <NumberField.DecrementButton />
+                    <NumberField.Input />
+                    <NumberField.IncrementButton />
+                  </NumberField.Group>
+                </NumberField>
+              </SettingRow>
+            )}
+
+            {archiveDays !== undefined && (
+              <SettingRow
+                anchorId="threads.autoArchiveDoneAfter"
+                title={t`Auto-archive done threads after`}
+                description={
+                  <Trans>
+                    Threads marked done that have not been touched for this many days are archived
+                    automatically on app launch. Set to 0 to disable.
+                  </Trans>
+                }
+              >
+                <NumberField
+                  aria-label={t`Auto-archive done threads after (days)`}
+                  className="w-[160px] shrink-0"
+                  minValue={0}
+                  maxValue={3650}
+                  step={1}
+                  value={archiveDays}
+                  onChange={(value) => {
+                    if (Number.isNaN(value)) return;
+                    startTransition(() => {
+                      const next = Math.max(0, Math.floor(value));
+                      if (host.remote) host.update({ autoArchiveDoneAfterDays: next });
+                      else setAutoArchiveDoneAfterDays(next);
+                    });
+                  }}
+                >
+                  <NumberField.Group>
+                    <NumberField.DecrementButton />
+                    <NumberField.Input />
+                    <NumberField.IncrementButton />
+                  </NumberField.Group>
+                </NumberField>
+              </SettingRow>
+            )}
+
+            {markDoneOnMerge !== undefined && (
+              <SettingRow
+                anchorId="threads.markDoneOnPrMerge"
+                title={t`Mark done when the pull request merges`}
+                description={
+                  <Trans>
+                    Worktree threads are marked done as soon as Poracode sees their pull request
+                    merge. Threads mid-turn wait until the turn finishes.
+                  </Trans>
+                }
+              >
+                <ToggleSwitch
+                  aria-label={t`Mark done when the pull request merges`}
+                  isSelected={markDoneOnMerge}
+                  onChange={(selected) => {
+                    startTransition(() => {
+                      if (host.remote) host.update({ autoMarkDoneOnPrMerge: selected });
+                      else setAutoMarkDoneOnPrMerge(selected);
+                    });
+                  }}
+                />
+              </SettingRow>
+            )}
+
+            {resourceAdmission !== undefined && (
+              <ResourceAdmissionSettings
+                {...(host.remote
+                  ? {
+                      value: resourceAdmission,
+                      onChange: (key, next) => {
+                        host.update((current) => ({
+                          hostResourceAdmission: {
+                            ...(current.hostResourceAdmission ?? resourceAdmission),
+                            [key]: next,
+                          },
+                        }));
+                      },
+                    }
+                  : {})}
+              />
+            )}
+          </>
+        )}
+      </SettingsScopeSection>
     </SettingsPage>
   );
 }
