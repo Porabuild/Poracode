@@ -14,12 +14,8 @@ import {
 } from "@/renderer/components/providers/usageProviders";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
-import {
-  getStandaloneOwnerDesktopId,
-  useRemoteServersStore,
-} from "@/renderer/state/remoteServersStore";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
-import { useSettingsHostServer, useSettingsHostStore } from "@/renderer/state/settingsHostStore";
 import { useUsageLoginStateStore } from "@/renderer/state/usageLoginStateStore";
 import { useUsageScopeStore } from "@/renderer/state/usageScopeStore";
 import { UsageDisplaySettings } from "./UsageDisplaySettings";
@@ -33,24 +29,14 @@ const UNTRACKED_SEARCH_THRESHOLD = 6;
 
 export function UsageSettings() {
   const { t } = useLingui();
-  const remote = isRemoteSession();
   const compactLayout = useCompactLayout();
   const servers = useRemoteServersStore((state) => state.servers);
-  const settingsHost = useSettingsHostServer();
-  const hostChosen = useSettingsHostStore((state) => state.desktopId !== null);
   const requestedId = useUsageScopeStore((state) => state.desktopId);
   const setRequestedId = useUsageScopeStore((state) => state.setDesktopId);
-  // A remote client shows the host its settings are scoped to; the overlay's
-  // host bar switches it. Until the user picks one, attached Electron starts
-  // on the standalone host it attached to.
-  if (remote) {
-    const owner = hostChosen ? null : getStandaloneOwnerDesktopId();
-    const ownerServer = servers.find((server) => remoteConnectionKey(server) === owner);
-    const server = ownerServer ?? settingsHost;
-    return (
-      <HostUsageSettings connectionId={server ? remoteConnectionKey(server) : ""} selector={null} />
-    );
-  }
+  // A remote client's bridge host is its current host: it collects the usage and
+  // owns the tracking policy, so it gets the same page as the desktop's own host.
+  // The overlay's host bar switches hosts by rebinding the bridge.
+  if (isRemoteSession()) return <CurrentHostUsageSettings selector={null} />;
   // The wide layout docks the shared host bar over the page; the compact layout
   // has no room for it, so it keeps an inline row.
   const selector =
@@ -84,6 +70,11 @@ export function UsageSettings() {
   return <CurrentHostUsageSettings selector={selector} />;
 }
 
+/**
+ * The host this client's bridge talks to: the desktop's own machine, or a
+ * remote client's paired host. Tracking policy and snapshots both go through
+ * the bridge, so the page is the same in either case.
+ */
 function CurrentHostUsageSettings(props: { selector: ReactNode }) {
   const { t } = useLingui();
   const autoRefresh = useSharedSettings((s) => s.usage.autoRefresh);

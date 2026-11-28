@@ -57,7 +57,7 @@ import { SkillsSettings } from "./parts/SkillsSettings";
 import { PluginsSettings } from "./parts/PluginsSettings";
 import { CrewsSettings } from "./parts/CrewsSettings";
 import { SettingsSidebar } from "./parts/SettingsSidebar";
-import { useSettingsShortcutDestinations } from "./parts/settingsNavigation";
+import { useSettingsSectionLabel } from "./parts/settingsNavigation";
 import { MobileSettingsIndex } from "./parts/MobileSettingsIndex";
 import { WorkspacesSettings } from "./parts/WorkspacesSettings";
 import { AgentSettingsEmpty, SingleAgentSettings } from "./parts/SingleAgentSettings";
@@ -71,14 +71,24 @@ import { useSettingsHostServer, useSettingsHostStore } from "@/renderer/state/se
 type MobileSettingsScreen = "root" | "desktop" | "detail";
 type MobileSettingsParent = "main" | "root" | "desktop";
 
+// Rows of the compact "Desktop Settings" screen; a deep link into one of them
+// returns to that screen instead of the device's own settings.
 const DESKTOP_MOBILE_SECTIONS = new Set<SettingsSection>([
   "profile",
   "usage",
   "ai",
+  "skills",
   "memory",
-  "agentsGeneral",
-  "archived",
   "mcpServers",
+  "plugins",
+  "search",
+  "threads",
+  "acpRegistry",
+  "agentsGeneral",
+  "crews",
+  "import",
+  "git",
+  "archived",
 ]);
 
 const SECTION_VIEWS: Partial<Record<SettingsSection, () => ReactNode>> = {
@@ -266,7 +276,6 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const { onClose, onBack = onClose } = props;
   const { t } = useLingui();
   const compactLayout = useCompactLayout();
-  const settingsDestinations = useSettingsShortcutDestinations();
   const requestedSection = usePanelStore((s) => s.settingsSection);
   const requestedAnchor = usePanelStore((s) => s.settingsAnchor);
   const requestedMachineId = usePanelStore((s) => s.settingsMachineId);
@@ -275,6 +284,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const [activeSection, setActiveSection] = useState<SettingsSection>(
     (requestedSection as SettingsSection | null) ?? "general",
   );
+  const settingsSectionLabel = useSettingsSectionLabel(activeSection);
   // The token re-fires scrolling when the same setting is picked twice, after
   // the target section has mounted. Only this overlay owns the pending scroll.
   const [scrollTarget, setScrollTarget] = useState<{ anchor: string; token: number } | null>(
@@ -494,10 +504,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const detailTitle = (() => {
     if (activeSection === "agentsGeneral") return t`Agents`;
     if (activeSection === "remoteServers") return t`Connections`;
-    return (
-      settingsDestinations.find((destination) => destination.id === activeSection)?.label ??
-      t`Settings`
-    );
+    return settingsSectionLabel ?? t`Settings`;
   })();
   const compactTitle =
     mobileScreen === "root"
@@ -572,7 +579,10 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const scopedPageContent =
     showMobileDesktopPicker && selectedDesktop ? (
       <div className="m-machine-scoped-content relative h-full min-h-0">
-        <div key={remoteConnectionKey(selectedDesktop)} className="h-full min-h-0">
+        {/* The index page (`.m-page`) takes its height from this flex column and
+            scrolls inside it, clear of the floating host toolbar. In a block
+            wrapper it grows past the viewport and its last rows get clipped. */}
+        <div key={remoteConnectionKey(selectedDesktop)} className="flex h-full min-h-0 flex-col">
           {pageContent}
         </div>
         <MobileMachineToolbar

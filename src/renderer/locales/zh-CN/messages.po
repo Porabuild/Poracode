@@ -1758,6 +1758,7 @@ msgid "Agent profile not found."
 msgstr "未找到代理配置。"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1837,6 +1838,10 @@ msgstr "代理使用任务标签对委派的工作进行分类。手动任务路
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "本周代理完成了 {summary}"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Agents, skills, MCP, plugins, usage, and more"
+msgstr "代理、技能、MCP、插件、用量等"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 msgid "agy CLI"
@@ -5351,6 +5356,10 @@ msgstr "无法保存记忆。"
 msgid "Couldn't save the shortcut."
 msgstr "无法保存快捷键。"
 
+#: src/renderer/browser/remoteSettingsSync.ts
+msgid "Couldn't save this change on the host. Check your connection and permissions, then try again."
+msgstr "无法在主机上保存此更改。请检查连接和权限，然后重试。"
+
 #: src/renderer/state/composerDrafts/persistenceError.ts
 msgid "Couldn't save this draft on this device. Your content is still in the composer."
 msgstr "无法在此设备上保存此草稿。内容仍在输入框中。"
@@ -8017,6 +8026,10 @@ msgstr "服务器上的文件路径"
 msgid "File renamed without content changes"
 msgstr "文件已重命名，内容未更改"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "File search exclusions"
+msgstr "文件搜索排除项"
+
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "File search unavailable"
@@ -8365,6 +8378,10 @@ msgstr "关注 {0}"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "后续"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Follow-up and archive behavior"
+msgstr "后续消息与存档行为"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -9692,6 +9709,10 @@ msgstr "在 {environment} 中安装 ACP + SDK"
 msgid "Install ACP in {environment}"
 msgstr "在 {environment} 中安装 ACP"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Install agents from the ACP registry"
+msgstr "从 ACP 注册表安装代理"
+
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
 msgstr "安装和管理 OpenCode 原生插件。"
@@ -10047,6 +10068,10 @@ msgstr "在任一所选条件满足时保持系统唤醒。“工作中”包括
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
 msgstr "继续等待"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Keyboard shortcuts on this device"
+msgstr "此设备上的键盘快捷键"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Kill bash"
@@ -11570,8 +11595,6 @@ msgstr "模型用量"
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Models"
 msgstr "模型"
 
@@ -14212,6 +14235,7 @@ msgstr "plugin.json 指向此版本不支持的 Agent Plugins 版本。"
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Plugins"
@@ -17029,12 +17053,8 @@ msgid "Schedules"
 msgstr "计划"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, and archived threads on the paired desktop"
-msgstr "已配对桌面上的计划、AI、代理和已归档线程"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, crews, and Git on the paired desktop"
-msgstr "已配对桌面上的计划、AI、代理、团队和 Git"
+msgid "Schedules, agents, skills, MCP, plugins, and more"
+msgstr "计划、代理、技能、MCP、插件等"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Science & education"
@@ -17105,6 +17125,7 @@ msgstr "SDK 未安装"
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Search"
@@ -17732,6 +17753,10 @@ msgstr "共享登录的所有者"
 msgid "Shared notes across providers"
 msgstr "跨提供方共享的笔记"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Shared skills across agents"
+msgstr "跨代理共享的技能"
+
 #. placeholder {0}: owner.displayName ?? owner.id
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shares {0}"
@@ -17759,6 +17784,7 @@ msgstr "Shell 命令超时（秒）"
 msgid "Ship crew"
 msgstr "交付团队"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Shortcuts"
@@ -18195,6 +18221,10 @@ msgstr "显示在 Codex Composer 中的大小。压缩会在所选窗口的 95% 
 msgid "Skill"
 msgstr "技能"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Skill and MCP bundles"
+msgstr "技能与 MCP 组合包"
+
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Skill availability"
@@ -18243,6 +18273,7 @@ msgstr "SKILL.md 过大。"
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SkillsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -20794,6 +20825,7 @@ msgstr "线程待办事项停靠栏"
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"

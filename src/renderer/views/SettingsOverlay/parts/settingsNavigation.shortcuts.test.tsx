@@ -10,9 +10,11 @@ vi.mock("@/renderer/bridge", () => ({
 vi.mock("@/renderer/clientRuntime", () => ({
   hasClientCapability: (capability: string) => capability === "manageRemoteEnvironments",
 }));
+// No installed agents. The store holds arrays; page titles read them on remote
+// clients too, so an object here would not do.
 vi.mock("@/renderer/state/agentStatusesStore", () => ({
   useAgentStatusesStore: (selector: (state: unknown) => unknown) =>
-    selector({ agentStatuses: {}, wslAgentStatuses: {} }),
+    selector({ agentStatuses: [], wslAgentStatuses: [] }),
 }));
 
 import { SIDEBAR_SHORTCUT_IDS } from "@/shared/settings";

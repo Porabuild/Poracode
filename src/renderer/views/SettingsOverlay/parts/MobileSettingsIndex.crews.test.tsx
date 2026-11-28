@@ -37,4 +37,43 @@ describe("MobileSettingsIndex Crews entry", () => {
     fireEvent.click(screen.getByRole("button", { name: /Crews/ }));
     expect(onOpenSection).toHaveBeenCalledWith("crews");
   });
+  it("routes the host-backed Skills, Plugins, Search, Threads and registry rows", () => {
+    // These act on the host that runs the agents, so they sit with its pages.
+    const onOpenSection = vi.fn<(section: SettingsSection) => void>();
+    renderWithI18n(
+      <MobileSettingsIndex
+        screen="desktop"
+        hasDesktop
+        showArchived={false}
+        onOpenDesktop={() => {}}
+        onOpenSchedules={() => {}}
+        onOpenSection={onOpenSection}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Skills/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("skills");
+    fireEvent.click(screen.getByRole("button", { name: /^Plugins/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("plugins");
+    fireEvent.click(screen.getByRole("button", { name: /^Search/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("search");
+    fireEvent.click(screen.getByRole("button", { name: /^Threads/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("threads");
+    fireEvent.click(screen.getByRole("button", { name: /^Agent Registry/ }));
+    expect(onOpenSection).toHaveBeenLastCalledWith("acpRegistry");
+  });
+  it("keeps Shortcuts on the device page because keybindings are local to it", () => {
+    const onOpenSection = vi.fn<(section: SettingsSection) => void>();
+    renderWithI18n(
+      <MobileSettingsIndex
+        screen="device"
+        hasDesktop={true}
+        showArchived={false}
+        onOpenDesktop={() => {}}
+        onOpenSchedules={() => {}}
+        onOpenSection={onOpenSection}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Shortcuts/ }));
+    expect(onOpenSection).toHaveBeenCalledWith("shortcuts");
+  });
 });

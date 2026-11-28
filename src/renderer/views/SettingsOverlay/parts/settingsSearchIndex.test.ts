@@ -142,10 +142,39 @@ describe("searchSettings", () => {
     );
   });
 
+  it("finds the host-backed Skills, MCP, plugin and usage settings in remote sessions", () => {
+    const remote = { remoteSession: true };
+    expect(searchSettings("skills", t, remote).map((r) => r.anchor)).toContain("skills.manage");
+    expect(searchSettings("mcp", t, remote).map((r) => r.anchor)).toContain("mcpServers.manage");
+    expect(searchSettings("scope", t, remote).map((r) => r.anchor)).toContain(
+      "mcpServers.projects",
+    );
+    expect(searchSettings("plugins", t, remote).map((r) => r.anchor)).toContain(
+      "plugins.marketplace",
+    );
+    expect(searchSettings("auto", t, remote).map((r) => r.anchor)).toContain(
+      "usage.autoRefreshMinutes",
+    );
+    expect(searchSettings("follow-up", t, remote).map((r) => r.anchor)).toContain(
+      "threads.followUpBehavior",
+    );
+    // Rows that only the desktop's own machine renders stay out of reach.
+    for (const anchor of [
+      "browser.allowDataAccess",
+      "privacy.nativeCrashDumps",
+      "threads.defaultThreadRemoval",
+      "threads.unloadIdleThreadsAfter",
+    ]) {
+      expect(SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === anchor)?.desktopOnly).toBe(
+        true,
+      );
+    }
+  });
+
   it("hides desktop-only settings in remote sessions", () => {
     const anchors = searchSettings("auto", t, { remoteSession: true }).map((r) => r.anchor);
+    // The row appears on a remote client only when its host's settings carry the key.
     expect(anchors).not.toContain("threads.autoArchiveDoneAfter");
-    expect(anchors).not.toContain("usage.autoRefreshMinutes");
     expect(anchors).not.toContain("terminal.autoShowTerminalPanel");
     expect(
       searchSettings("side-by-side", t, { remoteSession: true }).map((r) => r.anchor),

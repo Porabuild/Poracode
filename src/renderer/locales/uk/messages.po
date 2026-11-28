@@ -1758,6 +1758,7 @@ msgid "Agent profile not found."
 msgstr "Профіль агента не знайдено."
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Agent Registry"
@@ -1837,6 +1838,10 @@ msgstr "Агенти класифікують делеговану роботу 
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "Agents shipped {summary} this week"
 msgstr "За тиждень агенти виконали: {summary}"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Agents, skills, MCP, plugins, usage, and more"
+msgstr "Агенти, навички, MCP, плагіни, використання й інше"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 msgid "agy CLI"
@@ -5351,6 +5356,10 @@ msgstr "Не вдалося зберегти спогад."
 msgid "Couldn't save the shortcut."
 msgstr "Не вдалося зберегти комбінацію клавіш."
 
+#: src/renderer/browser/remoteSettingsSync.ts
+msgid "Couldn't save this change on the host. Check your connection and permissions, then try again."
+msgstr "Не вдалося зберегти цю зміну на хості. Перевірте з’єднання та права доступу й повторіть спробу."
+
 #: src/renderer/state/composerDrafts/persistenceError.ts
 msgid "Couldn't save this draft on this device. Your content is still in the composer."
 msgstr "Не вдалося зберегти чернетку на цьому пристрої. Вміст залишився в полі введення."
@@ -8017,6 +8026,10 @@ msgstr "Шлях до файлу на сервері"
 msgid "File renamed without content changes"
 msgstr "Файл перейменовано без змін вмісту"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "File search exclusions"
+msgstr "Виключення при пошуку файлів"
+
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/EverythingSearchResults.tsx
 msgid "File search unavailable"
@@ -8365,6 +8378,10 @@ msgstr "Стежити за {0}"
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 msgid "follow-up"
 msgstr "продовження"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Follow-up and archive behavior"
+msgstr "Поведінка наступних повідомлень і архівування"
 
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
@@ -9692,6 +9709,10 @@ msgstr "Установити ACP + SDK у {environment}"
 msgid "Install ACP in {environment}"
 msgstr "Установити ACP у {environment}"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Install agents from the ACP registry"
+msgstr "Встановлення агентів із реєстру ACP"
+
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install and manage native OpenCode plugins."
 msgstr "Установлення й керування нативними плагінами OpenCode."
@@ -10047,6 +10068,10 @@ msgstr "Не давати системі засинати, поки викону
 #: src/renderer/components/startup/StartupRecoveryScreen.tsx
 msgid "Keep waiting"
 msgstr "Продовжити очікування"
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Keyboard shortcuts on this device"
+msgstr "Комбінації клавіш на цьому пристрої"
 
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 msgid "Kill bash"
@@ -11571,8 +11596,6 @@ msgstr "Використання моделей"
 #: src/renderer/components/common/ProviderModelMenu/parts/WindowedProviderModelList.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
 #: src/renderer/views/ProfileOverlay/parts/CostHistory.tsx
-#: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
-#: src/renderer/views/SettingsOverlay/parts/SettingsSidebar.tsx
 msgid "Models"
 msgstr "Моделі"
 
@@ -14213,6 +14236,7 @@ msgstr "plugin.json вказує версію Agent Plugins, яку ця збі�
 #: src/renderer/views/ProjectSettingsOverlay/parts/PluginsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Plugins"
@@ -16136,7 +16160,7 @@ msgstr "Відновити базову папку worktree за замовчу�
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Restore or delete"
-msgstr "Восстановить или удалить"
+msgstr "Відновити або видалити"
 
 #: src/renderer/views/SchedulesView/parts/TriagePanel.tsx
 msgid "Restore result"
@@ -17030,12 +17054,8 @@ msgid "Schedules"
 msgstr "Розклади"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, and archived threads on the paired desktop"
-msgstr "Розклади, ШІ, агенти й архівовані потоки на спареному комп’ютері"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Schedules, AI, agents, crews, and Git on the paired desktop"
-msgstr "Розклади, ШІ, агенти, команди й Git на спареному комп’ютері"
+msgid "Schedules, agents, skills, MCP, plugins, and more"
+msgstr "Розклади, агенти, навички, MCP, плагіни й інше"
 
 #: src/renderer/utils/projectIcons.ts
 msgid "Science & education"
@@ -17106,6 +17126,7 @@ msgstr "SDK не встановлено"
 #: src/renderer/views/ProjectSettingsOverlay/parts/SearchSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 msgid "Search"
@@ -17733,6 +17754,10 @@ msgstr "Власник спільного входу"
 msgid "Shared notes across providers"
 msgstr "Спільні нотатки для всіх провайдерів"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Shared skills across agents"
+msgstr "Спільні навички для всіх агентів"
+
 #. placeholder {0}: owner.displayName ?? owner.id
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Shares {0}"
@@ -17760,6 +17785,7 @@ msgstr "Таймаут команд оболонки (секунди)"
 msgid "Ship crew"
 msgstr "Команда доставки"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Shortcuts"
@@ -18196,6 +18222,10 @@ msgstr "Розміри, що показуються в полі вводу Codex
 msgid "Skill"
 msgstr "Навичка"
 
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Skill and MCP bundles"
+msgstr "Набори навичок і MCP"
+
 #: src/renderer/components/skills/SkillImportModal.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 msgid "Skill availability"
@@ -18244,6 +18274,7 @@ msgstr "Файл SKILL.md завеликий."
 #: src/renderer/views/ProjectSettingsOverlay/parts/SettingsSidebar.tsx
 #: src/renderer/views/ProjectSettingsOverlay/parts/SkillsSection.tsx
 #: src/renderer/views/ProjectSettingsOverlay/ProjectSettingsOverlay.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -20795,6 +20826,7 @@ msgstr "Панель завдань треда"
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/CollapsedThreadRail.tsx
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads"
@@ -21044,7 +21076,7 @@ msgstr "Відстежувані постачальники"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Tracking and display"
-msgstr "Отслеживание и отображение"
+msgstr "Відстеження та відображення"
 
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Transcribing voice"

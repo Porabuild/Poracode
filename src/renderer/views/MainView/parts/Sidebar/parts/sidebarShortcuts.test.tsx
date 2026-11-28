@@ -93,8 +93,12 @@ describe("settings sidebar shortcuts", () => {
     rerender(<Shortcuts all />);
     expect(screen.queryByRole("button", { name: "Remote Access" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Remote Environments" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Plugins" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Models" })).toBeInTheDocument();
+    // Host-backed pages are open to remote Settings, but the shortcut catalog is
+    // shared with the native apps and keeps its shape.
+    for (const name of ["Plugins", "Skills", "MCP Servers", "Agent Registry"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.getByRole("button", { name: "Agents · General" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Profile" })).toBeInTheDocument();
   });
 

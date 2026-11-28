@@ -368,6 +368,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Auto-archive done threads after`,
     description: msg`Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable.`,
     keywords: "auto archive done complete days cleanup launch",
+    // A remote client shows the row only when its host's settings carry the key,
+    // which search cannot test; it stays reachable from the page itself.
     desktopOnly: true,
   },
   {
@@ -682,7 +684,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Skills`,
     description: msg`Manage shared skills across global and project scopes.`,
     keywords: "skills shared agents instructions import enable disable global project provider",
-    desktopOnly: true,
   },
 
   // MCP Servers
@@ -693,7 +694,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: msg`Manage the MCP server configurations Poracode adds when starting supported agents. Workspace servers can be configured in each project's settings.`,
     keywords:
       "mcp model context protocol tools server stdio http sse workspace user built-in crossagent routing crossagents subagent delegate delegation guide instructions spawn agent model",
-    desktopOnly: true,
   },
   {
     section: "mcpServers",
@@ -701,7 +701,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Project MCP servers`,
     description: msg`Servers in a project's settings apply only to that project and override global servers with the same name. To move a global server, edit it and change its scope.`,
     keywords: "mcp project workspace scope per-project move override",
-    desktopOnly: true,
   },
 
   // Plugins
@@ -712,7 +711,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: msg`Install bundles of skills and MCP servers built for the Agent Plugins specification.`,
     keywords:
       "plugins marketplace extensions apps mcp skills bundles install computer use locked unlock dim brightness",
-    desktopOnly: true,
   },
   {
     section: "crews",
@@ -763,7 +761,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: msg`The default background refresh cadence. Providers may use a slower default unless an interval is set below. Set to 0 to turn off (manual only). The minimum interval is 2 minutes.`,
     keywords:
       "automatic update poll interval background fetch refresh frequency default per provider",
-    desktopOnly: true,
   },
   {
     section: "usage",
