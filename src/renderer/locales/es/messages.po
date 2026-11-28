@@ -2199,6 +2199,10 @@ msgstr "Se aplica a ambos modelos"
 msgid "Apply"
 msgstr "Aplicar"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Apply a translucent tint to the sidebar."
+msgstr "Aplica un tinte translúcido al panel lateral."
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "Herramienta apply_patch"
@@ -9153,6 +9157,14 @@ msgstr "Página principal"
 msgid "Hooray"
 msgstr "Hurra"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Host"
+msgstr "Host"
+
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "Host credential reference"
 msgstr "Referencia de credencial del host"
@@ -10119,8 +10131,8 @@ msgid "Language"
 msgstr "Idioma"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Language and sidebar shortcuts"
-msgstr "Idioma y accesos directos de la barra lateral"
+#~ msgid "Language and sidebar shortcuts"
+#~ msgstr "Idioma y accesos directos de la barra lateral"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -10131,6 +10143,10 @@ msgstr "Idioma de los mensajes de commit y los resúmenes de pull request genera
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Language the speech model should expect when transcribing composer dictation."
 msgstr "Idioma que debe esperar el modelo de voz al transcribir el dictado del redactor."
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Language, home scope, and shortcuts"
+msgstr "Idioma, ámbito de inicio y accesos directos"
 
 #. placeholder {0}: selected.languages.join(", ")
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -10630,6 +10646,7 @@ msgstr "Cargando…"
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Local"
 msgstr "Local"
 
@@ -16970,6 +16987,14 @@ msgstr "Fuente guardada"
 msgid "Saved messages, including archived chats"
 msgstr "Mensajes guardados, incluidos los chats archivados"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Saved on this app and unaffected when you switch hosts."
+msgstr "Se guarda en esta app y no cambia al cambiar de host."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
 msgstr "Acciones de contraseñas guardadas"
@@ -17707,6 +17732,7 @@ msgstr "La configuración aún no está disponible, por lo que no se pudieron gu
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Settings unavailable"
@@ -18869,6 +18895,14 @@ msgstr "Guardar como secreto (cifrado en reposo)"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "Almacenado en un formato de Poracode más reciente: se conserva, pero deshabilitado"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Stored on the selected host and shared across its sessions."
+msgstr "Se almacena en el host seleccionado y se comparte entre sus sesiones."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
@@ -20320,6 +20354,11 @@ msgid "This desktop"
 msgstr "Este equipo"
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "This device"
 msgstr "Este dispositivo"
 
@@ -21899,6 +21938,10 @@ msgstr "Actualiza el host remoto para usar el chat paralelo con contexto oculto.
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "Actualiza primero el servidor remoto."
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Update this host to configure Windows shells remotely."
+msgstr "Actualiza este host para configurar los shells de Windows de forma remota."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Update this host to import its sessions."

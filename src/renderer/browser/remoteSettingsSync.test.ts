@@ -9,10 +9,14 @@ import type { RemoteDesktopClient } from "@/shared/remote/client";
 const h = vi.hoisted(() => ({
   applyExternalSharedSettings: vi.fn<() => void>(),
   toastDanger: vi.fn<(message: string) => void>(),
+  localUsage: undefined as SharedSettingsInput["usage"] | undefined,
 }));
 
 vi.mock("@/renderer/state/sharedSettingsStore", () => ({
   applyExternalSharedSettings: h.applyExternalSharedSettings,
+  useSharedSettings: {
+    getState: () => ({ usage: h.localUsage }),
+  },
 }));
 // A refused push reports through a toast; keep the UI library out of these tests.
 vi.mock("@heroui/react", () => ({ toast: { danger: h.toastDanger } }));
@@ -76,38 +80,96 @@ describe("pushDesktopSettingsDiff push ordering", () => {
   beforeEach(() => {
     resetDesktopSettings();
     h.applyExternalSharedSettings.mockClear();
+    h.localUsage = undefined;
   });
 
-  it("writes display-only usage edits to the existing settings owner, preserving collection policy", async () => {
-    const usage = {
+  it("keeps usage display fields client-local while pushing host collection policy", async () => {
+    const hostUsage = {
       ...defaultSharedSettings.usage,
-      autoRefresh: false,
+      showInSidebar: true,
+      showEstimatedCost: false,
+      sidebarHiddenProviders: [],
+      collapsedProviders: [],
+      providerOrder: ["host-order"],
+      selectedRingGroups: { fixture: "host-ring" },
+      autoRefresh: true,
+      refreshIntervalMinutes: 5,
       disabledProviders: ["fixture"],
       providerRefreshIntervals: { fixture: 10 },
     };
-    const remote = { ...settings("owner"), usage };
+    h.localUsage = {
+      ...defaultSharedSettings.usage,
+      showInSidebar: false,
+      showEstimatedCost: true,
+      sidebarHiddenProviders: ["local-only"],
+      collapsedProviders: ["collapsed-local"],
+      providerOrder: ["local-order"],
+      selectedRingGroups: { fixture: "local-ring" },
+    };
+    const remote = { ...settings("owner"), usage: hostUsage };
     applyDesktopSettings(remote);
-    const next = {
-      ...remote,
+
+    // Hydrating host usage merges host collection policy with this client's display preferences.
+    expect(h.applyExternalSharedSettings).toHaveBeenLastCalledWith({
+      ...settings("owner"),
       usage: {
-        ...usage,
+        ...hostUsage,
+        showInSidebar: false,
+        showEstimatedCost: true,
+        sidebarHiddenProviders: ["local-only"],
+        collapsedProviders: ["collapsed-local"],
+        providerOrder: ["local-order"],
+        selectedRingGroups: { fixture: "local-ring" },
+      },
+    });
+
+    // Display-only edits stay on this client and never push to the host.
+    const ownerClient = {
+      updateSettings: vi.fn<RemoteDesktopClient["updateSettings"]>(),
+    };
+    pushDesktopSettingsDiff(ownerClient as unknown as RemoteDesktopClient, {
+      ...input("owner"),
+      usage: {
+        ...hostUsage,
         showInSidebar: false,
         showEstimatedCost: true,
         sidebarHiddenProviders: ["fixture"],
+        collapsedProviders: ["fixture"],
+        providerOrder: ["client-order"],
+        selectedRingGroups: { fixture: "client-ring" },
       },
-    };
-    const owner = {
-      updateSettings: vi.fn<RemoteDesktopClient["updateSettings"]>().mockResolvedValue(next),
-    };
-    pushDesktopSettingsDiff(owner as unknown as RemoteDesktopClient, {
-      ...input("owner"),
-      usage: next.usage,
     });
-    expect(owner.updateSettings).toHaveBeenCalledExactlyOnceWith({ usage: next.usage });
-    const actualUsage = owner.updateSettings.mock.calls[0]![0].usage;
+    expect(ownerClient.updateSettings).not.toHaveBeenCalled();
+
+    // Collection-policy edits push to the host while preserving the host's wire display fields.
+    const nextWireUsage = {
+      ...hostUsage,
+      autoRefresh: false,
+      refreshIntervalMinutes: 15,
+    };
+    ownerClient.updateSettings.mockResolvedValue({ ...remote, usage: nextWireUsage });
+    pushDesktopSettingsDiff(ownerClient as unknown as RemoteDesktopClient, {
+      ...input("owner"),
+      usage: {
+        ...hostUsage,
+        showInSidebar: false,
+        showEstimatedCost: true,
+        sidebarHiddenProviders: ["fixture"],
+        collapsedProviders: ["fixture"],
+        providerOrder: ["client-order"],
+        selectedRingGroups: { fixture: "client-ring" },
+        autoRefresh: false,
+        refreshIntervalMinutes: 15,
+      },
+    });
+    expect(ownerClient.updateSettings).toHaveBeenCalledExactlyOnceWith({ usage: nextWireUsage });
+    const actualUsage = ownerClient.updateSettings.mock.calls[0]![0].usage;
     expect(actualUsage?.autoRefresh).toBe(false);
-    expect(actualUsage?.disabledProviders).toEqual(["fixture"]);
-    expect(actualUsage?.providerRefreshIntervals).toEqual({ fixture: 10 });
+    expect(actualUsage?.refreshIntervalMinutes).toBe(15);
+    expect(actualUsage?.showInSidebar).toBe(true);
+    expect(actualUsage?.showEstimatedCost).toBe(false);
+    expect(actualUsage?.providerOrder).toEqual(["host-order"]);
+    expect(actualUsage?.selectedRingGroups).toEqual({ fixture: "host-ring" });
     await flush();
   });
 
@@ -149,9 +211,63 @@ describe("pushDesktopSettingsDiff push ordering", () => {
       searchExclude: { "**/generated": true },
       crossagentPausedProviders: ["example"],
       crossagentHiddenModels: { example: ["mini"] },
+      autoMarkDoneOnPrMerge: false,
+      staleThreadUnloadMinutes: 30,
+      hostResourceAdmission: {
+        maxActiveAgentSessions: 4,
+        maxActiveTerminalShells: 2,
+        maxActiveGenerationHelpers: 1,
+      },
+      windowsShellPath: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      windowsInternalShellPath: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      windowsShellArguments: "-NoProfile",
     } as SharedSettingsInput);
 
     expect(client.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("hydrates and forwards additive host lifecycle, admission, and Windows shell settings when advertised", async () => {
+    const initial = {
+      ...settings("v0"),
+      autoMarkDoneOnPrMerge: true,
+      staleThreadUnloadMinutes: 60,
+      hostResourceAdmission: {
+        maxActiveAgentSessions: 0,
+        maxActiveTerminalShells: 0,
+        maxActiveGenerationHelpers: 0,
+      },
+      windowsShellPath: "auto",
+      windowsInternalShellPath: "auto",
+      windowsShellArguments: "",
+    } as RemoteSettings;
+    applyDesktopSettings(initial);
+    expect(h.applyExternalSharedSettings).toHaveBeenCalledWith(initial);
+
+    const nextPatch = {
+      autoMarkDoneOnPrMerge: false,
+      staleThreadUnloadMinutes: 45,
+      hostResourceAdmission: {
+        maxActiveAgentSessions: 6,
+        maxActiveTerminalShells: 3,
+        maxActiveGenerationHelpers: 2,
+      },
+      windowsShellPath: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      windowsInternalShellPath: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      windowsShellArguments: "-NoProfile",
+    };
+    const committed = { ...initial, ...nextPatch } as RemoteSettings;
+    const updateSettings = vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>(
+      async () => committed,
+    );
+    const client = { updateSettings } as unknown as RemoteDesktopClient;
+
+    pushDesktopSettingsDiff(client, {
+      ...input("v0"),
+      ...nextPatch,
+    } as SharedSettingsInput);
+    await flush();
+
+    expect(updateSettings).toHaveBeenCalledWith(nextPatch);
   });
 
   it("does not push crews to a host that omitted the additive field", () => {
@@ -254,20 +370,24 @@ describe("pushDesktopSettingsDiff push ordering", () => {
     expect(updateSettings).toHaveBeenCalledWith({ installedPlugins });
   });
 
-  it("forwards follow-up behavior changes to the desktop", async () => {
-    applyDesktopSettings({ ...settings("v0"), followUpBehavior: "steer" } as RemoteSettings);
-    const updateSettings = vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>(
-      async () => ({ ...settings("v0"), followUpBehavior: "queue" }) as RemoteSettings,
-    );
+  it("keeps follow-up behavior and Create PR mode client-local instead of syncing across hosts", () => {
+    applyDesktopSettings({
+      ...settings("v0"),
+      followUpBehavior: "steer",
+      prCreateMode: "dialog",
+    } as RemoteSettings);
+    expect(h.applyExternalSharedSettings).toHaveBeenLastCalledWith(settings("v0"));
+
+    const updateSettings = vi.fn<(patch: RemoteSettingsPatch) => Promise<RemoteSettings>>();
     const client = { updateSettings } as unknown as RemoteDesktopClient;
 
     pushDesktopSettingsDiff(client, {
       ...input("v0"),
       followUpBehavior: "queue",
+      prCreateMode: "auto",
     } as SharedSettingsInput);
-    await flush();
 
-    expect(updateSettings).toHaveBeenCalledWith({ followUpBehavior: "queue" });
+    expect(updateSettings).not.toHaveBeenCalled();
   });
 
   it("forwards a persistent composer MCP toggle change to the desktop", async () => {
@@ -434,6 +554,7 @@ describe("paired-host edits on the bridge host", () => {
   beforeEach(() => {
     resetDesktopSettings();
     h.applyExternalSharedSettings.mockClear();
+    h.localUsage = undefined;
   });
 
   it("keeps a paired-host edit when later store edits push again", async () => {
@@ -463,12 +584,12 @@ describe("paired-host edits on the bridge host", () => {
     await flush();
 
     // The next store edit carries only itself, never the pre-edit search value.
-    const withCost = { ...usage, showEstimatedCost: true };
+    const withInterval = { ...usage, refreshIntervalMinutes: 15 };
     pushDesktopSettingsDiff(
       client,
-      store({ searchUseIgnoreFiles: false, installedPlugins, usage: withCost }),
+      store({ searchUseIgnoreFiles: false, installedPlugins, usage: withInterval }),
     );
-    expect(client.updateSettings).toHaveBeenLastCalledWith({ usage: withCost });
+    expect(client.updateSettings).toHaveBeenLastCalledWith({ usage: withInterval });
   });
 
   it("mirrors only the keys the edit changed and the host defines", () => {
@@ -541,13 +662,13 @@ describe("paired-host edits on the bridge host", () => {
       client,
       store({ searchUseIgnoreFiles: false, installedPlugins, usage }),
     );
-    const withCost = { ...usage, showEstimatedCost: true };
+    const withInterval = { ...usage, refreshIntervalMinutes: 15 };
     pushDesktopSettingsDiff(
       client,
-      store({ searchUseIgnoreFiles: false, installedPlugins, usage: withCost }),
+      store({ searchUseIgnoreFiles: false, installedPlugins, usage: withInterval }),
     );
     expect(client.updateSettings).toHaveBeenNthCalledWith(1, { installedPlugins });
-    expect(client.updateSettings).toHaveBeenNthCalledWith(2, { usage: withCost });
+    expect(client.updateSettings).toHaveBeenNthCalledWith(2, { usage: withInterval });
   });
 
   it("drops a host read issued before a paired write confirmed newer truth", async () => {
@@ -579,10 +700,10 @@ describe("paired-host edits on the bridge host", () => {
     // So a later store edit carries only itself.
     pushDesktopSettingsDiff(
       client,
-      store({ searchUseIgnoreFiles: false, usage: { ...usage, showEstimatedCost: true } }),
+      store({ searchUseIgnoreFiles: false, usage: { ...usage, refreshIntervalMinutes: 15 } }),
     );
     expect(client.updateSettings).toHaveBeenCalledExactlyOnceWith({
-      usage: { ...usage, showEstimatedCost: true },
+      usage: { ...usage, refreshIntervalMinutes: 15 },
     });
   });
 
@@ -635,6 +756,7 @@ describe("a refused push", () => {
     resetDesktopSettings();
     h.applyExternalSharedSettings.mockClear();
     h.toastDanger.mockClear();
+    h.localUsage = undefined;
   });
 
   it("tells the user and returns the store to the host's truth", async () => {
@@ -649,7 +771,7 @@ describe("a refused push", () => {
 
     pushDesktopSettingsDiff(
       client,
-      store({ searchUseIgnoreFiles: false, usage: edited({ showEstimatedCost: true }) }),
+      store({ searchUseIgnoreFiles: false, usage: edited({ refreshIntervalMinutes: 15 }) }),
     );
     await flush();
     await flush();
@@ -678,7 +800,7 @@ describe("a refused push", () => {
     pushDesktopSettingsDiff(client, store({ usage: edited({ autoRefresh: false }) }));
     pushDesktopSettingsDiff(
       client,
-      store({ usage: edited({ autoRefresh: false, showEstimatedCost: true }) }),
+      store({ usage: edited({ autoRefresh: false, refreshIntervalMinutes: 15 }) }),
     );
     first.reject(new Error("network blip"));
     await flush();
@@ -703,7 +825,7 @@ describe("a refused push", () => {
     // Nothing replaced the invalidated snapshot, so a later edit is not sent.
     pushDesktopSettingsDiff(
       client,
-      store({ usage: edited({ autoRefresh: false, showEstimatedCost: true }) }),
+      store({ usage: edited({ autoRefresh: false, refreshIntervalMinutes: 15 }) }),
     );
     expect(client.updateSettings).toHaveBeenCalledTimes(1);
   });

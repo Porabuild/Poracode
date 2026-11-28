@@ -53,6 +53,13 @@ vi.mock("@dnd-kit/react/sortable", () => ({
 }));
 vi.mock("./SettingsForm", () => ({
   SettingRow: (props: { children: ReactNode }) => <div>{props.children}</div>,
+  SettingsScopeSection: (props: { title?: ReactNode; badge?: string; children?: ReactNode }) => (
+    <section>
+      <h2>{props.title}</h2>
+      {props.badge ? <span>{props.badge}</span> : null}
+      {props.children}
+    </section>
+  ),
   SettingsPage: (props: { children: ReactNode; actions: ReactNode }) => (
     <div>
       {props.actions}

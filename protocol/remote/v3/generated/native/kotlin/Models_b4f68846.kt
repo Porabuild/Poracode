@@ -181,14 +181,6 @@ data class ProcedureinvokeThreadSessionActionRequest_f614b14ae0(
 }
 
 @Serializable
-class ProcedurelistAcpRegistryRequest_81055c9199 {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-        ), listOf())
-    }
-}
-
-@Serializable
 data class ProcedurelistAcpRegistryResultU2DAgentsU2DItemU2DDistributionU2DBinaryU2DValue_6cb914aa86(
     @SerialName("archive") val archive: String,
     @SerialName("args") val args: RemoteField<List<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b>> = RemoteField.Missing,

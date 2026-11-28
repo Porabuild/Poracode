@@ -2199,6 +2199,10 @@ msgstr "Застосовується до обох моделей"
 msgid "Apply"
 msgstr "Застосувати"
 
+#: src/renderer/views/SettingsOverlay/parts/AppearanceSettings.tsx
+msgid "Apply a translucent tint to the sidebar."
+msgstr "Застосовує напівпрозорий відтінок до бічної панелі."
+
 #: src/renderer/components/providers/deepseek/DeepSeekAdvancedSettings.tsx
 msgid "Apply patch tool"
 msgstr "Інструмент apply_patch"
@@ -9153,6 +9157,14 @@ msgstr "Домашня сторінка"
 msgid "Hooray"
 msgstr "Ура"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Host"
+msgstr "Хост"
+
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "Host credential reference"
 msgstr "Посилання на облікові дані хоста"
@@ -10119,8 +10131,8 @@ msgid "Language"
 msgstr "Мова"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-msgid "Language and sidebar shortcuts"
-msgstr "Мова та ярлики бічної панелі"
+#~ msgid "Language and sidebar shortcuts"
+#~ msgstr "Мова та ярлики бічної панелі"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -10131,6 +10143,10 @@ msgstr "Мова для згенерованих ШІ повідомлень к�
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Language the speech model should expect when transcribing composer dictation."
 msgstr "Мова, яку модель розпізнавання мовлення має очікувати під час транскрибування диктування в полі вводу."
+
+#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
+msgid "Language, home scope, and shortcuts"
+msgstr "Мова, домашня область і ярлики"
 
 #. placeholder {0}: selected.languages.join(", ")
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -10630,6 +10646,7 @@ msgstr "Завантаження…"
 #: src/renderer/utils/machineLabels.ts
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "Local"
 msgstr "Локальний"
 
@@ -16970,6 +16987,14 @@ msgstr "Збережений шрифт"
 msgid "Saved messages, including archived chats"
 msgstr "Збережені повідомлення, зокрема архівні чати"
 
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Saved on this app and unaffected when you switch hosts."
+msgstr "Зберігається в цьому застосунку і не змінюється під час перемикання хостів."
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserPasswordRow.tsx
 msgid "Saved password actions"
 msgstr "Дії зі збереженим паролем"
@@ -17707,6 +17732,7 @@ msgstr "Налаштування ще недоступні, тому не вда
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SearchSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/WorktreeSettings.tsx
 msgid "Settings unavailable"
@@ -18869,6 +18895,14 @@ msgstr "Зберігати як секрет (зашифровано на дис
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Stored in a newer Poracode format — kept, but disabled"
 msgstr "Збережено в новішому форматі Poracode — збережено, але вимкнено"
+
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
+msgid "Stored on the selected host and shared across its sessions."
+msgstr "Зберігається на вибраному хості та діє для всіх його сесій."
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Stored on this device; the desktop keeps its own values."
@@ -20320,6 +20354,11 @@ msgid "This desktop"
 msgstr "Цей комп'ютер"
 
 #: src/renderer/views/ProfileOverlay/parts/ProfileHeader.tsx
+#: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/HostUsageSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
+#: src/renderer/views/SettingsOverlay/parts/UsageSettings.tsx
 msgid "This device"
 msgstr "Цей пристрій"
 
@@ -21899,6 +21938,10 @@ msgstr "Оновіть віддалений хост, щоб використо�
 #: src/renderer/views/SettingsOverlay/parts/PluginsSettings.tsx
 msgid "Update the remote server first."
 msgstr "Спочатку оновіть віддалений сервер."
+
+#: src/renderer/views/SettingsOverlay/parts/TerminalSettings.tsx
+msgid "Update this host to configure Windows shells remotely."
+msgstr "Оновіть цей хост, щоб налаштовувати оболонки Windows віддалено."
 
 #: src/renderer/components/sessionImport/ImportSessionsPanel.tsx
 msgid "Update this host to import its sessions."

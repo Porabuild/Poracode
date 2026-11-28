@@ -143,7 +143,7 @@ import type {
   WriteTerminalPayload,
 } from "../../contracts";
 import type { CrossagentRoutingState } from "../../crossagentRanking";
-import type { AvailableWindowsShell } from "../../settings";
+import { availableWindowsShellListSchema, type AvailableWindowsShell } from "../../settings";
 import {
   hostResourceAdmissionStatusSchema,
   type HostResourceAdmissionStatus,
@@ -408,6 +408,7 @@ export const threadProcedures = {
   getAvailableWindowsShells: defineNoArgProcedure<AvailableWindowsShell[], "supervisor">(
     "getAvailableWindowsShells",
     "supervisor",
+    availableWindowsShellListSchema,
   ),
   startThread: definePayloadProcedure<StartThreadPayload, StartThreadResult, "supervisor">(
     "startThread",

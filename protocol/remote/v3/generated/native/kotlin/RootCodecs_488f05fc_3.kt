@@ -5,6 +5,12 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+val RemoteRootCodecs.procedureU2ESearchProjectTreeU2EResult: RemoteRootCodec<ProceduresearchProjectTreeResult_3f7d378803>
+    get() = RemoteRootCodec("procedure.searchProjectTree.result", serializer<ProceduresearchProjectTreeResult_3f7d378803>(), schema_3f7d378803511b06)
+
+val RemoteRootCodecs.procedureU2ESetAcpRegistryAgentAuthU2ERequest: RemoteRootCodec<ProceduresetAcpRegistryAgentAuthRequest_abad7b87a3>
+    get() = RemoteRootCodec("procedure.setAcpRegistryAgentAuth.request", serializer<ProceduresetAcpRegistryAgentAuthRequest_abad7b87a3>(), schema_abad7b87a3edad5d)
+
 val RemoteRootCodecs.procedureU2ESetAcpRegistryAgentAuthU2EResult: RemoteRootCodec<ProcedureinstallAcpRegistryAgentResult_4e9b40f602>
     get() = RemoteRootCodec("procedure.setAcpRegistryAgentAuth.result", serializer<ProcedureinstallAcpRegistryAgentResult_4e9b40f602>(), schema_4e9b40f6024250fb)
 
@@ -431,8 +437,8 @@ val RemoteRootCodecs.routeU2EHostU2DDescribeU2EResponse: RemoteRootCodec<Routeho
 val RemoteRootCodecs.routeU2EHostU2DUpdateU2DCheckU2EResponse: RemoteRootCodec<RoutehostU2DUpdateU2DCheckResponse_5f2c2d7fde>
     get() = RemoteRootCodec("route.host-update-check.response", serializer<RoutehostU2DUpdateU2DCheckResponse_5f2c2d7fde>(), schema_5f2c2d7fde6a3eb1)
 
-val RemoteRootCodecs.routeU2EHostU2DUpdateU2DInstallU2EResponse: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199>
-    get() = RemoteRootCodec("route.host-update-install.response", serializer<ProcedurelistAcpRegistryRequest_81055c9199>(), schema_81055c9199569630)
+val RemoteRootCodecs.routeU2EHostU2DUpdateU2DInstallU2EResponse: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199>
+    get() = RemoteRootCodec("route.host-update-install.response", serializer<ProceduregetAvailableWindowsShellsRequest_81055c9199>(), schema_81055c9199569630)
 
 val RemoteRootCodecs.routeU2EHostU2DUpdateU2EResponse: RemoteRootCodec<RoutehostU2DUpdateU2DCheckResponse_5f2c2d7fde>
     get() = RemoteRootCodec("route.host-update.response", serializer<RoutehostU2DUpdateU2DCheckResponse_5f2c2d7fde>(), schema_5f2c2d7fde6a3eb1)
@@ -442,9 +448,3 @@ val RemoteRootCodecs.routeU2ELocalU2DImageU2DTicketU2ERequest: RemoteRootCodec<R
 
 val RemoteRootCodecs.routeU2ELocalU2DImageU2DTicketU2EResponse: RemoteRootCodec<RouteenvironmentU2DWebsocketU2DTicketResponse_b9dfb5a053>
     get() = RemoteRootCodec("route.local-image-ticket.response", serializer<RouteenvironmentU2DWebsocketU2DTicketResponse_b9dfb5a053>(), schema_b9dfb5a053707da9)
-
-val RemoteRootCodecs.routeU2ELocalU2DImageU2EQuery: RemoteRootCodec<RoutelocalU2DImageQuery_e788b86a30>
-    get() = RemoteRootCodec("route.local-image.query", serializer<RoutelocalU2DImageQuery_e788b86a30>(), schema_e788b86a30c28e0d)
-
-val RemoteRootCodecs.routeU2EMcpU2DSettingsU2DCommandU2ERequest: RemoteRootCodec<RoutemcpU2DSettingsU2DCommandRequest_f92ad486ec>
-    get() = RemoteRootCodec("route.mcp-settings-command.request", serializer<RoutemcpU2DSettingsU2DCommandRequest_f92ad486ec>(), schema_f92ad486eceff5e1)

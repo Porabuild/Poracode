@@ -61,14 +61,17 @@ import {
 
 export const WINDOWS_SHELL_AUTO = "auto";
 export const WINDOWS_SHELL_ARGUMENTS_MAX = 8_192;
-export type WindowsShellKind = "pwsh" | "powershell" | "cmd";
+export const windowsShellKindSchema = z.enum(["pwsh", "powershell", "cmd"]);
+export type WindowsShellKind = z.infer<typeof windowsShellKindSchema>;
 
-export interface AvailableWindowsShell {
-  path: string;
-  kind: WindowsShellKind;
+export const availableWindowsShellSchema = z.object({
+  path: z.string().min(1),
+  kind: windowsShellKindSchema,
   /** Product/folder version when known, e.g. "7.2" or "7.6.1". */
-  version?: string;
-}
+  version: z.string().optional(),
+});
+export type AvailableWindowsShell = z.infer<typeof availableWindowsShellSchema>;
+export const availableWindowsShellListSchema = z.array(availableWindowsShellSchema);
 
 const modelPickerEntrySchema = z.object({
   agentKind: z.string().min(1),

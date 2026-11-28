@@ -15,6 +15,7 @@ import { useFindFocusStore } from "@/renderer/state/findFocusStore";
 import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
 import { useSelectedMachine } from "@/renderer/state/machines";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import {
   overlaySidebarColumnClass,
   overlaySidebarSurfaceClass,
@@ -143,6 +144,10 @@ export function SettingsSidebar(props: {
   // and plugins act on the paired host. Only the pages that change the desktop
   // machine itself stay hidden (see DESKTOP_ONLY_SECTIONS).
   const remoteSession = isRemoteSession();
+  const hasRemoteWindowsHost = useRemoteServersStore((state) =>
+    state.servers.some((server) => server.platform === "win32"),
+  );
+  const hasWindowsHost = (!remoteSession && isWindows()) || hasRemoteWindowsHost;
 
   const openAgents = () => {
     if (isAgentsActive) {
@@ -200,7 +205,9 @@ export function SettingsSidebar(props: {
       : group.sections,
   );
   const settingMatches =
-    query === "" ? [] : searchSettings(query, t, { devMode, remoteSession, windows: isWindows() });
+    query === ""
+      ? []
+      : searchSettings(query, t, { devMode, remoteSession, windows: hasWindowsHost });
   const matchesBySection = new Map<string, typeof settingMatches>();
   for (const match of settingMatches) {
     const list = matchesBySection.get(match.section) ?? [];

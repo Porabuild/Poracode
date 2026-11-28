@@ -87,11 +87,12 @@ describe("AppProvider", () => {
     expect(screen.getByText("provider works")).toBeInTheDocument();
   });
 
-  it("uses faux sidebar glass by default in the browser", async () => {
+  it("respects sidebarTranslucency for faux sidebar glass in the browser", async () => {
     runtime.browser = true;
     runtime.remote = true;
+    settingsState.sidebarTranslucency = true;
 
-    render(
+    const { rerender } = render(
       <AppProvider contentReady>
         <span />
       </AppProvider>,
@@ -99,6 +100,18 @@ describe("AppProvider", () => {
 
     await waitFor(() => {
       expect(document.documentElement.dataset.sidebarGlass).toBe("on");
+      expect(document.documentElement.dataset.nativeMaterial).toBe("off");
+    });
+
+    settingsState.sidebarTranslucency = false;
+    rerender(
+      <AppProvider contentReady>
+        <span />
+      </AppProvider>,
+    );
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.sidebarGlass).toBe("off");
       expect(document.documentElement.dataset.nativeMaterial).toBe("off");
     });
   });

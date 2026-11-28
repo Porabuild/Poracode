@@ -7,34 +7,29 @@ import { SettingRow } from "./SettingsForm";
 
 type ResourceLimitKey = keyof HostResourceAdmissionSettings;
 
+export interface ResourceAdmissionSettingsProps {
+  /** Override values when editing a paired/remote host's policy. */
+  value?: HostResourceAdmissionSettings;
+  /** Override setter when editing a paired/remote host's policy. */
+  onChange?: (key: ResourceLimitKey, value: number) => void;
+}
+
 /**
- * Host execution-slot bounds enforced by this device's supervisor runtime.
+ * Host execution-slot bounds enforced by the target host's supervisor runtime.
  *
  * The three values bound supervisor-owned logical execution slots (agent
  * sessions, terminal shells, short-lived generation helpers) — they are not
  * OS process counts, provider descendants, or memory (RSS) limits. `0` stays
  * explicitly unlimited/transitional until a measured release policy exists, so
  * the rows never present a number as a validated protective default.
- *
- * Ownership: these fields are written to this host's settings document by its
- * settings authority. They are deliberately absent from the remote settings
- * wire, so callers must hide this section for ordinary remote sessions (the
- * paired host would ignore the write) — see ThreadSettings.
  */
-export function ResourceAdmissionSettings() {
+export function ResourceAdmissionSettings(props: ResourceAdmissionSettingsProps = {}) {
   const { t } = useLingui();
-  const maxActiveAgentSessions = useSharedSettings(
-    (state) => state.hostResourceAdmission.maxActiveAgentSessions,
-  );
-  const maxActiveTerminalShells = useSharedSettings(
-    (state) => state.hostResourceAdmission.maxActiveTerminalShells,
-  );
-  const maxActiveGenerationHelpers = useSharedSettings(
-    (state) => state.hostResourceAdmission.maxActiveGenerationHelpers,
-  );
+  const localValue = useSharedSettings((state) => state.hostResourceAdmission);
   const setHostResourceAdmissionSetting = useSharedSettings(
     (state) => state.setHostResourceAdmissionSetting,
   );
+  const activeValue = props.value ?? localValue;
 
   const commitLimit = (key: ResourceLimitKey, value: number | undefined) => {
     // Nonnegative safe integers only; the shared schema has no ceiling, so no
@@ -42,7 +37,8 @@ export function ResourceAdmissionSettings() {
     // committed value untouched.
     if (value === undefined || !Number.isSafeInteger(value) || value < 0) return;
     startTransition(() => {
-      setHostResourceAdmissionSetting(key, value);
+      if (props.onChange) props.onChange(key, value);
+      else setHostResourceAdmissionSetting(key, value);
     });
   };
 
@@ -64,7 +60,7 @@ export function ResourceAdmissionSettings() {
           minValue={0}
           maxValue={Number.MAX_SAFE_INTEGER}
           step={1}
-          value={maxActiveAgentSessions}
+          value={activeValue.maxActiveAgentSessions}
           onChange={(value) => commitLimit("maxActiveAgentSessions", value)}
         >
           <NumberField.Group>
@@ -91,7 +87,7 @@ export function ResourceAdmissionSettings() {
           minValue={0}
           maxValue={Number.MAX_SAFE_INTEGER}
           step={1}
-          value={maxActiveTerminalShells}
+          value={activeValue.maxActiveTerminalShells}
           onChange={(value) => commitLimit("maxActiveTerminalShells", value)}
         >
           <NumberField.Group>
@@ -119,7 +115,7 @@ export function ResourceAdmissionSettings() {
           minValue={0}
           maxValue={Number.MAX_SAFE_INTEGER}
           step={1}
-          value={maxActiveGenerationHelpers}
+          value={activeValue.maxActiveGenerationHelpers}
           onChange={(value) => commitLimit("maxActiveGenerationHelpers", value)}
         >
           <NumberField.Group>

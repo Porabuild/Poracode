@@ -121,15 +121,15 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_ab483eb42e> = .init(id: "route.settings-read.response", schema: RemoteSchemas.schema_ab483eb42e0dc222)
+  static let routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_af9b443eb5> = .init(id: "route.settings-read.response", schema: RemoteSchemas.schema_af9b443eb5dde4b0)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DWriteU2ERequest: RemoteRootCodec<RoutesettingsU2DWriteRequest_292a46aa73> = .init(id: "route.settings-write.request", schema: RemoteSchemas.schema_292a46aa733cc748)
+  static let routeU2ESettingsU2DWriteU2ERequest: RemoteRootCodec<RoutesettingsU2DWriteRequest_3e79ad5941> = .init(id: "route.settings-write.request", schema: RemoteSchemas.schema_3e79ad59412aa10b)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DWriteU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_ab483eb42e> = .init(id: "route.settings-write.response", schema: RemoteSchemas.schema_ab483eb42e0dc222)
+  static let routeU2ESettingsU2DWriteU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_af9b443eb5> = .init(id: "route.settings-write.response", schema: RemoteSchemas.schema_af9b443eb5dde4b0)
 }
 
 public extension RemoteRootCodecs {
@@ -145,7 +145,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ETerminalU2DCloseU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.terminal-close.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2ETerminalU2DCloseU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.terminal-close.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -213,7 +213,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DCloseU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.thread-close.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EThreadU2DCloseU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.thread-close.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -305,7 +305,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DInterruptU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.thread-interrupt.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EThreadU2DInterruptU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.thread-interrupt.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -401,7 +401,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DSteerU2DClearU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.thread-steer-clear.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EThreadU2DSteerU2DClearU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.thread-steer-clear.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {

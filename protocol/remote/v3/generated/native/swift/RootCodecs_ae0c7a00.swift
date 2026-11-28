@@ -1,6 +1,14 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
+  static let procedureU2EListAcpRegistryU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "procedure.listAcpRegistry.request", schema: RemoteSchemas.schema_81055c9199569630)
+}
+
+public extension RemoteRootCodecs {
+  static let procedureU2EListAcpRegistryU2EResult: RemoteRootCodec<ProcedurelistAcpRegistryResult_9e8cac9740> = .init(id: "procedure.listAcpRegistry.result", schema: RemoteSchemas.schema_9e8cac9740f0f3da)
+}
+
+public extension RemoteRootCodecs {
   static let procedureU2EListFileCheckpointsU2ERequest: RemoteRootCodec<ProcedurelistFileCheckpointsRequest_0f602da97f> = .init(id: "procedure.listFileCheckpoints.request", schema: RemoteSchemas.schema_0f602da97fc0ccdf)
 }
 
@@ -438,12 +446,4 @@ public extension RemoteRootCodecs {
 
 public extension RemoteRootCodecs {
   static let routeU2EBrowserU2DCommandU2EResponse: RemoteRootCodec<RoutebrowserU2DCommandResponse_1b7f16955d> = .init(id: "route.browser-command.response", schema: RemoteSchemas.schema_1b7f16955dbf0b33)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EBrowserU2DStateU2EResponse: RemoteRootCodec<RoutebrowserU2DCommandResponse_1b7f16955d> = .init(id: "route.browser-state.response", schema: RemoteSchemas.schema_1b7f16955dbf0b33)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2ECatalogU2DMembershipU2ERequest: RemoteRootCodec<RoutecatalogU2DMembershipRequest_2b8805d864> = .init(id: "route.catalog-membership.request", schema: RemoteSchemas.schema_2b8805d864582a03)
 }

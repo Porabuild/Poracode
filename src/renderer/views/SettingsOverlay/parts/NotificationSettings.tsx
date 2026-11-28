@@ -104,8 +104,6 @@ export function NotificationSettings() {
   const setNotificationStatuses = useSharedSettings((s) => s.setNotificationStatuses);
   const notifyL2Cli = useSharedSettings((s) => s.notifyL2Cli);
   const setNotifyL2Cli = useSharedSettings((s) => s.setNotifyL2Cli);
-  // Remote sessions notify on this device; the L2 CLI nuance is desktop-only
-  // and the browser permission row is PWA-only.
   const remote = isRemoteSession();
 
   const filterOpts = useLocalizedOptions(filterOptions);
@@ -254,29 +252,27 @@ export function NotificationSettings() {
           </div>
         </div>
 
-        {!remote && (
-          <SettingRow
-            anchorId="notifications.notifyL2Cli"
-            className="pt-2"
-            title={t`Notify for L2 CLI threads`}
-            description={
-              <Trans>
-                When off, suppress notifications from terminal threads whose status comes from the
-                OSC fallback (no CLI hook plugin).
-              </Trans>
-            }
-          >
-            <ToggleSwitch
-              aria-label={t`Notify for L2 CLI threads`}
-              isSelected={notifyL2Cli}
-              onChange={(selected) => {
-                startTransition(() => {
-                  setNotifyL2Cli(selected);
-                });
-              }}
-            />
-          </SettingRow>
-        )}
+        <SettingRow
+          anchorId="notifications.notifyL2Cli"
+          className="pt-2"
+          title={t`Notify for L2 CLI threads`}
+          description={
+            <Trans>
+              When off, suppress notifications from terminal threads whose status comes from the OSC
+              fallback (no CLI hook plugin).
+            </Trans>
+          }
+        >
+          <ToggleSwitch
+            aria-label={t`Notify for L2 CLI threads`}
+            isSelected={notifyL2Cli}
+            onChange={(selected) => {
+              startTransition(() => {
+                setNotifyL2Cli(selected);
+              });
+            }}
+          />
+        </SettingRow>
       </div>
     </SettingsPage>
   );

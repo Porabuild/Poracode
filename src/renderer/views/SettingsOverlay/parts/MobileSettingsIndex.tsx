@@ -237,7 +237,7 @@ export function MobileSettingsIndex(props: {
       section: "general",
       icon: Settings2,
       label: t`General`,
-      hint: remote ? t`Language and sidebar shortcuts` : t`Thread defaults and home scope`,
+      hint: remote ? t`Language, home scope, and shortcuts` : t`Thread defaults and home scope`,
     },
     {
       section: "appearance",

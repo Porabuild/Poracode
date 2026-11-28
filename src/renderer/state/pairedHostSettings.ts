@@ -124,6 +124,13 @@ export function readPairedHostSettings(key: string): RemoteSettings | undefined 
   return entry && online(key, entry.generation) ? entry.settings : undefined;
 }
 
+/** True when any hydrated paired host has idle-thread unloading enabled. */
+export function useAnyPairedHostStaleThreadUnloadEnabled(): boolean {
+  return useDocuments((docs) =>
+    Object.values(docs).some((entry) => (entry.settings?.staleThreadUnloadMinutes ?? 0) > 0),
+  );
+}
+
 /** Missing or offline host data must not inherit another machine's preferences. */
 export function useHostSetting<
   Key extends keyof RemoteSettings & keyof typeof defaultSharedSettings,

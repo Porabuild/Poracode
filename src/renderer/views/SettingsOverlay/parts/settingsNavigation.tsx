@@ -59,15 +59,11 @@ const DESKTOP_ONLY_SECTIONS = new Set<SettingsSection>([
   "about",
 ]);
 
-// Pages a remote client can pin as a sidebar shortcut. This catalog is shared
-// with the native apps' home shortcuts (`DeviceSettingsDestination` on iOS,
-// pinned by protocol/remote/v3/fixtures/client-home-shortcuts.json), so a page
-// joins it only together with its native destination. `memory` is the one
-// exception: the native apps open it from their own home screen rather than a
-// shortcut, and the fixture test leaves it out of the comparison. Settings
-// navigation is wider: the host-backed pages above are reachable from the
-// Settings sidebar and search without being offered as a shortcut.
-const REMOTE_SHORTCUT_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>([
+// Subset shared with the native iOS app's home shortcuts (`DeviceSettingsDestination`,
+// pinned by protocol/remote/v3/fixtures/client-home-shortcuts.json). Web/PWA
+// offers every visible Settings page as a client sidebar shortcut; native apps
+// adopt destinations in this list alongside their native screens.
+const NATIVE_REMOTE_SHORTCUT_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>([
   "profile",
   "workspaces",
   "general",
@@ -98,12 +94,14 @@ export function isSettingsSectionVisible(id: SettingsSection, remoteSession: boo
   );
 }
 
-/** Whether `id` may be pinned as a sidebar shortcut on this client. */
+/** Whether `id` may be pinned as a sidebar shortcut on this web/desktop client. */
 export function isSettingsShortcutVisible(id: SettingsSection, remoteSession: boolean): boolean {
-  return (
-    isSettingsSectionVisible(id, remoteSession) &&
-    (!remoteSession || REMOTE_SHORTCUT_SECTIONS.has(id))
-  );
+  return isSettingsSectionVisible(id, remoteSession);
+}
+
+/** Whether `id` is part of the narrower shortcut catalog shared with native mobile apps. */
+export function isNativeRemoteShortcutVisible(id: SettingsSection): boolean {
+  return isSettingsSectionVisible(id, true) && NATIVE_REMOTE_SHORTCUT_SECTIONS.has(id);
 }
 
 export function useSettingsNavigation() {
@@ -250,15 +248,19 @@ function useSettingsDestinations(): SettingsDestination[] {
 }
 
 /**
- * Settings pages offered as sidebar shortcuts. Agent pages and the registry
- * stay desktop-only here: on a remote client they are reached from the Agents
- * tree in Settings instead of the shared native catalog.
+ * Settings pages offered as sidebar shortcuts on this desktop or web/PWA client:
+ * every page visible in Settings can be pinned locally on this device.
  */
 export function useSettingsShortcutDestinations(): SettingsDestination[] {
   const remoteSession = isRemoteSession();
   return useSettingsDestinations().filter((page) =>
     isSettingsShortcutVisible(page.id, remoteSession),
   );
+}
+
+/** Narrower remote Settings shortcut catalog shared with the native iOS app fixture. */
+export function useNativeRemoteShortcutDestinations(): SettingsDestination[] {
+  return useSettingsDestinations().filter((page) => isNativeRemoteShortcutVisible(page.id));
 }
 
 /** Title of any page the Settings overlay can open, pinned as a shortcut or not. */

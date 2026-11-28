@@ -35,7 +35,7 @@ export interface SettingsSearchEntry {
   devOnly?: boolean;
   /** Only rendered in the desktop app, not remote/PWA sessions. */
   desktopOnly?: boolean;
-  /** Renders only in the native Windows desktop app. */
+  /** Renders only when the local app or a paired host runs on Windows. */
   windowsOnly?: boolean;
   /** Renders only under a runtime/platform condition; the drift test skips it. */
   conditional?: boolean;
@@ -63,7 +63,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Default new thread`,
     description: msg`Open new threads as a full page or a side-by-side panel.`,
     keywords: "thread mode full page panel side-by-side layout",
-    desktopOnly: true,
   },
   {
     section: "general",
@@ -71,7 +70,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Home scope`,
     description: msg`Show a projectless Home scope for OS-level agent sessions.`,
     keywords: "projectless os-level agent session global",
-    desktopOnly: true,
   },
   {
     section: "general",
@@ -95,7 +93,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: msg`Choose which shortcuts appear in the sidebar footer.`,
     keywords:
       "sidebar footer navigation menu pull requests github actions workflow schedules automation shortcut",
-    desktopOnly: true,
   },
   {
     section: "general",
@@ -242,7 +239,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     anchor: "appearance.translucentSidebar",
     title: msg`Translucent sidebar`,
     keywords: "transparency blur vibrancy acrylic glass frosted material translucent",
-    desktopOnly: true,
   },
   {
     section: "appearance",
@@ -260,7 +256,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Terminal position`,
     description: msg`Where the terminal panel appears.`,
     keywords: "terminal panel location placement layout bottom right",
-    desktopOnly: true,
   },
   {
     section: "terminal",
@@ -268,7 +263,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Auto-show terminal panel`,
     description: msg`Automatically show the terminal panel when running commands or creating worktrees.`,
     keywords: "auto open reveal terminal panel commands worktree automatic",
-    desktopOnly: true,
   },
   {
     section: "terminal",
@@ -276,7 +270,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Terminal panel shell`,
     description: msg`Used for new interactive Terminal-panel sessions.`,
     keywords: "windows terminal shell pwsh powershell command prompt cmd version executable",
-    desktopOnly: true,
     windowsOnly: true,
     conditional: true,
   },
@@ -287,7 +280,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: msg`Used for agents, authentication, installs, and Poracode's internal commands.`,
     keywords:
       "windows terminal shell internal commands agents authentication install pwsh powershell executable",
-    desktopOnly: true,
     windowsOnly: true,
     conditional: true,
   },
@@ -297,7 +289,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Terminal shell arguments`,
     description: msg`Additional arguments passed to each new Terminal-panel shell. Quote values containing spaces.`,
     keywords: "windows terminal shell arguments argv flags options profile logo",
-    desktopOnly: true,
     windowsOnly: true,
     conditional: true,
   },
@@ -307,7 +298,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Collapse terminal composer`,
     description: msg`Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal.`,
     keywords: "collapse composer terminal-native threads input minimize",
-    desktopOnly: true,
   },
   {
     section: "terminal",
@@ -315,7 +305,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Browser pick target (CLI threads)`,
     description: msg`Where a browser element-picker selection goes in terminal-native threads. A collapsed composer always routes to the terminal.`,
     keywords: "browser pick target cli element picker selection terminal",
-    desktopOnly: true,
   },
   {
     section: "terminal",
@@ -360,7 +349,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Unload idle threads after`,
     description: msg`Hidden resumable threads are swept every 5 minutes and unloaded after this idle age.`,
     keywords: "unload idle thread memory sweep stale resumable minutes",
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -368,9 +356,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Auto-archive done threads after`,
     description: msg`Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable.`,
     keywords: "auto archive done complete days cleanup launch",
-    // A remote client shows the row only when its host's settings carry the key,
-    // which search cannot test; it stays reachable from the page itself.
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -378,7 +363,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Mark done when the pull request merges`,
     description: msg`Worktree threads are marked done as soon as Poracode sees their pull request merge. Threads mid-turn wait until the turn finishes.`,
     keywords: "done pr pull request merged auto complete worktree sidebar",
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -386,7 +370,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Default thread removal`,
     description: msg`Action for the quick-remove button on sidebar threads.`,
     keywords: "default thread removal delete archive quick remove sidebar",
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -394,7 +377,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Confirm before deleting threads`,
     description: msg`Show a confirmation before permanently deleting a thread.`,
     keywords: "confirm delete thread worktree remove ask warning",
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -402,7 +384,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Max active agent sessions`,
     description: msg`Bounds how many agent sessions can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited.`,
     keywords: "resource admission execution slots limit concurrency capacity host agent sessions",
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -410,7 +391,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Max active terminal shells`,
     description: msg`Bounds how many terminal shells can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited.`,
     keywords: "resource admission execution slots limit concurrency capacity host terminal shells",
-    desktopOnly: true,
   },
   {
     section: "threads",
@@ -419,7 +399,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     description: msg`Bounds how many short-lived generation helpers (thread titles, commit messages, conflict resolution) can run at once on this host. Counts logical execution slots, not OS processes or memory. 0 means unlimited.`,
     keywords:
       "resource admission execution slots limit concurrency capacity host generation helpers titles commits conflict resolution",
-    desktopOnly: true,
   },
 
   // Git
@@ -429,7 +408,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     title: msg`Git review mode`,
     description: msg`Open git review as a right-side panel or a full page.`,
     keywords: "diff code review panel page layout",
-    desktopOnly: true,
   },
   {
     section: "git",
@@ -555,7 +533,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
     anchor: "notifications.notifyL2Cli",
     title: msg`Notify for L2 CLI threads`,
     keywords: "terminal osc fallback hook plugin suppress cli l2",
-    desktopOnly: true,
     conditional: true,
   },
 

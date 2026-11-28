@@ -8,6 +8,7 @@ vi.mock("@/renderer/bridge", () => ({
 }));
 
 import {
+  isNativeRemoteShortcutVisible,
   isSettingsSectionVisible,
   isSettingsShortcutVisible,
   useSettingsNavigation,
@@ -92,11 +93,10 @@ describe("remote settings navigation", () => {
     expect(result.current).toBe("Threads");
   });
 
-  it("keeps the shared shortcut catalog narrower than remote settings navigation", () => {
-    // Sidebar shortcuts are pinned to the native apps' home shortcuts; a page
-    // opened to remote clients stays reachable from Settings without joining it.
+  it("offers every visible PWA Settings page as a sidebar shortcut while keeping the native catalog narrower", () => {
     expect(isSettingsShortcutVisible("agentsGeneral", true)).toBe(true);
     expect(isSettingsShortcutVisible("agentsGeneral", false)).toBe(true);
+    expect(isNativeRemoteShortcutVisible("agentsGeneral")).toBe(true);
     for (const section of [
       "agents",
       "acpRegistry",
@@ -107,8 +107,14 @@ describe("remote settings navigation", () => {
       "threads",
       "shortcuts",
     ] as const) {
-      expect(isSettingsShortcutVisible(section, true)).toBe(false);
+      // Web/PWA clients can pin every visible Settings page locally.
+      expect(isSettingsShortcutVisible(section, true)).toBe(true);
       expect(isSettingsShortcutVisible(section, false)).toBe(true);
+      // Native mobile apps stay pinned to the narrower fixture catalog.
+      expect(isNativeRemoteShortcutVisible(section)).toBe(false);
+    }
+    for (const hidden of ["privacy", "browser", "about"] as const) {
+      expect(isSettingsShortcutVisible(hidden, true)).toBe(false);
     }
   });
 });

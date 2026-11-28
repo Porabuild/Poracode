@@ -425,6 +425,55 @@ describe("remote settings", () => {
     });
   });
 
+  it("keeps additive host thread, resource admission, and Windows shell settings optional for older hosts", () => {
+    const legacy = { ...defaultSharedSettings } as Record<string, unknown>;
+    const additiveKeys = [
+      "autoMarkDoneOnPrMerge",
+      "staleThreadUnloadMinutes",
+      "hostResourceAdmission",
+      "windowsShellPath",
+      "windowsInternalShellPath",
+      "windowsShellArguments",
+    ] as const;
+    for (const key of additiveKeys) delete legacy[key];
+    const settings = pickRemoteSettings(legacy);
+    for (const key of additiveKeys) {
+      expect(settings[key]).toBeUndefined();
+    }
+    const parsedWire = remoteSettingsSchema.parse(settings);
+    for (const key of additiveKeys) {
+      expect(parsedWire[key]).toBeUndefined();
+    }
+    const sparsePatch = remoteSettingsPatchSchema.parse({
+      autoMarkDoneOnPrMerge: false,
+      staleThreadUnloadMinutes: 30,
+      windowsShellPath: "pwsh.exe",
+    });
+    expect(sparsePatch).toEqual({
+      autoMarkDoneOnPrMerge: false,
+      staleThreadUnloadMinutes: 30,
+      windowsShellPath: "pwsh.exe",
+    });
+    expect(sparsePatch).not.toHaveProperty("hostResourceAdmission");
+    expect(sparsePatch).not.toHaveProperty("windowsInternalShellPath");
+    expect(sparsePatch).not.toHaveProperty("windowsShellArguments");
+    expect(
+      remoteSettingsPatchSchema.parse({
+        hostResourceAdmission: {
+          maxActiveAgentSessions: 4,
+          maxActiveTerminalShells: 2,
+          maxActiveGenerationHelpers: 1,
+        },
+      }),
+    ).toEqual({
+      hostResourceAdmission: {
+        maxActiveAgentSessions: 4,
+        maxActiveTerminalShells: 2,
+        maxActiveGenerationHelpers: 1,
+      },
+    });
+  });
+
   it("defaults follow-up behavior for older v9 settings responses", () => {
     const legacySettings = { ...defaultSharedSettings } as Record<string, unknown>;
     delete legacySettings.followUpBehavior;

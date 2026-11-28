@@ -34,6 +34,7 @@ import { useThread } from "@/renderer/state/useThread";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { openFileInEditor, resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 import {
   SETTINGS_SEARCH_INDEX,
@@ -509,10 +510,13 @@ function resolveSettingMatches(
   category: EverythingSearchCategory,
   t: (descriptor: MessageDescriptor) => string,
 ): SettingsSearchResult[] {
+  const remoteSession = isRemoteSession();
   const options = {
     devMode: isDevApp(),
-    remoteSession: isRemoteSession(),
-    windows: readBridge().platform === "win32",
+    remoteSession,
+    windows:
+      (!remoteSession && readBridge().platform === "win32") ||
+      useRemoteServersStore.getState().servers.some((server) => server.platform === "win32"),
   };
   // Match the sidebar: never open a section this client hides.
   const visible = (entry: { section: SettingsSection }) =>

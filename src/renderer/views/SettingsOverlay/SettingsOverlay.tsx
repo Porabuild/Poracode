@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { BrowserRemoteConnectionGate } from "@/renderer/views/MainView/parts/BrowserRemoteConnectionGate";
 import { useProductViewTracking } from "@/renderer/analytics/useProductViewTracking";
-import { isRemoteSession } from "@/renderer/bridge";
+import { isRemoteSession, isWindows } from "@/renderer/bridge";
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
@@ -97,7 +97,6 @@ const SECTION_VIEWS: Partial<Record<SettingsSection, () => ReactNode>> = {
   general: () => <GeneralSettings />,
   audio: () => <AudioSettings />,
   appearance: () => <AppearanceSettings />,
-  terminal: () => <TerminalSettings />,
   notifications: () => <NotificationSettings />,
   privacy: () => <PrivacySettings />,
   ai: () => <AISettings />,
@@ -129,11 +128,14 @@ const MACHINE_BACKED_SECTIONS = new Set<SettingsSection>([
   "import",
 ]);
 
-/** Pages that edit one host's settings; a remote client scopes them with the host bar. */
+/**
+ * Bridge-rebound host pages on a remote client: switching hosts rebinds the
+ * bridge and remounts these sections so they load the newly selected host.
+ * Mixed client+host pages (Threads, Git, Terminal) receive host props directly
+ * and stay mounted so client settings never reset when switching hosts.
+ */
 const HOST_SCOPED_SECTIONS = new Set<SettingsSection>([
   "profile",
-  "git",
-  "worktrees",
   "ai",
   "skills",
   "memory",
@@ -147,12 +149,18 @@ function renderSection(
   onOpenDesktopSettings: (desktopId: string) => void,
   archiveScope: ArchivedThreadsScopeProps,
   mcpMachine: MachineDescriptor | undefined,
+  hasMultipleHosts: boolean,
 ): ReactNode {
   let section: ReactNode;
   // A paired host is reached through its own client; this client's bridge host
   // (including a remote client's host) answers the local path.
   const machineConnectionKey =
     mcpMachine?.ref.host === "remote" ? mcpMachine.ref.desktopId : undefined;
+  const hostKey = mcpMachine?.desktopId ?? mcpMachine?.id ?? "local";
+  const hostLabel =
+    mcpMachine?.desktopId || (!isRemoteSession() && hasMultipleHosts)
+      ? mcpMachine?.label
+      : undefined;
   if (activeSection === "acpRegistry") {
     section = (
       <AcpRegistrySettings onOpenAgentSettings={(kind) => onSectionChange(`agents:${kind}`)} />
@@ -173,7 +181,7 @@ function renderSection(
   } else if (activeSection === "plugins") {
     section = (
       <PluginsSettings
-        key={mcpMachine?.id ?? "local"}
+        key={hostKey}
         {...(machineConnectionKey ? { connectionKey: machineConnectionKey } : {})}
         {...(mcpMachine?.platform ? { hostPlatform: mcpMachine.platform } : {})}
       />
@@ -181,7 +189,7 @@ function renderSection(
   } else if (activeSection === "skills" && !isRemoteSession()) {
     section = (
       <SkillsSettings
-        key={mcpMachine?.id ?? "local"}
+        key={hostKey}
         {...(machineConnectionKey ? { connectionKey: machineConnectionKey } : {})}
         {...(mcpMachine?.platform ? { hostPlatform: mcpMachine.platform } : {})}
       />
@@ -189,49 +197,55 @@ function renderSection(
   } else if (activeSection === "ai" && !isRemoteSession()) {
     section = (
       <AISettings
-        key={mcpMachine?.id ?? "local"}
+        key={hostKey}
         {...(mcpMachine?.desktopId ? { connectionKey: mcpMachine.desktopId } : {})}
       />
     );
   } else if (activeSection === "import" && !isRemoteSession()) {
     section = (
       <ImportSettings
-        key={mcpMachine?.id ?? "local"}
+        key={hostKey}
         {...(machineConnectionKey ? { connectionKey: machineConnectionKey } : {})}
       />
     );
   } else if (activeSection === "mcpServers") {
     section = (
       <McpServersSettings
+        key={hostKey}
         local={mcpMachine?.kind === "local" && !isRemoteSession()}
         {...(mcpMachine?.desktopId ? { connectionKey: mcpMachine.desktopId } : {})}
       />
     );
-  } else if (
-    activeSection === "git" ||
-    activeSection === "worktrees" ||
-    activeSection === "search" ||
-    activeSection === "threads"
-  ) {
+  } else if (activeSection === "terminal") {
     const target = mcpMachine?.desktopId
       ? { connectionKey: mcpMachine.desktopId }
       : { unavailable: mcpMachine?.kind !== "local" || isRemoteSession() };
-    const Page =
-      activeSection === "git"
-        ? GitSettings
-        : activeSection === "worktrees"
-          ? WorktreeSettings
-          : activeSection === "search"
-            ? SearchSettings
-            : ThreadSettings;
-    section = <Page key={mcpMachine?.id} {...target} />;
+    section = (
+      <TerminalSettings
+        {...target}
+        {...(hostLabel ? { hostLabel } : {})}
+        {...(mcpMachine?.platform ? { hostPlatform: mcpMachine.platform } : {})}
+      />
+    );
+  } else if (activeSection === "git" || activeSection === "threads") {
+    const target = mcpMachine?.desktopId
+      ? { connectionKey: mcpMachine.desktopId }
+      : { unavailable: mcpMachine?.kind !== "local" || isRemoteSession() };
+    const Page = activeSection === "git" ? GitSettings : ThreadSettings;
+    section = <Page {...target} {...(hostLabel ? { hostLabel } : {})} />;
+  } else if (activeSection === "worktrees" || activeSection === "search") {
+    const target = mcpMachine?.desktopId
+      ? { connectionKey: mcpMachine.desktopId }
+      : { unavailable: mcpMachine?.kind !== "local" || isRemoteSession() };
+    const Page = activeSection === "worktrees" ? WorktreeSettings : SearchSettings;
+    section = <Page key={hostKey} {...target} />;
   } else if (activeSection === "memory" && !isRemoteSession()) {
     const target = mcpMachine?.desktopId
       ? { connectionKey: mcpMachine.desktopId }
       : mcpMachine && mcpMachine.kind !== "local"
         ? { unavailable: true }
         : {};
-    section = <MemorySettings key={mcpMachine?.id ?? "local"} {...target} />;
+    section = <MemorySettings key={hostKey} {...target} />;
   } else if (activeSection === "crews") {
     const key = mcpMachine?.desktopId
       ? machineKey({ host: "remote", desktopId: mcpMachine.desktopId, env: mcpMachine.ref.env })
@@ -440,9 +454,18 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const projectMachines = useAgentsScopeMachines(machines);
   const crewsMachines = useAgentsScopeMachines(machines, crewsMachineId);
   const hosts = machines.filter((machine) => machine.ref.env.kind === "native");
+  const hasWindowsHost =
+    hosts.some((machine) => machine.platform === "win32") || (!remoteSession && isWindows());
   const crewScope = activeSection === "crews";
   const scopedMachines = crewScope ? crewsMachines : hosts;
-  const scopedMachineId = crewScope ? crewsMachineId : mcpMachineId;
+  // On a remote session, the bridge host always occupies LOCAL_NATIVE_MACHINE_KEY;
+  // keeping non-Crew host sections bound to it shares selection with SettingsHostBar
+  // and avoids stale "remote:<id>" state after switching hosts elsewhere.
+  const scopedMachineId = crewScope
+    ? crewsMachineId
+    : remoteSession
+      ? LOCAL_NATIVE_MACHINE_KEY
+      : mcpMachineId;
   const mcpMachine = scopedMachines.find((machine) => machine.id === scopedMachineId);
   const showMcpHostBar =
     (activeSection === "mcpServers" ||
@@ -452,6 +475,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       activeSection === "worktrees" ||
       activeSection === "search" ||
       activeSection === "threads" ||
+      (activeSection === "terminal" && hasWindowsHost) ||
       (!remoteSession &&
         (activeSection === "memory" ||
           activeSection === "skills" ||
@@ -470,7 +494,15 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
         <MachineSelect
           machines={scopedMachines}
           value={scopedMachineId}
-          onChange={(machine) => (crewScope ? setCrewsMachineId : setMcpMachineId)(machine.id)}
+          onChange={(machine) => {
+            if (crewScope) {
+              setCrewsMachineId(machine.id);
+            } else if (remoteSession) {
+              if (machine.ref.host === "remote") chooseSettingsHost(machine.ref.desktopId);
+            } else {
+              setMcpMachineId(machine.id);
+            }
+          }}
         />
       </FloatingScopeBar>
     ) : remoteSession && HOST_SCOPED_SECTIONS.has(activeSection) ? (
@@ -484,6 +516,11 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const showsScopeBar =
     scopeBar !== null &&
     (isMachineScopedSection ? projectMachines.length > 1 : showMcpHostBar || hosts.length > 1);
+  const remountsOnRemoteHostChange =
+    HOST_SCOPED_SECTIONS.has(activeSection) ||
+    activeSection === "archived" ||
+    isMachineScopedSection ||
+    activeSection === "agents";
   const section = renderSection(
     activeSection,
     (nextSection) => navigateToSection(nextSection, undefined, mobileDetailParent),
@@ -494,6 +531,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     },
     archiveScope,
     mcpMachine,
+    hosts.length > 1,
   );
   const showMobileDesktopPicker =
     compactLayout &&
@@ -555,10 +593,11 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
     ) : (
       <div className="relative flex h-full min-h-0 flex-col">
         <div
-          // A remote client remounts the page when its host changes, so it
-          // reads the newly bound host instead of the previous one.
+          // Bridge-rebound host pages remount when the remote host changes so
+          // they read the newly bound host; client-only and mixed pages stay
+          // mounted so client controls do not reset when switching hosts.
           key={
-            remoteSession && selectedDesktop
+            remoteSession && selectedDesktop && remountsOnRemoteHostChange
               ? `${activeSection}:${remoteConnectionKey(selectedDesktop)}`
               : activeSection
           }

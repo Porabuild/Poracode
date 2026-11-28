@@ -162,27 +162,27 @@ export function AppearanceSettings() {
         />
       </SettingRow>
 
-      {!remote && (
-        <SettingRow
-          anchorId="appearance.translucentSidebar"
-          title={t`Translucent sidebar`}
-          description={
-            isMac()
+      <SettingRow
+        anchorId="appearance.translucentSidebar"
+        title={t`Translucent sidebar`}
+        description={
+          remote
+            ? t`Apply a translucent tint to the sidebar.`
+            : isMac()
               ? t`Frost the sidebar with the system blur material (vibrancy), echoing recent macOS. Falls back to a translucent tint where unsupported.`
               : t`Make the sidebar translucent — the system blur material on Windows 11, a translucent tint elsewhere.`
-          }
-        >
-          <ToggleSwitch
-            aria-label={t`Translucent sidebar`}
-            isSelected={sidebarTranslucency}
-            onChange={(selected) => {
-              startTransition(() => {
-                setSidebarTranslucency(selected);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
+        }
+      >
+        <ToggleSwitch
+          aria-label={t`Translucent sidebar`}
+          isSelected={sidebarTranslucency}
+          onChange={(selected) => {
+            startTransition(() => {
+              setSidebarTranslucency(selected);
+            });
+          }}
+        />
+      </SettingRow>
 
       {showGlassTintSlider ? (
         <SettingRow

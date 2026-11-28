@@ -8,12 +8,16 @@ import { HostUsageInfo } from "@/renderer/components/providers/HostUsageInfo";
 import { fetchHostUsage } from "@/renderer/components/providers/hostUsage";
 import { resolveHostUsageProviders } from "@/renderer/components/providers/usageProviders";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { SettingsPage } from "./SettingsForm";
+import { SettingsPage, SettingsScopeSection } from "./SettingsForm";
 import { UsageDisplaySettings } from "./UsageDisplaySettings";
 
 /** Collection policy and credentials remain on the selected host. */
-export function HostUsageSettings(props: { connectionId: string; selector: ReactNode }) {
-  const { connectionId, selector } = props;
+export function HostUsageSettings(props: {
+  connectionId: string;
+  selector: ReactNode;
+  hostLabel?: string;
+}) {
+  const { connectionId, selector, hostLabel } = props;
   const { t, i18n } = useLingui();
   const view = useHostUsageView(connectionId);
   const collapsed = useSharedSettings((state) => state.usage.collapsedProviders);
@@ -41,6 +45,7 @@ export function HostUsageSettings(props: { connectionId: string; selector: React
     <SettingsPage
       title={t`Provider Usage`}
       description={t`Usage is collected on the selected host. Accounts and quotas are shown separately for each host.`}
+      bodyClassName="space-y-6"
       actions={
         <div className="flex items-center gap-1">
           <HostUsageInfo />
@@ -57,86 +62,99 @@ export function HostUsageSettings(props: { connectionId: string; selector: React
         </div>
       }
     >
-      {selector}
-      <UsageDisplaySettings showHostNote />
+      <SettingsScopeSection
+        title={t`This device`}
+        description={t`Saved on this app and unaffected when you switch hosts.`}
+      >
+        <UsageDisplaySettings />
+      </SettingsScopeSection>
 
-      <section className="space-y-2 pt-1">
-        {view.canRead && orderedProviders.length > 0 ? (
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-foreground/80">
-              <Trans>Quotas</Trans>
-            </h3>
-            {orderedProviders.length > 1 ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-label={allCollapsed ? t`Expand all` : t`Collapse all`}
-                className="h-6 min-h-6 gap-1 px-2 text-xs text-muted hover:text-foreground"
-                onPress={toggleCollapseAll}
-              >
-                {allCollapsed ? (
-                  <>
-                    <ChevronsUpDown className="size-3.5" />
-                    <Trans>Expand all</Trans>
-                  </>
-                ) : (
-                  <>
-                    <ChevronsDownUp className="size-3.5" />
-                    <Trans>Collapse all</Trans>
-                  </>
-                )}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+      <SettingsScopeSection
+        divided
+        title={t`Host`}
+        {...(hostLabel ? { badge: hostLabel } : {})}
+        description={t`Stored on the selected host and shared across its sessions.`}
+      >
+        {selector}
 
-        <HostUsageStatus view={view} />
+        <section className="space-y-2 pt-1">
+          {view.canRead && orderedProviders.length > 0 ? (
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-foreground/80">
+                <Trans>Quotas</Trans>
+              </h3>
+              {orderedProviders.length > 1 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={allCollapsed ? t`Expand all` : t`Collapse all`}
+                  className="h-6 min-h-6 gap-1 px-2 text-xs text-muted hover:text-foreground"
+                  onPress={toggleCollapseAll}
+                >
+                  {allCollapsed ? (
+                    <>
+                      <ChevronsUpDown className="size-3.5" />
+                      <Trans>Expand all</Trans>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsDownUp className="size-3.5" />
+                      <Trans>Collapse all</Trans>
+                    </>
+                  )}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
 
-        {view.canRead && orderedProviders.length > 0 ? (
-          <div className="space-y-2.5">
-            {orderedProviders.map((provider, index) => {
-              const snapshot = snapshotById.get(provider.id);
-              if (!snapshot) return null;
-              const fetchedAt = i18n.date(snapshot.fetchedAt, {
-                dateStyle: "short",
-                timeStyle: "short",
-              });
-              return (
-                <UsageProviderCardView
-                  key={provider.id}
-                  id={provider.id}
-                  label={provider.label}
-                  snapshot={snapshot}
-                  showAccount
-                  index={index}
-                  compact={false}
-                  collapsed={collapsed.includes(provider.id)}
-                  draggable={false}
-                  onToggleCollapse={(id) =>
-                    startTransition(() =>
-                      setUsageSetting(
-                        "collapsedProviders",
-                        collapsed.includes(id)
-                          ? collapsed.filter((p) => p !== id)
-                          : [...collapsed, id],
-                      ),
-                    )
-                  }
-                  refreshing={view.usage.refreshing}
-                  refreshDisabled={!view.canRefresh}
-                  onRefresh={() =>
-                    void fetchHostUsage(connectionId, true, {
-                      providerIds: [provider.id],
-                      force: true,
-                    })
-                  }
-                  footer={<Trans>Last updated: {fetchedAt}</Trans>}
-                />
-              );
-            })}
-          </div>
-        ) : null}
-      </section>
+          <HostUsageStatus view={view} />
+
+          {view.canRead && orderedProviders.length > 0 ? (
+            <div className="space-y-2.5">
+              {orderedProviders.map((provider, index) => {
+                const snapshot = snapshotById.get(provider.id);
+                if (!snapshot) return null;
+                const fetchedAt = i18n.date(snapshot.fetchedAt, {
+                  dateStyle: "short",
+                  timeStyle: "short",
+                });
+                return (
+                  <UsageProviderCardView
+                    key={provider.id}
+                    id={provider.id}
+                    label={provider.label}
+                    snapshot={snapshot}
+                    showAccount
+                    index={index}
+                    compact={false}
+                    collapsed={collapsed.includes(provider.id)}
+                    draggable={false}
+                    onToggleCollapse={(id) =>
+                      startTransition(() =>
+                        setUsageSetting(
+                          "collapsedProviders",
+                          collapsed.includes(id)
+                            ? collapsed.filter((p) => p !== id)
+                            : [...collapsed, id],
+                        ),
+                      )
+                    }
+                    refreshing={view.usage.refreshing}
+                    refreshDisabled={!view.canRefresh}
+                    onRefresh={() =>
+                      void fetchHostUsage(connectionId, true, {
+                        providerIds: [provider.id],
+                        force: true,
+                      })
+                    }
+                    footer={<Trans>Last updated: {fetchedAt}</Trans>}
+                  />
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
+      </SettingsScopeSection>
     </SettingsPage>
   );
 }

@@ -8,9 +8,9 @@ import { SettingRow } from "./SettingsForm";
 import { SidebarUsageVisibilityPopover } from "./SidebarUsageVisibilityPopover";
 
 /**
- * Uses the existing settings owner, never the independently selected usage host.
- * Managed desktop persists locally; browser/attached sessions sync to their bridge owner.
- * Writes only display fields and preserves the owner's collection policy.
+ * Client-owned display preferences ("This device") for provider usage.
+ * Persisted on this device/app independently of the selected usage host and
+ * never synced back to a remote host's collection policy.
  */
 export function UsageDisplaySettings(props: { showHostNote?: boolean }) {
   const { t } = useLingui();

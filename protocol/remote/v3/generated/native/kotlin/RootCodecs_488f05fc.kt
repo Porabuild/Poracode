@@ -293,6 +293,12 @@ val RemoteRootCodecs.procedureU2EGetAgentHookPluginStatusesU2ERequest: RemoteRoo
 val RemoteRootCodecs.procedureU2EGetAgentHookPluginStatusesU2EResult: RemoteRootCodec<ProceduregetAgentHookPluginStatusesResult_8408aa3e26>
     get() = RemoteRootCodec("procedure.getAgentHookPluginStatuses.result", serializer<ProceduregetAgentHookPluginStatusesResult_8408aa3e26>(), schema_8408aa3e26db3b45)
 
+val RemoteRootCodecs.procedureU2EGetAvailableWindowsShellsU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199>
+    get() = RemoteRootCodec("procedure.getAvailableWindowsShells.request", serializer<ProceduregetAvailableWindowsShellsRequest_81055c9199>(), schema_81055c9199569630)
+
+val RemoteRootCodecs.procedureU2EGetAvailableWindowsShellsU2EResult: RemoteRootCodec<ProceduregetAvailableWindowsShellsResult_3aed26b912>
+    get() = RemoteRootCodec("procedure.getAvailableWindowsShells.result", serializer<ProceduregetAvailableWindowsShellsResult_3aed26b912>(), schema_3aed26b9128c07c5)
+
 val RemoteRootCodecs.procedureU2EGetGitDiffU2ERequest: RemoteRootCodec<ProceduregetGitDiffRequest_5513eb6f6f>
     get() = RemoteRootCodec("procedure.getGitDiff.request", serializer<ProceduregetGitDiffRequest_5513eb6f6f>(), schema_5513eb6f6fbb46a0)
 
@@ -442,9 +448,3 @@ val RemoteRootCodecs.procedureU2EGhListReposU2ERequest: RemoteRootCodec<Procedur
 
 val RemoteRootCodecs.procedureU2EGhListReposU2EResult: RemoteRootCodec<ProcedureghListReposResult_275476f9b6>
     get() = RemoteRootCodec("procedure.ghListRepos.result", serializer<ProcedureghListReposResult_275476f9b6>(), schema_275476f9b6055811)
-
-val RemoteRootCodecs.procedureU2EGhListWorkflowRunsU2ERequest: RemoteRootCodec<ProcedureghListWorkflowRunsRequest_513dd8593f>
-    get() = RemoteRootCodec("procedure.ghListWorkflowRuns.request", serializer<ProcedureghListWorkflowRunsRequest_513dd8593f>(), schema_513dd8593f33208a)
-
-val RemoteRootCodecs.procedureU2EGhListWorkflowRunsU2EResult: RemoteRootCodec<ProcedureghListWorkflowRunsResult_bcff7a8919>
-    get() = RemoteRootCodec("procedure.ghListWorkflowRuns.result", serializer<ProcedureghListWorkflowRunsResult_bcff7a8919>(), schema_bcff7a89192b7e6a)
