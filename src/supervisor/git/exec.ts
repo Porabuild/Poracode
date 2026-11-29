@@ -12,6 +12,11 @@ import { sanitizeWorktreeBranchName, sanitizeWorktreePathSegment } from "@/share
 import { attachChildProcessTreeCleanup } from "@/shared/processTree";
 import type { WslBridgeClient, WslGitExecResult } from "../wsl/bridge/client";
 import {
+  getPrimedPosixEnv,
+  getProjectShellEnv,
+  primeProjectShellEnv,
+} from "../agents/base/processRuntime";
+import {
   admitGitProcess,
   classifyGitProcess,
   firstGitSubcommandToken,
@@ -248,6 +253,29 @@ export function execGitWithCheckoutReservation(
   return execGitAdmitted(location, args, { timeout });
 }
 
+/**
+ * GUI-launched macOS/Linux hosts often receive a minimal service PATH without
+ * Homebrew, Bun, or version-manager shims. WSL Git already runs with the
+ * distro's login-shell environment; native hook-running commands need the
+ * same user environment so hooks behave as they do in a terminal. Long and
+ * checkout operations include the network/hook commands, while `checkout` and
+ * `switch` are short admissions that can still run post-checkout hooks. They
+ * can pay for one cached project-scoped probe. Status/diff reads run
+ * constantly (sometimes once per worktree), so they only reuse a capture that
+ * already exists.
+ */
+async function posixGitShellEnv(
+  cwd: string,
+  args: readonly string[],
+): Promise<Record<string, string> | undefined> {
+  const cached = getProjectShellEnv(cwd) ?? getPrimedPosixEnv();
+  const subcommand = firstGitSubcommandToken(args);
+  const hookCapable =
+    classifyGitProcess(args) !== "short" || subcommand === "checkout" || subcommand === "switch";
+  if (!hookCapable) return cached;
+  return (await primeProjectShellEnv(cwd).catch(() => undefined)) ?? cached;
+}
+
 async function execGitAdmitted(
   location: ProjectLocation,
   args: string[],
@@ -276,7 +304,14 @@ async function execGitAdmitted(
       throw gitBridgeResultToError(bridgeResult);
     }
 
-    const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", ...(options?.env ?? {}) };
+    const shellEnv =
+      location.kind === "posix" ? await posixGitShellEnv(location.path, args) : undefined;
+    const env = {
+      ...process.env,
+      ...(shellEnv ?? {}),
+      GIT_OPTIONAL_LOCKS: "0",
+      ...(options?.env ?? {}),
+    };
     const fullArgs = withQuotePathDisabled(args);
     const workerExec = execGitOnWorkerThread({
       command: "git",

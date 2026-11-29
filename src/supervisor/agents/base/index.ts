@@ -30,6 +30,7 @@ import {
   buildPosixExportPrefix,
   buildWindowsCommandLine,
   getPosixLoginShellArgs,
+  getPosixUserShell,
   getWslCommand,
   quotePosixShellArg,
   quotePowerShellLiteral,
@@ -355,7 +356,7 @@ function buildPosixCommand(cwd: string, command: string, args: string[]): Comman
     };
   }
 
-  const shell = process.env.SHELL || "/bin/bash";
+  const shell = getPosixUserShell();
   const script = `exec ${[command, ...args].map(quotePosixShellArg).join(" ")}`;
   return {
     command: shell,
@@ -372,7 +373,7 @@ function buildPosixCommand(cwd: string, command: string, args: string[]): Comman
  * Handles:
  * - "windows" → PowerShell or cmd.exe
  * - "wsl" → wsl.exe with Linux shell
- * - "posix" → macOS/Linux with $SHELL or /bin/bash
+ * - "posix" → macOS/Linux with $SHELL or the account shell
  */
 export function buildAgentCommand(
   location: ProjectLocation,
