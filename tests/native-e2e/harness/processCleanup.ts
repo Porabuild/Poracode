@@ -18,6 +18,10 @@ export class ProcessCleanup {
     this.shutdownTimeoutMs = options?.shutdownTimeoutMs ?? 5_000;
   }
 
+  get isShuttingDown(): boolean {
+    return this.stopping;
+  }
+
   add(disposer: () => Promise<void> | void): void {
     this.disposers.push(disposer);
   }

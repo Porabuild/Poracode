@@ -932,15 +932,15 @@ void test("promote-ios-appstore workflow pins checksum-verified asc CLI and prom
   assert.match(cleanupStep.run, /\.asc/u);
 });
 
-void test("iOS UI mock journey is sharded across exactly six jobs with a single real-peer qualification", async () => {
+void test("iOS UI mock journey is sharded across fourteen jobs with a single real-peer qualification", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
   );
   const job = workflow.jobs.ios_ui;
-  // The job name and selector share the six-shard matrix.
+  const shardExpression = "${{ matrix.shard }}/${{ strategy.job-total }}";
   assert.equal(job.strategy["fail-fast"], false);
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
-  assert.match(job.name, /shard \$\{\{ matrix\.shard \}\}\/6/u);
+  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  assert.ok(job.name.endsWith(`(shard ${shardExpression})`));
   assert.equal(job["timeout-minutes"], 60, "the job-level timeout stays unchanged");
 
   const steps = job.steps;
@@ -955,7 +955,7 @@ void test("iOS UI mock journey is sharded across exactly six jobs with a single 
   assert.ok(mock && real && installHardwareInput && buildNative && buildHost && upload);
 
   // Mock leg is sharded; the unchanged 30m XCTest budget stays.
-  assert.equal(mock.env.NATIVE_E2E_IOS_SHARD, "${{ matrix.shard }}/6");
+  assert.equal(mock.env.NATIVE_E2E_IOS_SHARD, shardExpression);
   assert.equal(mock.env.NATIVE_E2E_IOS_HID, "1");
   assert.ok(steps.indexOf(installHardwareInput) < steps.indexOf(mock));
   assert.match(installHardwareInput.run, /shasum -a 256 -c/u);
@@ -979,6 +979,10 @@ void test("iOS UI mock journey is sharded across exactly six jobs with a single 
     upload.with.name,
     /ios-ui-journey-\$\{\{ matrix\.shard \}\}-\$\{\{ github\.run_attempt \}\}/u,
   );
+  assert.deepEqual(upload.with.path.trim().split("\n"), [
+    ".tmp/native-e2e/ios-ui-*/",
+    "!.tmp/native-e2e/ios-ui-derived-data-*/",
+  ]);
 });
 
 void test("native required gate keeps depending on the aggregate ios_ui matrix result", async () => {
