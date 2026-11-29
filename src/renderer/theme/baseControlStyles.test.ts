@@ -303,9 +303,12 @@ describe("base control styles", () => {
     expect(styles).toMatch(/\[data-entering="true"\] \{\s*animation: heroui-overlay-fade-in 120ms/);
     expect(styles).toMatch(/\[data-exiting="true"\] \{\s*animation: heroui-overlay-fade-out 80ms/);
     // Overlay triggers stay unscaled while pressed/open so the anchor rect
-    // React Aria positions against cannot alternate between two sizes.
+    // React Aria positions against cannot alternate between two sizes. The
+    // will-change hint rides along with HeroUI's pressed scale; left in place
+    // it promotes a layer that rerasterizes the trigger's icons onto a
+    // different pixel grid while the popup is open.
     expect(styles).toMatch(
-      /:is\(\.button, \.dropdown__trigger, \.menu-item\)\[aria-haspopup\]:is\(\s*:active,\s*\[data-pressed="true"\],\s*\[aria-expanded="true"\]\s*\),\s*\.popover__trigger \.button:is\(:active, \[data-pressed="true"\]\) \{\s*transform: none;/,
+      /:is\(\.button, \.dropdown__trigger, \.menu-item\)\[aria-haspopup\]:is\(\s*:active,\s*\[data-pressed="true"\],\s*\[aria-expanded="true"\]\s*\),\s*\.popover__trigger \.button:is\(:active, \[data-pressed="true"\]\) \{\s*transform: none;\s*will-change: auto;/,
     );
   });
 

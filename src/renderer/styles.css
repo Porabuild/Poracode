@@ -957,6 +957,10 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   animation: heroui-overlay-fade-out 80ms var(--ease-out, ease-out);
 }
 
+/* React Aria holds data-pressed while the popup is open, and HeroUI's pressed
+   rule applies will-change: transform. The promoted layer rasterizes the
+   trigger's svg icons against a different pixel grid, visibly shifting them
+   on open, so the hint must be dropped alongside the scale it serves. */
 :is(.button, .dropdown__trigger, .menu-item)[aria-haspopup]:is(
     :active,
     [data-pressed="true"],
@@ -964,6 +968,7 @@ html[data-app-unfocused] .poracode-welcome-ring::after {
   ),
 .popover__trigger .button:is(:active, [data-pressed="true"]) {
   transform: none;
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
