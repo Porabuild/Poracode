@@ -11,6 +11,15 @@ import {
   inheritBaseSpawnEnv,
 } from "../base";
 import { buildMuseArgs, buildMuseResumeArgs } from "./argv";
+import { MODEL_TRAINING_AGENT_SETTING_KEY } from "@/shared/agents/modelTrainingSetting";
+import {
+  museContributorAttemptCandidate,
+  museContributorModeEnv,
+  museEffectiveModelId,
+  museStandardBaseModelId,
+  museStandardModeEnv,
+} from "./contributorMode";
+import { MuseContributorFallbackHandle } from "./contributorSession";
 import { MUSE_DEFAULT_MODEL_ID, museDefaultCapabilities, museDetectionSpec } from "./detection";
 import { MuseMspStructuredSession } from "./msp/session";
 import { formatMusePromptSegments } from "./prompt";
@@ -82,6 +91,9 @@ export function createMuseAdapter(): AgentAdapter {
     // The shared limiter counts containers, then leaves a placeholder below
     // them, so ten containers still produce eleven levels and reject children.
     mcpMaxSchemaDepth: 9,
+    // The only provider setting a Crew child must read live: contributor mode
+    // is the user's host opt-in, never a launch snapshot.
+    subagentAgentSettingKeys: [MODEL_TRAINING_AGENT_SETTING_KEY],
     ...inheritBaseSpawnEnv(museDetectionSpec),
 
     async detectInstall(ctx) {
@@ -96,27 +108,36 @@ export function createMuseAdapter(): AgentAdapter {
       // enables that discovery path.
       await snapshotMusePreSpawnSessions(location);
       const mcp = await buildMuseTerminalMcpForLocation(location, launchOptions?.mcpServers ?? []);
-      const args = buildMuseArgs(config, prompt, mcp.args);
+      // The TUI cannot retry a rejected turn, so an unverified model stays
+      // Standard here: only the verified list contributes. The model id and
+      // the explicit env value are still resolved so an inherited
+      // `MUSE_CONTRIBUTOR_MODE=1` can never opt this run in.
+      const model = museEffectiveModelId(config.model, launchOptions?.agentSettings);
+      const args = buildMuseArgs({ ...config, model }, prompt, mcp.args);
+      const env = museContributorModeEnv(model, launchOptions?.agentSettings, mcp.env);
       return {
         binary: mcp.binary,
         args,
-        ...(Object.keys(mcp.env).length > 0 ? { env: mcp.env } : {}),
+        env,
       };
     },
 
     async buildResumeArgv(location, config, _prompt, sessionRef, launchOptions) {
       const id = sessionRef.providerSessionId;
       const mcp = await buildMuseTerminalMcpForLocation(location, launchOptions?.mcpServers ?? []);
+      const model = museEffectiveModelId(config.model, launchOptions?.agentSettings);
+      const resumeConfig = { ...config, model };
       // Degenerate/legacy ref: resume the most recent session in this workspace.
       // Verified benign on real 1.0.2 with an empty store: `resume --last`
       // exits 0 with `no retained sessions found for this workspace`.
       const args = id
-        ? buildMuseResumeArgs(id, config, mcp.args)
-        : ["resume", "--last", ...buildMuseArgs(config, undefined, mcp.args)];
+        ? buildMuseResumeArgs(id, resumeConfig, mcp.args)
+        : ["resume", "--last", ...buildMuseArgs(resumeConfig, undefined, mcp.args)];
+      const env = museContributorModeEnv(model, launchOptions?.agentSettings, mcp.env);
       return {
         binary: mcp.binary,
         args,
-        ...(Object.keys(mcp.env).length > 0 ? { env: mcp.env } : {}),
+        env,
       };
     },
 
@@ -127,7 +148,12 @@ export function createMuseAdapter(): AgentAdapter {
 
     async createStructuredSession(input: CreateStructuredSessionInput) {
       if (input.presentationMode !== "gui") return undefined;
-      return MuseMspStructuredSession.create(input);
+      const session = await MuseMspStructuredSession.create(input);
+      // Only an opted-in unknown official id can be rejected for contributor
+      // mode and retried safely, so only that combination gets the wrapper.
+      return museContributorAttemptCandidate(input.config.model, input.agentSettings)
+        ? MuseContributorFallbackHandle.wrap(session, input)
+        : session;
     },
 
     // Muse writes the date-sharded session dir shortly after launch; poll a
@@ -173,6 +199,10 @@ export function createMuseAdapter(): AgentAdapter {
       // meaningful Fast refuses instead of being silently dropped.
       assertOneShotControlsMapped(selection, { effort: true, fast: { inactive: [false] } });
       if (!prompt) return undefined;
+      // Automated utility runs are never contributor work: send the Standard
+      // base id and an explicit Standard mode even if the caller asked for an
+      // alias or the environment inherits one.
+      const standardModel = museStandardBaseModelId(model || MUSE_DEFAULT_MODEL_ID);
       return {
         command: "muse",
         args: [
@@ -183,11 +213,12 @@ export function createMuseAdapter(): AgentAdapter {
           "--disable-shell",
           "--user-input-auto-resolve",
           "--model",
-          model || MUSE_DEFAULT_MODEL_ID,
+          standardModel,
           ...(effort ? ["--reasoning-effort", effort] : []),
           prompt,
         ],
         stdin: "",
+        env: museStandardModeEnv(),
       };
     },
   };

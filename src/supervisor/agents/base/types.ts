@@ -232,6 +232,19 @@ export interface StructuredSessionHandle {
    */
   prepareSteerInterrupt?(): Promise<void>;
   /**
+   * Whether the next config needs a fresh provider process rather than a live
+   * settings update. Called before a submission so the runtime can restart
+   * (retiring this handle and resuming the provider session) instead of
+   * steering into a process whose launch-time posture disagrees. Providers
+   * whose launch posture is env/process fixed declare it; everything else
+   * keeps the ordinary live-update path. Must be false when the effective
+   * posture is unchanged.
+   */
+  requiresRestartForConfig?(
+    config: ThreadConfig,
+    agentSettings: Record<string, boolean | string> | undefined,
+  ): boolean;
+  /**
    * Delivers hidden client guidance (`text`) into the turn in flight, such as
    * the crew lead's delegation reminder. It never interrupts that turn, never
    * starts one, and never shows or echoes the text as a user message: not
@@ -1252,6 +1265,15 @@ export interface AgentAdapter
 
   /** Maximum object/array nesting accepted in advertised tool input schemas. */
   readonly mcpMaxSchemaDepth?: number;
+
+  /**
+   * Agent-setting keys this provider needs on a structured Crossagents child
+   * launch. Declaring a key opts the provider in: the run host reads the live
+   * value for the child's own execution location and forwards exactly these
+   * keys. Undeclared providers get no settings, so a Crew child never
+   * inherits a launch-time snapshot of unrelated configuration.
+   */
+  readonly subagentAgentSettingKeys?: readonly string[];
 
   /**
    * Maximum duration (ms) a blocking host MCP tool call may hold an HTTP

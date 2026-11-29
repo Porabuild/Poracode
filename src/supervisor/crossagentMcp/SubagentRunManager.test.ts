@@ -740,6 +740,33 @@ describe("SubagentRunManager", () => {
     );
   });
 
+  it("rejects a steer that the provider's live settings would need a restart for", async () => {
+    // The child launched with the consent on; the live host now reports it off,
+    // so this writer's fixed posture can no longer serve a continuation.
+    const h = makeHarness({
+      subagentAgentSettingKeys: ["allowModelTraining"],
+      agentSettings: { allowModelTraining: true },
+    });
+    const { runId } = h.manager.spawn(PARENT, { agent: "codex", prompt: "go" });
+    await flush();
+    const steer = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
+    h.handles[0]!.steerTurn = steer;
+    // The provider's real handle compares the live settings with its launch
+    // posture; emulate that verdict for this attempt's live location.
+    h.handles[0]!.requiresRestartForConfig = vi.fn<
+      NonNullable<StructuredSessionHandle["requiresRestartForConfig"]>
+    >(() => true);
+
+    await expect(h.manager.steer(runId, "focus", PARENT)).rejects.toThrow(
+      /settings changed; start a fresh continuation/,
+    );
+    // The steer never reached the provider, and the live child keeps running.
+    expect(steer).not.toHaveBeenCalled();
+    expect(h.handles[0]!.disposed).toBe(false);
+    expect(h.manager.listRuns(PARENT)[0]?.status).toBe("running");
+    await h.manager.cancel(runId);
+  });
+
   it.each(["event", "accepted"])(
     "blocks steering until the initial turn is ready via %s",
     async (signal) => {

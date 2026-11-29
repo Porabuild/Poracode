@@ -151,6 +151,60 @@ describe("createMuseAdapter launch / resume argv", () => {
     expect(result.args).toEqual(["--trust-workspace", "--model", "muse-spark-1.3", "hi"]);
   });
 
+  it.each([
+    { label: "old settings without the key", agentSettings: {}, model: "muse-spark-1.3" },
+    { label: "Ember", agentSettings: { allowModelTraining: true }, model: "muse-ember-1.0" },
+    {
+      label: "an unknown model",
+      agentSettings: { allowModelTraining: true },
+      model: "muse-other-9",
+    },
+  ])("launches $label in Standard mode", async ({ agentSettings, model }) => {
+    const result = await adapter.buildLaunchArgv(location, { ...config, model }, "hi", undefined, {
+      agentSettings,
+    });
+    expect(result.args).toContain("--model");
+    expect(result.args[result.args.indexOf("--model") + 1]).toBe(model);
+    expect(result.env).toMatchObject({ MUSE_CONTRIBUTOR_MODE: "0" });
+  });
+
+  it.each(["muse-wonder-1.0", "muse-spark-1.3"])(
+    "opts an opted-in %s terminal launch into contributor mode",
+    async (model) => {
+      const result = await adapter.buildLaunchArgv(
+        location,
+        { ...config, model },
+        "hi",
+        undefined,
+        { agentSettings: { allowModelTraining: true } },
+      );
+      expect(result.args[result.args.indexOf("--model") + 1]).toBe(model);
+      expect(result.env).toMatchObject({ MUSE_CONTRIBUTOR_MODE: "1" });
+    },
+  );
+
+  it("downgrades a saved alias on terminal launch and resume", async () => {
+    const launched = await adapter.buildLaunchArgv(
+      location,
+      { ...config, model: "muse-spark-1.3-contributor" },
+      "hi",
+      undefined,
+      { agentSettings: {} },
+    );
+    expect(launched.args[launched.args.indexOf("--model") + 1]).toBe("muse-spark-1.3");
+    expect(launched.env).toMatchObject({ MUSE_CONTRIBUTOR_MODE: "0" });
+
+    const resumed = await adapter.buildResumeArgv(
+      location,
+      { ...config, model: "muse-spark-1.3-contributor" },
+      "",
+      createKnownSessionRef("966713f1-794f-480e-aa37-713e8387fe8e"),
+      { agentSettings: {} },
+    );
+    expect(resumed.args[resumed.args.indexOf("--model") + 1]).toBe("muse-spark-1.3");
+    expect(resumed.env).toMatchObject({ MUSE_CONTRIBUTOR_MODE: "0" });
+  });
+
   it("resumes a discovered id with resume <uuid>", async () => {
     const id = "966713f1-794f-480e-aa37-713e8387fe8e";
     const result = await adapter.buildResumeArgv(
@@ -201,7 +255,7 @@ describe("createMuseAdapter launch / resume argv", () => {
       });
       expect(launched.args).not.toContain("-c");
       expect(launched.args.some((arg) => arg.startsWith("mcpServers."))).toBe(false);
-      expect(launched.env).toBeUndefined();
+      expect(launched.env?.mcpServers).toBeUndefined();
     },
   );
 
@@ -377,8 +431,50 @@ describe("createMuseAdapter launch / resume argv", () => {
         "write a title",
       ],
       stdin: "",
+      env: { MUSE_CONTRIBUTOR_MODE: "0" },
     });
     expect(adapter.buildOneShotCommand?.("", undefined, undefined)).toBeUndefined();
+  });
+
+  it("keeps utility one-shots on the Standard base id", () => {
+    // Automated title/commit work is never contributor work: a saved alias is
+    // downgraded and the run carries an explicit Standard mode.
+    expect(
+      adapter.buildOneShotCommand?.("muse-spark-1.3-contributor", undefined, "title"),
+    ).toMatchObject({
+      args: expect.arrayContaining(["--model", "muse-spark-1.3"]),
+      env: { MUSE_CONTRIBUTOR_MODE: "0" },
+    });
+  });
+  it("resolves the terminal binary for a launch with no MCP servers", async () => {
+    // The contributor preflight must probe the exact executable the launch
+    // uses, so the no-MCP path cannot return a bare "muse".
+    resolveAgentBinaryPathMock.mockReturnValue("/opt/muse/bin/muse");
+    try {
+      const launched = await adapter.buildLaunchArgv(location, config, "hi");
+      const resumed = await adapter.buildResumeArgv(
+        location,
+        config,
+        "",
+        createKnownSessionRef("session-id"),
+      );
+      expect(launched.binary).toBe("/opt/muse/bin/muse");
+      expect(resumed.binary).toBe("/opt/muse/bin/muse");
+      expect(launched.args).not.toContain("-c");
+    } finally {
+      resolveAgentBinaryPathMock.mockReset();
+    }
+  });
+
+  it("falls back to the ordinary muse name when no executable resolves", async () => {
+    resolveAgentBinaryPathMock.mockReturnValue(undefined);
+    try {
+      const launched = await adapter.buildLaunchArgv(location, config, "hi");
+      expect(launched.binary).toBe("muse");
+      expect(launched.args).toContain("--model");
+    } finally {
+      resolveAgentBinaryPathMock.mockReset();
+    }
   });
 });
 

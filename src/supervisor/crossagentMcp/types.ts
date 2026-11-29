@@ -327,6 +327,22 @@ export interface SubagentRunHost {
     targetAgentKind: AgentKind,
     projectLocation: ProjectLocation,
   ): Promise<{ mcpServers?: ResolvedMcpServer[] }>;
+  /**
+   * Live host agent settings for the target provider on the child's execution
+   * location, so a provider that declares
+   * {@link SubagentRunHost} keys launches with the user's current
+   * configuration (never a launch-time snapshot). Structural param keeps this
+   * module free of an `AgentAdapter` import.
+   */
+  resolveAgentSettings?(
+    adapter: {
+      kind: AgentKind;
+      capabilities: {
+        agentSettingsDefaults?: Record<string, boolean | string> | undefined;
+      };
+    },
+    location?: ProjectLocation,
+  ): Record<string, boolean | string>;
   /** Append a (re-tagged) runtime event into the parent thread's event stream. */
   appendRuntimeEvent(parentThreadId: string, event: RuntimeEvent): void;
 }

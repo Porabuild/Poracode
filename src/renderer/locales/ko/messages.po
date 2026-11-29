@@ -4968,6 +4968,10 @@ msgstr "불완전한 기록으로 계속"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "계속하면 남은 기록이 유지되고 이 에피소드가 확인됨으로 표시됩니다. 누락된 내용은 복원되지 않습니다."
 
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Contributor mode"
+msgstr "기여자 모드"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Control"
 msgstr "제어"
@@ -8647,6 +8651,10 @@ msgstr "생성 중…"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Get a quick check-in during the workday."
 msgstr "업무 중에 간단한 점검을 받으세요."
+
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Get more usage by allowing Meta to train its models on your prompts, code, files, and responses."
+msgstr "Meta가 귀하의 프롬프트, 코드, 파일 및 응답으로 모델을 학습하도록 허용하면 더 많은 사용량을 받을 수 있습니다."
 
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "Get suggestion"
