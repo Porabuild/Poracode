@@ -1633,6 +1633,7 @@ msgstr "チャットに追加"
 msgid "Add to composer"
 msgstr "コンポーザーに追加"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Add to favorites"
 msgstr "お気に入りに追加"
@@ -9061,6 +9062,10 @@ msgstr "ファイルツリーを非表示"
 msgid "Hide MCP servers from {providerLabel}"
 msgstr "{providerLabel} の MCP サーバーを非表示"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
+msgid "Hide model"
+msgstr "モデルを非表示"
+
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
 msgid "Hide models you don't use from the model picker across every provider."
 msgstr "すべてのプロバイダーのモデル ピッカーから使用しないモデルを非表示にします。"
@@ -15658,6 +15663,7 @@ msgstr "フォールバックを削除"
 msgid "Remove from download history"
 msgstr "ダウンロード履歴から削除"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from favorites"
 msgstr "お気に入りから削除"
@@ -15670,6 +15676,7 @@ msgstr "グループから削除"
 msgid "Remove from panel"
 msgstr "パネルから削除"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "最近使用したモデルから削除"

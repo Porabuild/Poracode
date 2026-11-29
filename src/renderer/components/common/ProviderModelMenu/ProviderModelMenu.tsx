@@ -3,7 +3,7 @@ import type { SavedCrew } from "@/shared/crew";
 import { withCrewPickerItems } from "./parts/crewPickerItems";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChevronDown } from "lucide-react";
-import { Tooltip } from "@heroui/react";
+import { toast, Tooltip } from "@heroui/react";
 import { reorderModelPickerRefs } from "@/shared/modelPickerOrder";
 import {
   WindowedProviderModelList,
@@ -24,7 +24,10 @@ import { ResponsiveMenuSurface, useResponsiveMenu } from "../ResponsiveMenuSurfa
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { effectiveProviderOrder } from "@/shared/machineSettings";
-import { LOCAL_NATIVE_MACHINE_KEY } from "@/shared/machines";
+import { LOCAL_NATIVE_MACHINE_KEY, parseMachineKey } from "@/shared/machines";
+import { friendlyError } from "@/shared/messages";
+import { isRemoteSession } from "@/renderer/bridge";
+import { addHostHiddenModels } from "@/renderer/state/pairedHostSettings";
 import { baseAgentKind, type ThreadPresentationMode } from "@/shared/contracts";
 import { migrateCursorBaseId, parseCursorModelId } from "@/shared/cursorModelId";
 import {
@@ -40,8 +43,9 @@ import {
 } from "./parts/buildItems";
 import { distinctSubProviderLabel } from "./parts/deriveSubProvider";
 import { modelFamilyMemberDisplay } from "./parts/modelFamilyDisplay";
-import { providerMenuKey } from "./parts/providerIdentity";
-import type { ProviderModelItem, ProviderModelSelection } from "./parts/types";
+import { providerMenuKey, providerVisibilityKey } from "./parts/providerIdentity";
+import { resolveEffectiveHiddenIdsByKey } from "@/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog";
+import type { ProviderModelItem, ProviderModelRow, ProviderModelSelection } from "./parts/types";
 export type { ProviderModelSelection, ProviderModelSelectionIntent } from "./parts/types";
 
 export type { ProviderModelMenuProvider };
@@ -411,6 +415,31 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     if (!mobile) searchRef.current?.focus();
   }
 
+  function hideModel(row: ProviderModelRow, machineKey: string) {
+    // Visibility belongs to the host that owns the picker's catalog: a paired
+    // host from a desktop client, the local store everywhere else (a remote
+    // web session's local store already is its host's settings).
+    const machine = parseMachineKey(machineKey);
+    const connectionKey =
+      !isRemoteSession() && machine?.host === "remote" ? machine.desktopId : undefined;
+    // The first explicit list replaces the provider's default-hidden models,
+    // so seed it with the same effective defaults Settings starts from.
+    const defaultHiddenIds =
+      resolveEffectiveHiddenIdsByKey(
+        providers.filter((provider) => providerVisibilityKey(provider) === row.hiddenModelsKey),
+        {},
+      )[row.hiddenModelsKey] ?? [];
+    // A family row stands for every member UID, so hide the whole list.
+    const pending = addHostHiddenModels(
+      connectionKey,
+      row.hiddenModelsKey,
+      row.familyModelIds ?? [row.modelId],
+      defaultHiddenIds,
+    );
+    if (pending) void pending.catch((error) => toast.danger(friendlyError(error)));
+    if (!mobile) searchRef.current?.focus();
+  }
+
   function selectModelItem(selected: ProviderModelItem | undefined) {
     if (selected?.type !== "model" || isDisabled) return;
     // A deliberate activation always reaches the owner, including a re-pick of
@@ -513,6 +542,8 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     </Button>
   );
 
+  const hideHostKey = optionScope ? undefined : props.machineKey;
+
   const renderContent = ({ expanded }: { readonly expanded: boolean }) => (
     <>
       <ModelMenuSearchInput
@@ -569,6 +600,11 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           modelFastEnabled={modelFastEnabled}
           toggleFavorite={toggleModelFavorite}
           onRemoveRecent={removeModelFromRecents}
+          // Hide writes to the host named by `machineKey`; a picker that does not
+          // know its host cannot tell whose visibility list to edit.
+          {...(hideHostKey
+            ? { onHideModel: (row: ProviderModelRow) => hideModel(row, hideHostKey) }
+            : {})}
           onReorderFavorites={(ordered) => {
             useSharedSettings.getState().reorderFavoriteModels(ordered);
             setSessionFavorites((current) => reorderModelPickerRefs(current ?? favorites, ordered));

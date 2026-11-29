@@ -139,3 +139,30 @@ export function useHostSetting<
   const remote = usePairedHostSettings(connectionKey);
   return connectionKey ? (remote?.settings?.[field] ?? defaultSharedSettings[field]) : local;
 }
+
+/**
+ * Adds exact model ids to one visibility key's hidden list on the host that
+ * owns the settings: the local store, or a paired host's current document.
+ * `defaultHiddenIds` seed the list while the host has no saved one, so the
+ * first explicit hide keeps the provider's default-hidden models hidden.
+ */
+export function addHostHiddenModels(
+  connectionKey: string | undefined,
+  hiddenModelsKey: string,
+  modelIds: readonly string[],
+  defaultHiddenIds: readonly string[],
+): void | Promise<void> {
+  if (connectionKey === undefined) {
+    const store = useSharedSettings.getState();
+    const saved = store.hiddenModels[hiddenModelsKey] ?? defaultHiddenIds;
+    store.setHiddenModels(hiddenModelsKey, [...new Set([...saved, ...modelIds])]);
+    return;
+  }
+  return editPairedHostSettings(connectionKey, (current) => {
+    const saved = current.hiddenModels?.[hiddenModelsKey];
+    const base = saved ?? defaultHiddenIds;
+    const next = [...new Set([...base, ...modelIds])];
+    if (saved && next.length === saved.length) return undefined;
+    return { hiddenModels: { ...current.hiddenModels, [hiddenModelsKey]: next } };
+  });
+}

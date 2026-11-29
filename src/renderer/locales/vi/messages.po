@@ -1634,6 +1634,7 @@ msgstr "Thêm vào cuộc trò chuyện"
 msgid "Add to composer"
 msgstr "Thêm vào trình soạn thảo"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Add to favorites"
 msgstr "Thêm vào mục yêu thích"
@@ -9062,6 +9063,10 @@ msgstr "Ẩn cây tệp"
 msgid "Hide MCP servers from {providerLabel}"
 msgstr "Ẩn máy chủ MCP từ {providerLabel}"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
+msgid "Hide model"
+msgstr "Ẩn mô hình"
+
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
 msgid "Hide models you don't use from the model picker across every provider."
 msgstr "Ẩn các mô hình bạn không sử dụng khỏi bộ chọn mô hình trên mọi nhà cung cấp."
@@ -15660,6 +15665,7 @@ msgstr "Xóa phương án dự phòng"
 msgid "Remove from download history"
 msgstr "Xóa khỏi lịch sử tải xuống"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from favorites"
 msgstr "Xóa khỏi mục yêu thích"
@@ -15672,6 +15678,7 @@ msgstr "Xóa khỏi nhóm"
 msgid "Remove from panel"
 msgstr "Xóa khỏi bảng điều khiển"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "Xóa khỏi gần đây"

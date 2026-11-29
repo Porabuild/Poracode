@@ -20,7 +20,7 @@ import { ModelShortcutActions } from "./ModelShortcutActions";
 import { ModelMenuRow, SortableFavoriteModelRow } from "./ModelMenuRow";
 import { MODEL_MENU_ROW_HEIGHT } from "./modelMenuRowMetrics";
 import { useFavoriteModelDragAccessibility } from "./useFavoriteModelDragAccessibility";
-import type { ProviderModelItem } from "./types";
+import type { ProviderModelItem, ProviderModelRow } from "./types";
 
 const MODEL_MENU_EXPANDED_MOBILE_CHROME_HEIGHT = 180;
 const MODEL_MENU_PROVIDER_HEADER_BOTTOM_GAP = 4;
@@ -241,6 +241,8 @@ interface WindowedProviderModelListProps {
   onSelect: (itemId: string) => void;
   onReorderFavorites: (ordered: readonly ModelRef[]) => void;
   onRemoveRecent: (ref: ModelRef) => void;
+  /** Omit to leave the context menu without a Hide action. */
+  onHideModel?: (item: ProviderModelRow) => void;
   onToggleCrewFavorite: (crewId: string) => void;
   onRemoveRecentCrew: (crewId: string) => void;
 }
@@ -262,6 +264,7 @@ export const WindowedProviderModelList = forwardRef<
     onSelect,
     onReorderFavorites,
     onRemoveRecent,
+    onHideModel,
     onToggleCrewFavorite,
     onRemoveRecentCrew,
   } = props;
@@ -688,6 +691,11 @@ export const WindowedProviderModelList = forwardRef<
               index={favoriteIndex}
               group={domIdPrefix}
               {...(recentRef ? { removeRecent: () => onRemoveRecent(recentRef) } : {})}
+              // The current model stays listed even when hidden, so Hide would
+              // look like a no-op on it.
+              {...(onHideModel && !selectedKeys.has(item.id)
+                ? { hideModel: () => onHideModel(item) }
+                : {})}
               onPointerMove={(event) => {
                 if (mobile || draggingRef.current || ignorePointerRef.current) return;
                 if (event.movementX === 0 && event.movementY === 0) return;
