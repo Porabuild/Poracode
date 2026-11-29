@@ -6,7 +6,7 @@ import { ProviderModelMenu, type ProviderModelMenuProvider } from "./ProviderMod
 
 const addHostHiddenModels = vi.hoisted(() => vi.fn<() => void>());
 
-vi.mock("@/renderer/components/providers/settings/AgentSettingsHostContext", async (original) => ({
+vi.mock("@/renderer/state/pairedHostSettings", async (original) => ({
   ...(await original<object>()),
   addHostHiddenModels,
 }));

@@ -27,7 +27,7 @@ import { effectiveProviderOrder } from "@/shared/machineSettings";
 import { LOCAL_NATIVE_MACHINE_KEY, parseMachineKey } from "@/shared/machines";
 import { friendlyError } from "@/shared/messages";
 import { isRemoteSession } from "@/renderer/bridge";
-import { addHostHiddenModels } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
+import { addHostHiddenModels } from "@/renderer/state/pairedHostSettings";
 import { baseAgentKind, type ThreadPresentationMode } from "@/shared/contracts";
 import { migrateCursorBaseId, parseCursorModelId } from "@/shared/cursorModelId";
 import {
