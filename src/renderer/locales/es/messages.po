@@ -1634,6 +1634,7 @@ msgstr "Añadir al chat"
 msgid "Add to composer"
 msgstr "Agregar al composer"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Add to favorites"
 msgstr "Agregar a favoritos"
@@ -9062,6 +9063,10 @@ msgstr "Ocultar árbol de archivos"
 msgid "Hide MCP servers from {providerLabel}"
 msgstr "Ocultar servidores MCP de {providerLabel}"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
+msgid "Hide model"
+msgstr "Ocultar modelo"
+
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
 msgid "Hide models you don't use from the model picker across every provider."
 msgstr "Oculta los modelos que no usas del selector de modelos en todos los proveedores."
@@ -15660,6 +15665,7 @@ msgstr "Quitar alternativa"
 msgid "Remove from download history"
 msgstr "Eliminar del historial de descargas"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from favorites"
 msgstr "Quitar de favoritos"
@@ -15672,6 +15678,7 @@ msgstr "Quitar del grupo"
 msgid "Remove from panel"
 msgstr "Quitar del panel"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "Eliminar de recientes"

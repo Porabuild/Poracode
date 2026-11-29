@@ -1634,6 +1634,7 @@ msgstr "Sohbete ekle"
 msgid "Add to composer"
 msgstr "Yazım alanına ekle"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Add to favorites"
 msgstr "Favorilere ekle"
@@ -9062,6 +9063,10 @@ msgstr "Dosya ağacını gizle"
 msgid "Hide MCP servers from {providerLabel}"
 msgstr "{providerLabel} kaynağındaki MCP sunucularını gizle"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
+msgid "Hide model"
+msgstr "Modeli gizle"
+
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
 msgid "Hide models you don't use from the model picker across every provider."
 msgstr "Kullanmadığınız modelleri her sağlayıcıdaki model seçiciden gizleyin."
@@ -15660,6 +15665,7 @@ msgstr "Yedeği kaldır"
 msgid "Remove from download history"
 msgstr "İndirme geçmişinden kaldır"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from favorites"
 msgstr "Favorilerden kaldır"
@@ -15672,6 +15678,7 @@ msgstr "Gruptan kaldır"
 msgid "Remove from panel"
 msgstr "Panelden kaldır"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "Son kullanılanlardan kaldır"

@@ -1634,6 +1634,7 @@ msgstr "添加到聊天"
 msgid "Add to composer"
 msgstr "添加到编写器"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Add to favorites"
 msgstr "添加到收藏夹"
@@ -9062,6 +9063,10 @@ msgstr "隐藏文件树"
 msgid "Hide MCP servers from {providerLabel}"
 msgstr "隐藏 {providerLabel} 的 MCP 服务器"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
+msgid "Hide model"
+msgstr "隐藏模型"
+
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
 msgid "Hide models you don't use from the model picker across every provider."
 msgstr "从每个提供商的模型选择器中隐藏您不使用的模型。"
@@ -15659,6 +15664,7 @@ msgstr "移除备用项"
 msgid "Remove from download history"
 msgstr "从下载记录中移除"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from favorites"
 msgstr "从收藏夹中删除"
@@ -15671,6 +15677,7 @@ msgstr "从组中删除"
 msgid "Remove from panel"
 msgstr "从面板上移除"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "从最近使用中移除"

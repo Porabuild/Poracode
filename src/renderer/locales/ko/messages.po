@@ -1634,6 +1634,7 @@ msgstr "채팅에 추가"
 msgid "Add to composer"
 msgstr "작성기에 추가"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Add to favorites"
 msgstr "즐겨찾기에 추가"
@@ -9062,6 +9063,10 @@ msgstr "파일 트리 숨기기"
 msgid "Hide MCP servers from {providerLabel}"
 msgstr "{providerLabel}의 MCP 서버 숨기기"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
+msgid "Hide model"
+msgstr "모델 숨기기"
+
 #: src/renderer/views/SettingsOverlay/parts/ModelVisibilitySection.tsx
 msgid "Hide models you don't use from the model picker across every provider."
 msgstr "모든 공급자의 모델 선택기에서 사용하지 않는 모델을 숨깁니다."
@@ -15660,6 +15665,7 @@ msgstr "대체 항목 제거"
 msgid "Remove from download history"
 msgstr "다운로드 기록에서 제거"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from favorites"
 msgstr "즐겨찾기에서 제거"
@@ -15672,6 +15678,7 @@ msgstr "그룹에서 제거"
 msgid "Remove from panel"
 msgstr "패널에서 제거"
 
+#: src/renderer/components/common/ProviderModelMenu/parts/ModelMenuRow.tsx
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "최근 모델에서 제거"
