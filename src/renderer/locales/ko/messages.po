@@ -3983,6 +3983,7 @@ msgstr "복제 중…"
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
@@ -12783,6 +12784,7 @@ msgid "No tags — the entry stops influencing tag affinity."
 msgstr "태그 없음 — 이 항목은 더 이상 태그 친화도에 영향을 주지 않습니다."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
 msgid "No thanks"
 msgstr "아니요, 괜찮습니다"
 
@@ -14301,6 +14303,10 @@ msgstr "Poracode와 에이전트는 원격 머신에서 실행됩니다. SSH는 
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Poracode briefly unlocks this Mac for an active Computer Use turn, covers every display while it works, and locks it again when the turn ends. Any key press or pointer movement on this Mac locks it immediately. Installing needs a one-time administrator approval. On a Mac managed by your organization, check with IT first."
 msgstr "Poracode는 진행 중인 컴퓨터 사용 턴 동안 이 Mac의 잠금을 잠시 해제하고, 작업하는 동안 모든 디스플레이를 가리며, 턴이 끝나면 다시 잠급니다. 이 Mac에서 키를 누르거나 포인터를 움직이면 즉시 잠깁니다. 설치하려면 한 번의 관리자 승인이 필요합니다. 조직에서 관리하는 Mac이라면 먼저 IT 팀에 확인하세요."
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Poracode can list this computer's fonts in the terminal font picker."
+msgstr "Poracode가 터미널 글꼴 선택에서 이 컴퓨터의 글꼴을 표시할 수 있습니다."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 msgid "Poracode can send product analytics and crash reports."
@@ -22208,6 +22214,14 @@ msgstr "구성 사용"
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontPicker.tsx
 msgid "Use default font"
 msgstr "기본 글꼴 사용"
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Use desktop fonts"
+msgstr "데스크톱 글꼴 사용"
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Use desktop fonts?"
+msgstr "데스크톱 글꼴을 사용할까요?"
 
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use detected session?"

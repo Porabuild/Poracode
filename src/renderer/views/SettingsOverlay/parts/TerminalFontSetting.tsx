@@ -5,6 +5,7 @@ import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
   listInstalledFontFamilies,
+  queryInstalledFontPermission,
   supportsInstalledFonts,
 } from "@/renderer/components/terminal/terminalFonts";
 import { TerminalFontPicker } from "./TerminalFontPicker";
@@ -23,18 +24,21 @@ export function TerminalFontSetting() {
   );
 
   useEffect(() => {
-    if (!supported || !native) return;
+    if (!supported) return;
     let cancelled = false;
-    void listInstalledFontFamilies().then(
-      (fonts) => {
+    void (async () => {
+      const canEnumerate = native || (await queryInstalledFontPermission()) === "granted";
+      if (!canEnumerate || cancelled) return;
+      setStatus("loading");
+      try {
+        const fonts = await listInstalledFontFamilies();
         if (cancelled) return;
         setFamilies(fonts);
         setStatus("ready");
-      },
-      () => {
+      } catch {
         if (!cancelled) setStatus("failed");
-      },
-    );
+      }
+    })();
     return () => {
       cancelled = true;
     };
