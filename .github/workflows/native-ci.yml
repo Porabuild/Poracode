@@ -284,18 +284,18 @@ jobs:
           retention-days: 7
 
   ios_ui:
-    name: iOS XCUITest wire-lab journey (shard ${{ matrix.shard }}/6)
+    name: iOS XCUITest wire-lab journey (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, ios]
     if: ${{ needs.changes.outputs.ios == 'true' && needs.changes.outputs.full == 'true' }}
     runs-on: macos-26
     timeout-minutes: 60
-    # Six mock shards leave time to finalize Xcode results within the 30m
-    # XCTest budget. Keep fail-fast off so the aggregate covers every case.
+    # Full qualification hit the 30m XCTest budget in all six shards at
+    # about 25 cases per job. Fourteen shards leave time to write the results.
     # The first shard also builds and runs the single real-peer qualification.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -394,7 +394,7 @@ jobs:
           # cases and runs exactly its own round-robin slice, keeping the
           # unchanged 30m XCTest budget. The unsharded real-peer leg below
           # never sets this env.
-          NATIVE_E2E_IOS_SHARD: "${{ matrix.shard }}/6"
+          NATIVE_E2E_IOS_SHARD: "${{ matrix.shard }}/${{ strategy.job-total }}"
         run: node scripts/native-e2e.mjs ios-ui
 
       # E.2 real-peer leg: the same journey against the production headless
@@ -422,7 +422,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-ui-journey-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: .tmp/native-e2e/ios-ui-*/
+          path: |
+            .tmp/native-e2e/ios-ui-*/
+            !.tmp/native-e2e/ios-ui-derived-data-*/
           if-no-files-found: warn
           retention-days: 7
 

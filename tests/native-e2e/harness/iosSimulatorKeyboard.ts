@@ -35,7 +35,7 @@ export interface IosSimulatorKeyboardOptions {
   readonly readinessTimeoutMs?: number;
   readonly commandTimeoutMs?: number;
   // Supervisor-owned socket directory (trusted same-run env); when supplied
-  // the harness uses <socketRoot>/c.sock and leaves removal to the supervisor.
+  // the harness uses a short socket name and leaves removal to the supervisor.
   readonly socketRoot?: string;
 }
 
@@ -46,6 +46,12 @@ export interface IosSimulatorKeyboard {
 const HANDSHAKE_LIMIT_BYTES = 64_000;
 const DEFAULT_READINESS_TIMEOUT_MS = 15_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
+
+class CompanionReadinessTimeout extends Error {
+  constructor() {
+    super("idb_companion readiness timed out.");
+  }
+}
 
 /** Resolve a tool strictly by name from PATH; require a real, executable file. */
 async function resolveOnPath(name: string): Promise<string> {
@@ -83,10 +89,7 @@ function awaitHandshake(child: ChildProcess, socketPath: string, timeoutMs: numb
       if (error) reject(error);
       else resolve();
     };
-    const timer = setTimeout(
-      () => finish(new Error("idb_companion readiness timed out.")),
-      timeoutMs,
-    );
+    const timer = setTimeout(() => finish(new CompanionReadinessTimeout()), timeoutMs);
     const onError = () => finish(new Error("idb_companion failed to start."));
     const onExit = () => finish(new Error("idb_companion exited before its handshake."));
     const onData = (chunk: Buffer) => {
@@ -146,9 +149,9 @@ function execFileBounded(
  * ProcessCleanup's SIGTERM-then-SIGKILL and the supervisor's group SIGKILL
  * reach it. An internally allocated socket root is tracked and removed by
  * ProcessCleanup; a supervisor-provided root is owned (and removed) by the
- * supervisor. A failed handshake stops the companion through
- * ChildProcessLifetime and removes only an internally allocated root after
- * close is confirmed.
+ * supervisor. A handshake timeout gets one retry on a fresh socket after the
+ * first companion closes. Terminal failures remove only an internally
+ * allocated root, and only after close is confirmed.
  */
 export async function startIosSimulatorKeyboard(
   options: IosSimulatorKeyboardOptions,
@@ -163,42 +166,44 @@ export async function startIosSimulatorKeyboard(
   // owner; otherwise allocate a private root that ProcessCleanup removes.
   const internalRoot = options.socketRoot === undefined;
   const root = options.socketRoot ?? (await mkdtemp(join(tmpdir(), "pora-hid-")));
-  const socketPath = join(root, "c.sock");
-  const child = spawn(
-    companion,
-    ["--udid", options.udid, "--grpc-domain-sock", socketPath, "--only", "simulator"],
-    // Stay in the harness process group so the supervisor's group SIGKILL
-    // reaches the companion even when shutdown deadlines collide.
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  const lifetime = new ChildProcessLifetime(child);
-  options.cleanup.trackChild(child);
   if (internalRoot) options.cleanup.trackTempDir(root);
 
-  try {
-    await awaitHandshake(
-      child,
-      socketPath,
-      options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS,
+  let socketPath = join(root, "c.sock");
+  for (const mayRetry of [true, false]) {
+    const child = spawn(
+      companion,
+      ["--udid", options.udid, "--grpc-domain-sock", socketPath, "--only", "simulator"],
+      // Stay in the harness process group so the supervisor's group SIGKILL
+      // reaches the companion even when shutdown deadlines collide.
+      { stdio: ["ignore", "pipe", "pipe"] },
     );
-  } catch (error) {
+    const lifetime = new ChildProcessLifetime(child);
+    options.cleanup.trackChild(child);
     try {
-      // Remove only an internally allocated root, and only after the
-      // companion's close is confirmed; the supervisor owns a provided root.
-      await lifetime.stop();
-      if (internalRoot) await rm(root, { recursive: true, force: true });
-    } catch (cleanupError) {
-      // ProcessCleanup still owns the tracked child and any internally
-      // allocated temp dir, so shutdown performs their eventual teardown.
-      // Preserve both the startup failure and the nearest cleanup failure
-      // instead of masking either.
-      throw new AggregateError(
-        [error, cleanupError],
-        "iOS simulator keyboard startup failed and cleanup could not complete.",
-        { cause: cleanupError },
+      await awaitHandshake(
+        child,
+        socketPath,
+        options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS,
       );
+      break;
+    } catch (error) {
+      let retry = false;
+      try {
+        await lifetime.stop();
+        retry =
+          mayRetry && error instanceof CompanionReadinessTimeout && !options.cleanup.isShuttingDown;
+        if (internalRoot && !retry) await rm(root, { recursive: true, force: true });
+      } catch (cleanupError) {
+        // ProcessCleanup still owns the child and any internally allocated root.
+        throw new AggregateError(
+          [error, cleanupError],
+          "iOS simulator keyboard startup failed and cleanup could not complete.",
+          { cause: cleanupError },
+        );
+      }
+      if (!retry) throw error;
+      socketPath = join(root, "r.sock");
     }
-    throw error;
   }
 
   const pressSimulatorKey = async (key: string, shift: boolean): Promise<void> => {
