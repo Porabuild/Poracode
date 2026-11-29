@@ -6664,6 +6664,10 @@ msgstr "Abandonner les modifications non enregistrées de l'éditeur ?"
 msgid "Disconnect"
 msgstr "Déconnecter"
 
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Disconnect billed spend"
+msgstr "Déconnecter les dépenses facturées"
+
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
@@ -18175,6 +18179,10 @@ msgstr "Connexion requise"
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Sign in to {0}"
 msgstr "Se connecter à {0}"
+
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Sign in to show billed spend"
+msgstr "Connectez-vous pour afficher les dépenses facturées"
 
 #: src/renderer/components/providers/fx/FxProviderSettings.tsx
 msgid "Sign in to the AI backends fx can use, and sign out of them here."

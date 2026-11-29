@@ -21,13 +21,14 @@ describe("createUsageCollectorRegistry", () => {
       "gemini",
       "grok",
       "kimi",
-      "muse",
       "qoder",
       "qwen",
       "zai",
     ]);
     expect(reg.has("claude")).toBe(true);
     expect(reg.has("nope")).toBe(false);
+    // Muse quota is provider-owned (CLI read in the supervisor), not a built-in collector.
+    expect(reg.has("muse")).toBe(false);
   });
 
   it("collectAll returns one snapshot per provider, auth-missing without tokens", async () => {

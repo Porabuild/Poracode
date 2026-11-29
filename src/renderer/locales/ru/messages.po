@@ -6664,6 +6664,10 @@ msgstr "Отменить несохранённые изменения в ред
 msgid "Disconnect"
 msgstr "Отключить"
 
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Disconnect billed spend"
+msgstr "Отключить оплачиваемые расходы"
+
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
@@ -18176,6 +18180,10 @@ msgstr "Требуется вход"
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Sign in to {0}"
 msgstr "Войти в {0}"
+
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Sign in to show billed spend"
+msgstr "Войдите, чтобы видеть оплачиваемые расходы"
 
 #: src/renderer/components/providers/fx/FxProviderSettings.tsx
 msgid "Sign in to the AI backends fx can use, and sign out of them here."

@@ -2,15 +2,29 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MUSE_KEY_ENDPOINT, type HostPort } from "@poracode/agents-usage";
+import type { HostPort, UsageSnapshot } from "@poracode/agents-usage";
 import { UsageService } from "../../runtime/usageService";
+import type { MuseUsageDeps } from "./usage";
+import { createMuseUsageProfileSource } from "./usageProfiles";
 
 const NOW = 1_700_000_000_000;
-const CLI = {
-  subs_tier_name: "CLI plan",
-  user_email: "cli@example.com",
-  subs_usage: { weekly: { used_percent: 30 } },
+const CLI_DOC = JSON.stringify({
+  schemaVersion: 1,
+  allowance: {
+    tier: "Muse Code Power Usage",
+    window: { usedPercent: 2, resetsAtMs: NOW + 86_400_000 },
+    weekly: { usedPercent: 94, resetsAtMs: NOW + 2 * 86_400_000 },
+    asOfMs: NOW,
+    source: "mint",
+  },
+  reason: null,
+  hint: null,
+});
+const SPEND = {
+  metric: "usage_billable_cost",
+  series: [{ type: "TOTAL", data_points: [{ value: 142000000 }] }],
 };
+
 const directories: string[] = [];
 const services: UsageService[] = [];
 
@@ -20,11 +34,19 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture(options: { cookie?: string; previousVersion?: number } = {}) {
+interface FixtureOptions {
+  cookie?: string;
+  previousVersion?: number;
+  previousIdentity?: string;
+  activeWsl?: string[];
+}
+
+function fixture(options: FixtureOptions = {}) {
   const directory = mkdtempSync(join(tmpdir(), "muse-usage-"));
   directories.push(directory);
   const cachePath = join(directory, "usage.json");
   const settingsPath = join(directory, "settings.json");
+  writeFileSync(settingsPath, JSON.stringify({ usage: { autoRefresh: false } }));
   if (options.previousVersion !== undefined) {
     writeFileSync(
       cachePath,
@@ -34,11 +56,14 @@ function fixture(options: { cookie?: string; previousVersion?: number } = {}) {
           {
             providerId: "muse",
             status: "ok",
-            windows: [{ id: "weekly", label: "Weekly", usedPercent: 30 }],
-            authenticatedAs: "cli@example.com",
+            windows: [{ id: "weekly", label: "Weekly", usedPercent: 30, unit: "percent" }],
+            cost: { currency: "USD", amount: 9.99, period: "30d", estimated: false },
             fetchedAt: NOW,
           },
         ],
+        ...(options.previousIdentity
+          ? { profileIdentities: { muse: options.previousIdentity } }
+          : {}),
       }),
     );
   }
@@ -46,47 +71,64 @@ function fixture(options: { cookie?: string; previousVersion?: number } = {}) {
     teamId: "team-1",
     ...(options.cookie ? { cookie: options.cookie } : {}),
   };
-  let portalStatus = 200;
-  let cliStatus = 200;
+  let cliAccount =
+    '{"userEmail":"me@example.com","mechanism":"oauth","storage":"keychain","obtainedVia":"device_code"}';
+  let spendStatus = 200;
+  let spendRetryAfter: string | undefined = "300";
+  let usageDoc = CLI_DOC;
+  let usageResult: { ok: boolean; stdout: string; stderr: string } | undefined;
+  let versionResult: { ok: boolean; stdout: string; stderr: string } | undefined;
+  let onBeforeUsage: (() => void) | undefined;
   let now = NOW;
-  let retryAfter: string | undefined = "300";
-  const getOAuthToken = vi.fn<HostPort["credentials"]["getOAuthToken"]>(async () => ({
-    accessToken: "dca:cli",
-  }));
+  const cliCalls: string[] = [];
   const request = vi.fn<HostPort["http"]["request"]>(async (req) => {
-    const isCli = req.url === MUSE_KEY_ENDPOINT;
-    const status = isCli ? cliStatus : portalStatus;
+    // The optional browser source must never read portal quota or account.
+    if (/subscription-quota|\/auth\/me/.test(req.url)) {
+      throw new Error(`unexpected optional-source request: ${req.url}`);
+    }
+    const isTeams = req.url.endsWith("/portal/teams");
+    const status = isTeams ? 200 : spendStatus;
     return {
       status,
-      headers: status === 429 && retryAfter ? { "retry-after": retryAfter } : {},
+      headers: status === 429 && spendRetryAfter ? { "retry-after": spendRetryAfter } : {},
       body: JSON.stringify(
-        status !== 200
-          ? {}
-          : isCli
-            ? CLI
-            : req.url.endsWith("/subscription-quota")
-              ? {
-                  subscription_quota: {
-                    tier: "Browser plan",
-                    weekly_weighted_used: "90",
-                    weekly_weighted_limit: "100",
-                  },
-                }
-              : {
-                  metric: "usage_billable_cost",
-                  series: [{ type: "TOTAL", data_points: [{ value: 142000000 }] }],
-                },
+        isTeams ? { teams: [{ team_id: "team-1" }] } : status === 200 ? SPEND : {},
       ),
     };
   });
   const host: HostPort = {
     now: () => now,
     credentials: {
-      getOAuthToken,
+      getOAuthToken: async () => {
+        throw new Error("Muse usage must not resolve CLI credentials directly");
+      },
       getSecret: async (id, key) => (id === "muse" ? secrets[key] : undefined),
     },
     http: { request },
   };
+  const deps: MuseUsageDeps = {
+    resolveNativeExecutable: async () => "/bin/muse",
+    activeWslDistros: () => options.activeWsl ?? [],
+    resolveWslExecutable: async () => undefined,
+    readCliAccountIdentity: async () => cliAccount,
+    readWslAccountIdentity: async () => cliAccount,
+    run: async (_target, args) => {
+      cliCalls.push(args.join(" "));
+      if (args[0] === "--version") {
+        return (
+          versionResult ?? { ok: true, stdout: "Muse Code 1.4.25 (1.4.25-R9361.1)", stderr: "" }
+        );
+      }
+      onBeforeUsage?.();
+      return usageResult ?? { ok: true, stdout: usageDoc, stderr: "" };
+    },
+  };
+  // One source per service lifetime, exactly like the production reader: the
+  // optional-spend cooldown must survive settings re-reads and refreshes.
+  const profileSource = createMuseUsageProfileSource({
+    activeWslDistros: () => options.activeWsl ?? [],
+    deps,
+  });
   const serviceOptions = {
     cachePath,
     settingsPath,
@@ -94,6 +136,7 @@ function fixture(options: { cookie?: string; previousVersion?: number } = {}) {
     host,
     providerIds: ["muse"],
     localCollectors: [],
+    profileSources: () => [profileSource] as const,
   };
   let service = new UsageService(serviceOptions);
   services.push(service);
@@ -103,196 +146,313 @@ function fixture(options: { cookie?: string; previousVersion?: number } = {}) {
     },
     cachePath,
     secrets,
-    getOAuthToken,
     request,
+    cliCalls,
     advance(minutes: number) {
       now += minutes * 60_000;
     },
-    setRetryAfter(value: string | undefined) {
-      retryAfter = value;
+    setSpendStatus(status: number) {
+      spendStatus = status;
     },
-    setIntervals(global: number, override?: number) {
-      writeFileSync(
-        settingsPath,
-        JSON.stringify({
-          usage: {
-            refreshIntervalMinutes: global,
-            providerRefreshIntervals: override === undefined ? {} : { muse: override },
-          },
-        }),
-      );
+    setSpendRetryAfter(value: string | undefined) {
+      spendRetryAfter = value;
+    },
+    setUsageDoc(doc: string) {
+      usageDoc = doc;
+    },
+    setUsageResult(result: { ok: boolean; stdout: string; stderr: string }) {
+      usageResult = result;
+    },
+    setVersionResult(result: { ok: boolean; stdout: string; stderr: string }) {
+      versionResult = result;
+    },
+    onBeforeUsage(run: () => void) {
+      onBeforeUsage = run;
+    },
+    setCliAccount(identity: string) {
+      cliAccount = identity;
     },
     restart() {
       service.stop();
       service = new UsageService(serviceOptions);
       services.push(service);
     },
-    setPortalStatus(status: number) {
-      portalStatus = status;
-    },
-    setCliStatus(status: number) {
-      cliStatus = status;
-    },
     refresh: () => service.refreshProviderUsage({ providerIds: ["muse"], force: true }),
     read: () => service.getProviderUsage({ providerIds: ["muse"] }),
   };
 }
 
+function snapshotsOf(result: { snapshots: UsageSnapshot[] }): UsageSnapshot | undefined {
+  return result.snapshots.find((snapshot) => snapshot.providerId === "muse");
+}
+
 describe("Muse usage source custody", () => {
-  it.each([
-    [5, undefined, 15],
-    [30, undefined, 30],
-    [5, 2, 2],
-  ])(
-    "uses a conservative cadence with global %i and override %s",
-    async (global, override, expected) => {
-      const f = fixture({ cookie: "llm_sess=test" });
-      f.setIntervals(global!, override);
-      await f.refresh();
-      f.advance(expected! - 1);
-      expect(await f.service.refreshDueProviders()).toEqual([]);
-      expect(f.request).toHaveBeenCalledTimes(2);
-      f.advance(1);
-      expect(await f.service.refreshDueProviders()).toEqual(["muse"]);
-      expect(f.request).toHaveBeenCalledTimes(4);
-    },
-  );
-
-  it("backs off bare 429s across restarts, guards manual refreshes, and resets after success", async () => {
+  it("uses CLI quota as the only meter source and adds linked-team billed spend", async () => {
     const f = fixture({ cookie: "llm_sess=test" });
-    const good = (await f.refresh()).snapshots[0];
-    f.setRetryAfter(undefined);
-    f.setPortalStatus(429);
-    for (const [index, minutes] of [15, 30, 60, 60].entries()) {
-      const now = NOW + [0, 15, 45, 105][index]! * 60_000;
-      const result = (await f.refresh()).snapshots[0];
-      expect(result).toEqual({
-        ...good,
-        status: "rate-limited",
-        rateLimitedUntil: now + minutes * 60_000,
-      });
-      const calls = f.request.mock.calls.length;
-      f.restart();
-      expect((await f.refresh()).snapshots[0]).toEqual(result);
-      expect((await f.read()).snapshots[0]).toEqual(result);
-      expect(await f.service.refreshDueProviders()).toEqual([]);
-      expect(f.request).toHaveBeenCalledTimes(calls);
-      f.advance(minutes);
-    }
-    f.setPortalStatus(200);
-    expect((await f.refresh()).snapshots[0]?.status).toBe("ok");
-    f.setPortalStatus(429);
-    expect((await f.refresh()).snapshots[0]?.rateLimitedUntil).toBe(NOW + 180 * 60_000);
-  });
-
-  it("keeps a longer server Retry-After", async () => {
-    const f = fixture({ cookie: "llm_sess=test" });
-    f.setPortalStatus(429);
-    f.setRetryAfter("7200");
-    expect((await f.refresh()).snapshots[0]?.rateLimitedUntil).toBe(NOW + 120 * 60_000);
-  });
-
-  it.each(["cookie", "teamId"])(
-    "clears the previous source's cooldown when %s changes",
-    async (key) => {
-      const f = fixture({ cookie: "llm_sess=test" });
-      f.setPortalStatus(429);
-      await f.refresh();
-      f.advance(15);
-      await f.refresh();
-      f.secrets[key] = "replacement";
-      expect((await f.refresh()).snapshots[0]?.rateLimitedUntil).toBe(NOW + 30 * 60_000);
-      expect(f.request).toHaveBeenCalledTimes(6);
-    },
-  );
-
-  it("keeps a v13 cooldown when the cache has no attempt counts", async () => {
-    const f = fixture({ cookie: "llm_sess=test" });
-    f.setPortalStatus(429);
-    const snapshot = (await f.refresh()).snapshots[0];
-    const cache = JSON.parse(readFileSync(f.cachePath, "utf8"));
-    delete cache.rateLimitAttempts;
-    writeFileSync(f.cachePath, JSON.stringify(cache));
-    f.restart();
-    expect((await f.refresh()).snapshots[0]).toEqual(snapshot);
-    expect(f.request).toHaveBeenCalledTimes(2);
-    f.advance(15);
-    expect((await f.refresh()).snapshots[0]?.rateLimitedUntil).toBe(NOW + 30 * 60_000);
-  });
-
-  it("replaces previous CLI-account usage with browser usage without requesting CLI credentials", async () => {
-    const f = fixture({ cookie: "llm_sess=test", previousVersion: 10 });
-    expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
     const refreshed = await f.refresh();
-    expect(refreshed.snapshots).toEqual([
-      {
-        providerId: "muse",
-        status: "ok",
-        windows: [{ id: "weekly", label: "Weekly limit", usedPercent: 90, unit: "percent" }],
-        plan: "Browser plan",
-        cost: { currency: "USD", amount: 1.42, period: "30d", estimated: false },
-        fetchedAt: NOW,
-      },
-    ]);
-    expect(f.getOAuthToken).not.toHaveBeenCalled();
-    expect(f.request).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(readFileSync(f.cachePath, "utf8"))).toMatchObject({
-      version: 20,
-      snapshots: refreshed.snapshots,
+    expect(snapshotsOf(refreshed)).toEqual({
+      providerId: "muse",
+      status: "ok",
+      windows: [
+        {
+          id: "session-5h",
+          label: "Session (5h)",
+          usedPercent: 2,
+          unit: "percent",
+          resetsAt: NOW + 86_400_000,
+        },
+        {
+          id: "weekly",
+          label: "Weekly",
+          usedPercent: 94,
+          unit: "percent",
+          resetsAt: NOW + 2 * 86_400_000,
+        },
+      ],
+      plan: "Muse Code Power Usage",
+      cost: { currency: "USD", amount: 1.42, period: "30d", estimated: false },
+      fetchedAt: NOW,
     });
+    expect(f.request).toHaveBeenCalledTimes(1);
+    expect(f.request.mock.calls[0]?.[0].url).toMatch(/\/portal\/teams\/team-1\/usage\?/);
+    expect(JSON.parse(readFileSync(f.cachePath, "utf8"))).toMatchObject({ version: 20 });
     expect(readFileSync(f.cachePath, "utf8")).not.toContain("llm_sess=test");
   });
 
-  it.each([500, 429])(
-    "does not preserve CLI quota when a new browser session fails with %i",
-    async (status) => {
-      const f = fixture();
-      expect((await f.refresh()).snapshots[0]).toMatchObject({
-        authenticatedAs: "cli@example.com",
-        windows: [{ usedPercent: 30 }],
-      });
-      f.secrets.cookie = "llm_sess=test";
-      f.setPortalStatus(status);
-      expect((await f.refresh()).snapshots).toEqual([
-        expect.objectContaining({
-          status: status === 429 ? "rate-limited" : "error",
-          windows: [],
-        }),
-      ]);
-      expect((await f.read()).snapshots[0]?.authenticatedAs).toBeUndefined();
-      expect(f.getOAuthToken).toHaveBeenCalledOnce();
+  it.each([false, true])(
+    "shows CLI meters without any browser session (cookie stored=%s)",
+    async (hasCookie) => {
+      const f = fixture(hasCookie ? { cookie: "llm_sess=test" } : {});
+      if (hasCookie) f.setSpendStatus(500);
+      const snapshot = snapshotsOf(await f.refresh());
+      expect(snapshot?.status).toBe("ok");
+      expect(snapshot?.windows).toHaveLength(2);
+      expect(snapshot?.cost).toBeUndefined();
+      expect(f.request.mock.calls.map(([req]) => req.url)).not.toContain(
+        expect.stringContaining("subscription-quota"),
+      );
     },
   );
 
-  it("keeps last good browser usage and reports a failure of the same session", async () => {
-    const f = fixture({ cookie: "llm_sess=test" });
-    const good = await f.refresh();
-    f.setPortalStatus(500);
-    expect((await f.refresh()).snapshots).toEqual(
-      good.snapshots.map((snapshot) => ({ ...snapshot, status: "error" })),
-    );
-    expect(f.getOAuthToken).not.toHaveBeenCalled();
+  it("does not call the portal at all when no browser session is stored", async () => {
+    const f = fixture();
+    await f.refresh();
+    expect(f.request).not.toHaveBeenCalled();
   });
 
-  it.each(["cookie", "teamId"])(
-    "retires cached browser usage when %s changes before a cached read",
-    async (key) => {
+  it.each(["auth-missing", "rate-limited", "error"])(
+    "keeps CLI meters when optional billing fails with %s",
+    async (failure) => {
       const f = fixture({ cookie: "llm_sess=test" });
-      expect((await f.refresh()).snapshots[0]?.windows).toHaveLength(1);
-      f.secrets[key] = "replacement";
-      expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
-      expect(f.getOAuthToken).not.toHaveBeenCalled();
+      f.setSpendStatus(failure === "auth-missing" ? 401 : failure === "rate-limited" ? 429 : 500);
+      const snapshot = snapshotsOf(await f.refresh());
+      expect(snapshot).toMatchObject({ status: "ok", plan: "Muse Code Power Usage" });
+      expect(snapshot?.windows).toHaveLength(2);
+      expect(snapshot?.cost).toBeUndefined();
     },
   );
 
-  it("does not preserve browser billing after signing out when CLI usage fails", async () => {
+  it("scopes an optional-spend Retry-After to its cookie/team without suppressing the CLI", async () => {
     const f = fixture({ cookie: "llm_sess=test" });
-    expect((await f.refresh()).snapshots[0]?.cost?.amount).toBe(1.42);
-    delete f.secrets.cookie;
-    f.setCliStatus(500);
-    const result = await f.refresh();
-    expect(result.snapshots[0]).toMatchObject({ status: "error", windows: [] });
-    expect(result.snapshots[0]?.cost).toBeUndefined();
-    expect(f.getOAuthToken).toHaveBeenCalledOnce();
+    f.setSpendStatus(429);
+    f.setSpendRetryAfter("600");
+    const first = snapshotsOf(await f.refresh());
+    expect(first).toMatchObject({ status: "ok" });
+    expect(first?.windows).toHaveLength(2);
+    // The cooldown is the billing source's own; it never becomes a snapshot field
+    // that the service would treat as a provider-wide rate limit.
+    expect(first?.rateLimitedUntil).toBeUndefined();
+    const spendCalls = () =>
+      f.request.mock.calls.filter(([req]) => !req.url.endsWith("/portal/teams")).length;
+    expect(spendCalls()).toBe(1);
+    f.advance(1);
+    await f.refresh();
+    // Inside the Retry-After window the optional source is not hit again.
+    expect(spendCalls()).toBe(1);
+    expect(f.cliCalls.filter((call) => call.startsWith("usage"))).toHaveLength(2);
+    f.advance(10);
+    await f.refresh();
+    expect(spendCalls()).toBe(2);
+  });
+
+  it("resets the billed-spend cooldown when the linked team changes", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    f.setSpendStatus(429);
+    f.setSpendRetryAfter("600");
+    await f.refresh();
+    const spendCalls = () =>
+      f.request.mock.calls.filter(([req]) => !req.url.endsWith("/portal/teams")).length;
+    expect(spendCalls()).toBe(1);
+    f.secrets.teamId = "team-2";
+    f.setSpendStatus(200);
+    const snapshot = snapshotsOf(await f.refresh());
+    // A different linked team is a different source: it is read immediately.
+    expect(spendCalls()).toBe(2);
+    expect(snapshot?.cost?.amount).toBe(1.42);
+  });
+
+  it("shows signed-out CLI quota as auth-missing while retaining no stale spend", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    f.setUsageResult({ ok: false, stdout: "", stderr: "Error: not logged in" });
+    expect(snapshotsOf(await f.refresh())?.status).toBe("auth-missing");
+  });
+
+  it("reports an unsupported CLI and still attaches a linked team's billed spend", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    f.setVersionResult({ ok: true, stdout: "Muse Code 1.4.12", stderr: "" });
+    const snapshot = snapshotsOf(await f.refresh());
+    expect(snapshot).toMatchObject({ status: "unsupported", windows: [] });
+    // Only the optional spend request runs; quota never uses the portal.
+    expect(f.request.mock.calls.map(([req]) => req.url)).toEqual([
+      expect.stringMatching(/\/portal\/teams\/team-1\/usage\?/),
+    ]);
+    expect(snapshot?.cost?.amount).toBe(1.42);
+  });
+
+  it("keeps cache version 20 and retires only the old Muse row via its source fingerprint", async () => {
+    const f = fixture({ cookie: "llm_sess=test", previousVersion: 20 });
+    expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
+    const refreshed = await f.refresh();
+    expect(snapshotsOf(refreshed)?.plan).toBe("Muse Code Power Usage");
+    const cache = JSON.parse(readFileSync(f.cachePath, "utf8"));
+    expect(cache.version).toBe(20);
+    expect(typeof cache.profileIdentities.muse).toBe("string");
+    // The browser cookie survives: the sealed secret store is never touched.
+    expect(f.secrets.cookie).toBe("llm_sess=test");
+  });
+
+  it("keeps another provider's v20 row while retiring the Muse row", async () => {
+    const f = fixture({ cookie: "llm_sess=test", previousVersion: 20 });
+    const cache = JSON.parse(readFileSync(f.cachePath, "utf8"));
+    cache.snapshots.push({
+      providerId: "cursor",
+      status: "ok",
+      windows: [{ id: "weekly", label: "Weekly", usedPercent: 12, unit: "percent" }],
+      fetchedAt: NOW,
+    });
+    writeFileSync(f.cachePath, JSON.stringify(cache));
+    f.restart();
+    // The Muse row is retired by its new fingerprint, while the unrelated
+    // provider's v20 row survives into the next persisted cache.
+    expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
+    await f.refresh();
+    const persisted = JSON.parse(readFileSync(f.cachePath, "utf8"));
+    expect(persisted.version).toBe(20);
+    expect(
+      persisted.snapshots.map((snapshot: { providerId: string }) => snapshot.providerId).sort(),
+    ).toEqual(["cursor", "muse"]);
+    expect(
+      persisted.snapshots.find(
+        (snapshot: { providerId: string }) => snapshot.providerId === "cursor",
+      ),
+    ).toMatchObject({ status: "ok" });
+  });
+
+  it("retires an old v20 Muse fingerprint even when cookie and team are unchanged", async () => {
+    const f = fixture({
+      cookie: "llm_sess=test",
+      previousVersion: 20,
+      previousIdentity: "legacy-browser-only-identity",
+    });
+    expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
+  });
+
+  it.each(["cookie", "teamId"])("retires cached spend when the linked %s changes", async (key) => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    const first = snapshotsOf(await f.refresh());
+    expect(first?.cost?.amount).toBe(1.42);
+    f.secrets[key] = "replacement";
+    expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
+  });
+
+  it("rejects a raced refresh whose browser team changed mid-collection", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    const first = snapshotsOf(await f.refresh());
+    expect(first?.cost?.amount).toBe(1.42);
+    // The team is relinked while the next CLI read is already running; the
+    // result was captured for the retired link and must not be committed.
+    f.onBeforeUsage(() => {
+      f.secrets.teamId = "team-2";
+    });
+    const raced = await f.refresh();
+    expect(raced.snapshots).toEqual([]);
+    f.onBeforeUsage(() => undefined);
+    // The next (new-link) refresh is admitted normally.
+    expect(snapshotsOf(await f.refresh())?.status).toBe("ok");
+  });
+
+  it("retires cached CLI quota when the nonsecret CLI account metadata changes", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    expect(snapshotsOf(await f.refresh())?.plan).toBe("Muse Code Power Usage");
+    f.setCliAccount(
+      '{"userEmail":"other@example.com","mechanism":"oauth","storage":"keychain","obtainedVia":"device_code"}',
+    );
+    expect(await f.read()).toEqual({ snapshots: [], fromCache: false });
+  });
+
+  it("rejects an in-flight CLI read when the account changes mid-collection", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    await f.refresh();
+    f.onBeforeUsage(() => {
+      f.setCliAccount('{"userEmail":"other@example.com"}');
+    });
+    expect((await f.refresh()).snapshots).toEqual([]);
+  });
+
+  it("never reads portal teams or spends without an explicitly linked team", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    delete f.secrets.teamId;
+    const snapshot = snapshotsOf(await f.refresh());
+    expect(snapshot).toMatchObject({ status: "ok", plan: "Muse Code Power Usage" });
+    expect(snapshot?.windows).toHaveLength(2);
+    expect(snapshot?.cost).toBeUndefined();
+    // No quota, account, or team-discovery request at all for an unlinked link.
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it("attaches billed spend to an auth-missing CLI when the team is linked", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    f.setUsageResult({ ok: false, stdout: "", stderr: "muse usage: not logged in" });
+    const snapshot = snapshotsOf(await f.refresh());
+    // The CLI is signed out, but the independently linked team still has a bill.
+    expect(snapshot).toEqual({
+      providerId: "muse",
+      status: "auth-missing",
+      windows: [],
+      fetchedAt: NOW,
+      cost: { currency: "USD", amount: 1.42, period: "30d", estimated: false },
+    });
+    expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("backs off a bare optional-spend 429 for the default window, not the CLI", async () => {
+    const f = fixture({ cookie: "llm_sess=test" });
+    f.setSpendStatus(429);
+    f.setSpendRetryAfter(undefined);
+    expect(snapshotsOf(await f.refresh())).toMatchObject({ status: "ok" });
+    const spendCalls = () =>
+      f.request.mock.calls.filter(([req]) => !req.url.endsWith("/portal/teams")).length;
+    expect(spendCalls()).toBe(1);
+    f.advance(14);
+    await f.refresh();
+    expect(spendCalls()).toBe(1);
+    expect(f.cliCalls.filter((call) => call.startsWith("usage"))).toHaveLength(2);
+    f.advance(1);
+    await f.refresh();
+    expect(spendCalls()).toBe(2);
+  });
+
+  it("tolerates a partially malformed allowance without losing the other window", async () => {
+    const f = fixture();
+    f.setUsageDoc(
+      JSON.stringify({
+        schemaVersion: 1,
+        allowance: { tier: "Muse Code Everyday Usage", weekly: { usedPercent: 60 } },
+      }),
+    );
+    const snapshot = snapshotsOf(await f.refresh());
+    expect(snapshot?.windows).toEqual([
+      { id: "weekly", label: "Weekly", usedPercent: 60, unit: "percent" },
+    ]);
   });
 });

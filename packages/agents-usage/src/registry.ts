@@ -8,7 +8,6 @@ import { collectFactory } from "./collectors/factory";
 import { collectGemini } from "./collectors/gemini";
 import { collectGrok } from "./collectors/grok";
 import { collectKimi } from "./collectors/kimi";
-import { collectMuse } from "./collectors/muse";
 import { collectQoder } from "./collectors/qoder";
 import { collectQwen } from "./collectors/qwen";
 import { collectZai } from "./collectors/zai";
@@ -76,11 +75,6 @@ const KIMI_COLLECTOR: UsageCollector = {
   collect: collectKimi,
 };
 
-const MUSE_COLLECTOR: UsageCollector = {
-  descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.muse,
-  collect: collectMuse,
-};
-
 const QWEN_COLLECTOR: UsageCollector = {
   descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.qwen,
   collect: collectQwen,
@@ -90,6 +84,10 @@ const QODER_COLLECTOR: UsageCollector = {
   descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.qoder,
   collect: collectQoder,
 };
+
+// Muse quota is provider-owned: the supervisor's Muse profile source runs the
+// CLI's `muse usage --json` and composes optional dashboard billed spend. See
+// src/supervisor/agents/muse/usage.ts.
 
 // The supervisor collects Antigravity quota from its running language server
 // or a native runtime report. See
@@ -107,7 +105,6 @@ const BUILT_IN: UsageCollector[] = [
   FACTORY_COLLECTOR,
   ZAI_COLLECTOR,
   KIMI_COLLECTOR,
-  MUSE_COLLECTOR,
   QWEN_COLLECTOR,
   QODER_COLLECTOR,
 ];

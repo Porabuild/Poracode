@@ -56,8 +56,10 @@ describe("registered usage sources", () => {
     const result = await service.refreshProviderUsage({});
     expect(result.snapshots.map((entry) => entry.providerId)).toEqual(["fixture", "fixture:work"]);
     expect(local).not.toHaveBeenCalled();
-    expect(account).toHaveBeenCalledExactlyOnceWith(host);
-    expect(profile).toHaveBeenCalledExactlyOnceWith(host);
+    // Collectors receive the host plus the service lifetime's abort signal.
+    const expectedCollectArgs = [host, { signal: expect.any(AbortSignal) }];
+    expect(account).toHaveBeenCalledExactlyOnceWith(...expectedCollectArgs);
+    expect(profile).toHaveBeenCalledExactlyOnceWith(...expectedCollectArgs);
   });
 
   it("isolates collection and enrichment failures from another account's quota", async () => {

@@ -23,7 +23,7 @@ export { buildMuseCatalogCapabilities, humanizeMuseModelLabel } from "./modelCat
 // Muse Code 0.1.0 docs/binary; 1.3 confirmed at 1,048,576 tokens via Model API
 // catalogs on release day, 2026-09-02; Wonder/Full confirmed in Meta
 // developer docs and the 1.4.6 host catalog on 2026-10-12).
-const MUSE_DISABLE_AUTO_UPDATE_ENV: Record<string, string> = {
+export const MUSE_DISABLE_AUTO_UPDATE_ENV: Record<string, string> = {
   MUSE_NO_AUTO_UPDATE: "1",
 };
 

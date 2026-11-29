@@ -130,17 +130,11 @@ export {
 } from "./collectors/kimi";
 export type { KimiUsagesResponse } from "./collectors/kimi";
 export {
-  collectMuse,
-  parseMuseUsage,
-  MUSE_KEY_ENDPOINT,
-  MUSE_PROVIDER_ID,
-} from "./collectors/muse";
-export {
-  collectMuseDashboard,
+  collectMuseBilling,
   museSpendWindow,
-  parseMuseQuotaWindows,
   parseMuseSpend,
   MUSE_DASHBOARD_URL,
+  MUSE_PROVIDER_ID,
 } from "./collectors/museDashboard";
 export {
   collectQwen,

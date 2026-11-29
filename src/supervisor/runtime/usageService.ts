@@ -10,7 +10,7 @@ import { coalesceByKey } from "@/shared/coalesce";
 import type { ProviderUsagePayload, ProviderUsageResponse } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { defaultSharedSettings, type SharedSettings, type UsageSettings } from "@/shared/settings";
-import { readUsageProfileSources } from "./usageProfileRegistry";
+import { createUsageProfileSourceReader } from "./usageProfileRegistry";
 import { UsageProfileCacheIdentities } from "./usageProfileCache";
 import type { UsageProfileCollector, UsageProfileSource } from "./usageProfileTypes";
 import { createLocalUsageCollectors, type LocalUsageCollector } from "./localUsageCollectors";
@@ -56,6 +56,8 @@ import { providerUsageResponse } from "./usageRingPresentation";
 // v18 refreshes Cursor snapshots with split Cursor Models/API spend, stringified pooled limits, breakdowns, and cycle tokens.
 // v19 refreshes Cursor snapshots whose API dollars or on-demand percent used combined/personal spend instead of the split API and pooled team scopes.
 // v20 discards Antigravity allowances that may have come from the retired cloud collector.
+// Muse quota moved to `muse usage --json` without a version bump: its source
+// fingerprint gained a v1 CLI namespace, so only Muse rows retire (see usageProfiles.ts).
 const USAGE_CACHE_VERSION = 20;
 // Ring layouts are response-only and recomputed from current descriptors and
 // settings; they do not require cache invalidation.
@@ -88,6 +90,8 @@ export interface UsageServiceOptions {
   localCollectors?: LocalUsageCollector[];
   /** Provider-owned profile discovery; injectable for isolated host compositions. */
   profileSources?: (settings: SharedSettings) => readonly UsageProfileSource[];
+  /** Live WSL distros for provider-owned sources that need an environment scope. */
+  activeWslDistros?: () => readonly string[];
 }
 
 interface UsageCacheFile {
@@ -166,8 +170,17 @@ export class UsageService {
   }
 
   private usageProfileSources(settings = this.readSharedSettings()): readonly UsageProfileSource[] {
-    return (this.options.profileSources ?? readUsageProfileSources)(settings);
+    return (this.options.profileSources ?? this.defaultProfileSources)(settings);
   }
+
+  /**
+   * Default discovery keeps one provider-owned source set for the lifetime of
+   * this service, so provider-scoped in-memory state survives settings re-reads.
+   * The live-WSL scope is passed through a generic callback.
+   */
+  private readonly defaultProfileSources = createUsageProfileSourceReader({
+    activeWslDistros: () => this.options.activeWslDistros?.() ?? [],
+  });
 
   private profileCollectors(
     sources = this.usageProfileSources(),
@@ -481,7 +494,10 @@ export class UsageService {
 
   private async collectProfile(collector: UsageProfileCollector): Promise<UsageSnapshot> {
     try {
-      return { ...(await collector.collect(this.host)), providerId: collector.providerId };
+      return {
+        ...(await collector.collect(this.host, { signal: this.localAbort.signal })),
+        providerId: collector.providerId,
+      };
     } catch {
       return {
         providerId: collector.providerId,

@@ -182,6 +182,9 @@ export function UsageProviderRow(props: { id: string; label: string }) {
     handleSignOut,
   } = useUsageProviderLogin(id);
   const optionalBrowserSignIn = canBrowserSignIn && browserSessionAddsDetails(id);
+  // The optional-session wording must hold once a session is linked: at that
+  // point `canBrowserSignIn` is false but the action is still "billed spend".
+  const optionalBrowserSession = browserSessionAddsDetails(id);
 
   const { showCost, credits, hasWindows, hasUsage, refreshFailed } = summarizeUsageSnapshot(
     snapshot,
@@ -245,7 +248,7 @@ export function UsageProviderRow(props: { id: string; label: string }) {
                   isIconOnly
                   size="sm"
                   variant="ghost"
-                  aria-label={signingIn ? t`Signing in…` : t`Browser sign-in`}
+                  aria-label={signingIn ? t`Signing in…` : t`Sign in to show billed spend`}
                   className="shrink-0 text-muted"
                   isDisabled={signingIn}
                   onPress={() => void handleSignIn()}
@@ -254,7 +257,11 @@ export function UsageProviderRow(props: { id: string; label: string }) {
                 </Button>
               </Tooltip.Trigger>
               <Tooltip.Content>
-                {signingIn ? <Trans>Signing in…</Trans> : <Trans>Browser sign-in</Trans>}
+                {signingIn ? (
+                  <Trans>Signing in…</Trans>
+                ) : (
+                  <Trans>Sign in to show billed spend</Trans>
+                )}
               </Tooltip.Content>
             </Tooltip>
           ) : null}
@@ -266,7 +273,9 @@ export function UsageProviderRow(props: { id: string; label: string }) {
                   isIconOnly
                   size="sm"
                   variant="ghost"
-                  aria-label={t`Sign out ${label}`}
+                  aria-label={
+                    optionalBrowserSession ? t`Disconnect billed spend` : t`Sign out ${label}`
+                  }
                   className="shrink-0 text-muted"
                   isDisabled={signingOut}
                   onPress={() => void handleSignOut()}
@@ -275,7 +284,11 @@ export function UsageProviderRow(props: { id: string; label: string }) {
                 </Button>
               </Tooltip.Trigger>
               <Tooltip.Content>
-                <Trans>Sign out</Trans>
+                {optionalBrowserSession ? (
+                  <Trans>Disconnect billed spend</Trans>
+                ) : (
+                  <Trans>Sign out</Trans>
+                )}
               </Tooltip.Content>
             </Tooltip>
           ) : null}

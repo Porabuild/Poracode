@@ -1,6 +1,15 @@
 import { parseRetryAfter } from "../formatters";
 import type { HostPort } from "../host";
-import type { UsageSnapshot, UsageWindow } from "../types";
+import type { UsageSnapshot } from "../types";
+
+/**
+ * Optional Muse billed spend for one explicitly linked dashboard team.
+ *
+ * Quota and plan come from the CLI (`muse usage --json`); this source adds only
+ * the 30-day billed-spend figure that requires the stored browser session. A
+ * missing, rejected, or failing session must therefore never remove healthy CLI
+ * meters — the caller composes the two and treats this as enrichment.
+ */
 
 export const MUSE_PROVIDER_ID = "muse" as const;
 export const MUSE_DASHBOARD_URL = "https://dev.meta.ai/usage";
@@ -24,30 +33,6 @@ function numberFrom(value: unknown): number | undefined {
   if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return undefined;
   const number = Number(value);
   return Number.isFinite(number) ? number : undefined;
-}
-
-/** Portal quota weights are decimal strings; reset timestamps are Unix seconds. */
-export function parseMuseQuotaWindows(payload: unknown): UsageWindow[] {
-  const quota = record(record(payload)?.subscription_quota);
-  if (!quota) return [];
-  const windows: UsageWindow[] = [];
-  for (const [prefix, id, label] of [
-    ["window", "session-5h", "Current usage"],
-    ["weekly", "weekly", "Weekly limit"],
-  ] as const) {
-    const used = numberFrom(quota[`${prefix}_weighted_used`]);
-    const limit = numberFrom(quota[`${prefix}_weighted_limit`]);
-    if (used === undefined || limit === undefined || limit <= 0) continue;
-    const resetsAt = numberFrom(quota[`${prefix}_resets_at`]);
-    windows.push({
-      id,
-      label,
-      usedPercent: Math.min(100, Math.max(0, (used / limit) * 100)),
-      unit: "percent",
-      ...(resetsAt !== undefined && resetsAt > 0 ? { resetsAt: resetsAt * 1000 } : {}),
-    });
-  }
-  return windows;
 }
 
 /** Matches the dashboard's usageMetricValue: raw billable cost is 1e-8 USD. */
@@ -76,20 +61,22 @@ export function parseMuseSpend(payload: unknown): number | undefined {
       sum += amount;
     }
   }
-  return Number.isFinite(sum) ? Math.round(sum * 100) / 100 : undefined;
+  // Zero is real data: an account with no bill in the window reports 0.
+  return Number.isFinite(sum) && sum >= 0 ? Math.round(sum * 100) / 100 : undefined;
 }
+
+export type MuseBillingResult =
+  | { status: "ok"; cost: NonNullable<UsageSnapshot["cost"]> }
+  | { status: "auth-missing" }
+  | { status: "rate-limited"; rateLimitedUntil?: number }
+  | { status: "error" };
 
 type PortalResult =
   | { status: "ok"; payload: unknown }
   | { status: "auth-missing" | "error" }
   | { status: "rate-limited"; rateLimitedUntil?: number };
 
-async function fetchMuseApi(
-  host: HostPort,
-  cookie: string,
-  path: string,
-  nowMs: number,
-): Promise<PortalResult> {
+async function fetchMuseApi(host: HostPort, cookie: string, path: string): Promise<PortalResult> {
   const response = await host.http
     .request({
       url: `${MUSE_API_URL}${path}`,
@@ -100,7 +87,7 @@ async function fetchMuseApi(
   if (!response) return { status: "error" };
   if (response.status === 401 || response.status === 403) return { status: "auth-missing" };
   if (response.status === 429) {
-    const retryAt = parseRetryAfter(response.headers["retry-after"], nowMs);
+    const retryAt = parseRetryAfter(response.headers["retry-after"], host.now());
     return {
       status: "rate-limited",
       ...(retryAt !== undefined ? { rateLimitedUntil: retryAt } : {}),
@@ -115,28 +102,19 @@ async function fetchMuseApi(
 }
 
 /**
- * The signed-in dashboard now uses the portal JSON API, replacing Comet/Relay.
- * Existing llm_sess cookies and selected team IDs remain valid. Accounts with
- * one team can recover a session captured before the team ID was stored.
+ * Read 30-day billed spend for one explicitly linked team; quota and account
+ * are not read. The caller supplies the stored cookie and team, so a missing
+ * link does no HTTP at all — an older cookie-only session reconnects through
+ * the optional sign-in flow to capture its team rather than guessing one.
  */
-export async function collectMuseDashboard(
+export async function collectMuseBilling(
   host: HostPort,
   cookie: string,
+  teamId: string,
   nowMs: number,
-): Promise<UsageSnapshot> {
-  const base = { providerId: MUSE_PROVIDER_ID, windows: [], fetchedAt: nowMs };
-  let teamId = (await host.credentials.getSecret(MUSE_PROVIDER_ID, "teamId"))?.trim();
-  if (!teamId) {
-    const teams = await fetchMuseApi(host, cookie, "/portal/teams", nowMs);
-    if (teams.status !== "ok") return { ...base, ...teams };
-    const list = record(teams.payload)?.teams;
-    // Do not silently switch accounts when there is more than one team.
-    const id = Array.isArray(list) && list.length === 1 ? record(list[0])?.team_id : undefined;
-    if (typeof id !== "string" || !id.trim()) return { ...base, status: "auth-missing" };
-    teamId = id.trim();
-  }
-
-  const teamPath = `/portal/teams/${encodeURIComponent(teamId)}`;
+): Promise<MuseBillingResult> {
+  const team = teamId.trim();
+  if (!cookie.trim() || !team) return { status: "auth-missing" };
   const span = museSpendWindow(nowMs);
   const query = new URLSearchParams({
     metric: "USAGE_BILLABLE_COST",
@@ -144,37 +122,16 @@ export async function collectMuseDashboard(
     end_date: span.end,
     timezone: "UTC",
   });
-  const [quota, spend] = await Promise.all([
-    fetchMuseApi(host, cookie, `${teamPath}/subscription-quota`, nowMs),
-    fetchMuseApi(host, cookie, `${teamPath}/usage?${query}`, nowMs),
-  ]);
-  // Session rejection must offer re-login, even if the other endpoint succeeded.
-  if (quota.status === "auth-missing" || spend.status === "auth-missing") {
-    return { ...base, status: "auth-missing" };
-  }
-  const windows = quota.status === "ok" ? parseMuseQuotaWindows(quota.payload) : [];
-  const amount = spend.status === "ok" ? parseMuseSpend(spend.payload) : undefined;
-  const tier =
-    quota.status === "ok" ? record(record(quota.payload)?.subscription_quota)?.tier : undefined;
-  const rateLimits = [quota, spend].filter((result) => result.status === "rate-limited");
-  const retryAt = Math.max(
-    ...rateLimits.flatMap((result) =>
-      result.rateLimitedUntil === undefined ? [] : [result.rateLimitedUntil],
-    ),
+  const usage = await fetchMuseApi(
+    host,
+    cookie,
+    `/portal/teams/${encodeURIComponent(team)}/usage?${query}`,
   );
+  if (usage.status !== "ok") return usage;
+  const amount = parseMuseSpend(usage.payload);
+  if (amount === undefined) return { status: "error" };
   return {
-    ...base,
-    status:
-      rateLimits.length > 0
-        ? "rate-limited"
-        : windows.length > 0 || amount !== undefined
-          ? "ok"
-          : "error",
-    windows,
-    ...(Number.isFinite(retryAt) ? { rateLimitedUntil: retryAt } : {}),
-    ...(typeof tier === "string" && tier.trim() ? { plan: tier.trim() } : {}),
-    ...(amount !== undefined
-      ? { cost: { currency: "USD", amount, period: "30d", estimated: false } }
-      : {}),
+    status: "ok",
+    cost: { currency: "USD", amount, period: "30d", estimated: false },
   };
 }

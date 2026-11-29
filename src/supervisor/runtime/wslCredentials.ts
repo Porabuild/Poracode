@@ -97,9 +97,3 @@ export function readGeminiCredsFromWsl(): Promise<string | undefined> {
     "{ [ xy = x${GEMINI_CLI_HOME:+y} ] && [ -s ${GEMINI_CLI_HOME}/.gemini/oauth_creds.json ] && cat ${GEMINI_CLI_HOME}/.gemini/oauth_creds.json; } || { [ xy = x${GEMINI_HOME:+y} ] && [ -s ${GEMINI_HOME}/oauth_creds.json ] && cat ${GEMINI_HOME}/oauth_creds.json; } || cat $HOME/.gemini/oauth_creds.json 2>/dev/null",
   );
 }
-
-export function readMuseAuthFromWsl(): Promise<string | undefined> {
-  return readFromAnyWslDistro(
-    "cat ${MUSE_AUTH_PATH:-${XDG_CONFIG_HOME:-$HOME/.config}/muse/auth.json} 2>/dev/null",
-  );
-}

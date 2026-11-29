@@ -40,4 +40,32 @@ describe("Muse optional browser billing login", () => {
     expect(result.current.canBrowserSignIn).toBe(false);
     expect(result.current.canSignOut).toBe(true);
   });
+
+  it("does not treat a signed-out CLI as a rejected browser link when a bill is shown", () => {
+    // The CLI quota source is signed out, yet the linked team's bill is present.
+    // That is not a browser-session rejection, so no sign-in is offered.
+    useUsageLoginStateStore.getState().setStored("muse", true);
+    useProviderUsageStore.getState().mergeSnapshot({
+      providerId: "muse",
+      status: "auth-missing",
+      fetchedAt: 3,
+      windows: [],
+      cost: { currency: "USD", amount: 1.42, period: "30d", estimated: false },
+    });
+    const { result } = renderHook(() => useUsageProviderLogin("muse"));
+    expect(result.current.canBrowserSignIn).toBe(false);
+    expect(result.current.canSignOut).toBe(true);
+  });
+
+  it("offers the billed-spend link when a signed-out CLI has no bill yet", () => {
+    useProviderUsageStore.getState().mergeSnapshot({
+      providerId: "muse",
+      status: "auth-missing",
+      fetchedAt: 4,
+      windows: [],
+    });
+    const { result } = renderHook(() => useUsageProviderLogin("muse"));
+    expect(result.current.canBrowserSignIn).toBe(true);
+    expect(result.current.canSignOut).toBe(false);
+  });
 });
