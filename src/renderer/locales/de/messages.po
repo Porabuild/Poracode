@@ -6664,6 +6664,10 @@ msgstr "Nicht gespeicherte Editoränderungen verwerfen?"
 msgid "Disconnect"
 msgstr "Trennen"
 
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Disconnect billed spend"
+msgstr "Abrechnungssumme trennen"
+
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
@@ -18176,6 +18180,10 @@ msgstr "Anmeldung erforderlich"
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Sign in to {0}"
 msgstr "Bei {0} anmelden"
+
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Sign in to show billed spend"
+msgstr "Anmelden, um die Abrechnungssumme anzuzeigen"
 
 #: src/renderer/components/providers/fx/FxProviderSettings.tsx
 msgid "Sign in to the AI backends fx can use, and sign out of them here."

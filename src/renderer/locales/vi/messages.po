@@ -6664,6 +6664,10 @@ msgstr "Hủy các thay đổi chưa lưu trong trình chỉnh sửa?"
 msgid "Disconnect"
 msgstr "Ngắt kết nối"
 
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Disconnect billed spend"
+msgstr "Ngắt kết nối chi phí tính phí"
+
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
@@ -18176,6 +18180,10 @@ msgstr "Yêu cầu đăng nhập"
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Sign in to {0}"
 msgstr "Đăng nhập vào {0}"
+
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Sign in to show billed spend"
+msgstr "Đăng nhập để hiển thị chi phí tính phí"
 
 #: src/renderer/components/providers/fx/FxProviderSettings.tsx
 msgid "Sign in to the AI backends fx can use, and sign out of them here."

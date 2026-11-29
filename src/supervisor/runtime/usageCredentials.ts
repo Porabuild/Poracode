@@ -11,7 +11,6 @@ import { resolveFactoryCliToken } from "./factoryCredentials";
 import { refreshRejectedGeminiToken, resolveGeminiToken } from "./geminiCredentials";
 import { refreshRejectedGrokToken, resolveFreshGrokToken } from "./grokTokenRefresh";
 import { refreshRejectedKimiToken, resolveKimiToken } from "../agents/kimi/usageCredentials";
-import { resolveMuseToken } from "../agents/muse/usageCredentials";
 import { resolveQoderToken } from "./qoderCredentials";
 import { resolveQwenUsageToken } from "./qwenCredentials";
 import { resolveZaiToken } from "./zaiCredentials";
@@ -50,7 +49,6 @@ function tokenResolvers(
     zai: resolveZaiToken,
     kimi: resolveKimiToken,
     devin: resolveDevinToken,
-    muse: resolveMuseToken,
     qwen: () => resolveQwenUsageToken(settingsPath),
     qoder: resolveQoderToken,
   };

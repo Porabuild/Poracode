@@ -6664,6 +6664,10 @@ msgstr "Kaydedilmemiş düzenleyici değişiklikleri silinsin mi?"
 msgid "Disconnect"
 msgstr "Bağlantıyı kes"
 
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Disconnect billed spend"
+msgstr "Faturalanan harcamayı ayır"
+
 #: src/renderer/components/plugins/PluginServiceAccounts.tsx
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
@@ -18176,6 +18180,10 @@ msgstr "Oturum açmanız gerekiyor"
 #: src/renderer/components/thread/AgentDiscoveryScreen.tsx
 msgid "Sign in to {0}"
 msgstr "{0} için oturum aç"
+
+#: src/renderer/components/providers/settings/UsageProviderRow.tsx
+msgid "Sign in to show billed spend"
+msgstr "Faturalanan harcamayı göstermek için oturum açın"
 
 #: src/renderer/components/providers/fx/FxProviderSettings.tsx
 msgid "Sign in to the AI backends fx can use, and sign out of them here."

@@ -3,7 +3,8 @@ import type { HostPort, UsageSnapshot } from "@poracode/agents-usage";
 /** A provider-owned collector may also replace its base account's collector. */
 export interface UsageProfileCollector {
   providerId: string;
-  collect(host: HostPort): Promise<UsageSnapshot>;
+  /** `signal` aborts vendor-local CLI reads when the service stops. */
+  collect(host: HostPort, options?: { signal?: AbortSignal }): Promise<UsageSnapshot>;
   /** Opaque source fingerprint, re-read before cached display and after collection.
    * A login/config change invalidates quota instead of showing another account. */
   cacheIdentity?(host: HostPort): Promise<string>;

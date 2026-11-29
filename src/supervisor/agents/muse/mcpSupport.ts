@@ -7,30 +7,34 @@ import { museDetectionSpec, museHelpSupportsConfigFlag } from "./detection";
 import { buildMuseTerminalMcpLaunch } from "./mcpLaunch";
 
 /**
+ * Follow the official Windows shim to the installed `muse-bin-<version>.exe`.
+ * The shim forwards through PowerShell 5.1, which strips JSON quotes, so every
+ * non-interactive Muse command uses the version marker instead; no updater runs.
+ * Non-shim paths are returned unchanged.
+ */
+export async function resolveMuseWindowsExecutable(binary: string): Promise<string> {
+  if (!/(?:^|[\\/])muse\.cmd$/i.test(binary)) return binary;
+  const directory = dirname(binary);
+  const version = await readFile(join(directory, ".muse-version"), "utf8").catch(() => "");
+  if (!/^\d+\.\d+\.\d+-R\d+(?:\.\d+)?$/.test(version.trim())) return binary;
+  const executable = join(directory, `muse-bin-${version.trim()}.exe`);
+  return (await stat(executable).then(
+    (file) => file.isFile(),
+    () => false,
+  ))
+    ? executable
+    : binary;
+}
+
+/**
  * Resolve the terminal binary once for both the contributor preflight and the
  * real launch. An unresolvable binary keeps the ordinary `muse` name (the
  * shell resolves it at spawn), and the Windows shim handling stays here so
  * the same executable is used everywhere.
  */
 async function resolveMuseTerminalBinary(location: ProjectLocation): Promise<string> {
-  let binary = resolveAgentBinaryPath(location, "muse") ?? "muse";
-  if (location.kind === "windows" && /(?:^|[\\/])muse\.cmd$/i.test(binary)) {
-    // The official shim forwards through PowerShell 5.1, which strips JSON
-    // quotes. Follow its installed-version marker instead; no updater runs.
-    const directory = dirname(binary);
-    const version = await readFile(join(directory, ".muse-version"), "utf8").catch(() => "");
-    if (/^\d+\.\d+\.\d+-R\d+(?:\.\d+)?$/.test(version.trim())) {
-      const executable = join(directory, `muse-bin-${version.trim()}.exe`);
-      if (
-        await stat(executable).then(
-          (file) => file.isFile(),
-          () => false,
-        )
-      )
-        binary = executable;
-    }
-  }
-  return binary;
+  const binary = resolveAgentBinaryPath(location, "muse") ?? "muse";
+  return location.kind === "windows" ? resolveMuseWindowsExecutable(binary) : binary;
 }
 
 /**

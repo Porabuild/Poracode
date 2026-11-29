@@ -35,10 +35,14 @@ export function useUsageProviderLogin(id: string) {
   const isApiKeyLogin = supportsApiKeyLogin(id);
   const isBrowserLogin = supportsBrowserLogin(id);
   const supportsLogin = !isRemote && (isBrowserLogin || isApiKeyLogin);
-  const sessionRejected = snapshot?.status === "auth-missing";
+  const optionalBrowserSession = browserSessionAddsDetails(id);
+  // For an optional-details provider the snapshot's status describes its primary
+  // source (e.g. a signed-out CLI), not the browser link, so it cannot stand in
+  // for a rejected browser session.
+  const sessionRejected = snapshot?.status === "auth-missing" && !optionalBrowserSession;
   // Some providers offer an optional browser source for billing or for meters
   // their primary credential does not expose. Keep that action available.
-  const needsDetailsSession = browserSessionAddsDetails(id) && !snapshot?.cost;
+  const needsDetailsSession = optionalBrowserSession && !snapshot?.cost;
   const needsUsageSession =
     !hasStoredSession &&
     needsBrowserSessionForUsage(id) &&

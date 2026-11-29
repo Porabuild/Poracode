@@ -7,6 +7,12 @@ import { createGeminiUsageProfileSource } from "../agents/gemini/geminiUsageProf
 import { createMuseUsageProfileSource } from "../agents/muse/usageProfiles";
 import type { UsageProfileSource } from "./usageProfileTypes";
 
+/** Host facts a provider-owned source may need; supplied by the supervisor lifetime. */
+export interface UsageProfileHostFacts {
+  /** Live WSL distros from the shared composition; empty when none are active. */
+  activeWslDistros(): readonly string[];
+}
+
 /** Declarative provider registrations; the usage service never parses profile config. */
 const profileSources: readonly ((settings: SharedSettings) => UsageProfileSource)[] = [
   createClaudeUsageProfileSource,
@@ -14,9 +20,18 @@ const profileSources: readonly ((settings: SharedSettings) => UsageProfileSource
   createCursorUsageProfileSource,
   createDevinUsageProfileSource,
   createGeminiUsageProfileSource,
-  createMuseUsageProfileSource,
 ];
 
-export function readUsageProfileSources(settings: SharedSettings): UsageProfileSource[] {
-  return profileSources.map((read) => read(settings));
+/**
+ * One reader per UsageService/SupervisorRuntime lifetime: provider-owned sources
+ * may hold in-memory state (e.g. a billed-spend cooldown scoped to one linked
+ * cookie/team) that must survive re-reading settings.
+ */
+export function createUsageProfileSourceReader(
+  hostFacts?: UsageProfileHostFacts,
+): (settings: SharedSettings) => readonly UsageProfileSource[] {
+  const muse = createMuseUsageProfileSource({
+    activeWslDistros: hostFacts?.activeWslDistros ?? (() => []),
+  });
+  return (settings) => [...profileSources.map((read) => read(settings)), muse];
 }

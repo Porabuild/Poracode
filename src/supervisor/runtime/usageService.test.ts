@@ -11,7 +11,11 @@ import {
   type UsageSnapshot,
 } from "@poracode/agents-usage";
 import type { SupervisorEvent } from "@/shared/ipc";
+import type { SharedSettings } from "@/shared/settings";
+import { createMuseUsageProfileSource } from "../agents/muse/usageProfiles";
 import type { LocalUsageCollector } from "./localUsageCollectors";
+import type { UsageProfileSource } from "./usageProfileTypes";
+import { createUsageProfileSourceReader } from "./usageProfileRegistry";
 import { UsageService } from "./usageService";
 import { createNodeHttpClient } from "./usageHttpClient";
 
@@ -35,6 +39,32 @@ const CLAUDE_BODY = JSON.stringify({
   five_hour: { utilization: 0.4, resets_at: "2026-05-29T12:00:00Z" },
   seven_day: { utilization: 0.1 },
 });
+
+/**
+ * Provider-owned sources are real by default, but Muse's reads the installed
+ * CLI. Generic service tests must never spawn it, so its runner is stubbed
+ * here while every other provider keeps its production registration.
+ */
+function stubProfileSources(): (settings: SharedSettings) => readonly UsageProfileSource[] {
+  const reader = createUsageProfileSourceReader({ activeWslDistros: () => [] });
+  const stubMuse = createMuseUsageProfileSource({
+    activeWslDistros: () => [],
+    deps: {
+      resolveNativeExecutable: async () => undefined,
+      activeWslDistros: () => [],
+      resolveWslExecutable: async () => undefined,
+      readCliAccountIdentity: async () => "{}",
+      readWslAccountIdentity: async () => "{}",
+      run: async () => ({ ok: false, stdout: "", stderr: "" }),
+    },
+  });
+  return (settings) => [
+    ...reader(settings).filter(
+      (source) => !source.collectors.some((collector) => collector.providerId === "muse"),
+    ),
+    stubMuse,
+  ];
+}
 
 function makeHost(tokens: Record<string, OAuthToken | undefined>): HostPort {
   return {
@@ -176,6 +206,7 @@ describe("UsageService", () => {
         cachePath,
         host: makeHost({}),
         localCollectors: stubLocalCollectors(),
+        profileSources: stubProfileSources(),
       });
 
       const result = await service.getProviderUsage({ providerIds: ["cursor"] });
@@ -465,6 +496,7 @@ describe("UsageService", () => {
       emit: () => {},
       cachePath: tempCachePath(),
       host,
+      profileSources: stubProfileSources(),
     });
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     const afterRefresh = calls;
@@ -528,6 +560,7 @@ describe("UsageService", () => {
       cachePath: tempCachePath(),
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
     await service.refreshProviderUsage({});
     const afterFirst = calls;
@@ -541,6 +574,7 @@ describe("UsageService", () => {
       emit: () => {},
       cachePath: tempCachePath(),
       host: makeHost({}),
+      profileSources: stubProfileSources(),
     });
     const result = await service.refreshProviderUsage({ providerIds: ["ghost"] });
     expect(result.snapshots).toHaveLength(0);
@@ -813,6 +847,7 @@ describe("UsageService", () => {
       settingsPath,
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
 
     const result = await service.refreshProviderUsage({ providerIds: ["claude:home"] });
@@ -894,6 +929,7 @@ describe("UsageService", () => {
       settingsPath,
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
 
     const result = await service.refreshProviderUsage({ providerIds: ["cursor:work"] });
@@ -971,6 +1007,7 @@ describe("UsageService", () => {
       settingsPath,
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
 
     const result = await service.refreshProviderUsage({ providerIds: ["cursor"] });
@@ -1012,7 +1049,12 @@ describe("UsageService", () => {
         },
       },
     };
-    const service = new UsageService({ emit: () => {}, cachePath: tempCachePath(), host });
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host,
+      profileSources: stubProfileSources(),
+    });
 
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     expect(calls).toBe(1);
@@ -1049,7 +1091,12 @@ describe("UsageService", () => {
           ),
       },
     };
-    const service = new UsageService({ emit: () => {}, cachePath: tempCachePath(), host });
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host,
+      profileSources: stubProfileSources(),
+    });
 
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     status = 429;
@@ -1079,7 +1126,12 @@ describe("UsageService", () => {
         request: () => Promise.resolve({ status: 200, headers: {}, body: CLAUDE_BODY }),
       },
     };
-    const service = new UsageService({ emit: () => {}, cachePath: tempCachePath(), host });
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host,
+      profileSources: stubProfileSources(),
+    });
 
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     token = undefined;
@@ -1145,6 +1197,7 @@ describe("UsageService", () => {
       emit: () => {},
       cachePath: tempCachePath(),
       host: makeHost({}),
+      profileSources: stubProfileSources(),
     });
 
     const refreshed = await service.refreshProviderUsage({ providerIds: ["claude"] });

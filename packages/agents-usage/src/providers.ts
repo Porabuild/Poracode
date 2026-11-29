@@ -64,8 +64,9 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
     id: "muse",
     rings: { outer: ["session-5h"], inner: ["weekly"] },
     label: "Muse Code",
-    // A saved browser session supplies quota and spend; otherwise reuse CLI OAuth.
-    mechanism: "oauth-endpoint",
+    // `muse usage --json` owns quota and plan; a stored browser session is an
+    // optional source for 30-day billed spend only.
+    mechanism: "cli-jsonrpc",
     needsLogin: true,
     browserSessionForDetails: true,
     windowIds: ["session-5h", "weekly"],

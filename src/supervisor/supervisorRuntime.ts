@@ -716,6 +716,9 @@ export class SupervisorRuntime {
       cachePath: join(paths.cacheDir, "provider-usage.json"),
       cacheDir: paths.cacheDir,
       settingsPath: this.settingsPath,
+      // Provider-owned sources (e.g. a CLI quota read) may fall back to WSL, but
+      // only for distros this machine is actively using.
+      activeWslDistros: () => this.getLiveWslDistros(),
       localCollectors: createLocalUsageCollectors({
         getActiveAntigravityWslDistros: () => this.getActiveAntigravityWslDistros(),
         getUsageRuntime: (agentKind) => this.getUsageRuntime(agentKind),
@@ -1315,6 +1318,16 @@ export class SupervisorRuntime {
         session.projectLocation.kind === "wsl" &&
         (distro === undefined || session.projectLocation.distro === distro),
     );
+  }
+
+  /** Distinct distros with a live session, for provider-owned cross-environment reads. */
+  private getLiveWslDistros(): string[] {
+    const distros = new Set<string>();
+    for (const session of this.sessions.values()) {
+      if (session.status === "inactive" || session.ignoreExit || session.ptyExited) continue;
+      if (session.projectLocation.kind === "wsl") distros.add(session.projectLocation.distro);
+    }
+    return [...distros];
   }
 
   dispose(): void {
