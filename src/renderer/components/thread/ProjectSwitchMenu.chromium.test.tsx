@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "@/renderer/tailwind.css";
 import { i18n } from "@/renderer/i18n/i18n";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -10,6 +10,7 @@ import { useProjectGroupStore } from "@/renderer/state/projectGroups/projectGrou
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useWorkspaceStore } from "@/renderer/state/workspaceStore";
+import { Button } from "@/renderer/components/common/Button";
 import { PresentationModeTabs } from "./PresentationModeTabs";
 import { ProjectSwitchMenu } from "./ProjectSwitchMenu";
 
@@ -27,6 +28,15 @@ function makeProject(id: string, name: string, remoteServerId?: string): Project
     },
     createdAt: stamp,
   } as Project;
+}
+
+async function browserInput() {
+  return (await import("vitest/browser")) as unknown as {
+    page: {
+      viewport: (width: number, height: number) => Promise<void>;
+      elementLocator: (element: Element) => { hover: () => Promise<void> };
+    };
+  };
 }
 
 beforeEach(() => {
@@ -106,7 +116,9 @@ it.each(["light", "dark"] as const)(
   },
 );
 
-it("matches PresentationModeTabs typography, height, and icon scale for project and environment selectors", () => {
+it("matches PresentationModeTabs typography, height, and icon scale for project and environment selectors", async () => {
+  const { page } = await browserInput();
+  await page.viewport(1280, 800);
   const localProject = makeProject("p1", "Pora.code");
   const remoteMirror = makeProject("remote:mac:p1", "Pora.code", "mac");
   const secondProject = makeProject("p2", "Other");
@@ -128,9 +140,13 @@ it("matches PresentationModeTabs typography, height, and icon scale for project 
         supportsTerminal
         onChange={() => undefined}
       />
+      <Button size="sm" variant="ghost">
+        Composer reference
+      </Button>
     </div>,
   );
 
+  const referenceTrigger = view.getByRole("button", { name: "Composer reference" });
   const chatTab = view.getByRole("tab", { name: "Chat" });
   const projectTrigger = view.getByRole("button", { name: "Switch project" });
   const envTrigger = view.getByRole("button", { name: "Machine: Local" });
@@ -138,7 +154,10 @@ it("matches PresentationModeTabs typography, height, and icon scale for project 
   const chatStyle = getComputedStyle(chatTab);
   const projectStyle = getComputedStyle(projectTrigger);
   const envStyle = getComputedStyle(envTrigger);
+  const referenceStyle = getComputedStyle(referenceTrigger);
 
+  expect(projectStyle.borderRadius).toBe(referenceStyle.borderRadius);
+  expect(envStyle.borderRadius).toBe(referenceStyle.borderRadius);
   expect(projectStyle.fontSize).toBe(chatStyle.fontSize);
   expect(projectStyle.fontWeight).toBe(chatStyle.fontWeight);
   expect(envStyle.fontSize).toBe(chatStyle.fontSize);
@@ -161,4 +180,33 @@ it("matches PresentationModeTabs typography, height, and icon scale for project 
   expect(projectIconRect.height).toBeCloseTo(chatIconRect.height, 1);
   expect(envIconRect.width).toBeCloseTo(chatIconRect.width, 1);
   expect(envIconRect.height).toBeCloseTo(chatIconRect.height, 1);
+
+  async function hoveredBackground(element: Element) {
+    await page.elementLocator(element).hover();
+    await vi.waitFor(() => {
+      expect(getComputedStyle(element).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    });
+    return getComputedStyle(element).backgroundColor;
+  }
+
+  const projectHoverBackground = await hoveredBackground(projectTrigger);
+  const envHoverBackground = await hoveredBackground(envTrigger);
+  const referenceHoverBackground = await hoveredBackground(referenceTrigger);
+  expect(projectHoverBackground).toBe(referenceHoverBackground);
+  expect(envHoverBackground).toBe(referenceHoverBackground);
+
+  const wasCompact = document.documentElement.hasAttribute("data-compact-layout");
+  document.documentElement.setAttribute("data-compact-layout", "");
+  try {
+    expect(projectTrigger.getBoundingClientRect().height).toBeCloseTo(
+      referenceTrigger.getBoundingClientRect().height,
+      1,
+    );
+    expect(envTrigger.getBoundingClientRect().height).toBeCloseTo(
+      referenceTrigger.getBoundingClientRect().height,
+      1,
+    );
+  } finally {
+    document.documentElement.toggleAttribute("data-compact-layout", wasCompact);
+  }
 });
