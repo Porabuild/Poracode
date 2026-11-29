@@ -1,10 +1,54 @@
 import { spawnSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const userInfoMock = vi.hoisted(() => vi.fn<() => { shell?: string }>());
+
+vi.mock("node:os", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:os")>()),
+  userInfo: userInfoMock,
+}));
+
 import {
   buildPosixExportPrefix,
   buildWindowsCommandLine,
+  getPosixUserShell,
   quoteWindowsCommandLineArg,
 } from "./shellBasics";
+
+describe("getPosixUserShell", () => {
+  const originalShell = process.env.SHELL;
+
+  afterEach(() => {
+    if (originalShell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = originalShell;
+    userInfoMock.mockReset();
+  });
+
+  it("prefers the process SHELL when present", () => {
+    process.env.SHELL = "/bin/zsh";
+    userInfoMock.mockReturnValue({ shell: "/opt/homebrew/bin/fish" });
+
+    expect(getPosixUserShell()).toBe("/bin/zsh");
+  });
+
+  it("uses the account shell when SHELL is absent", () => {
+    delete process.env.SHELL;
+    userInfoMock.mockReturnValue({ shell: "/opt/homebrew/bin/fish" });
+
+    expect(getPosixUserShell()).toBe("/opt/homebrew/bin/fish");
+  });
+
+  it("falls back to bash when the account shell is unusable or unknown", () => {
+    delete process.env.SHELL;
+    userInfoMock.mockReturnValue({ shell: "/bin/false" });
+    expect(getPosixUserShell()).toBe("/bin/bash");
+
+    userInfoMock.mockImplementation(() => {
+      throw new Error("unknown user");
+    });
+    expect(getPosixUserShell()).toBe("/bin/bash");
+  });
+});
 
 describe("buildPosixExportPrefix", () => {
   it("returns empty string for undefined or empty env", () => {

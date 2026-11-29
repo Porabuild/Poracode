@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { terminateProcessTree } from "@/shared/processTree";
-import { parsePrimedEnvDump, readCommandOutputAsync } from "./processRuntime";
+import {
+  clearExecutablePathCache,
+  parsePrimedEnvDump,
+  primeProjectShellEnv,
+  readCommandOutputAsync,
+} from "./processRuntime";
 
 function isProcessRunning(pid: number): boolean {
   try {
@@ -35,6 +43,48 @@ describe("parsePrimedEnvDump", () => {
 
   it("returns an empty record for an all-empty dump", () => {
     expect(parsePrimedEnvDump(["", ""])).toEqual({});
+  });
+});
+
+describe.skipIf(process.platform === "win32")("primeProjectShellEnv POSIX probe", () => {
+  const originalShell = process.env.SHELL;
+  const roots: string[] = [];
+
+  afterEach(() => {
+    if (originalShell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = originalShell;
+    clearExecutablePathCache();
+    for (const root of roots.splice(0)) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("closes stdin before collecting the login-shell environment", async () => {
+    const root = mkdtempSync(join(tmpdir(), "poracode-primed-env-"));
+    roots.push(root);
+    const shell = join(root, "login-shell");
+    writeFileSync(
+      shell,
+      [
+        "#!/bin/sh",
+        "read unused || true",
+        "export PORACODE_TEST_LOGIN_EOF=ready",
+        'while [ "$1" != "-c" ]; do',
+        '  [ "$#" -gt 0 ] || exit 64',
+        "  shift",
+        "done",
+        "shift",
+        'exec /bin/sh -c "$1"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    process.env.SHELL = shell;
+    clearExecutablePathCache();
+
+    await expect(primeProjectShellEnv(root)).resolves.toMatchObject({
+      PORACODE_TEST_LOGIN_EOF: "ready",
+    });
   });
 });
 
