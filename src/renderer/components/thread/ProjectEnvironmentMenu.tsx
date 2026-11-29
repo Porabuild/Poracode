@@ -126,8 +126,8 @@ export function ProjectEnvironmentMenu(
   const triggerClass = PROJECT_CONTROL_TRIGGER_CLASS;
 
   // Match the worktree control: two choices switch directly on every surface.
-  // Use the same React Aria button and styles as Dropdown.Trigger, without
-  // introducing menu semantics or the full-size HeroUI Button defaults.
+  // Use the same small ghost button as the other composer controls without
+  // introducing menu semantics.
   if (environments.length === 2) {
     const alternative = environments.find((entry) => entry !== current)!;
     return (
