@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Modal } from "@heroui/react";
 import { Trans } from "@lingui/react/macro";
 import { Bell } from "lucide-react";
@@ -6,7 +6,7 @@ import { requestBrowserNotificationPermission } from "@/renderer/browserNotifica
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { supportsWebPushRegistration } from "./webPushRegistration";
 
-function shouldPromptForPermission(notificationsEnabled: boolean): boolean {
+export function shouldPromptForWebPushPermission(notificationsEnabled: boolean): boolean {
   return (
     notificationsEnabled && supportsWebPushRegistration() && Notification.permission === "default"
   );
@@ -17,10 +17,18 @@ function shouldPromptForPermission(notificationsEnabled: boolean): boolean {
  * gesture. Open this disclosure on each installed-PWA launch while permission
  * remains undecided; its Allow button supplies the required gesture.
  */
-export function WebPushPermissionPrompt() {
+export function WebPushPermissionPrompt({
+  onOpenChange,
+}: {
+  readonly onOpenChange?: (open: boolean) => void;
+} = {}) {
   const notificationsEnabled = useSharedSettings((state) => state.notificationsEnabled);
-  const [open, setOpen] = useState(() => shouldPromptForPermission(notificationsEnabled));
+  const [open, setOpen] = useState(() => shouldPromptForWebPushPermission(notificationsEnabled));
   const [requesting, setRequesting] = useState(false);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [onOpenChange, open]);
 
   async function allowNotifications() {
     setRequesting(true);

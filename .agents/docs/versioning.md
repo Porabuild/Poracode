@@ -133,6 +133,11 @@ settings document containing usage preferences seeds cost visibility, collapsed
 cards, and order once. Earlier device edits take precedence. The remote usage
 object remains valid for earlier clients and retains its collection policy.
 
+Browser desktop font access prompt refusal uses the device-local localStorage
+slot `poracode.desktop-font-access-prompt.v1`. The only version-1 value is
+`dismissed`; absent means the prompt remains eligible. There are no pre-v1
+artifacts.
+
 CLI session replay records a provisional thread in the
 `host-session-import-pending:v1:` namespace of `app_state`. The writer clears
 that record after flushing replay. A new writer can discard a marked replay

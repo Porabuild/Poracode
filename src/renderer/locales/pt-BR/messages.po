@@ -3983,6 +3983,7 @@ msgstr "Clonando…"
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
@@ -12783,6 +12784,7 @@ msgid "No tags — the entry stops influencing tag affinity."
 msgstr "Sem tags — a entrada deixa de influenciar a afinidade de tags."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
 msgid "No thanks"
 msgstr "Não, obrigado"
 
@@ -14301,6 +14303,10 @@ msgstr "O Poracode e seus agentes são executados na máquina remota. O SSH é u
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Poracode briefly unlocks this Mac for an active Computer Use turn, covers every display while it works, and locks it again when the turn ends. Any key press or pointer movement on this Mac locks it immediately. Installing needs a one-time administrator approval. On a Mac managed by your organization, check with IT first."
 msgstr "O Poracode desbloqueia este Mac por um momento durante um turno ativo de Uso do computador, cobre todas as telas enquanto trabalha e bloqueia novamente quando o turno termina. Qualquer tecla pressionada ou movimento do ponteiro neste Mac o bloqueia imediatamente. A instalação exige uma aprovação de administrador única. Em um Mac gerenciado pela sua organização, consulte a equipe de TI antes."
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Poracode can list this computer's fonts in the terminal font picker."
+msgstr "O Poracode pode listar as fontes deste computador no seletor de fontes do terminal."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 msgid "Poracode can send product analytics and crash reports."
@@ -22208,6 +22214,14 @@ msgstr "Usar configuração"
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontPicker.tsx
 msgid "Use default font"
 msgstr "Usar a fonte padrão"
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Use desktop fonts"
+msgstr "Usar fontes do computador"
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Use desktop fonts?"
+msgstr "Usar fontes do computador?"
 
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use detected session?"

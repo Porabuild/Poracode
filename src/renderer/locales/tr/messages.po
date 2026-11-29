@@ -3983,6 +3983,7 @@ msgstr "Klonlanıyor…"
 #: src/renderer/components/providers/settings/ModelProvidersSettings.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentJudgeRunDialog.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/BrowserPanel.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/MobileTerminalLayout.tsx
@@ -12783,6 +12784,7 @@ msgid "No tags — the entry stops influencing tag affinity."
 msgstr "Etiket yok — girdi artık etiket yakınlığını etkilemiyor."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
 msgid "No thanks"
 msgstr "Hayır, teşekkürler"
 
@@ -14301,6 +14303,10 @@ msgstr "Poracode ve aracılarınız uzak makinede çalışır. SSH yalnızca uza
 #: src/renderer/components/plugins/ComputerUsePluginSettings.tsx
 msgid "Poracode briefly unlocks this Mac for an active Computer Use turn, covers every display while it works, and locks it again when the turn ends. Any key press or pointer movement on this Mac locks it immediately. Installing needs a one-time administrator approval. On a Mac managed by your organization, check with IT first."
 msgstr "Poracode, etkin bir Bilgisayar Kullanımı turu için bu Mac'in kilidini kısa süreliğine açar, çalışırken tüm ekranları örter ve tur bittiğinde yeniden kilitler. Bu Mac'te herhangi bir tuşa basmak veya imleci hareket ettirmek onu hemen kilitler. Yükleme için bir kerelik yönetici onayı gerekir. Kuruluşunuz tarafından yönetilen bir Mac'te önce BT ekibinize danışın."
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Poracode can list this computer's fonts in the terminal font picker."
+msgstr "Poracode, bu bilgisayarın yazı tiplerini terminal yazı tipi seçicisinde listeleyebilir."
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
 msgid "Poracode can send product analytics and crash reports."
@@ -22208,6 +22214,14 @@ msgstr "Yapılandırmayı kullan"
 #: src/renderer/views/SettingsOverlay/parts/TerminalFontPicker.tsx
 msgid "Use default font"
 msgstr "Varsayılan yazı tipini kullan"
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Use desktop fonts"
+msgstr "Masaüstü yazı tiplerini kullan"
+
+#: src/renderer/pwa/fonts/DesktopFontAccessPrompt.tsx
+msgid "Use desktop fonts?"
+msgstr "Masaüstü yazı tipleri kullanılsın mı?"
 
 #: src/renderer/views/MainView/parts/AppOverlays.tsx
 msgid "Use detected session?"

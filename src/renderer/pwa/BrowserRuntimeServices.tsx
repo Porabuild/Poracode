@@ -1,10 +1,16 @@
+import { useState } from "react";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import {
   selectBrowserBridgeServer,
   useRemoteServersStore,
 } from "@/renderer/state/remoteServersStore";
-import { WebPushPermissionPrompt } from "./push/WebPushPermissionPrompt";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { DesktopFontAccessPrompt } from "./fonts/DesktopFontAccessPrompt";
+import {
+  shouldPromptForWebPushPermission,
+  WebPushPermissionPrompt,
+} from "./push/WebPushPermissionPrompt";
 import { usePushLifecycle } from "./push/usePushLifecycle";
 import { usePushThreadDeepLink } from "./push/pushThreadDeepLink";
 
@@ -13,6 +19,10 @@ export function BrowserRuntimeServices() {
 }
 
 function ConnectedBrowserRuntimeServices() {
+  const notificationsEnabled = useSharedSettings((state) => state.notificationsEnabled);
+  const [webPushPromptOpen, setWebPushPromptOpen] = useState(() =>
+    shouldPromptForWebPushPermission(notificationsEnabled),
+  );
   const server = useRemoteServersStore(selectBrowserBridgeServer);
   const connected = useRemoteServersStore(
     (state) =>
@@ -31,5 +41,10 @@ function ConnectedBrowserRuntimeServices() {
   });
   usePushThreadDeepLink();
 
-  return <WebPushPermissionPrompt />;
+  return (
+    <>
+      <WebPushPermissionPrompt onOpenChange={setWebPushPromptOpen} />
+      <DesktopFontAccessPrompt deferred={webPushPromptOpen} />
+    </>
+  );
 }
