@@ -295,7 +295,7 @@ describe("MoveThreadDialog", () => {
     // same foreground treatment as the project label, never a disabled control.
     const label = baseElement.querySelector("[data-project-environment]");
     expect(label?.textContent).toContain("MacBook");
-    expect(label?.className).toContain("text-foreground");
+    expect(label?.className).toContain("poracode-project-control");
     expect(screen.queryByRole("button", { name: /Machine:/ })).toBeNull();
   });
 
