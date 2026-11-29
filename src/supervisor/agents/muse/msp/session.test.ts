@@ -117,6 +117,8 @@ async function createSession(
     method: string,
     params?: Record<string, unknown>,
   ) => Promise<Record<string, unknown> | undefined> | Record<string, unknown> | undefined,
+  variant: "contributor" | "standard" = "contributor",
+  forkSource?: { sessionId: string; lastTurnId: string },
 ) {
   const runtimeEvents: RuntimeEvent[] = [];
   const updates: StructuredSessionUpdate[] = [];
@@ -142,7 +144,10 @@ async function createSession(
     }
     return { status: "accepted" };
   });
-  const session = await MuseMspStructuredSession.create(input(overrides));
+  const session =
+    variant === "standard"
+      ? await MuseMspStructuredSession.createStandard(input(overrides), forkSource)
+      : await MuseMspStructuredSession.create(input(overrides));
   session.setListener({
     onClose() {
       closes.push("close");
@@ -411,6 +416,505 @@ describe("MuseMspStructuredSession", () => {
     expect(start?.[1]).not.toHaveProperty("providerId");
   });
 
+  it("launches the writer in Standard mode for old settings that inherit an ambient 1", async () => {
+    // Contributor mode is Poracode's opt-in. A settings file that predates the
+    // key (or a shell that exports the CLI variable) must not opt a thread in:
+    // the writer host always gets an explicit value, and the observer host —
+    // which only reads transcripts — stays Standard unconditionally.
+    const inherited = { MUSE_CONTRIBUTOR_MODE: "1", PORACODE_TEST_KEEP: "kept" };
+    const { session } = await createSession({
+      config: { ...config, model: "muse-spark-1.3", effort: "max" },
+      env: inherited,
+      agentSettings: { existingSetting: "kept" },
+    });
+    await session.openThread({ ...config, model: "muse-spark-1.3" });
+
+    expect(spawnMuseServeHost).toHaveBeenCalledWith(
+      projectLocation,
+      expect.objectContaining({
+        label: "[muse-msp]",
+        serveArgs: ["serve", "--trust-workspace"],
+        extraEnv: { MUSE_CONTRIBUTOR_MODE: "0", PORACODE_TEST_KEEP: "kept" },
+      }),
+    );
+    expect(request).toHaveBeenCalledWith(
+      "session/start",
+      expect.objectContaining({ modelId: "muse-spark-1.3" }),
+    );
+    await session.dispose();
+  });
+
+  it.each(["muse-wonder-1.0", "muse-spark-1.3", "muse-wonder-full-1.0"])(
+    "enables contributor mode for opted-in %s",
+    async (model) => {
+      const optedIn = { allowModelTraining: true };
+      const { session } = await createSession({
+        config: { ...config, model },
+        env: { MUSE_CONTRIBUTOR_MODE: "0" },
+        agentSettings: optedIn,
+      });
+      await session.openThread({ ...config, model });
+
+      expect(spawnMuseServeHost).toHaveBeenCalledWith(
+        projectLocation,
+        expect.objectContaining({
+          label: "[muse-msp]",
+          extraEnv: { MUSE_CONTRIBUTOR_MODE: "1" },
+        }),
+      );
+      expect(request).toHaveBeenCalledWith(
+        "session/start",
+        expect.objectContaining({ modelId: model }),
+      );
+      await session.dispose();
+    },
+  );
+
+  it.each(["muse-ember-1.0", "muse-spark-1.1"])(
+    "keeps documented Standard-only %s out of contributor mode even when opted in",
+    async (model) => {
+      const { session } = await createSession({
+        config: { ...config, model },
+        agentSettings: { allowModelTraining: true },
+      });
+      await session.openThread({ ...config, model });
+
+      expect(spawnMuseServeHost).toHaveBeenCalledWith(
+        projectLocation,
+        expect.objectContaining({ label: "[muse-msp]", extraEnv: { MUSE_CONTRIBUTOR_MODE: "0" } }),
+      );
+      expect(request).toHaveBeenCalledWith(
+        "session/start",
+        expect.objectContaining({ modelId: model }),
+      );
+      await session.dispose();
+    },
+  );
+
+  it("lets an opted-in unknown official model try Contributor on the GUI lane", async () => {
+    const model = "muse-ember-2.0";
+    const { session } = await createSession({
+      config: { ...config, model },
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread({ ...config, model });
+
+    expect(spawnMuseServeHost).toHaveBeenCalledWith(
+      projectLocation,
+      expect.objectContaining({ label: "[muse-msp]", extraEnv: { MUSE_CONTRIBUTOR_MODE: "1" } }),
+    );
+    expect(request).toHaveBeenCalledWith(
+      "session/start",
+      expect.objectContaining({ modelId: model }),
+    );
+    await session.dispose();
+  });
+
+  it("never forces contributor mode without the strict opt-in", async () => {
+    const model = "muse-ember-2.0";
+    const { session } = await createSession({
+      config: { ...config, model },
+      agentSettings: { allowModelTraining: "true" },
+    });
+    await session.openThread({ ...config, model });
+    expect(spawnMuseServeHost).toHaveBeenCalledWith(
+      projectLocation,
+      expect.objectContaining({ extraEnv: { MUSE_CONTRIBUTOR_MODE: "0" } }),
+    );
+    await session.dispose();
+  });
+
+  it("creates a forced-Standard successor that downgrades a saved alias", async () => {
+    const model = "muse-ember-2.0-contributor";
+    const { session } = await createSession(
+      {
+        config: { ...config, model },
+        agentSettings: { allowModelTraining: true },
+      },
+      undefined,
+      "standard",
+    );
+    await session.openThread({ ...config, model });
+
+    expect(spawnMuseServeHost).toHaveBeenCalledWith(
+      projectLocation,
+      expect.objectContaining({ label: "[muse-msp]", extraEnv: { MUSE_CONTRIBUTOR_MODE: "0" } }),
+    );
+    expect(request).toHaveBeenCalledWith(
+      "session/start",
+      expect.objectContaining({ modelId: "muse-ember-2.0" }),
+    );
+    await session.dispose();
+  });
+
+  it("keeps the fallback pin without restarting the same model", async () => {
+    const model = "muse-ember-2.0";
+    const { session } = await createSession(
+      {
+        config: { ...config, model },
+        agentSettings: { allowModelTraining: true },
+      },
+      undefined,
+      "standard",
+    );
+    expect(session.requiresRestartForConfig({ model }, { allowModelTraining: true })).toBe(false);
+    expect(
+      session.requiresRestartForConfig({ model: "muse-ember-3.0" }, { allowModelTraining: true }),
+    ).toBe(true);
+    await session.dispose();
+  });
+
+  it("cold-forks a Standard successor at the source's completed turn", async () => {
+    const source = { sessionId: "source-session", lastTurnId: "turn-9" };
+    const { session } = await createSession(
+      {
+        config: { ...config, model: "muse-ember-2.0" },
+        agentSettings: { allowModelTraining: true },
+        sessionRef: { providerSessionId: "source-session", discoveredAt: "2026-01-01T00:00:00Z" },
+      },
+      (method) =>
+        method === "session/fork"
+          ? {
+              session: {
+                sessionId: "fork-session",
+                activeTurnId: null,
+                modelId: "muse-ember-2.0",
+              },
+            }
+          : undefined,
+      "standard",
+      source,
+    );
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+
+    expect(request).toHaveBeenCalledWith("session/fork", {
+      commandId: expect.any(String),
+      sessionId: "source-session",
+      cutPoint: { lastTurnId: "turn-9" },
+      modelId: "muse-ember-2.0",
+    });
+    // The source is never resumed or replayed.
+    expect(request).not.toHaveBeenCalledWith("session/resume", expect.anything());
+    expect(request).not.toHaveBeenCalledWith("turn/start", expect.anything());
+    expect(session.getSessionRef()?.providerSessionId).toBe("fork-session");
+    await session.dispose();
+  });
+
+  it("reconciles a fork that reports a different model than requested", async () => {
+    const { session } = await createSession(
+      {
+        config: { ...config, model: "muse-ember-2.0" },
+        agentSettings: { allowModelTraining: true },
+      },
+      (method) =>
+        method === "session/fork"
+          ? {
+              session: { sessionId: "fork-session", activeTurnId: null, modelId: "muse-other-1.0" },
+            }
+          : undefined,
+      "standard",
+      { sessionId: "source-session", lastTurnId: "turn-9" },
+    );
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    expect(request).toHaveBeenCalledWith(
+      "session/setModel",
+      expect.objectContaining({ model: expect.objectContaining({ modelId: "muse-ember-2.0" }) }),
+    );
+    await session.dispose();
+  });
+
+  it("reports an unknown history when a resume omits .lastTurn", async () => {
+    const { session } = await createSession(
+      {
+        config: { ...config, model: "muse-ember-2.0" },
+        agentSettings: { allowModelTraining: true },
+        sessionRef: { providerSessionId: "old-session", discoveredAt: "2026-01-01T00:00:00Z" },
+      },
+      (method) =>
+        method === "session/resume"
+          ? { session: { sessionId: "old-session", activeTurnId: null } }
+          : undefined,
+    );
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    expect(session.successorHistory()).toEqual({ kind: "none" });
+    await session.dispose();
+  });
+
+  it("offers a fork boundary from a resume whose last turn completed", async () => {
+    const { session } = await createSession(
+      {
+        config: { ...config, model: "muse-ember-2.0" },
+        agentSettings: { allowModelTraining: true },
+        sessionRef: { providerSessionId: "old-session", discoveredAt: "2026-01-01T00:00:00Z" },
+      },
+      (method) =>
+        method === "session/resume"
+          ? {
+              session: { sessionId: "old-session", activeTurnId: null },
+              lastTurn: { turnId: "turn-7", terminal: "completed" },
+            }
+          : undefined,
+    );
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    expect(session.successorHistory()).toEqual({
+      kind: "fork",
+      sessionId: "old-session",
+      lastTurnId: "turn-7",
+    });
+    await session.dispose();
+  });
+
+  it("treats a session it just created as known empty", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-ember-2.0" },
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    expect(session.successorHistory()).toEqual({ kind: "fresh" });
+    await session.dispose();
+  });
+
+  it("decides the rejection before publishing the failed terminal", async () => {
+    const { session, runtimeEvents } = await createSession({
+      config: { ...config, model: "muse-ember-2.0" },
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    const notices: Array<{ turnId: string; events: readonly RuntimeEvent[] }> = [];
+    const terminalsAtDecision: number[] = [];
+    session.observeContributorRejection((notice) => {
+      notices.push(notice);
+      terminalsAtDecision.push(
+        runtimeEvents.filter((event) => event.type === "turn.completed").length,
+      );
+      // Taking recovery: the losing failure must never be published.
+      return true;
+    });
+    // A fresh session is known empty, so the wrapper would accept this case.
+
+    notificationHandler?.("turn/started", { sessionId: "session-1", turnId: "turn-1" });
+    notificationHandler?.("turn/completed", {
+      sessionId: "session-1",
+      turnId: "turn-1",
+      terminal: "failed",
+      error: {
+        kind: "modelError",
+        retryable: false,
+        message:
+          "model `muse-ember-2.0` does not exist or you lack access [request_id=293a3a8e-048b-478a-8f8d-3d2ca379d86a]",
+      },
+    });
+
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.turnId).toBe("turn-1");
+    // The decision precedes every terminal, so its evidence contains none.
+    expect(terminalsAtDecision).toEqual([0]);
+    expect(
+      notices[0]?.events.some((event) => (event as { type: string }).type === "turn.completed"),
+    ).toBe(false);
+    // Recovery took it: no canonical failure reached the thread.
+    expect(runtimeEvents.filter((event) => event.type === "turn.completed")).toEqual([]);
+    expect(runtimeEvents.filter((event) => event.type === "error")).toEqual([]);
+    await session.dispose();
+  });
+
+  it("keeps the ordinary failure when the observer declines", async () => {
+    const { session, runtimeEvents } = await createSession({
+      config: { ...config, model: "muse-ember-2.0" },
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    session.observeContributorRejection(() => false);
+
+    notificationHandler?.("turn/started", { sessionId: "session-1", turnId: "turn-1" });
+    notificationHandler?.("turn/completed", {
+      sessionId: "session-1",
+      turnId: "turn-1",
+      terminal: "failed",
+      error: {
+        kind: "modelError",
+        retryable: false,
+        message: "model `muse-ember-2.0` does not exist or you lack access",
+      },
+    });
+
+    expect(runtimeEvents.some((event) => event.type === "error")).toBe(true);
+    expect(
+      runtimeEvents.some((event) => event.type === "turn.completed" && event.state === "failed"),
+    ).toBe(true);
+    await session.dispose();
+  });
+
+  it("does not flag an auth failure that merely mentions the model", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-ember-2.0" },
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread({ ...config, model: "muse-ember-2.0" });
+    const notices: unknown[] = [];
+    session.observeContributorRejection((notice) => {
+      notices.push(notice);
+      return false;
+    });
+
+    notificationHandler?.("turn/started", { sessionId: "session-1", turnId: "turn-2" });
+    notificationHandler?.("turn/completed", {
+      sessionId: "session-1",
+      turnId: "turn-2",
+      terminal: "failed",
+      error: {
+        kind: "authRequired",
+        retryable: false,
+        message: "model `muse-ember-2.0` does not exist or you lack access",
+      },
+    });
+
+    expect(notices).toEqual([]);
+    await session.dispose();
+  });
+
+  it("downgrades a saved contributor alias on start and on a later model switch", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-spark-1.3-contributor" },
+      agentSettings: {},
+    });
+    await session.openThread({ ...config, model: "muse-spark-1.3-contributor" });
+    expect(request).toHaveBeenCalledWith(
+      "session/start",
+      expect.objectContaining({ modelId: "muse-spark-1.3" }),
+    );
+
+    await session.startTurn("next", {
+      ...config,
+      model: "muse-spark-1.2-contributor",
+    });
+    expect(request).toHaveBeenCalledWith(
+      "session/setModel",
+      expect.objectContaining({ model: expect.objectContaining({ modelId: "muse-spark-1.2" }) }),
+    );
+    // No second downgrade once the host already holds the Standard id.
+    const setModels = request.mock.calls.filter(([method]) => method === "session/setModel");
+    expect(setModels).toHaveLength(1);
+    await session.dispose();
+  });
+
+  it("keeps the saved alias for an opted-in compatible model", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-spark-1.3-contributor" },
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread({ ...config, model: "muse-spark-1.3-contributor" });
+    expect(request).toHaveBeenCalledWith(
+      "session/start",
+      expect.objectContaining({ modelId: "muse-spark-1.3-contributor" }),
+    );
+    await session.dispose();
+  });
+
+  it("downgrades the alias the resumed host reports", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-spark-1.3" },
+      agentSettings: {},
+      sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-01-01T00:00:00Z" },
+    });
+    request.mockImplementation(async (method) => {
+      if (method === "session/resume") {
+        return {
+          session: {
+            sessionId: "session-1",
+            activeTurnId: null,
+            modelId: "muse-spark-1.3-contributor",
+          },
+        };
+      }
+      return { status: "accepted" };
+    });
+    await session.openThread({ ...config, model: "muse-spark-1.3" });
+    expect(request).toHaveBeenCalledWith(
+      "session/setModel",
+      expect.objectContaining({ model: expect.objectContaining({ modelId: "muse-spark-1.3" }) }),
+    );
+    await session.dispose();
+  });
+
+  it("requires a restart only across a contributor-mode boundary", async () => {
+    const standard = await createSession({
+      config: { ...config, model: "muse-spark-1.3" },
+      agentSettings: {},
+    });
+    // Unchanged mode never restarts, including a different supported model.
+    expect(standard.session.requiresRestartForConfig({ model: "muse-wonder-1.0" }, {})).toBe(false);
+    // Supported with the opt-in flips the mode on.
+    expect(
+      standard.session.requiresRestartForConfig(
+        { model: "muse-spark-1.3" },
+        { allowModelTraining: true },
+      ),
+    ).toBe(true);
+    await standard.session.dispose();
+
+    const contributor = await createSession({
+      config: { ...config, model: "muse-spark-1.3" },
+      agentSettings: { allowModelTraining: true },
+    });
+    // Ember is Standard-only even when opted in, so it crosses the boundary.
+    expect(
+      contributor.session.requiresRestartForConfig(
+        { model: "muse-ember-1.0" },
+        { allowModelTraining: true },
+      ),
+    ).toBe(true);
+    expect(
+      contributor.session.requiresRestartForConfig(
+        { model: "muse-wonder-1.0" },
+        { allowModelTraining: true },
+      ),
+    ).toBe(false);
+    await contributor.session.dispose();
+
+    const ember = await createSession({
+      config: { ...config, model: "muse-ember-1.0" },
+      agentSettings: {},
+    });
+    // Ember → supported-with-opt-in crosses back the other way.
+    expect(
+      ember.session.requiresRestartForConfig(
+        { model: "muse-spark-1.3" },
+        { allowModelTraining: true },
+      ),
+    ).toBe(true);
+    expect(ember.session.requiresRestartForConfig({ model: "muse-ember-1.0" }, {})).toBe(false);
+    await ember.session.dispose();
+  });
+
+  it("refuses a turn or steer whose effective mode differs from the launch process", async () => {
+    // Launch in contributor mode (opted in) so Ember — always Standard —
+    // crosses a real boundary.
+    const launched = { ...config, model: "muse-spark-1.3" };
+    const { session } = await createSession({
+      config: launched,
+      agentSettings: { allowModelTraining: true },
+    });
+    await session.openThread(launched);
+    const turnStartsBefore = request.mock.calls.filter(
+      ([method]) => method === "turn/start",
+    ).length;
+
+    // Direct callers that skip the runtime gate fail visibly, before any user
+    // item or inference submission.
+    await expect(
+      session.startTurn("guarded", { ...config, model: "muse-ember-1.0" }),
+    ).rejects.toThrow(/contributor mode changed/i);
+    await expect(
+      session.steerTurn("guarded", { ...config, model: "muse-ember-1.0" }),
+    ).rejects.toThrow(/contributor mode changed/i);
+    expect(request.mock.calls.filter(([method]) => method === "turn/start")).toHaveLength(
+      turnStartsBefore,
+    );
+    expect(request.mock.calls.some(([method]) => method === "turn/steer")).toBe(false);
+    await session.dispose();
+  });
+
   it("starts a durable GUI session and streams a turn", async () => {
     const { session, runtimeEvents, updates } = await createSession();
     await expect(session.openThread(config)).resolves.toBe("session-1");
@@ -629,6 +1133,50 @@ describe("MuseMspStructuredSession", () => {
     expect(start?.[1]).not.toHaveProperty("config");
   });
 
+  it("resumes a legacy contributor alias with the Standard model override", async () => {
+    // The host resolves `modelId` before restoring the retained binding, so
+    // the opted-out alias must never be re-bound on resume.
+    const { session } = await createSession({
+      config: { ...config, model: "muse-spark-1.3-contributor" },
+      agentSettings: {},
+      sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-01-01T00:00:00Z" },
+    });
+    await session.openThread({ ...config, model: "muse-spark-1.3-contributor" });
+    expect(request).toHaveBeenCalledWith(
+      "session/resume",
+      expect.objectContaining({ modelId: "muse-spark-1.3" }),
+    );
+    await session.dispose();
+  });
+
+  it("resumes an opted-in compatible alias with the alias model override", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-spark-1.3-contributor" },
+      agentSettings: { allowModelTraining: true },
+      sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-01-01T00:00:00Z" },
+    });
+    await session.openThread({ ...config, model: "muse-spark-1.3-contributor" });
+    expect(request).toHaveBeenCalledWith(
+      "session/resume",
+      expect.objectContaining({ modelId: "muse-spark-1.3-contributor" }),
+    );
+    await session.dispose();
+  });
+
+  it("resumes across a contributor-mode boundary on the target model", async () => {
+    const { session } = await createSession({
+      config: { ...config, model: "muse-ember-1.0" },
+      agentSettings: { allowModelTraining: true },
+      sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-01-01T00:00:00Z" },
+    });
+    await session.openThread({ ...config, model: "muse-ember-1.0" });
+    expect(request).toHaveBeenCalledWith(
+      "session/resume",
+      expect.objectContaining({ modelId: "muse-ember-1.0" }),
+    );
+    await session.dispose();
+  });
+
   it("resumes only the supplied Poracode session without replaying history", async () => {
     const { session } = await createSession({
       sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-01-01T00:00:00Z" },
@@ -778,14 +1326,15 @@ describe("MuseMspStructuredSession", () => {
     await session.openThread(config);
     await session.startTurn("next", {
       ...config,
-      model: "muse-spark-1.3-contributor",
+      model: "muse-spark-1.2-contributor",
       approvalPolicy: "never",
     });
+    // No contributor opt-in, so the saved alias is sent as its Standard base.
     expect(request).toHaveBeenCalledWith(
       "session/setModel",
       expect.objectContaining({
         model: {
-          modelId: "muse-spark-1.3-contributor",
+          modelId: "muse-spark-1.2",
           providerId: "meta",
           profileId: "tbh",
         },
@@ -795,6 +1344,35 @@ describe("MuseMspStructuredSession", () => {
       "session/setApprovalMode",
       expect.objectContaining({ mode: "allowAll" }),
     );
+  });
+
+  it("re-applies the safe model after a resume that reports no model id", async () => {
+    // An older host can omit `session.modelId`; that is an unknown binding, not
+    // proof the resume override took effect. The session must send
+    // session/setModel for the resolved id before the first turn.
+    const { session } = await createSession(
+      {
+        config: { ...config, model: "muse-spark-1.3-contributor" },
+        agentSettings: {},
+        sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-01-01T00:00:00Z" },
+      },
+      (method) =>
+        method === "session/resume"
+          ? { session: { sessionId: "session-1", activeTurnId: null } }
+          : undefined,
+    );
+    await session.openThread({ ...config, model: "muse-spark-1.3-contributor" });
+    expect(request).toHaveBeenCalledWith(
+      "session/setModel",
+      expect.objectContaining({ model: expect.objectContaining({ modelId: "muse-spark-1.3" }) }),
+    );
+
+    request.mockClear();
+    await session.startTurn("next", { ...config, model: "muse-spark-1.3-contributor" });
+    expect(request).toHaveBeenCalledWith("turn/start", expect.anything());
+    // Already corrected once, so the turn does not re-send the same model.
+    expect(request.mock.calls.filter(([method]) => method === "session/setModel")).toHaveLength(0);
+    await session.dispose();
   });
 
   it("reconciles requested configuration when a resumed Muse session differs", async () => {

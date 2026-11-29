@@ -40,6 +40,7 @@ import {
 } from "@/renderer/components/providers/opencode/profileSettings";
 import { DeepSeekProviderSettings } from "@/renderer/components/providers/deepseek/DeepSeekProviderSettings";
 import { FxProviderSettings } from "@/renderer/components/providers/fx/FxProviderSettings";
+import { MuseContributorModeSettings } from "@/renderer/components/providers/muse/MuseContributorModeSettings";
 import { cursorAgentInstallCommand, cursorRuntimeSlots } from "./cursorRuntimeInstall";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 import { antigravityCliInstallCommand, antigravityRuntimeSlots } from "./antigravityRuntimeInstall";
@@ -418,6 +419,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
     id: "muse",
     description: msg`First-class Muse Code integration using Poracode's native terminal and GUI runtimes.`,
     docsUrl: "https://dev.meta.ai/docs/muse-code",
+    settingsPanel: MuseContributorModeSettings,
     // Muse Code ships a native Windows build via the official PowerShell installer.
     installCommand: (project) =>
       posixOrWindows(

@@ -509,6 +509,8 @@ export class SupervisorRuntime {
             targetAgentKind,
             projectLocation,
           ),
+        resolveAgentSettings: (adapter, location) =>
+          this.threadSessionManager.resolveAgentSettings(adapter, location),
         appendRuntimeEvent: (parentThreadId, event) =>
           this.threadSessionManager.appendSubagentRuntimeEvent(parentThreadId, event),
       },

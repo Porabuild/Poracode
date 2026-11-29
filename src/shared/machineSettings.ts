@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MODEL_TRAINING_AGENT_SETTING_KEY } from "./agents/modelTrainingSetting";
 import type { SharedSettings } from "./settings";
 
 /**
@@ -73,18 +74,36 @@ export function effectiveDisabledAgents(
 }
 
 /**
+ * A per-machine override can never decide the contributor-mode consent. The
+ * opt-in is one user preference per owning host: a saved machine row (from an
+ * older file or a synced peer) must not flip the global decision either way.
+ */
+function withoutConsentOverride(
+  overrides: Record<string, boolean | string> | undefined,
+): Record<string, boolean | string> | undefined {
+  if (!overrides || !(MODEL_TRAINING_AGENT_SETTING_KEY in overrides)) return overrides;
+  const { [MODEL_TRAINING_AGENT_SETTING_KEY]: _ignored, ...rest } = overrides;
+  return rest;
+}
+
+/**
  * Agent settings for `agentKind` effective on `machineKey`: the machine's
  * overrides merged over the global values. Unlike the display domains above,
  * agent-setting overrides are always active (no scope-mode lock) — a machine
- * without overrides simply inherits every global value.
+ * without overrides simply inherits every global value. The contributor-mode
+ * consent is the sole exception: it stays host-wide and is never overridden
+ * per machine.
  */
 export function effectiveAgentSettings(
   settings: MachineScopeState & Pick<SharedSettings, "agentSettings">,
   machineKey: string,
   agentKind: string,
 ): Record<string, boolean | string> {
+  const overrides = withoutConsentOverride(
+    settings.machineSettings[machineKey]?.agentSettings?.[agentKind],
+  );
   return {
     ...settings.agentSettings[agentKind],
-    ...settings.machineSettings[machineKey]?.agentSettings?.[agentKind],
+    ...overrides,
   };
 }

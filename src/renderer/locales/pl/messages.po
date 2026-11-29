@@ -4968,6 +4968,10 @@ msgstr "Kontynuuj z niepełną historią"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "Kontynuowanie zachowa pozostałą historię i oznaczy ten epizod jako potwierdzony; brakująca zawartość nie zostanie przywrócona."
 
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Contributor mode"
+msgstr "Tryb współtwórcy"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Control"
 msgstr "Sterowanie"
@@ -8647,6 +8651,10 @@ msgstr "Generowanie…"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Get a quick check-in during the workday."
 msgstr "Otrzymuj krótką kontrolę w ciągu dnia pracy."
+
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Get more usage by allowing Meta to train its models on your prompts, code, files, and responses."
+msgstr "Otrzymaj większe limity użycia, pozwalając Meta trenować swoje modele na Twoich promptach, kodzie, plikach i odpowiedziach."
 
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "Get suggestion"

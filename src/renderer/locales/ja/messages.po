@@ -4967,6 +4967,10 @@ msgstr "不完全な履歴のまま続行"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "続行すると残りの履歴が保持され、このエピソードは確認済みとして記録されます。失われた内容は復元されません。"
 
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Contributor mode"
+msgstr "コントリビューターモード"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Control"
 msgstr "操作"
@@ -8646,6 +8650,10 @@ msgstr "生成中…"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Get a quick check-in during the workday."
 msgstr "勤務中に短いチェックインを受け取ります。"
+
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Get more usage by allowing Meta to train its models on your prompts, code, files, and responses."
+msgstr "Meta があなたのプロンプト、コード、ファイル、応答をモデルのトレーニングに使用することを許可すると、利用量が増えます。"
 
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "Get suggestion"

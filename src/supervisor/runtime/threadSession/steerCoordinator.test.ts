@@ -43,6 +43,11 @@ function createHarness(
     startTurn: vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => undefined),
     prepareSteerInterrupt,
     interruptTurn,
+    // Native steer is gated on this hook, so the harness declares it as the
+    // real providers do; the coordinator still asks the ctx for the verdict.
+    requiresRestartForConfig: vi.fn<
+      NonNullable<StructuredSessionHandle["requiresRestartForConfig"]>
+    >(() => false),
     setListener: vi.fn<StructuredSessionHandle["setListener"]>(),
     dispose: vi.fn<StructuredSessionHandle["dispose"]>(async () => undefined),
   } as StructuredSessionHandle;
@@ -83,11 +88,19 @@ function createHarness(
   const emitOptimisticUserMessage = vi.fn<() => string>(() => "user-optimistic");
   const noteDirectSteerCompletedWithoutTurn = vi.fn<() => void>();
   const failStructuredSession = vi.fn<(session: SessionRuntime, error: unknown) => void>();
+  const restartStructuredTurn = vi.fn<
+    (session: SessionRuntime, turn: QueuedStructuredTurn) => Promise<void | StructuredTurnResult>
+  >(async () => undefined);
+  const requiresConfigRestart = vi.fn<(session: SessionRuntime, config: unknown) => boolean>(
+    () => false,
+  );
   const coordinator = new SteerCoordinator({
     emit: (event) => events.push(event),
     sessions,
     interruptStructuredTurn,
     startStructuredTurn,
+    restartStructuredTurn,
+    requiresConfigRestart,
     emitOptimisticUserMessage,
     failStructuredSession,
     noteDirectSteerCompletedWithoutTurn,
@@ -106,6 +119,8 @@ function createHarness(
 
   return {
     coordinator,
+    restartStructuredTurn,
+    requiresConfigRestart,
     events,
     interruptStructuredTurn,
     emitOptimisticUserMessage,
@@ -548,5 +563,106 @@ describe("SteerCoordinator interrupt-backed steering", () => {
     expect(admissionWaitSettled).toBe(true);
     expect(harness.coordinator.hasPendingSteerAdmission(harness.session.threadId)).toBe(false);
     expect(harness.session.pendingSteer).toBeUndefined();
+  });
+
+  it("refuses native steer for a mode change and restarts on the same config", async () => {
+    // The running process cannot adopt a new contributor posture, so the
+    // submission must not ride the live turn.
+    const harness = createHarness();
+    const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(
+      async () => undefined,
+    );
+    harness.session.structuredSession!.steerTurn = steerTurn;
+    harness.requiresConfigRestart.mockReturnValue(true);
+
+    // Native steering must be unavailable for a mode change; the interrupt
+    // path stages the submission and the drain restarts on the same config.
+    const queued = harness.coordinator.setPendingSteer(
+      harness.session,
+      { threadId: harness.session.threadId, prompt: "mode switch", config: { model: "model-2" } },
+      { awaitReplacement: true, awaitCanonicalStart: true },
+    );
+    void queued.catch(() => undefined);
+    await vi.waitFor(() => expect(harness.interruptStructuredTurn).toHaveBeenCalledTimes(1));
+    harness.session.status = "idle";
+    const drained = harness.coordinator.maybeDrainPendingSteer(harness.session);
+
+    await drained;
+    expect(steerTurn).not.toHaveBeenCalled();
+    expect(harness.startStructuredTurn).not.toHaveBeenCalled();
+    expect(harness.restartStructuredTurn).toHaveBeenCalledOnce();
+    expect(harness.restartStructuredTurn.mock.calls[0]?.[0]).toBe(harness.session);
+    expect(harness.restartStructuredTurn.mock.calls[0]?.[1]).toMatchObject({
+      prompt: "mode switch",
+      config: { model: "model-2" },
+    });
+    expect(harness.session.pendingSteer).toBeUndefined();
+  });
+
+  it("settles an incompatible queued steer exactly once on retired-and-resumed admission", async () => {
+    const harness = createHarness();
+    harness.requiresConfigRestart.mockReturnValue(true);
+    const admitted = Promise.withResolvers<void>();
+    harness.restartStructuredTurn.mockReturnValueOnce(admitted.promise);
+
+    const queued = harness.coordinator.setPendingSteer(
+      harness.session,
+      {
+        threadId: harness.session.threadId,
+        prompt: "mode switch",
+        config: { model: "model-2" },
+      },
+      { awaitReplacement: true, awaitCanonicalStart: true, userMessageItemId: "user-queued" },
+    );
+    await vi.waitFor(() => expect(harness.interruptStructuredTurn).toHaveBeenCalledTimes(1));
+    harness.session.status = "idle";
+    void harness.coordinator.maybeDrainPendingSteer(harness.session);
+
+    await vi.waitFor(() => expect(harness.restartStructuredTurn).toHaveBeenCalledTimes(1));
+    // The replacement instance is attached before admission resolves, exactly
+    // as a real retire/resume does; the row must not wait on the old instance.
+    harness.sessions.set(harness.session.threadId, {
+      ...harness.session,
+      instanceId: "replacement",
+    });
+    let settled = false;
+    void queued.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    admitted.resolve();
+    await queued;
+    expect(harness.startStructuredTurn).not.toHaveBeenCalled();
+    expect(harness.coordinator.hasPendingSteerAdmission(harness.session.threadId)).toBe(false);
+  });
+
+  it("rejects an incompatible queued steer when the restart fails", async () => {
+    const harness = createHarness();
+    harness.requiresConfigRestart.mockReturnValue(true);
+    const error = new Error("retirement failed");
+    harness.restartStructuredTurn.mockRejectedValueOnce(error);
+
+    const queued = harness.coordinator.setPendingSteer(
+      harness.session,
+      {
+        threadId: harness.session.threadId,
+        prompt: "mode switch",
+        config: { model: "model-2" },
+      },
+      { awaitReplacement: true, awaitCanonicalStart: true, userMessageItemId: "user-queued" },
+    );
+    await vi.waitFor(() => expect(harness.interruptStructuredTurn).toHaveBeenCalledTimes(1));
+    harness.session.status = "idle";
+    void harness.coordinator.maybeDrainPendingSteer(harness.session);
+
+    await expect(queued).rejects.toBe(error);
+    expect(harness.startStructuredTurn).not.toHaveBeenCalled();
   });
 });

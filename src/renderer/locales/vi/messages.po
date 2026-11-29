@@ -4968,6 +4968,10 @@ msgstr "Tiếp tục với lịch sử không đầy đủ"
 msgid "Continuing will keep the remaining history and mark this episode acknowledged; it does not restore the missing content."
 msgstr "Tiếp tục sẽ giữ lại phần lịch sử còn lại và đánh dấu tập này là đã xác nhận; nội dung bị thiếu không được khôi phục."
 
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Contributor mode"
+msgstr "Chế độ cộng tác viên"
+
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Control"
 msgstr "Điều khiển"
@@ -8647,6 +8651,10 @@ msgstr "Đang tạo…"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "Get a quick check-in during the workday."
 msgstr "Nhận một lần kiểm tra nhanh trong ngày làm việc."
+
+#: src/renderer/components/providers/muse/MuseContributorModeSettings.tsx
+msgid "Get more usage by allowing Meta to train its models on your prompts, code, files, and responses."
+msgstr "Tăng hạn mức sử dụng bằng cách cho phép Meta dùng lời nhắc, mã, tệp và phản hồi của bạn để huấn luyện mô hình."
 
 #: src/renderer/components/providers/devin/sessionReviseForm.tsx
 msgid "Get suggestion"

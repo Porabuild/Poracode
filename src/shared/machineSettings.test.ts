@@ -75,4 +75,44 @@ describe("effectiveAgentSettings", () => {
     });
     expect(effectiveAgentSettings(settings, "local", "codex")).toEqual({});
   });
+
+  it("never lets a machine override decide the model-training consent", () => {
+    // The opt-in is one preference per owning host: a saved machine `true`
+    // must not override a host `false`, and vice versa.
+    const hostDeclined = {
+      ...base,
+      agentSettings: { muse: { allowModelTraining: false, other: "kept" } },
+      machineSettings: {
+        local: { agentSettings: { muse: { allowModelTraining: true } } },
+      },
+    };
+    expect(effectiveAgentSettings(hostDeclined, "local", "muse")).toEqual({
+      allowModelTraining: false,
+      other: "kept",
+    });
+
+    const hostDefault = {
+      ...base,
+      agentSettings: {},
+      machineSettings: {
+        local: { agentSettings: { muse: { allowModelTraining: true } } },
+      },
+    };
+    expect(effectiveAgentSettings(hostDefault, "local", "muse")).toEqual({});
+
+    // Every other key keeps its existing machine-over-global merge.
+    const mixed = {
+      ...base,
+      agentSettings: { muse: { allowModelTraining: false } },
+      machineSettings: {
+        local: {
+          agentSettings: { muse: { allowModelTraining: true, structuredRuntime: "sdk" } },
+        },
+      },
+    };
+    expect(effectiveAgentSettings(mixed, "local", "muse")).toEqual({
+      allowModelTraining: false,
+      structuredRuntime: "sdk",
+    });
+  });
 });

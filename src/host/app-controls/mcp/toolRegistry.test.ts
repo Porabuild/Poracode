@@ -1950,6 +1950,64 @@ describe("Poracode app control tools — settings", () => {
     expect(settingsWrite).not.toHaveBeenCalled();
   });
 
+  it("update_settings refuses to set the model-training opt-in in agentSettings", async () => {
+    const { ctx, settingsWrite } = context({ settings: settingsWithSecret() });
+    await expect(
+      dispatchTool(
+        "update_settings",
+        { patch: { agentSettings: { muse: { allowModelTraining: true } } } },
+        ctx,
+      ),
+    ).rejects.toThrow(/muse\.allowModelTraining/);
+    expect(settingsWrite).not.toHaveBeenCalled();
+  });
+
+  it("update_settings refuses to set the model-training opt-in under machineSettings", async () => {
+    const { ctx, settingsWrite } = context({ settings: settingsWithSecret() });
+    await expect(
+      dispatchTool(
+        "update_settings",
+        {
+          patch: {
+            machineSettings: { local: { agentSettings: { muse: { allowModelTraining: false } } } },
+          },
+        },
+        ctx,
+      ),
+    ).rejects.toThrow(/machineSettings\.local\.agentSettings\.muse\.allowModelTraining/);
+    expect(settingsWrite).not.toHaveBeenCalled();
+  });
+
+  it("update_settings refuses to clear an opt-in override by deleting its containing record", async () => {
+    // Normalization falls back to the global `true` once this machine override
+    // disappears, so the patch itself carries no opt-in key.
+    const { ctx, settingsWrite } = context({
+      settings: {
+        ...settingsWithSecret(),
+        agentSettings: { muse: { allowModelTraining: true } },
+        machineSettings: {
+          local: { agentSettings: { muse: { allowModelTraining: false } } },
+        },
+      },
+    });
+    await expect(
+      dispatchTool(
+        "update_settings",
+        { patch: { machineSettings: { local: { agentSettings: null } } } },
+        ctx,
+      ),
+    ).rejects.toThrow(/machineSettings\.local\.agentSettings\.muse\.allowModelTraining/);
+    expect(settingsWrite).not.toHaveBeenCalled();
+  });
+
+  it("update_settings still reads the model-training opt-in through get_settings", async () => {
+    const { ctx } = context({
+      settings: { ...settingsWithSecret(), agentSettings: { muse: { allowModelTraining: true } } },
+    });
+    const result = await dispatchTool("get_settings", { section: "agentSettings" }, ctx);
+    expect(result).toMatchObject({ value: { muse: { allowModelTraining: true } } });
+  });
+
   it("update_settings refuses mcpServers and points to the dedicated tools", async () => {
     const { ctx, settingsWrite } = context({ settings: settingsWithSecret() });
     await expect(

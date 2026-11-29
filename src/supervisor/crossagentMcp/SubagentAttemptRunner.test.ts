@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter, StructuredSessionHandle } from "@/supervisor/agents/base";
-import { SubagentAttemptRunner, type AttemptExecutionState } from "./SubagentAttemptRunner";
+import {
+  SubagentAttemptRunner,
+  declaredSubagentAgentSettings,
+  type AttemptExecutionState,
+} from "./SubagentAttemptRunner";
 import type { ResolvedSpawnAttempt } from "./spawnPlan";
 
 const primeProjectShellEnvMock = vi.hoisted(() =>
@@ -70,6 +74,36 @@ beforeEach(() => {
   resolveAgentProjectLocationMock
     .mockReset()
     .mockImplementation(async (location: unknown) => location);
+});
+
+describe("declaredSubagentAgentSettings", () => {
+  const resolve = (settings: Record<string, boolean | string>) => () => settings;
+
+  it("forwards exactly the declared keys that have a live value", () => {
+    expect(
+      declaredSubagentAgentSettings(
+        { capabilities: {}, subagentAgentSettingKeys: ["allowModelTraining", "absent"] },
+        resolve({ allowModelTraining: true, unrelated: "x" }),
+      ),
+    ).toEqual({ allowModelTraining: true });
+  });
+
+  it("returns undefined for undeclared providers without reading settings", () => {
+    const settings = vi.fn<() => Record<string, boolean | string>>(() => ({
+      allowModelTraining: true,
+    }));
+    expect(declaredSubagentAgentSettings({ capabilities: {} }, settings)).toBeUndefined();
+    expect(settings).not.toHaveBeenCalled();
+  });
+
+  it("returns undefined when a declared key has no host value", () => {
+    expect(
+      declaredSubagentAgentSettings(
+        { capabilities: {}, subagentAgentSettingKeys: ["allowModelTraining"] },
+        resolve({}),
+      ),
+    ).toBeUndefined();
+  });
 });
 
 describe("SubagentAttemptRunner shell env priming", () => {
