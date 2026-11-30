@@ -1,4 +1,4 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PORACODE_TELEMETRY_DOC_URL } from "@/shared/communityLinks";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -25,7 +25,8 @@ vi.mock("@/renderer/clientRuntime", async (importOriginal) => {
 });
 
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { TelemetryConsentPrompt, WelcomeTelemetryChoices } from "./TelemetryConsentPrompt";
+import { useWelcomeGateStore } from "@/renderer/state/welcomeGateStore";
+import { TelemetryConsentPrompt } from "./TelemetryConsentPrompt";
 
 function seedPrivacy(privacy: {
   productAnalytics: boolean;
@@ -43,6 +44,7 @@ describe("TelemetryConsentPrompt", () => {
   beforeEach(() => {
     localStorage.clear();
     localStorage.setItem("poracode-welcome-seen-v16", "true");
+    useWelcomeGateStore.setState({ welcomeSeen: true, backgroundWorkReleased: true });
     bridge.browser = false;
     bridge.remote = false;
     bridge.telemetryHardDisabled = false;
@@ -192,20 +194,29 @@ describe("TelemetryConsentPrompt", () => {
     });
   });
 
-  it("reuses the telemetry doc link on the first-launch welcome", () => {
-    render(
-      <WelcomeTelemetryChoices
-        productAnalytics={false}
-        crashReports={false}
-        nativeCrashDumps={false}
-        onProductAnalyticsChange={() => {}}
-        onCrashReportsChange={() => {}}
-        onNativeCrashDumpsChange={() => {}}
-      />,
-    );
+  it("opens the telemetry doc link from the prompt", () => {
+    render(<TelemetryConsentPrompt />);
 
     fireEvent.click(screen.getByRole("button", { name: "See exactly what is collected" }));
     expect(bridge.openExternal).toHaveBeenCalledWith(PORACODE_TELEMETRY_DOC_URL);
+  });
+
+  it("waits until the welcome screen is dismissed before appearing on first launch", () => {
+    localStorage.clear();
+    useWelcomeGateStore.setState({ welcomeSeen: false, backgroundWorkReleased: false });
+    render(<TelemetryConsentPrompt />);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    act(() => {
+      useWelcomeGateStore.getState().releaseBackgroundWork();
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    act(() => {
+      useWelcomeGateStore.getState().markWelcomeSeen();
+    });
+    expect(screen.getByRole("dialog", { name: "Help improve Poracode?" })).toBeInTheDocument();
   });
 
   it("stays hidden once decided, in browser and remote sessions, and under the env hard-off", () => {

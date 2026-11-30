@@ -4,7 +4,7 @@ import { isWelcomeSeen, useWelcomeGateStore, WELCOME_SEEN_STORAGE_KEY } from "./
 describe("welcomeGateStore", () => {
   beforeEach(() => {
     localStorage.clear();
-    useWelcomeGateStore.setState({ backgroundWorkReleased: false });
+    useWelcomeGateStore.setState({ welcomeSeen: false, backgroundWorkReleased: false });
   });
 
   afterEach(() => {
@@ -12,10 +12,23 @@ describe("welcomeGateStore", () => {
     vi.resetModules();
   });
 
-  it("releaseBackgroundWork flips the gate open", () => {
+  it("markWelcomeSeen marks welcome seen and releases background work", () => {
+    expect(useWelcomeGateStore.getState().welcomeSeen).toBe(false);
+    expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(false);
+    useWelcomeGateStore.getState().markWelcomeSeen();
+    expect(useWelcomeGateStore.getState().welcomeSeen).toBe(true);
+    expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(true);
+
+    const settled = useWelcomeGateStore.getState();
+    useWelcomeGateStore.getState().markWelcomeSeen();
+    expect(useWelcomeGateStore.getState()).toBe(settled);
+  });
+
+  it("releaseBackgroundWork flips only the background gate without marking welcome seen", () => {
     expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(false);
     useWelcomeGateStore.getState().releaseBackgroundWork();
     expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(true);
+    expect(useWelcomeGateStore.getState().welcomeSeen).toBe(false);
   });
 
   it("releaseBackgroundWork is idempotent and keeps the same state reference once open", () => {

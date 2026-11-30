@@ -23,6 +23,12 @@ export function isWelcomeSeen(): boolean {
 
 interface WelcomeGateStore {
   /**
+   * True once the first-launch welcome overlay has been seen/dismissed (or
+   * skipped in manual test launches). Used by post-welcome surfaces such as
+   * `TelemetryConsentPrompt` so they appear right after onboarding finishes.
+   */
+  welcomeSeen: boolean;
+  /**
    * True once it is safe to start deferred first-launch background work — most
    * importantly the agent-detection sweep kicked off by `getAgentStatuses`,
    * whose cold process spawns and `agent-detected` re-render churn would
@@ -35,11 +41,22 @@ interface WelcomeGateStore {
    * the intro animation has settled or the user dismisses it.
    */
   backgroundWorkReleased: boolean;
+  markWelcomeSeen: () => void;
   releaseBackgroundWork: () => void;
 }
 
-export const useWelcomeGateStore = create<WelcomeGateStore>((set) => ({
-  backgroundWorkReleased: isWelcomeSeen(),
-  releaseBackgroundWork: () =>
-    set((prev) => (prev.backgroundWorkReleased ? prev : { backgroundWorkReleased: true })),
-}));
+export const useWelcomeGateStore = create<WelcomeGateStore>((set) => {
+  const initialSeen = isWelcomeSeen();
+  return {
+    welcomeSeen: initialSeen,
+    backgroundWorkReleased: initialSeen,
+    markWelcomeSeen: () =>
+      set((prev) =>
+        prev.welcomeSeen && prev.backgroundWorkReleased
+          ? prev
+          : { welcomeSeen: true, backgroundWorkReleased: true },
+      ),
+    releaseBackgroundWork: () =>
+      set((prev) => (prev.backgroundWorkReleased ? prev : { backgroundWorkReleased: true })),
+  };
+});
