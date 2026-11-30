@@ -225,8 +225,6 @@ jobs:
     if: ${{ needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
-    env:
-      IOS_DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=latest
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -248,6 +246,18 @@ jobs:
           while IFS= read -r version; do
             awk -v version="$version" 'BEGIN { exit !(version + 0 >= 17) }'
           done <<< "$targets"
+
+      - name: Create the AppTests simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          simulator_id="$(xcrun simctl create "Poracode AppTests $GITHUB_RUN_ID" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
+            com.apple.CoreSimulator.SimRuntime.iOS-26-5)"
+          printf 'IOS_SIMULATOR_ID=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          printf 'IOS_DESTINATION=platform=iOS Simulator,id=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$simulator_id"
+          xcrun simctl bootstatus "$simulator_id" -b
 
       - name: Build iOS tests for Simulator
         working-directory: ios/App
@@ -280,6 +290,12 @@ jobs:
           path: ${{ runner.temp }}/AppTests.xcresult
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Delete the AppTests simulator
+        if: ${{ always() && env.IOS_SIMULATOR_ID != '' }}
+        run: |
+          xcrun simctl shutdown "$IOS_SIMULATOR_ID" || true
+          xcrun simctl delete "$IOS_SIMULATOR_ID"
 
   ios_ui:
     name: iOS XCUITest wire-lab journey (shard ${{ matrix.shard }}/${{ strategy.job-total }})

@@ -257,10 +257,27 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
   const iosBuild = workflow.jobs.ios.steps.find(
     (item) => item.name === "Build iOS tests for Simulator",
   );
+  const iosSimulator = workflow.jobs.ios.steps.find(
+    (item) => item.name === "Create the AppTests simulator",
+  );
+  assert.ok(
+    workflow.jobs.ios.steps.indexOf(iosSimulator) < workflow.jobs.ios.steps.indexOf(iosBuild),
+  );
+  assert.match(iosSimulator.run, /simctl create/u);
+  assert.match(iosSimulator.run, /SimRuntime\.iOS-26-5/u);
+  assert.match(iosSimulator.run, /IOS_DESTINATION=platform=iOS Simulator,id=%s/u);
+  assert.match(iosSimulator.run, /simctl bootstatus/u);
   assert.match(iosBuild.run, /-only-testing:AppTests/u);
+  assert.match(iosBuild.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosBuild.run, /COMPILER_INDEX_STORE_ENABLE=NO/u);
   const iosTest = workflow.jobs.ios.steps.find((item) => item.name === "Run AppTests");
+  assert.match(iosTest.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosTest.run, /-parallel-testing-enabled NO/u);
+  const iosCleanup = workflow.jobs.ios.steps.find(
+    (item) => item.name === "Delete the AppTests simulator",
+  );
+  assert.match(iosCleanup.if, /always\(\)/u);
+  assert.match(iosCleanup.run, /simctl delete "\$IOS_SIMULATOR_ID"/u);
   const contractSteps = workflow.jobs.remote_v3_contract.steps;
   const gradleCacheIdx = contractSteps.findIndex((item) =>
     item.uses?.startsWith("gradle/actions/setup-gradle@"),
@@ -269,6 +286,68 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
     (item) => item.name === "Compile generated Swift and Kotlin runtime fixtures",
   );
   assert.ok(gradleCacheIdx >= 0 && gradleCacheIdx < compileIdx);
+});
+
+void test("AppTests create and clean up their own simulator", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
+  );
+  const steps = workflow.jobs.ios.steps;
+  const create = steps.find((step) => step.name === "Create the AppTests simulator");
+  const cleanup = steps.find((step) => step.name === "Delete the AppTests simulator");
+  const temporaryRoot = fileURLToPath(new URL("../tmp/", import.meta.url));
+  await mkdir(temporaryRoot, { recursive: true });
+  const temporary = await mkdtemp(join(temporaryRoot, "ios-app-tests-simulator-"));
+  try {
+    const bin = join(temporary, "bin");
+    const envFile = join(temporary, "github-env");
+    const callsFile = join(temporary, "calls");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "xcrun"),
+      [
+        "#!/bin/sh",
+        'printf "%s\\n" "$*" >> "$CALLS_FILE"',
+        'if [ "$2" = "create" ]; then printf "%s\\n" "test-simulator-id"; fi',
+        'if [ "$2" = "shutdown" ]; then exit 1; fi',
+        'if [ "$2" = "boot" ] && [ "$FAIL_BOOT" = "1" ]; then exit 1; fi',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      GITHUB_ENV: envFile,
+      GITHUB_RUN_ID: "42",
+      CALLS_FILE: callsFile,
+    };
+    for (const failBoot of ["0", "1"]) {
+      await writeFile(envFile, "");
+      await writeFile(callsFile, "");
+      const result = spawnSync("bash", ["-c", create.run], {
+        env: { ...env, FAIL_BOOT: failBoot },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, failBoot === "1" ? 1 : 0, result.stderr);
+      assert.equal(
+        await readFile(envFile, "utf8"),
+        "IOS_SIMULATOR_ID=test-simulator-id\nIOS_DESTINATION=platform=iOS Simulator,id=test-simulator-id\n",
+      );
+      const calls = await readFile(callsFile, "utf8");
+      assert.match(calls, /simctl create Poracode AppTests 42 .*iPhone-17 .*iOS-26-5/u);
+      assert.match(calls, /simctl boot test-simulator-id/u);
+      if (failBoot === "0") assert.match(calls, /simctl bootstatus test-simulator-id -b/u);
+      const deleted = spawnSync("bash", ["-c", cleanup.run], {
+        env: { ...env, IOS_SIMULATOR_ID: "test-simulator-id" },
+        encoding: "utf8",
+      });
+      assert.equal(deleted.status, 0, deleted.stderr);
+      assert.match(await readFile(callsFile, "utf8"), /simctl delete test-simulator-id/u);
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 void test("API 37 workflow preserves shell state, joins its harness, and propagates failures", async () => {
