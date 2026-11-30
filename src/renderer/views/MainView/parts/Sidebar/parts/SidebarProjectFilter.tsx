@@ -544,7 +544,7 @@ export function SidebarProjectFilter(props: {
                 <div key={row.id} className="m-sheet-action m-sheet-action--split">
                   <button
                     type="button"
-                    className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left"
+                    className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-3 text-left"
                     aria-pressed={selected || undefined}
                     onClick={() => toggleRow(row.id)}
                   >
@@ -592,7 +592,7 @@ export function SidebarProjectFilter(props: {
                   className="m-sheet-action m-sheet-action--split opacity-50"
                   data-static="true"
                 >
-                  <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-2.5">
+                  <div className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-3">
                     <ProjectSelectorIcon
                       project={project}
                       remote={remote}

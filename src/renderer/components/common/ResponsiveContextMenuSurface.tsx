@@ -53,7 +53,7 @@ function MobileMenuItem(props: { item: ContextMenuItem; onAction: (key: string) 
     <div className="m-sheet-action p-0">
       <button
         type="button"
-        className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-2.5 text-left"
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 px-3 text-left"
         disabled={props.item.isDisabled}
         onClick={() => props.onAction(props.item.id)}
       >

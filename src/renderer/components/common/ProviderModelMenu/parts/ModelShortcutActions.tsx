@@ -4,17 +4,24 @@ import { Star, X } from "lucide-react";
 
 export function ModelShortcutActions({
   isFavorite,
+  mobile = false,
   toggleFavorite,
   removeRecent,
 }: {
   isFavorite: boolean;
+  mobile?: boolean;
   toggleFavorite?: () => void;
   removeRecent?: () => void;
 }) {
   const { t } = useLingui();
+  // On touch surfaces there is no hover, so an opacity-0 star button is an
+  // invisible tap trap on the right side of every unfavorited row. Favorites
+  // can still be toggled from the row's long-press menu (or by tapping the
+  // visible star on already-favorited rows).
+  const showFavoriteButton = !mobile || isFavorite;
   return (
     <>
-      {!toggleFavorite ? null : (
+      {!toggleFavorite || !showFavoriteButton ? null : (
         <button
           type="button"
           aria-label={isFavorite ? t`Remove from favorites` : t`Add to favorites`}
