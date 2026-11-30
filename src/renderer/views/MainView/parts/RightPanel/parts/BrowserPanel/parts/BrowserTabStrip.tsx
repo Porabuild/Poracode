@@ -1,6 +1,11 @@
 import { Download, Globe, KeyRound, Plus, X } from "lucide-react";
 import { Spinner } from "@heroui/react";
-import { useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/shallow";
 import { readBridge } from "@/renderer/bridge";
@@ -11,6 +16,30 @@ import { useBrowserPanelStore, browserActionKey } from "@/renderer/state/browser
 import type { BrowserTabGroupInfo, BrowserTabInfo } from "@/shared/ipc";
 import { BrowserTabGroupMenu } from "./BrowserTabGroupMenu";
 import { groupColor } from "./groupColors";
+
+const CHIP_SHAPES = {
+  header: {
+    collapsed: "h-full rounded-3xl border",
+    expanded: "h-full rounded-l-3xl border-y border-l",
+  },
+  row: {
+    collapsed: "h-7 rounded-4xl border",
+    expanded: "h-7 rounded-l-4xl border-y border-l",
+  },
+} as const;
+
+const TAB_SHAPES = {
+  header: {
+    standalone: "h-full rounded-3xl border",
+    groupedMiddle: "h-full rounded-none border-y",
+    groupedLast: "h-full rounded-r-3xl border-y border-r",
+  },
+  row: {
+    standalone: "h-7 rounded-4xl border",
+    groupedMiddle: "h-7 rounded-none border-y",
+    groupedLast: "h-7 rounded-r-4xl border-y border-r",
+  },
+} as const;
 
 function TabFavicon(props: {
   faviconUrl?: string;
@@ -48,37 +77,40 @@ function TabFavicon(props: {
 }
 
 /**
- * Chrome-style group header: a colored pill the SAME height as a tab, sitting
- * inline at the start of its tab run. Click toggles collapse; right-click opens
- * the group context menu.
+ * Group header chip matching tab height, sitting inline at the start of its
+ * tab run. When expanded, its right edge connects flush into its grouped tabs
+ * to form one rounded capsule; when collapsed, it stands as a full pill.
  */
 function GroupChip(props: {
   group: BrowserTabGroupInfo;
   displayTitle: string;
   count: number;
   noDrag: string;
-  isHeader: boolean;
+  variant: "header" | "row";
   marginClass: string;
   onContextMenu: (e: ReactMouseEvent) => void;
 }) {
   const { t } = useLingui();
-  const { group, displayTitle, count, noDrag, isHeader, marginClass, onContextMenu } = props;
+  const { group, displayTitle, count, noDrag, variant, marginClass, onContextMenu } = props;
   const color = groupColor(group.color);
   const toggle = () => {
     readBridge()
       .browserSetGroupCollapsed({ groupId: group.id, collapsed: !group.collapsed })
       .catch(() => {});
   };
+  const shapeClass = CHIP_SHAPES[variant][group.collapsed ? "collapsed" : "expanded"];
   return (
     <div
       role="button"
       tabIndex={0}
       data-lc-group={group.id}
       title={group.collapsed ? t`Expand group` : t`Collapse group`}
-      className={`flex shrink-0 cursor-pointer select-none items-center gap-1.5 self-center rounded-t-md px-2 text-[12px] font-medium ${marginClass} ${
-        isHeader ? "" : "py-0.5"
-      } ${noDrag}`}
-      style={{ backgroundColor: `${color}2b`, boxShadow: `inset 0 -1px 0 ${color}99`, color }}
+      className={`flex shrink-0 cursor-pointer select-none items-center gap-1.5 px-2.5 text-[12px] font-medium transition-colors ${shapeClass} ${marginClass} ${noDrag}`}
+      style={{
+        backgroundColor: `${color}1f`,
+        borderColor: `${color}45`,
+        color,
+      }}
       onClick={toggle}
       onContextMenu={onContextMenu}
       onKeyDown={(e) => {
@@ -88,9 +120,9 @@ function GroupChip(props: {
         }
       }}
     >
-      <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
       {displayTitle ? <span className="max-w-[120px] truncate">{displayTitle}</span> : null}
-      <span className="tabular-nums opacity-70">{count}</span>
+      <span className="text-[11px] tabular-nums opacity-75">{count}</span>
     </div>
   );
 }
@@ -164,7 +196,7 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
       // still land on a tab (Fitts's law). Empty strip space stays a window-drag
       // region; tabs themselves opt out via `__controls`.
       "flex h-full min-w-0 flex-1 items-stretch overflow-x-auto"
-    : "poracode-browser-tab-strip flex items-center overflow-x-auto border-b border-border bg-[var(--content-background)] px-1 py-0.5";
+    : "poracode-browser-tab-strip flex items-center overflow-x-auto bg-[var(--content-background)] px-2 pt-0.5 pb-1.5";
 
   const groupById = new Map(groups.map((g) => [g.id, g]));
   const countByGroup = new Map<string, number>();
@@ -177,7 +209,7 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
 
   const renderTab = (
     tab: BrowserTabInfo,
-    opts: { grouped: boolean; color?: string; marginClass: string },
+    opts: { grouped: boolean; isLastInGroup?: boolean; color?: string; marginClass: string },
   ) => {
     const active = tab.tabId === activeTabId;
     const attention = !active && tab.tabId === attentionTabId;
@@ -192,22 +224,36 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
         activateBrowserTab(tab.tabId);
       }
     };
+    const shapeKey = opts.grouped
+      ? opts.isLastInGroup
+        ? "groupedLast"
+        : "groupedMiddle"
+      : "standalone";
+    const shapeClass = TAB_SHAPES[variant][shapeKey];
+    const groupedStyle: CSSProperties | undefined =
+      opts.grouped && opts.color
+        ? ({
+            borderColor: `${opts.color}45`,
+            "--tab-group-bg": `${opts.color}0d`,
+            "--tab-group-hover": `${opts.color}1c`,
+          } as CSSProperties)
+        : undefined;
     return (
       <div
         key={tab.tabId}
         role="button"
         tabIndex={0}
         draggable
-        className={`poracode-browser-tab group flex w-40 min-w-[48px] shrink cursor-pointer items-center gap-1 px-2 text-left text-[12px] ${
-          opts.grouped ? "rounded-t-md" : "rounded-md"
-        } ${opts.marginClass} ${isHeader ? "" : "py-0.5"} ${noDrag} ${
+        className={`poracode-browser-tab group relative flex w-40 min-w-[48px] shrink cursor-pointer items-center gap-1.5 overflow-hidden px-2.5 text-left text-[12px] transition-colors ${shapeClass} ${opts.marginClass} ${noDrag} ${
           active
-            ? "bg-[var(--surface-tertiary)] text-foreground"
-            : "bg-transparent text-foreground/60 hover:bg-[var(--surface-secondary)] hover:text-foreground/80"
+            ? opts.grouped
+              ? "bg-[var(--browser-tab-active,var(--row-active))] font-medium text-foreground"
+              : "border-[var(--right-panel-tab-border)] bg-[var(--browser-tab-active,var(--row-active))] font-medium text-foreground shadow-2xs"
+            : opts.grouped
+              ? "bg-[var(--tab-group-bg)] text-muted hover:bg-[var(--tab-group-hover)] hover:text-foreground"
+              : "border-transparent bg-transparent text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
         } ${attention ? "ring-1 ring-amber-400/60" : ""} ${draggingTabId === tab.tabId ? "opacity-50" : ""}`}
-        style={
-          opts.grouped && opts.color ? { boxShadow: `inset 0 -1px 0 ${opts.color}99` } : undefined
-        }
+        style={groupedStyle}
         onDragStart={(e) => {
           setDraggingTabId(tab.tabId);
           e.dataTransfer.effectAllowed = "move";
@@ -238,6 +284,13 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
         }}
         title={tab.url}
       >
+        {opts.grouped && opts.color ? (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-y-0 left-0 w-px"
+            style={{ backgroundColor: `${opts.color}24` }}
+          />
+        ) : null}
         <TabFavicon
           loading={
             tab.loading ||
@@ -247,11 +300,11 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
           {...(tab.faviconUrl ? { faviconUrl: tab.faviconUrl } : {})}
           {...(tab.internalPage ? { internalPage: tab.internalPage } : {})}
         />
-        <span className="flex-1 truncate">{displayTitle}</span>
+        <span className="min-w-0 flex-1 truncate">{displayTitle}</span>
         <button
           type="button"
           aria-label={t`Close tab`}
-          className="poracode-browser-tab-close invisible flex h-4 w-4 items-center justify-center rounded text-foreground/50 hover:bg-[var(--row-hover)] hover:text-foreground group-hover:visible group-focus-within:visible"
+          className="poracode-browser-tab-close hidden h-4 w-4 shrink-0 items-center justify-center rounded text-foreground/50 hover:bg-[var(--row-hover)] hover:text-foreground group-hover:flex group-focus-within:flex"
           title={t`Close tab`}
           disabled={!!pending[`browser:close:${tab.tabId}`]}
           onClick={(e) => {
@@ -277,16 +330,14 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
   };
 
   // All tabs + group chips render FLAT (direct flex children) so grouped tabs
-  // size exactly like normal tabs. Spacing is per-item (`ml-1`) instead of a
+  // size exactly like normal tabs. Spacing is per-item (`ml-1.5`) instead of a
   // container gap, and members of the same group render FLUSH (no left margin)
-  // with square bottoms + a 1px inset underline — so those underlines join into
-  // one continuous line spanning the group, Chrome-style.
+  // with a continuous tinted border spanning the chip and its tabs.
   const nodes: ReactNode[] = [];
   let prevGid: string | undefined;
-  // First item has no left margin; same-group members render flush (no margin)
-  // so their underlines join; everything else gets `ml-1` (the removed container gap).
-  const marginFor = (flush: boolean) => (nodes.length === 0 || flush ? "" : "ml-1");
-  for (const tab of tabs) {
+  const marginFor = (flush: boolean) => (nodes.length === 0 || flush ? "" : "ml-1.5");
+  for (let i = 0; i < tabs.length; i += 1) {
+    const tab = tabs[i]!;
     const gid = tab.groupId;
     const group = gid ? groupById.get(gid) : undefined;
     const color = group ? groupColor(group.color) : undefined;
@@ -299,7 +350,7 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
           displayTitle={titleFor(g)}
           count={countByGroup.get(gid) ?? 0}
           noDrag={noDrag}
-          isHeader={isHeader}
+          variant={variant}
           marginClass={marginFor(false)}
           onContextMenu={(e) => {
             e.preventDefault();
@@ -313,11 +364,14 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
       prevGid = gid;
       continue;
     }
+    const nextTab = tabs[i + 1];
+    const isLastInGroup = !!group && nextTab?.groupId !== gid;
     // Groups are contiguous, so a rendered grouped tab is always flush with the
     // chip/previous member before it.
     nodes.push(
       renderTab(tab, {
         grouped: !!group,
+        isLastInGroup,
         marginClass: marginFor(!!group),
         ...(color ? { color } : {}),
       }),
@@ -333,7 +387,7 @@ export function BrowserTabStrip(props: { onCreateTab: () => void; variant?: "row
           type="button"
           aria-label={t`New tab`}
           title={t`New tab`}
-          className={`ml-1 flex size-6 shrink-0 self-center items-center justify-center rounded text-foreground/60 hover:bg-[var(--surface-secondary)] hover:text-foreground ${noDrag}`}
+          className={`ml-1.5 flex size-6 shrink-0 self-center items-center justify-center rounded-3xl text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${noDrag}`}
           onClick={props.onCreateTab}
           disabled={!!pending["browser:create"]}
           aria-busy={!!pending["browser:create"]}

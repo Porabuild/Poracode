@@ -3,7 +3,10 @@ import type { LucideIcon } from "lucide-react";
 import { X } from "lucide-react";
 import { useDraggable } from "@dnd-kit/react";
 import { useLingui } from "@lingui/react/macro";
-import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  panelHeaderIconButtonClass,
+  panelHeaderRowClass,
+} from "@/renderer/components/layout/sidebarChrome";
 import type { DragSourceData } from "@/renderer/dnd";
 import { useClearDndEntityElementsOnUnmount } from "@/renderer/dndEntityCleanup";
 import type { RightPanelTab } from "@/renderer/state/panelStore";
@@ -34,7 +37,7 @@ export function PanelSectionHeader(props: {
   const Icon = props.icon;
 
   return (
-    <div className="flex h-6 shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] px-2">
+    <div className={panelHeaderRowClass}>
       <div
         ref={elementRef}
         role="button"
@@ -44,7 +47,9 @@ export function PanelSectionHeader(props: {
         className="flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing"
       >
         <Icon className="size-3 shrink-0 text-muted" />
-        <span className="min-w-0 truncate text-xs text-muted">{props.label}</span>
+        <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
+          {props.label}
+        </span>
       </div>
       {props.onClose ? (
         <button

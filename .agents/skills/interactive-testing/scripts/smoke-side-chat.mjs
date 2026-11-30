@@ -61,8 +61,8 @@ export async function mockSideChatGate({
     })()`);
     assert.match(header.model, /smoke[- ]model/iu);
     assert.equal(header.title, bootstrap.title);
-    assert.equal(header.height, "24px");
-    assert.equal(header.border, "1px");
+    assert.equal(header.height, "28px");
+    assert.equal(header.border, "0px");
     assert.equal(header.titleTop, header.toolbarBottom);
   }
   try {
@@ -113,7 +113,7 @@ export async function mockSideChatGate({
       ),
       false,
     );
-    await assertHeader(main, "[data-active-tab=sideChat]");
+    await assertHeader(main, "[data-right-panel-sheet-header]");
     assert.equal(
       await main(
         "Boolean(document.querySelector('[data-side-chat-surface=panel] button[aria-label=\"Select model\"]'))",
@@ -150,7 +150,7 @@ export async function mockSideChatGate({
     await waitForValue(
       () =>
         main(
-          "document.querySelector('[data-active-tab=sideChat]')?.textContent.includes('Smoke Model Alternate')",
+          "document.querySelector('[data-right-panel-sheet-header]')?.textContent.includes('Smoke Model Alternate')",
         ),
       Boolean,
       "selected side model in panel header",

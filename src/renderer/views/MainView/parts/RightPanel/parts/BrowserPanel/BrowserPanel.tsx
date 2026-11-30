@@ -286,7 +286,13 @@ export function BrowserPanel(props: { visible: boolean; surface?: "main" | "wind
       {compact ? null : tabStrip}
       {compact ? null : <BrowserBookmarkBar />}
       {nativeBrowserWebContents ? <BrowserDeviceToolbar /> : null}
-      <div className="relative flex-1 overflow-hidden bg-[var(--content-background)]">
+      <div
+        className={`relative flex-1 overflow-hidden bg-[var(--content-background)] ${
+          !browserOverlayOpen && !isWindowSurface && !compact
+            ? "mx-2 mb-2 rounded-[8px] border border-[var(--right-panel-border)]"
+            : ""
+        }`}
+      >
         {nativeBrowserWebContents ? (
           residentTabs
             .filter((tab) => !tab.internalPage)

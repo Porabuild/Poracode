@@ -285,7 +285,7 @@ export function UsageProviderCardView(props: {
       ) : null}
 
       {!collapsed ? (
-        <div className="space-y-2 border-t border-[var(--hairline-soft)] px-3 py-2.5">
+        <div className="space-y-2 px-3 pt-0.5 pb-2.5">
           {hasUsage && snapshot ? (
             <>
               {snapshot.windows.length > 0 ? (
@@ -323,11 +323,7 @@ export function UsageCreditsRow(props: {
   const { credits } = props;
 
   return (
-    <div
-      className={`flex items-center justify-between gap-3 ${
-        props.showSeparator ? "border-t border-[var(--hairline-soft)] pt-2" : ""
-      }`}
-    >
+    <div className={`flex items-center justify-between gap-3 ${props.showSeparator ? "pt-1" : ""}`}>
       <span className="text-xs text-muted">{credits.label ?? t`Credits`}</span>
       <span className="tabular-nums text-xs text-foreground">
         {credits.unlimited ? t`Unlimited` : formatCreditBalance(credits)}
