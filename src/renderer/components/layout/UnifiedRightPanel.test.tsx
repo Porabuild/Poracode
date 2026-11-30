@@ -99,6 +99,7 @@ describe("UnifiedRightPanel", () => {
     const indicator = container.querySelector<HTMLElement>("[data-active-tab-indicator]");
     expect(indicator).not.toBeNull();
     expect(indicator?.className).toContain("poracode-right-panel-tab-indicator");
+    expect(indicator?.className).toContain("rounded-3xl");
 
     const activeButtons = container.querySelectorAll('[data-tab-active="true"]');
     expect(activeButtons).toHaveLength(1);

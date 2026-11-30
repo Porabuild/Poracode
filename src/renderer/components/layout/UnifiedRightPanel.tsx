@@ -540,7 +540,7 @@ export function UnifiedRightPanel(props: {
       <span
         aria-hidden
         data-active-tab-indicator=""
-        className={`poracode-right-panel-tab-indicator ${
+        className={`poracode-right-panel-tab-indicator rounded-3xl ${
           tabIndicator.animate ? "poracode-right-panel-tab-indicator--animate" : ""
         }`}
         style={{

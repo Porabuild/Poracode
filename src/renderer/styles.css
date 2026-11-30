@@ -4474,7 +4474,7 @@ html[data-keyboard-navigation]
   top: 2px;
   bottom: 2px;
   left: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-3xl, 0.375rem);
   background: var(--row-active);
   pointer-events: none;
   z-index: 0;
