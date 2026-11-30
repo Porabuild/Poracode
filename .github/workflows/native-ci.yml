@@ -25,8 +25,8 @@ jobs:
     name: Classify PR changes
     runs-on: ubuntu-latest
     outputs:
-      android: ${{ steps.scope.outputs.native_android }}
-      ios: ${{ steps.scope.outputs.native_ios }}
+      android: ${{ steps.scope.outputs.native_android == 'true' || steps.scope.outputs.native_shared == 'true' }}
+      ios: ${{ steps.scope.outputs.native_ios == 'true' || steps.scope.outputs.native_shared == 'true' }}
       contract: ${{ steps.scope.outputs.native_contract }}
       shared: ${{ steps.scope.outputs.native_shared }}
       full: ${{ steps.mode.outputs.full }}
@@ -47,11 +47,9 @@ jobs:
       - name: Select qualification depth
         id: mode
         env:
-          # PR events and pushes to integration branches get deterministic
-          # build, unit, contract, and real-host foundation lanes. Full proof
-          # runs on master, manual dispatches, and reusable release calls.
-          # This keeps a PR fast even when its head checks arrive as push runs.
-          FULL_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.ref == 'refs/heads/master' }}
+          # Exercise full qualification before merge for affected native and
+          # shared host changes; master runs the full scope on every push.
+          FULL_QUALIFICATION: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.ref == 'refs/heads/master' }}
         run: |
           case "$FULL_QUALIFICATION" in
             true|false) printf 'full=%s\n' "$FULL_QUALIFICATION" >> "$GITHUB_OUTPUT" ;;

@@ -1745,16 +1745,17 @@ describe("agy_acp_server 1.5.x wire", () => {
       await until(() => detachedLaunches(ingested).length > 0);
 
       writeJsonl(parentTranscript, [...parentSteps(), reportStep()]);
-      await bridge.flush();
-
-      expect(
-        ingestedUpdates(ingested).some(
-          (update) =>
-            update.sessionUpdate === "tool_call_update" &&
-            update.toolCallId === WIRE_LAUNCH_ID &&
-            update.status === "completed",
-        ),
-      ).toBe(true);
+      await vi.waitFor(async () => {
+        await bridge.flush();
+        expect(
+          ingestedUpdates(ingested).some(
+            (update) =>
+              update.sessionUpdate === "tool_call_update" &&
+              update.toolCallId === WIRE_LAUNCH_ID &&
+              update.status === "completed",
+          ),
+        ).toBe(true);
+      });
       bridge.dispose();
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
@@ -2470,13 +2471,15 @@ describe("agy_acp_server 1.5.x wire", () => {
           childExecuteResolveWindowMs: 40,
         });
         await startCard(bridge, ingested);
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
         writeJsonl(
           transcriptPath(brainRoot, WIRE_CHILD_ID),
-          childRunCommandSteps({ withExecution: false }),
+          childRunCommandSteps({ withExecution: false, createdAt: new Date(now).toISOString() }),
         );
         await bridge.flush();
         expect(hasSyntheticRunRow(ingested)).toBe(false);
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        clock.mockReturnValue(now + 40);
         await bridge.flush();
 
         const synthetic = ingestedUpdates(ingested).find(
@@ -2485,6 +2488,7 @@ describe("agy_acp_server 1.5.x wire", () => {
         expect(synthetic).toMatchObject({ status: "failed" });
         bridge.dispose();
       } finally {
+        vi.restoreAllMocks();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });

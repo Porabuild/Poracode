@@ -662,13 +662,20 @@ void test("pinned Bun enforces semantic lint rules, boundaries and formatting", 
   assert.equal(await readFile(unselected, "utf8"), untouched);
 });
 
-void test("integration heads stay fast while master and release runs retain full proof", async () => {
+void test("PRs qualify affected native clients before full master and release runs", async () => {
   const native = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
   );
 
   assert.equal(native.jobs.changes.outputs.full, "${{ steps.mode.outputs.full }}");
+  for (const client of ["android", "ios"]) {
+    assert.equal(
+      native.jobs.changes.outputs[client],
+      `\${{ steps.scope.outputs.native_${client} == 'true' || steps.scope.outputs.native_shared == 'true' }}`,
+    );
+  }
   const mode = native.jobs.changes.steps.find((step) => step.id === "mode");
+  assert.match(mode.env.FULL_QUALIFICATION, /github\.event_name == 'pull_request'/u);
   assert.match(mode.env.FULL_QUALIFICATION, /github\.ref == 'refs\/heads\/master'/u);
   assert.match(mode.env.FULL_QUALIFICATION, /github\.event_name == 'workflow_dispatch'/u);
   assert.match(mode.env.FULL_QUALIFICATION, /github\.event_name == 'workflow_call'/u);
