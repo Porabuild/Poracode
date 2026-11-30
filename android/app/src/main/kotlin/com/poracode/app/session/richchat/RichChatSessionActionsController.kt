@@ -127,6 +127,19 @@ class RichChatSessionActionsController(
         actionId: String,
         payload: JsonObject,
         exclusive: Boolean = true,
+    ): RichChatOperationResult<JsonObject> = invokeAction(actionId, payload, exclusive, readOutput = false)
+
+    /** Only the background-task output descriptor is a replayable read. */
+    internal suspend fun readBackgroundTaskOutput(
+        actionId: String,
+        payload: JsonObject,
+    ): RichChatOperationResult<JsonObject> = invokeAction(actionId, payload, exclusive = false, readOutput = true)
+
+    private suspend fun invokeAction(
+        actionId: String,
+        payload: JsonObject,
+        exclusive: Boolean,
+        readOutput: Boolean,
     ): RichChatOperationResult<JsonObject> {
         if (actionId.isBlank()) return reject(RichChatOperationFailure.InvalidRequest)
         if (exclusive && mutableState.value.invokingActionId != null) {
@@ -145,8 +158,12 @@ class RichChatSessionActionsController(
         if (exclusive) {
             mutableState.update { it.copy(invokingActionId = actionId) }
         }
-        return run(lease, token, RichChatCapability.Operate, true, slot = slot, recordFailure = exclusive) {
-            val result = gateway.invokeSessionAction(lease.host, lease.threadId, actionId, payload)
+        return run(lease, token, RichChatCapability.Operate, !readOutput, slot = slot, recordFailure = exclusive) {
+            val result = if (readOutput) {
+                gateway.readBackgroundTaskOutput(lease.host, lease.threadId, actionId, payload)
+            } else {
+                gateway.invokeSessionAction(lease.host, lease.threadId, actionId, payload)
+            }
             if (!canPublish(lease, token)) return@run RichChatOperationResult.Stale
             mutableState.update {
                 it.copy(invokingActionId = if (exclusive) null else it.invokingActionId)

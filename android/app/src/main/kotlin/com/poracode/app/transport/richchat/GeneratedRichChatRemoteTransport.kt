@@ -5,16 +5,7 @@ import com.poracode.app.protocol.GeneratedRemoteV3RichChatContract
 import com.poracode.app.protocol.GeneratedRemoteV3RichChatContract.JsonRoute
 import com.poracode.app.protocol.ProtocolConstants
 import com.poracode.app.transport.RemoteApiClient
-import com.poracode.app.transport.RemoteMutationClassification
-import com.poracode.remote.v3.generated.RemoteRootCodec
-import com.poracode.remote.v3.generated.RemoteRootCodecs
-import com.poracode.remote.v3.generated.procedureU2EInvokeThreadSessionActionU2ERequest
-import com.poracode.remote.v3.generated.procedureU2EInvokeThreadSessionActionU2EResult
-import com.poracode.remote.v3.generated.procedureU2EListThreadSessionActionsU2ERequest
-import com.poracode.remote.v3.generated.procedureU2EListThreadSessionActionsU2EResult
-import com.poracode.remote.v3.generated.routeU2EProcedureU2DCallU2ERequest
 import java.net.URLEncoder
-import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -60,7 +51,7 @@ class GeneratedRichChatRemoteTransport(
         ) {
             throw RichChatInvalidRequestException("Rich-chat route metadata is incompatible.")
         }
-        val raw = executeOperation("checkpointRevert", mutating = true) {
+        val raw = executeRichChatOperation("checkpointRevert", mutating = true) {
             http.requestText(
                 metadata.path.replace(
                     "{threadId}",
@@ -243,7 +234,7 @@ class GeneratedRichChatRemoteTransport(
 
     override suspend fun controlMcpApp(payload: JsonObject): JsonObject {
         val body = prepare { GeneratedMcpAppContract.request(payload) }
-        val raw = executeOperation("controlMcpApp", mutating = true) {
+        val raw = executeRichChatOperation("controlMcpApp", mutating = true) {
             http.requestText(PROCEDURE_PATH, method = "POST", jsonBody = body)
         }
         return GeneratedMcpAppContract.response(raw)
@@ -251,6 +242,9 @@ class GeneratedRichChatRemoteTransport(
 
     override suspend fun invokeThreadSessionAction(payload: JsonObject): JsonObject =
         sessionActionProcedure("invokeThreadSessionAction", payload, mutating = true)
+
+    override suspend fun readBackgroundTaskOutput(payload: JsonObject): JsonObject =
+        sessionActionProcedure("invokeThreadSessionAction", payload, mutating = false)
 
     override suspend fun uploadAttachment(
         threadId: String,
@@ -274,7 +268,7 @@ class GeneratedRichChatRemoteTransport(
             contentType = contentType,
             expectedStatus = metadata.successStatus,
         )
-        val raw = executeOperation("attachmentUpload", mutating = true) {
+        val raw = executeRichChatOperation("attachmentUpload", mutating = true) {
             executor.execute(plan, body)
         }
         val response = try {
@@ -365,7 +359,7 @@ class GeneratedRichChatRemoteTransport(
         mutating: Boolean = true,
     ): JsonElement {
         val body = prepare { GeneratedRemoteV3RichChatContract.procedureRequest(name, payload) }
-        val raw = executeOperation(name, mutating) {
+        val raw = executeRichChatOperation(name, mutating) {
             http.requestText(PROCEDURE_PATH, "POST", jsonBody = body, retryableRead = !mutating)
         }
         return try {
@@ -387,14 +381,14 @@ class GeneratedRichChatRemoteTransport(
         mutating: Boolean,
     ): JsonObject {
         val body = prepare { GeneratedRichChatSessionActionCodec.request(name, payload) }
-        val raw = executeOperation(name, mutating) {
+        val raw = executeRichChatOperation(name, mutating) {
             http.requestText(PROCEDURE_PATH, "POST", jsonBody = body, retryableRead = !mutating)
         }
         return GeneratedRichChatSessionActionCodec.response(name, raw)
     }
 
     private suspend fun mutate(operation: String, mutation: PreparedMutation) {
-        val raw = executeOperation(operation, mutating = true) {
+        val raw = executeRichChatOperation(operation, mutating = true) {
             http.requestText(
                 mutation.path,
                 method = "POST",
@@ -408,36 +402,6 @@ class GeneratedRichChatRemoteTransport(
             throw RichChatMutationOutcomeUnknownException(operation)
         }
     }
-
-    private suspend fun executeOperation(
-        operation: String,
-        mutating: Boolean,
-        request: suspend () -> String,
-    ): String =
-        try {
-            request()
-        } catch (_: CancellationException) {
-            if (mutating) {
-                throw RichChatMutationCancelledException(operation)
-            } else {
-                throw RichChatRequestCancelledException(operation)
-            }
-        } catch (error: RemoteClientException) {
-            when {
-                error.status == 401 || error.status == 403 ->
-                    throw RichChatAuthorizationException(error.status)
-                RemoteMutationClassification.requestMayHaveCommitted(error, mutating) ->
-                    throw RichChatMutationOutcomeUnknownException(operation)
-                error.isTransportFailure -> throw RichChatTransportUnavailableException()
-                else -> throw RichChatRemoteRejectedException(error.status)
-            }
-        } catch (_: Exception) {
-            if (mutating) {
-                throw RichChatMutationOutcomeUnknownException(operation)
-            } else {
-                throw RichChatTransportUnavailableException()
-            }
-        }
 
     private fun threadPath(route: JsonRoute, suffix: String): PreparedMutation = PreparedMutation(
         path = "/api/threads/${encode(route.pathValues.getValue("threadId"))}/$suffix",

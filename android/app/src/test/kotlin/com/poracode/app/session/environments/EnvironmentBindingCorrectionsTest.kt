@@ -224,8 +224,8 @@ class EnvironmentBindingCorrectionsTest {
         }
     }
 
-    private fun fixtureScope(): CoroutineScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private fun CoroutineScope.fixtureScope(): CoroutineScope =
+        CoroutineScope(coroutineContext + SupervisorJob())
 
     /**
      * Queues dispatched work until [release] opens the gate, then runs it on

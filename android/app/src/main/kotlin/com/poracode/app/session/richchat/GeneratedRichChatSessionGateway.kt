@@ -324,14 +324,32 @@ class GeneratedRichChatSessionGateway(
         threadId: String,
         actionId: String,
         payload: JsonObject,
+    ): JsonObject = sessionAction(lease, threadId, actionId, payload, readOutput = false)
+
+    override suspend fun readBackgroundTaskOutput(
+        lease: RichChatHostLease,
+        threadId: String,
+        actionId: String,
+        payload: JsonObject,
+    ): JsonObject = sessionAction(lease, threadId, actionId, payload, readOutput = true)
+
+    private suspend fun sessionAction(
+        lease: RichChatHostLease,
+        threadId: String,
+        actionId: String,
+        payload: JsonObject,
+        readOutput: Boolean,
     ): JsonObject {
         val wirePayload = buildJsonObject {
             put("threadId", threadId)
             put("actionId", actionId)
             put("payload", payload)
         }
-        return invokeThreadProcedure(lease, threadId, wirePayload, RichChatCapability.Operate, true) {
-            rich.invokeThreadSessionAction(wirePayload)
+        // The host still requires session:operate for both routes. Only the
+        // protocol-declared output capability is safe to replay as a read.
+        return invokeThreadProcedure(lease, threadId, wirePayload, RichChatCapability.Operate, !readOutput) {
+            if (readOutput) rich.readBackgroundTaskOutput(wirePayload)
+            else rich.invokeThreadSessionAction(wirePayload)
         }
     }
 
