@@ -124,6 +124,17 @@ describe("BottomSheet", () => {
     expect(document.querySelector(".m-sheet")).toHaveAttribute("data-full-screen", "true");
   });
 
+  it("reports expanded=true to render-prop children when fullScreen is enabled", async () => {
+    render(
+      <BottomSheet isOpen fullScreen label="Full screen picker" onClose={() => {}}>
+        {({ expanded }) => <div data-testid="sheet-state">{expanded ? "expanded" : "compact"}</div>}
+      </BottomSheet>,
+    );
+
+    await screen.findByRole("dialog", { name: "Full screen picker" });
+    expect(screen.getByTestId("sheet-state")).toHaveTextContent("expanded");
+  });
+
   describe("touch reveal gate", () => {
     afterEach(() => {
       Reflect.deleteProperty(window.navigator, "maxTouchPoints");

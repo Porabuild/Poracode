@@ -464,14 +464,14 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     });
   }
 
-  function handleSelect(itemId: string) {
-    const selected = items.find((item) => item.id === itemId);
-    if (selected?.type === "crew" && crewSection) {
+  function selectItem(selected: ProviderModelItem | undefined) {
+    if (!selected) return;
+    if (selected.type === "crew" && crewSection) {
       handleOpenChange(false);
       crewSection.onSelect({ crewId: selected.crewId });
       return;
     }
-    if (selected?.type === "new-crew" && crewSection) {
+    if (selected.type === "new-crew" && crewSection) {
       handleOpenChange(false);
       crewSection.onSelect({ newCrew: true });
       return;
@@ -569,8 +569,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
               const firstSelectable = buildItemsForSearch(search).find(
                 (item) => item.type === "model" || item.type === "crew" || item.type === "new-crew",
               );
-              if (firstSelectable?.type === "model") selectModelItem(firstSelectable);
-              else if (firstSelectable) handleSelect(firstSelectable.id);
+              selectItem(firstSelectable);
             } else if (items.length > 0) {
               windowedListRef.current?.selectActive();
             }
@@ -595,6 +594,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           modelRowHeight={mobile ? MODEL_MENU_ROW_HEIGHT_MOBILE : MODEL_MENU_ROW_HEIGHT}
           mobile={mobile}
           mobileExpanded={mobile && expanded}
+          isSearching={deferredSearch.trim().length > 0}
           {...(optionScope ? { ariaLabel: menuLabel } : {})}
           onActiveChange={setActiveModelItemId}
           modelFastEnabled={modelFastEnabled}
@@ -629,7 +629,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
             );
             if (!mobile) searchRef.current?.focus();
           }}
-          onSelect={handleSelect}
+          onSelect={selectItem}
         />
       )}
     </>
@@ -640,6 +640,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
       label={menuLabel}
+      {...(!optionScope ? { fullScreen: true } : {})}
       {...(triggerAppearance === "field"
         ? { triggerClassName: "w-full min-w-0" }
         : triggerAppearance === "label"
