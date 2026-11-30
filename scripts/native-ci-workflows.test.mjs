@@ -6,6 +6,20 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { parse } from "yaml";
 
+void test("the required browser layout check is present for every PR and master push", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/browser-layout.yml", import.meta.url), "utf8"),
+  );
+  assert.equal(workflow.on.pull_request.paths, undefined);
+  assert.equal(workflow.on.pull_request["paths-ignore"], undefined);
+  assert.ok(workflow.on.pull_request.branches.includes("master"));
+  assert.equal(workflow.on.push.paths, undefined);
+  assert.equal(workflow.on.push["paths-ignore"], undefined);
+  assert.ok(workflow.on.push.branches.includes("master"));
+  assert.equal(workflow.jobs.browser_layout.name, "Browser layout tests");
+  assert.ok(workflow.jobs.browser_layout.steps.some((step) => step.run === "bun run test:browser"));
+});
+
 void test("the remote-v3 contract and core lint jobs lock the committed operation map", async () => {
   const native = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),

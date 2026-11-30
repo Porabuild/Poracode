@@ -1,30 +1,12 @@
 name: Browser layout tests
 
-# Real-Chromium layout tests for the chat transcript (`bun run test:browser`),
-# because jsdom has no layout engine. It is deliberately its own workflow and
-# not a required check until it has a track record, so a failure can't fail CI
-# or block the nightly PWA, which deploys only after a successful CI run.
+# Real-Chromium layout tests, because jsdom has no layout engine. Run on every
+# PR so the required check is present even when renderer files are unchanged.
 on:
   pull_request:
     branches: [master, poracode/v2, poracode/v4-integration]
-    paths:
-      - "src/renderer/**"
-      - "vitest.browser.config.ts"
-      - "package.json"
-      - "bun.lock"
-      - "patches/**"
-      - ".github/actions/setup-bun/**"
-      - ".github/workflows/browser-layout.yml"
   push:
     branches: [master]
-    paths:
-      - "src/renderer/**"
-      - "vitest.browser.config.ts"
-      - "package.json"
-      - "bun.lock"
-      - "patches/**"
-      - ".github/actions/setup-bun/**"
-      - ".github/workflows/browser-layout.yml"
   workflow_dispatch:
 
 permissions:
