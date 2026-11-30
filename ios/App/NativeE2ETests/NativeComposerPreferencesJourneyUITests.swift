@@ -112,7 +112,9 @@ extension NativeFamilyJourneyUITests {
     XCTAssertGreaterThanOrEqual(handles.count, 2, "Native ordering exposes its reorder handles")
     let sorted = handles.allElementsBoundByIndex.sorted { $0.frame.midY < $1.frame.midY }
     guard sorted.count >= 2 else { return }
-    sorted[1].press(forDuration: 0.8, thenDragTo: sorted[0])
+    let source = sorted[1].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let destination = sorted[0].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+    source.press(forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.3)
     let main = providerOrderRow("codex"), reviewer = providerOrderRow("fixture-reviewer")
     try await poll { reviewer.frame.midY < main.frame.midY }
     bar.buttons["Done"].tap()
