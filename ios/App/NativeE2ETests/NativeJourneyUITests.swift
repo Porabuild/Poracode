@@ -48,6 +48,7 @@ final class NativeJourneyUITests: XCTestCase {
       return false
     }
 
+    _ = try await scenarioAction(["type": "reset"])
     app.launch()
 
     _ = try await scenarioAction(["type": "seed-multihost-collision"])
