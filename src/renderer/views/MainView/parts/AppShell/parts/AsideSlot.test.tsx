@@ -30,11 +30,21 @@ function renderSlot(overrides: {
 }
 
 describe("AsideSlot", () => {
-  it("keeps the resize handle beside the panel when docked", () => {
-    renderSlot({ overlay: false });
+  it("keeps the resize handle beside the panel when docked without a resting divider border", () => {
+    const { onResizeStart } = renderSlot({ overlay: false });
     const handle = screen.getByRole("separator", { name: "Resize terminal panel" });
-    expect(handle.className).toContain("poracode-resize-handle");
-    expect(handle.nextElementSibling?.tagName).toBe("ASIDE");
+    expect(handle.className).toContain("poracode-resize-handle--right");
+    const aside = handle.nextElementSibling as HTMLElement | null;
+    expect(aside?.tagName).toBe("ASIDE");
+    expect(aside?.className).toContain("border-l-0");
+    expect(aside?.className).not.toContain("border-l ");
+
+    expect(handle.dataset.dragging).toBeUndefined();
+    fireEvent.mouseDown(handle);
+    expect(onResizeStart).toHaveBeenCalledTimes(1);
+    expect(handle.dataset.dragging).toBe("true");
+    fireEvent.mouseUp(window);
+    expect(handle.dataset.dragging).toBeUndefined();
   });
 
   it("renders the resize handle inside the panel when floating as an overlay", () => {

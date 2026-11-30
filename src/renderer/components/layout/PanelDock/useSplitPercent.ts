@@ -46,6 +46,7 @@ export function useSplitPercent(options: {
   const [percent, setPercent] = useState(() =>
     clampPercent(readStoredNumber(storageKey, defaultPercent)),
   );
+  const [isDragging, setIsDragging] = useState(false);
   const percentRef = useRef(percent);
   const cleanupRef = useRef<(() => void) | null>(null);
 
@@ -76,6 +77,7 @@ export function useSplitPercent(options: {
   function handleResizeStart(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
     cleanupRef.current?.();
+    setIsDragging(true);
 
     // Keep receiving moves even when the pointer crosses a webview/iframe
     // (browser panel, terminal) that would otherwise swallow the events.
@@ -102,7 +104,9 @@ export function useSplitPercent(options: {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
       cleanupRef.current = null;
+      setIsDragging(false);
     }
 
     function onPointerUp() {
@@ -114,6 +118,7 @@ export function useSplitPercent(options: {
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
     window.addEventListener("pointercancel", onPointerUp);
+    window.addEventListener("blur", onPointerUp);
   }
 
   function handleResizeKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
@@ -141,5 +146,12 @@ export function useSplitPercent(options: {
     commitPercent(next);
   }
 
-  return { percent, minPercent, maxPercent, handleResizeStart, handleResizeKeyDown };
+  return {
+    percent,
+    minPercent,
+    maxPercent,
+    isDragging,
+    handleResizeStart,
+    handleResizeKeyDown,
+  };
 }

@@ -42,8 +42,7 @@ export function overlayHeaderStyle(): CSSProperties {
 }
 
 /** Shared header bar for right/bottom dock panels (project name + tab/close icons). */
-export const panelHeaderRowClass =
-  "@container flex h-7 shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] px-2";
+export const panelHeaderRowClass = "@container flex h-8 shrink-0 items-center gap-1.5 px-2.5";
 
 /** Reset Tooltip.Trigger styling so it tracks an inline span tightly (used for project labels). */
 export const panelHeaderTooltipTriggerResetClass =
@@ -51,12 +50,22 @@ export const panelHeaderTooltipTriggerResetClass =
 
 /** Icon button in panel headers (tab toggles, close, expand). */
 export const panelHeaderIconButtonClass =
-  "inline-flex items-center justify-center rounded p-0.5 text-muted hover:text-foreground";
+  "flex size-[22px] shrink-0 items-center justify-center rounded-3xl text-muted transition-[color,background-color,transform] duration-150 hover:bg-[var(--row-hover)] hover:text-foreground active:scale-[0.94] motion-reduce:active:scale-100";
 
-/** Tab-style icon button: foreground when active, muted+hover otherwise. */
-export function panelHeaderTabIconButtonClass(active: boolean) {
-  return `inline-flex items-center justify-center rounded p-0.5 transition-colors ${
-    active ? "text-foreground" : "text-muted hover:text-foreground"
+/** Tab-style icon button: neutral active pill when active (unless painted by a sliding indicator), muted+hover otherwise. */
+export function panelHeaderTabIconButtonClass(
+  active: boolean,
+  secondary = false,
+  suppressActiveBg = false,
+) {
+  return `flex size-[22px] shrink-0 items-center justify-center rounded-3xl transition-[color,background-color,transform] duration-150 active:scale-[0.94] motion-reduce:active:scale-100 ${
+    active
+      ? suppressActiveBg
+        ? "text-foreground"
+        : "bg-[var(--row-active)] text-foreground"
+      : secondary
+        ? "bg-[var(--row-hover)] text-foreground/85 hover:text-foreground"
+        : "text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
   }`;
 }
 
