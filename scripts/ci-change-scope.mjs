@@ -27,7 +27,7 @@ const NODE_ONLY_TEST_PATH =
 const NATIVE_CONTRACT_PATH =
   /^(?:protocol\/remote\/v3\/|src\/shared\/|tests\/native-e2e\/(?:harness\/operation-map\.json|operationMap\.test\.ts)$|android\/gradle|scripts\/remote-v3-|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IRRELEVANT_PATH =
-  /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|src\/supervisor\/agents\/|website\/|tui\/|native\/(?:computer-use-helper|locked-computer-use)\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
+  /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|website\/|tui\/|native\/(?:computer-use-helper|locked-computer-use)\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
 const NATIVE_ANDROID_SHARED_PATH =
   /^(?:protocol\/remote\/v3\/|package\.json$|scripts\/(?:generate-android-themes|generate-native-custom-themes|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IOS_SHARED_PATH =

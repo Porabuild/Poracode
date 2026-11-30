@@ -153,7 +153,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
-    nativeShared: false,
+    nativeShared: true,
   });
   assert.deepEqual(classifyChanges(["src/main/window.ts"]), {
     core: true,
