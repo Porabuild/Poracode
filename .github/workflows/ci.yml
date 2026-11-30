@@ -11,9 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Superseded PR pushes cancel; branch pushes finish so every landed commit
-  # gets a verdict (GitHub keeps at most one pending run per group).
+  # A newer branch push has its own diff and cannot replace a pending check for an older one.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -23,7 +22,7 @@ env:
 
 jobs:
   changes:
-    name: Classify PR changes
+    name: Classify changes
     runs-on: ubuntu-latest
     outputs:
       core: ${{ steps.scope.outputs.core }}
@@ -33,8 +32,10 @@ jobs:
       rust_helper: ${{ steps.scope.outputs.rust_helper }}
       mcp_relay: ${{ steps.scope.outputs.mcp_relay }}
       git_helper: ${{ steps.scope.outputs.git_helper }}
+      mcp_relay_runners: ${{ steps.scope.outputs.mcp_relay_runners }}
+      git_helper_runners: ${{ steps.scope.outputs.git_helper_runners }}
     steps:
-      # Only the classifier script is needed; it fetches the PR's two commits.
+      # The classifier fetches the event's two commits.
       - name: Checkout the change classifier
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
@@ -43,8 +44,8 @@ jobs:
       - name: Classify affected CI surfaces
         id: scope
         env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: node scripts/ci-change-scope.mjs
 
   typecheck:
@@ -127,7 +128,7 @@ jobs:
         run: bun run vitest run --config tests/native-e2e/vitest.config.ts operationMap.test.ts
 
       - name: Nightly qualification regression tests
-        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-scope.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
+        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
 
       - name: Desktop CLI packaging and bootstrap regressions
         run: node --test scripts/prepare-desktop-cli.test.mjs
@@ -307,7 +308,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.mcp_relay_runners) }}
     defaults:
       run:
         working-directory: native/mcp-relay
@@ -381,7 +382,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.git_helper_runners) }}
     defaults:
       run:
         working-directory: native/git-helper
@@ -403,7 +404,7 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: native/git-helper
-          prefix: git-helper-ci
+          prefix-key: git-helper-ci
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'

@@ -147,13 +147,13 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: native/mcp-relay
-          prefix: mcp-relay-rust
+          prefix-key: mcp-relay-rust
 
       - name: Cache Git helper Rust build
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           workspaces: native/git-helper
-          prefix: git-helper-rust
+          prefix-key: git-helper-rust
 
       # Windows installs from the registry: unpacking the 1.4 GB Bun cache
       # archive there took 3 minutes, against 80 to 100 seconds for a cold

@@ -36,7 +36,10 @@ concurrency:
 jobs:
   native_preflight:
     name: Required native CI
+    needs: setup
     uses: ./.github/workflows/native-ci.yml
+    with:
+      qualification: ${{ needs.setup.outputs.target }}
     # A called workflow cannot be granted more than its caller holds; native-ci
     # reaches _server-artifact.yml, which requests `actions: read`.
     permissions:
@@ -48,6 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      target: ${{ steps.release.outputs.target }}
       android: ${{ steps.release.outputs.android }}
       ios: ${{ steps.release.outputs.ios }}
       version: ${{ steps.release.outputs.version }}
@@ -70,10 +74,6 @@ jobs:
             android="${{ inputs.android }}"
             ios="${{ inputs.ios }}"
             version="$(node -p "require('./package.json').version")"
-            if test "$android" != "true" && test "$ios" != "true"; then
-              echo "Select at least one native release target." >&2
-              exit 1
-            fi
           else
             android=true
             ios=true
@@ -91,6 +91,13 @@ jobs:
             exit 1
           fi
 
+          case "$android/$ios" in
+            true/true) target=mobile ;;
+            true/false) target=android ;;
+            false/true) target=ios ;;
+            *) echo "Select at least one native release target." >&2; exit 1 ;;
+          esac
+          echo "target=$target" >> "$GITHUB_OUTPUT"
           echo "android=$android" >> "$GITHUB_OUTPUT"
           echo "ios=$ios" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -284,7 +291,6 @@ jobs:
     timeout-minutes: 60
     environment: mobile-ios
     env:
-      IOS_DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=latest
       PORACODE_MOBILE_BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
       PORACODE_MOBILE_VERSION_NAME: ${{ needs.setup.outputs.version }}
     steps:
@@ -319,18 +325,6 @@ jobs:
               | awk '/^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET = / { print $3; exit }')"
             awk -v version="$deployment_target" 'BEGIN { exit !(version + 0 >= 17) }'
           done
-
-      - name: Run iOS AppTests
-        working-directory: ios/App
-        run: |
-          xcodebuild test -quiet \
-            -project App.xcodeproj \
-            -scheme App \
-            -only-testing:AppTests \
-            -destination "$IOS_DESTINATION" \
-            -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/AppTests.xcresult" \
-            -parallel-testing-enabled NO
 
       - name: Validate iOS signing configuration
         shell: bash
@@ -446,15 +440,6 @@ jobs:
             ${{ runner.temp }}/export/Packaging.log
           if-no-files-found: warn
           retention-days: 30
-
-      - name: Upload iOS test evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: poracode-ios-tests-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/AppTests.xcresult
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: Remove App Store Connect key
         if: ${{ always() }}

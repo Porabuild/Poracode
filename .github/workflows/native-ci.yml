@@ -2,6 +2,11 @@ name: Native clients
 
 on:
   workflow_call:
+    inputs:
+      qualification:
+        description: Full CI, or a mobile release target (ios, android, mobile for both)
+        type: string
+        default: full
   pull_request:
     branches: [master, poracode/v2, poracode/v4-integration]
   push:
@@ -12,9 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # Superseded PR pushes cancel; branch pushes finish so every landed commit
-  # gets a native verdict (GitHub keeps at most one pending run per group).
+  # A newer branch push has its own diff and cannot replace a pending check for an older one.
+  group: native-${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -22,16 +26,18 @@ env:
 
 jobs:
   changes:
-    name: Classify PR changes
+    name: Classify changes
     runs-on: ubuntu-latest
     outputs:
       android: ${{ steps.scope.outputs.native_android }}
       ios: ${{ steps.scope.outputs.native_ios }}
       contract: ${{ steps.scope.outputs.native_contract }}
       shared: ${{ steps.scope.outputs.native_shared }}
-      full: ${{ steps.mode.outputs.full }}
+      full: ${{ steps.scope.outputs.native_full }}
+      ios_ui: ${{ steps.scope.outputs.native_ios_ui }}
+      server_install: ${{ steps.scope.outputs.native_server_install }}
     steps:
-      # Only the classifier script is needed; it fetches the PR's two commits.
+      # The classifier fetches the event's two commits.
       - name: Checkout the change classifier
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
@@ -40,23 +46,10 @@ jobs:
       - name: Classify affected native surfaces
         id: scope
         env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
-
-      - name: Select qualification depth
-        id: mode
-        env:
-          # PR events and pushes to integration branches get deterministic
-          # build, unit, contract, and real-host foundation lanes. Full proof
-          # runs on master, manual dispatches, and reusable release calls.
-          # This keeps a PR fast even when its head checks arrive as push runs.
-          FULL_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.ref == 'refs/heads/master' }}
-        run: |
-          case "$FULL_QUALIFICATION" in
-            true|false) printf 'full=%s\n' "$FULL_QUALIFICATION" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::native qualification mode is invalid"; exit 1 ;;
-          esac
 
   remote_v3_contract:
     name: Remote v3 generated artifacts
@@ -173,7 +166,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # These suites need the same Swift toolchain, but no simulator build.
+  # The standalone macOS packages compile shared shims outside the iOS AppTests target.
   # Give AppTests their own job budget so a slow Swift build cannot consume it.
   ios_swift_contracts:
     name: iOS portable Swift contract suites
@@ -238,8 +231,13 @@ jobs:
         with:
           xcode-version: "26.6"
 
-      # App.xcodeproj currently has no packageReferences. Do not key a cache
-      # from the unreferenced legacy Capacitor Package.resolved file.
+      # Only SwiftPM sources are shared. Xcode builds the binaries from the pinned revisions.
+      - name: Cache pinned Swift package sources
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/poracode-swiftpm
+          key: ios-spm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-${{ hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
       - name: Show Xcode toolchain
         run: |
           xcodebuild -version
@@ -259,6 +257,8 @@ jobs:
             -scheme App \
             -only-testing:AppTests \
             -destination "$IOS_DESTINATION" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/poracode-swiftpm" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
             COMPILER_INDEX_STORE_ENABLE=NO
 
@@ -270,6 +270,8 @@ jobs:
             -scheme App \
             -only-testing:AppTests \
             -destination "$IOS_DESTINATION" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/poracode-swiftpm" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/AppTests.xcresult" \
             -parallel-testing-enabled NO
@@ -278,15 +280,16 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ios-native-ci-${{ github.run_attempt }}
+          name: ${{ inputs.qualification && inputs.qualification != 'full' && 'poracode-ios-tests' || 'ios-native-ci' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/AppTests.xcresult
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: ${{ inputs.qualification && inputs.qualification != 'full' && 14 || 7 }}
 
   ios_ui:
     name: iOS XCUITest wire-lab journey (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, ios]
-    if: ${{ needs.changes.outputs.ios == 'true' && needs.changes.outputs.full == 'true' }}
+    # Each shard starts a macOS simulator. Run the entire inventory on release or manual dispatch.
+    if: ${{ needs.changes.outputs.ios_ui == 'true' }}
     runs-on: macos-26
     timeout-minutes: 60
     # Full qualification hit the 30m XCTest budget in all six shards at
@@ -849,7 +852,7 @@ jobs:
   server_install_qualification:
     name: Server install qualification
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' && needs.changes.outputs.full == 'true' }}
+    if: ${{ needs.changes.outputs.server_install == 'true' }}
     # Plan D3: qualification runs the one reusable artifact workflow, on the
     # exact bytes the release job promotes (release.yml calls the same file).
     uses: ./.github/workflows/_server-artifact.yml
@@ -883,13 +886,15 @@ jobs:
           JOB_RESULTS: ${{ toJSON(needs) }}
           ANDROID_REQUIRED: ${{ needs.changes.outputs.android }}
           IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
+          IOS_UI_REQUIRED: ${{ needs.changes.outputs.ios_ui }}
+          SERVER_INSTALL_REQUIRED: ${{ needs.changes.outputs.server_install }}
           CONTRACT_REQUIRED: ${{ needs.changes.outputs.contract }}
           SHARED_REQUIRED: ${{ needs.changes.outputs.shared }}
           FULL_REQUIRED: ${{ needs.changes.outputs.full }}
         run: |
           node - <<'NODE'
           const jobs = JSON.parse(process.env.JOB_RESULTS);
-          for (const name of ["ANDROID_REQUIRED", "IOS_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
+          for (const name of ["ANDROID_REQUIRED", "IOS_REQUIRED", "IOS_UI_REQUIRED", "SERVER_INSTALL_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
             if (!["true", "false"].includes(process.env[name])) throw new Error(`${name} change scope is missing`);
           }
           const expected = {
@@ -900,9 +905,9 @@ jobs:
             android_api37_runtime: process.env.ANDROID_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
             ios: process.env.IOS_REQUIRED === "true",
             ios_swift_contracts: process.env.IOS_REQUIRED === "true",
-            ios_ui: process.env.IOS_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
+            ios_ui: process.env.IOS_UI_REQUIRED === "true",
             native_e2e_foundation: process.env.SHARED_REQUIRED === "true",
-            server_install_qualification: process.env.SHARED_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
+            server_install_qualification: process.env.SERVER_INSTALL_REQUIRED === "true",
           };
           for (const [name, required] of Object.entries(expected)) {
             const result = jobs[name]?.result;
