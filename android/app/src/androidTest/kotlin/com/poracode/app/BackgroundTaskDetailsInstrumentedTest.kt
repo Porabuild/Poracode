@@ -135,6 +135,11 @@ class BackgroundTaskDetailsInstrumentedTest {
         val staleRead = readsAtClose + 1
         compose.onNodeWithTag("background-task-close").performClick()
         compose.waitUntil(20_000) { !tagExists("background-task-details") }
+        // Wait for the old sheet's effect to finish cancelling its read before
+        // reopening. A removed semantics node can precede effect disposal.
+        compose.waitUntil(20_000) {
+            application.richChat.backgroundTasks.output.value.output == null
+        }
         compose.onNodeWithTag("background-task-open:bg-monitor").performClick()
         waitForTag("background-task-details", timeoutMs = 10_000, requireDisplayed = true)
         // A fresh read after reopen displays while the old read is still held.

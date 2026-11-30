@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import "@/renderer/tailwind.css";
 import { i18n } from "@/renderer/i18n/i18n";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -183,15 +183,26 @@ it("matches PresentationModeTabs typography, height, and icon scale for project 
 
   async function hoveredBackground(element: Element) {
     await page.elementLocator(element).hover();
-    await vi.waitFor(() => {
-      expect(getComputedStyle(element).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-    });
+    // Chromium can serialize transparent colors as oklab; intermediate
+    // animation frames are not comparable across separately hovered buttons.
+    await Promise.all(
+      element
+        .getAnimations()
+        .filter(
+          (animation) =>
+            animation instanceof CSSTransition &&
+            animation.transitionProperty === "background-color",
+        )
+        .map((animation) => animation.finished),
+    );
     return getComputedStyle(element).backgroundColor;
   }
 
   const projectHoverBackground = await hoveredBackground(projectTrigger);
+  const referenceIdleBackground = getComputedStyle(referenceTrigger).backgroundColor;
   const envHoverBackground = await hoveredBackground(envTrigger);
   const referenceHoverBackground = await hoveredBackground(referenceTrigger);
+  expect(referenceHoverBackground).not.toBe(referenceIdleBackground);
   expect(projectHoverBackground).toBe(referenceHoverBackground);
   expect(envHoverBackground).toBe(referenceHoverBackground);
 
