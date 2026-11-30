@@ -143,7 +143,7 @@ export function BrowserHost() {
   // docked branch above) so it never re-renders the embedded webview.
   const wrapperClassName =
     mode === "docked"
-      ? "fixed z-30 flex min-h-0 flex-col overflow-hidden bg-[var(--content-background)]"
+      ? "poracode-right-panel-surface poracode-right-panel-browser-in fixed z-30 flex min-h-0 flex-col overflow-hidden rounded-b-[9px]"
       : mode === "drawer"
         ? "fixed z-[60] flex min-h-0 flex-col overflow-hidden rounded-3xl border border-border bg-background shadow-2xl"
         : mode === "background"

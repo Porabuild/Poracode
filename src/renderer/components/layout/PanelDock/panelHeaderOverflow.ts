@@ -29,16 +29,20 @@ export const PANEL_HEADER_HIDE_ORDER: readonly PanelHeaderControlId[] = [
 ];
 
 /**
- * Header row geometry (see `panelHeaderRowClass`): each icon button is a 14px
- * glyph with 2px padding on a 6px gap, so a control claims 24px of pitch and
- * the last one gives its gap back.
+ * Header navigation bar geometry (`px-0 gap-1.5` with `size-[22px]` buttons
+ * inside `gap-0.5` pills): each button claims 24px of pitch inside a pill
+ * (22px + 2px internal gap), while the two pill frames (`border` + `p-0.5` =
+ * 6px each) and the two `gap-1.5` (6px) gaps around the flex spacer subtract
+ * a fixed 26px relative to `resolvePanelHeaderOverflow`'s `24 * N - 6` budget.
+ * When all tabs overflow and only the right pill remains, 10px of left-pill
+ * frame + gap is freed.
  */
 export const PANEL_HEADER_CONTROL_PITCH_PX = 24;
 const PANEL_HEADER_CONTROL_GAP_PX = 6;
-/** `px-2` on the row. */
-const PANEL_HEADER_ROW_PADDING_X_PX = 16;
-/** Flex gaps around the spacer/divider plus the divider's width and margins. */
-const PANEL_HEADER_DIVIDER_FOOTPRINT_PX = 23;
+/** Fixed overhead for the two-pill top navigation bar on a `px-0` row. */
+export const PANEL_HEADER_TWO_PILL_OVERHEAD_PX = 26;
+/** Overhead saved when all tabs overflow and the left tab pill is omitted. */
+export const PANEL_HEADER_SINGLE_PILL_SAVING_PX = 10;
 
 export interface PanelHeaderOverflow {
   /** Controls painted in the row, in the caller's order. */
@@ -82,8 +86,8 @@ export function resolvePanelHeaderOverflow(
 }
 
 /**
- * Measures how much of a panel header row is left for the trailing controls
- * once the leading content and any detached header accessory have taken their
+ * Measures how much of a panel header row is left for the pill-framed nav
+ * controls once any in-bar leading content and accessory have taken their
  * share. A divider drag applies live; other size changes (window resize, panel
  * animation) are debounced so the row reshuffles once the width settles.
  * `layoutKey` forces an immediate remeasure when a tab swaps the leading
@@ -105,15 +109,12 @@ export function usePanelHeaderAvailableWidth(
       const rowWidth = row.getBoundingClientRect().width;
       if (rowWidth <= 0) return null;
       const leadingWidth = leadingRef.current?.getBoundingClientRect().width ?? 0;
+      const leadingPitch = leadingWidth > 0 ? leadingWidth + PANEL_HEADER_CONTROL_GAP_PX : 0;
       const accessoryWidth = accessoryRef?.current?.getBoundingClientRect().width ?? 0;
       const accessoryPitch = accessoryWidth > 0 ? accessoryWidth + PANEL_HEADER_CONTROL_GAP_PX : 0;
       return Math.max(
         0,
-        rowWidth -
-          PANEL_HEADER_ROW_PADDING_X_PX -
-          leadingWidth -
-          accessoryPitch -
-          PANEL_HEADER_DIVIDER_FOOTPRINT_PX,
+        rowWidth - leadingPitch - accessoryPitch - PANEL_HEADER_TWO_PILL_OVERHEAD_PX,
       );
     };
     const apply = (_layoutKey?: string | undefined) => {

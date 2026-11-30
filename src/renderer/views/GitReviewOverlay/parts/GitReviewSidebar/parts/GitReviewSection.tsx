@@ -2,9 +2,9 @@ import type { ReactNode } from "react";
 import { useGitReviewSectionPadX } from "../gitReviewPadXContext";
 
 /**
- * Bordered, padded block at the bottom of the git review sidebar (commit, conflict actions,
- * PR, merge-to-source, etc.). Consolidates `border-t border-[var(--hairline)] py-2 ${sectionPadX}` so
- * spacing tweaks happen in one place.
+ * Padded action block at the bottom of the git review sidebar (commit, conflict
+ * actions, PR, merge-to-source, etc.). Uses quiet vertical spacing instead of
+ * stacked horizontal rules so consecutive action buttons read cleanly.
  */
 export function GitReviewSection(props: {
   children: ReactNode;
@@ -13,9 +13,5 @@ export function GitReviewSection(props: {
 }) {
   const sectionPadX = useGitReviewSectionPadX();
   const gap = props.gap === 1 ? "space-y-1" : "space-y-2";
-  return (
-    <div className={`border-t border-[var(--hairline)] py-2 ${gap} ${sectionPadX}`}>
-      {props.children}
-    </div>
-  );
+  return <div className={`py-1.5 ${gap} ${sectionPadX}`}>{props.children}</div>;
 }

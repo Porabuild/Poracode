@@ -56,7 +56,7 @@ export function TodoList(props: { projectId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] px-3">
+      <div className="flex h-7 shrink-0 items-center gap-1.5 px-3">
         <span className="text-[11px] font-medium uppercase tracking-wide text-muted">
           <Trans>To-dos</Trans>
         </span>

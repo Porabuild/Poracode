@@ -112,9 +112,11 @@ describe("usePanelHeaderAvailableWidth", () => {
       { initialProps: { layoutKey: "docks" } },
     );
 
-    expect(result.current).toBe(177);
+    // 320 - (80 + 6) - (18 + 6) - 26 = 184
+    expect(result.current).toBe(184);
     leadingWidth = 104;
     rerender({ layoutKey: "usage" });
-    expect(result.current).toBe(153);
+    // 320 - (104 + 6) - (18 + 6) - 26 = 160
+    expect(result.current).toBe(160);
   });
 });

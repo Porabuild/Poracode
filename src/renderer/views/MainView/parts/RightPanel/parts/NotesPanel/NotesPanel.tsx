@@ -111,21 +111,27 @@ export function NotesPanel(props: { projectId: string }) {
         <NotesEditor projectId={projectId} />
       </div>
       <div
-        className="lc-notes-divider group/divider relative z-10 flex h-px shrink-0 items-center justify-center bg-[color:var(--border)]"
+        className="lc-notes-divider group/divider relative z-10 flex h-3 shrink-0 items-center justify-center px-3"
         style={{ order: 1 }}
       >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none h-px w-full bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)] transition-colors group-hover/divider:bg-[color-mix(in_oklab,var(--foreground)_14%,transparent)]"
+        />
         <div
           role="separator"
           aria-orientation="horizontal"
           aria-label={t`Resize notes and to-dos`}
-          className="absolute inset-x-0 -top-1.5 z-0 h-3 cursor-row-resize"
+          className="absolute inset-x-0 -top-1 z-0 flex h-5 cursor-row-resize items-center justify-center"
           onPointerDown={onResizePointerDown}
-        />
+        >
+          <span className="h-[3px] w-7 rounded-full bg-[color-mix(in_oklab,var(--foreground)_18%,transparent)] transition-all group-hover/divider:w-10 group-hover/divider:bg-[color-mix(in_oklab,var(--foreground)_32%,transparent)]" />
+        </div>
         <button
           type="button"
           title={t`Swap notes and to-dos`}
           aria-label={t`Swap notes and to-dos`}
-          className="absolute z-10 flex size-5 items-center justify-center rounded-full border border-[color:var(--border)] bg-[var(--content-background)] text-muted opacity-0 transition-opacity hover:text-foreground group-hover/divider:opacity-100"
+          className="absolute z-10 flex size-5 items-center justify-center rounded-full border border-[color-mix(in_oklab,var(--foreground)_12%,transparent)] bg-[var(--content-background)] text-muted opacity-0 transition-opacity hover:text-foreground focus-visible:opacity-100 group-hover/divider:opacity-100"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={() => {
             const nextRatio = clampRatio(1 - topRatio);

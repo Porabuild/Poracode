@@ -12,7 +12,7 @@ import { ThreadPane } from "@/renderer/views/MainView/parts/AppContent/parts/Thr
 import { PrAskChatComposer } from "./PrAskChatComposer";
 import type { PrAskChatSession } from "./prAskSession";
 
-const headerButtonClass = `poracode-overlay-header__controls ${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`;
+const headerButtonClass = `poracode-overlay-header__controls ${panelHeaderIconButtonClass} min-h-0 min-w-0`;
 
 function PrAskChatHeader(props: { prNumber: number; session: PrAskChatSession }) {
   const { prNumber, session } = props;

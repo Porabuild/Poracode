@@ -247,12 +247,12 @@ export function BrowserOmnibox(props: {
   }
 
   return (
-    <form className="relative flex-1" onSubmit={onSubmit}>
+    <form className="relative min-w-0 flex-1" onSubmit={onSubmit}>
       <input
         ref={inputRef}
         type="text"
         data-poracode-browser-address=""
-        className="h-7 w-full rounded border border-border bg-[var(--field-background)] px-2 text-[12px] text-foreground outline-none placeholder:text-[color:var(--field-placeholder)] focus-visible:outline-1 focus-visible:outline-offset-[-1px] focus-visible:outline-focus"
+        className="poracode-borderless-field h-7 w-full min-w-0 bg-transparent px-2.5 text-[12px] text-foreground outline-none placeholder:text-[color:var(--field-placeholder)]"
         placeholder={t`Search or enter address`}
         value={urlInput}
         spellCheck={false}
@@ -266,7 +266,7 @@ export function BrowserOmnibox(props: {
       {open && rect
         ? createPortal(
             <div
-              className="fixed z-[1000] overflow-hidden rounded-md border border-border bg-[var(--content-background)] py-1 shadow-2xl"
+              className="fixed z-[1000] overflow-hidden rounded-xl border border-[color-mix(in_oklab,var(--foreground)_10%,transparent)] bg-[var(--content-background)] py-1 shadow-2xl"
               style={{ left: rect.left, top: rect.top, width: rect.width }}
             >
               {items.map((item, index) => (

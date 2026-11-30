@@ -1,4 +1,11 @@
-import { type CSSProperties, type ReactNode, type Ref, useRef } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Button, Dropdown, Label, Tooltip } from "@heroui/react";
 import {
   ArrowLeft,
@@ -17,6 +24,7 @@ import { PanelDockDropZone } from "@/renderer/components/layout/PanelDock/PanelD
 import { PanelSectionHeader } from "@/renderer/components/layout/PanelDock/PanelSectionHeader";
 import { PanelTabDragButton } from "@/renderer/components/layout/PanelDock/PanelTabDragButton";
 import {
+  PANEL_HEADER_SINGLE_PILL_SAVING_PX,
   type PanelHeaderControlId,
   resolvePanelHeaderOverflow,
   usePanelHeaderAvailableWidth,
@@ -160,16 +168,25 @@ export function UnifiedRightPanel(props: {
   const headerRowRef = useRef<HTMLDivElement>(null);
   const headerLeadingRef = useRef<HTMLDivElement>(null);
   const headerAccessoryRef = useRef<HTMLDivElement>(null);
+  const tabsPillRef = useRef<HTMLDivElement>(null);
+  const hasMeasuredIndicatorRef = useRef(false);
+  const [tabIndicator, setTabIndicator] = useState<{
+    x: number;
+    width: number;
+    visible: boolean;
+    animate: boolean;
+  }>({ x: 0, width: 0, visible: false, animate: false });
   const headerAvailableWidth = usePanelHeaderAvailableWidth(
     headerRowRef,
     headerLeadingRef,
     headerAccessoryRef,
-    activeTab,
+    `${activeTab}:${splitTab ?? ""}`,
   );
   const {
     percent: splitPercent,
     minPercent: splitMinPercent,
     maxPercent: splitMaxPercent,
+    isDragging: splitDragging,
     handleResizeStart: handleSplitResizeStart,
     handleResizeKeyDown: handleSplitResizeKeyDown,
   } = useSplitPercent({
@@ -183,6 +200,13 @@ export function UnifiedRightPanel(props: {
   const hasConversationModel = conversationModel !== undefined;
   const hasSubagentTitle = activeTab === "subagent" && subagentTitle !== undefined;
 
+  const [prevActiveTab, setPrevActiveTab] = useState(activeTab);
+  const [headerMotionKey, setHeaderMotionKey] = useState<string | null>(null);
+  if (prevActiveTab !== activeTab) {
+    setPrevActiveTab(activeTab);
+    setHeaderMotionKey(activeTab);
+  }
+
   /** Inline opacity/transition so animation is not dropped if Tailwind misses dynamic class strings. */
   const tabLayerStyle = (tab: RightPanelTab): CSSProperties => {
     const on = activeTab === tab;
@@ -190,11 +214,12 @@ export function UnifiedRightPanel(props: {
       opacity: on ? 1 : 0,
       zIndex: on ? 10 : 0,
       pointerEvents: on ? "auto" : "none",
-      transition: "opacity 120ms ease-out",
+      transition: "opacity 180ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1))",
     };
   };
 
   const dragCtl = "poracode-overlay-header__controls";
+  const topNavPillClass = `${dragCtl} flex h-7 shrink-0 items-center gap-0.5 rounded-4xl border border-[var(--right-panel-border)] bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] p-0.5`;
   const labels = usePanelTabLabels();
   const tabs = [
     {
@@ -291,6 +316,14 @@ export function UnifiedRightPanel(props: {
     splitTab && splitTab !== activeTab
       ? tabs.find((tab) => tab.id === splitTab && tab.visible && tab.content !== undefined)
       : undefined;
+  const splitId = splitEntry?.id ?? null;
+  const [prevSplitId, setPrevSplitId] = useState(splitId);
+  const [animateSplitIn, setAnimateSplitIn] = useState(false);
+  if (prevSplitId !== splitId) {
+    setPrevSplitId(splitId);
+    setAnimateSplitIn(splitId !== null);
+  }
+
   /** Painted right now: the active layer, the split section, or a bottom dock slot. */
   const isTabOnScreen = (tab: RightPanelTab) =>
     tab === activeTab || tab === splitEntry?.id || dockedTabs.includes(tab);
@@ -308,7 +341,15 @@ export function UnifiedRightPanel(props: {
     ...(onToggleFollowsThread ? (["lock"] as const) : []),
     "close",
   ];
-  const headerOverflow = resolvePanelHeaderOverflow(headerControls, headerAvailableWidth);
+  const twoPillOverflow = resolvePanelHeaderOverflow(headerControls, headerAvailableWidth);
+  const allTabsOverflowed = visibleTabs.every((tab) => twoPillOverflow.overflowed.includes(tab.id));
+  const headerOverflow =
+    headerAvailableWidth !== null && allTabsOverflowed && !twoPillOverflow.showTrigger
+      ? resolvePanelHeaderOverflow(
+          headerControls,
+          headerAvailableWidth + PANEL_HEADER_SINGLE_PILL_SAVING_PX,
+        )
+      : twoPillOverflow;
   const overflowed = new Set(headerOverflow.overflowed);
   const overflowedTabs = visibleTabs.filter((tab) => overflowed.has(tab.id));
   const lockOverflowed = overflowed.has("lock");
@@ -321,255 +362,347 @@ export function UnifiedRightPanel(props: {
   const overflowActive =
     overflowedTabs.some((tab) => isTabOnScreen(tab.id)) || (lockOverflowed && followsThread);
 
-  return (
+  const visibleTabSignature = visibleTabs.map((tab) => tab.id).join(",");
+  const overflowKey = headerOverflow.overflowed.join(",");
+  const indicatorLayoutKey = `${activeTab}:${visibleTabSignature}:${overflowKey}`;
+  useLayoutEffect(() => {
+    // `_layoutKey` re-runs the measurement when the active tab or pill layout shifts.
+    const syncIndicator = (_layoutKey: string) => {
+      const container = tabsPillRef.current;
+      const activeButton =
+        container?.querySelector<HTMLElement>('[data-tab-active="true"]') ?? null;
+      if (!activeButton || activeButton.offsetWidth === 0) {
+        hasMeasuredIndicatorRef.current = false;
+        setTabIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const nextX = activeButton.offsetLeft;
+      const nextWidth = activeButton.offsetWidth;
+      const shouldAnimate = hasMeasuredIndicatorRef.current;
+      hasMeasuredIndicatorRef.current = true;
+      setTabIndicator((prev) =>
+        prev.visible &&
+        prev.x === nextX &&
+        prev.width === nextWidth &&
+        prev.animate === shouldAnimate
+          ? prev
+          : { x: nextX, width: nextWidth, visible: true, animate: shouldAnimate },
+      );
+    };
+    syncIndicator(indicatorLayoutKey);
+  }, [indicatorLayoutKey]);
+
+  const leadingInSheet = activeTab !== "devices" || !devicesThreadId;
+
+  const leadingContent =
+    activeTab === "devices" && devicesThreadId ? (
+      <div ref={devicesTitleRef} className={`${dragCtl} flex min-w-0 flex-1 items-center gap-1`} />
+    ) : hasConversationModel ? (
+      <div className="flex min-w-0 flex-1 items-center">{conversationModel}</div>
+    ) : projectName ? (
+      <PanelHeaderProjectName
+        name={projectName}
+        maxWidthClass="max-w-[120px]"
+        triggerClassName={dragCtl}
+      />
+    ) : null;
+
+  const leadingElement = (
     <div
-      data-poracode-panel=""
-      className="flex h-full min-h-0 flex-col bg-[var(--content-background)]"
+      ref={leadingInSheet ? undefined : headerLeadingRef}
+      className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-1.5 overflow-hidden"
     >
-      <div
-        ref={headerRowRef}
-        className={`poracode-overlay-header ${panelHeaderRowClass}`}
-        data-active-tab={activeTab}
-      >
-        {/* Leading content is capped so the trailing controls always keep a
-            measurable share of the row; the title truncates inside it. */}
-        <div
-          ref={headerLeadingRef}
-          className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-1.5 overflow-hidden"
-        >
-          {activeTab === "devices" && devicesThreadId ? (
-            <div
-              ref={devicesTitleRef}
-              className={`${dragCtl} flex min-w-0 flex-1 items-center gap-1`}
-            />
-          ) : hasConversationModel ? (
-            <div className="flex min-w-0 flex-1 items-center">{conversationModel}</div>
-          ) : projectName ? (
-            <PanelHeaderProjectName
-              name={projectName}
-              maxWidthClass="max-w-[100px]"
-              triggerClassName={dragCtl}
-            />
-          ) : null}
-        </div>
-        <div className="flex-1" />
-        <div ref={headerAccessoryRef} className="flex shrink-0 items-center gap-1.5 empty:hidden">
-          {activeTab === "devices" && devicesThreadId ? (
-            <div
-              ref={devicesActionsRef}
-              className={`${dragCtl} flex shrink-0 items-center gap-1`}
-            />
-          ) : null}
-          {activeTab === "git" && onExpandGitToOverlay && (
-            <button
-              type="button"
-              className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-              title={t`Maximize`}
-              onClick={onExpandGitToOverlay}
-            >
-              <Maximize2 className="size-3.5" />
-            </button>
-          )}
-          {activeTab === "files" && onExpandFilesToOverlay && (
-            <button
-              type="button"
-              className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-              title={t`Maximize`}
-              onClick={onExpandFilesToOverlay}
-            >
-              <Maximize2 className="size-3.5" />
-            </button>
-          )}
-          {activeTab === "browser" && onExpandBrowserToOverlay && (
-            <button
-              type="button"
-              className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-              title={t`Maximize`}
-              onClick={onExpandBrowserToOverlay}
-            >
-              <Maximize2 className="size-3.5" />
-            </button>
-          )}
-          {activeTab === "browser" && onExtractBrowserToWindow && (
-            <button
-              type="button"
-              className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-              title={t`Move browser to window`}
-              onClick={onExtractBrowserToWindow}
-            >
-              <PictureInPicture2 className="size-3.5" />
-            </button>
-          )}
-          {activeTab === "usage" ? usageHeaderActions : null}
-          {activeTab === "ports" ? portsHeaderActions : null}
-          {activeTab === "docks" ? docksHeaderActions : null}
-        </div>
-        <div className="mx-0.5 h-3 w-px bg-border" />
-        {visibleTabs.map((tab) => {
-          if (overflowed.has(tab.id)) return null;
-          const Icon = tab.icon;
-          // Lit whenever the panel is painted somewhere — the active layer, the
-          // split half, or a bottom dock slot.
-          const onScreen = isTabOnScreen(tab.id);
-          const buttonClass = `${dragCtl} ${panelHeaderTabIconButtonClass(onScreen)}`;
-          if (DOCKABLE_PANEL_TABS.has(tab.id)) {
-            return (
-              <PanelTabDragButton
-                key={tab.id}
-                tab={tab.id}
-                label={tab.label}
-                className={buttonClass}
-                aria-pressed={onScreen}
-                onPress={() => pressTab(tab)}
-              >
-                <Icon className="size-3.5" />
-              </PanelTabDragButton>
-            );
-          }
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              {...(tab.id === "devices" && devicesThreadId
-                ? {
-                    id: `panel-devices-${devicesThreadId}`,
-                    "aria-controls": `device-workspace-${devicesThreadId}`,
-                  }
-                : {})}
-              className={buttonClass}
-              title={tab.label}
-              aria-pressed={onScreen}
-              onClick={() => pressTab(tab)}
-            >
-              <Icon className="size-3.5" />
-            </button>
-          );
-        })}
-        {onToggleFollowsThread && !lockOverflowed ? (
-          <Tooltip delay={300}>
-            <button
-              type="button"
-              className={`${dragCtl} ${panelHeaderTabIconButtonClass(followsThread)}`}
-              aria-label={lockLabel}
-              aria-pressed={followsThread}
-              onClick={onToggleFollowsThread}
-            >
-              {followsThread ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
-            </button>
-            <Tooltip.Content placement="bottom" className="max-w-64">
-              <div className="flex flex-col gap-0.5 py-0.5 text-left">
-                <p className="font-medium">{lockLabel}</p>
-                <p className="text-xs text-muted">{lockHint}</p>
-              </div>
-            </Tooltip.Content>
-          </Tooltip>
-        ) : null}
-        {headerOverflow.showTrigger ? (
-          <Dropdown>
-            <Dropdown.Trigger
-              aria-label={t`More`}
-              // Stands in for the icons it hides, so it carries their lit state.
-              className={`${dragCtl} ${panelHeaderTabIconButtonClass(overflowActive)}`}
-            >
-              <Ellipsis className="size-3.5" />
-            </Dropdown.Trigger>
-            <Dropdown.Popover placement="bottom end">
-              <Dropdown.Menu
-                aria-label={t`More`}
-                className="poracode-menu min-w-48"
-                onAction={(key) => {
-                  if (key === "lock") {
-                    onToggleFollowsThread?.();
-                    return;
-                  }
-                  const tab = overflowedTabs.find((entry) => entry.id === String(key));
-                  if (tab) pressTab(tab);
-                }}
-              >
-                {overflowedTabs.map((tab) => {
-                  const Icon = tab.icon;
-                  return (
-                    <Dropdown.Item key={tab.id} id={tab.id} textValue={tab.label}>
-                      <span className="flex size-4 shrink-0 items-center justify-center text-muted">
-                        <Icon className="size-3.5" />
-                      </span>
-                      <Label>{tab.label}</Label>
-                    </Dropdown.Item>
-                  );
-                })}
-                {lockOverflowed ? (
-                  <Dropdown.Item key="lock" id="lock" textValue={lockLabel}>
-                    <span className="flex size-4 shrink-0 items-center justify-center text-muted">
-                      {followsThread ? (
-                        <Lock className="size-3.5" />
-                      ) : (
-                        <LockOpen className="size-3.5" />
-                      )}
-                    </span>
-                    <Label>{lockLabel}</Label>
-                  </Dropdown.Item>
-                ) : null}
-              </Dropdown.Menu>
-            </Dropdown.Popover>
-          </Dropdown>
-        ) : null}
+      {leadingContent}
+    </div>
+  );
+
+  const expandAction =
+    activeTab === "git"
+      ? onExpandGitToOverlay
+      : activeTab === "files"
+        ? onExpandFilesToOverlay
+        : activeTab === "browser"
+          ? onExpandBrowserToOverlay
+          : undefined;
+  const tabHeaderActions =
+    activeTab === "usage"
+      ? usageHeaderActions
+      : activeTab === "ports"
+        ? portsHeaderActions
+        : activeTab === "docks"
+          ? docksHeaderActions
+          : null;
+  const accessoryContent = (
+    <>
+      {activeTab === "devices" && devicesThreadId ? (
+        <div ref={devicesActionsRef} className={`${dragCtl} flex shrink-0 items-center gap-1`} />
+      ) : null}
+      {expandAction ? (
         <button
           type="button"
           className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-          title={t`Hide panel`}
-          onClick={onClose}
+          title={t`Maximize`}
+          onClick={expandAction}
         >
-          <PanelRightClose className="size-3.5" />
+          <Maximize2 className="size-3.5" />
         </button>
-      </div>
-      {hasSubagentTitle ? (
-        <AgentPanelTitleRow
-          className="poracode-right-panel-subagent-meta"
-          title={subagentTitle}
-          leading={
-            onBackSubagent ? (
-              <Button
-                isIconOnly
-                size="sm"
-                variant="ghost"
-                className={`${dragCtl} ${panelHeaderIconButtonClass} size-5 min-h-0 min-w-0`}
-                aria-label={t`Back to Thread Info`}
-                onPress={onBackSubagent}
-              >
-                <ArrowLeft className="size-3.5" />
-              </Button>
-            ) : null
-          }
-          actions={
-            !onBackSubagent && onCloseSubagent ? (
-              <button
-                type="button"
-                className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-                title={t`Close subagent`}
-                onClick={onCloseSubagent}
-              >
-                <X className="size-3.5" />
-              </button>
-            ) : null
-          }
-        />
       ) : null}
+      {activeTab === "browser" && onExtractBrowserToWindow ? (
+        <button
+          type="button"
+          className={`${dragCtl} ${panelHeaderIconButtonClass}`}
+          title={t`Move browser to window`}
+          onClick={onExtractBrowserToWindow}
+        >
+          <PictureInPicture2 className="size-3.5" />
+        </button>
+      ) : null}
+      {tabHeaderActions}
+    </>
+  );
 
-      {/* Content — stacked layers cross-fade on tab change; a dropped panel-tab
-          splits this area into two stacked sections. */}
+  const hasSheetAccessory = Boolean(
+    (activeTab === "devices" && devicesThreadId) ||
+    expandAction ||
+    (activeTab === "browser" && onExtractBrowserToWindow) ||
+    tabHeaderActions,
+  );
+  const hasSheetPrimaryHeader = Boolean(leadingContent || hasSheetAccessory);
+
+  const accessoryElement = (
+    <div
+      ref={leadingInSheet ? undefined : headerAccessoryRef}
+      className="flex shrink-0 items-center gap-1 empty:hidden"
+    >
+      <div
+        key={headerMotionKey ?? "initial"}
+        className={`${
+          headerMotionKey ? "poracode-right-panel-header-in " : ""
+        }flex shrink-0 items-center gap-1 empty:hidden`}
+      >
+        {accessoryContent}
+      </div>
+    </div>
+  );
+
+  const tabButtons = visibleTabs.map((tab) => {
+    if (overflowed.has(tab.id)) return null;
+    const Icon = tab.icon;
+    // Lit whenever the panel is painted somewhere — the active layer, the
+    // split half, or a bottom dock slot.
+    const onScreen = isTabOnScreen(tab.id);
+    const isPrimary = tab.id === activeTab;
+    const isSecondary = onScreen && !isPrimary;
+    const buttonClass = `relative z-[1] ${panelHeaderTabIconButtonClass(
+      isPrimary,
+      isSecondary,
+      tabIndicator.visible,
+    )}`;
+    if (DOCKABLE_PANEL_TABS.has(tab.id)) {
+      return (
+        <PanelTabDragButton
+          key={tab.id}
+          tab={tab.id}
+          label={tab.label}
+          className={buttonClass}
+          aria-pressed={onScreen}
+          {...(isPrimary ? { "data-tab-active": "true" as const } : {})}
+          onPress={() => pressTab(tab)}
+        >
+          <Icon className="size-3.5" />
+        </PanelTabDragButton>
+      );
+    }
+    return (
+      <button
+        key={tab.id}
+        type="button"
+        {...(tab.id === "devices" && devicesThreadId
+          ? {
+              id: `panel-devices-${devicesThreadId}`,
+              "aria-controls": `device-workspace-${devicesThreadId}`,
+            }
+          : {})}
+        className={buttonClass}
+        title={tab.label}
+        aria-pressed={onScreen}
+        {...(isPrimary ? { "data-tab-active": "true" as const } : {})}
+        onClick={() => pressTab(tab)}
+      >
+        <Icon className="size-3.5" />
+      </button>
+    );
+  });
+
+  const hasVisibleTabButtons = visibleTabs.some((tab) => !overflowed.has(tab.id));
+  const segmentedTabs = hasVisibleTabButtons ? (
+    <div ref={tabsPillRef} className={`${topNavPillClass} relative`}>
+      <span
+        aria-hidden
+        data-active-tab-indicator=""
+        className={`poracode-right-panel-tab-indicator ${
+          tabIndicator.animate ? "poracode-right-panel-tab-indicator--animate" : ""
+        }`}
+        style={{
+          transform: `translate3d(${tabIndicator.x}px, 0, 0)`,
+          width: tabIndicator.width,
+          opacity: tabIndicator.visible ? 1 : 0,
+        }}
+      />
+      {tabButtons}
+    </div>
+  ) : null;
+
+  const trailingMetaControls = (
+    <>
+      {onToggleFollowsThread && !lockOverflowed ? (
+        <Tooltip delay={300}>
+          <button
+            type="button"
+            className={panelHeaderTabIconButtonClass(followsThread)}
+            aria-label={lockLabel}
+            aria-pressed={followsThread}
+            onClick={onToggleFollowsThread}
+          >
+            {followsThread ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
+          </button>
+          <Tooltip.Content placement="bottom" className="max-w-64">
+            <div className="flex flex-col gap-0.5 py-0.5 text-left">
+              <p className="font-medium">{lockLabel}</p>
+              <p className="text-xs text-muted">{lockHint}</p>
+            </div>
+          </Tooltip.Content>
+        </Tooltip>
+      ) : null}
+      {headerOverflow.showTrigger ? (
+        <Dropdown>
+          <Dropdown.Trigger
+            aria-label={t`More`}
+            // Stands in for the icons it hides, so it carries their lit state.
+            className={panelHeaderTabIconButtonClass(overflowActive)}
+          >
+            <Ellipsis className="size-3.5" />
+          </Dropdown.Trigger>
+          <Dropdown.Popover placement="bottom end">
+            <Dropdown.Menu
+              aria-label={t`More`}
+              className="poracode-menu min-w-48"
+              onAction={(key) => {
+                if (key === "lock") {
+                  onToggleFollowsThread?.();
+                  return;
+                }
+                const tab = overflowedTabs.find((entry) => entry.id === String(key));
+                if (tab) pressTab(tab);
+              }}
+            >
+              {overflowedTabs.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <Dropdown.Item key={tab.id} id={tab.id} textValue={tab.label}>
+                    <span className="flex size-4 shrink-0 items-center justify-center text-muted">
+                      <Icon className="size-3.5" />
+                    </span>
+                    <Label>{tab.label}</Label>
+                  </Dropdown.Item>
+                );
+              })}
+              {lockOverflowed ? (
+                <Dropdown.Item key="lock" id="lock" textValue={lockLabel}>
+                  <span className="flex size-4 shrink-0 items-center justify-center text-muted">
+                    {followsThread ? (
+                      <Lock className="size-3.5" />
+                    ) : (
+                      <LockOpen className="size-3.5" />
+                    )}
+                  </span>
+                  <Label>{lockLabel}</Label>
+                </Dropdown.Item>
+              ) : null}
+            </Dropdown.Menu>
+          </Dropdown.Popover>
+        </Dropdown>
+      ) : null}
+      <button
+        type="button"
+        className={panelHeaderIconButtonClass}
+        title={t`Hide panel`}
+        onClick={onClose}
+      >
+        <PanelRightClose className="size-3.5" />
+      </button>
+    </>
+  );
+
+  const subagentBar = hasSubagentTitle ? (
+    <AgentPanelTitleRow
+      className="poracode-right-panel-subagent-meta"
+      title={subagentTitle}
+      leading={
+        onBackSubagent ? (
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            className={`${dragCtl} ${panelHeaderIconButtonClass} size-5 min-h-0 min-w-0`}
+            aria-label={t`Back to Thread Info`}
+            onPress={onBackSubagent}
+          >
+            <ArrowLeft className="size-3.5" />
+          </Button>
+        ) : null
+      }
+      actions={
+        !onBackSubagent && onCloseSubagent ? (
+          <button
+            type="button"
+            className={`${dragCtl} ${panelHeaderIconButtonClass}`}
+            title={t`Close subagent`}
+            onClick={onCloseSubagent}
+          >
+            <X className="size-3.5" />
+          </button>
+        ) : null
+      }
+    />
+  ) : null;
+
+  return (
+    <div
+      data-poracode-panel=""
+      className="relative flex h-full min-h-0 flex-col bg-[var(--content-background)] px-2 pb-2"
+    >
+      {/* Separate top navigation bar: segmented tab switcher on the left,
+          lock/overflow/close controls on the right, floating above the sheet(s). */}
+      <div
+        ref={headerRowRef}
+        className="poracode-overlay-header @container mb-1 flex h-10 shrink-0 items-center gap-1.5 px-0"
+        data-active-tab={activeTab}
+      >
+        {segmentedTabs}
+        {!leadingInSheet ? leadingElement : null}
+        <div className="flex-1" />
+        {!leadingInSheet ? accessoryElement : null}
+        <div className={topNavPillClass}>{trailingMetaControls}</div>
+      </div>
+
+      {/* Content — floating inset sheet(s); the selected panel's title and
+          panel-specific actions live inside the sheet header itself. */}
       <PanelDockDropZone
         zone="right-panel"
         className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         {(() => {
-          const layerStack = (
+          const rawLayerStack = (
             <div className="relative min-h-0 flex-1 overflow-hidden">
               {tabs.map((tab) =>
                 tab.visible && tab.id !== splitEntry?.id ? (
                   <div
                     key={tab.id}
-                    className="absolute inset-0 flex min-h-0 flex-col overflow-hidden"
+                    className="poracode-right-panel-tab-layer absolute inset-0 flex min-h-0 flex-col overflow-hidden"
                     style={tabLayerStyle(tab.id)}
+                    aria-hidden={activeTab !== tab.id}
+                    inert={activeTab !== tab.id}
                   >
                     {tab.content}
                   </div>
@@ -578,10 +711,29 @@ export function UnifiedRightPanel(props: {
             </div>
           );
 
-          if (!splitEntry) return layerStack;
+          const primarySheet = (
+            <div className="poracode-right-panel-sheet flex min-h-0 flex-1 flex-col overflow-hidden">
+              {leadingInSheet && hasSheetPrimaryHeader ? (
+                <div data-right-panel-sheet-header="" className={panelHeaderRowClass}>
+                  {leadingElement}
+                  <div className="flex-1" />
+                  {accessoryElement}
+                </div>
+              ) : null}
+              {subagentBar}
+              {rawLayerStack}
+            </div>
+          );
 
-          const splitSection = (
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          if (!splitEntry) return primarySheet;
+
+          const splitSheet = (
+            <div
+              key={splitEntry.id}
+              className={`poracode-right-panel-sheet ${
+                animateSplitIn ? "poracode-right-panel-split-in " : ""
+              }flex min-h-0 flex-1 flex-col overflow-hidden`}
+            >
               <PanelSectionHeader
                 tab={splitEntry.id}
                 label={splitEntry.label}
@@ -601,10 +753,11 @@ export function UnifiedRightPanel(props: {
                 className="flex min-h-0 flex-col overflow-hidden"
                 style={{ flexBasis: `${splitPercent}%`, flexGrow: 0, flexShrink: 0 }}
               >
-                {splitPlacement === "top" ? splitSection : layerStack}
+                {splitPlacement === "top" ? splitSheet : primarySheet}
               </div>
               <div
-                className="poracode-pane-divider-horizontal"
+                className="poracode-right-split-divider"
+                data-dragging={splitDragging ? "true" : undefined}
                 onPointerDown={handleSplitResizeStart}
                 onKeyDown={handleSplitResizeKeyDown}
                 role="separator"
@@ -616,7 +769,7 @@ export function UnifiedRightPanel(props: {
                 aria-valuemax={splitMaxPercent}
               />
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                {splitPlacement === "top" ? layerStack : splitSection}
+                {splitPlacement === "top" ? primarySheet : splitSheet}
               </div>
             </div>
           );
