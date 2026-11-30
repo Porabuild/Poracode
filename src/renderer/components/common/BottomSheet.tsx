@@ -86,7 +86,11 @@ export function BottomSheet(props: {
     onClose: requestClose,
     resetOnOpen: props.resetOnOpen ?? requestedOpen,
   });
-  const body = typeof props.children === "function" ? props.children({ expanded }) : props.children;
+  const isExpanded = Boolean(props.fullScreen || expanded);
+  const body =
+    typeof props.children === "function"
+      ? props.children({ expanded: isExpanded })
+      : props.children;
 
   // Controlled open/close adjusts during render: reopening mid-exit keeps the
   // surface rendered without an enter flash, and closing starts the shared

@@ -324,13 +324,15 @@ describe("base control styles", () => {
 
   it("uses shared translucent chrome for bottom-sheet headers", () => {
     const header = ruleFor(".m-sheet-head");
-    expect(header).toContain("var(--sidebar-background, var(--background)) 78%");
+    expect(header).toContain(
+      "var(--m-sheet-surface, var(--sidebar-background, var(--background))) 78%",
+    );
     expect(header).toContain("backdrop-filter: blur(16px) saturate(130%)");
     expect(ruleFor(".m-sheet-scroll")).toContain("overflow-y: auto");
     expect(ruleFor(".m-sheet-scroll > .m-sheet-head")).toContain("position: sticky");
     expect(ruleFor(".m-sheet-scroll > .m-sheet-list")).toContain("overflow-y: visible");
     expect(ruleFor(".m-sheet-grabber")).toContain(
-      "var(--sidebar-background, var(--background)) 78%",
+      "var(--m-sheet-surface, var(--sidebar-background, var(--background))) 78%",
     );
   });
 
@@ -369,5 +371,22 @@ describe("base control styles", () => {
     expect(ruleFor(".m-sheet-backdrop[data-entered] .m-sheet")).toContain(
       "animation: poracode-sheet-in",
     );
+  });
+
+  it("styles mobile drawer separators, split active rows, and search capsule cleanly", () => {
+    const separatorRule = styles.match(
+      /\.m-sheet-list \[role="separator"\],\s*\.m-sheet-list hr\s*\{([^}]*)\}/,
+    )?.[1];
+    expect(separatorRule).toContain("flex: none");
+    expect(separatorRule).toContain("background: transparent");
+    expect(styles).toContain('.m-sheet-action--split:has(> [aria-pressed="true"])');
+    expect(ruleFor(".m-sheet-head:has(> button)")).toContain("padding-right: 0.75rem");
+    expect(ruleFor(".m-sheet-section")).toContain("color: var(--muted)");
+    expect(ruleFor(".m-sheet .poracode-model-menu-search")).toContain(
+      "min-height: var(--m-tap-min, 44px)",
+    );
+    expect(
+      ruleFor(":is(html[data-compact-layout], .m-sheet) .poracode-model-menu-header"),
+    ).toContain("color: var(--muted)");
   });
 });

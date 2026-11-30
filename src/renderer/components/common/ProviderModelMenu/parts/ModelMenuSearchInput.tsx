@@ -27,6 +27,11 @@ export function ModelMenuSearchInput(props: {
         ref={inputRef}
         className="poracode-borderless-field flex-1 bg-transparent text-sm text-foreground placeholder:text-muted outline-none"
         placeholder={t`Search models...`}
+        autoComplete="off"
+        autoCorrect="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        enterKeyHint="search"
         role="combobox"
         aria-autocomplete="list"
         aria-controls={listboxId}

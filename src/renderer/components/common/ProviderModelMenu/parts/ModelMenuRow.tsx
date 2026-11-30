@@ -21,7 +21,9 @@ interface ModelMenuRowProps {
   rowHeight: number;
   isSelected: boolean;
   isActive: boolean;
+  mobile?: boolean;
   modelFastEnabled: (providerKind: string, modelId: string) => boolean;
+  onPointerDown?: PointerEventHandler<HTMLDivElement>;
   onPointerMove: PointerEventHandler<HTMLDivElement>;
   onSelect: () => void;
   toggleFavorite: () => void;
@@ -88,7 +90,9 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
     rowHeight,
     isSelected,
     isActive,
+    mobile = false,
     modelFastEnabled,
+    onPointerDown,
     onPointerMove,
     onSelect,
     toggleFavorite,
@@ -173,6 +177,7 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
       data-active={isActive ? "true" : undefined}
       className={`poracode-menu-item group mx-1.5 flex cursor-default items-center text-foreground ${isDragging ? "opacity-40" : ""}`}
       style={{ height: rowHeight }}
+      onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onMouseDown={(event) => {
         if (!(event.target instanceof Element) || !event.target.closest("button"))
@@ -196,7 +201,7 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
           className="size-3 shrink-0"
         />
       ) : null}
-      {item.tooltipDescription || item.priceLine ? (
+      {!mobile && (item.tooltipDescription || item.priceLine) ? (
         <Tooltip delay={1000}>
           <Tooltip.Trigger className="min-w-0 flex-1" role="none" tabIndex={-1}>
             {content}
@@ -223,6 +228,7 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
       ) : null}
       <ModelShortcutActions
         isFavorite={item.isFavorite}
+        mobile={mobile}
         {...(!item.hideFavoriteToggle ? { toggleFavorite } : {})}
         {...(removeRecent ? { removeRecent } : {})}
       />
