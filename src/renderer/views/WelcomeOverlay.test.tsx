@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useWelcomeGateStore } from "@/renderer/state/welcomeGateStore";
@@ -33,7 +33,7 @@ describe("WelcomeOverlay", () => {
     localStorage.clear();
     runtime.browser = true;
     runtime.localBackend = false;
-    useWelcomeGateStore.setState({ backgroundWorkReleased: false });
+    useWelcomeGateStore.setState({ welcomeSeen: false, backgroundWorkReleased: false });
   });
 
   it("does not cover the browser connection welcome and releases startup work", async () => {
@@ -76,7 +76,7 @@ describe("WelcomeOverlay", () => {
     expect(openDraft).toHaveBeenCalledWith(HOME_PROJECT_ID);
   });
 
-  it("records all three desktop welcome choices after settings hydrate", async () => {
+  it("does not render telemetry switches on the welcome screen and leaves consent undecided on dismiss", () => {
     runtime.browser = false;
     runtime.localBackend = true;
     const { privacy, sharedSettingsHydrated } = useSharedSettings.getState();
@@ -86,7 +86,6 @@ describe("WelcomeOverlay", () => {
       nativeCrashDumps: false,
       consentDecided: false,
     };
-    const cachedPrivacy = { ...undecided, crashReports: true, nativeCrashDumps: true };
     const openDraft = vi.fn<() => void>();
     const previousApp = useAppStore.getState();
     useAppStore.setState({
@@ -100,26 +99,15 @@ describe("WelcomeOverlay", () => {
       ],
       openDraft,
     });
-    useSharedSettings.setState({ privacy: cachedPrivacy, sharedSettingsHydrated: false });
+    useSharedSettings.setState({ privacy: undecided, sharedSettingsHydrated: true });
 
     try {
       render(<WelcomeOverlay />);
-      const dumps = screen.getByRole("switch", { name: "Include native crash dumps" });
-      expect(dumps).not.toBeChecked();
-      fireEvent.click(screen.getByRole("switch", { name: "Product analytics" }));
-      fireEvent.click(dumps);
+      expect(screen.queryByRole("switch")).toBeNull();
       fireEvent.click(screen.getByText("Ask Question"));
-      expect(useSharedSettings.getState().privacy).toEqual(cachedPrivacy);
-
-      await act(async () => {
-        useSharedSettings.setState({ privacy: undecided, sharedSettingsHydrated: true });
-      });
-      expect(useSharedSettings.getState().privacy).toEqual({
-        productAnalytics: true,
-        crashReports: true,
-        nativeCrashDumps: true,
-        consentDecided: true,
-      });
+      expect(useWelcomeGateStore.getState().welcomeSeen).toBe(true);
+      expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(true);
+      expect(useSharedSettings.getState().privacy).toEqual(undecided);
     } finally {
       useSharedSettings.setState({ privacy, sharedSettingsHydrated });
       useAppStore.setState({ projects: previousApp.projects, openDraft: previousApp.openDraft });

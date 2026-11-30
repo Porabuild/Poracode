@@ -9,7 +9,7 @@ import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { ToggleSwitch } from "@/renderer/components/common";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { isWelcomeSeen } from "@/renderer/state/welcomeGateStore";
+import { isWelcomeSeen, useWelcomeGateStore } from "@/renderer/state/welcomeGateStore";
 import { isTelemetryHardDisabled } from "@/renderer/analytics/telemetryConsentState";
 
 function TelemetryDocLink() {
@@ -90,27 +90,12 @@ function ConsentChoices(props: ConsentChoicesProps) {
   );
 }
 
-/** Inline consent controls shown on the first-launch welcome screen. */
-export function WelcomeTelemetryChoices(props: ConsentChoicesProps) {
-  return (
-    <div className="w-full max-w-[460px] space-y-3 text-left">
-      <p className="text-xs text-muted">
-        <Trans>
-          Optional and off by default. Poracode sends no telemetry unless you turn it on here or in
-          Settings → Privacy.
-        </Trans>
-      </p>
-      <ConsentChoices {...props} />
-      <TelemetryDocLink />
-    </div>
-  );
-}
-
 /**
- * One-time opt-in ask, shown after the first-launch welcome (or at startup for
- * installs that predate consent). Save choices records the switch states.
- * The bulk opt-in covers analytics and scrubbed crash reports only. No thanks
- * turns every stream off. Closing without choosing asks again next launch.
+ * One-time opt-in ask, shown after the first-launch welcome is dismissed (or
+ * at startup for installs that already saw it). Save choices records the switch
+ * states. The bulk opt-in covers analytics and scrubbed crash reports only. No
+ * thanks turns every stream off. Closing without choosing asks again next
+ * launch.
  *
  * The prompt is a non-modal card pinned to the bottom-right rather than a
  * full-window dialog, so it never blocks navigation while undecided.
@@ -126,9 +111,8 @@ export function TelemetryConsentPrompt() {
     (s) => s.view.kind === "draft" || s.view.kind === "thread" || s.view.kind === "experiment",
   );
   const [dismissed, setDismissed] = useState(false);
-  // First-launch users answer on the welcome screen instead; this prompt is
-  // for installs that already saw it (welcome seen at mount).
-  const [welcomeGone] = useState(isWelcomeSeen);
+  const welcomeSeen = useWelcomeGateStore((s) => s.welcomeSeen);
+  const welcomeGone = welcomeSeen || isWelcomeSeen();
   const [productAnalytics, setProductAnalytics] = useState(false);
   const [crashReports, setCrashReports] = useState(false);
   const [nativeCrashDumps, setNativeCrashDumps] = useState(false);

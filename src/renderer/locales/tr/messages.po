@@ -13617,8 +13617,8 @@ msgid "Optional"
 msgstr "İsteğe bağlı"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
-msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
-msgstr "İsteğe bağlıdır ve varsayılan olarak kapalıdır. Burada veya Ayarlar → Gizlilik bölümünde açmadıkça Poracode telemetri göndermez."
+#~ msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
+#~ msgstr "İsteğe bağlıdır ve varsayılan olarak kapalıdır. Burada veya Ayarlar → Gizlilik bölümünde açmadıkça Poracode telemetri göndermez."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Optional comments on the plan as a whole"

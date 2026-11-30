@@ -13617,8 +13617,8 @@ msgid "Optional"
 msgstr "선택 사항"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
-msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
-msgstr "선택 사항이며 기본값은 꺼짐입니다. 여기 또는 설정 → 개인정보에서 켜지 않는 한 Poracode는 텔레메트리를 보내지 않습니다."
+#~ msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
+#~ msgstr "선택 사항이며 기본값은 꺼짐입니다. 여기 또는 설정 → 개인정보에서 켜지 않는 한 Poracode는 텔레메트리를 보내지 않습니다."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Optional comments on the plan as a whole"
