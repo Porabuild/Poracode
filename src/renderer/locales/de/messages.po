@@ -13617,8 +13617,8 @@ msgid "Optional"
 msgstr "Optional"
 
 #: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
-msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
-msgstr "Optional und standardmäßig aus. Poracode sendet keine Telemetrie, solange du sie nicht hier oder in Einstellungen → Datenschutz aktivierst."
+#~ msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
+#~ msgstr "Optional und standardmäßig aus. Poracode sendet keine Telemetrie, solange du sie nicht hier oder in Einstellungen → Datenschutz aktivierst."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Optional comments on the plan as a whole"
