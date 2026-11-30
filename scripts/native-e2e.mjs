@@ -33,7 +33,7 @@ const IOS_UI_RUN_DIR_PATTERN = /^ios-ui-\d+-\d+$/;
 // Injected per-run xctestrun (harness control URL/capability). Excluded from
 // the generated-xctestrun lookup so an interrupted cleanup cannot leave a stale
 // injected runner as the inventory source on a later run.
-const IOS_UI_READINESS_XCTESTRUN = "NativeE2E-readiness.xctestrun";
+const IOS_UI_READINESS_PREFIX = "NativeE2E-readiness";
 
 const SECRET_VALUE_PATTERN = /(lc_pair_|lc_access_|lc_ws_)[A-Za-z0-9_-]+/g;
 const FRAGMENT_SECRET_PATTERN = /([#&?](?:token|ticket|access_token|capability)=)[^&\s"']+/gi;
@@ -536,6 +536,7 @@ async function runIosUIJourney({ registerShutdown }) {
   }
   // Validate the selector before any harness, simulator, or xcodebuild work.
   const physicalTarget = physicalUdid ? selectIosTestDestination({ physicalUdid }) : null;
+  const simulatorTestRun = process.env.NATIVE_E2E_IOS_XCTESTRUN;
   // Parse the optional shard selector at the same early gate: a malformed
   // NATIVE_E2E_IOS_SHARD must fail before simctl, the build, or the wire-lab.
   // null (the omitted case) keeps the unsharded journey and its full selector
@@ -627,8 +628,7 @@ async function runIosUIJourney({ registerShutdown }) {
     }
   });
   try {
-    // Phase 1: select/boot the target and build-for-testing before the harness
-    // exists, so its bounded test budget is spent on XCTest, not a cold compile.
+    // Prepare the selected destination and its test products before starting the harness timer.
     let target = physicalTarget;
     if (target) {
       // Physical device: xcodebuild talks to CoreDevice directly; the
@@ -661,32 +661,13 @@ async function runIosUIJourney({ registerShutdown }) {
       await runBuffered("xcrun", ["simctl", "bootstatus", simulatorId, "-b"]);
       target = selectIosTestDestination({ simulatorUdid: simulatorId });
     }
-    const buildStatus = await runStreaming(
-      "xcodebuild",
-      [
-        "-project",
-        "ios/App/App.xcodeproj",
-        "-scheme",
-        "App",
-        "-destination",
-        target.destination,
-        "-derivedDataPath",
-        derivedData,
-        ...iosOnlyTestingFlags(),
-        "build-for-testing",
-      ],
-      process.env,
+    const testRun = await prepareIosTestRun({
+      simulatorTestRun,
+      target,
+      derivedData,
       uiCapability,
-    );
-    if (buildStatus !== 0) {
-      throw new Error(`native iOS UI build-for-testing failed (${String(buildStatus)})`);
-    }
-    const products = join(derivedData, "Build", "Products");
-    const generatedName = (await readdir(products)).find(
-      (name) => name.endsWith(".xctestrun") && name !== IOS_UI_READINESS_XCTESTRUN,
-    );
-    if (!generatedName) throw new Error("native iOS build did not produce an xctestrun file");
-    const generated = await readFile(join(products, generatedName), "utf8");
+    });
+    const generated = await readFile(testRun, "utf8");
 
     // Evidence-based sharding: only when NATIVE_E2E_IOS_SHARD is set, enumerate
     // the compiled mock cases from the ORIGINAL generated xctestrun before the
@@ -700,7 +681,7 @@ async function runIosUIJourney({ registerShutdown }) {
         "xcodebuild",
         [
           "-xctestrun",
-          join(products, generatedName),
+          testRun,
           "-destination",
           target.destination,
           ...iosOnlyTestingFlags(),
@@ -854,7 +835,12 @@ async function runIosUIJourney({ registerShutdown }) {
 
     // Phase 3: inject the harness control URL/capability into the xctestrun,
     // then run XCTest.
-    readinessPath = join(products, IOS_UI_READINESS_XCTESTRUN);
+    // Xcode resolves __TESTROOT__ relative to this file. Concurrent consumers
+    // of a prebuilt product must each inject their own harness credentials.
+    const readinessName = simulatorTestRun
+      ? `${IOS_UI_READINESS_PREFIX}-${process.pid}`
+      : IOS_UI_READINESS_PREFIX;
+    readinessPath = join(dirname(testRun), `${readinessName}.xctestrun`);
     const interfaceStyle = process.env.NATIVE_E2E_INTERFACE_STYLE;
     // Real-peer family journeys: the pairing credential is minted by the real
     // harness itself (`secrets/real-peer-pairing.json` in its run dir) and
@@ -1061,6 +1047,44 @@ function iosOnlyTestingFlags() {
         "-only-testing:NativeE2ETests/NativeFamilyJourneyUITests",
         "-only-testing:NativeE2ETests/NativeBackgroundTaskUITests/testBackgroundTaskDetailsJourney",
       ];
+}
+
+export async function prepareIosTestRun({
+  simulatorTestRun,
+  target,
+  derivedData,
+  uiCapability,
+  run = runStreaming,
+}) {
+  if (simulatorTestRun) {
+    if (target.physical)
+      throw new Error("NATIVE_E2E_IOS_XCTESTRUN is for prebuilt simulator tests only");
+    return simulatorTestRun;
+  }
+  const status = await run(
+    "xcodebuild",
+    [
+      "-project",
+      "ios/App/App.xcodeproj",
+      "-scheme",
+      "App",
+      "-destination",
+      target.destination,
+      "-derivedDataPath",
+      derivedData,
+      ...iosOnlyTestingFlags(),
+      "build-for-testing",
+    ],
+    process.env,
+    uiCapability,
+  );
+  if (status !== 0) throw new Error(`native iOS UI build-for-testing failed (${String(status)})`);
+  const products = join(derivedData, "Build", "Products");
+  const generatedName = (await readdir(products)).find(
+    (name) => name.endsWith(".xctestrun") && !name.startsWith(IOS_UI_READINESS_PREFIX),
+  );
+  if (!generatedName) throw new Error("native iOS build did not produce an xctestrun file");
+  return join(products, generatedName);
 }
 
 const ANDROID_REAL_FAMILY_CLASS = "com.poracode.app.Android37WireLabFamilyInstrumentedTest";

@@ -366,7 +366,6 @@ jobs:
       - name: Package Windows/Linux
         if: matrix.platform != 'mac'
         run: |
-          bun run prepare:package-assets
           ARCH_ARGS=()
           if [ -n "${MATRIX_ARCH:-}" ]; then ARCH_ARGS=(--arch "$MATRIX_ARCH"); fi
           node scripts/build-desktop-artifact.mjs --platform "${{ matrix.platform }}" "${ARCH_ARGS[@]}" --skip-build
@@ -383,9 +382,7 @@ jobs:
 
       - name: Package macOS
         if: matrix.platform == 'mac'
-        run: |
-          bun run prepare:package-assets
-          node scripts/build-desktop-artifact.mjs --platform mac --target "${{ matrix.target }}" --skip-build
+        run: node scripts/build-desktop-artifact.mjs --platform mac --target "${{ matrix.target }}" --skip-build
         shell: bash
         env:
           PORACODE_CHANNEL: ${{ inputs.channel }}
@@ -509,6 +506,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
+          # The installers, update archives and blockmaps are already compressed.
+          compression-level: 0
           path: |
             release/Poracode-*.exe
             release/Poracode-*.dmg
@@ -528,6 +527,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
+          compression-level: 0
           path: release/Poracode-*.dmg
           if-no-files-found: error
           overwrite: true

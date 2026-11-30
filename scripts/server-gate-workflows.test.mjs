@@ -757,6 +757,24 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
   );
   assert.ok(archiveStep, "_build.yml must build the preassembled SSH runtime archive");
   assert.match(archiveStep.run, /build-ssh-runtime-archive\.mjs/u);
+  assert.match(archiveStep.run, /bun run prepare:package-assets/u);
+  for (const name of ["Package Windows/Linux", "Package macOS"]) {
+    const pack = build.jobs.build.steps.find((step) => step.name === name);
+    assert.ok(build.jobs.build.steps.indexOf(pack) > build.jobs.build.steps.indexOf(archiveStep));
+    assert.doesNotMatch(pack.run, /prepare:package-assets/u);
+  }
+  const server = await readWorkflow("_server-artifact.yml");
+  const assemble = server.jobs.build.steps.find(
+    (step) => step.name === "Build and assemble the server artifact",
+  );
+  const { scripts } = JSON.parse(
+    await readFile(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.match(assemble.run, /bun run build:web/u);
+  assert.match(scripts["build:web"], /bun run prepare:web:ssh/u);
+  assert.match(scripts["prepare:web:ssh"], /bun run prepare:package-assets/u);
+  assert.match(scripts["prepare:package-assets"], /prepare-agent-plugins\.mjs/u);
+  assert.doesNotMatch(assemble.run, /bun run prepare:(package-assets|agent-plugins)/u);
 
   const desktop = await readFile(
     new URL("../scripts/build-desktop-artifact.mjs", import.meta.url),
@@ -904,9 +922,9 @@ void test("release promotes the qualified bytes and never rebuilds the tarball",
 
 void test("self-contained archives are built and qualified natively from the qualified bytes", async () => {
   const workflow = await readWorkflow("_server-artifact.yml");
-  const standalone = workflow.jobs.standalone;
-  assert.deepEqual(standalone.needs, "build");
-  const entries = standalone.strategy.matrix.include;
+  const { build: primary, native_qualification: alternate, aggregate } = workflow.jobs;
+  assert.equal(alternate.needs, "build");
+  const entries = [...primary.strategy.matrix.include, ...alternate.strategy.matrix.include];
   const expected = {
     "linux-x64": ["ubuntu-latest", "linux"],
     "linux-arm64": ["ubuntu-24.04-arm", "linux"],
@@ -916,17 +934,25 @@ void test("self-contained archives are built and qualified natively from the qua
   };
   assert.deepEqual(entries.map((entry) => entry.target).sort(), Object.keys(expected).sort());
   for (const entry of entries) {
-    assert.deepEqual([entry.os, entry.build_leg], expected[entry.target], entry.target);
+    assert.deepEqual(
+      [entry.os, entry.build_leg ?? entry.name],
+      expected[entry.target],
+      entry.target,
+    );
+    assert.equal(entry.computer_use, entry.target !== "linux-arm64");
   }
-  const steps = standalone.steps;
-  const build = steps.find(
-    (step) => step.name === "Build the self-contained archive from the qualified tarball",
+  const steps = primary.steps.slice(-3);
+  assert.deepEqual(alternate.steps.slice(-3), steps);
+  const [build, qualify, upload] = steps;
+  const download = alternate.steps.find(
+    (step) => step.name === "Download the build leg's exact bytes",
   );
+  assert.equal(build.env.QUALIFIED_DIR, "dist");
+  assert.equal(download.with.path, build.env.QUALIFIED_DIR);
+  assert.equal(download.with.name, "${{ inputs.artifact_name }}-build-${{ matrix.build_leg }}");
+  assert.equal(build.env.TARGET, "${{ matrix.target }}");
   assert.match(build.run, /ci-server-artifact-meta\.mjs native-target/u);
   assert.match(build.run, /build-standalone-archive\.mjs/u);
-  const qualify = steps.find(
-    (step) => step.name === "Qualify the archive with its own Node and no host Node on PATH",
-  );
   assert.match(qualify.run, /server-install-qualification\.mjs .*--standalone/u);
   assert.match(qualify.run, /poracode-cli-qualification\.mjs --runtime-tarball "\$ARCHIVE"/u);
   assert.match(
@@ -934,13 +960,11 @@ void test("self-contained archives are built and qualified natively from the qua
     /installer-qualification\.mjs --archive "\$ARCHIVE" --metadata "\$METADATA"/u,
   );
   assert.match(String(qualify.env.PORACODE_EXPECT_COMPUTER_USE), /matrix\.computer_use/u);
-  const upload = steps.find((step) => step.name === "Upload the qualified self-contained archive");
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.equal(upload.with.overwrite, true);
   assert.equal(upload.with.name, "${{ inputs.artifact_name }}-standalone-${{ matrix.target }}");
 
-  const aggregate = workflow.jobs.aggregate;
-  assert.ok(aggregate.needs.includes("standalone"));
+  assert.deepEqual(aggregate.needs, ["build", "native_qualification"]);
   const merge = aggregate.steps.find(
     (step) => step.name === "Merge, verify, and emit the aggregate artifact",
   );
