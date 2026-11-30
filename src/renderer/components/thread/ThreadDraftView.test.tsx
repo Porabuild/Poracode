@@ -28,6 +28,7 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
+import { resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 
 import { liveVoice } from "@/renderer/speech/liveVoice";
 
@@ -1104,6 +1105,48 @@ describe("ThreadDraftView", () => {
     expect(container.querySelector(".quick-composer-control-surface")).toBeInTheDocument();
     expect(container.querySelector("[data-draft-controls]")).toBeInTheDocument();
     expect(container.querySelector("[data-draft-worktree-row]")).toBeInTheDocument();
+  });
+
+  it("uses one mode toggle and a collapsed + on a phone-sized home draft", async () => {
+    onTestFinished(() => {
+      resetAdaptiveLayoutForTest();
+      document.documentElement.removeAttribute("data-compact-layout");
+    });
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        media: query,
+        matches: query === "(max-width: 767px)",
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => true,
+      })),
+    );
+    resetAdaptiveLayoutForTest();
+
+    const { container } = render(
+      <ThreadDraftView
+        project={project}
+        agentStatuses={[dualModeCodexStatus]}
+        onStart={() => {}}
+      />,
+    );
+
+    const toggle = await screen.findByRole("button", { name: /^Thread mode: (Chat|CLI)$/ });
+    expect(toggle.closest("[data-draft-controls]")).not.toBeNull();
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+
+    const props = composerSpy.mock.lastCall?.[0] as {
+      compact?: boolean;
+      collapsedLeadingAction?: ReactNode;
+      leadingControls?: ReactNode;
+    };
+    expect(props.compact).toBe(true);
+    expect(props.collapsedLeadingAction).toBeTruthy();
+    expect(props.leadingControls).toBeTruthy();
   });
 
   it("defaults a new worktree to the tracking branch when local is in sync", () => {

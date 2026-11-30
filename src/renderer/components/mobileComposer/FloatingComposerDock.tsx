@@ -11,7 +11,7 @@ import { getComposerInput, useComposerKeyboard } from "./useComposerKeyboard";
 const KEYBOARD_VISIBILITY_OFFSET_VAR = "--m-keyboard-visibility-offset";
 const COLLAPSE_CONTENT_SWAP_MS = 100;
 const NON_COMPOSER_INPUT_SELECTOR =
-  ".poracode-composer-send, .poracode-selection-chip, [data-selection-preview-dialog]";
+  ".poracode-composer-send, .poracode-composer-add-menu, .poracode-selection-chip, [data-selection-preview-dialog]";
 const COLLAPSE_FOCUS_GUARD_MS = 250;
 const COMPOSER_OVERLAY_SELECTOR = [
   '[data-slot^="popover-"]',
@@ -19,8 +19,18 @@ const COMPOSER_OVERLAY_SELECTOR = [
   '[role="menu"]',
   '[role="listbox"]',
   ".poracode-mention-popover",
+  ".m-sheet",
   ".m-sheet-backdrop",
 ].join(",");
+
+/** Presses/focuses that belong to the composer UI, not to the collapsed launcher tap. */
+function isComposerOwnedTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    (target.closest(NON_COMPOSER_INPUT_SELECTOR) !== null ||
+      target.closest(COMPOSER_OVERLAY_SELECTOR) !== null)
+  );
+}
 
 function resetCompactComposerScroll(
   root: HTMLElement | null,
@@ -372,8 +382,7 @@ export function FloatingComposerDock(props: {
   const handleFocusCapture = (event: ReactFocusEvent<HTMLDivElement>) => {
     if (expansionLocked) return;
     if (performance.now() < collapsedUntilRef.current) return;
-    if (event.target instanceof Element && event.target.closest(NON_COMPOSER_INPUT_SELECTOR))
-      return;
+    if (isComposerOwnedTarget(event.target)) return;
     if (event.target instanceof HTMLElement && !expanded) {
       setExpanded(true);
     }
@@ -490,11 +499,7 @@ export function FloatingComposerDock(props: {
           onFocusCapture={handleFocusCapture}
           onPointerDownCapture={(event) => {
             if (!props.collapsedTapLabel || visuallyExpanded || expansionLocked) return;
-            if (
-              event.target instanceof Element &&
-              event.target.closest(NON_COMPOSER_INPUT_SELECTOR)
-            )
-              return;
+            if (isComposerOwnedTarget(event.target)) return;
             event.preventDefault();
             event.stopPropagation();
             expandAndFocus(event.pointerType);

@@ -11,12 +11,14 @@ import {
   type ComposerControl,
 } from "./ThreadComposer";
 
-const { getDroppedFilePaths } = vi.hoisted(() => ({
+const { getDroppedFilePaths, isCompactClientSurfaceMock } = vi.hoisted(() => ({
   getDroppedFilePaths: vi.fn<(files: File[]) => string[]>(),
+  isCompactClientSurfaceMock: vi.fn<() => boolean>(() => false),
 }));
 
 vi.mock("@/renderer/bridge", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/bridge")>()),
+  isCompactClientSurface: isCompactClientSurfaceMock,
   readBridge: () => ({ getDroppedFilePaths }),
 }));
 
@@ -154,6 +156,7 @@ function setToolbarWidth(container: HTMLElement, width: number) {
 describe("ThreadComposer", () => {
   beforeEach(() => {
     getDroppedFilePaths.mockReset();
+    isCompactClientSurfaceMock.mockReturnValue(false);
     MockResizeObserver.reset();
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
   });
@@ -186,11 +189,93 @@ describe("ThreadComposer", () => {
     ).toBe(true);
   });
 
+  it("keeps a single permission control inline in compact mode and only opens overflow for 2+ controls", () => {
+    isCompactClientSurfaceMock.mockReturnValue(true);
+    const permissionControl = {
+      value: "Auto",
+      options: ["Auto", "Full access"],
+      iconKind: "permission" as const,
+      hideLabelOnWrap: true,
+      tier: 1,
+    };
+    const single = render(
+      <ThreadComposer
+        compact
+        controls={[permissionControl]}
+        placeholder="Send a message..."
+        prompt=""
+        submitDisabled
+        submitLabel="Send"
+        onPromptChange={vi.fn<() => void>()}
+        onSubmit={vi.fn<() => void>()}
+      />,
+    );
+    expect(single.queryByRole("button", { name: "Composer controls" })).not.toBeInTheDocument();
+    single.unmount();
+
+    const multi = render(
+      <ThreadComposer
+        compact
+        controls={[
+          permissionControl,
+          {
+            value: "Review",
+            options: ["Review", "Auto"],
+            iconKind: "permission" as const,
+            hideLabelOnWrap: true,
+            tier: 1,
+          },
+        ]}
+        placeholder="Send a message..."
+        prompt=""
+        submitDisabled
+        submitLabel="Send"
+        onPromptChange={vi.fn<() => void>()}
+        onSubmit={vi.fn<() => void>()}
+      />,
+    );
+    expect(multi.getByRole("button", { name: "Composer controls" })).toBeInTheDocument();
+  });
+
   it("does not hide labels just because they are eligible to hide on wrap", () => {
     renderComposer();
 
     expect(visibleText("Auto")).toBeVisible();
     expect(visibleText("Plan")).toBeVisible();
+  });
+
+  it("mounts a collapsed leading action beside the input anchor", () => {
+    const view = render(
+      <ThreadComposer
+        collapsedLeadingAction={<button type="button">Attach media</button>}
+        controls={composerControls()}
+        placeholder="Send a message..."
+        prompt=""
+        submitDisabled
+        submitLabel="Send message"
+        onPromptChange={vi.fn<(value: string) => void>()}
+        onSubmit={vi.fn<() => void>()}
+      />,
+    );
+
+    const action = screen.getByRole("button", { name: "Attach media" });
+    const wrapper = action.parentElement;
+    expect(wrapper).toHaveClass("poracode-composer-collapsed-add");
+    expect(wrapper?.parentElement).toHaveClass("poracode-composer-shell");
+    expect(action.closest("[data-composer-input-anchor]")).toBeNull();
+
+    view.rerender(
+      <ThreadComposer
+        controls={composerControls()}
+        placeholder="Send a message..."
+        prompt=""
+        submitDisabled
+        submitLabel="Send message"
+        onPromptChange={vi.fn<(value: string) => void>()}
+        onSubmit={vi.fn<() => void>()}
+      />,
+    );
+    expect(view.container.querySelector(".poracode-composer-collapsed-add")).toBeNull();
   });
 
   it("adds Plan from the plus menu and removes it from the controls row", () => {
