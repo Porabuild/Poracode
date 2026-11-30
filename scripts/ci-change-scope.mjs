@@ -13,9 +13,9 @@ const JS_TOOLCHAIN_PATH =
 const RUST_HELPER_PATH =
   /^(?:native\/(?:computer-use-helper|locked-computer-use)\/|scripts\/(?:prepare-computer-use-helper|prepare-locked-computer-use|locked-computer-use-installer)|\.github\/workflows\/ci\.yml$)/u;
 const MCP_RELAY_PATH =
-  /^(?:native\/mcp-relay\/|src\/supervisor\/mcp\/|src\/shared\/mcpAppResources\.ts$|scripts\/prepare-mcp-relay|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/mcp-relay\/|src\/supervisor\/mcp\/|src\/shared\/(?:contracts\/mcpApps|mcpAppResources)\.ts$|scripts\/prepare-mcp-relay|\.github\/workflows\/ci\.yml$)/u;
 const GIT_HELPER_PATH =
-  /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcherFilters)\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/prepare-git-helper|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/git-helper\/|src\/supervisor\/git(?:\/|\.)|src\/supervisor\/(?:fileIndex|ProjectSearchIndex|projectTree|projectPaths|projectWatcherFilters)\.|src\/shared\/(?:searchMatching|reviewDiff)\.|scripts\/(?:prepare-git-helper|lib\/native-helper-prepare\.mjs$)|\.github\/workflows\/ci\.yml$)/u;
 const TUI_PATH =
   /^(?:tui\/|src\/shared\/|src\/build\/|src\/renderer\/state\/slices\/runtimeChatItem\.ts$|scripts\/build-tui|\.github\/workflows\/ci\.yml$)/u;
 const PERF_PATH =
@@ -27,11 +27,11 @@ const NODE_ONLY_TEST_PATH =
 const NATIVE_CONTRACT_PATH =
   /^(?:protocol\/remote\/v3\/|src\/shared\/|tests\/native-e2e\/(?:harness\/operation-map\.json|operationMap\.test\.ts)$|android\/gradle|scripts\/remote-v3-|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IRRELEVANT_PATH =
-  /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|src\/supervisor\/agents\/|website\/|tui\/|native\/(?:computer-use-helper|locked-computer-use)\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
+  /^(?:branding\/|chrome-extension\/|src\/renderer\/|src\/main\/|website\/|tui\/|native\/locked-computer-use\/|public\/|index\.html$|vite\.config\.ts$|postcss\.config\.mjs$|lingui\.config\.ts$|vercel\.json$|\.vercelignore$|vitest\.browser\.config\.ts$)/u;
 const NATIVE_ANDROID_SHARED_PATH =
-  /^(?:protocol\/remote\/v3\/|package\.json$|scripts\/(?:generate-android-themes|generate-native-custom-themes|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
+  /^(?:protocol\/remote\/v3\/|package\.json$|tests\/native-e2e\/harness\/|scripts\/(?:generate-android-themes|generate-native-custom-themes|native-e2e\.mjs$|ci-android-)|\.github\/workflows\/native-ci\.yml$)/u;
 const NATIVE_IOS_SHARED_PATH =
-  /^(?:protocol\/remote\/v3\/|scripts\/generate-native-custom-themes|\.github\/workflows\/native-ci\.yml$)/u;
+  /^(?:protocol\/remote\/v3\/|public\/notification\.mp3$|scripts\/generate-native-custom-themes|\.github\/workflows\/native-ci\.yml$)/u;
 
 function isDocumentation(path) {
   return DOCUMENTATION_PATH.test(path);
@@ -44,15 +44,7 @@ function classifyTestProjects(corePaths) {
   return "all";
 }
 
-export function classifyChanges(paths) {
-  const changed = [...new Set(paths.map((path) => path.trim()).filter(Boolean))];
-  if (
-    changed.length === 0 ||
-    changed.some((path) => path === "scripts/ci-change-scope.mjs" || !KNOWN_PATH.test(path))
-  ) {
-    return fullScope();
-  }
-
+function classifyKnownChanges(changed) {
   const corePaths = changed.filter(
     (path) => !isDocumentation(path) && !ANDROID_PATH.test(path) && !IOS_PATH.test(path),
   );
@@ -61,12 +53,11 @@ export function classifyChanges(paths) {
   const testPerf = changed.some((path) => PERF_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path));
   const testProjects = classifyTestProjects(corePaths);
   const rustHelper = changed.some((path) => RUST_HELPER_PATH.test(path));
-  const mcpRelay = changed.some(
-    (path) => MCP_RELAY_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path),
+  const helperRuntime = changed.some(
+    (path) => path === "src/supervisor/wsl/wslDeploy.ts" || JS_TOOLCHAIN_PATH.test(path),
   );
-  const gitHelper = changed.some(
-    (path) => GIT_HELPER_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path),
-  );
+  const mcpRelay = helperRuntime || changed.some((path) => MCP_RELAY_PATH.test(path));
+  const gitHelper = helperRuntime || changed.some((path) => GIT_HELPER_PATH.test(path));
   const nativeContract = changed.some(
     (path) => NATIVE_CONTRACT_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path),
   );
@@ -75,7 +66,9 @@ export function classifyChanges(paths) {
       !isDocumentation(path) &&
       !ANDROID_PATH.test(path) &&
       !IOS_PATH.test(path) &&
-      !NATIVE_IRRELEVANT_PATH.test(path),
+      // Native real-host suites exercise this renderer event collector.
+      (!NATIVE_IRRELEVANT_PATH.test(path) ||
+        path === "src/renderer/state/remote/runtimeRequests.ts"),
   );
   const nativeAndroid = changed.some(
     (path) => ANDROID_PATH.test(path) || NATIVE_ANDROID_SHARED_PATH.test(path),
@@ -97,6 +90,22 @@ export function classifyChanges(paths) {
     nativeIos,
     nativeShared,
   };
+}
+
+function changedPaths(paths) {
+  const changed = [...new Set(paths.map((path) => path.trim()).filter(Boolean))];
+  if (
+    !changed.length ||
+    changed.some((path) => path === "scripts/ci-change-scope.mjs" || !KNOWN_PATH.test(path))
+  ) {
+    return null;
+  }
+  return changed;
+}
+
+export function classifyChanges(paths) {
+  const changed = changedPaths(paths);
+  return changed ? classifyKnownChanges(changed) : fullScope();
 }
 
 export function fullScope() {
@@ -128,27 +137,26 @@ function writeOutputs(scope) {
       `rust_helper=${scope.rustHelper}`,
       `mcp_relay=${scope.mcpRelay}`,
       `git_helper=${scope.gitHelper}`,
+      `mcp_relay_runners=${JSON.stringify(scope.mcpRelayRunners)}`,
+      `git_helper_runners=${JSON.stringify(scope.gitHelperRunners)}`,
       `native_contract=${scope.nativeContract}`,
       `native_android=${scope.nativeAndroid}`,
       `native_ios=${scope.nativeIos}`,
       `native_shared=${scope.nativeShared}`,
+      `native_full=${scope.nativeFull}`,
+      `native_ios_ui=${scope.nativeIosUi}`,
+      `native_server_install=${scope.nativeServerInstall}`,
       "",
     ].join("\n"),
   );
 }
 
-function main() {
-  if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
-    writeOutputs(fullScope());
-    return;
-  }
-
+function readEventPaths() {
   const base = process.env.CI_BASE_SHA;
   const head = process.env.CI_HEAD_SHA;
-  if (!base || !head) {
-    console.warn("::warning::PR diff bounds are unavailable; running the full CI graph.");
-    writeOutputs(fullScope());
-    return;
+  if (![base, head].every((sha) => /^[0-9a-f]{40}$/u.test(sha ?? "") && sha !== "0".repeat(40))) {
+    console.warn("::warning::Using the full change scope because the commit range is unavailable.");
+    return null;
   }
 
   // The checkout is shallow: fetch just the two commits' trees. Renames are
@@ -164,13 +172,58 @@ function main() {
     { encoding: "utf8" },
   );
   if (diff.status !== 0) {
-    console.warn("::warning::PR diff classification failed; running the full CI graph.");
+    console.warn("::warning::Using the full change scope because git diff failed.");
     if (diff.stderr) process.stderr.write(diff.stderr);
-    writeOutputs(fullScope());
-    return;
+    return null;
   }
 
-  writeOutputs(classifyChanges(diff.stdout.split("\0")));
+  return changedPaths(diff.stdout.split("\0"));
+}
+
+function helperRunners(changed, crate) {
+  // The host integration tests use the Linux-built binary. Rust source and CI changes
+  // also need the native compiler and crate tests on Windows and macOS.
+  return !changed ||
+    changed.includes(".github/workflows/ci.yml") ||
+    changed.some((path) => path.startsWith(`native/${crate}/`))
+    ? ["ubuntu-latest", "windows-latest", "macos-latest"]
+    : ["ubuntu-latest"];
+}
+
+function main() {
+  const {
+    GITHUB_EVENT_NAME: event,
+    GITHUB_REF: ref = "",
+    CI_QUALIFICATION: qualification = "",
+  } = process.env;
+  if (!["", "full", "ios", "android", "mobile"].includes(qualification)) {
+    throw new Error(`Unknown native qualification target: ${qualification}`);
+  }
+  const branchPush = event === "push" && ref.startsWith("refs/heads/");
+  // Reusable workflows inherit the caller's event, including mobile release tag pushes.
+  const explicitQualification =
+    Boolean(qualification) || event === "workflow_dispatch" || event === "workflow_call";
+  const changed =
+    !explicitQualification && (branchPush || event === "pull_request") ? readEventPaths() : null;
+  const scope = changed ? classifyKnownChanges(changed) : fullScope();
+  const ios = scope.nativeIos && qualification !== "android";
+  const nativeFull = explicitQualification || (branchPush && ref === "refs/heads/master");
+  writeOutputs({
+    ...scope,
+    // PWA publication consumes the core gate on this exact commit. Keep its Linux proof
+    // complete while selecting native clients and cross-platform helpers from the push diff.
+    ...(branchPush && { core: true, tui: true, testPerf: true, testProjects: "all" }),
+    mcpRelayRunners: helperRunners(changed, "mcp-relay"),
+    gitHelperRunners: helperRunners(changed, "git-helper"),
+    nativeAndroid: scope.nativeAndroid && qualification !== "ios",
+    nativeIos: ios,
+    nativeFull,
+    nativeIosUi: ios && explicitQualification,
+    // Mobile releases exercise the host through the foundation and device suites.
+    // The independently shipped server archives have their own release qualification.
+    nativeServerInstall:
+      scope.nativeShared && nativeFull && (!qualification || qualification === "full"),
+  });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

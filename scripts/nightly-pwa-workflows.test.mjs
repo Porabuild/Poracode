@@ -59,6 +59,13 @@ void test("core qualification has an unconditional gate covering every CI job", 
       },
     }).status;
   assert.equal(evaluate(good), 0);
+  const skippedHelpers = { rustHelper: false, mcpRelay: false, gitHelper: false };
+  const skipped = { result: "skipped" };
+  const branchPush = { ...good, rust_helper: skipped, mcp_relay: skipped, git_helper: skipped };
+  assert.equal(evaluate(branchPush, skippedHelpers), 0);
+  for (const result of ["skipped", "failure"]) {
+    assert.equal(evaluate({ ...branchPush, web_build: { result } }, skippedHelpers), 1);
+  }
   for (const name of jobs.ci_gate.needs) {
     for (const result of ["failure", "cancelled", "skipped"]) {
       assert.equal(evaluate({ ...good, [name]: { result } }), 1, `${name}: ${result}`);
@@ -168,7 +175,7 @@ void test("native qualification preserves every existing contract, build, and fo
   const script = /node - <<'NODE'\n([\s\S]*?)\nNODE/u.exec(jobs.native_gate.steps[0].run)?.[1];
   assert.ok(script, "Execute the native aggregate gate against scope fixtures");
   const evaluate = (scope, overrides = {}) => {
-    const { android, ios, shared, full } = scope;
+    const { android, ios, shared, full, iosUi = false, serverInstall = shared && full } = scope;
     const contract = "contract" in scope ? scope.contract : shared;
     const required = {
       changes: true,
@@ -178,9 +185,9 @@ void test("native qualification preserves every existing contract, build, and fo
       android_api37_runtime: android && full,
       ios,
       ios_swift_contracts: ios,
-      ios_ui: ios && full,
+      ios_ui: iosUi,
       native_e2e_foundation: shared,
-      server_install_qualification: shared && full,
+      server_install_qualification: serverInstall,
     };
     const results = Object.fromEntries(
       Object.entries(required).map(([name, needed]) => [
@@ -195,6 +202,8 @@ void test("native qualification preserves every existing contract, build, and fo
         JOB_RESULTS: JSON.stringify(results),
         ANDROID_REQUIRED: String(android),
         IOS_REQUIRED: String(ios),
+        IOS_UI_REQUIRED: String(iosUi),
+        SERVER_INSTALL_REQUIRED: String(serverInstall),
         CONTRACT_REQUIRED: String(contract),
         SHARED_REQUIRED: String(shared),
         FULL_REQUIRED: String(full),
@@ -209,6 +218,7 @@ void test("native qualification preserves every existing contract, build, and fo
     { android: false, ios: false, contract: true, shared: true, full: false },
     { android: true, ios: true, contract: true, shared: true, full: false },
     { android: true, ios: true, contract: true, shared: true, full: true },
+    { android: true, ios: true, contract: true, shared: true, full: true, iosUi: true },
   ]) {
     assert.equal(evaluate(scope), 0, JSON.stringify(scope));
   }
@@ -229,7 +239,25 @@ void test("native qualification preserves every existing contract, build, and fo
   for (const result of ["failure", "cancelled", "skipped"]) {
     assert.equal(evaluate(iosScope, { ios_swift_contracts: result }), 1);
     assert.equal(evaluate(iosScope, { ios: result }), 1);
+    assert.equal(evaluate({ ...iosScope, full: true, iosUi: true }, { ios_ui: result }), 1);
   }
+  assert.equal(evaluate({ ...iosScope, iosUi: "" }), 1);
+  assert.equal(evaluate({ ...iosScope, serverInstall: "" }), 1);
+  const mobile = {
+    android: true,
+    ios: true,
+    shared: true,
+    full: true,
+    iosUi: true,
+    serverInstall: false,
+  };
+  assert.equal(evaluate(mobile), 0);
+  assert.equal(evaluate(mobile, { server_install_qualification: "success" }), 1);
+  assert.equal(
+    evaluate({ ...mobile, serverInstall: true }, { server_install_qualification: "skipped" }),
+    1,
+  );
+  assert.equal(evaluate({ ...iosScope, full: true }, { ios_ui: "success" }), 1);
 });
 
 void test("each portable Swift contract suite is required, isolated, and fails closed", async () => {
