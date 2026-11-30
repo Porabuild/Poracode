@@ -3,28 +3,21 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parse } from "yaml";
 
-const WATCHED_PATHS = [
-  "src/renderer/**",
-  "vitest.browser.config.ts",
-  "patches/**",
-  "bun.lock",
-  ".github/workflows/browser-layout.yml",
-];
-
-void test("the browser layout workflow runs real Chromium outside the required gate", async () => {
+void test("the browser layout check runs real Chromium on every PR and master push", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/browser-layout.yml", import.meta.url), "utf8"),
   );
   assert.equal(workflow.name, "Browser layout tests");
   for (const trigger of ["pull_request", "push"]) {
     assert.ok(workflow.on[trigger], `${trigger} trigger must exist`);
-    for (const path of WATCHED_PATHS) {
-      assert.ok(workflow.on[trigger].paths.includes(path), `${trigger} must watch ${path}`);
-    }
+    assert.equal(workflow.on[trigger].paths, undefined);
+    assert.equal(workflow.on[trigger]["paths-ignore"], undefined);
+    assert.ok(workflow.on[trigger].branches.includes("master"));
   }
 
   const job = workflow.jobs.browser_layout;
   assert.ok(job, "the browser_layout job must exist");
+  assert.equal(job.name, "Browser layout tests");
   const runs = job.steps.map((step) => step.run).filter(Boolean);
   const install = runs.findIndex((run) => run.includes("playwright install --with-deps chromium"));
   const tests = runs.findIndex((run) => run === "bun run test:browser");
