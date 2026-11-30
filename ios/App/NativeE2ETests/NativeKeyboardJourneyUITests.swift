@@ -362,11 +362,19 @@ extension NativeFamilyJourneyUITests {
     XCTAssertTrue(file.waitForExistence(timeout: 5))
     try await typeNativeE2EKey("p", modifiers: .command)
     let threadActions = app.descendants(matching: .any).matching(identifier: "native-e2e.thread.actions").firstMatch
-    try await poll { !file.isHittable && threadActions.isHittable && self.app.staticTexts["Fixture response"].isHittable }
+    // The outgoing Files view can stop being hittable before its navigation
+    // transition has retired its command scope and restored the thread's keys.
+    try await poll { !file.exists && threadActions.isHittable && self.app.staticTexts["Fixture response"].isHittable }
     let gitOperation = "procedure:getGitStatus"
     let gitReadsBeforeShortcut = try await journalCount(hostID: "primary", operationID: gitOperation)
     try await typeNativeE2EKey("g", modifiers: [.command, .shift])
-    XCTAssertTrue(app.buttons["native-e2e.git.panel-menu"].waitForExistence(timeout: 5))
+    let gitOpened = app.buttons["native-e2e.git.panel-menu"].waitForExistence(timeout: 5)
+    if !gitOpened {
+      keyboardProof("git-shortcut-not-opened")
+      let hierarchy = XCTAttachment(string: app.debugDescription)
+      hierarchy.name = "git-shortcut-ui-hierarchy"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+    }
+    XCTAssertTrue(gitOpened)
     try await waitForJournal(hostID: "primary", operationID: gitOperation, count: gitReadsBeforeShortcut + 1)
     keyboardProof("git-opened-with-shortcut")
   }

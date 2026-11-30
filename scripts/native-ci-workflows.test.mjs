@@ -38,6 +38,17 @@ void test("the remote-v3 contract and core lint jobs lock the committed operatio
   assert.match(coreLock.run, /tests\/native-e2e\/vitest\.config\.ts/u);
 });
 
+void test("core lint runs the native supervisor's interruption regressions", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  );
+  const step = workflow.jobs.lint.steps.find(
+    (item) => item.name === "Native test supervisor regressions",
+  );
+  assert.ok(step, "the required lint job must run native supervisor regression tests");
+  assert.match(step.run, /node --test .*scripts\/native-e2e-signals\.test\.mjs/u);
+});
+
 void test("Linux setups recover mirror DNS failures without hiding install errors", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
@@ -1011,14 +1022,17 @@ void test("promote-ios-appstore workflow pins checksum-verified asc CLI and prom
   assert.match(cleanupStep.run, /\.asc/u);
 });
 
-void test("iOS UI mock journey is sharded across fourteen jobs with a single real-peer qualification", async () => {
+void test("iOS UI mock journey is sharded across twenty-eight jobs with a single real-peer qualification", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
   );
   const job = workflow.jobs.ios_ui;
   const shardExpression = "${{ matrix.shard }}/${{ strategy.job-total }}";
   assert.equal(job.strategy["fail-fast"], false);
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: 28 }, (_, index) => index + 1),
+  );
   assert.ok(job.name.endsWith(`(shard ${shardExpression})`));
   assert.equal(job["timeout-minutes"], 60, "the job-level timeout stays unchanged");
 

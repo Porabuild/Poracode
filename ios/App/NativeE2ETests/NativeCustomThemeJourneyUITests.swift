@@ -322,9 +322,21 @@ extension NativeFamilyJourneyUITests {
   private func replaceThemeField(_ field: XCUIElement, with text: String) {
     XCTAssertEqual(field.elementType, .textField)
     XCTAssertTrue(field.waitForExistence(timeout: 10))
-    let old = field.value as? String ?? ""
-    field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
-    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.utf16.count) + text)
+    // A tap can place the caret before the end, leaving a prefix behind.
+    // Recheck the actual value after deleting, as in the pairing-link helper.
+    func remainingText() -> String {
+      let value = field.value as? String ?? ""
+      return value == field.placeholderValue ? "" : value
+    }
+    for _ in 0..<3 {
+      let remaining = remainingText()
+      if remaining.isEmpty { break }
+      field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+      field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.utf16.count))
+    }
+    XCTAssertEqual(remainingText(), "", "The field must be empty before entering the replacement")
+    field.tap()
+    field.typeText(text)
     XCTAssertEqual(field.value as? String, text)
   }
 

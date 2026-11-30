@@ -52,6 +52,14 @@ final class NativeJourneyUITests: XCTestCase {
     app.launch()
 
     _ = try await scenarioAction(["type": "seed-multihost-collision"])
+    // Reset preserves the append-only audit across cases. Scope this journey's
+    // waits and isolation assertions to the operations recorded after it starts.
+    let baseline = try await scenarioState()
+    let priorPrimary = try baseline.host("primary").operationJournal
+    let priorCollision = try baseline.host("collision-b").operationJournal
+    func primaryCount(_ operationID: String, adding count: Int = 1) -> Int {
+      priorPrimary.filter { $0.operationId == operationID }.count + count
+    }
     let primaryPairing = try await pairingURL(hostID: "primary")
     try PairingLinkEntry.enter(primaryPairing, into: app)
     confirmPairingIfNeeded()
@@ -113,7 +121,7 @@ final class NativeJourneyUITests: XCTestCase {
     composer.tap()
     composer.typeText(message)
     app.buttons["native-e2e.send"].tap()
-    try await waitForJournal(hostID: "primary", operationID: "route:thread-send", count: 1)
+    try await waitForJournal(hostID: "primary", operationID: "route:thread-send", count: primaryCount("route:thread-send"))
 
     for fixture in [
       "runtime-live-turn-started", "runtime-live-user-item-started",
@@ -123,12 +131,12 @@ final class NativeJourneyUITests: XCTestCase {
     }
     XCTAssertTrue(app.staticTexts[message].waitForExistence(timeout: 10))
     XCTAssertTrue(app.staticTexts["Native live update"].waitForExistence(timeout: 10))
-    try await waitForJournal(hostID: "primary", operationID: "runtime:content.delta", count: 1)
+    try await waitForJournal(hostID: "primary", operationID: "runtime:content.delta", count: primaryCount("runtime:content.delta"))
 
     let interrupt = app.buttons["native-e2e.interrupt"]
     XCTAssertTrue(interrupt.waitForExistence(timeout: 10))
     interrupt.tap()
-    try await waitForJournal(hostID: "primary", operationID: "route:thread-interrupt", count: 1)
+    try await waitForJournal(hostID: "primary", operationID: "route:thread-interrupt", count: primaryCount("route:thread-interrupt"))
     attachScreenshot("03-live-and-interrupted")
 
     XCUIDevice.shared.press(.home)
@@ -142,11 +150,12 @@ final class NativeJourneyUITests: XCTestCase {
     _ = try await control(path: "/v1/frames/event-thread-state", method: "POST")
     app.activate()
 
-    try await waitForJournal(hostID: "primary", operationID: "ws-server:resync-required", count: 1)
-    try await waitForJournal(hostID: "primary", operationID: "route:shell-snapshot", count: 2)
-    try await waitForJournal(hostID: "primary", operationID: "route:thread-history", count: 2)
+    try await waitForJournal(hostID: "primary", operationID: "ws-server:resync-required", count: primaryCount("ws-server:resync-required"))
+    try await waitForJournal(hostID: "primary", operationID: "route:shell-snapshot", count: primaryCount("route:shell-snapshot", adding: 2))
+    try await waitForJournal(hostID: "primary", operationID: "route:thread-history", count: primaryCount("route:thread-history", adding: 2))
     let primaryAfterRecovery = try await scenarioState().host("primary")
-    let reconnects = primaryAfterRecovery.operationJournal.filter { $0.operationId == "ws:connect" }
+    let reconnects = primaryAfterRecovery.operationJournal.dropFirst(priorPrimary.count)
+      .filter { $0.operationId == "ws:connect" }
     XCTAssertGreaterThanOrEqual(reconnects.count, 2)
     XCTAssertTrue(reconnects.dropFirst().contains { ($0.lastSeenSeq ?? 0) > 0 })
     XCTAssertTrue(app.staticTexts["Fixture response"].waitForExistence(timeout: 10))
@@ -181,16 +190,14 @@ final class NativeJourneyUITests: XCTestCase {
     let primary = try finalState.host("primary")
     let collision = try finalState.host("collision-b")
     XCTAssertEqual(primary.operationJournal.count, beforeSecondPair)
-    XCTAssertEqual(
-      primary.operationJournal.filter { $0.operationId == "route:thread-send" }.count, 1)
-    XCTAssertEqual(
-      primary.operationJournal.filter { $0.operationId == "route:thread-interrupt" }.count, 1)
-    XCTAssertEqual(
-      collision.operationJournal.filter { $0.operationId == "route:token-exchange" }.count, 1)
-    XCTAssertEqual(
-      collision.operationJournal.filter { $0.operationId == "route:shell-snapshot" }.count, 1)
-    XCTAssertEqual(collision.operationJournal.filter { $0.operationId == "ws:connect" }.count, 1)
-    XCTAssertFalse(collision.operationJournal.contains { $0.operationId == "route:thread-send" })
+    let primaryOperations = primary.operationJournal.dropFirst(priorPrimary.count)
+    let collisionOperations = collision.operationJournal.dropFirst(priorCollision.count)
+    XCTAssertEqual(primaryOperations.filter { $0.operationId == "route:thread-send" }.count, 1)
+    XCTAssertEqual(primaryOperations.filter { $0.operationId == "route:thread-interrupt" }.count, 1)
+    XCTAssertEqual(collisionOperations.filter { $0.operationId == "route:token-exchange" }.count, 1)
+    XCTAssertEqual(collisionOperations.filter { $0.operationId == "route:shell-snapshot" }.count, 1)
+    XCTAssertEqual(collisionOperations.filter { $0.operationId == "ws:connect" }.count, 1)
+    XCTAssertFalse(collisionOperations.contains { $0.operationId == "route:thread-send" })
     attachScreenshot("05-second-host-isolated")
     XCTAssertTrue(filterTargetResults.allSatisfy { $0 },
                   "The filter target must accept taps 21 points from its center in every direction")
@@ -201,18 +208,24 @@ final class NativeJourneyUITests: XCTestCase {
     let home = app.buttons["native-e2e.thread.thread-fixture-001"]
     // Whichever appears first within one bound: a loaded runner can present
     // the confirmation after a short fixed wait, leaving it unconfirmed.
-    let deadline = Date().addingTimeInterval(20)
-    while Date() < deadline {
+    func finishIfReady() -> Bool {
       if confirm.exists {
         XCTAssertTrue(["Confirm", "Connect anyway"].contains(confirm.label))
         XCTAssertTrue(app.buttons["Cancel"].exists)
         confirm.tap()
         app.tap()
-        return
+        return true
       }
-      if home.exists { return }
+      return home.exists
+    }
+    let deadline = Date().addingTimeInterval(20)
+    while Date() < deadline {
+      if finishIfReady() { return }
       _ = confirm.waitForExistence(timeout: 0.5)
     }
+    // An XCTest query can outlast its requested timeout on a loaded runner.
+    // Observe any confirmation or Home that appeared during the last query.
+    if finishIfReady() { return }
     XCTFail(
       "Pairing neither asked for confirmation nor reached Home within 20s: "
         + PairingLinkEntry.pendingState(in: app)

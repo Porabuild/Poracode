@@ -3295,10 +3295,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     app.buttons["Rename"].firstMatch.tap()
     let title = app.textFields["native-e2e.thread.rename.title"].firstMatch
     XCTAssertTrue(title.waitForExistence(timeout: 5))
-    title.tap()
-    try await pressNativeE2EShortcut("a", modifiers: .command)
     let draft = "Renamed paired fixture"
-    title.typeText(draft)
+    replaceTextFieldUsingEditMenu(title, with: draft)
     let rename = app.descendants(matching: .any)["native-e2e.thread.rename.submit"].firstMatch
     utilityProof("utility-thread-rename-editing")
     try await assertDraftSurvivesDisplayTransitions("thread-rename", field: title, value: draft, availableAction: rename)
@@ -5952,16 +5950,22 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     // 20s is the measured bound, not a guess: on the loaded CI runner, Home
     // appeared 2.6-12s after the Connect tap on every journey that actually
     // entered a pairing link.
-    let deadline = Date().addingTimeInterval(20)
-    while Date() < deadline {
+    func finishIfReady() -> Bool {
       if confirm.exists {
         confirm.tap()
         app.tap()
-        return
+        return true
       }
-      if homeReady.exists { return }
+      return homeReady.exists
+    }
+    let deadline = Date().addingTimeInterval(20)
+    while Date() < deadline {
+      if finishIfReady() { return }
       _ = confirm.waitForExistence(timeout: 0.5)
     }
+    // XCTest queries can outlast their requested timeout on a loaded runner.
+    // Observe a state that appeared during the final query before failing.
+    if finishIfReady() { return }
     throw FamilyJourneyError.pairingNeverReachedHome(PairingLinkEntry.pendingState(in: app))
   }
 

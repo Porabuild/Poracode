@@ -146,8 +146,13 @@ extension NativeFamilyJourneyUITests {
     let more = app.buttons.matching(NSPredicate(format: "identifier IN %@", [
       "native-e2e.session-menu", "native-e2e.sidebar.more-tools",
     ])).firstMatch
-    if !more.isHittable { app.buttons["native-e2e.sidebar-toggle"].tap() }
-    XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
+    let sidebar = app.buttons["native-e2e.sidebar-toggle"]
+    // The sheet can remain in the hierarchy after Close is tapped. Wait for
+    // dismissal before deciding whether the sidebar needs to be opened.
+    try await poll { !prompt.exists && (more.isHittable || sidebar.isHittable) }
+    if !more.isHittable { sidebar.tap() }
+    try await poll { more.isHittable }
+    more.tap()
     app.buttons["Settings"].tap()
     let models = app.buttons["Models"].firstMatch
     for _ in 0..<4 { if models.isHittable { break }; app.swipeUp() }

@@ -73,7 +73,14 @@ extension NativeFamilyJourneyUITests {
     let tool = app.buttons["native-e2e.tool-details.workflow-fixture-launch"].firstMatch
     if !tool.exists {
       let group = app.buttons["native-e2e.activity-group.workflow-fixture-launch"].firstMatch
-      XCTAssertTrue(group.waitForExistence(timeout: 5)); group.tap()
+      XCTAssertTrue(group.waitForExistence(timeout: 5))
+      // The row may not be rendered yet even when its group is already open.
+      // Toggle only a collapsed group; otherwise tapping would hide its rows.
+      if group.label.hasPrefix("Expand activity") {
+        group.tap()
+      } else {
+        XCTAssertTrue(group.label.hasPrefix("Collapse activity"))
+      }
     }
     let timeline = app.collectionViews["native-e2e.timeline"].firstMatch
     let list = app.buttons["native-e2e.tool-body-list.body:workflow-fixture-launch:0"].firstMatch

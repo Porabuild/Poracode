@@ -512,6 +512,31 @@ void test("six shards are disjoint and exhaustive over the compiled inventory", 
   }
 });
 
+void test("twenty-eight shards split every fourteen-shard workload without losing cases", () => {
+  const inventory = {
+    errors: [],
+    values: [
+      {
+        enabledTests: Array.from({ length: 149 }, (_, index) => ({
+          identifier: `NativeE2ETests/NativeFamilyJourneyUITests/testCase${String(index).padStart(3, "0")}`,
+        })),
+      },
+    ],
+  };
+  const all = parseCompiledTestIdentifiers(inventory);
+  const split = Array.from(
+    { length: 28 },
+    (_, index) => planIosUiShard(inventory, { index: index + 1, count: 28 }).assignedIdentifiers,
+  );
+  const assigned = split.flat();
+  assert.equal(assigned.length, all.length);
+  assert.deepEqual(new Set(assigned), new Set(all));
+  for (let index = 0; index < 14; index += 1) {
+    const previous = planIosUiShard(inventory, { index: index + 1, count: 14 }).assignedIdentifiers;
+    assert.deepEqual(new Set([...split[index], ...split[index + 14]]), new Set(previous));
+  }
+});
+
 void test("shard discovery rejects absent, malformed, error-bearing, and empty inventories", () => {
   const goodValue = {
     enabledTests: [{ identifier: "NativeE2ETests/Class/testA()" }],

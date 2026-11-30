@@ -303,13 +303,44 @@ jobs:
     if: ${{ needs.changes.outputs.ios == 'true' && needs.changes.outputs.full == 'true' }}
     runs-on: macos-26
     timeout-minutes: 60
-    # Full qualification hit the 30m XCTest budget in all six shards at
-    # about 25 cases per job. Fourteen shards leave time to write the results.
+    # A 14-way run spent 28.3 minutes inside one shard's cases before
+    # harness overhead. A 28-way split halves those round-robin workloads;
+    # the 30-minute XCTest budget and the full test inventory stay unchanged.
     # The first shard also builds and runs the single real-peer qualification.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        shard:
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+          ]
     steps:
       - name: Checkout
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6

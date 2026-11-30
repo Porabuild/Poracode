@@ -192,9 +192,11 @@ function main() {
 /** ios-ui entry: signal handlers exist before any child or simulator work. */
 async function runIosUI() {
   let iosUiShutdown = null;
+  let interrupted = false;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
-      if (iosUiShutdown) iosUiShutdown(0);
+      interrupted = true;
+      if (iosUiShutdown) iosUiShutdown(1);
       else process.exit(1);
     });
   }
@@ -203,15 +205,18 @@ async function runIosUI() {
       iosUiShutdown = shutdown;
     },
   });
-  process.exit(0);
+  // A child can finish while shutdown is in flight; interruption is not a pass.
+  process.exit(interrupted ? 1 : 0);
 }
 
 /** android-real entry: signal handlers exist before any child work. */
 async function runAndroidReal() {
   let androidShutdown = null;
+  let interrupted = false;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
-      if (androidShutdown) androidShutdown(0);
+      interrupted = true;
+      if (androidShutdown) androidShutdown(1);
       else process.exit(1);
     });
   }
@@ -220,7 +225,7 @@ async function runAndroidReal() {
       androidShutdown = shutdown;
     },
   });
-  process.exit(0);
+  process.exit(interrupted ? 1 : 0);
 }
 
 // Build/simctl children of the native journeys, so a programmatic shutdown can
