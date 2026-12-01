@@ -196,7 +196,7 @@ function DropdownItemRow({
     >
       {item.icon && (
         <span
-          className={`size-4 shrink-0 ${item.variant === "danger" ? "text-danger" : item.variant === "warning" ? "text-warning" : "text-muted"}`}
+          className={`inline-flex size-4 shrink-0 items-center justify-center ${item.variant === "danger" ? "text-danger" : item.variant === "warning" ? "text-warning" : "text-muted"}`}
         >
           {item.icon}
         </span>
@@ -258,7 +258,11 @@ function ContextMenuEntryRow({
     return (
       <Dropdown.SubmenuTrigger key={entry.id}>
         <Dropdown.Item id={entry.id} textValue={entry.label}>
-          {entry.icon && <span className="size-4 shrink-0 text-muted">{entry.icon}</span>}
+          {entry.icon && (
+            <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted">
+              {entry.icon}
+            </span>
+          )}
           <Label>{entry.label}</Label>
           <Dropdown.SubmenuIndicator />
         </Dropdown.Item>

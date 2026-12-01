@@ -80,6 +80,7 @@ export const NON_ROUTER_PROJECT_PROCEDURES = {
   openExternal: "local-shell: opens a URL in this machine's default browser",
   openExternalNative: "local-shell: opens a URL via this machine's OS shell",
   openMicrophoneSettings: "local-shell: opens this machine's OS settings app",
+  showEmojiPanel: "local-shell: opens this machine's OS emoji picker",
   showNotification: "local-shell: OS notification",
   getHomeScopeLocation: "local-shell: this machine's home directory as the default project parent",
   listLocalPorts: "local-shell: inspects this machine's listening sockets and process owners",

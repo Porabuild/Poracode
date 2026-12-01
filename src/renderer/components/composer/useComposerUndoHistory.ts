@@ -146,6 +146,24 @@ export function useComposerUndoHistory(
     onRestored();
   }
 
+  function canUndo(): boolean {
+    const pendingBefore = pendingBeforeRef.current;
+    const editor = editorRef.current;
+    if (pendingBefore && editor && captureEditorSnapshot(editor).html !== pendingBefore.html) {
+      return true;
+    }
+    return historyRef.current?.canUndo() ?? false;
+  }
+
+  function canRedo(): boolean {
+    const pendingBefore = pendingBeforeRef.current;
+    const editor = editorRef.current;
+    if (pendingBefore && editor && captureEditorSnapshot(editor).html !== pendingBefore.html) {
+      return false;
+    }
+    return historyRef.current?.canRedo() ?? false;
+  }
+
   /**
    * Record a programmatic edit as its own undo step. Pass `external` when the
    * edit also changed state outside the editor, so undo and redo revert and
@@ -234,6 +252,10 @@ export function useComposerUndoHistory(
       dragMoveRef.current = false;
       history(editor).reset(captureEditorSnapshot(editor));
     },
+    /** Whether `apply("undo")` has a previous step to restore. */
+    canUndo,
+    /** Whether `apply("redo")` has a next step to restore. */
+    canRedo,
     /** Step back or forward one edit and restore the editor to match. */
     apply,
   };

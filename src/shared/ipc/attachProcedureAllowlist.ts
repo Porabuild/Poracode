@@ -18,6 +18,7 @@ export const ATTACH_DEVICE_PROCEDURES: ReadonlySet<MainLocalProcedureName> = new
   "setKeybindings",
   "setGlobalShortcutsSuspended",
   "focusWindow",
+  "showEmojiPanel",
   "getUpdateStatus",
   "checkForUpdate",
   "startUpdateDownload",

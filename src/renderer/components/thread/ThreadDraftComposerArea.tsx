@@ -1441,6 +1441,7 @@ export function ThreadDraftComposerArea(props: {
         inputContent={
           <MentionInput
             ref={mentionRef}
+            voiceInputRef={voiceInputRef}
             autoFocus={autoFocus} // eslint-disable-line jsx-a11y/no-autofocus -- caller controls whether this surface should take focus on mount
             compact={props.compact ?? false}
             // The PWA surfaces this draft as the home screen's compact composer

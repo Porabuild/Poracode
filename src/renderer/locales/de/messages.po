@@ -3859,6 +3859,10 @@ msgstr "Sauberer Arbeitsbaum"
 msgid "Cleanup script"
 msgstr "Bereinigungsskript"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Clear"
+msgstr "Leeren"
+
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 msgid "Clear all"
 msgstr "Alle löschen"
@@ -6085,6 +6089,7 @@ msgstr "Delegieren Sie Aufgaben an andere KI-Agenten."
 
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
@@ -7192,6 +7197,10 @@ msgstr "Electron"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Email address"
 msgstr "E-Mail-Adresse"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Emoji"
+msgstr "Emoji"
 
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
@@ -13974,6 +13983,10 @@ msgstr "{label} API-Schlüssel einfügen"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "Fügen Sie hier <0>{0}</0> ein. Zum Kopieren klicken."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Paste as plain text"
+msgstr "Als unformatierten Text einfügen"
+
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Paste Cursor API key"
@@ -15401,6 +15414,10 @@ msgstr "Rot"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Redact notification content"
 msgstr "Benachrichtigungsinhalt verbergen"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Redo"
+msgstr "Wiederholen"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Reduce motion"
@@ -18723,6 +18740,7 @@ msgstr "Starte Tailscale, um HTTPS-Zugriff über MagicDNS zu aktivieren."
 msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
 msgstr "Starten Sie den Composer zusammengeklappt in terminal-nativen Threads. Ein minimierter Composer leitet Browser-Elementauswahlen direkt an das Terminal weiter."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "Spracheingabe starten"
@@ -18893,6 +18911,7 @@ msgstr "Stoppen Sie die laufenden Threads des Projekts, bevor Sie dessen Ordner 
 msgid "Stop the run when this total time is reached."
 msgstr "Die Ausführung beenden, wenn diese Gesamtzeit erreicht ist."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Stop voice input"
 msgstr "Spracheingabe stoppen"
@@ -21674,6 +21693,7 @@ msgstr "Nicht ausgewählte Anbieter und Modelle werden vom automatischen Crossag
 msgid "Undid the last Dream run."
 msgstr "Letzter Dream-Durchlauf rückgängig gemacht."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "Rückgängig"
