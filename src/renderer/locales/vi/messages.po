@@ -3859,6 +3859,10 @@ msgstr "Cây làm việc sạch"
 msgid "Cleanup script"
 msgstr "Tập lệnh dọn dẹp"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Clear"
+msgstr "Xóa hết"
+
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 msgid "Clear all"
 msgstr "Xóa tất cả"
@@ -6081,6 +6085,7 @@ msgstr "Giao việc cho các tác nhân AI khác."
 
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
@@ -7188,6 +7193,10 @@ msgstr "Electron"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Email address"
 msgstr "Địa chỉ email"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Emoji"
+msgstr "Biểu tượng cảm xúc"
 
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
@@ -13966,6 +13975,10 @@ msgstr "Dán khóa API {label}"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "Dán <0>{0}</0> vào đây. Nhấn vào đây để sao chép."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Paste as plain text"
+msgstr "Dán dạng văn bản thuần"
+
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Paste Cursor API key"
@@ -15393,6 +15406,10 @@ msgstr "Đỏ"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Redact notification content"
 msgstr "Ẩn nội dung thông báo"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Redo"
+msgstr "Làm lại"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Reduce motion"
@@ -18714,6 +18731,7 @@ msgstr "Khởi động Tailscale để bật quyền truy cập HTTPS qua MagicD
 msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
 msgstr "Bắt đầu với trình soạn thảo được thu gọn trong các luồng gốc của thiết bị đầu cuối. Một trình soạn thảo đã thu gọn sẽ chuyển các phần tử trình duyệt được chọn thẳng đến thiết bị đầu cuối."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "Bắt đầu nhập bằng giọng nói"
@@ -18884,6 +18902,7 @@ msgstr "Dừng các luồng đang chạy của dự án trước khi thay đổi
 msgid "Stop the run when this total time is reached."
 msgstr "Dừng lượt chạy khi đạt tổng thời gian này."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Stop voice input"
 msgstr "Dừng nhập bằng giọng nói"
@@ -21665,6 +21684,7 @@ msgstr "Nhà cung cấp và mô hình bị bỏ chọn sẽ không được dùn
 msgid "Undid the last Dream run."
 msgstr "Đã hoàn tác lần sắp xếp gần nhất."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "Hoàn tác"

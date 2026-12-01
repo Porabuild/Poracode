@@ -2,14 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dialog, type WebContents } from "electron";
+import { app, dialog, type WebContents } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { createLocalIpcHandlers } from "./localHandlers";
 import { prewarmManagedLoopbackBootstrap } from "../backend/managedLoopbackBootstrapPrewarm";
 
 vi.mock("electron", () => ({
-  app: { getPath: vi.fn<() => string>(() => "/tmp"), isPackaged: false },
+  app: {
+    getPath: vi.fn<() => string>(() => "/tmp"),
+    isPackaged: false,
+    isEmojiPanelSupported: vi.fn<() => boolean>(() => true),
+    showEmojiPanel: vi.fn<() => void>(),
+  },
   clipboard: { write: vi.fn<() => Promise<void>>(async () => {}) },
   ClipboardItem: class ClipboardItem {},
   dialog: {
@@ -198,5 +203,25 @@ describe("browser IPC", () => {
     expect(result).toBe(state);
     expect(manager.snapshotForHost).toHaveBeenCalledTimes(1);
     expect(manager.snapshot).not.toHaveBeenCalled();
+  });
+});
+
+describe("showEmojiPanel", () => {
+  it("opens the native emoji panel when supported by the OS", async () => {
+    vi.mocked(app.isEmojiPanelSupported).mockReturnValueOnce(true);
+    vi.mocked(app.showEmojiPanel).mockClear();
+
+    await handlers.showEmojiPanel({});
+
+    expect(app.showEmojiPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when the OS does not support the emoji panel", async () => {
+    vi.mocked(app.isEmojiPanelSupported).mockReturnValueOnce(false);
+    vi.mocked(app.showEmojiPanel).mockClear();
+
+    await handlers.showEmojiPanel({});
+
+    expect(app.showEmojiPanel).not.toHaveBeenCalled();
   });
 });

@@ -11,7 +11,7 @@
 // `getSharedSettings` is intentionally not served here: settings are
 // server-authoritative and sync over the existing remote owner pull/push path.
 import { join } from "node:path";
-import { BrowserWindow, ipcMain, type WebContents } from "electron";
+import { app, BrowserWindow, ipcMain, type WebContents } from "electron";
 import type { PoracodeChannel } from "@/shared/channel";
 import type { PoracodeDiagnosticTags } from "@/shared/diagnostics/sentryPrivacy";
 import {
@@ -158,6 +158,9 @@ export function registerStandaloneAttachIpc(deps: StandaloneAttachIpcDeps): Auto
         if (mainWindow && !mainWindow.isDestroyed()) showAndFocusWindow(mainWindow);
         return;
       }
+      case "showEmojiPanel":
+        if (app.isEmojiPanelSupported()) app.showEmojiPanel();
+        return;
       case "getUpdateStatus":
         return autoUpdater.getStatus();
       // Real updater actions on the same controller managed uses: check and

@@ -1469,6 +1469,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                     inputContent={
                       <MentionInput
                         ref={mentionRef}
+                        voiceInputRef={voiceInputRef}
                         autoFocus={shouldAutoFocusComposer} // eslint-disable-line jsx-a11y/no-autofocus -- Electron is always desktop; the PWA enables this only for desktop-like input
                         compact
                         disabled={!(showServerComposer || showTerminalComposer)}
