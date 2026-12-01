@@ -50,6 +50,68 @@ final class ProjectWorkspaceRemoteAPITests: XCTestCase {
     }
   }
 
+  func testGitStatusRecoversInterruptedResponsesWithoutReplayingWrites() async throws {
+    let fixture = try ProjectWorkspaceFixtures.load()
+    let read = try XCTUnwrap(fixture.cases.first { $0.procedure == "getGitStatus" })
+    let failures: [ProjectWorkspaceURLProtocol.Response] = [
+      .truncated, .http(status: 502, body: Data("Bad gateway".utf8)),
+      .http(status: 429, body: Data("{}".utf8), retryAfter: "0")
+    ]
+    for failure in failures {
+      ProjectWorkspaceURLProtocol.reset()
+      ProjectWorkspaceURLProtocol.responses = [failure]
+      try ProjectWorkspaceURLProtocol.enqueue(result: read.result)
+      try await invoke(makeClient(), fixtureCase: read)
+      XCTAssertEqual(ProjectWorkspaceURLProtocol.requests.count, 2)
+    }
+    ProjectWorkspaceURLProtocol.reset()
+    ProjectWorkspaceURLProtocol.responses = [.truncated]
+    do {
+      _ = try await write(using: makeClient())
+      XCTFail("Expected the lost write acknowledgement to remain ambiguous")
+    } catch ProjectRemoteMutationError.ambiguousOutcome {
+      XCTAssertEqual(ProjectWorkspaceURLProtocol.requests.count, 1)
+    }
+  }
+
+  func testScheduledReadPausesOtherBackgroundRequestsWhenHostIsBusy() async throws {
+    let endpoint = "https://overload-\(UUID().uuidString).test"
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ProjectWorkspaceURLProtocol.self]
+    let session = URLSession(configuration: configuration)
+    var request = URLRequest(url: URL(string: endpoint + "/api/git/call")!, timeoutInterval: 5)
+    request.httpMethod = "POST"
+    request.httpBody = Data(#"{"procedure":"getGitStatus","payload":{}}"#.utf8)
+    let preparedRequest = request
+    ProjectWorkspaceURLProtocol.responses = [
+      .http(status: 429, body: Data(#"{"error":{"code":"principal_busy","message":"Busy"}}"#.utf8), retryAfter: "1"),
+      .http(status: 200, body: Data("{}".utf8))
+    ]
+    let operation = Task {
+      try await StreamingHTTPBody.performScheduled(
+        session: session, request: preparedRequest, endpoint: endpoint, path: "/api/git/call",
+        maxBytes: 1024, resourceTimeout: 5
+      )
+    }
+    defer { operation.cancel() }
+    var backgroundPaused = false
+    for _ in 0..<100 {
+      if !ProjectWorkspaceURLProtocol.requests.isEmpty {
+        if let lease = RemoteRequestScheduler.shared.tryAcquire(origin: endpoint, priority: .background) {
+          lease.release()
+        } else {
+          backgroundPaused = true
+          break
+        }
+      }
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    XCTAssertTrue(backgroundPaused)
+    let (_, response) = try await operation.value
+    XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+    XCTAssertEqual(ProjectWorkspaceURLProtocol.requests.count, 2)
+  }
+
   func testWriteTransportFailureIsAmbiguousAndNeverRetried() async throws {
     ProjectWorkspaceURLProtocol.responses = [.failure(URLError(.networkConnectionLost))]
 

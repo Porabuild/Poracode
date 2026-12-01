@@ -80,8 +80,9 @@ struct ProjectGitSnapshotFixturePayload: Decodable {
 
 final class ProjectWorkspaceURLProtocol: URLProtocol, @unchecked Sendable {
   enum Response {
-    case http(status: Int, body: Data)
+    case http(status: Int, body: Data, retryAfter: String? = nil)
     case failure(URLError)
+    case truncated
   }
 
   nonisolated(unsafe) private(set) static var requests: [URLRequest] = []
@@ -99,18 +100,25 @@ final class ProjectWorkspaceURLProtocol: URLProtocol, @unchecked Sendable {
       return
     }
     switch Self.responses.removeFirst() {
-    case .http(let status, let body):
+    case .http(let status, let body, let retryAfter):
+      var headers = ["Content-Type": "application/json"]
+      headers["Retry-After"] = retryAfter
       let response = HTTPURLResponse(
         url: request.url!,
         statusCode: status,
         httpVersion: nil,
-        headerFields: ["Content-Type": "application/json"]
+        headerFields: headers
       )!
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       client?.urlProtocol(self, didLoad: body)
       client?.urlProtocolDidFinishLoading(self)
     case .failure(let error):
       client?.urlProtocol(self, didFailWithError: error)
+    case .truncated:
+      let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: Data("{".utf8))
+      client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
     }
   }
 

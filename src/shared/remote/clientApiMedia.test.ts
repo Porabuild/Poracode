@@ -1,8 +1,58 @@
 import { describe, expect, it, vi } from "vitest";
-import { RemoteDesktopClient } from "./client";
+import { RemoteDesktopClient, RemoteRequestScheduler } from "./client";
 import type { RemoteFetch } from "./clientTypes";
 
 describe("media source compatibility", () => {
+  it("distinguishes an admission refusal from a changed environment identity on image reads", async () => {
+    const fetch = vi
+      .fn<RemoteFetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "principal_busy", message: "Busy" } }, { status: 429 }),
+      )
+      .mockResolvedValueOnce(new Response(new Uint8Array([1, 2])))
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { code: "environment_identity_changed", message: "Owner changed" } },
+          { status: 502 },
+        ),
+      );
+    const client = new RemoteDesktopClient("https://host.test", "token", fetch);
+    const read = () =>
+      client.fetchTicketedImageBytes(
+        "/api/files/image?path=%2Ffixture.png",
+        new AbortController().signal,
+      );
+    await expect(read()).resolves.toMatchObject({ bytes: new Uint8Array([1, 2]) });
+    await expect(read()).rejects.toMatchObject({
+      status: 502,
+      code: "environment_identity_changed",
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("bounds a stalled byte read and releases its slot without issuing a second request", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn<RemoteFetch>(() => new Promise<Response>(() => {}));
+      const requestScheduler = new RemoteRequestScheduler();
+      const client = new RemoteDesktopClient("https://host.test", "token", fetch, {
+        requestTimeoutMs: 50,
+        requestScheduler,
+      });
+      const read = client
+        .fetchTicketedImageBytes(
+          "/api/files/image?path=%2Ffixture.png",
+          new AbortController().signal,
+        )
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(50);
+      await expect(read).resolves.toMatchObject({ code: "timeout" });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      expect(requestScheduler.stats("https://host.test").activeBackground).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("keeps image-action reads bound to the issuing origin/path and TLS pin", async () => {
     const fetchImpl = vi.fn<RemoteFetch>(async () => new Response(new Uint8Array([1, 2])));
     const pin = "a".repeat(64);

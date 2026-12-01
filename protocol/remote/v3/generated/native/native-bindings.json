@@ -18,7 +18,7 @@
  },
  "doNotEdit": "GENERATED FILE. Do not edit by hand. Run `pnpm protocol:remote:v3:generate`.",
  "formatVersion": 5,
- "generatorVersion": 7,
+ "generatorVersion": 8,
  "languages": {
   "kotlin": {
    "files": [
@@ -35,10 +35,10 @@
      "sha256": "sha256:7c568fdb3728225aa4521c094a77597c401f1234c914a268a2410eecf0e12d37"
     },
     {
-     "bytes": 78991,
-     "lines": 373,
+     "bytes": 80658,
+     "lines": 374,
      "path": "kotlin/Metadata_92092375.kt",
-     "sha256": "sha256:ccf64e92d616d7656a41bbbbf8b015be477e2d5e0a107626205fbcab7b010c18"
+     "sha256": "sha256:88b7c62bce623d851e4531df9ce67361c84e57479fc8c1a6c7641c1ae76031ea"
     },
     {
      "bytes": 33781,
@@ -930,8 +930,8 @@
     }
    ],
    "languageVersion": "2.4",
-   "lines": 35935,
-   "treeHash": "sha256:13e2b0ff77915e4a75569d72a90cf0ac6c9ce89c8a78d0fc5e1fcfcd138232a8"
+   "lines": 35936,
+   "treeHash": "sha256:9a44a222c19574d4e70a3abf7a7b70710b4b4d539696e1ffe93b01f037cd4dcd"
   },
   "swift": {
    "files": [
@@ -948,10 +948,10 @@
      "sha256": "sha256:c2989a3f97c8f971b15664830846a78b4a04c516d2962560daa6c08c628644f0"
     },
     {
-     "bytes": 95521,
-     "lines": 368,
+     "bytes": 97200,
+     "lines": 369,
      "path": "swift/Metadata_92092375.swift",
-     "sha256": "sha256:b6ce6856d4c3b01ff40803b7ce9cc43588b860bbc51b1ea29545361bd777722d"
+     "sha256": "sha256:941b8914a35c452fbe39c0c185d91cf98c9d08dc95389f268fe4bfff91cd5fab"
     },
     {
      "bytes": 38901,
@@ -2011,14 +2011,14 @@
     }
    ],
    "languageVersion": "6",
-   "lines": 41895,
-   "treeHash": "sha256:67465b8a26d6e8f398788f2fe2b457510bf9f65c985df60a18a84715172ec22d"
+   "lines": 41896,
+   "treeHash": "sha256:449da5e6cd6b038a8d170d7566ff35bbddb6ae382226c1377522d307ca06587b"
   }
  },
  "manifestHash": "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec",
- "outputHash": "sha256:8e67e5a031e1d0a65d5d6994f815a0886d2a2597ee815340985bf5c49b5879bb",
+ "outputHash": "sha256:3d1def8707aa5e62bed18c09bd15e9aca30989cae424140c680ed3374027133a",
  "protocolVersion": 15,
- "sourceHash": "sha256:40e3e23b615aab32b9f263cd1ebab1802fb3d8d5650c51f60b8e36e0ef0eeccd",
+ "sourceHash": "sha256:8a553404b346e36dbe7aff866d3fff40640d49b2b55098ab526778b5e5ee55e7",
  "stateMachines": [
   {
    "id": "pairing",

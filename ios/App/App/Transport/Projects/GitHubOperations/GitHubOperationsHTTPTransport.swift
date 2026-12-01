@@ -29,20 +29,10 @@ actor GitHubOperationsHTTPTransport: GitHubOperationsRemoteAPI, ForgeReviewRemot
     self.authorization = environmentAuthority
     #if !SWIFT_PACKAGE
       let apiSession = session ?? RemoteURLSessions.makeAPISession(requestTimeout: timeout)
-      let origin = RemoteRequestClassification.originKey(for: endpoint.absoluteString)
       self.loader = { request in
-        let priority = RemoteRequestClassification.classifyPriority(
-          method: request.httpMethod ?? "POST",
-          path: request.url?.path ?? GitHubOperationsRemoteV3Contract.procedurePath,
-          jsonBody: request.httpBody
-        )
-        let lease = try await RemoteRequestScheduler.shared.acquire(origin: origin, priority: priority)
-        defer { lease.release() }
-        return try await StreamingHTTPBody.perform(
-          session: apiSession,
-          request: request,
-          maxBytes: maximumResponseBytes,
-          resourceTimeout: timeout
+        return try await StreamingHTTPBody.performScheduled(
+          session: apiSession, request: request, endpoint: endpoint.absoluteString,
+          path: GitHubOperationsRemoteV3Contract.procedurePath, maxBytes: maximumResponseBytes, resourceTimeout: timeout
         )
       }
     #else

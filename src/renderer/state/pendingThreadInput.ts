@@ -11,7 +11,7 @@ interface PendingInput {
   canonicalMessageSeen?: boolean;
   item?: RuntimeChatItem;
 }
-const pendingInputs = new Map<string, Set<PendingInput>>();
+const pendingInputs = new Map<string, { threadBeforeSubmit: Thread; inputs: Set<PendingInput> }>();
 
 interface PendingProviderSwitch {
   readonly fromAgentKind: string;
@@ -36,15 +36,21 @@ export function hasPendingThreadInput(threadId: string): boolean {
   return pendingInputs.has(threadId);
 }
 
-export function retainPendingThreadInput(threadId: string): () => void {
+/** Only the last unconfirmed input can restore the state before this group of sends. */
+export function retainPendingThreadInput(thread: Thread): () => Thread | undefined {
   const token: PendingInput = {};
-  const inputs = pendingInputs.get(threadId) ?? new Set<PendingInput>();
-  inputs.add(token);
-  pendingInputs.set(threadId, inputs);
+  const group = pendingInputs.get(thread.id) ?? {
+    threadBeforeSubmit: thread,
+    inputs: new Set<PendingInput>(),
+  };
+  group.inputs.add(token);
+  pendingInputs.set(thread.id, group);
   return () => {
-    if (pendingInputs.get(threadId) !== inputs) return;
-    inputs.delete(token);
-    if (inputs.size === 0) pendingInputs.delete(threadId);
+    if (pendingInputs.get(thread.id) !== group) return;
+    group.inputs.delete(token);
+    if (group.inputs.size > 0) return;
+    pendingInputs.delete(thread.id);
+    return group.threadBeforeSubmit;
   };
 }
 
@@ -91,7 +97,7 @@ export function isPendingProviderSwitchStaleRow(
 }
 
 export function notePendingThreadInputMessage(threadId: string, userMessageItemId: string): void {
-  for (const input of pendingInputs.get(threadId) ?? []) {
+  for (const input of pendingInputs.get(threadId)?.inputs ?? []) {
     input.userMessageItemId ??= userMessageItemId;
   }
 }
@@ -102,7 +108,7 @@ export function retainPendingThreadInputItems(
   itemsById: Readonly<Record<string, RuntimeChatItem>> | undefined,
 ): void {
   if (!itemsById) return;
-  for (const input of pendingInputs.get(threadId) ?? []) {
+  for (const input of pendingInputs.get(threadId)?.inputs ?? []) {
     if (!input.userMessageItemId) continue;
     const item = itemsById[input.userMessageItemId];
     if (item) input.item = item;
@@ -114,7 +120,7 @@ export function pendingThreadInputItems(
   threadId: string,
   itemsById: Readonly<Record<string, RuntimeChatItem>> | undefined,
 ): RuntimeChatItem[] {
-  const inputs = pendingInputs.get(threadId);
+  const inputs = pendingInputs.get(threadId)?.inputs;
   if (!inputs) return [];
   const items: RuntimeChatItem[] = [];
   for (const input of inputs) {
@@ -132,7 +138,7 @@ export function notePendingThreadInputCanonicalEvents(
   threadId: string,
   events: readonly RuntimeEvent[],
 ): void {
-  const inputs = pendingInputs.get(threadId);
+  const inputs = pendingInputs.get(threadId)?.inputs;
   if (!inputs) return;
   for (const event of events) {
     if (event.type !== "item.started" || event.itemType !== "user_message") continue;
@@ -163,7 +169,7 @@ export function carryPendingThreadInput(
     return incoming;
   }
   if (resident.presentationMode !== "gui") return incoming;
-  const inputs = pendingInputs.get(resident.id);
+  const inputs = pendingInputs.get(resident.id)?.inputs;
   const hostConfirmedOrTerminal =
     incoming.status === "working" ||
     incoming.status === "needs_approval" ||

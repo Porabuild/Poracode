@@ -83,7 +83,7 @@ describe("remote v3 generator", () => {
       expect(ir.doNotEdit).toMatch(/Do not edit/i);
       expect(ir.protocolVersion).toBe(15);
       expect(ir.bindingFormatVersion).toBe(2);
-      expect(ir.generatorVersion).toBe(7);
+      expect(ir.generatorVersion).toBe(8);
       expect(ir.sourceHash).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(ir.manifestHash).toMatch(/^sha256:[a-f0-9]{64}$/);
       expect(ir.inventory.routes).toBe(128);

@@ -103,23 +103,9 @@ final class PortForwardingURLSessionHTTPClient: PortForwardingHTTPExecuting, @un
     let response: URLResponse
     do {
       #if !SWIFT_PACKAGE
-        let origin = RemoteRequestClassification.originKey(for: endpoint)
-        let priority = RemoteRequestClassification.classifyPriority(
-          method: metadata.method,
-          path: metadata.path,
-          jsonBody: request.body
-        )
-        let lease = try await RemoteRequestScheduler.shared.acquire(
-          origin: origin,
-          priority: priority
-        )
-        defer { lease.release() }
-        (data, response) = try await StreamingHTTPBody.perform(
-          session: session,
-          request: value,
-          maxBytes: maximumResponseBytes,
-          resourceTimeout: timeout,
-          retryableSafeRead: metadata.method.uppercased() == "GET"
+        (data, response) = try await StreamingHTTPBody.performScheduled(
+          session: session, request: value, endpoint: endpoint, path: metadata.path,
+          maxBytes: maximumResponseBytes, resourceTimeout: timeout
         )
       #else
         (data, response) = try await PortForwardingStreamingBody.perform(

@@ -87,6 +87,7 @@ function procedureIr(procedure: (typeof REMOTE_CONTRACT_REGISTRY.procedures)[num
     scope: procedure.scope,
     owner: procedure.owner,
     ...(procedure.timeout ? { timeout: procedure.timeout } : {}),
+    ...(procedure.retryableRead ? { retryableRead: true } : {}),
     request: zodToJsonSchema(procedure.requestSchema, "input"),
     result: {
       kind: procedure.resultKind,
