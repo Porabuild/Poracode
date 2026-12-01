@@ -5423,7 +5423,8 @@ html[data-app-unfocused] .poracode-provider-icon--finished {
   background: transparent;
 }
 
-.poracode-project-control {
+.poracode-project-control,
+.poracode-presentation-toggle {
   display: inline-flex;
   height: 1.5rem;
   min-width: 0;
@@ -5435,6 +5436,18 @@ html[data-app-unfocused] .poracode-provider-icon--finished {
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: -0.025em;
+}
+
+/* Phone layouts replace the wide Chat | CLI tabs with one compact current-mode
+   toggle on the same type/icon rhythm as the adjacent project controls. The
+   compact tap floor sets every button to 44px; this control stays one control
+   line tall because its row already owns the touch target. */
+html[data-compact-layout] [data-slot="button"].poracode-presentation-toggle {
+  height: 1.5rem;
+  min-height: 1.5rem;
+  padding-inline: 0.5rem;
+  border-radius: 0.5rem;
+  background: color-mix(in oklab, var(--foreground) 6%, transparent);
 }
 
 .poracode-composer-menu {
@@ -8081,7 +8094,9 @@ html[data-compact-layout]
 .m-compose-dock:is(:not([data-expanded]), [data-compact-content])
   .m-compose-bubble
   .poracode-composer-shell
-  > :not([data-composer-input-anchor]):not(.poracode-composer-toolbar) {
+  > :not([data-composer-input-anchor]):not(.poracode-composer-toolbar):not(
+    .poracode-composer-collapsed-add
+  ) {
   display: none;
 }
 
@@ -8249,6 +8264,48 @@ html[data-compact-layout][data-touch-device]
   padding: 0;
 }
 
+/* Compact launcher pill: a leading + opens the add menu without expanding the
+   composer. It sits above the tap overlay (z-index 3) and the shell rule that
+   trims collapsed chrome keeps it visible. */
+.poracode-composer-collapsed-add {
+  display: none;
+}
+
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .m-compose-bubble
+  .poracode-composer-shell
+  > .poracode-composer-collapsed-add {
+  position: absolute;
+  bottom: 0.3125rem;
+  left: 0.3125rem;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html[data-compact-layout] .poracode-composer-collapsed-add [data-slot="button"] {
+  width: 2rem;
+  min-width: 2rem;
+  height: 2rem;
+  min-height: 2rem;
+  flex: 0 0 auto;
+  padding: 0;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--foreground) 8%, transparent);
+}
+
+/* Leave room for the + at the pill's leading edge in both launchers. */
+html[data-compact-layout]
+  :is(.m-compose-dock, .m-thread-compose-dock):is(:not([data-expanded]), [data-compact-content])
+  .m-compose-bubble
+  .poracode-composer-shell
+  .poracode-mention-input {
+  padding-left: calc(0.3125rem + 2rem + 0.5rem);
+}
+
 .m-thread-list {
   display: flex;
   flex-direction: column;
@@ -8310,10 +8367,14 @@ html[data-compact-layout] .poracode-composer-shell {
    as every other floating control: --m-glass-surface (with the per-platform
    --m-glass-alpha) drives both the shell here and the .m-compose-bubble around
    it, so one transparency knob covers every surface while the backdrop blur
-   still lets messages scroll visibly beneath. Expanded keeps a solid surface. */
+   still lets messages scroll visibly beneath. Expanded keeps a solid surface.
+   The backdrop blur makes this shell a stacking context, so raise it over the
+   bubble's collapsed tap overlay: the launcher + and pinned send must stay
+   tappable, while every other tap still bubbles to the overlay's expand. */
 html[data-compact-layout]
   .m-thread-compose-dock:is(:not([data-expanded]), [data-compact-content])
   .poracode-composer-shell {
+  z-index: 3;
   border-color: var(--m-glass-border);
   border-radius: var(--m-floating-control-radius);
   background: var(--m-glass-surface);
@@ -8710,7 +8771,7 @@ html[data-compact-layout]
   .m-compose-bubble:has(.m-compose-summary)
   .m-compose-summary {
   right: calc(var(--m-floating-control-height) + 0.75rem);
-  left: 0.75rem;
+  left: calc(0.3125rem + 2rem + 0.5rem);
   justify-content: flex-start;
 }
 
@@ -8750,10 +8811,33 @@ html[data-compact-layout]
   animation: m-thread-toolbar-enter 0.2s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-/* The home composer sits on a larger, darker surface while the composer card
-   inside keeps its established fill and geometry. */
+/* The expanded home composer floats as an elevated card over the dimmed thread
+   list: dark uses the raised composer surface (borderless with a quiet top
+   highlight and depth shadow instead of the pure-black page canvas), light uses
+   the bright panel surface with a soft hairline, and the nested composer card
+   steps cleanly off either wrapper via the translucent --field-background wash. */
 html[data-compact-layout] .m-compose-dock[data-expanded]:not([data-collapsing]) .m-compose-bubble {
-  background: var(--content-background);
+  border-color: transparent;
+  background: var(--composer-surface, var(--sidebar-background, var(--background)));
+  box-shadow:
+    inset 0 1px 0 color-mix(in oklab, var(--foreground) 6%, transparent),
+    0 18px 44px rgb(0 0 0 / 0.56),
+    0 4px 12px rgb(0 0 0 / 0.36);
+}
+
+html[data-compact-layout][data-theme="light"]
+  .m-compose-dock[data-expanded]:not([data-collapsing])
+  .m-compose-bubble {
+  background: var(--surface);
+  box-shadow:
+    0 14px 36px rgb(15 23 42 / 0.12),
+    0 2px 8px rgb(15 23 42 / 0.06);
+}
+
+html[data-compact-layout][data-theme="light"]
+  .m-compose-dock[data-expanded]:not([data-collapsing])
+  .m-compose-bubble:not([data-height-animating]) {
+  border-color: color-mix(in oklab, var(--foreground) 8%, transparent);
 }
 
 html[data-compact-layout]
@@ -8769,46 +8853,60 @@ html[data-compact-layout]
   .poracode-composer-shell {
   border: 1px solid var(--hairline-soft);
   border-radius: var(--content-surface-radius);
-  background: var(--composer-surface);
+  background: var(--field-background);
 }
 
 /* The phone-wide 44px Button floor is right for standalone actions, but it
-   makes the composer's + / send actions spill outside the shared 2.25rem
-   toolbar row. Keep every control on the composer's own compact grid. */
-html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
-  .poracode-composer-toolbar
-  [data-slot="button"] {
-  min-height: 2.25rem;
+   breaks horizontal fit and alignment inside the compact composer toolbar.
+   Keep every control on a uniform 2rem (32px) compact grid so all controls,
+   the leading + circle, voice, and send align and fit on one row. */
+html[data-compact-layout] .poracode-composer-toolbar {
+  align-items: center;
+  gap: 0.375rem;
+}
+
+html[data-compact-layout] .poracode-composer-toolbar--compact {
+  padding: 0.125rem 0.5rem 0.5rem;
+}
+
+html[data-compact-layout] .poracode-composer-toolbar > .flex.shrink-0 {
+  align-items: center;
 }
 
 html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
   .poracode-composer-toolbar
-  [data-slot="button"].button--icon-only {
-  min-width: 2.25rem;
+  :is([data-slot="button"], .poracode-composer-toggle) {
+  height: 2rem;
+  min-height: 2rem;
 }
 
 html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
+  .poracode-composer-toolbar
+  :is(.poracode-composer-menu, .poracode-composer-toggle, .poracode-composer-static) {
+  min-width: 2rem;
+  padding-inline: 0.5rem;
+}
+
+html[data-compact-layout] .poracode-composer-toolbar [data-slot="button"].button--icon-only {
+  width: 2rem;
+  min-width: 2rem;
+  padding: 0;
+}
+
+html[data-compact-layout]
   .poracode-composer-toolbar
   [data-slot="button"]:is(.poracode-composer-add-menu, .poracode-composer-send) {
   width: 2rem;
   min-width: 2rem;
-  max-width: 2rem;
   height: 2rem;
   min-height: 2rem;
-  max-height: 2rem;
-  flex: 0 0 2rem;
+  flex: 0 0 auto;
   padding: 0;
   aspect-ratio: 1;
   border-radius: 9999px;
 }
 
-html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
-  .poracode-composer-toolbar
-  .poracode-composer-add-menu {
+html[data-compact-layout] .poracode-composer-toolbar .poracode-composer-add-menu {
   background: color-mix(in oklab, var(--foreground) 8%, transparent);
 }
 
@@ -8818,10 +8916,10 @@ html[data-compact-layout] .poracode-mobile-overflow-source {
 
 html[data-compact-layout] .poracode-mobile-overflow-trigger {
   display: none;
-  width: 2.25rem;
-  min-width: 2.25rem;
-  height: 2.25rem;
-  min-height: 2.25rem;
+  width: 2rem;
+  min-width: 2rem;
+  height: 2rem;
+  min-height: 2rem;
   padding: 0;
 }
 
@@ -8869,30 +8967,12 @@ html[data-compact-layout] .poracode-pr-author {
   display: none;
 }
 
-/* Model and effort are the two parameters that need to remain legible on a
-   phone. Preserve their text even when the desktop wrap probe collapses lower
-   priority labels; the effort's signal icon is redundant once its value is
-   written out. */
-html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
-  .poracode-composer-model-control
-  > .poracode-composer-label-hideable {
-  display: flex;
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
-  .poracode-composer-effort-control
-  > .poracode-composer-label-hideable {
-  display: inline;
-}
-
-html[data-compact-layout]
-  .m-thread-compose-dock[data-expanded]
-  .poracode-composer-effort-control
-  > .poracode-composer-effort-icon {
-  display: none;
-}
+/* The compact toolbar keeps every control reachable over keeping every label
+   written out. At 375px and wider the wrap probe still leaves the model name
+   visible; on narrower phones the model and effort labels follow their normal
+   collapse tiers so the launcher +, permission, voice, and send controls all
+   keep their 32px targets instead of shrinking or disappearing. The selected
+   model stays readable in the collapsed summary and in the model picker. */
 
 /* Inside the floating thread bubble, the bubble owns the card chrome just like
    the home composer. Keep the reused desktop composer as content only. */

@@ -1960,6 +1960,7 @@ export function ThreadDraftView(props: {
                 presentationMode={presentationMode}
                 supportsTerminal={supportsTerminalMode}
                 supportsGui={supportsGuiMode}
+                compact={compactLayout}
                 onChange={handlePresentationChange}
               />
             </div>

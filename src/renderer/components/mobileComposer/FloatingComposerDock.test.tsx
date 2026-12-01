@@ -264,6 +264,69 @@ describe("FloatingComposerDock", () => {
     expect(document.querySelector(".m-compose-dock")).not.toHaveAttribute("data-expanded");
   });
 
+  it("keeps the collapsed dock closed while using the add menu and its portaled sheet", () => {
+    const onAdd = vi.fn<() => void>();
+    const onPick = vi.fn<() => void>();
+    render(
+      <FloatingComposerDock
+        keyboardKey="thread-1"
+        scrimLabel="Close composer"
+        collapsedTapLabel="Open composer"
+      >
+        <div data-composer-input-anchor="">
+          <div
+            role="textbox"
+            aria-label="Composer input"
+            contentEditable
+            suppressContentEditableWarning
+          />
+        </div>
+        <div className="poracode-composer-collapsed-add">
+          <button type="button" className="poracode-composer-add-menu" onClick={onAdd}>
+            Add
+          </button>
+        </div>
+        {createPortal(
+          <div className="m-sheet" role="dialog" aria-label="Add to composer">
+            <button type="button" onClick={onPick}>
+              Choose file
+            </button>
+          </div>,
+          document.body,
+        )}
+      </FloatingComposerDock>,
+    );
+
+    const dock = document.querySelector(".m-compose-dock");
+    const add = screen.getByRole("button", { name: "Add" });
+    const addPointerDown = createEvent.pointerDown(add, {
+      cancelable: true,
+      pointerType: "touch",
+    });
+    fireEvent(add, addPointerDown);
+    act(() => add.focus());
+    fireEvent.click(add);
+
+    expect(addPointerDown.defaultPrevented).toBe(false);
+    expect(onAdd).toHaveBeenCalledOnce();
+    expect(dock).not.toHaveAttribute("data-expanded");
+    expect(scrollLockMock.focusWithoutScroll).not.toHaveBeenCalled();
+
+    const pick = screen.getByRole("button", { name: "Choose file" });
+    const pickPointerDown = createEvent.pointerDown(pick, {
+      cancelable: true,
+      pointerType: "touch",
+    });
+    fireEvent(pick, pickPointerDown);
+    act(() => pick.focus());
+    fireEvent.click(pick);
+
+    expect(pickPointerDown.defaultPrevented).toBe(false);
+    expect(onPick).toHaveBeenCalledOnce();
+    expect(document.querySelector(".m-compose-dock")).not.toHaveAttribute("data-expanded");
+    expect(scrollLockMock.focusWithoutScroll).not.toHaveBeenCalled();
+  });
+
   it("reports composer focus before focusing the editor on guarded first focus", () => {
     // React Aria 3.53 installs a test-only window.visualViewport polyfill
     // on module load. Its presence is the hook's "real mobile browser"

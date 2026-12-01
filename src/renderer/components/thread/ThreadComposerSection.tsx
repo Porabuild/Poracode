@@ -1250,9 +1250,10 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             keyboardKey={thread.id}
             scrimLabel={t`Collapse composer`}
             collapsedTapLabel={resumeUnavailableMessage ?? t`Send a message...`}
-            // The collapsed pill pins its send slot only for typed prompts; the
-            // resume button needs the same pinned slot on an empty one.
-            inputHasContent={hasContent || canResume}
+            // The collapsed pill pins its send slot for typed prompts and
+            // attachments picked from its leading +, and the resume button
+            // needs the same pinned slot on an empty composer.
+            inputHasContent={hasContent || canResume || attachments.attachments.length > 0}
             working={canInterruptStructuredTurn}
             expansionLocked={activeRuntimeRequest !== undefined}
             onDockHeightChange={(height, dock) => {
@@ -1725,7 +1726,13 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
                           />
                         );
                       return isCliThread || compactLayout
-                        ? { leadingControls: renderExtras, afterControls: renderVoiceInput }
+                        ? {
+                            leadingControls: renderExtras,
+                            // Phone launcher: keep the + on the collapsed pill
+                            // so media can be attached without expanding first.
+                            ...(compactLayout ? { collapsedLeadingAction: addMenu } : {}),
+                            afterControls: renderVoiceInput,
+                          }
                         : {
                             afterControls: (
                               <ComposerAfterControls

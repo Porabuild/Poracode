@@ -145,46 +145,66 @@ export function HookInstallProposal(props: {
   );
 }
 
-export function DraftComposerAfterControls(props: {
+export interface DraftComposerAddMenuProps {
   planControl?: Extract<ComposerControl, { kind: "toggle" }> | undefined;
   mcpServers: readonly ComposerMcpMenuItem[];
   customMcpServers: readonly ComposerCustomMcpItem[];
   pluginLabels: Readonly<Record<string, string>>;
   onPickFiles: () => void;
-  showVoiceInputButton: boolean;
-  isDisabled: boolean;
   readOnlyMcp?: boolean;
   experiment?: {
     enabled: boolean;
     disabled: boolean;
     onToggle: (next: boolean) => void;
   };
-  mentionRef: RefObject<MentionInputHandle | null>;
-  voiceInputRef: RefObject<VoiceInputHandle | null>;
   computerUse: {
     enabled: boolean;
     visible: boolean;
     onToggle: (next: boolean) => void;
   };
-}) {
+}
+
+export function DraftComposerAddMenu(props: DraftComposerAddMenuProps) {
+  return (
+    <ComposerAddMenu
+      planControl={props.planControl}
+      mcpServers={props.mcpServers}
+      customMcpServers={props.customMcpServers}
+      onManageMcpServers={openMcpServersSettings}
+      pluginLabels={props.pluginLabels}
+      {...(props.readOnlyMcp
+        ? {
+            readOnly: true,
+            readOnlyCaption: <Trans>Change servers in provider settings</Trans>,
+          }
+        : {})}
+      showFileOption
+      onPickFiles={props.onPickFiles}
+      computerUse={props.computerUse}
+      {...(props.experiment ? { experiment: props.experiment } : {})}
+    />
+  );
+}
+
+export function DraftComposerAfterControls(
+  props: DraftComposerAddMenuProps & {
+    showVoiceInputButton: boolean;
+    isDisabled: boolean;
+    mentionRef: RefObject<MentionInputHandle | null>;
+    voiceInputRef: RefObject<VoiceInputHandle | null>;
+  },
+) {
   return (
     <>
-      <ComposerAddMenu
+      <DraftComposerAddMenu
         planControl={props.planControl}
         mcpServers={props.mcpServers}
         customMcpServers={props.customMcpServers}
-        onManageMcpServers={openMcpServersSettings}
         pluginLabels={props.pluginLabels}
-        {...(props.readOnlyMcp
-          ? {
-              readOnly: true,
-              readOnlyCaption: <Trans>Change servers in provider settings</Trans>,
-            }
-          : {})}
-        showFileOption
         onPickFiles={props.onPickFiles}
-        computerUse={props.computerUse}
+        {...(props.readOnlyMcp ? { readOnlyMcp: true } : {})}
         {...(props.experiment ? { experiment: props.experiment } : {})}
+        computerUse={props.computerUse}
       />
       <ComposerVoiceInput
         show={props.showVoiceInputButton}

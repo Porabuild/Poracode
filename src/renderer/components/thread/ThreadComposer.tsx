@@ -298,6 +298,12 @@ export function ThreadComposer(props: {
   onStop?: (() => void) | undefined;
   controls: ComposerControl[];
   leadingControls?: ReactNode | ((wrapLevel: number) => ReactNode);
+  /**
+   * Compact dock only: the action leading the collapsed pill. Rendered beside
+   * the shell so it can sit outside the collapsed-input tap overlay; the mobile
+   * styles hide it whenever the composer is expanded.
+   */
+  collapsedLeadingAction?: ReactNode;
   afterControls?: ReactNode | ((wrapLevel: number) => ReactNode);
   toolbarLayoutKey?: string;
   /** Render only the composer toolbar (no prompt shell). Used by utility settings surfaces. */
@@ -331,6 +337,7 @@ export function ThreadComposer(props: {
     onStop,
     controls,
     leadingControls,
+    collapsedLeadingAction,
     afterControls,
     toolbarLayoutKey,
     toolbarOnly = false,
@@ -352,11 +359,16 @@ export function ThreadComposer(props: {
     [],
   );
   const mobileComposer = compact && isCompactClientSurface();
-  const mobileOverflowControls = mobileComposer
+  const mobileOverflowCandidates = mobileComposer
     ? controls
         .map((control, index) => ({ control, index }))
         .filter(({ control }) => shouldMoveComposerControlToMobileOverflow(control))
     : [];
+  // Only fold controls into the overflow sheet when 2+ controls collapse into
+  // one trigger; replacing a single icon button with "..." saves no space.
+  const mobileOverflowControls =
+    mobileOverflowCandidates.length > 1 ? mobileOverflowCandidates : [];
+  const hasMobileOverflow = mobileOverflowControls.length > 0;
   const probeContentCacheRef = useRef<{ key: string; content: ReactNode } | undefined>(undefined);
   const derivedToolbarLayoutKey = controls
     .map((control) => {
@@ -770,7 +782,7 @@ export function ThreadComposer(props: {
   const renderControlsList = (targetWrapLevel: number, forceShowLabels = false) =>
     controls.map((control, index) => {
       const rendered = renderControlItem(control, index, targetWrapLevel, forceShowLabels);
-      return mobileComposer && shouldMoveComposerControlToMobileOverflow(control) ? (
+      return hasMobileOverflow && shouldMoveComposerControlToMobileOverflow(control) ? (
         <div key={`mobile-overflow-source-${index}`} className="poracode-mobile-overflow-source">
           {rendered}
         </div>
@@ -815,12 +827,14 @@ export function ThreadComposer(props: {
 
   const renderProbeControlsList = (targetWrapLevel: number, forceShowLabels = false) => {
     const rendered = controls.flatMap((control, index) =>
-      mobileComposer && targetWrapLevel >= 3 && shouldMoveComposerControlToMobileOverflow(control)
+      hasMobileOverflow &&
+      targetWrapLevel >= 3 &&
+      shouldMoveComposerControlToMobileOverflow(control)
         ? []
         : [renderProbeControlItem(control, index, targetWrapLevel, forceShowLabels)],
     );
-    if (mobileComposer && targetWrapLevel >= 3 && mobileOverflowControls.length > 0) {
-      rendered.push(<div key="probe-mobile-overflow" className="size-9 shrink-0" />);
+    if (hasMobileOverflow && targetWrapLevel >= 3) {
+      rendered.push(<div key="probe-mobile-overflow" className="size-8 shrink-0" />);
     }
     return rendered;
   };
@@ -1144,6 +1158,9 @@ export function ThreadComposer(props: {
         <div ref={editorHostRef} data-composer-input-anchor="">
           {renderEditor()}
         </div>
+        {collapsedLeadingAction ? (
+          <div className="poracode-composer-collapsed-add">{collapsedLeadingAction}</div>
+        ) : null}
         {toolbar}
       </div>
     </div>
