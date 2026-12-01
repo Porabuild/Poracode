@@ -96,7 +96,7 @@ final class ProjectWorkspaceRemoteAPITests: XCTestCase {
     defer { operation.cancel() }
     var backgroundPaused = false
     for _ in 0..<100 {
-      if !ProjectWorkspaceURLProtocol.requests.isEmpty {
+      if ProjectWorkspaceURLProtocol.requestCount > 0 {
         if let lease = RemoteRequestScheduler.shared.tryAcquire(origin: endpoint, priority: .background) {
           lease.release()
         } else {
@@ -109,7 +109,7 @@ final class ProjectWorkspaceRemoteAPITests: XCTestCase {
     XCTAssertTrue(backgroundPaused)
     let (_, response) = try await operation.value
     XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-    XCTAssertEqual(ProjectWorkspaceURLProtocol.requests.count, 2)
+    XCTAssertEqual(ProjectWorkspaceURLProtocol.requestCount, 2)
   }
 
   func testWriteTransportFailureIsAmbiguousAndNeverRetried() async throws {

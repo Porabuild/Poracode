@@ -88,12 +88,20 @@ final class ProjectWorkspaceURLProtocol: URLProtocol, @unchecked Sendable {
   nonisolated(unsafe) private(set) static var requests: [URLRequest] = []
   nonisolated(unsafe) private(set) static var bodies: [Data?] = []
   nonisolated(unsafe) static var responses: [Response] = []
+  private static let requestLock = NSLock()
+  static var requestCount: Int {
+    requestLock.lock()
+    defer { requestLock.unlock() }
+    return requests.count
+  }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
+    Self.requestLock.lock()
     Self.requests.append(request)
+    Self.requestLock.unlock()
     Self.bodies.append(Self.body(from: request))
     guard !Self.responses.isEmpty else {
       client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
@@ -125,7 +133,9 @@ final class ProjectWorkspaceURLProtocol: URLProtocol, @unchecked Sendable {
   override func stopLoading() {}
 
   static func reset() {
+    requestLock.lock()
     requests = []
+    requestLock.unlock()
     bodies = []
     responses = []
   }
