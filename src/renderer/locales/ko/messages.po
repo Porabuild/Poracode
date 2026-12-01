@@ -5332,6 +5332,10 @@ msgstr "{0}을(를) 설치할 수 없습니다."
 msgid "Couldn't list repositories."
 msgstr "저장소를 나열할 수 없습니다."
 
+#: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
+msgid "Couldn’t load earlier messages"
+msgstr "이전 메시지를 불러오지 못했습니다"
+
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Couldn't load memory."
@@ -10525,6 +10529,10 @@ msgstr "앱 로드 중…"
 #: src/renderer/views/GitReviewOverlay/parts/GitDiffContent/parts/SingleFileDiff.tsx
 msgid "Loading diff..."
 msgstr "차이점 로드 중..."
+
+#: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
+msgid "Loading earlier messages…"
+msgstr "이전 메시지를 불러오는 중…"
 
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorBody.tsx
 msgid "Loading editor…"
@@ -16287,6 +16295,7 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
+#: src/renderer/components/thread/ChatPane/parts/HistoryPagingFeedback.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/useHistoryItemDetails.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx

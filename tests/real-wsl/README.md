@@ -40,12 +40,10 @@ PORACODE_WSL_LAB=1 pnpm exec vitest run --configLoader runner \
 node scripts/ci-windows-wsl-lab.mjs cleanup --state .tmp/windows-wsl-lab-state
 ```
 
-CI (`.github/workflows/windows-wsl-qualification.yml`) runs the same sequence:
-NAT + real-sshd leg scheduled/manual on hosted `windows-latest`, mirrored leg
-manual-only on the labeled self-hosted Windows 11 runner
-(`[self-hosted, Windows, windows11, poracode-wsl-mirrored]`). Repository
-variable `WSL_ROOTFS_SHA256` must contain the reviewed Ubuntu 24.04 WSL rootfs
-digest; the jobs fail before provisioning if it is absent or malformed.
+CI (`.github/workflows/windows-wsl-qualification.yml`) runs the NAT + real-sshd
+leg scheduled/manual on hosted `windows-latest`. Repository variable
+`WSL_ROOTFS_SHA256` must contain the reviewed Ubuntu 24.04 WSL rootfs digest;
+the job fails before provisioning if it is absent or malformed.
 
 ## External limitations (do not over-claim)
 

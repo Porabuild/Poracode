@@ -466,7 +466,7 @@ export function buildModelPickerControls(input: BuildModelPickerControlsInput): 
       icon:
         selectableEfforts.length > 0 ? (
           <EffortIcon
-            className="poracode-composer-effort-icon size-4 text-foreground"
+            className="size-4 text-foreground"
             effort={shownEffort ?? ""}
             efforts={selectableEfforts.map((entry) => entry.id)}
           />

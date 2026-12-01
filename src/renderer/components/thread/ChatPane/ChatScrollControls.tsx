@@ -9,9 +9,10 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Button } from "@heroui/react";
-import { useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { ArrowDown } from "lucide-react";
 import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { floatingBubbleIconClass } from "@/renderer/components/layout/floatingGlass";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerBubbleSlotStore } from "@/renderer/state/composerBubbleSlotStore";
@@ -91,6 +92,7 @@ export function ChatScrollControls(props: {
   layoutChangeToken: string | null | undefined;
   tailEntryId: string | null;
   threadId: string;
+  historyLoading?: boolean;
   tailLoaderVisible: boolean;
   initialScrollSettled: boolean;
   /** The owning virtualizer already completed its measured initial scroll. */
@@ -1139,14 +1141,15 @@ export function ChatScrollControls(props: {
     scheduleExplicitPinSettle();
   }
 
+  const showControl = showScrollDown || props.historyLoading === true;
   const button = (
-    <span className="contents" aria-hidden={!showScrollDown}>
+    <span className="contents" aria-hidden={!showControl}>
       <Button
         isIconOnly
         variant="tertiary"
         size="sm"
         aria-label={t`Scroll to bottom`}
-        isDisabled={!showScrollDown}
+        isDisabled={!showControl}
         onPress={handleScrollButtonPress}
         /* Same 28px glass pill as the composer bubbles. In the fallback it is
          centered via a negative margin, not `-translate-x-1/2`: HeroUI's pressed
@@ -1154,10 +1157,21 @@ export function ChatScrollControls(props: {
          button sideways on click. */
         className={`${floatingBubbleIconClass} text-muted transition-[opacity,color] duration-200 ease-out hover:text-foreground ${
           bubbleSlot ? "" : "absolute bottom-4 left-1/2 z-10 -ml-3.5"
-        } ${showScrollDown ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        } ${showControl ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
-        <ArrowDown className="size-3.5" strokeWidth={2.5} />
+        {props.historyLoading ? (
+          <span aria-hidden="true" className="flex" data-chat-history-status="loading">
+            <PixelLoader size="xs" />
+          </span>
+        ) : (
+          <ArrowDown className="size-3.5" strokeWidth={2.5} />
+        )}
       </Button>
+      {props.historyLoading ? (
+        <span role="status" className="sr-only">
+          <Trans>Loading earlier messages…</Trans>
+        </span>
+      ) : null}
     </span>
   );
 

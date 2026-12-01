@@ -291,6 +291,7 @@ describe("Factory Droid adapter", () => {
 
     expect(vi.mocked(createAcpStructuredSession).mock.calls[0]?.[2]).toEqual({
       assumedMcpCapabilities: { http: true },
+      behavior: { closeOnOrphanTurnInterrupt: true },
     });
   });
 
@@ -308,7 +309,10 @@ describe("Factory Droid adapter", () => {
     expect(command).toBeDefined();
     expect(input).toMatchObject({ threadId: "thread-1" });
     expect(shared).toMatchObject({ scope: "factory" });
-    expect(overrides).toEqual({ assumedMcpCapabilities: { http: true } });
+    expect(overrides).toEqual({
+      assumedMcpCapabilities: { http: true },
+      behavior: { closeOnOrphanTurnInterrupt: true },
+    });
   });
 
   it("keeps WSL launches on the dedicated per-thread factory", async () => {
@@ -329,6 +333,7 @@ describe("Factory Droid adapter", () => {
     expect(vi.mocked(createAcpStructuredSession)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(createAcpStructuredSession).mock.calls[0]?.[2]).toEqual({
       assumedMcpCapabilities: { http: true },
+      behavior: { closeOnOrphanTurnInterrupt: true },
     });
   });
 

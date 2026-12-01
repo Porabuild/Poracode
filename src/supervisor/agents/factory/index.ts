@@ -27,8 +27,13 @@ import {
 } from "./detection";
 import { attachFactorySubagentTranscripts } from "./subagentTranscripts";
 
+// Droid 1.21.1 can run again on background command completion. Its ACP cancel
+// handler only interrupts work associated with a pending session/prompt.
+const factorySessionBehavior = { closeOnOrphanTurnInterrupt: true };
+
 export function createFactoryAcpRegistryAdapter(instance: AgentInstanceConfig): AgentAdapter {
   const adapter = createAcpGenericAdapter(instance, {
+    sessionBehavior: factorySessionBehavior,
     normalizeProbeResult: (result) => ({
       ...result,
       ...(result.models ? { models: normalizeFactoryModels(result.models) } : {}),
@@ -119,7 +124,10 @@ export function createFactoryAdapter(): AgentAdapter {
       // droid 0.188.0, `exec --output-format acp`). Left to the advertised
       // capabilities alone it would receive none of Poracode's built-in MCP
       // servers, which are all HTTP.
-      const overrides = { assumedMcpCapabilities: { http: true } };
+      const overrides = {
+        assumedMcpCapabilities: { http: true },
+        behavior: factorySessionBehavior,
+      };
       const session =
         input.projectLocation.kind === "wsl"
           ? createAcpStructuredSession(command, input, overrides)

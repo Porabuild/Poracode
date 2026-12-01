@@ -43,6 +43,10 @@ export class StructuredInterruptWatchdog {
       this.forceStopUnacknowledgedTurn(session.threadId, session.instanceId);
       return;
     }
+    if (session.structuredSession.requiresSessionCloseForInterrupt?.()) {
+      this.forceStopTurn(session);
+      return;
+    }
     this.armStructuredInterruptWatchdog(session);
     try {
       await session.structuredSession.interruptTurn();
@@ -107,6 +111,11 @@ export class StructuredInterruptWatchdog {
       this.armStructuredInterruptWatchdog(session);
       return;
     }
+    this.forceStopTurn(session);
+  }
+
+  private forceStopTurn(session: SessionRuntime): void {
+    const interruptedSession = session.structuredSession;
     this.clearStructuredInterruptWatchdog(session);
     session.structuredTurnInterruptRequested = false;
     interruptedSession?.forceCompleteTurn?.();

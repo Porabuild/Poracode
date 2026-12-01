@@ -239,6 +239,41 @@ describe("paged runtime hydration", () => {
     expect(bridge.dbGetThreadRuntimeItemsPage).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])(
+    "holds a fetched page and rechecks ownership before prepending, cancelled=%s",
+    async (cancelled) => {
+      const threadId = `held-page-${cancelled}`;
+      bridge.dbGetThreadRuntimeItemsPage
+        .mockResolvedValueOnce({
+          items: [makeItem({ id: "newer", type: "assistant_message" })],
+          nextCursor: 100,
+        })
+        .mockResolvedValueOnce({
+          items: [makeItem({ id: "older", type: "assistant_message" })],
+          nextCursor: null,
+        });
+      await hydrateThreadRuntimeItems(threadId);
+      retainThreadRuntimeItems(threadId);
+
+      const waiting = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<void>();
+      const page = loadOlderThreadRuntimeItems(threadId, () => {
+        waiting.resolve();
+        return ready.promise;
+      });
+      await waiting.promise;
+      expect(useAppStore.getState().runtimeItemIdsByThread[threadId]).toEqual(["newer"]);
+      if (cancelled) releaseThreadRuntimeItems(threadId);
+      ready.resolve();
+
+      await expect(page).resolves.toBe(!cancelled);
+      expect(useAppStore.getState().runtimeItemIdsByThread[threadId]).toEqual(
+        cancelled ? ["newer"] : ["older", "newer"],
+      );
+      if (!cancelled) releaseThreadRuntimeItems(threadId);
+    },
+  );
+
   it("reports pending then failed hydration status, clearing on success", async () => {
     let resolvePage: (page: { items: RuntimeChatItem[]; nextCursor: number | null }) => void = () =>
       undefined;
