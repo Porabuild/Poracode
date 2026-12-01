@@ -354,46 +354,61 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
     expect(session.status).toBe("working");
   });
 
-  it("restarts a force-stopped GUI session on the next submit", async () => {
-    const structuredSession = createStructuredSession();
-    const adapter = createAdapter(structuredSession);
-    const { manager } = createManager(adapter);
-    const session = createWorkingSession(adapter, structuredSession);
-    manager.sessions.set(THREAD_ID, session);
+  it.each([
+    { mode: "after the watchdog deadline", closesImmediately: false },
+    { mode: "when the provider requires session close", closesImmediately: true },
+  ])(
+    "resumes the force-stopped session on the next submit $mode",
+    async ({ closesImmediately }) => {
+      const structuredSession = createStructuredSession({
+        requiresSessionCloseForInterrupt: () => closesImmediately,
+      });
+      const adapter = createAdapter(structuredSession);
+      const { manager } = createManager(adapter);
+      const session = createWorkingSession(adapter, structuredSession);
+      manager.sessions.set(THREAD_ID, session);
 
-    await manager.interruptThread({ threadId: THREAD_ID });
-    vi.advanceTimersByTime(STRUCTURED_INTERRUPT_FORCE_STOP_MS);
+      await manager.interruptThread({ threadId: THREAD_ID });
+      if (!closesImmediately) vi.advanceTimersByTime(STRUCTURED_INTERRUPT_FORCE_STOP_MS);
+      expect(structuredSession.interruptTurn).toHaveBeenCalledTimes(closesImmediately ? 0 : 1);
+      expect(structuredSession.dispose).toHaveBeenCalledOnce();
+      expect(adapter.createStructuredSession).not.toHaveBeenCalled();
+      expect(session.status).toBe("idle");
 
-    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
-      async () => undefined,
-    );
-    const replacementSession = createStructuredSession({ startTurn });
-    vi.mocked(adapter.createStructuredSession).mockResolvedValue(replacementSession);
+      const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+        async () => undefined,
+      );
+      const replacementSession = createStructuredSession({ startTurn });
+      vi.mocked(adapter.createStructuredSession).mockResolvedValue(replacementSession);
 
-    const segments = [
-      { kind: "text" as const, content: "after force stop" },
-      { kind: "attachment" as const, path: "/tmp/reference.png", mimeType: "image/png" },
-    ];
-    await manager.sendThreadInput({
-      threadId: THREAD_ID,
-      prompt: "after force stop",
-      segments,
-      config: { model: `${AGENT_KIND}/model` },
-      userMessageItemId: "user-after-force-stop",
-    });
-
-    expect(startTurn).toHaveBeenCalledTimes(1);
-    expect(startTurn).toHaveBeenCalledWith(
-      "after force stop\n\n@/tmp/reference.png ",
-      { model: `${AGENT_KIND}/model` },
-      segments,
-      {
-        onPromptSubmitted: expect.any(Function),
+      const segments = [
+        { kind: "text" as const, content: "after force stop" },
+        { kind: "attachment" as const, path: "/tmp/reference.png", mimeType: "image/png" },
+      ];
+      await manager.sendThreadInput({
+        threadId: THREAD_ID,
+        prompt: "after force stop",
+        segments,
+        config: { model: `${AGENT_KIND}/model` },
         userMessageItemId: "user-after-force-stop",
-      },
-    );
-    expect(manager.sessions.get(THREAD_ID)?.structuredSession).toBe(replacementSession);
-  });
+      });
+
+      expect(startTurn).toHaveBeenCalledTimes(1);
+      expect(adapter.createStructuredSession).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionRef: { providerSessionId: "ses_existing" } }),
+      );
+      expect(startTurn).toHaveBeenCalledWith(
+        "after force stop\n\n@/tmp/reference.png ",
+        { model: `${AGENT_KIND}/model` },
+        segments,
+        {
+          onPromptSubmitted: expect.any(Function),
+          userMessageItemId: "user-after-force-stop",
+        },
+      );
+      expect(manager.sessions.get(THREAD_ID)?.structuredSession).toBe(replacementSession);
+    },
+  );
 
   it("preserves and immediately resumes a pending steer when force-stop recovery replaces the provider", async () => {
     const structuredSession = createStructuredSession();
