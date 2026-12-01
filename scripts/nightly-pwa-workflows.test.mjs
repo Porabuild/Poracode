@@ -64,7 +64,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
   const branchPush = { ...good, rust_helper: skipped, mcp_relay: skipped, git_helper: skipped };
   assert.equal(evaluate(branchPush, skippedHelpers), 0);
   for (const result of ["skipped", "failure"]) {
-    assert.equal(evaluate({ ...branchPush, web_build: { result } }, skippedHelpers), 1);
+    assert.equal(evaluate({ ...branchPush, typecheck: { result } }, skippedHelpers), 1);
   }
   for (const name of jobs.ci_gate.needs) {
     for (const result of ["failure", "cancelled", "skipped"]) {
@@ -75,7 +75,7 @@ void test("core qualification has an unconditional gate covering every CI job", 
     jobs.ci_gate.needs.map((name) => [
       name,
       {
-        result: ["tui", "test_perf", "rust_helper", "mcp_relay", "git_helper"].includes(name)
+        result: ["test_perf", "rust_helper", "mcp_relay", "git_helper"].includes(name)
           ? "skipped"
           : "success",
       },
@@ -110,6 +110,9 @@ void test("core qualification has an unconditional gate covering every CI job", 
     0,
   );
   assert.equal(evaluate(documentationOnly, { core: null }), 1);
+  const tuiOnly = { ...skippedHelpers, core: false, tui: true, testPerf: false };
+  assert.equal(evaluate({ ...documentationOnly, typecheck: { result: "success" } }, tuiOnly), 0);
+  assert.equal(evaluate(documentationOnly, tuiOnly), 1);
 });
 
 void test("nightly publication is triggered by qualification, with one serialized alias owner", async () => {

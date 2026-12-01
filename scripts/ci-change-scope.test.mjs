@@ -358,8 +358,6 @@ void test("required gates remain present and validate intentionally skipped jobs
   for (const [name, output] of [
     ["typecheck", "core"],
     ["lint", "core"],
-    ["tui", "tui"],
-    ["web_build", "core"],
     ["test_shard", "core"],
     ["test_perf", "test_perf"],
     ["rust_helper", "rust_helper"],
@@ -392,8 +390,8 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
   for (const [job, command] of [
     ["typecheck", "bun run typecheck"],
     ["lint", "bun run lint"],
-    ["web_build", "bun run build:web"],
-    ["web_build", "node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps"],
+    ["typecheck", "bun run build:web"],
+    ["typecheck", "node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps"],
     ["test_shard", "bun run test --shard=${{ matrix.shard }}/6"],
     ["test_perf", "bun run test:perf:cli-hook"],
   ]) {
@@ -409,6 +407,30 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
     assert.equal(steps[setup].with?.["registry-cache"], "bun", job);
     assert.ok(install > setup, job);
     assert.ok(check > install, job);
+  }
+
+  const validation = core.jobs.typecheck;
+  assert.equal(validation.name, "Typecheck");
+  assert.equal(
+    validation.if,
+    "${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' }}",
+  );
+  for (const [scope, commands] of Object.entries({
+    core: [
+      "Generate Codex protocol types",
+      "Typecheck",
+      "Build canonical web client",
+      "Verify finalized web outputs",
+      "Validate packaged runtime dependencies",
+    ],
+    tui: ["Install TUI dependencies", "Typecheck TUI", "Test TUI"],
+  })) {
+    assert.deepEqual(
+      validation.steps
+        .filter((step) => step.if === `\${{ needs.changes.outputs.${scope} == 'true' }}`)
+        .map((step) => step.name),
+      commands,
+    );
   }
 
   // Format uses Bun's built-in formatter directly without restoring packages or installing node_modules.

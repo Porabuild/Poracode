@@ -71,16 +71,22 @@ jobs:
         include:
           - name: linux
             os: ubuntu-latest
+            target: linux-x64
+            computer_use: true
             require_targets: ${{ inputs.require_targets }}
             cross_build: true
           - name: darwin
             os: macos-26
+            target: darwin-arm64
+            computer_use: true
             # node-pty and better-sqlite3 publish both macOS arch prebuilds, so
             # one arm64-assembled tarball covers darwin-arm64 and darwin-x64.
             require_targets: darwin-arm64,darwin-x64
             cross_build: false
           - name: windows
             os: windows-latest
+            target: win32-x64
+            computer_use: true
             # Windows x64 is built and qualified natively; both native modules
             # ship win32-x64 prebuilds, so nothing is rebuilt or cross-built.
             require_targets: win32-x64
@@ -214,8 +220,8 @@ jobs:
         run: |
           set -euo pipefail
           bun run codex-protocol:gen
-          # The canonical web build (plan D2) also builds the Electron bundles
-          # and the embedded SSH runtime through prepare:web:ssh.
+          # prepare:web:ssh builds the Electron bundles and stages package assets
+          # (including the agent plugins) before assembling the embedded SSH runtime.
           bun run build:web
           REQUIRE_ARGS=()
           TARGET_ARGS=()
@@ -224,8 +230,6 @@ jobs:
             TARGET_ARGS+=(--target "$target")
           done
           node scripts/prepare-server-native.mjs "${REQUIRE_ARGS[@]}"
-          bun run prepare:package-assets
-          bun run prepare:agent-plugins
           bun run prepare:computer-use-helper
           bun run prepare:mcp-relay
           bun run prepare:git-helper
@@ -336,6 +340,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.artifact_name }}-build-${{ matrix.name }}
+          compression-level: 0
           path: |
             dist/poracode-server-*.tar.gz
             dist/poracode-server-*.tar.gz.sha256
@@ -345,6 +350,65 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: ${{ inputs.retention_days }}
+
+      # Each target builds and tests its standalone archive on the runner that
+      # qualified its server tarball. The alternate architectures reuse these steps below.
+      - &build-standalone
+        name: Build the self-contained archive from the qualified tarball
+        env:
+          TARGET: ${{ matrix.target }}
+          QUALIFIED_DIR: dist
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          NATIVE_RESULT=$(node scripts/ci-server-artifact-meta.mjs native-target)
+          TARBALL=$(printf '%s\n' "$NATIVE_RESULT" | sed -n 1p)
+          META=$(printf '%s\n' "$NATIVE_RESULT" | sed -n 2p)
+          node scripts/build-standalone-archive.mjs \
+            --server-tarball "$TARBALL" \
+            --server-artifact "$META" \
+            --target "$TARGET" \
+            --out-dir dist/standalone
+          ls -lh dist/standalone
+        shell: bash
+
+      - &qualify-standalone
+        name: Qualify the archive with its own Node and no host Node on PATH
+        # Installs the exact archive outside the checkout (no npm), then runs
+        # doctor, start, pair, a terminal turn, stop and an upgrade with the
+        # bundled Node, and the npm launcher through the same archive.
+        env:
+          TARGET: ${{ matrix.target }}
+          STANDALONE_DIR: dist/standalone
+          RELEASE_VERSION: ${{ inputs.version }}
+          PORACODE_EXPECT_COMPUTER_USE: ${{ matrix.computer_use }}
+        run: |
+          set -euo pipefail
+          STANDALONE_RESULT=$(node scripts/ci-server-artifact-meta.mjs standalone-archive)
+          ARCHIVE=$(printf '%s\n' "$STANDALONE_RESULT" | sed -n 1p)
+          METADATA=$(printf '%s\n' "$STANDALONE_RESULT" | sed -n 2p)
+          PREFIX="$RUNNER_TEMP/poracode-standalone-prefix"
+          node scripts/install-server-prefix.mjs --tarball "$ARCHIVE" --prefix "$PREFIX"
+          node scripts/server-install-qualification.mjs --tarball "$ARCHIVE" --prefix "$PREFIX" --standalone
+          node scripts/poracode-cli-qualification.mjs --runtime-tarball "$ARCHIVE"
+          # The real one-liner (curl | sh, or irm | iex on Windows) from a local
+          # HTTP release, then up --no-service, update and uninstall.
+          node scripts/installer-qualification.mjs --archive "$ARCHIVE" --metadata "$METADATA"
+        shell: bash
+
+      - &upload-standalone
+        name: Upload the qualified self-contained archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact_name }}-standalone-${{ matrix.target }}
+          path: |
+            dist/standalone/poracode-*
+            dist/standalone/standalone-*.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: ${{ inputs.retention_days }}
+          # The archive is already gzip or zip.
+          compression-level: 0
 
   # ── Native execution of the exact uploaded bytes ─────────────────
   native_qualification:
@@ -389,12 +453,12 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: ${{ inputs.artifact_name }}-build-${{ matrix.build_leg }}
-          path: ${{ runner.temp }}/qualified
+          path: dist
 
       - name: Install and qualify the native target from the qualified tarball
         env:
           TARGET: ${{ matrix.target }}
-          QUALIFIED_DIR: ${{ runner.temp }}/qualified
+          QUALIFIED_DIR: dist
           RELEASE_VERSION: ${{ inputs.version }}
           PORACODE_EXPECT_COMPUTER_USE: ${{ matrix.computer_use }}
         run: |
@@ -411,124 +475,14 @@ jobs:
           node scripts/poracode-cli-qualification.mjs --runtime-tarball "$TARBALL"
         shell: bash
 
-  # ── Self-contained CLI archives (bundled Node + installed deps) ───
-  # Derived from each build leg's exact qualified bytes on the native runner
-  # of every target: npm optional dependencies and the native overlay follow
-  # the build host, so nothing is cross-built. Each archive is then qualified
-  # with its own Node and a PATH without a host Node or npm.
-  standalone:
-    name: Self-contained archive (${{ matrix.target }})
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-x64
-            os: ubuntu-latest
-            build_leg: linux
-            computer_use: true
-          - target: linux-arm64
-            os: ubuntu-24.04-arm
-            build_leg: linux
-            computer_use: false
-          - target: darwin-arm64
-            os: macos-26
-            build_leg: darwin
-            computer_use: true
-          - target: darwin-x64
-            os: macos-15-intel
-            build_leg: darwin
-            computer_use: true
-          - target: win32-x64
-            os: windows-latest
-            build_leg: windows
-            computer_use: true
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
-      - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "26.13.0"
-
-      - name: Set the release version
-        if: ${{ inputs.version != '' }}
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: node scripts/set-release-version.mjs "$RELEASE_VERSION"
-
-      - name: Download the build leg's exact bytes
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          name: ${{ inputs.artifact_name }}-build-${{ matrix.build_leg }}
-          path: ${{ runner.temp }}/qualified
-
-      - name: Build the self-contained archive from the qualified tarball
-        env:
-          TARGET: ${{ matrix.target }}
-          QUALIFIED_DIR: ${{ runner.temp }}/qualified
-          RELEASE_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          NATIVE_RESULT=$(node scripts/ci-server-artifact-meta.mjs native-target)
-          TARBALL=$(printf '%s\n' "$NATIVE_RESULT" | sed -n 1p)
-          META=$(printf '%s\n' "$NATIVE_RESULT" | sed -n 2p)
-          node scripts/build-standalone-archive.mjs \
-            --server-tarball "$TARBALL" \
-            --server-artifact "$META" \
-            --target "$TARGET" \
-            --out-dir dist/standalone
-          ls -lh dist/standalone
-        shell: bash
-
-      - name: Qualify the archive with its own Node and no host Node on PATH
-        # Installs the exact archive outside the checkout (no npm), then runs
-        # doctor, start, pair, a terminal turn, stop and an upgrade with the
-        # bundled Node, and the npm launcher through the same archive.
-        env:
-          TARGET: ${{ matrix.target }}
-          STANDALONE_DIR: dist/standalone
-          RELEASE_VERSION: ${{ inputs.version }}
-          PORACODE_EXPECT_COMPUTER_USE: ${{ matrix.computer_use }}
-        run: |
-          set -euo pipefail
-          STANDALONE_RESULT=$(node scripts/ci-server-artifact-meta.mjs standalone-archive)
-          ARCHIVE=$(printf '%s\n' "$STANDALONE_RESULT" | sed -n 1p)
-          METADATA=$(printf '%s\n' "$STANDALONE_RESULT" | sed -n 2p)
-          PREFIX="$RUNNER_TEMP/poracode-standalone-prefix"
-          node scripts/install-server-prefix.mjs --tarball "$ARCHIVE" --prefix "$PREFIX"
-          node scripts/server-install-qualification.mjs --tarball "$ARCHIVE" --prefix "$PREFIX" --standalone
-          node scripts/poracode-cli-qualification.mjs --runtime-tarball "$ARCHIVE"
-          # The real one-liner (curl | sh, or irm | iex on Windows) from a local
-          # HTTP release, then up --no-service, update and uninstall.
-          node scripts/installer-qualification.mjs --archive "$ARCHIVE" --metadata "$METADATA"
-        shell: bash
-
-      - name: Upload the qualified self-contained archive
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ inputs.artifact_name }}-standalone-${{ matrix.target }}
-          path: |
-            dist/standalone/poracode-*
-            dist/standalone/standalone-*.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: ${{ inputs.retention_days }}
-          # The archive is already gzip or zip.
-          compression-level: 0
+      - *build-standalone
+      - *qualify-standalone
+      - *upload-standalone
 
   # ── Merge the per-leg qualified hashes into one launcher manifest ─
   aggregate:
     name: Aggregate the qualified targets
-    needs: [build, native_qualification, standalone]
+    needs: [build, native_qualification]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -613,6 +567,7 @@ jobs:
           # Distinct from the per-leg `-build-*` artifacts so release can
           # download exactly the verified aggregate set.
           name: ${{ inputs.artifact_name }}-qualified
+          compression-level: 0
           path: dist/qualified/*
           if-no-files-found: error
           overwrite: true

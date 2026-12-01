@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -276,4 +276,71 @@ void test("SwiftPM restores only the pinned source cache and Rust caches use the
     assert.ok(prefixes.length > 0);
     assert.equal(new Set(prefixes).size, prefixes.length);
   }
+});
+
+void test("only UI qualification builds and hands the simulator test products to its shards", (t) => {
+  const { ios, ios_ui: shards } = loadWorkflow("native-ci").jobs;
+  const build = ios.steps.find((step) => step.name === "Build iOS tests for Simulator");
+  const archive = ios.steps.find((step) => step.name === "Archive the simulator test products");
+  const upload = ios.steps.find((step) => step.name === "Upload the simulator test products");
+  const download = shards.steps.find(
+    (step) => step.name === "Download the simulator test products",
+  );
+  const extract = shards.steps.find((step) => step.name === "Extract the simulator test products");
+  assert.equal(build.env.BUILD_UI_TESTS, "${{ needs.changes.outputs.ios_ui }}");
+  assert.equal(archive.if, shards.if);
+  assert.equal(upload.if, shards.if);
+  assert.ok(shards.needs.includes("ios"));
+  // Both full reruns and shard-only retries address the artifact within the same run.
+  assert.equal(upload.with.name, "ios-ui-test-products");
+  assert.equal(upload.with.overwrite, true);
+  assert.equal(download.with.name, upload.with.name);
+  assert.ok(shards.steps.indexOf(download) < shards.steps.indexOf(extract));
+  assert.ok(
+    shards.steps.indexOf(extract) <
+      shards.steps.findIndex((step) => step.name?.includes("mock peer")),
+  );
+
+  const root = scratchDirectory(t, "ios test products ");
+  const output = join(root, "workflow-env");
+  const run = (script, env = {}) =>
+    execFileSync("bash", ["-eo", "pipefail", "-c", script], {
+      env: { ...process.env, RUNNER_TEMP: root, GITHUB_ENV: output, ...env },
+      encoding: "utf8",
+      stdio: "pipe",
+    });
+  for (const qualify of [false, true]) {
+    const args = run('xcodebuild() { printf "%s\\n" "$@"; }\n' + build.run, {
+      BUILD_UI_TESTS: String(qualify),
+      IOS_DESTINATION: "platform=iOS Simulator,name=iPhone 17,OS=latest",
+    })
+      .trim()
+      .split("\n");
+    assert.deepEqual(
+      args.filter((arg) => arg.startsWith("-only-testing:")),
+      qualify
+        ? ["-only-testing:AppTests", "-only-testing:NativeE2ETests"]
+        : ["-only-testing:AppTests"],
+    );
+  }
+
+  const products = join(root, "PoracodeDerivedData", "Build", "Products");
+  const app = join("Debug-iphonesimulator", "App.app", "App");
+  mkdirSync(dirname(join(products, app)), { recursive: true });
+  writeFileSync(join(products, app), "simulator binary", { mode: 0o755 });
+  writeFileSync(join(products, "App.xctestrun"), "original test plan");
+  run(archive.run);
+  run(extract.run);
+  const restored = readOutputs(output).NATIVE_E2E_IOS_XCTESTRUN;
+  assert.notEqual(dirname(restored), products);
+  assert.equal(readFileSync(restored, "utf8"), "original test plan");
+  assert.equal(readFileSync(join(dirname(restored), app), "utf8"), "simulator binary");
+  assert.equal(statSync(join(dirname(restored), app)).mode, statSync(join(products, app)).mode);
+
+  writeFileSync(join(products, "stale.xctestrun"), "another plan");
+  run(archive.run);
+  assert.throws(
+    () => run(extract.run),
+    (error) => error.stdout.includes("Expected one generated simulator .xctestrun"),
+  );
 });

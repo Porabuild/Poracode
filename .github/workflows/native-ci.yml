@@ -251,16 +251,25 @@ jobs:
 
       - name: Build iOS tests for Simulator
         working-directory: ios/App
+        env:
+          BUILD_UI_TESTS: ${{ needs.changes.outputs.ios_ui }}
         run: |
+          targets=(-only-testing:AppTests)
+          if [[ "$BUILD_UI_TESTS" == true ]]; then targets+=(-only-testing:NativeE2ETests); fi
           xcodebuild build-for-testing -quiet \
             -project App.xcodeproj \
             -scheme App \
-            -only-testing:AppTests \
+            "${targets[@]}" \
             -destination "$IOS_DESTINATION" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/poracode-swiftpm" \
             -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
             COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Archive the simulator test products
+        if: ${{ needs.changes.outputs.ios_ui == 'true' }}
+        # A tar preserves executable bits and framework symlinks across the artifact transfer.
+        run: tar -cf "$RUNNER_TEMP/ios-ui-products.tar" -C "$RUNNER_TEMP/PoracodeDerivedData/Build/Products" .
 
       - name: Run AppTests
         working-directory: ios/App
@@ -275,6 +284,18 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/AppTests.xcresult" \
             -parallel-testing-enabled NO
+
+      - name: Upload the simulator test products
+        if: ${{ needs.changes.outputs.ios_ui == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          # A shard-only retry must find the successful producer from the earlier attempt.
+          name: ios-ui-test-products
+          overwrite: true
+          path: ${{ runner.temp }}/ios-ui-products.tar
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 30
 
       - name: Upload iOS test evidence
         if: ${{ !cancelled() }}
@@ -338,6 +359,24 @@ jobs:
         with:
           xcode-version: "26.6"
 
+      - name: Download the simulator test products
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: ios-ui-test-products
+          path: ${{ runner.temp }}
+
+      - name: Extract the simulator test products
+        run: |
+          products="$RUNNER_TEMP/ios-ui-products"
+          mkdir -p "$products"
+          tar -xf "$RUNNER_TEMP/ios-ui-products.tar" -C "$products"
+          runs=("$products"/*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 || ! -f "${runs[0]}" ]]; then
+            echo "::error::Expected one generated simulator .xctestrun in $products"
+            exit 1
+          fi
+          printf 'NATIVE_E2E_IOS_XCTESTRUN=%s\n' "${runs[0]}" >> "$GITHUB_ENV"
+
       - name: Show Xcode toolchain
         run: |
           xcodebuild -version
@@ -375,8 +414,8 @@ jobs:
           printf '%s\n' "$input_root/client/bin" "$input_root" >> "$GITHUB_PATH"
 
       # The mock leg drives the mock wire-lab harness (pure Node: no headless
-      # host needed by the journey itself). It builds the NativeE2ETests UI
-      # runner for the fixed simulator before starting the harness, injects the
+      # host needed by the journey itself). It uses the NativeE2ETests UI
+      # runner built alongside AppTests on the same commit, injects the
       # control URL/capability through a generated xctestrun file, runs its
       # compiled shard of the full NativeJourneyUITests + NativeFamilyJourneyUITests
       # set (enumerated from the built xctestrun before the harness starts), and
@@ -388,10 +427,7 @@ jobs:
           PORACODE_NATIVE_E2E_SLOT: "1"
           NATIVE_E2E_IOS_HID: "1"
           NATIVE_E2E_STARTUP_TIMEOUT_MS: "60000"
-          # build-for-testing now runs before the harness is spawned, so this
-          # budget covers the XCTest run alone (no clean-compile time). The
-          # harness owns a bounded test budget from the moment it starts; keep
-          # compile work ahead of it rather than raising this ceiling.
+          # The harness starts after the compiled tests are enumerated.
           NATIVE_E2E_TEST_TIMEOUT_MS: "1800000"
           # Evidence-based sharding: each job enumerates the compiled mock
           # cases and runs exactly its own round-robin slice, keeping the
@@ -768,6 +804,7 @@ jobs:
           FULL_QUALIFICATION: ${{ needs.changes.outputs.full }}
           NATIVE_E2E_TEST_TIMEOUT_MS: "180000"
         run: |
+          node --test scripts/native-e2e.test.mjs
           args=(
             --config tests/native-e2e/vitest.config.ts
             --exclude='**/gitBurstQualification.test.ts'
