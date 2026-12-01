@@ -3859,6 +3859,10 @@ msgstr "干净的工作树"
 msgid "Cleanup script"
 msgstr "清理脚本"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Clear"
+msgstr "清空"
+
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 msgid "Clear all"
 msgstr "全部清除"
@@ -6085,6 +6089,7 @@ msgstr "将工作委派给其他 AI 智能体。"
 
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
@@ -7192,6 +7197,10 @@ msgstr "Electron"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Email address"
 msgstr "电子邮件地址"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Emoji"
+msgstr "表情符号"
 
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
@@ -13973,6 +13982,10 @@ msgstr "粘贴 {label} API 密钥"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "将 <0>{0}</0> 粘贴到此处。点击复制。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Paste as plain text"
+msgstr "粘贴为纯文本"
+
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Paste Cursor API key"
@@ -15400,6 +15413,10 @@ msgstr "红色"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Redact notification content"
 msgstr "隐藏通知内容"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Redo"
+msgstr "重做"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Reduce motion"
@@ -18722,6 +18739,7 @@ msgstr "启动 Tailscale 以通过 MagicDNS 启用 HTTPS 访问。"
 msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
 msgstr "在终端原生线程中以折叠状态启动编辑器。折叠的编辑器会将浏览器元素选择直接路由到终端。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "开始语音输入"
@@ -18892,6 +18910,7 @@ msgstr "在更改项目文件夹之前，请停止该项目正在运行的线程
 msgid "Stop the run when this total time is reached."
 msgstr "达到此总时长时停止运行。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Stop voice input"
 msgstr "停止语音输入"
@@ -21673,6 +21692,7 @@ msgstr "未选中的提供商和模型不会参与 Crossagents 自动路由，�
 msgid "Undid the last Dream run."
 msgstr "已撤销上次整理。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "撤销"

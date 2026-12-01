@@ -225,7 +225,7 @@ val verifyRemoteV3NativeBindings = tasks.register("verifyRemoteV3NativeBindings"
         // 5 adds background-task reduce and follow-up queue.
         version("protocolVersion", 15)
         version("bindingFormatVersion", 2)
-        version("generatorVersion", 7)
+        version("generatorVersion", 8)
         version("formatVersion", 5)
 
         val languages = manifest["languages"] as? Map<*, *>

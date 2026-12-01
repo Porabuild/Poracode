@@ -44,6 +44,7 @@ export interface NativeProcedureIr {
   readonly scope: string;
   readonly owner: string;
   readonly timeout?: string;
+  readonly retryableRead?: true;
   readonly request: JsonSchema;
   readonly result:
     | { readonly kind: "json"; readonly schema: JsonSchema }

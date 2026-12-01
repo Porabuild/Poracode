@@ -98,10 +98,22 @@ it("hydrates actual encrypted pre-upgrade vault records without dispatching save
     return client;
   });
   for (const client of clients) {
-    await expect(client.environment()).rejects.toMatchObject({ status: 0, code: "network" });
-    await expect(client.snapshot()).rejects.toMatchObject({ status: 0, code: "network" });
-    await expect(client.refreshTokens()).rejects.toMatchObject({ status: 0, code: "network" });
-    await expect(client.websocketTicket()).rejects.toMatchObject({ status: 0, code: "network" });
+    await expect(client.environment()).rejects.toMatchObject({
+      status: 0,
+      code: "connection_unverified",
+    });
+    await expect(client.snapshot()).rejects.toMatchObject({
+      status: 0,
+      code: "connection_unverified",
+    });
+    await expect(client.refreshTokens()).rejects.toMatchObject({
+      status: 0,
+      code: "connection_unverified",
+    });
+    await expect(client.websocketTicket()).rejects.toMatchObject({
+      status: 0,
+      code: "connection_unverified",
+    });
   }
   expect(fetchPeer).not.toHaveBeenCalled();
   // Current proof and a new exchange still cannot lend authority to restored clients.
@@ -109,11 +121,14 @@ it("hydrates actual encrypted pre-upgrade vault records without dispatching save
   await pair();
   fetchPeer.mockClear();
   for (const client of clients)
-    await expect(client.environment()).rejects.toMatchObject({ status: 0, code: "network" });
+    await expect(client.environment()).rejects.toMatchObject({
+      status: 0,
+      code: "connection_unverified",
+    });
   const sameEndpoint = policy.client(endpoint, "old-access-saved-0");
   await expect(sameEndpoint.websocketTicket()).rejects.toMatchObject({
     status: 0,
-    code: "network",
+    code: "connection_unverified",
   });
   expect(fetchPeer).not.toHaveBeenCalled();
 });
@@ -133,7 +148,7 @@ it("admits only the current endpoint's fresh pairing and checks a read-only desc
   const before = fetchPeer.mock.calls.length;
   await expect(
     policy.client("http://127.0.0.1:43211/", tokens.accessToken).environment(),
-  ).rejects.toMatchObject({ status: 0, code: "network" });
+  ).rejects.toMatchObject({ status: 0, code: "connection_unverified" });
   expect(fetchPeer).toHaveBeenCalledTimes(before);
 });
 
@@ -149,18 +164,27 @@ it("denies cached clients, refresh and unspent event tickets after loss, and per
   await client.websocketTicket();
   descriptor = null;
   fetchPeer.mockClear();
-  await expect(client.environment()).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(client.environment()).rejects.toMatchObject({
+    status: 0,
+    code: "connection_unverified",
+  });
   expect(closed).toHaveBeenCalledOnce();
-  await expect(client.refreshTokens()).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(client.refreshTokens()).rejects.toMatchObject({
+    status: 0,
+    code: "connection_unverified",
+  });
   await expect(policy.socket(client.websocketUrl("fresh-ticket", 0))).rejects.toMatchObject({
     status: 0,
-    code: "network",
+    code: "connection_unverified",
   });
   expect(fetchPeer).not.toHaveBeenCalled();
   expect(openSocket).toHaveBeenCalledOnce();
   await pair();
   fetchPeer.mockClear();
-  await expect(client.websocketTicket()).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(client.websocketTicket()).rejects.toMatchObject({
+    status: 0,
+    code: "connection_unverified",
+  });
   expect(fetchPeer).not.toHaveBeenCalled();
 });
 
@@ -178,7 +202,10 @@ it("rechecks proof after a 401 so a disconnected peer never receives the refresh
   await expect(client.environment()).rejects.toMatchObject({ status: 401 });
   expect(fetchPeer).toHaveBeenCalledOnce();
   expect(fetchPeer.mock.calls[0]?.[1]?.body).toBeUndefined();
-  await expect(client.refreshTokens()).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(client.refreshTokens()).rejects.toMatchObject({
+    status: 0,
+    code: "connection_unverified",
+  });
   expect(fetchPeer).toHaveBeenCalledOnce();
 });
 
@@ -189,7 +216,10 @@ it("rotates only this grant's refresh token and admits the resulting new bearer"
     onTokensRefreshed: vi.fn<() => void>(),
   });
   fetchPeer.mockClear();
-  await expect(client.refreshTokens()).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(client.refreshTokens()).rejects.toMatchObject({
+    status: 0,
+    code: "connection_unverified",
+  });
   expect(fetchPeer).not.toHaveBeenCalled();
   const refreshed = vi.fn<() => void>();
   client.setTokenLifecycle({
@@ -218,7 +248,7 @@ it.each([
   descriptor = changed;
   await expect(policy.socket(client.websocketUrl("fresh-ticket", 0))).rejects.toMatchObject({
     status: 0,
-    code: "network",
+    code: "connection_unverified",
   });
   expect(openSocket).not.toHaveBeenCalled();
 });
@@ -232,6 +262,6 @@ it("fences a pending proof result against retirement", async () => {
   await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
   policy.retire();
   pending.resolve(proof);
-  await expect(request).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(request).rejects.toMatchObject({ status: 0, code: "connection_unverified" });
   expect(fetchPeer).not.toHaveBeenCalled();
 });

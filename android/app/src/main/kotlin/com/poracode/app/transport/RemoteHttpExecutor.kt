@@ -103,18 +103,20 @@ internal class RemoteHttpExecutor(
             }
         }
         val priority = classifyRemoteRequestPriority(method, path, jsonBody)
+        val bufferedRead = canReplayRemoteRead(method, path, jsonBody)
         try {
             return scheduler.withScheduledOverloadRetry(
                 origin = originKey,
                 priority = priority,
                 deadlineNanos = deadlineNanos,
+                retryableRead = bufferedRead,
             ) {
                 val result = executeRemoteRequest(
                     liveClient,
                     networkGate,
                     request,
                     deadlineNanos,
-                    retryableRead = retryableRead,
+                    retryableRead = retryableRead && !bufferedRead,
                 ) { response ->
                     if (response.code == 304 && cachedRead != null) {
                         response.close()
@@ -128,7 +130,7 @@ internal class RemoteHttpExecutor(
                     networkGate,
                     request.newBuilder().removeHeader("If-None-Match").build(),
                     deadlineNanos,
-                    retryableRead = retryableRead,
+                    retryableRead = retryableRead && !bufferedRead,
                     process = decode,
                 )
             }
@@ -188,13 +190,24 @@ internal class RemoteHttpExecutor(
         environment.applyAuthority(requestBuilder)
         val request = requestBuilder.build()
         val priority = classifyRemoteRequestPriority("GET", path)
+        val bufferedRead = canReplayRemoteRead("GET", path, null)
+        val liveClient = clientForRequest()
+        val deadlineNanos = liveClient.callTimeoutMillis.takeIf { it > 0 }?.let {
+            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(it.toLong())
+        }
         return try {
-            scheduler.withScheduledOverloadRetry(origin = originKey, priority = priority) {
+            scheduler.withScheduledOverloadRetry(
+                origin = originKey,
+                priority = priority,
+                deadlineNanos = deadlineNanos,
+                retryableRead = bufferedRead,
+            ) {
                 val outcome = executeRemoteRequest(
-                    clientForRequest(),
+                    liveClient,
                     networkGate,
                     request,
-                    retryableRead = retryableRead,
+                    deadlineNanos,
+                    retryableRead = retryableRead && !bufferedRead,
                 ) { response ->
                     if (response.code == 304 && cachedRead != null) {
                         val cached = binaryReadCache.value(cachedRead)
@@ -208,10 +221,11 @@ internal class RemoteHttpExecutor(
                     decoded
                 }
                 outcome ?: executeRemoteRequest(
-                    clientForRequest(),
+                    liveClient,
                     networkGate,
                     request.newBuilder().removeHeader("If-None-Match").build(),
-                    retryableRead = retryableRead,
+                    deadlineNanos,
+                    retryableRead = retryableRead && !bufferedRead,
                 ) { response ->
                     val decoded = responseDecoder.binary(response, expectedStatus)
                     if (cachedRead != null) {

@@ -68,7 +68,7 @@ describe("remote v3 native binding generator", () => {
         formatVersion: 5,
         protocolVersion: 15,
         bindingFormatVersion: 2,
-        generatorVersion: 7,
+        generatorVersion: 8,
         // Optional readonly workspace-grant fields change generated bindings
         // without advertising mutation support or changing wire versions.
         // Selection-binding integration: protocol 13 adds the strict
@@ -149,7 +149,7 @@ describe("remote v3 native binding generator", () => {
         // Additive host settings (autoMarkDoneOnPrMerge, staleThreadUnloadMinutes,
         // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
         // add one read procedure, two roots, five structural types, and one Kotlin shard.
-        sourceHash: "sha256:40e3e23b615aab32b9f263cd1ebab1802fb3d8d5650c51f60b8e36e0ef0eeccd",
+        sourceHash: "sha256:8a553404b346e36dbe7aff866d3fff40640d49b2b55098ab526778b5e5ee55e7",
         manifestHash: "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec",
         counts: {
           routes: 128,
@@ -253,7 +253,7 @@ describe("remote v3 native binding generator", () => {
     expect(() => parseNativeBindingIr({ ...ir, bindingFormatVersion: 3 }, manifest)).toThrow(
       /unsupported binding format/,
     );
-    expect(() => parseNativeBindingIr({ ...ir, generatorVersion: 6 }, manifest)).toThrow(
+    expect(() => parseNativeBindingIr({ ...ir, generatorVersion: 7 }, manifest)).toThrow(
       /unsupported generator version/,
     );
     expect(() =>

@@ -5,6 +5,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
 import { Popover, Tooltip, useMediaQuery } from "@heroui/react";
@@ -13,6 +14,10 @@ import { useLingui } from "@lingui/react/macro";
 import type { LucideIcon } from "lucide-react";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import {
+  registerEditableController,
+  type EditableEditController,
+} from "@/renderer/components/common/editableEditController";
 import { PluginIcon } from "@/renderer/components/plugins/PluginIcon";
 import type {
   AgentSlashCommand,
@@ -45,6 +50,7 @@ import {
   useComposerUndoHistory,
   type ExternalUndoChange,
 } from "./useComposerUndoHistory";
+import type { VoiceInputHandle } from "./VoiceInputButton";
 
 /**
  * A composer MCP server offered as an `@`-mention (Browser, Crossagents, Computer
@@ -626,6 +632,8 @@ export const MentionInput = forwardRef<
      * Return `true` to indicate the key was handled and stop further processing.
      */
     onInterceptKey?: (e: React.KeyboardEvent<HTMLDivElement>) => boolean;
+    /** Optional voice-input handle so the right-click menu can toggle dictation. */
+    voiceInputRef?: RefObject<VoiceInputHandle | null>;
   }
 >(function MentionInput(props, ref) {
   const {
@@ -644,6 +652,7 @@ export const MentionInput = forwardRef<
     commandActiveDescendant,
     submitOnEnter = true,
     onInterceptKey,
+    voiceInputRef,
   } = props;
   const slashCommands = props.slashCommands ?? EMPTY_SLASH_COMMANDS;
   const mcpMentions = props.mcpMentions ?? EMPTY_MCP_MENTIONS;
@@ -665,6 +674,7 @@ export const MentionInput = forwardRef<
   const [pluginIconTargets, setPluginIconTargets] = useState<HTMLElement[]>([]);
   const [selectionPreviewTargets, setSelectionPreviewTargets] = useState<HTMLElement[]>([]);
   const imeConfirmEventTimeStampRef = useRef<number | null>(null);
+  const plainPasteRequestedAtRef = useRef<number | null>(null);
   const lastSlashQueryRef = useRef<string | null>(null);
   const voicePreviewRef = useRef<HTMLSpanElement | null>(null);
   const [mention, setMention] = useState<MentionState | null>(null);
@@ -1237,6 +1247,141 @@ export const MentionInput = forwardRef<
     return () => editor.removeEventListener("beforeinput", listener);
   }, []);
 
+  function pasteTextAtSelection(
+    rawText: string,
+    populate: (
+      fragment: DocumentFragment,
+      text: string,
+      editor: HTMLDivElement,
+      range: Range,
+    ) => void,
+    options?: { fallbackToEnd?: boolean },
+  ) {
+    if (disabled) return;
+    // Windows puts \r\n line endings on the clipboard.
+    const text = rawText.replace(/\r\n?/g, "\n");
+    const editor = editorRef.current;
+    const sel = window.getSelection();
+    if (!text || !editor || !sel) return;
+    let initialRange = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    if (
+      !initialRange ||
+      !editor.contains(initialRange.startContainer) ||
+      !editor.contains(initialRange.endContainer)
+    ) {
+      if (!options?.fallbackToEnd) return;
+      editor.focus();
+      initialRange = placeCaretAtEdge(editor, "end");
+      if (!initialRange) return;
+    }
+    undoHistory.edit(() => {
+      const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : initialRange;
+      const fragment = document.createDocumentFragment();
+      populate(fragment, text, editor, range);
+      const lastNode = fragment.lastChild;
+      range.deleteContents();
+      if (lastNode) {
+        range.insertNode(fragment);
+        if (lastNode.nodeType === Node.TEXT_NODE) {
+          range.setStart(lastNode, (lastNode as Text).length);
+        } else {
+          range.setStartAfter(lastNode);
+        }
+      }
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+      checkMentionState();
+      notifyTextChange();
+    });
+  }
+
+  function insertPlainTextAtSelection(rawText: string) {
+    pasteTextAtSelection(
+      rawText,
+      (fragment, text) => {
+        appendTextWithLineBreaks(fragment, text);
+      },
+      { fallbackToEnd: true },
+    );
+  }
+
+  function deleteSelectionRange(savedRange: Range) {
+    const editor = editorRef.current;
+    if (disabled || !editor || savedRange.collapsed) return;
+    if (!editor.contains(savedRange.startContainer) || !editor.contains(savedRange.endContainer)) {
+      return;
+    }
+    undoHistory.edit(() => {
+      const range = savedRange.cloneRange();
+      range.deleteContents();
+      range.collapse(true);
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      checkMentionState();
+      notifyTextChange();
+    });
+  }
+
+  function clearUndoably() {
+    const editor = editorRef.current;
+    if (disabled || !editor || !hasEditorContent(editor)) return;
+    undoHistory.edit(() => {
+      editor.replaceChildren();
+      setMention(null);
+      lastSlashQueryRef.current = null;
+      onSlashCommandChange?.(null);
+      notifyTextChange();
+      placeCaretAtEdge(editor, "start");
+    });
+  }
+
+  const editControllerRef = useRef<EditableEditController | null>(null);
+  useEffect(() => {
+    editControllerRef.current = {
+      canUndo: () => !disabled && undoHistory.canUndo(),
+      canRedo: () => !disabled && undoHistory.canRedo(),
+      undo: () => {
+        if (!disabled) undoHistory.apply("undo");
+      },
+      redo: () => {
+        if (!disabled) undoHistory.apply("redo");
+      },
+      hasContent: () => (editorRef.current ? hasEditorContent(editorRef.current) : false),
+      pastePlainText: insertPlainTextAtSelection,
+      deleteSelection: deleteSelectionRange,
+      clear: clearUndoably,
+      voiceInput: {
+        canToggle: () => Boolean(voiceInputRef?.current?.canToggle?.()),
+        isActive: () => Boolean(voiceInputRef?.current?.isActive?.()),
+        toggle: () => voiceInputRef?.current?.toggle() ?? false,
+      },
+    };
+  });
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    return registerEditableController(editor, {
+      canUndo: () => editControllerRef.current?.canUndo() ?? false,
+      canRedo: () => editControllerRef.current?.canRedo() ?? false,
+      undo: () => editControllerRef.current?.undo(),
+      redo: () => editControllerRef.current?.redo(),
+      hasContent: () => editControllerRef.current?.hasContent() ?? false,
+      pastePlainText: (text) => editControllerRef.current?.pastePlainText(text),
+      deleteSelection: (range) => editControllerRef.current?.deleteSelection(range),
+      clear: () => editControllerRef.current?.clear(),
+      voiceInput: {
+        canToggle: () => editControllerRef.current?.voiceInput?.canToggle() ?? false,
+        isActive: () => editControllerRef.current?.voiceInput?.isActive() ?? false,
+        toggle: () => editControllerRef.current?.voiceInput?.toggle() ?? false,
+      },
+    });
+  }, []);
+
   function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
     if ((e.target as Element).closest("[data-chip-remove], [data-selection-preview]")) return;
     if (e.nativeEvent.isComposing || e.keyCode === 229) {
@@ -1259,6 +1404,13 @@ export const MentionInput = forwardRef<
       e.preventDefault();
       undoHistory.apply(historyAction);
       return;
+    }
+    const isModifierOnlyKey =
+      e.key === "Shift" || e.key === "Control" || e.key === "Meta" || e.key === "Alt";
+    if (!isModifierOnlyKey) {
+      const isPlainPasteChord =
+        e.key.toLowerCase() === "v" && e.shiftKey && ((e.ctrlKey && !e.altKey) || e.metaKey);
+      plainPasteRequestedAtRef.current = isPlainPasteChord ? performance.now() : null;
     }
     // Caller-owned submit shortcuts take precedence over autocomplete. Plain
     // Enter still accepts the highlighted suggestion below.
@@ -1368,6 +1520,15 @@ export const MentionInput = forwardRef<
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLDivElement>) {
+    const plainPaste =
+      plainPasteRequestedAtRef.current !== null &&
+      performance.now() - plainPasteRequestedAtRef.current < 500;
+    plainPasteRequestedAtRef.current = null;
+    if (plainPaste) {
+      e.preventDefault();
+      insertPlainTextAtSelection(e.clipboardData.getData("text/plain"));
+      return;
+    }
     const imageFile =
       Array.from(e.clipboardData.files).find((f) => f.type.startsWith("image/")) ??
       (() => {
@@ -1386,21 +1547,8 @@ export const MentionInput = forwardRef<
     }
 
     e.preventDefault();
-    // Windows puts \r\n line endings on the clipboard.
-    const text = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
-    const editor = editorRef.current;
-    const sel = window.getSelection();
-    if (!text || !editor || !sel || sel.rangeCount === 0) return;
-    const initialRange = sel.getRangeAt(0);
-    if (
-      !editor.contains(initialRange.startContainer) ||
-      !editor.contains(initialRange.endContainer)
-    ) {
-      return;
-    }
     const enableMcpIds: string[] = [];
-    undoHistory.edit(() => {
-      const range = sel.getRangeAt(0);
+    pasteTextAtSelection(e.clipboardData.getData("text/plain"), (fragment, text, editor, range) => {
       const pasteContext = inspectPasteContext(editor, range);
       const parsed = parsePastedTokens(text, {
         ...pasteContext,
@@ -1412,23 +1560,7 @@ export const MentionInput = forwardRef<
       });
       enableMcpIds.push(...parsed.enableMcpServerIds);
       // Same <br> line breaks as restored drafts, so the serializer reads both alike.
-      const fragment = document.createDocumentFragment();
       appendParsedPastePieces(fragment, parsed.pieces);
-      const lastNode = fragment.lastChild;
-      range.deleteContents();
-      if (lastNode) {
-        range.insertNode(fragment);
-        if (lastNode.nodeType === Node.TEXT_NODE) {
-          range.setStart(lastNode, (lastNode as Text).length);
-        } else {
-          range.setStartAfter(lastNode);
-        }
-      }
-      range.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(range);
-      checkMentionState();
-      notifyTextChange();
     });
     for (const id of enableMcpIds) {
       onMcpMentionSelect?.(id);

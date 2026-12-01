@@ -604,14 +604,14 @@ class GeneratedRichChatRemoteTransportTest {
         val listRequest = fixture("checkpoint-turn-sequences.json").getValue("listRequest").jsonObject
 
         val unavailable = MockWebServer()
-        unavailable.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
+        repeat(2) { unavailable.enqueue(MockResponse().setResponseCode(503).setBody("{}")) }
         unavailable.start()
         try {
             val error = runCatching {
                 transport(unavailable).listFileCheckpoints(listRequest)
             }.exceptionOrNull()
             assertTrue("read with HTTP 503 must be definite", error is RichChatRemoteRejectedException)
-            assertEquals(1, unavailable.requestCount)
+            assertEquals(2, unavailable.requestCount)
         } finally {
             unavailable.shutdown()
         }

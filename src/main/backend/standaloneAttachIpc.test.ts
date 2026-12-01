@@ -22,6 +22,10 @@ const electron = vi.hoisted(() => {
         handlers.set(channel, listener);
       }),
     },
+    app: {
+      isEmojiPanelSupported: vi.fn<() => boolean>(() => true),
+      showEmojiPanel: vi.fn<() => void>(),
+    },
     BrowserWindow: {
       fromWebContents: vi.fn<(sender: unknown) => unknown>(
         (sender: unknown) => senderToWindow.get(sender) ?? null,
@@ -30,6 +34,7 @@ const electron = vi.hoisted(() => {
   };
 });
 vi.mock("electron", () => ({
+  app: electron.app,
   ipcMain: electron.ipcMain,
   BrowserWindow: electron.BrowserWindow,
 }));
@@ -123,6 +128,8 @@ describe("standalone attach device IPC", () => {
     vi.useFakeTimers();
     electron.handlers.clear();
     electron.senderToWindow.clear();
+    electron.app.isEmojiPanelSupported.mockReset().mockReturnValue(true);
+    electron.app.showEmojiPanel.mockReset();
     profileNamespace = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-attach-ipc-")));
     main = fakeWindow(11);
     composer = fakeWindow(12);
@@ -180,6 +187,7 @@ describe("standalone attach device IPC", () => {
         "probeTlsCertificateFingerprint",
         "setGlobalShortcutsSuspended",
         "setKeybindings",
+        "showEmojiPanel",
         "startUpdateDownload",
       ].sort(),
     );
@@ -191,6 +199,14 @@ describe("standalone attach device IPC", () => {
     expect(bindings.path).toBe(join(profileNamespace, "keybindings.json"));
     await expect(invoke("focusWindow", [], main.sender)).resolves.toBeUndefined();
     await expect(invoke("getUpdateStatus", [], main.sender)).resolves.toBeNull();
+    await expect(invoke("showEmojiPanel", [], main.sender)).resolves.toBeUndefined();
+    expect(electron.app.showEmojiPanel).toHaveBeenCalledOnce();
+  });
+
+  it("no-ops showEmojiPanel in standalone attach when unsupported on the host OS", async () => {
+    electron.app.isEmojiPanelSupported.mockReturnValue(false);
+    await expect(invoke("showEmojiPanel", [], main.sender)).resolves.toBeUndefined();
+    expect(electron.app.showEmojiPanel).not.toHaveBeenCalled();
   });
 
   it("round-trips keybindings through the device file", async () => {

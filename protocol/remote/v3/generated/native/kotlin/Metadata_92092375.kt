@@ -12,12 +12,13 @@ data class RemoteWebSocketVariantDescriptor(val direction: String, val type: Str
 object RemoteContractMetadata {
     const val protocolVersion = 15
     const val bindingFormatVersion = 2
-    const val generatorVersion = 7
-    const val sourceHash = "sha256:40e3e23b615aab32b9f263cd1ebab1802fb3d8d5650c51f60b8e36e0ef0eeccd"
+    const val generatorVersion = 8
+    const val sourceHash = "sha256:8a553404b346e36dbe7aff866d3fff40640d49b2b55098ab526778b5e5ee55e7"
     const val manifestHash = "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec"
     val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY
     val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY
     val portableTransformIds = listOf("agent-settings.strip-sensitive", "push.routing.client-connection-id.lowercase", "string.trim")
+    val retryableReadProcedures = setOf<String>("browseHostDirectory", "detectSetupScript", "discoverExternalMcpServers", "forgeGetPrChecks", "forgeGetPrCommitDiff", "forgeGetPrDetails", "forgeGetPrDiff", "forgeGetPrFiles", "forgeGetPrForBranch", "forgeGetPrReviewComments", "forgeGetPrReviewGuide", "forgeGetPrViewedFiles", "forgeGetRepository", "forgeListPrLabelCandidates", "forgeListPrReviewerCandidates", "forgeListPrs", "forgeListPullRequests", "forgeListPullRequestsInState", "getAgentConfigDefaults", "getAgentHookPluginStatuses", "getAvailableWindowsShells", "getGitDiff", "getGitDiffBatch", "getGitFileContent", "getGitStatus", "getLatestAgentVersion", "getMcpOauthStatus", "getNativeMcpSetup", "getProviderUsage", "getThreadFollowUpQueue", "ghCheckAvailable", "ghGetPrChecks", "ghGetPrDetails", "ghGetPrDiff", "ghGetPrFiles", "ghGetPrForBranch", "ghGetPrReviewComments", "ghGetWorkflowDefinition", "ghGetWorkflowRun", "ghListAccounts", "ghListPrs", "ghListPullRequests", "ghListRepos", "ghListWorkflowRuns", "ghListWorkflows", "ghPollPullRequests", "gitGetWorktreeOwner", "gitGetWorktreeSourceBranch", "gitListBranches", "gitListWorktrees", "gitProjectSnapshot", "gitWorktreeSourceBranchBatch", "gitWorktreeStatusBatch", "listFileCheckpoints", "listImportableSessions", "listPlugins", "listProjectTree", "listSkillMarketplace", "listThreadSessionActions", "readAbsoluteFile", "readExternalFile", "readProjectFile", "readTerminalScrollback", "readTerminalSize", "readTerminalSnapshot", "readThreadBackgroundTasks", "resolveAgentAccount", "resolveLinkMetadata", "scanSkills", "searchProjectFiles", "searchProjectTree", "workflowAgentChat", "workflowGetRun")
     val routes = listOf(
         RemoteRouteDescriptor("agent-profiles-command", "POST", "/api/settings/agent-profiles/command", "bearer", listOf("session:operate"), "json", "json", 200, "RouteagentU2DProfilesU2DCommandRequest_35421c706b", "RouteagentU2DProfilesU2DCommandResponse_504e56daa5", listOf()),
         RemoteRouteDescriptor("agent-profiles-read", "GET", "/api/settings/agent-profiles", "bearer", listOf("session:read"), "empty", "json", 200, "RemoteUnit", "RouteagentU2DProfilesU2DReadResponse_c97404be97", listOf()),

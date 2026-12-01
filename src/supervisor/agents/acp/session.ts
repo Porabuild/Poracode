@@ -247,6 +247,8 @@ export interface AcpSessionBehavior {
   promptUsageReportsContext?: boolean;
   /** Stop painting message and thought chunks as soon as the user cancels. */
   suppressOutputAfterInterrupt?: boolean;
+  /** Close the session to stop an orphan turn when cancel only targets a pending prompt. */
+  closeOnOrphanTurnInterrupt?: boolean;
   /** Keep noisy provider diagnostics out of the parent process console. */
   suppressStderrLogging?: boolean;
   /**
@@ -2380,6 +2382,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     return registry.invoke(actionId, payload);
   }
 
+  requiresSessionCloseForInterrupt(): boolean {
+    return this.behavior.closeOnOrphanTurnInterrupt === true && this.orphanTurnId !== undefined;
+  }
+
   async interruptTurn(): Promise<void> {
     if (!this.sessionId || this.isDisposed) {
       return;
@@ -2438,7 +2444,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
 
   forceCompleteTurn(): void {
     this.pendingSteers = [];
-    this.completeOrphanTurn({ silent: true });
+    this.completeOrphanTurn({ silent: true, state: "cancelled" });
     if (!this.currentTurnId) return;
     this.foregroundTurnAwaitingSubagents = false;
     this.completeTurn(this.ensureMapperState(), "cancelled");

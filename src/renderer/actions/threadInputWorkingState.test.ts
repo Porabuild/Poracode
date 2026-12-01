@@ -11,11 +11,12 @@ import { RemoteClientError } from "@/shared/remote/clientErrors";
 
 const mocks = vi.hoisted(() => ({
   startThread: vi.fn<() => Promise<{ threadId: string }>>(),
+  sendThreadInput: vi.fn<(payload: SendThreadInputPayload) => Promise<void>>(),
   captureFileCheckpoint: vi.fn<() => Promise<void>>(),
   reconcile: vi.fn<(thread: Thread) => Promise<boolean>>(),
 }));
 vi.mock("@/renderer/bridge", () => ({
-  readBridge: () => ({ startThread: mocks.startThread }),
+  readBridge: () => ({ startThread: mocks.startThread, sendThreadInput: mocks.sendThreadInput }),
 }));
 vi.mock("@/renderer/state/fileCheckpointActions", () => ({
   captureFileCheckpoint: mocks.captureFileCheckpoint,
@@ -51,7 +52,8 @@ import {
 } from "@/renderer/state/pendingThreadInput";
 import { applyRemoteThreadStartCommand } from "./remoteStartCommandActions";
 import { performInitialThreadLaunch } from "./threadLaunchActions";
-import { performThreadInputSubmit } from "./threadRuntimeActions";
+import { beginOptimisticThreadInput } from "./optimisticThreadInput";
+import { performThreadInputSubmit, submitThreadInput } from "./threadRuntimeActions";
 import { useThreadIsWaitingForBackground } from "@/renderer/hooks/uiSelectors";
 
 const project: Project = {
@@ -175,6 +177,72 @@ describe("working state during prompt admission", () => {
       expect(currentThread().status).toBe(status);
     },
   );
+
+  it("keeps a paired follow-up working between the send receipt and the live turn", async () => {
+    const projected = projectRemoteThread("desktop", idle);
+    useAppStore.setState({
+      projects: [projectRemoteProject("desktop", project)],
+      threads: [projected],
+    });
+    mocks.sendThreadInput.mockResolvedValueOnce(undefined);
+    beginOptimisticThreadInput(projected, "Follow up");
+    await submitThreadInput(projected.id, "Follow up");
+    syncRemoteAppRows("desktop", [project], [{ ...idle, status: "inactive" }], { partial: true });
+
+    expect(currentThread().status).toBe("working");
+    expect(mocks.reconcile).not.toHaveBeenCalled();
+    expect(mocks.sendThreadInput).toHaveBeenCalledOnce();
+    dispatchRemoteSupervisorEvent({
+      type: "thread-state",
+      threadId: projected.id,
+      status: "working",
+      attention: "working",
+      canResumeWithConfig: true,
+    });
+    expect(hasPendingThreadInput(projected.id)).toBe(false);
+  });
+
+  it("restores the pre-send state when a prepared follow-up is refused", async () => {
+    mocks.sendThreadInput.mockRejectedValueOnce(new Error("prompt refused"));
+    beginOptimisticThreadInput(idle, "Follow up");
+    await expect(submitThreadInput(idle.id, "Follow up")).rejects.toThrow("prompt refused");
+    expect(currentThread()).toMatchObject({ status: "idle", attention: "none" });
+  });
+
+  it("keeps a live turn started by another client when the prepared input is refused", async () => {
+    mocks.sendThreadInput.mockImplementationOnce(async () => {
+      dispatchRemoteSupervisorEvent({
+        type: "thread-state",
+        threadId: idle.id,
+        status: "working",
+        attention: "working",
+        canResumeWithConfig: true,
+      });
+      throw new Error("prompt refused");
+    });
+    beginOptimisticThreadInput(idle, "Follow up");
+    await expect(submitThreadInput(idle.id, "Follow up")).rejects.toThrow("prompt refused");
+    expect(currentThread()).toMatchObject({ status: "working", attention: "working" });
+  });
+
+  it("restores idle only after both overlapping follow-ups are refused", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const send = (response: Promise<void>) =>
+      performThreadInputSubmit({
+        thread: currentThread(),
+        prompt: "Follow up",
+        transport: { sendThreadInput: () => response },
+      }).catch((error: unknown) => error);
+    const firstSend = send(first.promise);
+    const secondSend = send(second.promise);
+    first.reject(new Error("first refused"));
+    expect(await firstSend).toEqual(new Error("first refused"));
+    expect(currentThread().status).toBe("working");
+    second.reject(new Error("second refused"));
+    expect(await secondSend).toEqual(new Error("second refused"));
+    expect(currentThread().status).toBe("idle");
+  });
 
   it.each(["catalog", "history", "reconcile"] as const)(
     "preserves a draft launch through a stale %s read before the launch action begins",
@@ -784,7 +852,7 @@ describe("working state during prompt admission", () => {
   );
 
   it("fences cleanup from an older submission after live admission and a newer submit", () => {
-    const releaseOld = retainPendingThreadInput(idle.id);
+    const releaseOld = retainPendingThreadInput(idle);
     dispatchRemoteSupervisorEvent({
       type: "thread-state",
       threadId: idle.id,
@@ -792,7 +860,7 @@ describe("working state during prompt admission", () => {
       attention: "working",
       canResumeWithConfig: true,
     });
-    const releaseNew = retainPendingThreadInput(idle.id);
+    const releaseNew = retainPendingThreadInput(idle);
     releaseOld();
     expect(carryPendingThreadInput(currentThread(), idle).status).toBe("working");
     releaseNew();

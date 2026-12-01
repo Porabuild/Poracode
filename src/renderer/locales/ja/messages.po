@@ -3858,6 +3858,10 @@ msgstr "クリーンなワークツリー"
 msgid "Cleanup script"
 msgstr "クリーンアップスクリプト"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Clear"
+msgstr "クリア"
+
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 msgid "Clear all"
 msgstr "すべて消去"
@@ -6084,6 +6088,7 @@ msgstr "他の AI エージェントに作業を委任します。"
 
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
@@ -7191,6 +7196,10 @@ msgstr "Electron"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Email address"
 msgstr "メールアドレス"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Emoji"
+msgstr "絵文字"
 
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
@@ -13972,6 +13981,10 @@ msgstr "{label} APIキーを貼り付け"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "<0>{0}</0> をここに貼り付けます。クリックしてコピーします。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Paste as plain text"
+msgstr "プレーンテキストとしてペースト"
+
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Paste Cursor API key"
@@ -15399,6 +15412,10 @@ msgstr "レッド"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Redact notification content"
 msgstr "通知内容を伏せる"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Redo"
+msgstr "やり直す"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Reduce motion"
@@ -18721,6 +18738,7 @@ msgstr "MagicDNS 経由の HTTPS アクセスを有効にするには Tailscale 
 msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
 msgstr "ターミナルネイティブのスレッドで折りたたまれたコンポーザーを起動します。折りたたまれたコンポーザーは、ブラウザー要素の選択を直接端末にルーティングします。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "音声入力を開始する"
@@ -18891,6 +18909,7 @@ msgstr "フォルダーを変更する前に、プロジェクトの実行中の
 msgid "Stop the run when this total time is reached."
 msgstr "合計時間がこの値に達したら実行を停止します。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Stop voice input"
 msgstr "音声入力を停止する"
@@ -21672,6 +21691,7 @@ msgstr "選択を解除したプロバイダーとモデルは Crossagents の�
 msgid "Undid the last Dream run."
 msgstr "直前の整理を元に戻しました。"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "元に戻す"

@@ -173,7 +173,7 @@ describe("RemoteHttpBridgeClient", () => {
     await pending;
   });
 
-  it("rejects a pre-head error as the status-zero transport error", async () => {
+  it("preserves a pre-head size refusal so a read cannot retry it as a network failure", async () => {
     const harness = createHarness();
     const pending = harness.client.fetch("https://host.test/api");
     const requestId = await firstRequestId(harness);
@@ -190,7 +190,7 @@ describe("RemoteHttpBridgeClient", () => {
 
     await expect(pending).rejects.toMatchObject({
       status: 0,
-      code: "network",
+      code: "too-large",
     });
   });
 

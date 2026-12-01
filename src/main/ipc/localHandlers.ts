@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { closeLocalPort, listLocalPorts } from "@/host/localPorts";
 import {
+  app,
   clipboard,
   ClipboardItem,
   dialog,
@@ -218,6 +219,9 @@ export function createLocalIpcHandlers(
       await shell.openExternal(assertSafeExternalUrl(url));
     },
     openMicrophoneSettings: () => openMicrophoneSettings(),
+    showEmojiPanel: () => {
+      if (app.isEmojiPanelSupported()) app.showEmojiPanel();
+    },
     focusWindow: () => {
       const win = options.getMainWindow();
       if (!win || win.isDestroyed()) return;

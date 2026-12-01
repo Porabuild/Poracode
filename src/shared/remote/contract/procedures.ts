@@ -31,6 +31,7 @@ function procedureContract(name: RemoteProcedureName): RemoteProcedureContract {
     scope: spec.scope,
     owner: spec.owner,
     ...("timeout" in spec && spec.timeout ? { timeout: spec.timeout } : {}),
+    ...("retryableRead" in spec && spec.retryableRead ? { retryableRead: true as const } : {}),
     requestSchema: ipc.payloadSchema,
     resultKind,
     resultSchema,

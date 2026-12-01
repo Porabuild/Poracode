@@ -11,6 +11,7 @@ import {
   type RemoteDesktopClient,
 } from "@/shared/remote/client";
 import { i18n } from "@/renderer/i18n/i18n";
+import { isTemporaryRemoteReadRefusal } from "@/shared/remote/requestScheduler";
 import { useAppStore } from "@/renderer/state/appStore";
 import { finalizeProjectRemoval } from "@/renderer/state/projectRemovalPresentation";
 import {
@@ -724,7 +725,10 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
           !protocolViolation && (isRemoteTransportFailure(error) || recoverableAuth);
         // A failed snapshot read while the event socket is open is a slow or
         // dropped request, not proof the host is gone: let the socket decide.
-        if (retryable && deferTransportFailureToLiveEventSocket(desktopId)) {
+        if (
+          (retryable || isTemporaryRemoteReadRefusal(error)) &&
+          deferTransportFailureToLiveEventSocket(desktopId)
+        ) {
           return;
         }
         const current = cached();

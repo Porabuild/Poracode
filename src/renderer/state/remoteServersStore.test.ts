@@ -31,6 +31,8 @@ import {
 import { REMOTE_HTTP_BRIDGE_VERSION } from "@/shared/remote/httpBridgeProtocol";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
+import { entityHost } from "./entityHost";
+import { readHostThreadExistence } from "./hostThreadLaunch";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
 import { __resetRemoteServersStoreForTest, useRemoteServersStore } from "./remoteServersStore";
 import {
@@ -1607,6 +1609,95 @@ describe("useRemoteServersStore", () => {
     expect(gitCall).toHaveBeenCalledOnce();
     expect(useRemoteServersStore.getState().runtime.d1).toMatchObject({ status: "online" });
     expect(useRemoteServersStore.getState().runtime.d1?.message).toBeUndefined();
+  });
+
+  it("keeps newer live thread state when a follow-up read-back arrives late", async () => {
+    const history = Promise.withResolvers<RemoteThreadHistorySnapshot>();
+    const store = useRemoteServersStore.getState();
+    store.setClientFactory(factoryFor(makeClient({ threadHistory: () => history.promise })));
+    await store.pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
+    seedRemoteThreadOwner();
+    const viewId = remoteThreadId("d1", remoteThread.id);
+    const host = entityHost({ id: viewId, remoteId: remoteThread.id, remoteServerId: "d1" })!;
+    const reading = readHostThreadExistence(host, viewId);
+    host.session.recordApplied(2, [remoteThread.id]);
+    useAppStore.getState().updateThreadRuntime(viewId, {
+      status: "working",
+      attention: "working",
+      canResumeWithConfig: true,
+    });
+    expect(useAppStore.getState().threads.find((row) => row.id === viewId)?.status).toBe("working");
+    history.resolve({
+      ...remoteThreadSnapshot(remoteThread.id),
+      snapshotSeq: 1,
+      thread: { ...remoteThread, status: "inactive" },
+    });
+    await expect(reading).resolves.toBe("present");
+    expect(useAppStore.getState().threads.find((row) => row.id === viewId)?.status).toBe("working");
+  });
+
+  it.each(["answers", "stays silent"] as const)(
+    "checks HTTP timeouts against a socket that %s",
+    async (peer) => {
+      useFakeConnectionTimers();
+      const timeout = new RemoteClientError("Request timed out", 0, "timeout");
+      const sendThreadInput = vi
+        .fn<RemoteDesktopClient["sendThreadInput"]>()
+        .mockRejectedValue(timeout);
+      const snapshot = vi.fn<RemoteDesktopClient["snapshot"]>(makeClient().snapshot);
+      const send = vi.fn<(payload: string) => void>();
+      const socket = makeSocket({ send, readyState: 1 });
+      const socketFactory = vi.fn<RemoteSocketFactory>(() => socket);
+      const store = useRemoteServersStore.getState();
+      store.setClientFactory(factoryFor(makeClient({ sendThreadInput, snapshot })));
+      store.setSocketFactory(socketFactory);
+      await store.pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
+      send.mockClear();
+
+      await expect(
+        store.withClient("d1", (client) =>
+          client.sendThreadInput({
+            threadId: remoteThread.id,
+            config: remoteThread.config,
+            prompt: "Next",
+          }),
+        ),
+      ).rejects.toBe(timeout);
+      snapshot.mockRejectedValueOnce(timeout);
+      await store.refreshServer("d1");
+      expect(useRemoteServersStore.getState().runtime.d1?.status).toBe("online");
+      const pings = send.mock.calls
+        .map(([raw]) => JSON.parse(raw) as { type: string; id: string })
+        .filter((frame) => frame.type === "ping");
+      expect(pings).toHaveLength(1);
+      if (peer === "answers")
+        socket.onmessage?.({ data: JSON.stringify({ type: "pong", id: pings[0]!.id }) });
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(useRemoteServersStore.getState().runtime.d1?.status).toBe(
+        peer === "answers" ? "online" : "connecting",
+      );
+      expect(socket.close).toHaveBeenCalledTimes(peer === "answers" ? 0 : 1);
+      expect(socketFactory).toHaveBeenCalledTimes(1);
+      expect(sendThreadInput).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps a connected host available when its catalog is temporarily busy", async () => {
+    const snapshot = vi.fn<RemoteDesktopClient["snapshot"]>(makeClient().snapshot);
+    const socket = makeSocket({ send: vi.fn<(payload: string) => void>(), readyState: 1 });
+    const store = useRemoteServersStore.getState();
+    store.setClientFactory(factoryFor(makeClient({ snapshot })));
+    store.setSocketFactory(() => socket);
+    await store.pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
+    snapshot.mockRejectedValueOnce(
+      new RemoteClientError("please retry", 503, "persistence_read_refused"),
+    );
+    await store.refreshServer("d1");
+    expect(useRemoteServersStore.getState().runtime.d1).toMatchObject({
+      status: "online",
+      projects: [proj],
+    });
+    expect(socket.close).not.toHaveBeenCalled();
   });
 
   it("marks an online server unreachable when an action discovers a transport failure", async () => {

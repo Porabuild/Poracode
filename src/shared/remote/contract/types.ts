@@ -113,6 +113,7 @@ export interface RemoteProcedureContract {
   readonly scope: RemoteAccessScope;
   readonly owner: RemoteProcedureOwner;
   readonly timeout?: "long";
+  readonly retryableRead?: true;
   readonly requestSchema: z.ZodType;
   readonly resultKind: RemoteProcedureResultKind;
   readonly resultSchema: z.ZodType;

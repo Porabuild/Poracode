@@ -269,6 +269,8 @@ export function endpointUrl(endpoint: string, path: string): URL {
 
 export type RemoteJsonRequestInit = {
   readonly method?: "GET" | "POST" | "DELETE";
+  /** A read-only POST whose entire response can be requested again after a transport interruption. */
+  readonly retryableRead?: boolean;
   readonly body?: unknown;
   readonly rawBody?: Uint8Array;
   readonly headers?: Readonly<Record<string, string>>;

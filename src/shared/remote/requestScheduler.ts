@@ -1,4 +1,5 @@
 import { matchEnvironmentProxyPath } from "@/shared/environments";
+import { isStaleKeepAliveSocketError } from "@/shared/http";
 import { RemoteClientError } from "./clientErrors";
 
 export type RemoteRequestPriority = "control" | "interactive" | "background";
@@ -178,6 +179,49 @@ export function computeOverloadRetryDelayMs(attempt: number, retryAfterMs?: numb
     DEFAULT_OVERLOAD_BACKOFF_MS[Math.min(attempt, DEFAULT_OVERLOAD_BACKOFF_MS.length - 1)] ??
     DEFAULT_OVERLOAD_BACKOFF_MS[2]
   );
+}
+
+/** A host or gateway can refuse one read while its connection is healthy. */
+export function isTemporaryRemoteReadRefusal(error: unknown): boolean {
+  if (isRetryableRemoteAdmissionError(error)) return true;
+  if (!(error instanceof RemoteClientError)) return false;
+  return (
+    ([502, 503, 504].includes(error.status) && error.code === "request_failed") ||
+    (error.status === 503 &&
+      [
+        "persistence_read_refused",
+        "persistence_busy",
+        "persistence_degraded",
+        "persistence_unavailable",
+      ].includes(error.code)) ||
+    (error.status === 429 && error.code === "request_failed" && error.retryAfterMs !== undefined)
+  );
+}
+
+/** One replay of a buffered read may discard an incomplete body and fetch it again. */
+export function remoteReadRetryDelayMs(error: unknown): number | undefined {
+  if (error instanceof RemoteClientError) {
+    const transient =
+      (error.status === 0 && error.code === "network") || isTemporaryRemoteReadRefusal(error);
+    if (!transient || (error.retryAfterMs ?? 0) > MAX_OVERLOAD_DELAY_MS) return undefined;
+    return computeOverloadRetryDelayMs(0, error.retryAfterMs);
+  }
+  // Browsers expose a dropped fetch/body as an opaque TypeError. Node supplies
+  // a socket cause, which distinguishes a reset from TLS, DNS or refusal errors.
+  const cause = error instanceof TypeError ? error.cause : undefined;
+  if (
+    isStaleKeepAliveSocketError(error) ||
+    (cause &&
+      typeof cause === "object" &&
+      "code" in cause &&
+      cause.code === "UND_ERR_RES_CONTENT_LENGTH_MISMATCH") ||
+    (error instanceof TypeError &&
+      cause === undefined &&
+      /fetch|network|load failed|terminated/i.test(error.message))
+  ) {
+    return computeOverloadRetryDelayMs(0);
+  }
+  return undefined;
 }
 
 interface QueuedWaiter {

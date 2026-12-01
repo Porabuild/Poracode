@@ -225,7 +225,10 @@ it("mount, resume, explicit retry, autonomous refresh and event reconnect never 
   sockets[0]!.onclose?.();
   await vi.advanceTimersByTimeAsync(1000);
   await useRemoteServersStore.getState().refreshServer("current");
-  await expect(currentClient.refreshTokens()).rejects.toMatchObject({ status: 0, code: "network" });
+  await expect(currentClient.refreshTokens()).rejects.toMatchObject({
+    status: 0,
+    code: "connection_unverified",
+  });
   window.dispatchEvent(new Event("pageshow"));
   await vi.advanceTimersByTimeAsync(12_000);
   expect(peer).not.toHaveBeenCalled();
@@ -261,7 +264,7 @@ it("mount, resume, explicit retry, autonomous refresh and event reconnect never 
   peer.mockClear();
   await expect(currentClient.websocketTicket()).rejects.toMatchObject({
     status: 0,
-    code: "network",
+    code: "connection_unverified",
   });
   expect(peer).not.toHaveBeenCalled();
 });

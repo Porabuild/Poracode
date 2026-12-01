@@ -8,6 +8,9 @@ export function parseJsonResponse(text: string, response: Response): unknown {
   try {
     return JSON.parse(trimmed) as unknown;
   } catch {
+    // Gateways can send plain text or HTML while the upstream is unavailable.
+    // Preserve the HTTP status and Retry-After for the transport's error path.
+    if ([429, 502, 503, 504].includes(response.status)) return null;
     const contentType = response.headers.get("content-type") ?? "";
     const htmlLike = contentType.includes("text/html") || trimmed.startsWith("<");
     throw new RemoteClientError(

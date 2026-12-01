@@ -590,6 +590,7 @@ describe("remote procedure routing registry", () => {
     expect(REMOTE_PROCEDURE_SPECS.getLatestAgentVersion).toEqual({
       scope: "session:read",
       owner: "desktop",
+      retryableRead: true,
     });
     expect(REMOTE_PROCEDURE_SPECS.listAcpRegistry).toEqual({
       scope: "session:operate",

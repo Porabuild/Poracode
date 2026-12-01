@@ -601,6 +601,7 @@ actor RemoteAPIClient: PushRemoteAPI {
                 request: request,
                 url: url,
                 isCacheableGet: isCacheableGet,
+                retryableRead: RemoteRequestClassification.canReplayBufferedRead(method: method, path: path, jsonBody: jsonBody),
                 authorized: authorized,
                 timeout: timeout
             )
@@ -611,6 +612,7 @@ actor RemoteAPIClient: PushRemoteAPI {
         request baseRequest: URLRequest,
         url: URL,
         isCacheableGet: Bool,
+        retryableRead: Bool,
         authorized: Bool,
         timeout: TimeInterval?
     ) async throws -> Data {
@@ -626,7 +628,7 @@ actor RemoteAPIClient: PushRemoteAPI {
             let initial = try await performBoundedRequest(
                 request,
                 resourceTimeout: timeout,
-                retryableSafeRead: isCacheableGet
+                retryableSafeRead: retryableRead
             )
             if let initialHttp = initial.1 as? HTTPURLResponse,
                initialHttp.statusCode == 304,
@@ -640,7 +642,7 @@ actor RemoteAPIClient: PushRemoteAPI {
                 (data, response) = try await performBoundedRequest(
                     uncachedRequest,
                     resourceTimeout: timeout,
-                    retryableSafeRead: isCacheableGet
+                    retryableSafeRead: retryableRead
                 )
             } else {
                 (data, response) = initial
