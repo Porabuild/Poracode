@@ -11,6 +11,12 @@ import {
 } from "../chatPaneActionsContext";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RemoteImageReadiness } from "@/renderer/state/remoteServers/environmentSessions";
+import type { BeforeHistoryPrepend } from "@/renderer/state/chatRuntimePersister";
+import {
+  forgetRuntimeHistoryBoundary,
+  runtimeHistoryBoundary,
+} from "@/renderer/state/runtimeHistoryBoundary";
+import { isIosTouchScroll } from "@/renderer/utils/iosScroll";
 import { remoteImageRef } from "@/shared/remote";
 import { MessageList } from "./MessageList";
 import {
@@ -72,6 +78,10 @@ const {
 }));
 
 const MOCK_ROW_SIZE = 100;
+
+vi.mock("@/renderer/utils/iosScroll", () => ({
+  isIosTouchScroll: vi.fn<() => boolean>(() => false),
+}));
 
 vi.mock("@legendapp/list/react", async () => {
   const React = await import("react");
@@ -621,6 +631,211 @@ describe("MessageList", () => {
     expect(props.recycleItems).toBe(false);
     expect(props.onContentSizeCommit).toEqual(expect.any(Function));
     expect(totalSizeListener.current).toBeNull();
+  });
+
+  it.each(["scrollend", "timer"] as const)(
+    "preserves the iOS history anchor until momentum settles by %s",
+    async (settleWith) => {
+      vi.useFakeTimers();
+      vi.mocked(isIosTouchScroll).mockReturnValue(true);
+      try {
+        const applyPage = vi.fn<() => void>(() => {
+          expect(
+            (latestLegendProps.current as MockLegendProps).maintainVisibleContentPosition,
+          ).toEqual({ data: true, size: true });
+        });
+        const onStartReached = vi.fn<(beforePrepend?: BeforeHistoryPrepend) => Promise<boolean>>(
+          async (beforePrepend) => {
+            await beforePrepend?.(new AbortController().signal);
+            applyPage();
+            return true;
+          },
+        );
+        const { container, unmount } = render(
+          <MessageList
+            threadId="thread-1"
+            entries={makeEntries(["item-1", "item-2"])}
+            onStartReached={onStartReached}
+          />,
+        );
+        const scroller = container.querySelector("[data-poracode-chat-scroller]")!;
+        Object.defineProperties(scroller, {
+          clientHeight: { value: 100 },
+          scrollHeight: { value: 200 },
+        });
+
+        fireEvent.touchStart(scroller);
+        await act(async () => (latestLegendProps.current as MockLegendProps).onStartReached?.());
+        expect(onStartReached).toHaveBeenCalledOnce();
+        fireEvent.scroll(scroller);
+        await act(async () => fireEvent(scroller, new Event("scrollend")));
+        expect(applyPage).not.toHaveBeenCalled();
+
+        fireEvent.touchEnd(scroller);
+        await act(async () => vi.advanceTimersByTimeAsync(180));
+        fireEvent.scroll(scroller);
+        await act(async () => vi.advanceTimersByTimeAsync(180));
+        expect(applyPage).not.toHaveBeenCalled();
+
+        if (settleWith === "scrollend") {
+          await act(async () => fireEvent(scroller, new Event("scrollend")));
+        } else {
+          await act(async () => vi.advanceTimersByTimeAsync(60));
+        }
+        expect(applyPage).toHaveBeenCalledOnce();
+        unmount();
+      } finally {
+        vi.useRealTimers();
+        vi.mocked(isIosTouchScroll).mockReturnValue(false);
+      }
+    },
+  );
+
+  it("reads ahead during an older-history swipe and retries a miss at the edge", async () => {
+    const threadId = "ios-history-prefetch";
+    runtimeHistoryBoundary(threadId).cursor = 40;
+    vi.mocked(isIosTouchScroll).mockReturnValue(true);
+    try {
+      const firstPage = Promise.withResolvers<boolean>();
+      const onStartReached = vi
+        .fn<() => Promise<boolean>>()
+        .mockReturnValueOnce(firstPage.promise)
+        .mockResolvedValue(false);
+      const { container, unmount } = render(
+        <MessageList
+          threadId={threadId}
+          entries={makeEntries(["item-1", "item-2"])}
+          onStartReached={onStartReached}
+        />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 100 },
+        scrollHeight: { value: 1000 },
+      });
+      scroller.scrollTop = 260;
+      fireEvent.scroll(scroller);
+      fireEvent.touchStart(scroller);
+      scroller.scrollTop = 310;
+      fireEvent.scroll(scroller);
+      expect(onStartReached).not.toHaveBeenCalled();
+
+      scroller.scrollTop = 290;
+      fireEvent.scroll(scroller);
+      expect(onStartReached).toHaveBeenCalledOnce();
+      (latestLegendProps.current as MockLegendProps).onStartReached?.();
+      expect(onStartReached).toHaveBeenCalledOnce();
+
+      await act(async () => firstPage.resolve(false));
+      scroller.scrollTop = 180;
+      fireEvent.scroll(scroller);
+      expect(onStartReached).toHaveBeenCalledOnce();
+
+      await act(async () => (latestLegendProps.current as MockLegendProps).onStartReached?.());
+      expect(onStartReached).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      forgetRuntimeHistoryBoundary(threadId);
+      vi.mocked(isIosTouchScroll).mockReturnValue(false);
+    }
+  });
+
+  it("retries at a stationary iOS history edge once per deliberate pull", async () => {
+    vi.mocked(isIosTouchScroll).mockReturnValue(true);
+    try {
+      const onStartReached = vi.fn<() => Promise<boolean>>().mockResolvedValue(false);
+      const { container, unmount } = render(
+        <MessageList
+          threadId="thread-1"
+          entries={makeEntries(["item-1", "item-2"])}
+          onStartReached={onStartReached}
+        />,
+      );
+      const scroller = container.querySelector("[data-poracode-chat-scroller]")!;
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 100 },
+        scrollHeight: { value: 200 },
+      });
+      await act(async () => (latestLegendProps.current as MockLegendProps).onStartReached?.());
+      expect(onStartReached).toHaveBeenCalledOnce();
+
+      fireEvent.touchStart(scroller, { touches: [{ clientX: 20, clientY: 40 }] });
+      fireEvent.touchMove(scroller, { touches: [{ clientX: 23, clientY: 45 }] });
+      fireEvent.touchMove(scroller, { touches: [{ clientX: 53, clientY: 48 }] });
+      fireEvent.touchEnd(scroller);
+      expect(onStartReached).toHaveBeenCalledOnce();
+
+      await act(async () => {
+        fireEvent.touchStart(scroller, { touches: [{ clientX: 20, clientY: 40 }] });
+        fireEvent.touchMove(scroller, { touches: [{ clientX: 22, clientY: 58 }] });
+        fireEvent.touchMove(scroller, { touches: [{ clientX: 22, clientY: 75 }] });
+        fireEvent.touchEnd(scroller);
+      });
+      expect(onStartReached).toHaveBeenCalledTimes(2);
+      unmount();
+    } finally {
+      vi.mocked(isIosTouchScroll).mockReturnValue(false);
+    }
+  });
+
+  it("reports slow iOS paging at the start, retries, and clears at the end", async () => {
+    const threadId = "ios-history-feedback";
+    const boundary = runtimeHistoryBoundary(threadId);
+    boundary.cursor = 40;
+    const onHistoryLoadingChange = vi.fn<(loading: boolean) => void>();
+    vi.useFakeTimers();
+    vi.mocked(isIosTouchScroll).mockReturnValue(true);
+    try {
+      const first = Promise.withResolvers<boolean>();
+      const second = Promise.withResolvers<boolean>();
+      const onStartReached = vi
+        .fn<() => Promise<boolean>>()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const { container, unmount } = render(
+        <MessageList
+          threadId={threadId}
+          entries={makeEntries(["item-1", "item-2"])}
+          onStartReached={onStartReached}
+          onHistoryLoadingChange={onHistoryLoadingChange}
+        />,
+      );
+      const scroller = container.querySelector<HTMLElement>("[data-poracode-chat-scroller]")!;
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 100 },
+        scrollHeight: { value: 200 },
+      });
+
+      await act(async () => (latestLegendProps.current as MockLegendProps).onStartReached?.());
+      await act(async () => vi.advanceTimersByTimeAsync(399));
+      expect(onHistoryLoadingChange).not.toHaveBeenCalled();
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(onHistoryLoadingChange).toHaveBeenLastCalledWith(true);
+
+      scroller.scrollTop = 60;
+      fireEvent.scroll(scroller);
+      expect(onHistoryLoadingChange).toHaveBeenLastCalledWith(false);
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      await act(async () => first.resolve(false));
+      expect(screen.getByText("Couldn’t load earlier messages")).toBeVisible();
+
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+      expect(onStartReached).toHaveBeenCalledTimes(2);
+      expect(onHistoryLoadingChange).toHaveBeenLastCalledWith(false);
+      await act(async () => vi.advanceTimersByTimeAsync(399));
+      expect(onHistoryLoadingChange).toHaveBeenLastCalledWith(false);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(onHistoryLoadingChange).toHaveBeenLastCalledWith(true);
+      boundary.cursor = null;
+      await act(async () => second.resolve(false));
+      expect(onHistoryLoadingChange).toHaveBeenLastCalledWith(false);
+      unmount();
+    } finally {
+      forgetRuntimeHistoryBoundary(threadId);
+      vi.useRealTimers();
+      vi.mocked(isIosTouchScroll).mockReturnValue(false);
+    }
   });
 
   it.each([undefined, { maskImage: "linear-gradient(black, transparent)" }])(

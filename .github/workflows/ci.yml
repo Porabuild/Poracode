@@ -2,18 +2,17 @@ name: CI
 
 on:
   pull_request:
-    branches: [master, poracode/v2, poracode/v4-integration]
+    branches: [master]
   push:
-    branches: [master, poracode/v2, poracode/v4-integration]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Superseded PR pushes cancel; branch pushes finish so every landed commit
-  # gets a verdict (GitHub keeps at most one pending run per group).
+  # A newer branch push has its own diff and cannot replace a pending check for an older one.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -23,8 +22,9 @@ env:
 
 jobs:
   changes:
-    name: Classify PR changes
+    name: Classify changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       core: ${{ steps.scope.outputs.core }}
       tui: ${{ steps.scope.outputs.tui }}
@@ -33,28 +33,32 @@ jobs:
       rust_helper: ${{ steps.scope.outputs.rust_helper }}
       mcp_relay: ${{ steps.scope.outputs.mcp_relay }}
       git_helper: ${{ steps.scope.outputs.git_helper }}
+      mcp_relay_runners: ${{ steps.scope.outputs.mcp_relay_runners }}
+      git_helper_runners: ${{ steps.scope.outputs.git_helper_runners }}
     steps:
-      # Only the classifier script is needed; it fetches the PR's two commits.
+      # The classifier fetches the event's two commits.
       - name: Checkout the change classifier
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
 
       - name: Classify affected CI surfaces
         id: scope
         env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: node scripts/ci-change-scope.mjs
 
+  # The web build and TUI checks share the typecheck runner's pinned workspace install.
   typecheck:
     name: Typecheck
     needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
+    if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -65,19 +69,54 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
 
       - name: Generate Codex protocol types
+        if: ${{ needs.changes.outputs.core == 'true' }}
         run: bun run codex-protocol:gen
 
       - name: Typecheck
+        if: ${{ needs.changes.outputs.core == 'true' }}
         run: bun run typecheck
+
+      - name: Build canonical web client
+        if: ${{ needs.changes.outputs.core == 'true' }}
+        run: bun run build:web
+
+      - name: Verify finalized web outputs
+        if: ${{ needs.changes.outputs.core == 'true' }}
+        run: |
+          test -f dist/web/index.html
+          test -f dist/web/manifest.webmanifest
+          test -f dist/web/service-worker.js
+          test -f dist/web/poracode-ssh-runtime/manifest.json
+          test -f dist/web/poracode-ssh-runtime/runtime.bin
+
+      # `build:web` already compiled the Electron main/supervisor bundles via
+      # `prepare:web:ssh`; validate the packaged runtime dependency closure
+      # against those exact outputs instead of compiling them again in a second job.
+      - name: Validate packaged runtime dependencies
+        if: ${{ needs.changes.outputs.core == 'true' }}
+        run: node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps
+
+      - name: Install TUI dependencies
+        if: ${{ needs.changes.outputs.tui == 'true' }}
+        run: bun run tui:install
+
+      - name: Typecheck TUI
+        if: ${{ needs.changes.outputs.tui == 'true' }}
+        run: bun run tui:typecheck
+
+      - name: Test TUI
+        if: ${{ needs.changes.outputs.tui == 'true' }}
+        run: bun run tui:test
 
   lint:
     name: Lint
     needs: changes
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -108,7 +147,7 @@ jobs:
         run: node --test scripts/generate-android-themes.test.mjs scripts/generate-native-custom-themes.test.mjs
 
       - name: CI Node pin, dependency audit and quality KPI tests
-        run: node --test scripts/node-version-pin.test.mjs scripts/dependency-audit-workflow.test.mjs scripts/quality-kpis.test.mjs scripts/browser-tests-workflow.test.mjs
+        run: node --test scripts/node-version-pin.test.mjs scripts/workflow-hygiene.test.mjs scripts/dependency-audit-workflow.test.mjs scripts/quality-kpis.test.mjs scripts/browser-tests-workflow.test.mjs
 
       - name: Architecture boundary audit and analyzer tests
         run: bun run architecture:check
@@ -130,43 +169,18 @@ jobs:
         run: node --test scripts/native-e2e.test.mjs scripts/native-e2e-signals.test.mjs
 
       - name: Nightly qualification regression tests
-        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-scope.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
+        run: node --test scripts/ci-server-artifact-meta.test.mjs scripts/qualification-http.test.mjs scripts/server-n1-qualification.test.mjs scripts/package-chrome-extension.test.mjs scripts/chrome-extension-worker.test.mjs scripts/ci-change-*.test.mjs scripts/qualify-nightly-pwa.test.mjs scripts/nightly-pwa-workflows.test.mjs scripts/deploy-website-workflow.test.mjs scripts/native-ci-workflows.test.mjs scripts/qualify-release-pwa.test.mjs scripts/server-gate-workflows.test.mjs scripts/verify-server-tarball-contents.test.mjs scripts/prepare-server-native.test.mjs scripts/server-release-install.test.mjs scripts/runtime-closure.test.mjs scripts/generate-runtime-manifest.test.mjs scripts/set-release-version.test.mjs scripts/build-ssh-runtime-archive.test.mjs scripts/poracode-cli-qualification.test.mjs scripts/publish-npm-package.test.mjs packages/poracode-cli/test/launcher.test.mjs scripts/update-test-durations.test.mjs scripts/wait-for-run-artifact.test.mjs scripts/dispatch-npm-publish.test.mjs scripts/build-standalone-archive.test.mjs scripts/install-script.test.mjs scripts/package-managers.test.mjs scripts/installer-qualification.test.mjs
 
       - name: Desktop CLI packaging and bootstrap regressions
         run: node --test scripts/prepare-desktop-cli.test.mjs
 
-  tui:
-    name: TUI
-    needs: changes
-    if: ${{ needs.changes.outputs.tui == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
-        with:
-          registry-cache: bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
-      - name: Install TUI dependencies
-        run: bun run tui:install
-
-      - name: Typecheck
-        run: bun run tui:typecheck
-
-      - name: Test
-        run: bun run tui:test
-
   fmt:
     name: Format
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate GitHub Actions workflows
         run: |
@@ -189,48 +203,12 @@ jobs:
       - name: Format check
         run: bun fmt --check
 
-  web_build:
-    name: Canonical web build
-    needs: changes
-    if: ${{ needs.changes.outputs.core == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
-
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
-        with:
-          registry-cache: bun
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --ignore-scripts && node node_modules/bun/install.js
-
-      - name: Generate Codex protocol types
-        run: bun run codex-protocol:gen
-
-      - name: Build canonical web client
-        run: bun run build:web
-
-      - name: Verify finalized web outputs
-        run: |
-          test -f dist/web/index.html
-          test -f dist/web/manifest.webmanifest
-          test -f dist/web/service-worker.js
-          test -f dist/web/poracode-ssh-runtime/manifest.json
-          test -f dist/web/poracode-ssh-runtime/runtime.bin
-
-      # `build:web` already compiled the Electron main/supervisor bundles via
-      # `prepare:web:ssh`; validate the packaged runtime dependency closure
-      # against those exact outputs instead of compiling them again in a second job.
-      - name: Validate packaged runtime dependencies
-        run: node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps
-
   rust_helper:
     name: Rust helper (${{ matrix.os }})
     needs: changes
     if: ${{ needs.changes.outputs.rust_helper == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -240,16 +218,16 @@ jobs:
         working-directory: native/computer-use-helper
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/computer-use-helper
 
@@ -270,7 +248,9 @@ jobs:
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -307,31 +287,34 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.mcp_relay == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.mcp_relay_runners) }}
     defaults:
       run:
         working-directory: native/mcp-relay
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/mcp-relay
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -381,36 +364,39 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.git_helper == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.git_helper_runners) }}
     defaults:
       run:
         working-directory: native/git-helper
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Linux helper build tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/git-helper
-          prefix: git-helper-ci
+          prefix-key: git-helper-ci
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -458,6 +444,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -474,7 +461,7 @@ jobs:
       ELECTRON_OVERRIDE_DIST_PATH: node_modules/electron/dist
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -505,6 +492,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.test_perf == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Absolute latency budgets are only meaningful on an unloaded runner, so
     # the perf suites are excluded from the sharded unit run and executed
     # here as their own invocation (vitest.perf.config.ts). The browser bench
@@ -514,7 +502,7 @@ jobs:
       ELECTRON_OVERRIDE_DIST_PATH: node_modules/electron/dist
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -546,19 +534,7 @@ jobs:
     name: Test
     if: ${{ always() }}
     needs:
-      [
-        changes,
-        typecheck,
-        lint,
-        fmt,
-        tui,
-        web_build,
-        rust_helper,
-        mcp_relay,
-        git_helper,
-        test_shard,
-        test_perf,
-      ]
+      [changes, typecheck, lint, fmt, rust_helper, mcp_relay, git_helper, test_shard, test_perf]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -585,10 +561,11 @@ jobs:
             if (!["true", "false"].includes(process.env[key])) throw new Error(`${key} change scope is missing`);
           }
           const required = new Set(["changes", "fmt"]);
+          if (process.env.CORE_REQUIRED === "true" || process.env.TUI_REQUIRED === "true") required.add("typecheck");
           if (process.env.CORE_REQUIRED === "true") {
-            for (const name of ["typecheck", "lint", "web_build", "test_shard"]) required.add(name);
+            required.add("lint");
+            required.add("test_shard");
           }
-          if (process.env.TUI_REQUIRED === "true") required.add("tui");
           if (process.env.TEST_PERF_REQUIRED === "true") required.add("test_perf");
           if (process.env.RUST_HELPER_REQUIRED === "true") required.add("rust_helper");
           if (process.env.MCP_RELAY_REQUIRED === "true") required.add("mcp_relay");

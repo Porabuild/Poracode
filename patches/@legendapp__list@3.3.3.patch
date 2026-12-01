@@ -1116,7 +1116,7 @@ index db7841d8cf328b46f70f5b4b4754bc58d1a33335..23ba090d415a61f5b7accb370098c34f
       * Called after the initial render work completes.
       */
 diff --git a/react.js b/react.js
-index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec223a930172 100644
+index 544cca8213..5c1ff66df8 100644
 --- a/react.js
 +++ b/react.js
 @@ -699,7 +699,7 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -1417,7 +1417,68 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
        getScrollableNode: () => resolveScrollableNode(scrollRef.current, isWindowScroll),
        getScrollEventTarget: () => getScrollTarget(),
        getScrollResponder: () => resolveScrollableNode(scrollRef.current, isWindowScroll),
-@@ -6451,7 +6540,12 @@ function setHeaderSize(ctx, size) {
+@@ -6319,15 +6408,11 @@ function getScrollAdjustAxis(horizontal) {
+   return horizontal ? {
+     contentSizeKey: "scrollWidth",
+     paddingEndProp: "paddingRight",
+-    viewportSizeKey: "clientWidth",
+-    x: 1,
+-    y: 0
++    viewportSizeKey: "clientWidth"
+   } : {
+     contentSizeKey: "scrollHeight",
+     paddingEndProp: "paddingBottom",
+-    viewportSizeKey: "clientHeight",
+-    x: 0,
+-    y: 1
++    viewportSizeKey: "clientHeight"
+   };
+ }
+ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6340,9 +6425,6 @@ function getScrollAdjustTarget(ctx, contentNode) {
+   }
+   return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
+ }
+-function scrollAdjustBy(el, left, top) {
+-  el.scrollBy({ behavior: "auto", left, top });
+-}
+ function ScrollAdjust() {
+   const ctx = useStateContext();
+   const lastScrollOffsetRef = React3__namespace.useRef(0);
+@@ -6367,7 +6449,9 @@ function ScrollAdjust() {
+         const intendedScroll = userOffsetDelta !== 0 ? currentScroll + userOffsetDelta : ctx.state.scroll;
+         const scrollDelta = intendedScroll - currentScroll;
+         const shouldScroll = Math.abs(scrollDelta) > 0.01;
+-        const scrollBy = () => scrollAdjustBy(el, axis.x * scrollDelta, axis.y * scrollDelta);
++        // WebKit can replay relative adjustments as prepend sizing settles.
++        // The model already owns the absolute destination.
++        const scrollTo = () => el.scrollTo({ behavior: "auto", [horizontal ? "left" : "top"]: intendedScroll });
+         contentNodeRef.current = contentNode;
+         if (shouldScroll && contentNode) {
+           const totalSize = contentNode[axis.contentSizeKey];
+@@ -6380,7 +6464,7 @@ function ScrollAdjust() {
+             const pad = (nextScroll + viewportSize - totalSize) * 2;
+             contentNode.style[axis.paddingEndProp] = `${pad}px`;
+             void contentNode.offsetHeight;
+-            scrollBy();
++            scrollTo();
+             if (resetPaddingRafRef.current !== void 0) {
+               cancelAnimationFrame(resetPaddingRafRef.current);
+             }
+@@ -6390,10 +6474,10 @@ function ScrollAdjust() {
+               contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
+             });
+           } else {
+-            scrollBy();
++            scrollTo();
+           }
+         } else if (shouldScroll) {
+-          scrollBy();
++          scrollTo();
+         }
+       }
+       lastScrollOffsetRef.current = scrollOffset;
+@@ -6451,7 +6535,12 @@ function setHeaderSize(ctx, size) {
    state.didMeasureHeader = true;
  }
  function setFooterSize(ctx, size) {
@@ -1431,7 +1492,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
  }
  function areInsetsEqual(left, right) {
    var _a3, _b, _c, _d, _e, _f, _g, _h;
-@@ -6513,6 +6607,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6513,6 +6602,7 @@ var ListComponent = typedMemo(function ListComponent2({
    alignItemsAtEnd: _alignItemsAtEnd,
    onScroll: onScroll2,
    onLayout,
@@ -1439,7 +1500,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
    ListHeaderComponent,
    ListHeaderComponentStyle,
    ListFooterComponent,
-@@ -6611,6 +6706,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6611,6 +6701,7 @@ var ListComponent = typedMemo(function ListComponent2({
          getRenderedItem: getRenderedItem2,
          horizontal,
          ItemSeparatorComponent,
@@ -1447,7 +1508,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
          recycleItems,
          stickyHeaderConfig
        }
-@@ -6699,6 +6795,12 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6699,6 +6790,12 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
      state.scrollForNextCalculateItemsInView = void 0;
    }
    calculateItemsInView(ctx, { dataChanged: true, doMVCP: true });
@@ -1460,7 +1521,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
    const shouldMaintainScrollAtEnd = !didColumnsChange && (maintainScrollAtEnd == null ? void 0 : maintainScrollAtEnd.onDataChange);
    const didMaintainScrollAtEnd = shouldMaintainScrollAtEnd && doMaintainScrollAtEnd(ctx);
    if (!didMaintainScrollAtEnd && previousData && dataProp.length > previousData.length) {
-@@ -7606,6 +7708,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7606,6 +7703,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold = 0.5,
      onItemSizeChanged,
      onMetricsChange,
@@ -1468,7 +1529,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
      onLayout: onLayoutProp,
      onLoad,
      onMomentumScrollEnd,
-@@ -8105,6 +8208,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8105,6 +8203,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    React3.useImperativeHandle(forwardedRef, () => createImperativeHandle(ctx, scheduleImperativeScrollCommit), []);
    React3.useEffect(() => {
      return () => {
@@ -1480,7 +1541,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
        if (state.queuedFullDrawDistancePrewarm !== void 0) {
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
-@@ -8165,6 +8273,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8165,6 +8268,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        onInternalScrollEnd: fns.onScrollEnd,
        onLayout,
        onLayoutFooter,
@@ -1489,7 +1550,7 @@ index 544cca82136ab14cbeec0a01499f554bd4eca75f..4d64bb388ed22e33740c33ddf962ec22
        onScroll: onScrollHandler,
        recycleItems,
 diff --git a/react.mjs b/react.mjs
-index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8263bcab9 100644
+index 6b2d9011f6..c0dcaf4f96 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -678,7 +678,7 @@ function checkAtBottom(ctx, allowedEdge, allowGateCreatedInCurrentCheck) {
@@ -1790,7 +1851,68 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
        getScrollableNode: () => resolveScrollableNode(scrollRef.current, isWindowScroll),
        getScrollEventTarget: () => getScrollTarget(),
        getScrollResponder: () => resolveScrollableNode(scrollRef.current, isWindowScroll),
-@@ -6430,7 +6519,12 @@ function setHeaderSize(ctx, size) {
+@@ -6298,15 +6387,11 @@ function getScrollAdjustAxis(horizontal) {
+   return horizontal ? {
+     contentSizeKey: "scrollWidth",
+     paddingEndProp: "paddingRight",
+-    viewportSizeKey: "clientWidth",
+-    x: 1,
+-    y: 0
++    viewportSizeKey: "clientWidth"
+   } : {
+     contentSizeKey: "scrollHeight",
+     paddingEndProp: "paddingBottom",
+-    viewportSizeKey: "clientHeight",
+-    x: 0,
+-    y: 1
++    viewportSizeKey: "clientHeight"
+   };
+ }
+ function getScrollAdjustTarget(ctx, contentNode) {
+@@ -6319,9 +6404,6 @@ function getScrollAdjustTarget(ctx, contentNode) {
+   }
+   return scrollElement ? { contentNode: resolvedContentNode, scrollElement } : null;
+ }
+-function scrollAdjustBy(el, left, top) {
+-  el.scrollBy({ behavior: "auto", left, top });
+-}
+ function ScrollAdjust() {
+   const ctx = useStateContext();
+   const lastScrollOffsetRef = React3.useRef(0);
+@@ -6346,7 +6428,9 @@ function ScrollAdjust() {
+         const intendedScroll = userOffsetDelta !== 0 ? currentScroll + userOffsetDelta : ctx.state.scroll;
+         const scrollDelta = intendedScroll - currentScroll;
+         const shouldScroll = Math.abs(scrollDelta) > 0.01;
+-        const scrollBy = () => scrollAdjustBy(el, axis.x * scrollDelta, axis.y * scrollDelta);
++        // WebKit can replay relative adjustments as prepend sizing settles.
++        // The model already owns the absolute destination.
++        const scrollTo = () => el.scrollTo({ behavior: "auto", [horizontal ? "left" : "top"]: intendedScroll });
+         contentNodeRef.current = contentNode;
+         if (shouldScroll && contentNode) {
+           const totalSize = contentNode[axis.contentSizeKey];
+@@ -6359,7 +6443,7 @@ function ScrollAdjust() {
+             const pad = (nextScroll + viewportSize - totalSize) * 2;
+             contentNode.style[axis.paddingEndProp] = `${pad}px`;
+             void contentNode.offsetHeight;
+-            scrollBy();
++            scrollTo();
+             if (resetPaddingRafRef.current !== void 0) {
+               cancelAnimationFrame(resetPaddingRafRef.current);
+             }
+@@ -6369,10 +6453,10 @@ function ScrollAdjust() {
+               contentNode.style[axis.paddingEndProp] = previousPaddingEnd;
+             });
+           } else {
+-            scrollBy();
++            scrollTo();
+           }
+         } else if (shouldScroll) {
+-          scrollBy();
++          scrollTo();
+         }
+       }
+       lastScrollOffsetRef.current = scrollOffset;
+@@ -6430,7 +6514,12 @@ function setHeaderSize(ctx, size) {
    state.didMeasureHeader = true;
  }
  function setFooterSize(ctx, size) {
@@ -1804,7 +1926,7 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
  }
  function areInsetsEqual(left, right) {
    var _a3, _b, _c, _d, _e, _f, _g, _h;
-@@ -6492,6 +6586,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6492,6 +6581,7 @@ var ListComponent = typedMemo(function ListComponent2({
    alignItemsAtEnd: _alignItemsAtEnd,
    onScroll: onScroll2,
    onLayout,
@@ -1812,7 +1934,7 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
    ListHeaderComponent,
    ListHeaderComponentStyle,
    ListFooterComponent,
-@@ -6590,6 +6685,7 @@ var ListComponent = typedMemo(function ListComponent2({
+@@ -6590,6 +6680,7 @@ var ListComponent = typedMemo(function ListComponent2({
          getRenderedItem: getRenderedItem2,
          horizontal,
          ItemSeparatorComponent,
@@ -1820,7 +1942,7 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
          recycleItems,
          stickyHeaderConfig
        }
-@@ -6678,6 +6774,12 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
+@@ -6678,6 +6769,12 @@ function checkResetContainers(ctx, dataProp, { didColumnsChange = false } = {})
      state.scrollForNextCalculateItemsInView = void 0;
    }
    calculateItemsInView(ctx, { dataChanged: true, doMVCP: true });
@@ -1833,7 +1955,7 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
    const shouldMaintainScrollAtEnd = !didColumnsChange && (maintainScrollAtEnd == null ? void 0 : maintainScrollAtEnd.onDataChange);
    const didMaintainScrollAtEnd = shouldMaintainScrollAtEnd && doMaintainScrollAtEnd(ctx);
    if (!didMaintainScrollAtEnd && previousData && dataProp.length > previousData.length) {
-@@ -7585,6 +7687,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -7585,6 +7682,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
      onEndReachedThreshold = 0.5,
      onItemSizeChanged,
      onMetricsChange,
@@ -1841,7 +1963,7 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
      onLayout: onLayoutProp,
      onLoad,
      onMomentumScrollEnd,
-@@ -8084,6 +8187,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8084,6 +8182,11 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
    useImperativeHandle(forwardedRef, () => createImperativeHandle(ctx, scheduleImperativeScrollCommit), []);
    useEffect(() => {
      return () => {
@@ -1853,7 +1975,7 @@ index 6b2d9011f6c5e85664eca195de538617fe7d9dee..b791171800aa56fe0a587c38621e75b8
        if (state.queuedFullDrawDistancePrewarm !== void 0) {
          cancelAnimationFrame(state.queuedFullDrawDistancePrewarm);
          state.queuedFullDrawDistancePrewarm = void 0;
-@@ -8144,6 +8252,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
+@@ -8144,6 +8247,7 @@ var LegendListInner = typedForwardRef(function LegendListInner2(props, forwarded
        onInternalScrollEnd: fns.onScrollEnd,
        onLayout,
        onLayoutFooter,

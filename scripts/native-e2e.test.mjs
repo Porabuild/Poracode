@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   assertIosHidTarget,
   collectForwardPorts,
@@ -10,6 +12,7 @@ import {
   IOS_HID_ENV,
   IOS_UI_MAX_RUN_DIRS,
   IOS_UI_SIMULATOR_NAME,
+  prepareIosTestRun,
   rewriteLoopbackUrlHost,
   selectFixedIosSimulator,
   selectIosTestDestination,
@@ -403,7 +406,7 @@ void test("ios-ui builds for testing before spawning the wire-lab harness", asyn
   const end = source.indexOf("async function pruneIosUIRunDirs(", start);
   assert.ok(start >= 0 && end > start, "the ios-ui journey source must be locatable");
   const journey = source.slice(start, end);
-  const buildIndex = journey.indexOf('"build-for-testing"');
+  const buildIndex = journey.indexOf("await prepareIosTestRun(");
   const harnessIndex = journey.indexOf("harness = spawn(");
   // The enumeration leg also ends in test-without-building (before the harness);
   // the last one is the actual XCTest run that must start with a live harness.
@@ -414,6 +417,49 @@ void test("ios-ui builds for testing before spawning the wire-lab harness", asyn
     "build-for-testing must finish before the harness is spawned, so its bounded test budget is not consumed by a cold compile",
   );
   assert.ok(harnessIndex < xctestIndex, "the harness must still be alive before XCTest starts");
+});
+
+void test("simulator shards reuse the supplied xctestrun and local journeys build for their selected destination", async (t) => {
+  const tmp = fileURLToPath(new URL("../tmp/", import.meta.url));
+  await mkdir(tmp, { recursive: true });
+  const derivedData = await mkdtemp(join(tmp, "ios-derived-data-"));
+  t.after(() => rm(derivedData, { recursive: true, force: true }));
+  const products = join(derivedData, "Build", "Products");
+  await mkdir(products, { recursive: true });
+  // An interrupted earlier run can leave a credential-injected plan here.
+  await writeFile(join(products, "NativeE2E-readiness.xctestrun"), "");
+  const localPlan = join(products, "App.xctestrun");
+  const simulatorTestRun = join(derivedData, "downloaded", "App.xctestrun");
+  const simulator = { destination: "platform=iOS Simulator,id=test-sim", physical: false };
+  const device = { destination: "platform=iOS,id=test-device", physical: true };
+  const calls = [];
+  const run = async (command, args) => {
+    calls.push([command, args]);
+    await writeFile(localPlan, "");
+    return 0;
+  };
+  const inputs = { derivedData, uiCapability: "fixture", run };
+  assert.equal(
+    await prepareIosTestRun({ ...inputs, target: simulator, simulatorTestRun }),
+    simulatorTestRun,
+  );
+  await assert.rejects(
+    prepareIosTestRun({ ...inputs, target: device, simulatorTestRun }),
+    /simulator tests only/u,
+  );
+  assert.equal(calls.length, 0);
+  await assert.rejects(
+    prepareIosTestRun({ ...inputs, target: simulator, run: async () => 0 }),
+    /did not produce an xctestrun/u,
+  );
+  for (const target of [simulator, device]) {
+    assert.equal(await prepareIosTestRun({ ...inputs, target }), localPlan);
+    const [[command, args]] = calls.splice(0);
+    assert.equal(command, "xcodebuild");
+    assert.equal(args[args.indexOf("-destination") + 1], target.destination);
+    assert.ok(args.some((arg) => arg.startsWith("-only-testing:")));
+    assert.equal(args.at(-1), "build-for-testing");
+  }
 });
 
 void test("ios mock runner names the primary fixture host for NativeFamily journeys", async () => {
@@ -663,13 +709,8 @@ void test("ios-ui enumerates the compiled inventory and runs shard flags around 
   assert.match(journey, /compiled-tests\.json/u);
   assert.match(
     journey,
-    /join\(products, generatedName\)/u,
-    "enumeration uses the original xctestrun",
-  );
-  assert.match(
-    journey,
-    /name !== IOS_UI_READINESS_XCTESTRUN/u,
-    "the generated-xctestrun lookup excludes a stale injected readiness runner",
+    /"-xctestrun",\s*testRun,/u,
+    "enumeration uses the original local or downloaded xctestrun",
   );
   assert.match(journey, /planIosUiShard\(/u);
   assert.match(journey, /shard-selection\.json/u);
@@ -682,8 +723,10 @@ void test("ios-ui enumerates the compiled inventory and runs shard flags around 
   );
   assert.match(finalTest, /\.\.\.onlyTestingFlags/u);
   assert.doesNotMatch(finalTest, /\.\.\.iosOnlyTestingFlags\(\)/u);
-  // Build and enumeration still use the broad selector override (unsharded path).
-  assert.match(journey, /iosOnlyTestingFlags\(\),\s*"build-for-testing"/u);
+  assert.match(
+    journey,
+    /testRun,\s*"-destination",\s*target\.destination,\s*\.\.\.iosOnlyTestingFlags\(\)/u,
+  );
 });
 
 void test("iOS HID opt-in is mock-simulator-only and rejects physical/real combos", () => {
@@ -751,7 +794,7 @@ void test("ios-ui HID opt-in owns one private socket root after build/enumeratio
   assert.equal((journey.match(/mkdtemp\(/gu) ?? []).length, 1);
   const mkdtempIndex = journey.indexOf('mkdtemp(join(tmpdir(), "pora-hid-"))');
   assert.ok(mkdtempIndex >= 0);
-  assert.ok(mkdtempIndex > journey.indexOf('"build-for-testing"'));
+  assert.ok(mkdtempIndex > journey.indexOf("await prepareIosTestRun("));
   assert.ok(mkdtempIndex > journey.indexOf('"-enumerate-tests"'));
   assert.ok(mkdtempIndex < journey.indexOf("harness = spawn("));
   assert.match(journey, /if \(iosHid\) \{\s*hidSocketRoot = await mkdtemp/u);

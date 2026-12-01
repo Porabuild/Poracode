@@ -8,6 +8,9 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   # bun build --compile cross-compiles: each target's compile downloads that
   # target's Bun runtime and embeds its @opentui/core-<platform-arch> native
@@ -24,7 +27,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.ref }}
       - name: Setup Bun
@@ -63,7 +66,7 @@ jobs:
       - name: Build TUI binaries and the manifest
         run: bun scripts/build-tui.mjs --require --manifest-out resources/tui/manifest.json
       - name: Upload TUI binaries
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Only the binaries — a manifest.json here would land as a release
           # asset via the release job's flatten step.
@@ -71,14 +74,14 @@ jobs:
           path: dist/tui/*/poracode-tui-*
           if-no-files-found: error
           # A rerun after a failed manifest upload must be able to replace the
-          # binaries it stored; upload-artifact v4 otherwise rejects the name.
+          # binaries it stored; upload-artifact otherwise rejects the name.
           overwrite: true
       # Uploaded last, without overwrite: the builds start packaging as soon as
       # this artifact exists, so the binaries it hashes must already be stored.
       # If a rerun finds a manifest already published, this upload fails rather
       # than replace hashes the builds may have embedded.
       - name: Upload TUI manifest
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tui-manifest
           path: resources/tui/manifest.json

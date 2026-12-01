@@ -4,18 +4,18 @@ Open follow-ups carried over from completed V2–V6 plans (archived in git histo
 
 ## Release qualification (needs hardware or self-hosted runners)
 
-- **Full reference capacity matrix** — one clean 30-minute mixed-load cell passed on a local M5 Pro; the remaining client, host-mode and reference-device cells need dedicated reference hardware. CI: `v2-perf-qualification.yml` (weekly hosted `sustained` cell).
-- **Overnight (≥24 h) soak** — exceeds hosted job limits; enroll the labeled self-hosted macOS ARM64 qualification runner. CI: `v2-perf-qualification.yml` with `mode: soak` (dispatch only).
-- **Mirrored-networking Windows 11 + WSL2** — hosted Windows Server cannot run mirrored mode (the hosted NAT + real sshd leg already passes weekly); enroll the labeled self-hosted Windows 11 runner. CI: `windows-wsl-qualification.yml` with `run_mirrored`.
-- **Physical iPhone and lower-tier Android journeys** — needs devices attached to the labeled self-hosted runners. CI: `physical-device-qualification.yml` (dispatch only).
-- **Physical-device push / background delivery** — not covered by any workflow; `physical-device-qualification.yml` runs pairing and real-peer journeys only.
-- **Strict real-provider lifecycle on a dedicated runner** — strict Claude and Codex rows pass locally; repeat on the labeled provider-qualification runner. CI: `provider-n1-qualification.yml` `providers` job.
-- **Published N−1 server upgrade** — the first stable v2 release must upgrade from a real published v2 server artifact. Publish one, then run `provider-n1-qualification.yml` `server_n1` (fails closed with `NO_PUBLISHED_SERVER_N1` until then).
+- **Full reference capacity matrix** — one clean 30-minute mixed-load cell passed on a local M5 Pro; the remaining client, host-mode and reference-device cells need dedicated reference hardware (local harness: `bun run v2perf:qualify`).
+- **Overnight (≥24 h) soak** — exceeds hosted job limits; requires dedicated hardware (`bun run v2perf:qualify soak`).
+- **Mirrored-networking Windows 11 + WSL2** — hosted Windows Server cannot run mirrored mode (the hosted NAT + real sshd leg runs weekly in `windows-wsl-qualification.yml`); mirrored mode must be qualified on a Windows 11 client host.
+- **Physical iPhone and lower-tier Android journeys** — needs attached physical devices (local harness: `scripts/native-e2e.mjs` and `scripts/ci-android-device.sh`).
+- **Physical-device push / background delivery** — not covered by any workflow.
+- **Strict real-provider lifecycle on a dedicated runner** — strict Claude and Codex rows pass locally (`bun run test:integration:providers`); requires a dedicated host with authenticated provider CLIs.
+- **Published N−1 server upgrade** — runs automatically during stable releases in `release.yml` (local harness: `bun run n1qual:run`).
 - **Hardware GPU/VRAM and private/native-memory profiling** — not measurable on current hosts; no workflow.
 
 ## Performance and stability
 
-- **Sustained-run renderer crash** — the 30-minute development/instrumented mixed workload (two chat panes, eight PTY producers, four instrumented clients) lost its renderer after ~8.6 minutes (exit code 5, ~4.7 GiB peak working set); the allocation owner is unattributed. Reproduce on a production build and attribute. CI: `v2-perf-qualification.yml` sustained cell.
+- **Sustained-run renderer crash** — the 30-minute development/instrumented mixed workload (two chat panes, eight PTY producers, four instrumented clients) lost its renderer after ~8.6 minutes (exit code 5, ~4.7 GiB peak working set); the allocation owner is unattributed. Reproduce on a production build and attribute (`bun run v2perf:qualify sustained`).
 - **Portrait iOS Safari coverage** — the lifecycle subset passes (pair, history scroll, online/offline reload, background/foreground, host restart). Still unmeasured: rich message rendering in Safari, live composer/keyboard/stream with a resumable provider, navigation timing, an offline JavaScript error check, and long-session retention. No workflow.
 - **Startup and hydration metrics** — define privacy-safe measurements and budgets, then add regressions and reporting. Do not add telemetry just because a counter is available.
 

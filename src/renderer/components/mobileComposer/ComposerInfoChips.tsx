@@ -416,18 +416,20 @@ export function ComposerInfoChips(props: {
         </div>
       ) : null}
       <div className="m-chip-row">
-        {props.leading}
-        {leadingChips.map(renderChipButton)}
+        <div className="m-chip-row__leading">
+          {props.leading}
+          {leadingChips.map(renderChipButton)}
+        </div>
+        <div
+          ref={(el) => {
+            if (!el) return;
+            setSlot("control", threadId, el);
+            return () => setSlot("control", threadId, null);
+          }}
+          data-composer-bubble-slot="control"
+          className="m-chip-row__scroll-slot"
+        />
         <div className="m-chip-row__trailing">
-          <div
-            ref={(el) => {
-              if (!el) return;
-              setSlot("control", threadId, el);
-              return () => setSlot("control", threadId, null);
-            }}
-            data-composer-bubble-slot="control"
-            className="m-chip-row__scroll-slot"
-          />
           {trailing}
           {authChip ? renderChipButton(authChip) : null}
         </div>

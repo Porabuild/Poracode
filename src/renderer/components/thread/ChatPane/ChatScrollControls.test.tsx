@@ -39,6 +39,7 @@ function Harness({
   initialLayoutReady = false,
   initialScrollRevealDelayMs = 0,
   tailEntryId,
+  historyLoading = false,
   onInitialScrollSettled,
   readerFollow,
 }: {
@@ -49,6 +50,7 @@ function Harness({
   initialLayoutReady?: boolean;
   initialScrollRevealDelayMs?: number;
   tailEntryId?: string | null;
+  historyLoading?: boolean;
   onInitialScrollSettled?: () => void;
   readerFollow?: ChatReaderFollowSignal;
 }) {
@@ -64,6 +66,7 @@ function Harness({
         layoutChangeToken={null}
         tailEntryId={tailEntryId ?? "entry-1"}
         threadId="thread-1"
+        historyLoading={historyLoading}
         tailLoaderVisible={false}
         initialScrollSettled={initialScrollSettled}
         initialLayoutReady={initialLayoutReady}
@@ -162,6 +165,30 @@ describe("ChatScrollControls", () => {
       useComposerBubbleSlotStore.getState().setSlot("control", "thread-1", null);
       slot.remove();
     }
+  });
+
+  it("keeps the same scroll button usable while it shows the history loader", () => {
+    const scrollEl = document.createElement("div");
+    Object.defineProperties(scrollEl, {
+      scrollHeight: { configurable: true, value: 1000 },
+      clientHeight: { configurable: true, value: 200 },
+      scrollTop: { configurable: true, writable: true, value: 0 },
+    });
+    const props = {
+      scrollEl,
+      controlsRef: createRef<ChatScrollControlsHandle>(),
+      virtualScrollToBottom: vi.fn<() => void>(),
+    };
+    const { getByRole, rerender } = renderWithI18n(<Harness {...props} historyLoading />);
+    const button = getByRole("button", { name: "Scroll to bottom" });
+    expect(button.querySelector('[data-chat-history-status="loading"]')).toBeInTheDocument();
+    expect(getByRole("status")).toHaveTextContent("Loading earlier messages…");
+    props.virtualScrollToBottom.mockClear();
+    fireEvent.click(button);
+    expect(props.virtualScrollToBottom).toHaveBeenCalled();
+    rerender(<Harness {...props} />);
+    expect(getByRole("button", { hidden: true })).toBe(button);
+    expect(button.querySelector('[data-chat-history-status="loading"]')).toBeNull();
   });
 
   it("floats over the pane when no composer bubble slot exists", () => {
