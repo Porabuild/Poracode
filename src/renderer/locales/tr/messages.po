@@ -3859,6 +3859,10 @@ msgstr "Temiz çalışma ağacı"
 msgid "Cleanup script"
 msgstr "Temizleme komut dosyası"
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Clear"
+msgstr "Temizle"
+
 #: src/renderer/views/SettingsOverlay/parts/ArchivedThreadsSettings.tsx
 msgid "Clear all"
 msgstr "Tümünü temizle"
@@ -6085,6 +6089,7 @@ msgstr "İşi diğer yapay zeka aracılarına devredin."
 
 #. Thread remove action: delete permanently
 #: src/renderer/components/common/BranchSelector/BranchSelector.tsx
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/skills/SkillsManager.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/FileChange.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
@@ -7192,6 +7197,10 @@ msgstr "Electron"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/StructuredElicitationField.tsx
 msgid "Email address"
 msgstr "E-posta adresi"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Emoji"
+msgstr "Emoji"
 
 #. placeholder {0}: server.name
 #. placeholder {0}: skill.name
@@ -13974,6 +13983,10 @@ msgstr "{label} API anahtarını yapıştır"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "<0>{0}</0> öğesini buraya yapıştırın. Kopyalamak için tıklayın."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Paste as plain text"
+msgstr "Düz metin olarak yapıştır"
+
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Paste Cursor API key"
@@ -15401,6 +15414,10 @@ msgstr "Kırmızı"
 #: src/renderer/views/SettingsOverlay/parts/RemoteAccessSettings.tsx
 msgid "Redact notification content"
 msgstr "Bildirim içeriğini gizle"
+
+#: src/renderer/components/common/EditContextMenuHost.tsx
+msgid "Redo"
+msgstr "Yinele"
 
 #: src/renderer/components/devices/DeviceTools.tsx
 msgid "Reduce motion"
@@ -18723,6 +18740,7 @@ msgstr "MagicDNS üzerinden HTTPS erişimini etkinleştirmek için Tailscale'i b
 msgid "Start the composer collapsed in terminal-native threads. A collapsed composer routes browser element picks straight to the terminal."
 msgstr "Composer'ı terminal-yerel iş parçacıklarında daraltılmış olarak başlatın. Daraltılmış bir composer, tarayıcı öğesi seçimlerini doğrudan terminale yönlendirir."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Start voice input"
 msgstr "Ses girişini başlat"
@@ -18893,6 +18911,7 @@ msgstr "Klasörünü değiştirmeden önce projenin çalışan konularını durd
 msgid "Stop the run when this total time is reached."
 msgstr "Bu toplam süreye ulaşıldığında çalıştırmayı durdurun."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/components/composer/VoiceInputButton.tsx
 msgid "Stop voice input"
 msgstr "Ses girişini durdur"
@@ -21674,6 +21693,7 @@ msgstr "İşareti kaldırılan sağlayıcılar ve modeller, otomatik Crossagents
 msgid "Undid the last Dream run."
 msgstr "Son düzenleme geri alındı."
 
+#: src/renderer/components/common/EditContextMenuHost.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "Undo"
 msgstr "Geri al"

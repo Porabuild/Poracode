@@ -94,6 +94,10 @@ export interface VoiceInputHandle {
    * fall through instead of swallowing it.
    */
   toggle: () => boolean;
+  /** Whether pressing voice input can start or stop dictation right now. */
+  canToggle?: () => boolean;
+  /** Whether dictation is currently recording or in flight. */
+  isActive?: () => boolean;
 }
 
 export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonProps>(
@@ -390,11 +394,25 @@ export const VoiceInputButton = forwardRef<VoiceInputHandle, VoiceInputButtonPro
     // The dictation shortcut presses the same button. Keep a ref to the latest
     // closure rather than rebuilding the handle each render, so `toggle` always
     // sees current state and audio settings without a stale-deps footgun.
-    const togglePressRef = useRef(togglePress);
-    useEffect(() => {
-      togglePressRef.current = togglePress;
+    const handleStateRef = useRef({
+      toggle: togglePress,
+      canToggle: !pressDisabled,
+      isActive: isRecording || canCancel,
     });
-    useImperativeHandle(ref, () => ({ toggle: () => togglePressRef.current() }), []);
+    useEffect(() => {
+      handleStateRef.current.toggle = togglePress;
+      handleStateRef.current.canToggle = !pressDisabled;
+      handleStateRef.current.isActive = isRecording || canCancel;
+    });
+    useImperativeHandle(
+      ref,
+      () => ({
+        toggle: () => handleStateRef.current.toggle(),
+        canToggle: () => handleStateRef.current.canToggle,
+        isActive: () => handleStateRef.current.isActive,
+      }),
+      [],
+    );
 
     const [hoverOpen, setHoverOpen] = useState(false);
     const hasActiveStatus = state !== "idle";

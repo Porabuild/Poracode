@@ -6,6 +6,7 @@ import {
   hasClientCapability,
   isBrowserClientRuntime,
 } from "@/renderer/clientRuntime";
+import type { PlatformName } from "@/renderer/commands/keybindingMatcher";
 import {
   addSelectionToSideChat,
   sideChatAvailable,
@@ -13,16 +14,24 @@ import {
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
 import { openSystemBrowserUrl } from "@/renderer/utils/openSystemBrowserUrl";
+import { getEditableController, type EditableEditController } from "./editableEditController";
 
 /**
  * What a right-click can do. The host turns these into rows on the shared
  * context menu; this module only decides the actions and runs them.
  */
 export type EditActionId =
+  | "emoji"
+  | "voice-input"
+  | "undo"
+  | "redo"
   | "cut"
   | "copy"
   | "paste"
+  | "paste-plain"
+  | "delete"
   | "select-all"
+  | "clear"
   | "open-in-app-browser"
   | "open-in-system-browser"
   | "copy-link"
@@ -33,8 +42,8 @@ export interface EditMenuAction {
   type: "action";
   id: EditActionId;
   enabled: boolean;
-  /** Letter of the Ctrl/Cmd chord, when the command has a standard shortcut. */
-  shortcut: "X" | "C" | "V" | "A" | null;
+  /** True when a toggleable action (such as voice dictation) is currently active. */
+  active?: boolean;
 }
 
 export interface EditMenuSeparator {
@@ -49,19 +58,23 @@ interface InputEditable {
   start: number;
   end: number;
   direction: "forward" | "backward" | "none";
+  hasSelection: boolean;
   selectedText: string;
   readOnly: boolean;
   password: boolean;
   hasText: boolean;
+  controller: EditableEditController | null;
 }
 
 interface RichEditable {
   kind: "contenteditable";
   element: HTMLElement;
   range: Range | null;
+  hasSelection: boolean;
   selectedText: string;
   readOnly: boolean;
   hasText: boolean;
+  controller: EditableEditController | null;
 }
 
 type EditableTarget = InputEditable | RichEditable;
@@ -111,6 +124,25 @@ const CHROME_CONTROL =
 const TEXT_BLOCK =
   "pre, code, p, li, td, th, blockquote, h1, h2, h3, h4, h5, h6, [data-chat-virtual-row]";
 
+function detectEditPlatform(): PlatformName | "unknown" {
+  const datasetPlatform = document.documentElement.dataset.platform;
+  if (datasetPlatform === "darwin" || datasetPlatform === "win32" || datasetPlatform === "linux") {
+    return datasetPlatform;
+  }
+  if (datasetPlatform && datasetPlatform !== "unknown") return "unknown";
+  const navPlatform = navigator.platform ?? "";
+  if (/Mac|iPhone|iPad/i.test(navPlatform)) return "darwin";
+  if (/Linux/i.test(navPlatform)) return "linux";
+  if (/Win/i.test(navPlatform)) return "win32";
+  return "unknown";
+}
+
+/** Resolves the active OS for edit-menu shortcut labels and keybinding lookup. */
+export function resolveEditPlatform(): PlatformName {
+  const detected = detectEditPlatform();
+  return detected === "unknown" ? "win32" : detected;
+}
+
 function eventElement(event: MouseEvent): HTMLElement | null {
   const target = event.target;
   if (target instanceof HTMLElement) return target;
@@ -141,27 +173,42 @@ function findEditable(element: HTMLElement): HTMLElement | null {
   return field;
 }
 
+function isEditableMutable(editable: EditableTarget): boolean {
+  if (editable.readOnly || !editable.element.isConnected) return false;
+  if (editable.kind === "input") {
+    return !editable.element.disabled && !editable.element.readOnly;
+  }
+  return (
+    editable.element.getAttribute("contenteditable") !== "false" &&
+    editable.element.getAttribute("aria-disabled") !== "true" &&
+    editable.element.getAttribute("aria-readonly") !== "true"
+  );
+}
+
 function readInputSelection(element: HTMLInputElement | HTMLTextAreaElement): {
   start: number;
   end: number;
   direction: "forward" | "backward" | "none";
+  hasSelection: boolean;
   text: string;
 } {
   try {
     const start = element.selectionStart ?? 0;
     const end = element.selectionEnd ?? 0;
     const direction = element.selectionDirection ?? "none";
+    const hasSelection = start !== end;
     const text =
       element instanceof HTMLInputElement && element.type === "password"
         ? ""
         : element.value.slice(Math.min(start, end), Math.max(start, end));
-    return { start, end, direction, text };
+    return { start, end, direction, hasSelection, text };
   } catch {
-    return { start: 0, end: 0, direction: "none", text: "" };
+    return { start: 0, end: 0, direction: "none", hasSelection: false, text: "" };
   }
 }
 
 function snapshotEditable(element: HTMLElement): EditableTarget | null {
+  const controller = getEditableController(element);
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
     const selection = readInputSelection(element);
     return {
@@ -170,28 +217,34 @@ function snapshotEditable(element: HTMLElement): EditableTarget | null {
       start: selection.start,
       end: selection.end,
       direction: selection.direction,
+      hasSelection: selection.hasSelection,
       selectedText: selection.text,
       readOnly: element.readOnly,
       password: element instanceof HTMLInputElement && element.type === "password",
       hasText: element.value.length > 0,
+      controller,
     };
   }
 
   const selection = window.getSelection();
+  const rawRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
   const inside =
-    selection &&
-    selection.rangeCount > 0 &&
-    selection.anchorNode !== null &&
-    element.contains(selection.anchorNode);
+    rawRange !== null &&
+    element.contains(rawRange.startContainer) &&
+    element.contains(rawRange.endContainer);
+  const range = inside ? rawRange.cloneRange() : null;
+  const selectedText = inside && selection ? selection.toString() : "";
   return {
     kind: "contenteditable",
     element,
-    range: inside ? selection.getRangeAt(0).cloneRange() : null,
-    selectedText: inside ? selection.toString() : "",
+    range,
+    hasSelection: Boolean(range && !range.collapsed) || selectedText.length > 0,
+    selectedText,
     readOnly:
       element.getAttribute("aria-disabled") === "true" ||
       element.getAttribute("aria-readonly") === "true",
-    hasText: (element.textContent ?? "").trim().length > 0,
+    hasText: controller ? controller.hasContent() : (element.textContent ?? "").trim().length > 0,
+    controller,
   };
 }
 
@@ -200,6 +253,26 @@ function bridgeHas(name: string): boolean {
   try {
     const bridge = readBridge() as unknown as Record<string, unknown>;
     return typeof bridge[name] === "function";
+  } catch {
+    return false;
+  }
+}
+
+function supportsOsEmojiPanel(): boolean {
+  if (!hasClientCapability("nativeShell") || !bridgeHas("showEmojiPanel")) return false;
+  const platform = detectEditPlatform();
+  return platform === "darwin" || platform === "win32";
+}
+
+function canRunHistory(editable: EditableTarget, command: "undo" | "redo"): boolean {
+  if (editable.readOnly) return false;
+  if (editable.controller) {
+    return command === "undo" ? editable.controller.canUndo() : editable.controller.canRedo();
+  }
+  if (typeof document.queryCommandEnabled !== "function") return false;
+  try {
+    if (document.activeElement !== editable.element) return false;
+    return document.queryCommandEnabled(command);
   } catch {
     return false;
   }
@@ -274,83 +347,96 @@ function textBlock(element: HTMLElement): HTMLElement | null {
 function action(
   id: EditActionId,
   enabled: boolean,
-  shortcut: EditMenuAction["shortcut"],
+  options?: { active?: boolean },
 ): EditMenuAction {
-  return { type: "action", id, enabled, shortcut };
+  return {
+    type: "action",
+    id,
+    enabled,
+    ...(options?.active !== undefined ? { active: options.active } : {}),
+  };
 }
 
-function editingActions(request: {
-  editable: EditableTarget | null;
+function joinGroups(groups: readonly EditMenuAction[][]): EditMenuModelEntry[] {
+  const present = groups.filter((group) => group.length > 0);
+  const entries: EditMenuModelEntry[] = [];
+  present.forEach((group, index) => {
+    if (index > 0) entries.push({ type: "separator" });
+    entries.push(...group);
+  });
+  return entries;
+}
+
+function editableMenuGroups(editable: EditableTarget): EditMenuAction[][] {
+  const canChange = !editable.readOnly;
+  const canCopy =
+    editable.selectedText.length > 0 && !(editable.kind === "input" && editable.password);
+
+  const inputHelpers: EditMenuAction[] = [];
+  if (canChange) {
+    if (supportsOsEmojiPanel()) {
+      inputHelpers.push(action("emoji", true));
+    }
+    if (editable.controller?.voiceInput?.canToggle()) {
+      inputHelpers.push(
+        action("voice-input", true, {
+          active: editable.controller.voiceInput.isActive(),
+        }),
+      );
+    }
+  }
+
+  const history: EditMenuAction[] = [
+    action("undo", canRunHistory(editable, "undo")),
+    action("redo", canRunHistory(editable, "redo")),
+  ];
+
+  const clipboard: EditMenuAction[] = [
+    action("cut", canChange && canCopy),
+    action("copy", canCopy),
+    action("paste", canChange),
+    ...(editable.kind === "contenteditable" ? [action("paste-plain", canChange)] : []),
+    action("delete", canChange && editable.hasSelection),
+  ];
+
+  const selection: EditMenuAction[] = [
+    action("select-all", editable.hasText),
+    ...(canChange ? [action("clear", editable.hasText)] : []),
+  ];
+
+  return [inputHelpers, history, clipboard, selection];
+}
+
+function pageEditingActions(request: {
   pageSelection: PageSelection | null;
   selectAllRoot: HTMLElement | null;
 }): EditMenuAction[] {
-  const editable = request.editable;
-  if (editable) {
-    const selected = editable.selectedText.length > 0;
-    const canChange = !editable.readOnly;
-    const canCopy = selected && !(editable.kind === "input" && editable.password);
-    return [
-      action("cut", canChange && canCopy, "X"),
-      action("copy", canCopy, "C"),
-      action("paste", canChange, "V"),
-      action("select-all", editable.hasText, "A"),
-    ];
-  }
-
   if (!request.selectAllRoot && !request.pageSelection) return [];
   return [
-    action("cut", false, "X"),
-    action("copy", (request.pageSelection?.text.length ?? 0) > 0, "C"),
-    action("paste", false, "V"),
-    action("select-all", request.selectAllRoot !== null, "A"),
+    action("cut", false),
+    action("copy", (request.pageSelection?.text.length ?? 0) > 0),
+    action("paste", false),
+    action("select-all", request.selectAllRoot !== null),
   ];
 }
 
 function linkActions(link: LinkTarget | null): EditMenuAction[] {
   if (!link) return [];
   const items: EditMenuAction[] = [];
-  if (link.appBrowser) items.push(action("open-in-app-browser", true, null));
-  if (link.systemBrowser) items.push(action("open-in-system-browser", true, null));
-  items.push(action("copy-link", true, null));
+  if (link.appBrowser) items.push(action("open-in-app-browser", true));
+  if (link.systemBrowser) items.push(action("open-in-system-browser", true));
+  items.push(action("copy-link", true));
   return items;
 }
 
 function quoteActions(quote: ThreadQuote | null): EditMenuAction[] {
   if (!quote) return [];
-  const items = [action("add-to-chat", true, null)];
-  if (canAddToSideChat(quote.threadId)) items.push(action("add-to-side-chat", true, null));
+  const items = [action("add-to-chat", true)];
+  if (canAddToSideChat(quote.threadId)) items.push(action("add-to-side-chat", true));
   return items;
 }
 
-function composeMenu(
-  groups: EditMenuAction[][],
-  editing: EditMenuAction[],
-  editable: boolean,
-): EditMenuModelEntry[] {
-  const present = groups.filter((group) => group.length > 0);
-  const usefulEditing = editing.some((entry) => entry.enabled) ? editing : [];
-  if (editable) {
-    const entries: EditMenuModelEntry[] = [...usefulEditing];
-    if (present.length > 0 && entries.length > 0) entries.push({ type: "separator" });
-    present.forEach((group, index) => {
-      if (index > 0) entries.push({ type: "separator" });
-      entries.push(...group);
-    });
-    return entries;
-  }
-  const entries: EditMenuModelEntry[] = [];
-  present.forEach((group, index) => {
-    if (index > 0) entries.push({ type: "separator" });
-    entries.push(...group);
-  });
-  if (usefulEditing.length > 0) {
-    if (entries.length > 0) entries.push({ type: "separator" });
-    entries.push(...usefulEditing);
-  }
-  return entries;
-}
-
-function hasEnabledAction(entries: EditMenuModelEntry[]): boolean {
+function hasEnabledAction(entries: readonly EditMenuModelEntry[]): boolean {
   return entries.some((entry) => entry.type === "action" && entry.enabled);
 }
 
@@ -374,11 +460,15 @@ export function resolveEditContextMenu(event: MouseEvent): EditContextRequest | 
   if (!editable && !link && !threadQuote && chrome && !pageSelection) return null;
   if (!editable && !link && !threadQuote && !selectAllRoot && !pageSelection) return null;
 
-  const entries = composeMenu(
-    [linkActions(link), quoteActions(threadQuote)],
-    editingActions({ editable, pageSelection, selectAllRoot }),
-    editable !== null,
-  );
+  const extraGroups = [linkActions(link), quoteActions(threadQuote)];
+  const entries = editable
+    ? joinGroups([...editableMenuGroups(editable), ...extraGroups])
+    : (() => {
+        const pageEditing = pageEditingActions({ pageSelection, selectAllRoot });
+        const usefulEditing = pageEditing.some((entry) => entry.enabled) ? pageEditing : [];
+        return joinGroups([...extraGroups, usefulEditing]);
+      })();
+
   if (!hasEnabledAction(entries)) return null;
 
   return {
@@ -393,7 +483,9 @@ export function resolveEditContextMenu(event: MouseEvent): EditContextRequest | 
   };
 }
 
-function runCommand(command: "cut" | "copy" | "paste" | "selectAll"): boolean {
+function runCommand(
+  command: "undo" | "redo" | "cut" | "copy" | "paste" | "delete" | "selectAll",
+): boolean {
   try {
     return document.execCommand(command);
   } catch {
@@ -462,6 +554,46 @@ function replaceInputRange(
   }
 }
 
+function selectAllInput(element: HTMLInputElement | HTMLTextAreaElement): void {
+  element.focus();
+  try {
+    element.setSelectionRange(0, element.value.length);
+  } catch {
+    element.select();
+  }
+}
+
+function selectElementContents(element: HTMLElement): void {
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  const selection = window.getSelection();
+  if (!selection) return;
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/**
+ * Ensures `window.getSelection()` holds a range fully contained inside `element`.
+ * If the current selection is absent or points outside `element`, collapses a caret
+ * at the end of `element` so callers never mutate external DOM.
+ */
+function ensureSelectionInEditable(element: HTMLElement): Range | null {
+  const selection = window.getSelection();
+  if (!selection) return null;
+  if (selection.rangeCount > 0) {
+    const existing = selection.getRangeAt(0);
+    if (element.contains(existing.startContainer) && element.contains(existing.endContainer)) {
+      return existing;
+    }
+  }
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return range;
+}
+
 function restoreEditable(editable: EditableTarget): void {
   if (editable.kind === "input") {
     editable.element.focus();
@@ -502,8 +634,20 @@ function copyText(text: string, restore: () => void): void {
   if (!runCommand("copy")) void writeClipboard(text);
 }
 
+function undoOrRedoEditable(editable: EditableTarget, actionName: "undo" | "redo"): void {
+  if (!isEditableMutable(editable)) return;
+  if (editable.controller) {
+    editable.element.focus();
+    if (actionName === "undo") editable.controller.undo();
+    else editable.controller.redo();
+    return;
+  }
+  restoreEditable(editable);
+  runCommand(actionName);
+}
+
 function cutEditable(editable: EditableTarget): void {
-  if (editable.readOnly) return;
+  if (!isEditableMutable(editable)) return;
   if (editable.kind === "input" && editable.password) return;
   const text = editable.selectedText;
   if (!text) return;
@@ -515,6 +659,10 @@ function cutEditable(editable: EditableTarget): void {
     return;
   }
   if (!editable.range) return;
+  if (editable.controller) {
+    editable.controller.deleteSelection(editable.range);
+    return;
+  }
   const hostText = editable.element.textContent ?? "";
   if (!hostText.includes(text)) return;
   try {
@@ -528,14 +676,16 @@ function cutEditable(editable: EditableTarget): void {
 }
 
 function pasteEditable(editable: EditableTarget): void {
-  if (editable.readOnly) return;
+  if (!isEditableMutable(editable)) return;
   restoreEditable(editable);
   if (editable.kind === "contenteditable") {
+    ensureSelectionInEditable(editable.element);
     const before = editable.element.innerHTML;
     if (runCommand("paste")) return;
     void readClipboard().then((text) => {
-      if (!text || !editable.element.isConnected || editable.element.innerHTML !== before) return;
+      if (!text || !isEditableMutable(editable) || editable.element.innerHTML !== before) return;
       restoreEditable(editable);
+      ensureSelectionInEditable(editable.element);
       const clipboardData = new DataTransfer();
       clipboardData.setData("text/plain", text);
       const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
@@ -546,42 +696,130 @@ function pasteEditable(editable: EditableTarget): void {
   const before = editable.element.value;
   if (runCommand("paste") || editable.element.value !== before) return;
   void readClipboard().then((text) => {
-    if (!text || editable.element.value !== before) return;
+    if (!text || !isEditableMutable(editable) || editable.element.value !== before) return;
     restoreEditable(editable);
     replaceInputRange(editable.element, editable.start, editable.end, text);
   });
 }
 
+function pastePlainTextEditable(editable: EditableTarget): void {
+  if (!isEditableMutable(editable)) return;
+  restoreEditable(editable);
+  if (editable.kind === "contenteditable") {
+    const before = editable.element.innerHTML;
+    void readClipboard().then((text) => {
+      if (!text || !isEditableMutable(editable) || editable.element.innerHTML !== before) return;
+      restoreEditable(editable);
+      if (editable.controller) {
+        editable.controller.pastePlainText(text);
+        return;
+      }
+      const range = ensureSelectionInEditable(editable.element);
+      if (!range) return;
+      if (document.execCommand("insertText", false, text)) return;
+      const selection = window.getSelection();
+      if (!selection) return;
+      range.deleteContents();
+      const node = document.createTextNode(text);
+      range.insertNode(node);
+      range.setStartAfter(node);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      editable.element.dispatchEvent(
+        new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }),
+      );
+    });
+    return;
+  }
+  const before = editable.element.value;
+  void readClipboard().then((text) => {
+    if (!text || !isEditableMutable(editable) || editable.element.value !== before) return;
+    restoreEditable(editable);
+    replaceInputRange(editable.element, editable.start, editable.end, text);
+  });
+}
+
+function deleteSelectionEditable(editable: EditableTarget): void {
+  if (!isEditableMutable(editable) || !editable.hasSelection) return;
+  if (editable.kind === "input") {
+    restoreEditable(editable);
+    const before = editable.element.value;
+    if (runCommand("delete") && editable.element.value !== before) return;
+    replaceInputRange(editable.element, editable.start, editable.end, "");
+    return;
+  }
+  restoreEditable(editable);
+  if (editable.controller && editable.range) {
+    editable.controller.deleteSelection(editable.range);
+    return;
+  }
+  const before = editable.element.innerHTML;
+  if (runCommand("delete") && editable.element.innerHTML !== before) return;
+  if (!editable.range) return;
+  try {
+    editable.range.deleteContents();
+    editable.element.dispatchEvent(
+      new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
+    );
+  } catch {
+    // The range was detached while the menu was open.
+  }
+}
+
+function clearEditable(editable: EditableTarget): void {
+  if (!isEditableMutable(editable) || !editable.hasText) return;
+  if (editable.controller) {
+    editable.element.focus();
+    editable.controller.clear();
+    return;
+  }
+  if (editable.kind === "input") {
+    selectAllInput(editable.element);
+    if (runCommand("delete") && editable.element.value.length === 0) return;
+    replaceInputRange(editable.element, 0, editable.element.value.length, "");
+    return;
+  }
+  editable.element.focus();
+  selectElementContents(editable.element);
+  if (runCommand("delete") && !(editable.element.textContent ?? "").trim()) return;
+  editable.element.replaceChildren();
+  editable.element.dispatchEvent(
+    new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }),
+  );
+}
+
+function openEmojiPanel(editable: EditableTarget): void {
+  if (!isEditableMutable(editable) || !supportsOsEmojiPanel()) return;
+  restoreEditable(editable);
+  void readBridge()
+    .showEmojiPanel()
+    .catch((error: unknown) => {
+      toast.danger(friendlyError(error));
+    });
+}
+
+function toggleVoiceInput(editable: EditableTarget): void {
+  if (!isEditableMutable(editable)) return;
+  restoreEditable(editable);
+  editable.controller?.voiceInput?.toggle();
+}
+
 function selectAll(request: EditContextRequest): void {
   const editable = request.editable;
   if (editable?.kind === "input") {
-    editable.element.focus();
-    try {
-      editable.element.setSelectionRange(0, editable.element.value.length);
-    } catch {
-      editable.element.select();
-    }
+    selectAllInput(editable.element);
     return;
   }
   if (editable) {
     editable.element.focus();
     if (!runCommand("selectAll")) {
-      const range = document.createRange();
-      range.selectNodeContents(editable.element);
-      const selection = window.getSelection();
-      selection?.removeAllRanges();
-      selection?.addRange(range);
+      selectElementContents(editable.element);
     }
     return;
   }
-  const root = request.selectAllRoot;
-  if (!root) return;
-  const range = document.createRange();
-  range.selectNodeContents(root);
-  const selection = window.getSelection();
-  if (!selection) return;
-  selection.removeAllRanges();
-  selection.addRange(range);
+  if (!request.selectAllRoot) return;
+  selectElementContents(request.selectAllRoot);
 }
 
 function openInAppBrowser(url: string): void {
@@ -608,6 +846,18 @@ function addSelectionToChat(quote: ThreadQuote): void {
 /** Runs a menu action against the snapshot taken when the menu opened. */
 export function runEditContextAction(id: string, request: EditContextRequest): void {
   switch (id) {
+    case "emoji":
+      if (request.editable) openEmojiPanel(request.editable);
+      return;
+    case "voice-input":
+      if (request.editable) toggleVoiceInput(request.editable);
+      return;
+    case "undo":
+      if (request.editable) undoOrRedoEditable(request.editable, "undo");
+      return;
+    case "redo":
+      if (request.editable) undoOrRedoEditable(request.editable, "redo");
+      return;
     case "cut":
       if (request.editable) cutEditable(request.editable);
       return;
@@ -623,8 +873,17 @@ export function runEditContextAction(id: string, request: EditContextRequest): v
     case "paste":
       if (request.editable) pasteEditable(request.editable);
       return;
+    case "paste-plain":
+      if (request.editable) pastePlainTextEditable(request.editable);
+      return;
+    case "delete":
+      if (request.editable) deleteSelectionEditable(request.editable);
+      return;
     case "select-all":
       selectAll(request);
+      return;
+    case "clear":
+      if (request.editable) clearEditable(request.editable);
       return;
     case "open-in-app-browser":
       if (request.link?.appBrowser) openInAppBrowser(request.link.url);

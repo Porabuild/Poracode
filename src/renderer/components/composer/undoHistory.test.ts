@@ -4,14 +4,24 @@ import { createUndoHistory } from "./undoHistory";
 describe("createUndoHistory", () => {
   it("undoes and redoes recorded steps in order", () => {
     const history = createUndoHistory<string>({ initial: "" });
+    expect(history.canUndo()).toBe(false);
+    expect(history.canRedo()).toBe(false);
+
     history.record("a");
     history.record("ab");
+    expect(history.canUndo()).toBe(true);
+    expect(history.canRedo()).toBe(false);
 
     expect(history.undo()).toBe("a");
+    expect(history.canUndo()).toBe(true);
+    expect(history.canRedo()).toBe(true);
     expect(history.undo()).toBe("");
+    expect(history.canUndo()).toBe(false);
+    expect(history.canRedo()).toBe(true);
     expect(history.undo()).toBeNull();
     expect(history.redo()).toBe("a");
     expect(history.redo()).toBe("ab");
+    expect(history.canRedo()).toBe(false);
     expect(history.redo()).toBeNull();
   });
 
@@ -22,6 +32,7 @@ describe("createUndoHistory", () => {
     history.undo();
     history.record("ac");
 
+    expect(history.canRedo()).toBe(false);
     expect(history.redo()).toBeNull();
     expect(history.undo()).toBe("a");
   });
@@ -107,6 +118,8 @@ describe("createUndoHistory", () => {
     history.reset("draft");
 
     expect(history.current()).toBe("draft");
+    expect(history.canUndo()).toBe(false);
+    expect(history.canRedo()).toBe(false);
     expect(history.undo()).toBeNull();
     expect(history.redo()).toBeNull();
   });

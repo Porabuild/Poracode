@@ -197,6 +197,7 @@ export const MAIN_LOCAL_PROCEDURE_NAMES = [
   "openExternal",
   "openExternalNative",
   "openMicrophoneSettings",
+  "showEmojiPanel",
   "focusWindow",
   "showNotification",
   "relaunchApp",

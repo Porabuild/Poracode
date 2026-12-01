@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createRef } from "react";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
@@ -44,7 +45,7 @@ vi.mock("./voiceError", () => ({
   showVoiceCaptureError: vi.fn<(...args: unknown[]) => void>(),
 }));
 
-import { VoiceInputButton } from "./VoiceInputButton";
+import { VoiceInputButton, type VoiceInputHandle } from "./VoiceInputButton";
 import { HexVoiceError } from "@/renderer/speech/hexVoice";
 
 let getUserMedia: Mock<() => Promise<MediaStream>>;
@@ -302,5 +303,54 @@ describe("VoiceInputButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard recording" }));
     await screen.findByRole("button", { name: "Start voice input" });
     expect(root.querySelectorAll("button")).toHaveLength(1);
+  });
+
+  it("reports accurate canToggle and isActive state via the imperative handle", async () => {
+    let resolveTranscribe!: (text: string) => void;
+    mocks.transcribe.mockReturnValueOnce(
+      new Promise<string>((done) => {
+        resolveTranscribe = done;
+      }),
+    );
+    const ref = createRef<VoiceInputHandle>();
+    const onTranscript = vi.fn<(transcript: string) => void>();
+    const view = render(<VoiceInputButton ref={ref} onTranscript={onTranscript} />);
+
+    expect(ref.current?.canToggle?.()).toBe(true);
+    expect(ref.current?.isActive?.()).toBe(false);
+
+    view.rerender(<VoiceInputButton ref={ref} onTranscript={onTranscript} isDisabled />);
+    expect(ref.current?.canToggle?.()).toBe(false);
+    expect(ref.current?.isActive?.()).toBe(false);
+
+    view.rerender(
+      <VoiceInputButton ref={ref} onTranscript={onTranscript} unavailableHint="Needs HTTPS" />,
+    );
+    expect(ref.current?.canToggle?.()).toBe(false);
+
+    view.rerender(<VoiceInputButton ref={ref} onTranscript={onTranscript} />);
+    expect(ref.current?.canToggle?.()).toBe(true);
+
+    act(() => {
+      expect(ref.current?.toggle()).toBe(true);
+    });
+    await screen.findByRole("button", { name: "Stop voice input" });
+    expect(ref.current?.canToggle?.()).toBe(true);
+    expect(ref.current?.isActive?.()).toBe(true);
+
+    // Stopping enters cancellable Hex transcribing: still active & toggleable (cancel).
+    act(() => {
+      expect(ref.current?.toggle()).toBe(true);
+    });
+    await screen.findByRole("button", { name: "Cancel transcription" });
+    expect(ref.current?.canToggle?.()).toBe(true);
+    expect(ref.current?.isActive?.()).toBe(true);
+
+    act(() => {
+      resolveTranscribe("done");
+    });
+    await screen.findByRole("button", { name: "Start voice input" });
+    expect(ref.current?.isActive?.()).toBe(false);
+    expect(ref.current?.canToggle?.()).toBe(true);
   });
 });

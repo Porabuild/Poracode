@@ -6,6 +6,10 @@ const MAX_UNDO_STEPS = 100;
 export interface UndoHistory<T> {
   /** The state the history considers current. */
   current(): T;
+  /** Whether stepping back with `undo()` would restore an earlier state. */
+  canUndo(): boolean;
+  /** Whether stepping forward with `redo()` would restore a later state. */
+  canRedo(): boolean;
   /**
    * Record the state after an edit. Consecutive edits that share a `group`
    * (e.g. typing) merge into one undo step until the group changes, the user
@@ -41,6 +45,12 @@ export function createUndoHistory<T>(options: {
   return {
     current() {
       return states[index]!;
+    },
+    canUndo() {
+      return index > 0;
+    },
+    canRedo() {
+      return index < states.length - 1;
     },
     record(state, group) {
       const time = now();

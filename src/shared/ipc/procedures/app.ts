@@ -200,6 +200,7 @@ export const appProcedures = {
     "openMicrophoneSettings",
     "main-local",
   ),
+  showEmojiPanel: defineNoArgProcedure<void, "main-local">("showEmojiPanel", "main-local"),
   focusWindow: defineNoArgProcedure<void, "main-local">("focusWindow", "main-local"),
   showNotification: definePayloadProcedure<
     z.infer<typeof showNotificationPayloadSchema>,
