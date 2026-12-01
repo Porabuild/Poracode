@@ -221,8 +221,6 @@ jobs:
     if: ${{ needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
-    env:
-      IOS_DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -249,6 +247,18 @@ jobs:
           while IFS= read -r version; do
             awk -v version="$version" 'BEGIN { exit !(version + 0 >= 17) }'
           done <<< "$targets"
+
+      - name: Create the AppTests simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          simulator_id="$(xcrun simctl create "Poracode AppTests $GITHUB_RUN_ID" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
+            com.apple.CoreSimulator.SimRuntime.iOS-26-5)"
+          printf 'IOS_SIMULATOR_ID=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          printf 'IOS_DESTINATION=platform=iOS Simulator,id=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$simulator_id"
+          xcrun simctl bootstatus "$simulator_id" -b
 
       - name: Build iOS tests for Simulator
         working-directory: ios/App
@@ -307,6 +317,12 @@ jobs:
           if-no-files-found: warn
           retention-days: ${{ inputs.qualification && inputs.qualification != 'full' && 14 || 7 }}
 
+      - name: Delete the AppTests simulator
+        if: ${{ always() && env.IOS_SIMULATOR_ID != '' }}
+        run: |
+          xcrun simctl shutdown "$IOS_SIMULATOR_ID" || true
+          xcrun simctl delete "$IOS_SIMULATOR_ID"
+
   ios_ui:
     name: iOS XCUITest wire-lab journey (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, ios]
@@ -314,13 +330,44 @@ jobs:
     if: ${{ needs.changes.outputs.ios_ui == 'true' }}
     runs-on: macos-26
     timeout-minutes: 60
-    # Full qualification hit the 30m XCTest budget in all six shards at
-    # about 25 cases per job. Fourteen shards leave time to write the results.
+    # A 14-way run spent 28.3 minutes inside one shard's cases before
+    # harness overhead. A 28-way split halves those round-robin workloads;
+    # the 30-minute XCTest budget and the full test inventory stay unchanged.
     # The first shard also builds and runs the single real-peer qualification.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        shard:
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+          ]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

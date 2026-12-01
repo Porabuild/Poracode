@@ -40,7 +40,10 @@ class RichChatBackgroundTasksControllerTest {
             session,
             selection,
             lifecycle,
-            actions::invoke,
+            { actionId, payload, exclusive ->
+                if (exclusive) actions.invoke(actionId, payload, true)
+                else actions.readBackgroundTaskOutput(actionId, payload)
+            },
         )
     }
 
@@ -86,6 +89,8 @@ class RichChatBackgroundTasksControllerTest {
         val result = fixture.controller.readOutput(task())
 
         assertTrue(result is RichChatOperationResult.Success)
+        assertTrue(fixture.gateway.calls.contains("session-action-read:background-task.output.v1"))
+        assertFalse(fixture.gateway.calls.any { it.startsWith("session-action-invoke:") })
         val ready = (result as RichChatOperationResult.Success).value as RichChatBackgroundTaskOutput.Ready
         assertEquals("tail", ready.output)
         assertEquals(42.0, ready.totalBytes, 0.0)
@@ -310,6 +315,9 @@ class RichChatBackgroundTasksControllerTest {
         testScheduler.advanceUntilIdle()
         assertTrue(fixture.controller.stop.value.pending)
         assertTrue(read.isActive)
+        assertTrue(fixture.gateway.calls.contains("session-action-read:background-task.output.v1"))
+        assertTrue(fixture.gateway.calls.contains("session-action-invoke:background-task.stop.v1"))
+        assertFalse(fixture.gateway.calls.contains("session-action-read:background-task.stop.v1"))
 
         stopGate.complete(buildJsonObject { })
         testScheduler.advanceUntilIdle()
@@ -536,6 +544,8 @@ class RichChatBackgroundTasksControllerTest {
             RichChatOperationFailure.InvalidRequest,
             (fixture.controller.stop(bare) as RichChatOperationResult.Failed).failure,
         )
-        assertTrue(fixture.gateway.calls.none { it.startsWith("session-action-invoke") })
+        assertTrue(fixture.gateway.calls.none {
+            it.startsWith("session-action-invoke") || it.startsWith("session-action-read")
+        })
     }
 }

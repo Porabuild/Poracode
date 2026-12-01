@@ -350,6 +350,14 @@ interface RichChatSessionGateway : RichChatDelegatedWatchGateway {
         payload: JsonObject,
     ): JsonObject
 
+    /** Read only a protocol-declared background-task output action. */
+    suspend fun readBackgroundTaskOutput(
+        lease: RichChatHostLease,
+        threadId: String,
+        actionId: String,
+        payload: JsonObject,
+    ): JsonObject = invokeSessionAction(lease, threadId, actionId, payload)
+
     suspend fun uploadAttachment(
         lease: RichChatHostLease,
         threadId: String,

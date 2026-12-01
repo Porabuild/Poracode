@@ -134,6 +134,24 @@ void test("run-dir pruning keeps the newest runs and never touches derived data"
   assert.deepEqual(selectPrunableIosRunDirs(["ios-ui-9-9", "ios-ui-8-8"]), []);
 });
 
+void test("run-dir pruning breaks equal timestamps by newest pid after newer timestamps", () => {
+  assert.deepEqual(
+    selectPrunableIosRunDirs(
+      [
+        // timestamp 100: pid 200 must be retained over pid 100
+        "ios-ui-100-100",
+        "ios-ui-100-200",
+        // timestamp 99 loses even to a smaller pid at timestamp 100
+        "ios-ui-99-999",
+        // newest timestamp always survives first
+        "ios-ui-101-1",
+      ],
+      2,
+    ),
+    ["ios-ui-100-100", "ios-ui-99-999"],
+  );
+});
+
 void test("android installed-package detection accepts only package-manager paths", () => {
   assert.equal(hasInstalledAndroidPackage("package:/data/app/poracode/base.apk\n"), true);
   assert.equal(hasInstalledAndroidPackage("Failed\n"), false);
@@ -159,6 +177,26 @@ void test("android framework readiness uses direct adb commands and retries", as
     ["adb", ["shell", "pm", "path", "android"]],
     ["adb", ["shell", "am", "get-current-user"]],
   ]);
+});
+
+void test("android framework readiness stops retrying once shutdown interrupts it", async () => {
+  let calls = 0;
+  await assert.rejects(
+    waitForAndroidFrameworkServices(
+      async () => {
+        calls += 1;
+        throw new Error("adb child killed");
+      },
+      {
+        attempts: 60,
+        delayMs: 0,
+        sleep: async () => {},
+        shouldStop: () => calls > 0,
+      },
+    ),
+    /readiness interrupted/u,
+  );
+  assert.equal(calls, 1, "an interrupted retry loop must not spawn another adb child");
 });
 
 void test("ios target selector builds the CoreDevice destination for a physical UDID", () => {
@@ -555,6 +593,31 @@ void test("six shards are disjoint and exhaustive over the compiled inventory", 
   for (let index = 1; index <= 6; index += 1) {
     const expected = all.filter((_id, position) => position % 6 === index - 1);
     assert.deepEqual(shards[index - 1].assignedIdentifiers, expected);
+  }
+});
+
+void test("twenty-eight shards split every fourteen-shard workload without losing cases", () => {
+  const inventory = {
+    errors: [],
+    values: [
+      {
+        enabledTests: Array.from({ length: 149 }, (_, index) => ({
+          identifier: `NativeE2ETests/NativeFamilyJourneyUITests/testCase${String(index).padStart(3, "0")}`,
+        })),
+      },
+    ],
+  };
+  const all = parseCompiledTestIdentifiers(inventory);
+  const split = Array.from(
+    { length: 28 },
+    (_, index) => planIosUiShard(inventory, { index: index + 1, count: 28 }).assignedIdentifiers,
+  );
+  const assigned = split.flat();
+  assert.equal(assigned.length, all.length);
+  assert.deepEqual(new Set(assigned), new Set(all));
+  for (let index = 0; index < 14; index += 1) {
+    const previous = planIosUiShard(inventory, { index: index + 1, count: 14 }).assignedIdentifiers;
+    assert.deepEqual(new Set([...split[index], ...split[index + 14]]), new Set(previous));
   }
 });
 

@@ -2349,8 +2349,15 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     XCTAssertEqual(app.staticTexts.matching(identifier: "native-e2e.assistant-message-time").count, 1)
     XCTAssertGreaterThanOrEqual(app.staticTexts["Inspect the related files"].frame.minY - completed.element(boundBy: 0).frame.maxY, 16,
       "The next user turn needs breathing room after the previous turn's footer")
-    let group = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Expand activity")).firstMatch
-    XCTAssertTrue(group.exists, "The tool-only duration must be visible while its group is collapsed")
+    let group = app.buttons["native-e2e.activity-group.timing-tool-1"].firstMatch
+    let tool = app.buttons["native-e2e.tool-details.timing-tool-2"].firstMatch
+    XCTAssertTrue(group.waitForExistence(timeout: 10))
+    if group.label.localizedCaseInsensitiveContains("Collapse activity") {
+      group.tap()
+    }
+    try await poll { group.label.localizedCaseInsensitiveContains("Expand activity") && !tool.exists }
+    XCTAssertEqual(completed.count, 2,
+      "The tool-only duration must remain visible while its group is collapsed")
     let frozen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
     frozen.name = "transcript-completed-turn-times"
     frozen.lifetime = .keepAlways
@@ -3288,10 +3295,8 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     app.buttons["Rename"].firstMatch.tap()
     let title = app.textFields["native-e2e.thread.rename.title"].firstMatch
     XCTAssertTrue(title.waitForExistence(timeout: 5))
-    title.tap()
-    try await pressNativeE2EShortcut("a", modifiers: .command)
     let draft = "Renamed paired fixture"
-    title.typeText(draft)
+    replaceTextFieldUsingEditMenu(title, with: draft)
     let rename = app.descendants(matching: .any)["native-e2e.thread.rename.submit"].firstMatch
     utilityProof("utility-thread-rename-editing")
     try await assertDraftSurvivesDisplayTransitions("thread-rename", field: title, value: draft, availableAction: rename)
@@ -5937,24 +5942,13 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let homeReady = peerMode == .real
       ? homeMoreButton
       : mockHomeReady
-    // Wait for whichever comes first within one bound: on a loaded runner the
-    // confirmation can appear after a short fixed wait, and then nothing
-    // would ever confirm it. Throw instead of asserting: an XCTAssert failure
-    // inside an async test does not unwind the method.
-    //
-    // 20s is the measured bound, not a guess: on the loaded CI runner, Home
-    // appeared 2.6-12s after the Connect tap on every journey that actually
-    // entered a pairing link.
-    let deadline = Date().addingTimeInterval(20)
-    while Date() < deadline {
-      if confirm.exists {
-        confirm.tap()
-        app.tap()
-        return
-      }
-      if homeReady.exists { return }
-      _ = confirm.waitForExistence(timeout: 0.5)
-    }
+    if PairingLinkEntry.waitForConfirmationOrHome(
+      in: app,
+      confirm: confirm,
+      homeReady: homeReady
+    ) { return }
+    // Throw instead of asserting: an XCTAssert failure inside an async test
+    // does not unwind the method.
     throw FamilyJourneyError.pairingNeverReachedHome(PairingLinkEntry.pendingState(in: app))
   }
 

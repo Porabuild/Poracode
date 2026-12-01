@@ -127,6 +127,18 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   ]);
   assert.equal(classify("push", master, gitCrate, shim).native_ios, "true");
   assert.equal(classify("push", master, head, glue).native_server_install, "true");
+  // A shared host change folds into both client lanes ahead of the release
+  // target filter, so a regular event qualifies both mobile platforms from it.
+  for (const [event, ref] of [
+    ["pull_request", "refs/pull/42/merge"],
+    ["push", master],
+  ]) {
+    assert.partialDeepStrictEqual(classify(event, ref, head, glue), {
+      native_android: "true",
+      native_ios: "true",
+      native_shared: "true",
+    });
+  }
   for (const target of ["android", "ios", "mobile"]) {
     assert.partialDeepStrictEqual(classify("workflow_dispatch", master, base, renderer, target), {
       native_android: String(target !== "ios"),

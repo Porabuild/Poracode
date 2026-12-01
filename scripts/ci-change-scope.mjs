@@ -206,7 +206,11 @@ function main() {
   const changed =
     !explicitQualification && (branchPush || event === "pull_request") ? readEventPaths() : null;
   const scope = changed ? classifyKnownChanges(changed) : fullScope();
-  const ios = scope.nativeIos && qualification !== "android";
+  // Shared host changes exercise both mobile clients, so they fold into the
+  // platform lanes ahead of the release target filter: an ios or android
+  // qualification must still skip the other platform even though shared is set.
+  const nativeAndroid = (scope.nativeAndroid || scope.nativeShared) && qualification !== "ios";
+  const ios = (scope.nativeIos || scope.nativeShared) && qualification !== "android";
   const nativeFull = explicitQualification || (branchPush && ref === "refs/heads/master");
   writeOutputs({
     ...scope,
@@ -215,7 +219,7 @@ function main() {
     ...(branchPush && { core: true, tui: true, testPerf: true, testProjects: "all" }),
     mcpRelayRunners: helperRunners(changed, "mcp-relay"),
     gitHelperRunners: helperRunners(changed, "git-helper"),
-    nativeAndroid: scope.nativeAndroid && qualification !== "ios",
+    nativeAndroid,
     nativeIos: ios,
     nativeFull,
     nativeIosUi: ios && explicitQualification,

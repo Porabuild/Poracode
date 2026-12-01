@@ -1546,10 +1546,15 @@ describe("quiet monitoring contract", () => {
       waitForMany,
       getStatus,
     } as unknown as SubagentRunManager;
-    for (const shape of [{ prompt: "go" }, { tasks: [{ prompt: "go" }] }]) {
-      expect(
-        (await dispatchTool("spawn_agent", { ...shape, output_mode: "quiet" }, ctx)).isError,
-      ).not.toBe(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      for (const shape of [{ prompt: "go" }, { tasks: [{ prompt: "go" }] }]) {
+        expect(
+          (await dispatchTool("spawn_agent", { ...shape, output_mode: "quiet" }, ctx)).isError,
+        ).not.toBe(true);
+      }
+    } finally {
+      clock.mockRestore();
     }
     expect(waitFor).toHaveBeenLastCalledWith("a", 480000, "parent-1", {
       outputMode: "quiet",

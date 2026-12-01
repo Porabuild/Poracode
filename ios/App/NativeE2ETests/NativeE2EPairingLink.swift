@@ -2,6 +2,30 @@ import UIKit
 import UniformTypeIdentifiers
 import XCTest
 
+@MainActor
+enum NativeTextInput {
+  /// An empty SwiftUI text field reports its placeholder as its value.
+  static func valueExcludingPlaceholder(_ field: XCUIElement) -> String {
+    let value = field.value as? String ?? ""
+    return value == field.placeholderValue ? "" : value
+  }
+
+  /// Delete leftover text. A tap can drop the caret mid-text, and deleting
+  /// backwards from there leaves the tail behind (a failed run held 138
+  /// characters: the 81-character URL pasted in front of a 57-character
+  /// remainder), so put the caret at the end and repeat until the field is
+  /// empty. UTF-16 is conservative for the delete count; extra deletes in an
+  /// empty field are no-ops.
+  static func clearText(_ field: XCUIElement) {
+    for _ in 0..<3 {
+      let remaining = valueExcludingPlaceholder(field)
+      if remaining.isEmpty { return }
+      field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+      field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.utf16.count))
+    }
+  }
+}
+
 /// Enters a pairing URL into the onboarding "Other ways to connect" sheet.
 ///
 /// Every native journey needs this, and the obvious flow is racy on a loaded
@@ -43,6 +67,40 @@ enum PairingLinkEntry {
   private static let pasteboardLifetime: TimeInterval = 5 * 60
   private static let pasteAttempts = 3
 
+  /// Wait for whichever comes first within one bound: on a loaded runner the
+  /// confirmation can appear after a short fixed wait, and then nothing would
+  /// ever confirm it.
+  ///
+  /// 20s is the measured bound, not a guess: on the loaded CI runner, Home
+  /// appeared 2.6-12s after the Connect tap on every journey that actually
+  /// entered a pairing link.
+  @discardableResult
+  static func waitForConfirmationOrHome(
+    in app: XCUIApplication,
+    confirm: XCUIElement,
+    homeReady: XCUIElement,
+    timeout: TimeInterval = 20,
+    onConfirm: @MainActor () -> Void = {}
+  ) -> Bool {
+    func finishIfReady() -> Bool {
+      if confirm.exists {
+        onConfirm()
+        confirm.tap()
+        app.tap()
+        return true
+      }
+      return homeReady.exists
+    }
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+      if finishIfReady() { return true }
+      _ = confirm.waitForExistence(timeout: 0.5)
+    }
+    // XCTest queries can outlast their requested timeout on a loaded runner.
+    // Observe a state that appeared during the final query before failing.
+    return finishIfReady()
+  }
+
   /// Reveal the field, paste `pairingURL` into it, prove it landed, then submit.
   static func enter(
     _ pairingURL: URL,
@@ -82,7 +140,7 @@ enum PairingLinkEntry {
       field.tap()
       // A late-landing earlier paste would otherwise be appended to, doubling
       // the URL; start every attempt from an empty field.
-      clear(field)
+      NativeTextInput.clearText(field)
       field.press(forDuration: 1)
       let paste = app.menuItems["Paste"]
       if paste.waitForExistence(timeout: 5) {
@@ -135,20 +193,6 @@ enum PairingLinkEntry {
       """
   }
 
-  /// Delete leftover text. A tap can drop the caret mid-text, and deleting
-  /// backwards from there leaves the tail behind (a failed run held 138
-  /// characters: the 81-character URL pasted in front of a 57-character
-  /// remainder), so put the caret at the end and repeat until the field is
-  /// empty.
-  private static func clear(_ field: XCUIElement) {
-    for _ in 0..<3 {
-      let remaining = fieldValue(field)
-      if remaining.isEmpty { return }
-      field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
-      field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.count))
-    }
-  }
-
   private static func linkField(in app: XCUIApplication) -> XCUIElement {
     app.descendants(matching: .any).matching(NSPredicate(
       format: "identifier == %@ AND (elementType == %d OR elementType == %d)",
@@ -157,8 +201,6 @@ enum PairingLinkEntry {
   }
 
   private static func fieldValue(_ field: XCUIElement) -> String {
-    let value = (field.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    // An empty SwiftUI text field reports its placeholder as its value.
-    return value == field.placeholderValue ? "" : value
+    NativeTextInput.valueExcludingPlaceholder(field).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }

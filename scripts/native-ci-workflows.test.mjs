@@ -38,6 +38,17 @@ void test("the remote-v3 contract and core lint jobs lock the committed operatio
   assert.match(coreLock.run, /tests\/native-e2e\/vitest\.config\.ts/u);
 });
 
+void test("core lint runs the native supervisor's interruption regressions", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  );
+  const step = workflow.jobs.lint.steps.find(
+    (item) => item.name === "Native test supervisor regressions",
+  );
+  assert.ok(step, "the required lint job must run native supervisor regression tests");
+  assert.match(step.run, /node --test .*scripts\/native-e2e-signals\.test\.mjs/u);
+});
+
 void test("Linux setups recover mirror DNS failures without hiding install errors", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
@@ -257,10 +268,27 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
   const iosBuild = workflow.jobs.ios.steps.find(
     (item) => item.name === "Build iOS tests for Simulator",
   );
+  const iosSimulator = workflow.jobs.ios.steps.find(
+    (item) => item.name === "Create the AppTests simulator",
+  );
+  assert.ok(
+    workflow.jobs.ios.steps.indexOf(iosSimulator) < workflow.jobs.ios.steps.indexOf(iosBuild),
+  );
+  assert.match(iosSimulator.run, /simctl create/u);
+  assert.match(iosSimulator.run, /SimRuntime\.iOS-26-5/u);
+  assert.match(iosSimulator.run, /IOS_DESTINATION=platform=iOS Simulator,id=%s/u);
+  assert.match(iosSimulator.run, /simctl bootstatus/u);
   assert.match(iosBuild.run, /-only-testing:AppTests/u);
+  assert.match(iosBuild.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosBuild.run, /COMPILER_INDEX_STORE_ENABLE=NO/u);
   const iosTest = workflow.jobs.ios.steps.find((item) => item.name === "Run AppTests");
+  assert.match(iosTest.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosTest.run, /-parallel-testing-enabled NO/u);
+  const iosCleanup = workflow.jobs.ios.steps.find(
+    (item) => item.name === "Delete the AppTests simulator",
+  );
+  assert.match(iosCleanup.if, /always\(\)/u);
+  assert.match(iosCleanup.run, /simctl delete "\$IOS_SIMULATOR_ID"/u);
   const contractSteps = workflow.jobs.remote_v3_contract.steps;
   const gradleCacheIdx = contractSteps.findIndex((item) =>
     item.uses?.startsWith("gradle/actions/setup-gradle@"),
@@ -269,6 +297,68 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
     (item) => item.name === "Compile generated Swift and Kotlin runtime fixtures",
   );
   assert.ok(gradleCacheIdx >= 0 && gradleCacheIdx < compileIdx);
+});
+
+void test("AppTests create and clean up their own simulator", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
+  );
+  const steps = workflow.jobs.ios.steps;
+  const create = steps.find((step) => step.name === "Create the AppTests simulator");
+  const cleanup = steps.find((step) => step.name === "Delete the AppTests simulator");
+  const temporaryRoot = fileURLToPath(new URL("../tmp/", import.meta.url));
+  await mkdir(temporaryRoot, { recursive: true });
+  const temporary = await mkdtemp(join(temporaryRoot, "ios-app-tests-simulator-"));
+  try {
+    const bin = join(temporary, "bin");
+    const envFile = join(temporary, "github-env");
+    const callsFile = join(temporary, "calls");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "xcrun"),
+      [
+        "#!/bin/sh",
+        'printf "%s\\n" "$*" >> "$CALLS_FILE"',
+        'if [ "$2" = "create" ]; then printf "%s\\n" "test-simulator-id"; fi',
+        'if [ "$2" = "shutdown" ]; then exit 1; fi',
+        'if [ "$2" = "boot" ] && [ "$FAIL_BOOT" = "1" ]; then exit 1; fi',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      GITHUB_ENV: envFile,
+      GITHUB_RUN_ID: "42",
+      CALLS_FILE: callsFile,
+    };
+    for (const failBoot of ["0", "1"]) {
+      await writeFile(envFile, "");
+      await writeFile(callsFile, "");
+      const result = spawnSync("bash", ["-c", create.run], {
+        env: { ...env, FAIL_BOOT: failBoot },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, failBoot === "1" ? 1 : 0, result.stderr);
+      assert.equal(
+        await readFile(envFile, "utf8"),
+        "IOS_SIMULATOR_ID=test-simulator-id\nIOS_DESTINATION=platform=iOS Simulator,id=test-simulator-id\n",
+      );
+      const calls = await readFile(callsFile, "utf8");
+      assert.match(calls, /simctl create Poracode AppTests 42 .*iPhone-17 .*iOS-26-5/u);
+      assert.match(calls, /simctl boot test-simulator-id/u);
+      if (failBoot === "0") assert.match(calls, /simctl bootstatus test-simulator-id -b/u);
+      const deleted = spawnSync("bash", ["-c", cleanup.run], {
+        env: { ...env, IOS_SIMULATOR_ID: "test-simulator-id" },
+        encoding: "utf8",
+      });
+      assert.equal(deleted.status, 0, deleted.stderr);
+      assert.match(await readFile(callsFile, "utf8"), /simctl delete test-simulator-id/u);
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 void test("API 37 workflow preserves shell state, joins its harness, and propagates failures", async () => {
@@ -839,14 +929,17 @@ void test("promote-ios-appstore workflow pins checksum-verified asc CLI and prom
   assert.match(cleanupStep.run, /\.asc/u);
 });
 
-void test("iOS UI mock journey is sharded across fourteen jobs with a single real-peer qualification", async () => {
+void test("iOS UI mock journey is sharded across twenty-eight jobs with a single real-peer qualification", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
   );
   const job = workflow.jobs.ios_ui;
   const shardExpression = "${{ matrix.shard }}/${{ strategy.job-total }}";
   assert.equal(job.strategy["fail-fast"], false);
-  assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: 28 }, (_, index) => index + 1),
+  );
   assert.ok(job.name.endsWith(`(shard ${shardExpression})`));
   assert.equal(job["timeout-minutes"], 60, "the job-level timeout stays unchanged");
 
