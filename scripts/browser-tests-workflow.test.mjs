@@ -15,6 +15,18 @@ void test("the browser layout check runs real Chromium on every PR and master pu
     assert.ok(workflow.on[trigger].branches.includes("master"));
   }
 
+  // Each master push proves its own commit, so pushes never share a
+  // concurrency group (a queued push would otherwise be cancelled by the
+  // next one); superseded pull request runs still cancel.
+  assert.equal(
+    workflow.concurrency.group,
+    "${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+  );
+  assert.equal(
+    workflow.concurrency["cancel-in-progress"],
+    "${{ github.event_name == 'pull_request' }}",
+  );
+
   const job = workflow.jobs.browser_layout;
   assert.ok(job, "the browser_layout job must exist");
   assert.equal(job.name, "Browser layout tests");

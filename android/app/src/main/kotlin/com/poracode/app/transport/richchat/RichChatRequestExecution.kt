@@ -5,11 +5,12 @@ import com.poracode.app.transport.RemoteMutationClassification
 import kotlinx.coroutines.CancellationException
 
 /** Normalize cancellation and ambiguous delivery at the transport boundary. */
-internal suspend fun executeRichChatOperation(
+internal suspend fun <T> executeRichChatOperation(
     operation: String,
     mutating: Boolean,
-    request: suspend () -> String,
-): String =
+    invalidResponseCodes: Set<String> = emptySet(),
+    request: suspend () -> T,
+): T =
     try {
         request()
     } catch (_: CancellationException) {
@@ -24,6 +25,7 @@ internal suspend fun executeRichChatOperation(
                 throw RichChatAuthorizationException(error.status)
             RemoteMutationClassification.requestMayHaveCommitted(error, mutating) ->
                 throw RichChatMutationOutcomeUnknownException(operation)
+            !mutating && error.code in invalidResponseCodes -> throw RichChatInvalidResponseException()
             error.isTransportFailure -> throw RichChatTransportUnavailableException()
             else -> throw RichChatRemoteRejectedException(error.status)
         }

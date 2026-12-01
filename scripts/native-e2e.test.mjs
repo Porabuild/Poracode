@@ -134,6 +134,24 @@ void test("run-dir pruning keeps the newest runs and never touches derived data"
   assert.deepEqual(selectPrunableIosRunDirs(["ios-ui-9-9", "ios-ui-8-8"]), []);
 });
 
+void test("run-dir pruning breaks equal timestamps by newest pid after newer timestamps", () => {
+  assert.deepEqual(
+    selectPrunableIosRunDirs(
+      [
+        // timestamp 100: pid 200 must be retained over pid 100
+        "ios-ui-100-100",
+        "ios-ui-100-200",
+        // timestamp 99 loses even to a smaller pid at timestamp 100
+        "ios-ui-99-999",
+        // newest timestamp always survives first
+        "ios-ui-101-1",
+      ],
+      2,
+    ),
+    ["ios-ui-100-100", "ios-ui-99-999"],
+  );
+});
+
 void test("android installed-package detection accepts only package-manager paths", () => {
   assert.equal(hasInstalledAndroidPackage("package:/data/app/poracode/base.apk\n"), true);
   assert.equal(hasInstalledAndroidPackage("Failed\n"), false);
@@ -159,6 +177,26 @@ void test("android framework readiness uses direct adb commands and retries", as
     ["adb", ["shell", "pm", "path", "android"]],
     ["adb", ["shell", "am", "get-current-user"]],
   ]);
+});
+
+void test("android framework readiness stops retrying once shutdown interrupts it", async () => {
+  let calls = 0;
+  await assert.rejects(
+    waitForAndroidFrameworkServices(
+      async () => {
+        calls += 1;
+        throw new Error("adb child killed");
+      },
+      {
+        attempts: 60,
+        delayMs: 0,
+        sleep: async () => {},
+        shouldStop: () => calls > 0,
+      },
+    ),
+    /readiness interrupted/u,
+  );
+  assert.equal(calls, 1, "an interrupted retry loop must not spawn another adb child");
 });
 
 void test("ios target selector builds the CoreDevice destination for a physical UDID", () => {

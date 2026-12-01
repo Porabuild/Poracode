@@ -5942,30 +5942,13 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     let homeReady = peerMode == .real
       ? homeMoreButton
       : mockHomeReady
-    // Wait for whichever comes first within one bound: on a loaded runner the
-    // confirmation can appear after a short fixed wait, and then nothing
-    // would ever confirm it. Throw instead of asserting: an XCTAssert failure
-    // inside an async test does not unwind the method.
-    //
-    // 20s is the measured bound, not a guess: on the loaded CI runner, Home
-    // appeared 2.6-12s after the Connect tap on every journey that actually
-    // entered a pairing link.
-    func finishIfReady() -> Bool {
-      if confirm.exists {
-        confirm.tap()
-        app.tap()
-        return true
-      }
-      return homeReady.exists
-    }
-    let deadline = Date().addingTimeInterval(20)
-    while Date() < deadline {
-      if finishIfReady() { return }
-      _ = confirm.waitForExistence(timeout: 0.5)
-    }
-    // XCTest queries can outlast their requested timeout on a loaded runner.
-    // Observe a state that appeared during the final query before failing.
-    if finishIfReady() { return }
+    if PairingLinkEntry.waitForConfirmationOrHome(
+      in: app,
+      confirm: confirm,
+      homeReady: homeReady
+    ) { return }
+    // Throw instead of asserting: an XCTAssert failure inside an async test
+    // does not unwind the method.
     throw FamilyJourneyError.pairingNeverReachedHome(PairingLinkEntry.pendingState(in: app))
   }
 

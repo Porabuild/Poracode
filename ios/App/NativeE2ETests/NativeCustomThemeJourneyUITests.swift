@@ -317,24 +317,16 @@ extension NativeFamilyJourneyUITests {
     return viewport
   }
 
-  /// These are short, single-line native fields. Tap beyond the displayed
-  /// value to place the caret at its end before deleting the existing text.
+  /// These are short, single-line native fields. Replace their existing value
+  /// only after the shared clearing pass proves the field is empty.
   private func replaceThemeField(_ field: XCUIElement, with text: String) {
     XCTAssertEqual(field.elementType, .textField)
     XCTAssertTrue(field.waitForExistence(timeout: 10))
-    // A tap can place the caret before the end, leaving a prefix behind.
-    // Recheck the actual value after deleting, as in the pairing-link helper.
-    func remainingText() -> String {
-      let value = field.value as? String ?? ""
-      return value == field.placeholderValue ? "" : value
-    }
-    for _ in 0..<3 {
-      let remaining = remainingText()
-      if remaining.isEmpty { break }
-      field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
-      field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: remaining.utf16.count))
-    }
-    XCTAssertEqual(remainingText(), "", "The field must be empty before entering the replacement")
+    NativeTextInput.clearText(field)
+    XCTAssertEqual(
+      NativeTextInput.valueExcludingPlaceholder(field), "",
+      "The field must be empty before entering the replacement"
+    )
     field.tap()
     field.typeText(text)
     XCTAssertEqual(field.value as? String, text)

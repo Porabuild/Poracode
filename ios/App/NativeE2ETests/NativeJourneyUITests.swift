@@ -206,26 +206,15 @@ final class NativeJourneyUITests: XCTestCase {
   private func confirmPairingIfNeeded() {
     let confirm = app.buttons["native-e2e.pair.confirm"]
     let home = app.buttons["native-e2e.thread.thread-fixture-001"]
-    // Whichever appears first within one bound: a loaded runner can present
-    // the confirmation after a short fixed wait, leaving it unconfirmed.
-    func finishIfReady() -> Bool {
-      if confirm.exists {
+    if PairingLinkEntry.waitForConfirmationOrHome(
+      in: app,
+      confirm: confirm,
+      homeReady: home,
+      onConfirm: {
         XCTAssertTrue(["Confirm", "Connect anyway"].contains(confirm.label))
         XCTAssertTrue(app.buttons["Cancel"].exists)
-        confirm.tap()
-        app.tap()
-        return true
       }
-      return home.exists
-    }
-    let deadline = Date().addingTimeInterval(20)
-    while Date() < deadline {
-      if finishIfReady() { return }
-      _ = confirm.waitForExistence(timeout: 0.5)
-    }
-    // An XCTest query can outlast its requested timeout on a loaded runner.
-    // Observe any confirmation or Home that appeared during the last query.
-    if finishIfReady() { return }
+    ) { return }
     XCTFail(
       "Pairing neither asked for confirmation nor reached Home within 20s: "
         + PairingLinkEntry.pendingState(in: app)

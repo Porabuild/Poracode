@@ -1,9 +1,7 @@
 package com.poracode.app.transport.richchat
 
-import com.poracode.app.model.RemoteClientException
 import com.poracode.app.transport.RemoteApiClient
 import com.poracode.app.transport.RemoteBinaryResponse
-import kotlinx.coroutines.CancellationException
 import java.io.IOException
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -33,35 +31,23 @@ class RichChatRemoteBodyExecutor internal constructor(
 
     override suspend fun execute(plan: BinaryRequestPlan): RemoteBinaryResponse {
         requireBinaryPlan(plan)
-        return try {
-            val response = http.requestBytes(
+        val response = executeRichChatOperation(
+            "binaryImage",
+            mutating = false,
+            invalidResponseCodes = setOf("response_too_large", "invalid_response", "not_modified"),
+        ) {
+            http.requestBytes(
                 path = plan.path,
                 query = plan.query,
                 expectedStatus = plan.expectedStatus,
                 retryableRead = true,
             )
-            val mediaType = response.contentType?.substringBefore(';')?.trim()?.lowercase()
-            if (mediaType == null || !mediaType.startsWith("image/") || mediaType.length > 127) {
-                throw RichChatInvalidResponseException()
-            }
-            response.copy(contentType = mediaType)
-        } catch (_: CancellationException) {
-            throw RichChatRequestCancelledException("binaryImage")
-        } catch (error: RemoteClientException) {
-            when {
-                error.status == 401 || error.status == 403 ->
-                    throw RichChatAuthorizationException(error.status)
-                error.code == "response_too_large" ||
-                    error.code == "invalid_response" ||
-                    error.code == "not_modified" -> throw RichChatInvalidResponseException()
-                error.isTransportFailure -> throw RichChatTransportUnavailableException()
-                else -> throw RichChatRemoteRejectedException(error.status)
-            }
-        } catch (error: RichChatTransportException) {
-            throw error
-        } catch (_: Exception) {
-            throw RichChatTransportUnavailableException()
         }
+        val mediaType = response.contentType?.substringBefore(';')?.trim()?.lowercase()
+        if (mediaType == null || !mediaType.startsWith("image/") || mediaType.length > 127) {
+            throw RichChatInvalidResponseException()
+        }
+        return response.copy(contentType = mediaType)
     }
 
     private fun requireUploadPlan(plan: AttachmentUploadPlan) {

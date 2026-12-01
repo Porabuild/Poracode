@@ -4,7 +4,7 @@
 // The supervisor never prints raw child logs or pairing material.
 
 import { randomBytes } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
@@ -16,6 +16,9 @@ import { IOS_UI_SHARD_ENV, parseIosUiShard, planIosUiShard } from "./ios-ui-test
 const STARTUP_TIMEOUT_MS = Number(process.env.NATIVE_E2E_STARTUP_TIMEOUT_MS ?? 30_000);
 const TEST_TIMEOUT_MS = Number(process.env.NATIVE_E2E_TEST_TIMEOUT_MS ?? 120_000);
 const SHUTDOWN_WAIT_MS = 5_000;
+// Last-resort reverse removal runs after the shutdown budget has expired, so
+// each adb client gets only a short synchronous bound before the forced exit.
+const FORCED_REVERSE_REMOVAL_TIMEOUT_MS = 1_000;
 const SLOT_ENV = "PORACODE_NATIVE_E2E_SLOT";
 
 // The ios-ui journey reuses ONE fixed simulator across runs (the iOS analogue
@@ -191,56 +194,58 @@ function main() {
 
 /** ios-ui entry: signal handlers exist before any child or simulator work. */
 async function runIosUI() {
-  let iosUiShutdown = null;
-  let interrupted = false;
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-    process.on(signal, () => {
-      interrupted = true;
-      if (iosUiShutdown) iosUiShutdown(1);
-      else process.exit(1);
-    });
-  }
-  await runIosUIJourney({
-    registerShutdown: (shutdown) => {
-      iosUiShutdown = shutdown;
-    },
-  });
-  // A child can finish while shutdown is in flight; interruption is not a pass.
-  process.exit(interrupted ? 1 : 0);
+  return runInterruptibleJourney(runIosUIJourney);
 }
 
 /** android-real entry: signal handlers exist before any child work. */
 async function runAndroidReal() {
-  let androidShutdown = null;
+  return runInterruptibleJourney(runAndroidRealJourney);
+}
+
+async function runInterruptibleJourney(runJourney) {
+  let shutdown = null;
   let interrupted = false;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => {
       interrupted = true;
-      if (androidShutdown) androidShutdown(1);
+      if (shutdown) shutdown(1);
       else process.exit(1);
     });
   }
-  await runAndroidRealJourney({
-    registerShutdown: (shutdown) => {
-      androidShutdown = shutdown;
-    },
-  });
+  try {
+    await runJourney({
+      registerShutdown: (registered) => {
+        shutdown = registered;
+      },
+    });
+  } catch (error) {
+    if (!interrupted) throw error;
+    // Killing the in-flight child commonly makes the journey reject. That
+    // rejection is consequence, not cause: the signal already determined the
+    // result, and the final exit below must not race an unhandled rejection.
+  }
+  // A child can finish while shutdown is in flight; interruption is not a pass.
   process.exit(interrupted ? 1 : 0);
 }
 
-// Build/simctl children of the native journeys, so a programmatic shutdown can
-// kill the whole tree (an interactive SIGINT reaches them via the terminal
-// process group, `kill <pid>` does not).
-const liveChildProcesses = new Set();
+// Build/test tool children of the native journeys, so a programmatic shutdown
+// can signal them even though they are not in the detached harness process
+// group (an interactive SIGINT reaches them via the terminal process group,
+// `kill <pid>` does not). Children tagged as shutdown cleanup
+// undo external state in the journey finally (notably adb reverse forwards);
+// the first shutdown wave must not decapitate them, while the force-exit
+// backstop still includes them in its final SIGKILL.
+const liveChildProcesses = new Map();
 
-function trackChildProcess(processHandle) {
-  liveChildProcesses.add(processHandle);
+function trackChildProcess(processHandle, { shutdownCleanup = false } = {}) {
+  liveChildProcesses.set(processHandle, { shutdownCleanup });
   processHandle.once("exit", () => liveChildProcesses.delete(processHandle));
   return processHandle;
 }
 
-function killTrackedChildren(signal) {
-  for (const processHandle of liveChildProcesses) {
+function killTrackedChildren(signal, { preserveShutdownCleanup = false } = {}) {
+  for (const [processHandle, { shutdownCleanup }] of liveChildProcesses) {
+    if (preserveShutdownCleanup && shutdownCleanup) continue;
     try {
       processHandle.kill(signal);
     } catch {
@@ -271,8 +276,8 @@ export function selectPrunableIosRunDirs(names, keep = IOS_UI_MAX_RUN_DIRS) {
   const runs = names
     .filter((name) => IOS_UI_RUN_DIR_PATTERN.test(name))
     .sort((a, b) => {
-      const [, aMs, aPid] = a.split("-").map(Number);
-      const [, bMs, bPid] = b.split("-").map(Number);
+      const [, , aMs, aPid] = a.split("-").map(Number);
+      const [, , bMs, bPid] = b.split("-").map(Number);
       return bMs - aMs || bPid - aPid;
     });
   return runs.slice(keep);
@@ -1121,6 +1126,13 @@ async function runAndroidRealJourney({ registerShutdown }) {
   const startupTimeoutMs = Number(process.env.NATIVE_E2E_STARTUP_TIMEOUT_MS ?? 180_000);
   const testTimeoutMs = Number(process.env.NATIVE_E2E_TEST_TIMEOUT_MS ?? 1_800_000);
 
+  // Reverse targets for the finally block; undefined until the readiness
+  // descriptor names them, and the finally skips removal until then. Declared
+  // before the shutdown registration so the forced-exit backstop can make one
+  // last best-effort removal attempt with whichever ports are already known.
+  let controlPort;
+  let productionPort;
+
   const harness = spawn(
     process.execPath,
     [
@@ -1150,8 +1162,52 @@ async function runAndroidRealJourney({ registerShutdown }) {
       detached: process.platform !== "win32",
     },
   );
+  // Captured at spawn time so the finally cannot miss an exit that happened
+  // before it attached its own listener.
+  const harnessExited = new Promise((resolve) => {
+    harness.once("exit", () => resolve(true));
+  });
 
   let shuttingDown = false;
+  const interruptionError = () => new Error("native android real journey interrupted");
+  const throwIfShuttingDown = () => {
+    if (shuttingDown) throw interruptionError();
+  };
+  const sleepUnlessShuttingDown = async (ms) => {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      throwIfShuttingDown();
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(50, Math.max(0, deadline - Date.now()))),
+      );
+    }
+    throwIfShuttingDown();
+  };
+  // A child can exit successfully in the same event-loop turn in which the
+  // supervisor is interrupted. Re-check before every follow-on spawn so the
+  // journey never launches new non-cleanup work after the shutdown wave has
+  // already passed over the tracked-child set.
+  const runInterruptibleBuffered = async (command, args) => {
+    throwIfShuttingDown();
+    const output = await runBuffered(command, args);
+    throwIfShuttingDown();
+    return output;
+  };
+  const removeAndroidReversesSync = () => {
+    for (const port of [controlPort, productionPort]) {
+      if (port === undefined) continue;
+      try {
+        spawnSync("adb", ["reverse", "--remove", `tcp:${port}`], {
+          cwd: repoRoot,
+          stdio: "ignore",
+          timeout: FORCED_REVERSE_REMOVAL_TIMEOUT_MS,
+          killSignal: "SIGKILL",
+        });
+      } catch {
+        // Best effort only: the forced exit below must still happen.
+      }
+    }
+  };
   const killHarnessGroup = (signal) => {
     if (!harness.pid) return;
     try {
@@ -1165,31 +1221,29 @@ async function runAndroidRealJourney({ registerShutdown }) {
       }
     }
   };
+  // adb reverse forwards are device-global state outside every child process
+  // tree. Shutdown therefore starts termination but deliberately does not exit
+  // from a harness-exit listener: the in-flight journey must reject/settle so
+  // its finally can remove the reverses. This timer is the bounded backstop;
+  // if it expires, the synchronous removal above is the last best-effort
+  // cleanup before the forced nonzero exit.
   registerShutdown((code = 1) => {
     if (shuttingDown) return;
     shuttingDown = true;
     killHarnessGroup("SIGTERM");
-    const killer = setTimeout(() => {
+    killTrackedChildren("SIGTERM", { preserveShutdownCleanup: true });
+    setTimeout(() => {
       killHarnessGroup("SIGKILL");
+      killTrackedChildren("SIGKILL");
+      removeAndroidReversesSync();
       process.exit(code);
     }, SHUTDOWN_WAIT_MS);
-    harness.once("exit", () => {
-      clearTimeout(killer);
-      process.exit(code);
-    });
   });
 
   const dumpHarnessStderr = (lines) => {
     const text = readFileSync(stderrPath, "utf8");
     process.stderr.write(`${text.split(/\r?\n/).slice(0, lines).join("\n")}\n`);
   };
-
-  // Reverse targets for the finally block; undefined until the readiness
-  // descriptor names them, and the finally skips removal until then. Declared
-  // at function scope so a throw before the descriptor is read can never hit
-  // the temporal dead zone inside the finally.
-  let controlPort;
-  let productionPort;
   // Everything after the harness spawn runs inside this try so the finally
   // always stops the harness: a stranded detached real host would hold the
   // slot ports and the run dir secrets (including the minted pairing
@@ -1199,16 +1253,18 @@ async function runAndroidRealJourney({ registerShutdown }) {
     let readyLine;
     const deadline = Date.now() + startupTimeoutMs;
     for (;;) {
-      if (harness.exitCode !== null) {
+      if (shuttingDown) throw interruptionError();
+      if (harness.exitCode !== null || harness.signalCode !== null) {
         dumpHarnessStderr(120);
-        throw new Error(`native android real harness exited early (${String(harness.exitCode)})`);
+        const termination = harness.exitCode ?? harness.signalCode;
+        throw new Error(`native android real harness exited early (${String(termination)})`);
       }
       readyLine = readFileSync(stderrPath, "utf8")
         .split(/\r?\n/)
         .find((line) => line.includes("native-e2e real host ready"));
       if (readyLine) break;
       if (Date.now() > deadline) throw new Error("native android real harness startup timed out");
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await sleepUnlessShuttingDown(500);
     }
 
     const runDir = readyLine.match(/runDir=(\S+)/)?.[1];
@@ -1226,13 +1282,20 @@ async function runAndroidRealJourney({ registerShutdown }) {
       );
     }
 
-    await runBuffered("adb", ["reverse", `tcp:${controlPort}`, `tcp:${controlPort}`]);
-    await runBuffered("adb", ["reverse", `tcp:${productionPort}`, `tcp:${productionPort}`]);
-    await waitForAndroidFrameworkServices();
+    await runInterruptibleBuffered("adb", ["reverse", `tcp:${controlPort}`, `tcp:${controlPort}`]);
+    await runInterruptibleBuffered("adb", [
+      "reverse",
+      `tcp:${productionPort}`,
+      `tcp:${productionPort}`,
+    ]);
+    await waitForAndroidFrameworkServices(runInterruptibleBuffered, {
+      shouldStop: () => shuttingDown,
+      sleep: sleepUnlessShuttingDown,
+    });
     // This real-peer class receives one deliberately one-use pairing URL for
     // its terminal + Git methods. Start the suite clean, then let Orchestrator
     // preserve the first method's stored host for the second method.
-    const installedAppPath = await runBuffered("adb", [
+    const installedAppPath = await runInterruptibleBuffered("adb", [
       "shell",
       "pm",
       "list",
@@ -1240,8 +1303,9 @@ async function runAndroidRealJourney({ registerShutdown }) {
       "com.poracode.mobile",
     ]);
     if (hasInstalledAndroidPackage(installedAppPath)) {
-      await runBuffered("adb", ["shell", "pm", "clear", "com.poracode.mobile"]);
+      await runInterruptibleBuffered("adb", ["shell", "pm", "clear", "com.poracode.mobile"]);
     }
+    throwIfShuttingDown();
     const status = await runStreaming(
       "./gradlew",
       [
@@ -1261,6 +1325,7 @@ async function runAndroidRealJourney({ registerShutdown }) {
       pairingUrl,
       join(repoRoot, "android"),
     );
+    throwIfShuttingDown();
     if (status !== 0) {
       throw new Error(`android real-peer family journey failed (${String(status)})`);
     }
@@ -1273,17 +1338,27 @@ async function runAndroidRealJourney({ registerShutdown }) {
     }
   } finally {
     if (controlPort !== undefined) {
-      await runBuffered("adb", ["reverse", "--remove", `tcp:${controlPort}`]).catch(() => {});
+      await runBuffered("adb", ["reverse", "--remove", `tcp:${controlPort}`], {
+        shutdownCleanup: true,
+      }).catch(() => {});
     }
     if (productionPort !== undefined) {
-      await runBuffered("adb", ["reverse", "--remove", `tcp:${productionPort}`]).catch(() => {});
+      await runBuffered("adb", ["reverse", "--remove", `tcp:${productionPort}`], {
+        shutdownCleanup: true,
+      }).catch(() => {});
     }
     killHarnessGroup("SIGTERM");
-    const exited = await Promise.race([
-      new Promise((resolve) => harness.once("exit", resolve)),
-      new Promise((resolve) => setTimeout(resolve, SHUTDOWN_WAIT_MS)),
-    ]);
-    if (!exited) killHarnessGroup("SIGKILL");
+    if (harness.exitCode === null && harness.signalCode === null) {
+      let exitTimeout;
+      const exited = await Promise.race([
+        harnessExited,
+        new Promise((resolve) => {
+          exitTimeout = setTimeout(() => resolve(false), SHUTDOWN_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(exitTimeout);
+      if (!exited) killHarnessGroup("SIGKILL");
+    }
   }
 }
 
@@ -1297,17 +1372,24 @@ export async function waitForAndroidFrameworkServices(
     attempts = 60,
     delayMs = 2_000,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    shouldStop = () => false,
   } = {},
 ) {
+  const interrupted = () => new Error("Android framework readiness interrupted");
   let lastError = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    if (shouldStop()) throw interrupted();
     try {
       await run("adb", ["shell", "pm", "path", "android"]);
       await run("adb", ["shell", "am", "get-current-user"]);
       return;
     } catch (error) {
+      if (shouldStop()) throw interrupted();
       lastError = error;
-      if (attempt < attempts) await sleep(delayMs);
+      if (attempt < attempts) {
+        await sleep(delayMs);
+        if (shouldStop()) throw interrupted();
+      }
     }
   }
   throw new Error(
@@ -1354,13 +1436,14 @@ function xmlEscape(value) {
     .replaceAll("'", "&apos;");
 }
 
-function runBuffered(command, args) {
+function runBuffered(command, args, { shutdownCleanup = false } = {}) {
   return new Promise((resolve, reject) => {
     const processHandle = trackChildProcess(
       spawn(command, args, {
         cwd: repoRoot,
         stdio: ["ignore", "pipe", "pipe"],
       }),
+      { shutdownCleanup },
     );
     let stdout = "";
     let stderr = "";

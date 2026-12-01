@@ -30,8 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      android: ${{ steps.scope.outputs.native_android == 'true' || steps.scope.outputs.native_shared == 'true' }}
-      ios: ${{ steps.scope.outputs.native_ios == 'true' || steps.scope.outputs.native_shared == 'true' }}
+      android: ${{ steps.scope.outputs.native_android }}
+      ios: ${{ steps.scope.outputs.native_ios }}
       contract: ${{ steps.scope.outputs.native_contract }}
       shared: ${{ steps.scope.outputs.native_shared }}
       full: ${{ steps.scope.outputs.native_full }}
