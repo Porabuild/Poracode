@@ -9,6 +9,7 @@ import {
 } from "@/shared/remote/client";
 import { isRecoverableAuthFailure, remoteServerFailureMessage } from "./failureMessage";
 import { i18n } from "@/renderer/i18n/i18n";
+import { isTemporaryRemoteReadRefusal } from "@/shared/remote/requestScheduler";
 import { syncDesktopBrowserBridgeClient } from "./browserBridge";
 import { environmentSessionForServer } from "./environmentSessions";
 import { directImageSessionFor } from "./directImages";
@@ -114,7 +115,11 @@ export function createRemoteServerClientBindings(
     const transportFailure =
       !protocolViolation && (isRemoteTransportFailure(error) || recoverableAuth);
     toast.danger(message);
-    if (transportFailure && deferTransportFailureToLiveEventSocket(desktopId)) return;
+    if (
+      (transportFailure || isTemporaryRemoteReadRefusal(error)) &&
+      deferTransportFailureToLiveEventSocket(desktopId)
+    )
+      return;
     setRemoteServerFailure(desktopId, transportFailure ? "offline" : "error", message);
     if (recoverableAuth) nudgeRemoteServerEventSocket(desktopId);
   };
@@ -397,14 +402,11 @@ export function createRemoteServerClientBindings(
       }
       return result;
     } catch (error) {
-      if (!isRemoteTransportFailure(error)) {
+      if (!isRemoteTransportFailure(error) || deferTransportFailureToLiveEventSocket(desktopId)) {
         throw error;
       }
       const message = sharedMsg("remote.server.unreachable");
-      if (
-        get().runtime[desktopId]?.status !== "connecting" &&
-        !deferTransportFailureToLiveEventSocket(desktopId)
-      ) {
+      if (get().runtime[desktopId]?.status !== "connecting") {
         setRemoteServerFailure(desktopId, "offline", message);
       }
       throw new Error(message, { cause: error });

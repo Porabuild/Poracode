@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, PromptSegment, SendThreadInputPayload, Thread } from "@/shared/contracts";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
+import { confirmPendingThreadInput } from "@/renderer/state/pendingThreadInput";
 
 const mocks = vi.hoisted(() => ({
   appState: {
@@ -81,6 +82,8 @@ function createThread(overrides: Partial<Thread> = {}): Thread {
 }
 
 const segments: PromptSegment[] = [{ kind: "text", content: "hello" }];
+
+afterEach(() => confirmPendingThreadInput(createThread().id));
 
 function rejectingTransport(message: string) {
   return {

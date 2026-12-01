@@ -111,7 +111,7 @@ export async function performThreadInputSubmit(input: {
     ? input.optimisticInput.releasePendingInput
     : input.thread.presentationMode === "gui" &&
         hasSendablePromptContent(input.prompt, input.segments)
-      ? retainPendingThreadInput(input.thread.id)
+      ? retainPendingThreadInput(input.thread)
       : undefined;
   try {
     await performThreadInputSubmitPending(input, releasePendingInput);
@@ -123,9 +123,11 @@ export async function performThreadInputSubmit(input: {
 
 async function performThreadInputSubmitPending(
   input: Parameters<typeof performThreadInputSubmit>[0],
-  releasePendingInput: (() => void) | undefined,
+  releasePendingInput: (() => Thread | undefined) | undefined,
 ): Promise<void> {
   const { thread, prompt, segments, questionAnswer, clientContext, transport } = input;
+  // The composer can paint "working" before this action resolves the current row.
+  const threadBeforeSubmit = input.optimisticInput?.threadBeforeSubmit ?? thread;
 
   // Optimistic user_message for GUI threads: paint the typed prompt
   // into the chat pane synchronously so it shows before the IPC
@@ -195,7 +197,7 @@ async function performThreadInputSubmitPending(
       payload: { clientInputDelivery: delivery },
     });
   };
-  const rollbackOptimisticWorking = (resumeFailed = false): void => {
+  const rollbackOptimisticWorking = (previous: Thread, resumeFailed = false): void => {
     if (!markedWorking) return;
     markDelivery("failed");
     // A Stop, or a turn that did start, makes the host state the marker while
@@ -203,12 +205,12 @@ async function performThreadInputSubmitPending(
     const hostStatedMarker =
       threadInterruptedTurnStatements(thread.id) !== interruptedTurnStatementsAtSend;
     store.updateThreadRuntime(thread.id, {
-      status: resumeFailed ? "error" : thread.status,
-      attention: resumeFailed ? "error" : thread.attention,
+      status: resumeFailed ? "error" : previous.status,
+      attention: resumeFailed ? "error" : previous.attention,
       canResumeWithConfig: thread.canResumeWithConfig,
       // The message never became a turn, so it can still be resumed.
       ...(!hostStatedMarker
-        ? { interruptedTurn: resumeFailed ? "error" : (thread.interruptedTurn ?? null) }
+        ? { interruptedTurn: resumeFailed ? "error" : (previous.interruptedTurn ?? null) }
         : {}),
       forceCloseActiveTurn: true,
       ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
@@ -240,7 +242,7 @@ async function performThreadInputSubmitPending(
         markDelivery("uncertain");
         throw resumeError;
       }
-      rollbackOptimisticWorking(true);
+      rollbackOptimisticWorking(threadBeforeSubmit, true);
       throw resumeError;
     } finally {
       if (connectionToken) store.finishThreadConnecting(thread.id, connectionToken);
@@ -317,7 +319,7 @@ async function performThreadInputSubmitPending(
           markDelivery("uncertain");
           throw resumeError;
         }
-        rollbackOptimisticWorking(true);
+        rollbackOptimisticWorking(threadBeforeSubmit, true);
         throw resumeError;
       } finally {
         if (connectionToken) store.finishThreadConnecting(thread.id, connectionToken);
@@ -331,12 +333,13 @@ async function performThreadInputSubmitPending(
       return;
     }
     // Admission must settle before the rollback notifies store subscribers.
-    releasePendingInput?.();
-    rollbackOptimisticWorking();
+    const rollback = releasePendingInput?.();
+    if (rollback) rollbackOptimisticWorking(rollback);
+    else markDelivery("failed");
     throw error;
   }
   markDelivery("accepted");
-  if (thread.status === "working") {
+  if (threadBeforeSubmit.status === "working") {
     // Native in-place input may keep the same turn and emit no new working
     // admission. Release only this accepted input, then read live state so a
     // completion that raced the send acknowledgement can settle the renderer.

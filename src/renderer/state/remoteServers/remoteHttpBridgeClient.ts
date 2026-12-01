@@ -578,6 +578,7 @@ export class RemoteHttpBridgeClient {
     }
     if (message.code === "certificate_fingerprint_mismatch")
       return remoteCertificateMismatchError();
+    if (message.code !== "network") return new RemoteClientError(message.message, 0, message.code);
     return unreachableError(new Error(message.message));
   }
 

@@ -105,7 +105,7 @@ export async function performInitialThreadLaunch(input: {
   const releasePendingInput =
     input.thread.presentationMode === "gui" &&
     hasSendablePromptContent(input.prompt, input.segments)
-      ? retainPendingThreadInput(input.thread.id)
+      ? retainPendingThreadInput(input.thread)
       : undefined;
   const releasePendingSwitch =
     input.thread.presentationMode === "gui" && input.providerSwitch

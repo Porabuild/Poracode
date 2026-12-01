@@ -10,6 +10,7 @@ import {
   remoteMutationMayHaveCommitted,
   type RemoteFetch,
 } from "./client";
+import { remoteReadRetryDelayMs } from "./requestScheduler";
 
 function jsonResponse(
   status: number,
@@ -21,6 +22,24 @@ function jsonResponse(
     headers: { "content-type": "application/json", ...headers },
   });
 }
+
+it("honors a temporary gateway's retry hint without retrying trust, limits or a long refusal", () => {
+  expect(
+    remoteReadRetryDelayMs(
+      new RemoteClientError("busy", 429, "request_failed", { retryAfterMs: 800 }),
+    ),
+  ).toBe(800);
+  for (const error of [
+    new RemoteClientError("busy", 429, "request_failed"),
+    new RemoteClientError("busy", 503, "persistence_read_refused", { retryAfterMs: 60_000 }),
+    new RemoteClientError("pin", 502, "certificate_fingerprint_mismatch"),
+    new RemoteClientError("retired", 0, "connection_unverified"),
+    new RemoteClientError("size", 0, "too-large"),
+    new RemoteClientError("unexpected", 200, "invalid_response"),
+    new Error("validation failed"),
+  ])
+    expect(remoteReadRetryDelayMs(error)).toBeUndefined();
+});
 
 describe("mapWithConcurrency", () => {
   it("bounds in-flight work and preserves input order", async () => {

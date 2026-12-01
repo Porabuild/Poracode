@@ -78,6 +78,9 @@ describe("remote contract registry", () => {
       expect(procedure.scope).toBe(spec.scope);
       expect(procedure.owner).toBe(spec.owner);
       expect(procedure.timeout).toBe("timeout" in spec ? spec.timeout : undefined);
+      expect(procedure.retryableRead).toBe(
+        "retryableRead" in spec ? spec.retryableRead : undefined,
+      );
       expect(ipcProcedureMap[procedure.name as keyof typeof ipcProcedureMap]).toBeDefined();
       expect(procedure.requestSchema).toBe(
         ipcProcedureMap[procedure.name as keyof typeof ipcProcedureMap].payloadSchema,

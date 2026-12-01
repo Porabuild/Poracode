@@ -32,6 +32,8 @@ export type RemoteRequestPhase = "presend" | "dispatched";
 export const REMOTE_REQUEST_CANCELLED_STATUS = 499;
 
 export interface RemoteClientErrorOptions extends ErrorOptions {
+  /** Host delay for a read or admission retry. */
+  readonly retryAfterMs?: number;
   /** See {@link RemoteRequestPhase}. */
   readonly requestPhase?: RemoteRequestPhase;
   /**
@@ -54,6 +56,7 @@ export interface RemoteClientErrorOptions extends ErrorOptions {
 }
 
 export class RemoteClientError extends Error {
+  readonly retryAfterMs: number | undefined;
   readonly requestPhase: RemoteRequestPhase | undefined;
   readonly requestMayHaveCommitted: boolean | undefined;
   readonly responseEvidence: Readonly<Record<string, string>> | undefined;
@@ -66,6 +69,7 @@ export class RemoteClientError extends Error {
   ) {
     super(message, options);
     this.name = "RemoteClientError";
+    this.retryAfterMs = options?.retryAfterMs;
     this.requestPhase = options?.requestPhase;
     this.requestMayHaveCommitted = options?.requestMayHaveCommitted;
     this.responseEvidence = options?.responseEvidence;
@@ -105,7 +109,8 @@ export function isRemoteThreadNotFoundError(error: unknown): error is RemoteClie
 
 export function isRemoteTransportFailure(error: unknown): boolean {
   if (error instanceof RemoteClientError) {
-    if (error.code === "cancelled") return false;
+    if (["cancelled", "too-large", "response_too_large", "protocol"].includes(error.code))
+      return false;
     if (error.status === 0 || error.status === 502 || error.status === 504) return true;
   }
   if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) return true;

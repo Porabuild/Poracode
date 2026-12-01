@@ -95,6 +95,59 @@ describe("remote transport mutation phase evidence", () => {
     vi.useRealTimers();
   });
 
+  it("recovers a dropped procedure read and never replays an input or a subscription", async () => {
+    const interrupted = () => new TypeError("Failed to fetch");
+    const fetch = vi
+      .fn<RemoteFetch>()
+      .mockRejectedValueOnce(interrupted())
+      .mockResolvedValueOnce(Response.json({ result: { checkpoints: [], turns: [] } }))
+      .mockRejectedValue(interrupted());
+    const client = new RemoteDesktopClient(endpoint, "token", fetch);
+    const payload = { threadId: "t", projectLocation: { kind: "posix", path: "/project" } };
+    await expect(client.callRemoteProcedure("listFileCheckpoints", payload)).resolves.toMatchObject(
+      { checkpoints: [] },
+    );
+    expect(fetch).toHaveBeenCalledTimes(2);
+    await expect(sendMutation(client)).rejects.toMatchObject({
+      code: "network",
+      requestMayHaveCommitted: true,
+    });
+    await expect(
+      client.callRemoteProcedure("subagentSubscribe", { threadId: "t" }),
+    ).rejects.toMatchObject({ code: "network" });
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it("releases the read slot and honors cancellation during a gateway backoff", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<RemoteFetch>(
+      async () => new Response("Bad gateway", { status: 502, headers: { "retry-after": "1" } }),
+    );
+    const client = new RemoteDesktopClient(endpoint, "token", fetch);
+    const abort = new AbortController();
+    const reply = client
+      .threadHistory("t", { signal: abort.signal })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(999);
+    abort.abort();
+    await expect(reply).resolves.toMatchObject({ code: "cancelled" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the deadline and the one-retry bound on a persistently unavailable read", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<RemoteFetch>(async () => new Response("Unavailable", { status: 504 }));
+    const client = new RemoteDesktopClient(endpoint, "token", fetch, { requestTimeoutMs: 150 });
+    await expect(client.snapshot()).rejects.toMatchObject({ status: 504 });
+    expect(fetch).toHaveBeenCalledOnce();
+    const next = new RemoteDesktopClient(endpoint, "token", fetch);
+    const result = next.snapshot().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(210);
+    await expect(result).resolves.toMatchObject({ status: 504 });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it("marks a dispatched mutation timeout as may-have-committed", async () => {
     vi.useFakeTimers();
     const { fetchImpl, signals } = neverRespondingFetch();

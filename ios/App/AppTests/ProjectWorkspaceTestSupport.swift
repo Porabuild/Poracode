@@ -80,44 +80,62 @@ struct ProjectGitSnapshotFixturePayload: Decodable {
 
 final class ProjectWorkspaceURLProtocol: URLProtocol, @unchecked Sendable {
   enum Response {
-    case http(status: Int, body: Data)
+    case http(status: Int, body: Data, retryAfter: String? = nil)
     case failure(URLError)
+    case truncated
   }
 
   nonisolated(unsafe) private(set) static var requests: [URLRequest] = []
   nonisolated(unsafe) private(set) static var bodies: [Data?] = []
   nonisolated(unsafe) static var responses: [Response] = []
+  private static let requestLock = NSLock()
+  static var requestCount: Int {
+    requestLock.lock()
+    defer { requestLock.unlock() }
+    return requests.count
+  }
 
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
   override func startLoading() {
+    Self.requestLock.lock()
     Self.requests.append(request)
+    Self.requestLock.unlock()
     Self.bodies.append(Self.body(from: request))
     guard !Self.responses.isEmpty else {
       client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
       return
     }
     switch Self.responses.removeFirst() {
-    case .http(let status, let body):
+    case .http(let status, let body, let retryAfter):
+      var headers = ["Content-Type": "application/json"]
+      headers["Retry-After"] = retryAfter
       let response = HTTPURLResponse(
         url: request.url!,
         statusCode: status,
         httpVersion: nil,
-        headerFields: ["Content-Type": "application/json"]
+        headerFields: headers
       )!
       client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
       client?.urlProtocol(self, didLoad: body)
       client?.urlProtocolDidFinishLoading(self)
     case .failure(let error):
       client?.urlProtocol(self, didFailWithError: error)
+    case .truncated:
+      let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: Data("{".utf8))
+      client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
     }
   }
 
   override func stopLoading() {}
 
   static func reset() {
+    requestLock.lock()
     requests = []
+    requestLock.unlock()
     bodies = []
     responses = []
   }

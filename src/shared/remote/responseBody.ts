@@ -1,3 +1,5 @@
+import { RemoteClientError } from "./clientErrors";
+
 /** Pure Fetch response reader; safe in both browser and host transports. */
 export async function readBoundedResponseBody(
   response: Response,
@@ -7,13 +9,15 @@ export async function readBoundedResponseBody(
   if (declaredLength) {
     const parsedLength = Number(declaredLength);
     if (Number.isFinite(parsedLength) && parsedLength > maxBodyBytes) {
-      throw new Error("response body too large");
+      void response.body?.cancel().catch(() => undefined);
+      throw new RemoteClientError("response body too large", response.status, "response_too_large");
     }
   }
 
   if (!response.body) {
     const body = new Uint8Array(await response.arrayBuffer());
-    if (body.byteLength > maxBodyBytes) throw new Error("response body too large");
+    if (body.byteLength > maxBodyBytes)
+      throw new RemoteClientError("response body too large", response.status, "response_too_large");
     return body;
   }
 
@@ -27,7 +31,11 @@ export async function readBoundedResponseBody(
       total += value.byteLength;
       if (total > maxBodyBytes) {
         await reader.cancel().catch(() => undefined);
-        throw new Error("response body too large");
+        throw new RemoteClientError(
+          "response body too large",
+          response.status,
+          "response_too_large",
+        );
       }
       chunks.push(value);
     }

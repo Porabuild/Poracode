@@ -563,39 +563,42 @@ export class RemoteEnvironmentClient extends RemoteDesktopClient {
     signal: AbortSignal,
     recovered: boolean,
   ): Promise<RemoteEnvironmentImageBytes> {
-    const outcome = await this.withScheduledSlot("background", signal, async () => {
-      const headers: Record<string, string> = {
-        [ENVIRONMENT_AUTHORIZATION_HEADER]: `Bearer ${this.requireParentToken()}`,
-      };
-      if (this.accessToken) headers.authorization = `Bearer ${this.accessToken}`;
-      const response = await this.fetchImpl(endpointUrl(this.endpoint, requestPath), {
-        method: "GET",
-        headers,
-        signal: imageDeadlineSignal(signal, this.imageFetchDeadlineMs),
-        certFingerprint: this.pinnedCertFingerprint ?? null,
-      });
-      if (response.status === 401) {
-        const marker = response.headers.get(ENVIRONMENT_AUTH_AUTHORITY_HEADER);
-        await response.body?.cancel().catch(() => undefined);
-        return { kind: "unauthorized" as const, marker };
-      }
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new RemoteClientError(
-          `Environment image request failed with status ${response.status}.`,
-          response.status,
-          "request_failed",
-        );
-      }
-      const bytes = await readBoundedResponseBody(response, this.maxImageFetchBytes);
-      return {
-        kind: "ok" as const,
-        value: {
-          bytes,
-          contentType: response.headers.get("content-type") ?? "application/octet-stream",
-        },
-      };
-    });
+    const outcome = await this.withScheduledRead(
+      "background",
+      signal,
+      async (readSignal) => {
+        const headers: Record<string, string> = {
+          [ENVIRONMENT_AUTHORIZATION_HEADER]: `Bearer ${this.requireParentToken()}`,
+        };
+        if (this.accessToken) headers.authorization = `Bearer ${this.accessToken}`;
+        const response = await this.fetchImpl(endpointUrl(this.endpoint, requestPath), {
+          method: "GET",
+          headers,
+          signal: readSignal,
+          certFingerprint: this.pinnedCertFingerprint ?? null,
+        });
+        if (response.status === 401) {
+          const marker = response.headers.get(ENVIRONMENT_AUTH_AUTHORITY_HEADER);
+          await response.body?.cancel().catch(() => undefined);
+          return { kind: "unauthorized" as const, marker };
+        }
+        if (!response.ok) {
+          return this.rejectBinaryRead(
+            response,
+            `Environment image request failed with status ${response.status}.`,
+          );
+        }
+        const bytes = await readBoundedResponseBody(response, this.maxImageFetchBytes);
+        return {
+          kind: "ok" as const,
+          value: {
+            bytes,
+            contentType: response.headers.get("content-type") ?? "application/octet-stream",
+          },
+        };
+      },
+      this.imageFetchDeadlineMs,
+    );
     if (outcome.kind === "ok") return outcome.value;
     const { marker } = outcome;
     if (marker === ENVIRONMENT_AUTH_AUTHORITY_PARENT) {
@@ -631,34 +634,6 @@ export class RemoteEnvironmentClient extends RemoteDesktopClient {
     if (!tokens) throw this.childNeedsRepair(imageUnauthorizedError(401, marker));
     return this.dispatchImageBytes(requestPath, signal, true);
   }
-}
-
-/**
- * Bounded per-fetch deadline layered over the cache's abort signal. Falls back
- * to a manual controller when `AbortSignal.any`/`timeout` are unavailable.
- */
-function imageDeadlineSignal(signal: AbortSignal, deadlineMs: number): AbortSignal {
-  if (deadlineMs <= 0 || deadlineMs === Number.POSITIVE_INFINITY) return signal;
-  if (typeof AbortSignal.any === "function" && typeof AbortSignal.timeout === "function") {
-    return AbortSignal.any([signal, AbortSignal.timeout(deadlineMs)]);
-  }
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(signal.reason);
-  if (signal.aborted) onAbort();
-  signal.addEventListener("abort", onAbort, { once: true });
-  const timer = setTimeout(
-    () => controller.abort(new Error("Image fetch deadline exceeded.")),
-    deadlineMs,
-  );
-  controller.signal.addEventListener(
-    "abort",
-    () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    },
-    { once: true },
-  );
-  return controller.signal;
 }
 
 function imageUnauthorizedError(status: number, marker: string | null): RemoteClientError {

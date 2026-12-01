@@ -35,15 +35,17 @@ import {
   computeOverloadRetryDelayMs,
   defaultRemoteRequestScheduler,
   isRetryableRemoteAdmissionError,
+  isTemporaryRemoteReadRefusal,
   originKeyForEndpoint,
   parseRetryAfterMs,
+  remoteReadRetryDelayMs,
   type RemoteRequestPriority,
   type RemoteRequestScheduler,
 } from "./requestScheduler";
 import { z } from "zod";
 
-function sleepWithAbort(delayMs: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
+function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
     return Promise.reject(
       signal.reason instanceof Error
         ? signal.reason
@@ -54,16 +56,16 @@ function sleepWithAbort(delayMs: number, signal: AbortSignal): Promise<void> {
     const onAbort = () => {
       clearTimeout(timer);
       reject(
-        signal.reason instanceof Error
+        signal?.reason instanceof Error
           ? signal.reason
           : new DOMException("The remote request was cancelled.", "AbortError"),
       );
     };
     const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       resolve();
     }, delayMs);
-    signal.addEventListener("abort", onAbort, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -153,24 +155,87 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
     this.tokenLifecycle = options.tokenLifecycle;
   }
 
-  protected async withScheduledSlot<T>(
+  protected async withScheduledRead<T>(
     priority: RemoteRequestPriority,
-    signal: AbortSignal | undefined,
-    run: () => Promise<T>,
+    callerSignal: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<T>,
+    timeoutMs = this.requestTimeoutMs,
   ): Promise<T> {
-    if (signal?.aborted) {
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("The remote request was cancelled.", "AbortError");
-    }
-    const lease =
-      this.requestScheduler.tryAcquire(this.requestOrigin, priority) ??
-      (await this.requestScheduler.acquire(this.requestOrigin, priority, signal));
+    callerSignal?.throwIfAborted();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const expiresAt = timeoutMs > 0 ? Date.now() + timeoutMs : Infinity;
+    const cancel = () => controller.abort(callerSignal?.reason);
+    callerSignal?.addEventListener("abort", cancel, { once: true });
+    const timer = Number.isFinite(expiresAt)
+      ? setTimeout(
+          () =>
+            controller.abort(
+              new RemoteClientError("Remote image request timed out.", 0, "timeout"),
+            ),
+          timeoutMs,
+        )
+      : undefined;
+    const stopped = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    void stopped.catch(() => undefined);
     try {
-      return await run();
+      for (let attempt = 0; ; attempt++) {
+        signal.throwIfAborted();
+        const lease =
+          this.requestScheduler.tryAcquire(this.requestOrigin, priority) ??
+          (await this.requestScheduler.acquire(this.requestOrigin, priority, signal));
+        let delay: number | undefined;
+        try {
+          return await Promise.race([run(signal), stopped]);
+        } catch (error) {
+          signal.throwIfAborted();
+          delay = remoteReadRetryDelayMs(error);
+          if (attempt !== 0 || delay === undefined || Date.now() + delay >= expiresAt) throw error;
+        } finally {
+          lease.release();
+        }
+        await sleepWithAbort(delay, signal);
+      }
     } finally {
-      lease.release();
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", cancel);
     }
+  }
+
+  protected async rejectBinaryRead(response: Response, message: string): Promise<never> {
+    const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+    let code = "request_failed";
+    if (
+      [429, 502, 503, 504].includes(response.status) &&
+      response.headers.get("content-type")?.toLowerCase().startsWith("application/json")
+    ) {
+      // Only the small error envelope is relevant to a binary read's retry decision.
+      const body = await readBoundedResponseBody(
+        response,
+        Math.min(this.maxResponseBodyBytes, 16 * 1024),
+      );
+      const failure = remoteHttpErrorSchema.safeParse(
+        parseJsonResponse(new TextDecoder().decode(body), response),
+      );
+      if (failure.success) code = failure.data.error.code;
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    const error = new RemoteClientError(
+      message,
+      response.status,
+      code,
+      retryAfterMs === undefined ? undefined : { retryAfterMs },
+    );
+    if (
+      (response.status === 429 || response.status === 503) &&
+      isTemporaryRemoteReadRefusal(error)
+    ) {
+      this.requestScheduler.noteOverload(this.requestOrigin, retryAfterMs);
+    }
+    throw error;
   }
 
   /**
@@ -246,22 +311,13 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
       );
     }
     url.searchParams.set("ticket", result.ticket);
-    return this.withScheduledSlot("background", signal, async () => {
+    return this.withScheduledRead("background", signal, async (readSignal) => {
       const response = await this.fetchImpl(url, {
         method: "GET",
-        signal,
+        signal: readSignal,
         certFingerprint: this.pinnedCertFingerprint ?? null,
       });
-      if (!response.ok) {
-        if (response.status === 429 || response.status === 503) {
-          this.requestScheduler.noteOverload(
-            this.requestOrigin,
-            parseRetryAfterMs(response.headers.get("retry-after")),
-          );
-        }
-        await response.body?.cancel().catch(() => undefined);
-        throw new RemoteClientError("Image request failed.", response.status, "request_failed");
-      }
+      if (!response.ok) return this.rejectBinaryRead(response, "Image request failed.");
       return {
         bytes: await readBoundedResponseBody(response, this.maxResponseBodyBytes),
         contentType: response.headers.get("content-type") ?? "application/octet-stream",
@@ -292,30 +348,21 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
     }
     this.syncAccessToken();
     const usedToken = this.accessToken;
-    const outcome = await this.withScheduledSlot("background", signal, async () => {
+    const outcome = await this.withScheduledRead("background", signal, async (readSignal) => {
       const response = await this.fetchImpl(url, {
         method: "GET",
         headers: {
           ...(usedToken ? { authorization: `Bearer ${usedToken}` } : {}),
           [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
         },
-        signal,
+        signal: readSignal,
         certFingerprint: this.pinnedCertFingerprint ?? null,
       });
       if (response.status === 401) {
         await response.body?.cancel().catch(() => undefined);
         return { kind: "unauthorized" as const };
       }
-      if (!response.ok) {
-        if (response.status === 429 || response.status === 503) {
-          this.requestScheduler.noteOverload(
-            this.requestOrigin,
-            parseRetryAfterMs(response.headers.get("retry-after")),
-          );
-        }
-        await response.body?.cancel().catch(() => undefined);
-        throw new RemoteClientError("Image request failed.", response.status, "request_failed");
-      }
+      if (!response.ok) return this.rejectBinaryRead(response, "Image request failed.");
       return {
         kind: "ok" as const,
         value: {
@@ -506,7 +553,9 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
           : init.rawBody !== undefined
             ? init.rawBody
             : undefined;
-      for (let overloadAttempt = 0; ; overloadAttempt += 1) {
+      let canReplayRead = !init.mutation && (method === "GET" || init.retryableRead === true);
+      let overloadAttempt = 0;
+      for (;;) {
         dispatched = false;
         let retryAfterMs: number | undefined;
         let attemptOutcome:
@@ -601,7 +650,10 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
                     error.success ? error.data.error.message : "Remote request failed.",
                     response.status,
                     error.success ? error.data.error.code : "request_failed",
-                    this.responseEvidenceFor(response),
+                    {
+                      ...this.responseEvidenceFor(response),
+                      ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                    },
                   );
                 }
               } else {
@@ -625,21 +677,25 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
             lease.release();
           }
         } catch (attemptError) {
+          let delayMs: number | undefined;
           if (isRetryableRemoteAdmissionError(attemptError)) {
-            const delayMs = computeOverloadRetryDelayMs(overloadAttempt, retryAfterMs);
+            delayMs = computeOverloadRetryDelayMs(overloadAttempt, retryAfterMs);
             this.requestScheduler.noteOverload(this.requestOrigin, delayMs);
-            if (
-              overloadAttempt < this.maxOverloadRetries &&
-              !externalAbortRequested &&
-              !controller.signal.aborted &&
-              Date.now() + delayMs < deadlineAt
-            ) {
-              dispatched = false;
-              await Promise.race([sleepWithAbort(delayMs, controller.signal), timeoutPromise]);
-              continue;
-            }
+            if (overloadAttempt >= this.maxOverloadRetries) throw attemptError;
+            overloadAttempt++;
+          } else if (canReplayRead) {
+            delayMs = remoteReadRetryDelayMs(attemptError);
+            canReplayRead = false;
           }
-          throw attemptError;
+          if (
+            delayMs === undefined ||
+            controller.signal.aborted ||
+            Date.now() + delayMs >= deadlineAt
+          )
+            throw attemptError;
+          dispatched = false;
+          await Promise.race([sleepWithAbort(delayMs, controller.signal), timeoutPromise]);
+          continue;
         }
 
         if (attemptOutcome.kind === "ok") {
@@ -758,6 +814,7 @@ export abstract class RemoteClientTransport extends RemoteClientPinCore {
       }
       return new RemoteClientError(error.message, error.status, error.code, {
         ...(error.cause !== undefined ? { cause: error.cause } : {}),
+        ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
         requestPhase,
         // The composed verdict is the shared mutation rule, not a local copy:
         // a dispatched `cancelled` (caller abort mid-flight) may already have

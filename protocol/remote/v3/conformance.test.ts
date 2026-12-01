@@ -502,6 +502,7 @@ describe("language-neutral remote protocol v3 contract", () => {
     expect(REMOTE_PROCEDURE_SPECS[expected.name]).toEqual({
       scope: expected.scope,
       owner: expected.owner,
+      ...(expected.name === "getProviderUsage" ? { retryableRead: true } : {}),
     });
   });
 

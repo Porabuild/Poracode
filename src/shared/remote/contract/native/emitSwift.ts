@@ -589,6 +589,10 @@ function swiftMetadata(ir: NativeBindingIr, graph: NativeSchemaGraph): string[] 
     "  public static let validationBoundary: RemoteValidationBoundary = .rootCodecOnly",
     "  public static let generatedModelCodableSemantics: RemoteGeneratedSerializerSemantics = .nonValidatingRepresentationOnly",
     `  public static let portableTransformIds = [${ir.portableTransformIds.map(quote).join(", ")}]`,
+    `  public static let retryableReadProcedures: Set<String> = [${ir.procedures
+      .filter((procedure) => procedure.retryableRead)
+      .map((procedure) => quote(procedure.name))
+      .join(", ")}]`,
     "  public static let routes: [RemoteRouteDescriptor] = [",
   ];
   for (const route of ir.routes) {

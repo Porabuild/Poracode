@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { RemoteDesktopClient, type RemoteFetch } from "@/shared/remote/client";
+import { confirmPendingThreadInput } from "@/renderer/state/pendingThreadInput";
 
 /**
  * End-to-end outcome classification for a real mutation transport: the renderer
@@ -113,6 +114,7 @@ describe("performThreadInputSubmit over the real remote transport", () => {
   });
 
   afterEach(() => {
+    confirmPendingThreadInput(createThread().id);
     vi.useRealTimers();
   });
 
