@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [master, poracode/v2, poracode/v4-integration]
+    branches: [master]
   push:
-    branches: [master, poracode/v2, poracode/v4-integration]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,7 @@ jobs:
   changes:
     name: Classify changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       core: ${{ steps.scope.outputs.core }}
       tui: ${{ steps.scope.outputs.tui }}
@@ -37,7 +38,7 @@ jobs:
     steps:
       # The classifier fetches the event's two commits.
       - name: Checkout the change classifier
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
 
@@ -54,9 +55,10 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -111,9 +113,10 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -144,7 +147,7 @@ jobs:
         run: node --test scripts/generate-android-themes.test.mjs scripts/generate-native-custom-themes.test.mjs
 
       - name: CI Node pin, dependency audit and quality KPI tests
-        run: node --test scripts/node-version-pin.test.mjs scripts/dependency-audit-workflow.test.mjs scripts/quality-kpis.test.mjs scripts/browser-tests-workflow.test.mjs
+        run: node --test scripts/node-version-pin.test.mjs scripts/workflow-hygiene.test.mjs scripts/dependency-audit-workflow.test.mjs scripts/quality-kpis.test.mjs scripts/browser-tests-workflow.test.mjs
 
       - name: Architecture boundary audit and analyzer tests
         run: bun run architecture:check
@@ -171,9 +174,10 @@ jobs:
   fmt:
     name: Format
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Validate GitHub Actions workflows
         run: |
@@ -201,6 +205,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.rust_helper == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -210,16 +215,16 @@ jobs:
         working-directory: native/computer-use-helper
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/computer-use-helper
 
@@ -240,7 +245,9 @@ jobs:
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -277,6 +284,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.mcp_relay == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -286,22 +294,24 @@ jobs:
         working-directory: native/mcp-relay
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/mcp-relay
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -351,6 +361,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.git_helper == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -360,27 +371,29 @@ jobs:
         working-directory: native/git-helper
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Linux helper build tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.98.1
           components: rustfmt, clippy
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native/git-helper
           prefix-key: git-helper-ci
 
       - name: Install cargo-deny
         if: runner.os == 'Linux'
-        uses: taiki-e/install-action@cargo-deny
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-deny
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -428,6 +441,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.core == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -444,7 +458,7 @@ jobs:
       ELECTRON_OVERRIDE_DIST_PATH: node_modules/electron/dist
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -475,6 +489,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.test_perf == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Absolute latency budgets are only meaningful on an unloaded runner, so
     # the perf suites are excluded from the sharded unit run and executed
     # here as their own invocation (vitest.perf.config.ts). The browser bench
@@ -484,7 +499,7 @@ jobs:
       ELECTRON_OVERRIDE_DIST_PATH: node_modules/electron/dist
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun

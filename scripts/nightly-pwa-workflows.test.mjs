@@ -9,13 +9,11 @@ import { parse } from "yaml";
 const load = async (name) =>
   parse(await readFile(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
 
-void test("both qualification workflows run on the actual V2 and integration heads", async () => {
+void test("both qualification workflows run on master and workflow_dispatch", async () => {
   for (const name of ["ci", "native-ci"]) {
     const workflow = await load(name);
-    for (const branch of ["master", "poracode/v2", "poracode/v4-integration"]) {
-      assert.ok(workflow.on.push.branches.includes(branch), `${name} push: ${branch}`);
-      assert.ok(workflow.on.pull_request.branches.includes(branch), `${name} PR: ${branch}`);
-    }
+    assert.deepEqual(workflow.on.push.branches, ["master"], `${name} push branches`);
+    assert.deepEqual(workflow.on.pull_request.branches, ["master"], `${name} PR branches`);
     assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
   }
 });
