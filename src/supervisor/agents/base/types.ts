@@ -272,6 +272,8 @@ export interface StructuredSessionHandle {
    * without concurrent turns omit this and keep the default force-stop path.
    */
   hasUnsettledInterruptedTurns?(): boolean;
+  /** True when the active work can only be stopped by closing this provider session. */
+  requiresSessionCloseForInterrupt?(): boolean;
   interruptTurn?(): Promise<void>;
   controlGoal?(control: ThreadGoalControl): Promise<void>;
   /** Negotiate live audio on this structured thread without launching another agent. */
