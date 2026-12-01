@@ -149,6 +149,7 @@ export function ChatPane(props: ChatPaneProps) {
 
   const scrollControlsRef = useRef<ChatScrollControlsHandle>(null);
   const [readerFollow] = useState(createChatReaderFollowSignal);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const virtualScrollToBottomRef = useRef<(() => void) | null>(null);
   const hydrationStatus = useAppStore((s) => s.runtimeHydrationStatus[threadId]);
   const storedTimelineEntries = useAppStore(
@@ -512,6 +513,7 @@ export function ChatPane(props: ChatPaneProps) {
             <MessageList
               key={threadId}
               threadId={threadId}
+              onHistoryLoadingChange={setHistoryLoading}
               entries={listEntries}
               isTurnActive={isLive}
               {...(bottomInset ? { bottomInset } : {})}
@@ -613,7 +615,10 @@ export function ChatPane(props: ChatPaneProps) {
                 }
               }}
               {...(canLoadOlderHistory
-                ? { onStartReached: () => loadOlderThreadRuntimeItems(threadId) }
+                ? {
+                    onStartReached: (...options) =>
+                      loadOlderThreadRuntimeItems(threadId, ...options),
+                  }
                 : {})}
               registerScrollToIndex={registerScrollToIndex}
               suppressInlineTurnAnchorId={suppressInlineTurnAnchorId}
@@ -630,6 +635,7 @@ export function ChatPane(props: ChatPaneProps) {
               layoutChangeToken={layoutChangeToken}
               tailEntryId={timelineEntries.at(-1)?.id ?? null}
               threadId={threadId}
+              historyLoading={historyLoading}
               tailLoaderVisible={
                 isWorktreeProvisioning || isConnecting || isHydrating || showTailLoader
               }

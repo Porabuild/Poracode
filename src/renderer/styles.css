@@ -7438,11 +7438,40 @@ html[data-mobile-platform="ios"][data-mobile-standalone]
   gap: 0.375rem;
 }
 
+.m-chip-row__leading {
+  display: contents;
+}
+
+/* Equal side tracks keep the scroll bubble centered as the side chips wrap. */
+.m-thread-chips:not(:has(.m-chip-panel))
+  .m-chip-row:has(> .m-chip-row__scroll-slot button:not([disabled])) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
+
+.m-thread-chips:not(:has(.m-chip-panel))
+  .m-chip-row:has(> .m-chip-row__scroll-slot button:not([disabled]))
+  .m-chip-row__leading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
 .m-chip-row__trailing {
   display: flex;
   align-items: center;
-  margin-left: auto;
+  justify-content: flex-end;
+  margin-inline-start: auto;
   gap: 0.375rem;
+}
+
+.m-thread-chips:not(:has(.m-chip-panel))
+  .m-chip-row:has(> .m-chip-row__scroll-slot button:not([disabled]))
+  .m-chip-row__trailing {
+  flex-wrap: wrap;
+  min-width: 0;
+  margin-inline-start: 0;
 }
 
 .m-chip-row__scroll-slot {

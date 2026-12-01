@@ -309,7 +309,12 @@ export function releaseThreadRuntimeItems(threadId: string): void {
   evictOversizedInactiveThreadRuntimeItems([threadId]);
 }
 
-export async function loadOlderThreadRuntimeItems(threadId: string): Promise<boolean> {
+export type BeforeHistoryPrepend = (signal: AbortSignal) => void | Promise<void>;
+
+export async function loadOlderThreadRuntimeItems(
+  threadId: string,
+  beforePrepend?: BeforeHistoryPrepend,
+): Promise<boolean> {
   if (
     runtimeHistoryBoundary(threadId).unlocatedControl &&
     !(await alignThreadRuntimeHistoryControl(threadId))
@@ -368,6 +373,11 @@ export async function loadOlderThreadRuntimeItems(threadId: string): Promise<boo
       );
       if (!isCurrent() || result.kind === "unavailable") return false;
       if (result.kind === "page") {
+        const viewportReady = beforePrepend?.(request.controller.signal);
+        if (viewportReady) {
+          await viewportReady;
+          if (!isCurrent()) return false;
+        }
         const { page } = result;
         // Resolve control overlap BEFORE compaction. The generic ordered splice
         // reuses existing objects, including goals updated during this read.
