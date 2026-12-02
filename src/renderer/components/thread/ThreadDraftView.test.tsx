@@ -79,6 +79,8 @@ vi.mock("@/renderer/actions/experimentActions", () => ({
 }));
 
 import "@/renderer/components/providers/bootstrap";
+import { msg } from "@lingui/core/macro";
+import { registerComposerRuntimeRequirement } from "@/renderer/components/providers/composerRuntimeRequirement";
 import { ThreadDraftView } from "./ThreadDraftView";
 import type { ComposerControl } from "./ThreadComposer";
 import { ImplicitMcpServersContext } from "../composer/implicitMcpServers";
@@ -2812,6 +2814,44 @@ describe("ThreadDraftView", () => {
     expect(remoteTypes).not.toContain("HookInstallProposal");
   });
 
+  it("suppresses the duplicate agent update dock when the runtime requirement already updates the binary", () => {
+    const kind = "fixture-binary-update-required";
+    registerComposerRuntimeRequirement(kind, (_status, presentation) =>
+      presentation === "gui"
+        ? {
+            title: msg`Update required`,
+            description: msg`Update the CLI to 1.5.4 or newer to use GUI chats.`,
+            updateAgentBinary: { label: msg`Update`, minVersion: "1.5.4" },
+          }
+        : undefined,
+    );
+    try {
+      const outdatedStatus: AgentStatus = {
+        ...codexStatus,
+        kind,
+        version: "1.5.0",
+        capabilities: {
+          ...codexStatus.capabilities,
+          presentationMode: "gui",
+          presentationModes: ["gui", "terminal"],
+        },
+      };
+      render(
+        <ThreadDraftView
+          project={project}
+          agentStatuses={[outdatedStatus]}
+          onStart={vi.fn<(input: unknown) => void>()}
+        />,
+      );
+      const props = composerSpy.mock.lastCall?.[0] as { fixedContent?: ReactNode };
+      const types = collectElementTypeNames(props.fixedContent);
+      expect(types).toContain("ThreadRuntimeInstallDock");
+      expect(types).not.toContain("ThreadAgentUpdateDock");
+    } finally {
+      registerComposerRuntimeRequirement(kind, () => undefined);
+    }
+  });
+
   it("adds the remote host update line to a remote new-thread composer", () => {
     useRemoteServersStore.setState({
       servers: [
@@ -3602,6 +3642,20 @@ describe("ThreadDraftView", () => {
   });
 
   it("keeps a provider on Chat when that surface only needs an installable runtime", async () => {
+    // No built-in provider registers a composer runtime requirement anymore
+    // (Antigravity's retired with the registry artifact), so a fixture provider
+    // carries one to cover the shared keep-the-provider gate.
+    const installableKind = "fixture-install-required";
+    registerComposerRuntimeRequirement(installableKind, (_status, presentation) =>
+      presentation === "gui"
+        ? {
+            description: msg`For GUI chats, install the fixture runtime.`,
+            installLabel: msg`Install runtime`,
+            registryAgentId: "fixture-runtime",
+          }
+        : undefined,
+    );
+    const installableStatus: AgentStatus = { ...antigravityStatus, kind: installableKind };
     type ProviderModelControl = {
       kind?: string;
       currentAgentKind?: string;
@@ -3618,28 +3672,28 @@ describe("ThreadDraftView", () => {
     render(
       <ThreadDraftView
         project={project}
-        agentStatuses={[dualModeCodexStatus, antigravityStatus]}
+        agentStatuses={[dualModeCodexStatus, installableStatus]}
         onStart={vi.fn<(input: unknown) => void>()}
       />,
     );
     await waitFor(() => expect(providerModelControl()?.currentAgentKind).toBe("codex"));
     act(() => {
       providerModelControl()?.onChange?.({
-        agentKind: "antigravity",
+        agentKind: installableKind,
         model: "auto",
         presentationMode: "terminal",
       });
     });
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "CLI" })).toHaveAttribute("aria-selected", "true");
-      expect(providerModelControl()?.currentAgentKind).toBe("antigravity");
+      expect(providerModelControl()?.currentAgentKind).toBe(installableKind);
     });
 
     fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
 
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
-      expect(providerModelControl()?.currentAgentKind).toBe("antigravity");
+      expect(providerModelControl()?.currentAgentKind).toBe(installableKind);
     });
   });
 

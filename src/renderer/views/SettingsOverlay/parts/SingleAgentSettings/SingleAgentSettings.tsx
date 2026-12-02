@@ -33,6 +33,7 @@ import {
   envLabelForStatus,
   findAgentAuthMethodInStatuses,
   findProjectForMachine,
+  findStatusForTarget,
   findTerminalAuthMethodForStatus,
   findTerminalAuthMethodInStatuses,
   isAgentAuthMethod,
@@ -126,10 +127,9 @@ export function SingleAgentSettings(props: {
   >(() => new Set());
   const [updatePending, setUpdatePending] = useState(false);
   const [refreshingAgents, setRefreshingAgents] = useState<string[]>([]);
-  // Some providers' signed-in accounts aren't part of the detected status
-  // (e.g. Antigravity's credential sits behind its language server). Resolved
-  // lazily via the registry entry's `accountResolver` when this page opens;
-  // undefined for agents without a resolver.
+  // Some providers' signed-in accounts aren't part of the detected status.
+  // Resolved lazily via the registry entry's `accountResolver` when this page
+  // opens; undefined for agents without a resolver.
   const [providerAccount, setProviderAccount] = useState<AgentProviderMetadata | undefined>();
   const [binaryUpdatePendingEnvKeys, setBinaryUpdatePendingEnvKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -387,9 +387,8 @@ export function SingleAgentSettings(props: {
     };
   }, [agentHost, hasCombinedRuntimeUpdates, props.agentKind, registryAgentId]);
 
-  // Resolve the provider account on open. Resolvers read an already-running
-  // local session when one exists; the account stays undefined (no account
-  // line) when unavailable.
+  // Resolve the provider account on open through its supported local metadata
+  // source; the account stays undefined (no account line) when unavailable.
   const accountResolver = providerEntry?.accountResolver;
   useEffect(() => {
     setProviderAccount(undefined);
@@ -801,12 +800,10 @@ export function SingleAgentSettings(props: {
               agentKinds: [props.agentKind],
               envs: [scopeEnvForStatus(status)],
             });
-            const pool = status.envKind === "wsl" ? pools.wsl : pools.windows;
-            const newVersion = pool.find(
-              (entry) =>
-                entry.kind === props.agentKind &&
-                entry.envKind === status.envKind &&
-                entry.envDistro === status.envDistro,
+            const newVersion = findStatusForTarget(
+              pools,
+              props.agentKind,
+              scopeEnvForStatus(status),
             )?.version;
             if (newVersion && newVersion === previousVersion) {
               toast.success(
@@ -894,7 +891,7 @@ export function SingleAgentSettings(props: {
   };
 
   // Providers whose tile hosts several independently installed runtimes
-  // (Antigravity: the `agy` CLI plus its ACP chat artifact) declare them as
+  // (e.g. a provider's CLI alongside a separate chat runtime) declare them as
   // runtime slots. Completing a half-installed one is the same action the
   // Agent Registry card offers, surfaced on the row that already owns this
   // environment rather than in a panel only this provider would render.

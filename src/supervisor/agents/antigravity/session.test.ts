@@ -55,6 +55,7 @@ async function loadAdapterModule(home: string) {
 
 afterEach(() => {
   vi.doUnmock("node:os");
+  vi.doUnmock("../base");
   vi.resetModules();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -143,6 +144,50 @@ describe("Antigravity session files", () => {
     expect(readAntigravityConversationIds(location)).toEqual(new Set(["legacy", "modern"]));
   });
 
+  it("discovers SQLite .db conversations on WSL while ignoring -wal/-shm sidecars", async () => {
+    vi.resetModules();
+    vi.doMock("../base", async (importActual) => {
+      const actual = await importActual<typeof import("../base")>();
+      return {
+        ...actual,
+        resolveWslHomeDirectoryAsync: vi.fn<typeof actual.resolveWslHomeDirectoryAsync>(
+          async () => "/home/dev",
+        ),
+        listSessionDir: vi.fn<typeof actual.listSessionDir>(async () => [
+          { name: "older.pb", type: "file" as const },
+          { name: "modern.db", type: "file" as const },
+          { name: "modern.db-wal", type: "file" as const },
+          { name: "modern.db-shm", type: "file" as const },
+        ]),
+        statSessionPaths: vi.fn<typeof actual.statSessionPaths>(async () => {
+          const map = new Map<string, { exists: boolean; mtimeMs: number; size: number }>();
+          map.set("/home/dev/.gemini/antigravity-cli/conversations/older.pb", {
+            exists: true,
+            mtimeMs: 1_000,
+            size: 16,
+          });
+          map.set("/home/dev/.gemini/antigravity-cli/conversations/modern.db", {
+            exists: true,
+            mtimeMs: 5_000,
+            size: 64,
+          });
+          return map;
+        }),
+      };
+    });
+    const { readNewestAntigravityConversationIdAsync } = await import("./session");
+    const wslLocation: ProjectLocation = {
+      kind: "wsl",
+      distro: "Ubuntu",
+      linuxPath: "/home/dev/repo",
+      uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\dev\\repo",
+    };
+
+    await expect(
+      readNewestAntigravityConversationIdAsync(wslLocation, new Set(["older"]), 2_000),
+    ).resolves.toBe("modern");
+  });
+
   it("discovers the new conversation whose stored workspace matches the launch cwd", async () => {
     const home = makeTempHome();
     const conversationsDir = join(home, ".gemini", "antigravity-cli", "conversations");
@@ -183,5 +228,53 @@ describe("Antigravity session files", () => {
     await adapter.buildLaunchArgv(location, { model: "Gemini 3.5 Flash" }, "hello");
 
     await expect(adapter.discoverSessionRef?.(location)).resolves.toBeUndefined();
+  });
+
+  it("ignores a stale WSL last_conversations.json entry and discovers the newly created conversation", async () => {
+    vi.resetModules();
+    const wslLocation: ProjectLocation = {
+      kind: "wsl",
+      distro: "Ubuntu",
+      linuxPath: "/home/dev/repo",
+      uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\dev\\repo",
+    };
+    const now = Date.now();
+    vi.doMock("../base", async (importActual) => {
+      const actual = await importActual<typeof import("../base")>();
+      return {
+        ...actual,
+        resolveWslHomeDirectoryAsync: vi.fn<typeof actual.resolveWslHomeDirectoryAsync>(
+          async () => "/home/dev",
+        ),
+        readSessionFileText: vi.fn<typeof actual.readSessionFileText>(async () =>
+          JSON.stringify({ "/home/dev/repo": "previous-session" }),
+        ),
+        listSessionDir: vi.fn<typeof actual.listSessionDir>(async () => [
+          { name: "previous-session.db", type: "file" as const },
+          { name: "fresh-session.db", type: "file" as const },
+        ]),
+        statSessionPaths: vi.fn<typeof actual.statSessionPaths>(async () => {
+          const map = new Map<string, { exists: boolean; mtimeMs: number; size: number }>();
+          map.set("/home/dev/.gemini/antigravity-cli/conversations/previous-session.db", {
+            exists: true,
+            mtimeMs: now - 60_000,
+            size: 64,
+          });
+          map.set("/home/dev/.gemini/antigravity-cli/conversations/fresh-session.db", {
+            exists: true,
+            mtimeMs: now + 500,
+            size: 64,
+          });
+          return map;
+        }),
+      };
+    });
+    const { createAntigravityAdapter } = await import("./index");
+    const adapter = createAntigravityAdapter();
+    await adapter.buildLaunchArgv(wslLocation, { model: "Gemini 3.5 Flash" }, "hello");
+
+    await expect(adapter.discoverSessionRef?.(wslLocation)).resolves.toMatchObject({
+      providerSessionId: "fresh-session",
+    });
   });
 });

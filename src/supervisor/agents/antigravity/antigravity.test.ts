@@ -1,20 +1,15 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
-import type { McpServer, ProjectLocation, ThreadConfig } from "@/shared/contracts";
+import type { AgentStatus, McpServer, ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import { EXTRACTION_PROMPT } from "@/supervisor/contextExtractor";
 import { createAntigravityAdapter, shouldUseAntigravityPrintPty } from ".";
 import { resolveSubagentExecution } from "@/supervisor/crossagentMcp/types";
-import { detectAgentInstall, type AgentAdapter } from "../base";
+import { detectAgentInstall, readAgentCommandOutput, type AgentAdapter } from "../base";
 import * as antigravityAcp from "./acp";
 import { buildAntigravityArgs } from "./argv";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL_ID,
-  antigravityDetectionSpec,
-  defaultAntigravityCapabilities,
-} from "./detection";
+import { antigravityDetectionSpec, defaultAntigravityCapabilities } from "./detection";
 import {
   ANTIGRAVITY_KNOWN_MODEL_VARIANTS,
   buildAntigravityAcpModelCapabilities,
@@ -23,6 +18,7 @@ import {
   parseAntigravityEffortsHelp,
   parseAntigravityModelVariantsOutput,
   parseAntigravityModelsOutput,
+  probeAntigravityRuntime,
 } from "./models";
 import { detectAntigravityInvalidSessionRef } from "./session";
 import {
@@ -36,72 +32,118 @@ import {
 vi.mock("../base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../base")>()),
   detectAgentInstall: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  readAgentCommandOutput: vi.fn<typeof readAgentCommandOutput>(),
 }));
 
-describe("Antigravity initial Chat model", () => {
-  it.each([
-    ["explicit effort", { model: "gemini-4-argon", effort: "low" }, false, "gemini-4-argon-low"],
-    ["native default effort", { model: "gemini-4-argon" }, false, "gemini-4-argon-high"],
-    ["unadvertised model", { model: "unknown-model", effort: "high" }, false, undefined],
-    ["unadvertised effort", { model: "gemini-4-argon", effort: "ultra" }, false, undefined],
-    ["legacy wire alias", { model: "gemini-3.5-flash", effort: "low" }, false, undefined],
-    ["resume", { model: "gemini-4-argon", effort: "high" }, true, undefined],
-  ] as const)("preserves controls for %s", async (_label, config, resume, initialModel) => {
+function runtimeProbeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
+  return {
+    kind: "antigravity",
+    label: "Antigravity",
+    installed: true,
+    authState: "authenticated",
+    acpSessionEstablished: true,
+    capabilities: {
+      ...defaultAntigravityCapabilities,
+      models: [{ id: "gemini-4-argon", label: "Gemini 4 Argon" }],
+      modelEfforts: { "gemini-4-argon": ["low", "high"] },
+      modelDefaultEfforts: { "gemini-4-argon": "high" },
+      presentationMode: "gui",
+      presentationModes: ["gui"],
+    },
+    ...overrides,
+  } as AgentStatus;
+}
+
+function fakeChatRuntime(
+  status: AgentStatus,
+  createSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+    async () => undefined,
+  ),
+) {
+  return {
+    detectInstall: vi.fn<NonNullable<AgentAdapter["detectInstall"]>>(async () => status),
+    createStructuredSession: createSession,
+    buildAcpAuthCommand: vi.fn<NonNullable<AgentAdapter["buildAcpAuthCommand"]>>(
+      async () => undefined,
+    ),
+    capabilities: status.capabilities,
+  } as unknown as AgentAdapter;
+}
+
+// Chat has exactly one runtime — the built-in `agy acp` server — so the
+// factory produces the same runtime no matter which environment detects it.
+function mockRuntimeFactory(cliRuntime: AgentAdapter) {
+  return vi.spyOn(antigravityAcp, "createAntigravityAcpRuntime").mockReturnValue(cliRuntime);
+}
+
+function mockCliVersion(version: string) {
+  vi.mocked(detectAgentInstall).mockResolvedValue({
+    kind: "antigravity",
+    label: "Antigravity",
+    installed: true,
+    version,
+    authState: "authenticated",
+    executablePath: "/bin/agy",
+    capabilities: defaultAntigravityCapabilities,
+  });
+}
+
+describe("Antigravity Chat session delegation", () => {
+  it("passes gui sessions to the built-in runtime unchanged", async () => {
+    // `agy acp` owns native model/effort config options, so the adapter must
+    // not resurrect the legacy registry-only AGY_ACP_DEFAULT_MODEL env
+    // workaround — the input reaches the runtime exactly as composed, whether
+    // the session is fresh or a resume.
     const createSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
       async () => undefined,
     );
-    const discoveredCapabilities = {
-      ...defaultAntigravityCapabilities,
-      models: [
-        { id: "gemini-4-argon", label: "Gemini 4 Argon" },
-        { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
-      ],
-      modelEfforts: { "gemini-4-argon": ["low", "high"], "gemini-3.5-flash": ["low", "high"] },
-      modelDefaultEfforts: { "gemini-4-argon": "high" },
-    };
-    const runtime: AgentAdapter = {
-      ...createAntigravityAdapter(),
-      capabilities: { ...defaultAntigravityCapabilities, models: [], modelEfforts: {} },
-      detectInstall: async () => ({
-        kind: "antigravity",
-        label: "Antigravity",
-        installed: true,
-        authState: "authenticated",
-        capabilities: discoveredCapabilities,
-      }),
-      createStructuredSession: createSession,
-    };
-    const factory = vi
-      .spyOn(antigravityAcp, "createAntigravityAcpRuntime")
-      .mockReturnValueOnce(runtime);
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus(), createSession);
+    const factory = mockRuntimeFactory(cliRuntime);
     try {
       const adapter = createAntigravityAdapter();
-      vi.mocked(detectAgentInstall).mockResolvedValueOnce({
-        kind: "antigravity",
-        label: "Antigravity",
-        installed: true,
-        authState: "authenticated",
-        capabilities: defaultAntigravityCapabilities,
+      for (const input of [
+        {
+          threadId: "initial-model",
+          projectLocation: { kind: "posix", path: "/fixture/repo" } as const,
+          presentationMode: "gui" as const,
+          config: { model: "gemini-4-argon", effort: "low" },
+          baseSpawnEnv: { KEEP_ENV: "preserved" },
+        },
+        {
+          threadId: "resume-model",
+          projectLocation: { kind: "posix", path: "/fixture/repo" } as const,
+          presentationMode: "gui" as const,
+          config: { model: "gemini-4-argon", effort: "high" },
+          baseSpawnEnv: { KEEP_ENV: "preserved" },
+          sessionRef: { providerSessionId: "existing", discoveredAt: "2026-10-18" },
+        },
+      ]) {
+        await adapter.createStructuredSession?.(input);
+        expect(createSession).toHaveBeenCalledExactlyOnceWith(input);
+        expect(input.baseSpawnEnv).toEqual({ KEEP_ENV: "preserved" });
+        createSession.mockClear();
+      }
+    } finally {
+      factory.mockRestore();
+    }
+  });
+
+  it("returns undefined for terminal presentation without delegating", async () => {
+    const createSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+      async () => undefined,
+    );
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus(), createSession);
+    const factory = mockRuntimeFactory(cliRuntime);
+    try {
+      const adapter = createAntigravityAdapter();
+      const result = await adapter.createStructuredSession?.({
+        threadId: "terminal-session",
+        projectLocation: { kind: "posix", path: "/fixture/repo" },
+        presentationMode: "terminal",
+        config: { model: "gemini-4-argon" },
       });
-      await adapter.detectInstall();
-      const input = {
-        threadId: "initial-model",
-        projectLocation: { kind: "posix", path: "/fixture/repo" } as const,
-        presentationMode: "gui" as const,
-        config,
-        baseSpawnEnv: { KEEP_ENV: "preserved" },
-        ...(resume
-          ? { sessionRef: { providerSessionId: "existing", discoveredAt: "2026-10-18" } }
-          : {}),
-      };
-      await adapter.createStructuredSession?.(input);
-      expect(createSession).toHaveBeenCalledExactlyOnceWith({
-        ...input,
-        ...(initialModel
-          ? { baseSpawnEnv: { KEEP_ENV: "preserved", AGY_ACP_DEFAULT_MODEL: initialModel } }
-          : {}),
-      });
-      expect(input.baseSpawnEnv).toEqual({ KEEP_ENV: "preserved" });
+      expect(result).toBeUndefined();
+      expect(createSession).not.toHaveBeenCalled();
     } finally {
       factory.mockRestore();
     }
@@ -109,25 +151,28 @@ describe("Antigravity initial Chat model", () => {
 });
 
 describe("buildAntigravityArgs", () => {
-  const config: ThreadConfig = { model: ANTIGRAVITY_DEFAULT_MODEL_ID };
+  const config: ThreadConfig = { model: "Gemini 3.5 Flash" };
 
-  it("uses Gemini 3.5 Flash Medium by default", () => {
-    const args = buildAntigravityArgs(config, "hello");
-
-    expect(args).toEqual([
-      "--model",
-      "gemini-3.5-flash",
-      "--effort",
-      "medium",
+  it("omits --model when no model or probed default is selected", () => {
+    expect(buildAntigravityArgs({ model: "" }, "hello")).toEqual(["--prompt-interactive", "hello"]);
+    expect(buildAntigravityArgs({ model: "auto" }, "hello")).toEqual([
       "--prompt-interactive",
       "hello",
     ]);
+    expect(
+      buildAntigravityArgs({ model: "auto" }, "hello", undefined, true, "gemini-4-neon"),
+    ).toEqual(["--model", "gemini-4-neon", "--prompt-interactive", "hello"]);
   });
 
   it("passes stable model slugs and efforts as separate agy 1.1.5 flags", () => {
-    expect(
-      buildAntigravityArgs({ model: ANTIGRAVITY_DEFAULT_MODEL_ID, effort: "High" }, "hello"),
-    ).toEqual(["--model", "gemini-3.5-flash", "--effort", "high", "--prompt-interactive", "hello"]);
+    expect(buildAntigravityArgs({ model: "Gemini 3.5 Flash", effort: "High" }, "hello")).toEqual([
+      "--model",
+      "gemini-3.5-flash",
+      "--effort",
+      "high",
+      "--prompt-interactive",
+      "hello",
+    ]);
 
     expect(buildAntigravityArgs({ model: "Gemini 3.6 Flash", effort: "High" }, "hello")).toEqual([
       "--model",
@@ -169,15 +214,37 @@ describe("buildAntigravityArgs", () => {
     );
   });
 
-  it("maps legacy auto configs to Gemini 3.5 Flash Medium", () => {
-    expect(buildAntigravityArgs({ model: "auto" }, "hello")).toEqual([
+  it("passes --mode auto for the auto approval policy unless plan mode is active", () => {
+    expect(
+      buildAntigravityArgs(
+        { model: "gemini-4-neon", effort: "XHigh", approvalPolicy: "auto" },
+        "hi",
+      ),
+    ).toEqual([
       "--model",
-      "gemini-3.5-flash",
+      "gemini-4-neon",
       "--effort",
-      "medium",
+      "xhigh",
+      "--mode",
+      "auto",
       "--prompt-interactive",
-      "hello",
+      "hi",
     ]);
+    expect(
+      buildAntigravityArgs({ model: "gemini-4-neon", mode: "plan", approvalPolicy: "auto" }, "hi"),
+    ).toEqual(["--model", "gemini-4-neon", "--mode", "plan", "--prompt-interactive", "hi"]);
+  });
+
+  it("resolves auto configs to the dynamically probed default model when available", () => {
+    expect(
+      buildAntigravityArgs(
+        { model: "auto", effort: "High" },
+        "hello",
+        undefined,
+        true,
+        "gemini-4-neon",
+      ),
+    ).toEqual(["--model", "gemini-4-neon", "--effort", "high", "--prompt-interactive", "hello"]);
   });
 
   it("normalizes legacy display-string configs to the new flags", () => {
@@ -254,31 +321,37 @@ describe("createAntigravityAdapter", () => {
         "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
       ],
     });
-    expect(adapter.capabilities.models).toEqual([
-      { id: "Gemini 3.6 Flash", label: "Gemini 3.6 Flash", description: "Google DeepMind" },
-      { id: "Gemini 3.5 Flash", label: "Gemini 3.5 Flash", description: "Google DeepMind" },
-      { id: "Gemini 3.1 Pro", label: "Gemini 3.1 Pro", description: "Google DeepMind" },
-      { id: "Claude Sonnet 4.6", label: "Claude Sonnet 4.6", description: "Anthropic" },
-      { id: "Claude Opus 4.6", label: "Claude Opus 4.6", description: "Anthropic" },
-      { id: "GPT-OSS 120B", label: "GPT-OSS 120B", description: "OpenAI" },
-    ]);
-    expect(adapter.capabilities.defaultEffort).toBe("Medium");
-    expect(adapter.capabilities.modelEfforts).toEqual({
-      "Gemini 3.6 Flash": ["Low", "Medium", "High"],
-      "Gemini 3.5 Flash": ["Low", "Medium", "High"],
-      "Gemini 3.1 Pro": ["Low", "High"],
-      "Claude Sonnet 4.6": ["Thinking"],
-      "Claude Opus 4.6": ["Thinking"],
-      "GPT-OSS 120B": ["Medium"],
-    });
+    // Models and efforts are discovered dynamically from `agy models` / `agy acp`;
+    // default capabilities must never seed hardcoded models.
+    expect(adapter.capabilities.models).toEqual([]);
+    expect(adapter.capabilities.efforts).toEqual([]);
+    expect(adapter.capabilities.defaultEffort).toBeUndefined();
+    expect(adapter.capabilities.modelEfforts).toEqual({});
     expect(adapter.capabilities.approvalPolicies.map((policy) => policy.id)).toEqual([
       "default",
       "accept-edits",
+      "auto",
       "yolo",
     ]);
+    expect(adapter.skillSupport?.roots).toEqual([
+      {
+        id: "antigravity",
+        label: "Antigravity",
+        globalPath: ".gemini/config/skills",
+        projectPath: ".agent/skills",
+      },
+      {
+        id: "agents",
+        label: "Shared agent skills",
+        globalPath: ".agents/skills",
+        projectPath: ".agents/skills",
+      },
+    ]);
+    expect(adapter.skillSupport?.precedence?.global).toEqual(["antigravity", "agents"]);
     expect(adapter.capabilities.modes).toEqual(["agent", "plan"]);
     expect(adapter.capabilities.defaultApprovalPolicy).toBe("yolo");
-    expect(adapter.defaultOneShotModel).toBe(ANTIGRAVITY_DEFAULT_MODEL_ID);
+    expect(adapter.defaultOneShotModel).toBe("");
+    expect(adapter.allowsImplicitOneShotModel).toBe(true);
   });
 
   it("advertises a terminal login method and bare-agy login command", async () => {
@@ -301,16 +374,166 @@ describe("createAntigravityAdapter", () => {
     expect(result?.authLogoutSupported).toBeUndefined();
   });
 
-  it("wires no ACP auth/logout dispatch (agy is terminal-only, not ACP)", () => {
+  it("wires Chat auth dispatch while keeping logout unsupported", () => {
     const adapter = createAntigravityAdapter();
 
-    expect(adapter.buildAcpAuthCommand).toBeUndefined();
+    expect(adapter.buildAcpAuthCommand).toBeTypeOf("function");
     expect(adapter.buildAcpLogoutCommand).toBeUndefined();
+  });
+
+  it("uses the built-in agy acp runtime on CLI 1.5.4+", async () => {
+    const createSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+      async () => undefined,
+    );
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus(), createSession);
+    const factory = mockRuntimeFactory(cliRuntime);
+    mockCliVersion("1.5.4");
+    try {
+      const adapter = createAntigravityAdapter();
+      // The only runtime ever constructed is the synthetic built-in instance:
+      // `agy acp` with Chat conversations in the antigravity-acp data root.
+      expect(factory).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          id: "antigravity-cli-acp",
+          config: expect.objectContaining({
+            binary: "agy",
+            args: ["acp", "--app-data-dir", "antigravity-acp"],
+          }),
+        }),
+      );
+      const status = await adapter.detectInstall({ envKind: "windows" });
+      expect(cliRuntime.detectInstall).toHaveBeenCalledOnce();
+      expect(status.runtimeVariants?.acp?.installed).toBe(true);
+      expect(status.capabilities.presentationModes).toEqual(["terminal", "gui"]);
+
+      const input = {
+        threadId: "builtin-runtime",
+        projectLocation: project,
+        presentationMode: "gui" as const,
+        config: { model: "gemini-4-argon", effort: "low" },
+        baseSpawnEnv: { KEEP_ENV: "preserved" },
+      };
+      await adapter.createStructuredSession?.(input);
+      // Built-in agy acp owns native model/effort config options; the legacy
+      // registry-only AGY_ACP_DEFAULT_MODEL harness workaround must not leak in.
+      expect(createSession).toHaveBeenCalledExactlyOnceWith(input);
+    } finally {
+      factory.mockRestore();
+    }
+  });
+
+  it("serves every environment from the single built-in runtime", async () => {
+    const createSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+      async () => undefined,
+    );
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus(), createSession);
+    const factory = mockRuntimeFactory(cliRuntime);
+    mockCliVersion("1.5.18");
+    try {
+      const adapter = createAntigravityAdapter();
+      await adapter.detectInstall({ envKind: "windows" });
+      await adapter.detectInstall({ envKind: "wsl", wslDistro: "Ubuntu" });
+
+      await adapter.createStructuredSession?.({
+        threadId: "native-runtime",
+        projectLocation: project,
+        presentationMode: "gui",
+        config: { model: "gemini-4-argon" },
+      });
+      await adapter.createStructuredSession?.({
+        threadId: "wsl-runtime",
+        projectLocation: {
+          kind: "wsl",
+          distro: "Ubuntu",
+          linuxPath: "/home/me/project",
+          uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\me\\project",
+        },
+        presentationMode: "gui",
+        config: { model: "gemini-4-argon" },
+      });
+
+      // One runtime instance is constructed at adapter creation; both
+      // environments probe and delegate through it — there is no per-environment
+      // runtime selection anymore, only per-environment capability snapshots.
+      expect(factory).toHaveBeenCalledOnce();
+      expect(cliRuntime.detectInstall).toHaveBeenCalledTimes(2);
+      expect(createSession).toHaveBeenCalledTimes(2);
+      expect(createSession.mock.calls[0]?.[0]?.threadId).toBe("native-runtime");
+      expect(createSession.mock.calls[1]?.[0]?.threadId).toBe("wsl-runtime");
+    } finally {
+      factory.mockRestore();
+    }
+  });
+
+  it.each(["1.4.9", "1.5.3"])("offers no Chat runtime on pre-1.5.4 agy %s", async (version) => {
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus());
+    const factory = mockRuntimeFactory(cliRuntime);
+    mockCliVersion(version);
+    try {
+      const adapter = createAntigravityAdapter();
+      const status = await adapter.detectInstall();
+      // The built-in server only exists on agy 1.5.4+, and there is no
+      // registry fallback lane — the probe is never attempted and Chat is
+      // simply unavailable until the user upgrades.
+      expect(cliRuntime.detectInstall).not.toHaveBeenCalled();
+      expect(status.runtimeVariants?.acp?.installed).toBe(false);
+      expect(status.capabilities.presentationModes).toEqual(["terminal"]);
+    } finally {
+      factory.mockRestore();
+    }
+  });
+
+  it("keeps a signed-out built-in runtime so the user can sign in through Chat", async () => {
+    const createSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+      async () => undefined,
+    );
+    const cliRuntime = fakeChatRuntime(
+      runtimeProbeStatus({ acpSessionEstablished: false, authState: "missing" }),
+      createSession,
+    );
+    const factory = mockRuntimeFactory(cliRuntime);
+    mockCliVersion("1.5.18");
+    try {
+      const adapter = createAntigravityAdapter();
+      const status = await adapter.detectInstall({ envKind: "windows" });
+      expect(status.runtimeVariants?.acp?.installed).toBe(true);
+      expect(status.runtimeVariants?.acp?.authState).toBe("missing");
+
+      await adapter.createStructuredSession?.({
+        threadId: "builtin-signed-out",
+        projectLocation: project,
+        presentationMode: "gui",
+        config: { model: "gemini-4-argon" },
+      });
+      expect(createSession).toHaveBeenCalledOnce();
+    } finally {
+      factory.mockRestore();
+    }
+  });
+
+  it("offers no Chat runtime when the built-in server probe is not viable", async () => {
+    const cliRuntime = fakeChatRuntime(
+      runtimeProbeStatus({ acpSessionEstablished: false, authState: "unknown" }),
+    );
+    const factory = mockRuntimeFactory(cliRuntime);
+    mockCliVersion("1.5.18");
+    try {
+      const adapter = createAntigravityAdapter();
+      const status = await adapter.detectInstall();
+      // The probe ran (agy is new enough) but the server could not establish a
+      // session for a non-auth reason — with no fallback lane, Chat stays
+      // unavailable even though the runtime binary exists.
+      expect(cliRuntime.detectInstall).toHaveBeenCalledOnce();
+      expect(status.runtimeVariants?.acp?.installed).toBe(false);
+      expect(status.capabilities.presentationModes).toEqual(["terminal"]);
+    } finally {
+      factory.mockRestore();
+    }
   });
 
   it("builds project-bound agy launch, resume, and one-shot commands", () => {
     const adapter = createAntigravityAdapter();
-    const config: ThreadConfig = { model: ANTIGRAVITY_DEFAULT_MODEL_ID };
+    const config: ThreadConfig = { model: "Gemini 3.5 Flash" };
 
     expect(adapter.buildLaunchArgv(project, config, "hi")).toMatchObject({
       binary: "agy",
@@ -332,9 +555,7 @@ describe("createAntigravityAdapter", () => {
         "next",
       ],
     });
-    expect(
-      adapter.buildOneShotCommand?.(ANTIGRAVITY_DEFAULT_MODEL_ID, undefined, "summarize"),
-    ).toEqual({
+    expect(adapter.buildOneShotCommand?.("Gemini 3.5 Flash", undefined, "summarize")).toEqual({
       command: "agy",
       args: ["--model", "Gemini 3.5 Flash (Medium)", "-p", "summarize"],
       stdin: "",
@@ -383,7 +604,7 @@ describe("createAntigravityAdapter", () => {
     const projectDir = mkdtempSync(join(tmpdir(), "antigravity-mcp-"));
     try {
       const location = { kind: "windows", path: projectDir } as ProjectLocation;
-      const config: ThreadConfig = { model: ANTIGRAVITY_DEFAULT_MODEL_ID };
+      const config: ThreadConfig = { model: "Gemini 3.5 Flash" };
       const server = {
         id: "vercel",
         name: "Vercel",
@@ -415,7 +636,7 @@ describe("createAntigravityAdapter", () => {
   it("builds a subagent one-shot command with the headless permission bypass", () => {
     const adapter = createAntigravityAdapter();
     const cmd = adapter.buildSubagentOneShotCommand?.({
-      model: ANTIGRAVITY_DEFAULT_MODEL_ID,
+      model: "Gemini 3.5 Flash",
       effort: "High",
       prompt: "implement it",
       location: project,
@@ -438,9 +659,10 @@ describe("createAntigravityAdapter", () => {
   });
 
   it("keeps the one-shot subagent lane only while the CLI runtime is detected", async () => {
-    // The lane runs `agy`; when detection says the CLI is absent (chat-only
-    // artifact installed) the adapter must fall back to the structured ACP
-    // lane instead of registering a child that fails at spawn.
+    // The lane runs `agy`; when detection says the CLI is absent the adapter
+    // must fall back to the structured lane instead of registering a child
+    // that fails at spawn. Neither detection path below reaches agy 1.5.4, so
+    // the real built-in server probe never runs and no `agy` binary is needed.
     vi.mocked(detectAgentInstall).mockResolvedValue({
       kind: "antigravity",
       label: "Antigravity",
@@ -448,16 +670,7 @@ describe("createAntigravityAdapter", () => {
       authState: "missing",
       capabilities: defaultAntigravityCapabilities,
     });
-    // A nonexistent absolute binary keeps the ACP runtime's own detection from
-    // probing anything while still exercising the composed adapter.
-    const adapter = createAntigravityAdapter({
-      id: "antigravity-acp",
-      driver: "acp-generic",
-      displayName: "Google Antigravity",
-      version: "1.0.0",
-      enabled: true,
-      config: { binary: "C:/nonexistent/agy_acp_server.par", args: [], authMode: "none" },
-    });
+    const adapter = createAntigravityAdapter();
     await adapter.detectInstall();
     expect(resolveSubagentExecution(adapter)).toBe("structured");
 
@@ -476,45 +689,31 @@ describe("createAntigravityAdapter", () => {
 
   it("prefers the structured Chat lane once the ACP runtime is detected", async () => {
     // `agy -p` cannot forward permissions or take steering mid-run, so a
-    // machine with both runtimes must hand subagents to Chat rather than the
-    // CLI one-shot.
-    vi.mocked(detectAgentInstall).mockResolvedValue({
-      kind: "antigravity",
-      label: "Antigravity",
-      installed: true,
-      version: "1.2.0",
-      authState: "authenticated",
-      executablePath: "/bin/agy",
-      capabilities: defaultAntigravityCapabilities,
-    });
-    const adapter = createAntigravityAdapter({
-      id: "antigravity-acp",
-      driver: "acp-generic",
-      displayName: "Google Antigravity",
-      version: "1.0.0",
-      enabled: true,
-      config: {
-        binary: process.execPath,
-        args: [fileURLToPath(new URL("../acp/fixtures/fake-acp-agent.mjs", import.meta.url))],
-        cwd: "project",
-        authMode: "none",
-      },
-    });
+    // machine whose built-in Chat runtime probes viable must hand subagents
+    // to Chat rather than the CLI one-shot.
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus());
+    const factory = mockRuntimeFactory(cliRuntime);
+    mockCliVersion("1.5.18");
+    try {
+      const adapter = createAntigravityAdapter();
 
-    const status = await adapter.detectInstall();
-    expect(status.runtimeVariants?.acp?.installed).toBe(true);
-    expect(resolveSubagentExecution(adapter)).toBe("structured");
-  }, 70_000);
+      const status = await adapter.detectInstall();
+      expect(status.runtimeVariants?.acp?.installed).toBe(true);
+      expect(resolveSubagentExecution(adapter)).toBe("structured");
+    } finally {
+      factory.mockRestore();
+    }
+  });
 
   it("leaves Home launches on agy's projectless default", async () => {
     const home: ProjectLocation = { kind: "windows", path: "C:\\Users\\demo" };
     const adapter = createAntigravityAdapter();
-    const config: ThreadConfig = { model: ANTIGRAVITY_DEFAULT_MODEL_ID };
+    const config: ThreadConfig = { model: "Gemini 3.5 Flash" };
 
     expect((await adapter.buildLaunchArgv(home, config, "hi")).args).not.toContain("--new-project");
     expect(
       adapter.buildSubagentOneShotCommand?.({
-        model: ANTIGRAVITY_DEFAULT_MODEL_ID,
+        model: "Gemini 3.5 Flash",
         prompt: "inspect the machine",
         location: home,
       })?.args,
@@ -526,7 +725,7 @@ describe("createAntigravityAdapter", () => {
     writeFileSync(join(projectDir, ".git"), "gitdir: /repo/.git/worktrees/feature\n");
     const location: ProjectLocation = { kind: "posix", path: projectDir };
     const adapter = createAntigravityAdapter();
-    const config: ThreadConfig = { model: ANTIGRAVITY_DEFAULT_MODEL_ID };
+    const config: ThreadConfig = { model: "Gemini 3.5 Flash" };
 
     try {
       expect((await adapter.buildLaunchArgv(location, config, "hi")).args[0]).toBe("--new-project");
@@ -540,7 +739,7 @@ describe("createAntigravityAdapter", () => {
       ).not.toContain("--new-project");
       expect(
         adapter.buildSubagentOneShotCommand?.({
-          model: ANTIGRAVITY_DEFAULT_MODEL_ID,
+          model: "Gemini 3.5 Flash",
           prompt: "implement it",
           location,
         })?.args[0],
@@ -552,6 +751,114 @@ describe("createAntigravityAdapter", () => {
 });
 
 describe("Agy launch feature detection", () => {
+  it("probes live models and stderr --help dynamically via readAgentCommandOutput", async () => {
+    const location: ProjectLocation = { kind: "posix", path: "/fixture/repo" };
+    vi.mocked(readAgentCommandOutput).mockImplementation(async (_loc, _exe, args) => {
+      if (args[0] === "models") {
+        return {
+          ok: true,
+          stdout: [
+            "gemini-4-neon-high\tGemini 4 Neon (High)",
+            "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+            "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+            "gemini-4-neon-low\tGemini 4 Neon (Low)",
+            "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+            "future-model-max\tFuture Model (Max)",
+          ].join("\n"),
+          stderr: "⠋ Fetching available models...\r",
+        };
+      }
+      if (args[0] === "--help") {
+        return {
+          ok: true,
+          stdout: "",
+          stderr: [
+            "Usage of agy:",
+            "  --model string",
+            "        Model to use",
+            "  --effort string",
+            "        Reasoning effort (low|medium|high|xhigh|max)",
+          ].join("\n"),
+        };
+      }
+      return { ok: false, stdout: "", stderr: "" };
+    });
+
+    const probe = await probeAntigravityRuntime({
+      location,
+      executablePath: "/usr/local/bin/agy",
+      probeEnv: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    });
+
+    expect(probe.dialect).toEqual({ separateModelEffort: true });
+    expect(probe.capabilities?.models).toEqual([
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", description: "Google DeepMind" },
+      {
+        id: "gemini-pro-orchestrator-neon",
+        label: "Orchestrator (Neon)",
+        description: "Google DeepMind",
+      },
+      { id: "future-model", label: "Future Model" },
+    ]);
+    expect(probe.capabilities?.modelEfforts).toEqual({
+      "gemini-4-neon": ["Low", "Medium", "High", "XHigh"],
+      "gemini-pro-orchestrator-neon": [],
+      "future-model": ["Max"],
+    });
+    expect(probe.capabilities?.defaultEffort).toBe("Medium");
+    expect(vi.mocked(readAgentCommandOutput)).toHaveBeenCalledWith(
+      location,
+      "/usr/local/bin/agy",
+      ["models"],
+      expect.objectContaining({
+        env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+        posixCwd: expect.any(String),
+      }),
+    );
+    expect(vi.mocked(readAgentCommandOutput)).toHaveBeenCalledWith(
+      location,
+      "/usr/local/bin/agy",
+      ["--help"],
+      expect.objectContaining({
+        env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+        posixCwd: expect.any(String),
+      }),
+    );
+  });
+
+  it("sets defaultOneShotModel dynamically from the first detected CLI model", async () => {
+    vi.mocked(detectAgentInstall).mockResolvedValue({
+      kind: "antigravity",
+      label: "Antigravity",
+      installed: true,
+      version: "1.5.18",
+      authState: "authenticated",
+      executablePath: "/bin/agy",
+      capabilities: {
+        ...defaultAntigravityCapabilities,
+        models: [
+          { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+          { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+        ],
+        modelEfforts: {
+          "gemini-4-neon": ["Low", "Medium", "High", "XHigh"],
+          "claude-opus-5-5": ["Low", "Medium", "High"],
+        },
+        defaultEffort: "Medium",
+      },
+    });
+    const cliRuntime = fakeChatRuntime(runtimeProbeStatus());
+    const factory = mockRuntimeFactory(cliRuntime);
+    try {
+      const adapter = createAntigravityAdapter();
+      expect(adapter.defaultOneShotModel).toBe("");
+      await adapter.detectInstall({ envKind: "posix" });
+      expect(adapter.defaultOneShotModel).toBe("gemini-4-neon");
+    } finally {
+      factory.mockRestore();
+    }
+  });
+
   it("discovers the 1.3.6 catalog and launches its models with separate effort flags", () => {
     const raw = [
       "gemini-4-argon-medium\tGemini 4 Argon (Medium)",
@@ -581,6 +888,74 @@ describe("Agy launch feature detection", () => {
     expect(buildAntigravityArgs({ model: capabilities.models[0]!.id, effort: "High" }, "")).toEqual(
       ["--model", "gemini-4-argon", "--effort", "high"],
     );
+  });
+
+  it("parses the 1.5.21 catalog including XHigh effort and Orchestrator display labels", () => {
+    const raw = [
+      "\r⠋ Fetching available models...\rgemini-4-neon-high             Gemini 4 Neon (High)",
+      "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)",
+      "gemini-4-neon-medium           Gemini 4 Neon (Medium)",
+      "gemini-4-neon-low              Gemini 4 Neon (Low)",
+      "gemini-4-carbon-medium         Gemini 4 Carbon (Medium)",
+      "gemini-4-carbon-high           Gemini 4 Carbon (High)",
+      "gemini-4-carbon-low            Gemini 4 Carbon (Low)",
+      "gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)",
+      "gemini-4-hydrogen-xhigh        Gemini 4 Hydrogen (XHigh)",
+      "gemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)",
+      "gemini-4-hydrogen-low          Gemini 4 Hydrogen (Low)",
+      "gemini-pro-orchestrator-neon   Orchestrator (Neon)",
+      "gemini-pro-orchestrator        Orchestrator (Carbon)",
+      "gemini-pro-orchestrator-argon  Orchestrator (Argon)",
+      "claude-opus-5-5-low            Claude Opus 5.5 (Low)",
+      "claude-opus-5-5-medium         Claude Opus 5.5 (Medium)",
+      "claude-opus-5-5-high           Claude Opus 5.5 (High)",
+      "claude-sonnet-5-5-low          Claude Sonnet 5.5 (Low)",
+      "claude-sonnet-5-5-medium       Claude Sonnet 5.5 (Medium)",
+      "claude-sonnet-5-5-high         Claude Sonnet 5.5 (High)",
+    ].join("\n");
+    const help = "--model Model\n--effort Reasoning effort (low|medium|high|xhigh|max)";
+    const capabilities = buildAntigravityModelCapabilities(
+      parseAntigravityModelVariantsOutput(raw, parseAntigravityEffortsHelp(help)),
+    );
+
+    expect(capabilities.models).toEqual([
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", description: "Google DeepMind" },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", description: "Google DeepMind" },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", description: "Google DeepMind" },
+      {
+        id: "gemini-pro-orchestrator-neon",
+        label: "Orchestrator (Neon)",
+        description: "Google DeepMind",
+      },
+      {
+        id: "gemini-pro-orchestrator",
+        label: "Orchestrator (Carbon)",
+        description: "Google DeepMind",
+      },
+      {
+        id: "gemini-pro-orchestrator-argon",
+        label: "Orchestrator (Argon)",
+        description: "Google DeepMind",
+      },
+      { id: "claude-opus-5-5", label: "Claude Opus 5.5", description: "Anthropic" },
+      { id: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", description: "Anthropic" },
+    ]);
+    expect(capabilities.modelEfforts).toEqual({
+      "gemini-4-neon": ["Low", "Medium", "High", "XHigh"],
+      "gemini-4-carbon": ["Low", "Medium", "High"],
+      "gemini-4-hydrogen": ["Low", "Medium", "High", "XHigh"],
+      "gemini-pro-orchestrator-neon": [],
+      "gemini-pro-orchestrator": [],
+      "gemini-pro-orchestrator-argon": [],
+      "claude-opus-5-5": ["Low", "Medium", "High"],
+      "claude-sonnet-5-5": ["Low", "Medium", "High"],
+    });
+    expect(buildAntigravityArgs({ model: "gemini-4-neon", effort: "XHigh" }, "")).toEqual([
+      "--model",
+      "gemini-4-neon",
+      "--effort",
+      "xhigh",
+    ]);
   });
 
   it("uses the probed 1.1.5 flag dialect instead of relying only on semver", () => {
@@ -630,10 +1005,22 @@ describe("Agy terminal config synchronization", () => {
     expect(
       detectAntigravityStatusLineState(" accept-edits · Gemini 3.6 Flash · low\r", capabilities),
     ).toEqual({ model: "gemini-3.6-flash", effort: "Low", mode: "accept-edits" });
+    expect(
+      detectAntigravityStatusLineState(" auto · Gemini 3.6 Flash · medium\r", capabilities),
+    ).toEqual({ model: "gemini-3.6-flash", effort: "Medium", mode: "auto" });
     expect(detectAntigravityStatusLineState(" Gemini 3.6 Flash · high\r", capabilities)).toEqual({
       model: "gemini-3.6-flash",
       effort: "High",
       mode: "default",
+    });
+    expect(
+      detectAntigravityTerminalStatus("◇ Ready\n auto · Gemini 3.6 Flash · medium", capabilities),
+    ).toMatchObject({
+      status: "idle",
+      model: "gemini-3.6-flash",
+      effort: "Medium",
+      planMode: false,
+      approvalPolicy: "auto",
     });
   });
 

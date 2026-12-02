@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
   scanAntigravityUsage: vi.fn<
     (
       nowMs: number,
-      wslDistros: readonly string[],
       deps?: {
         signal?: AbortSignal;
         getRuntime?: () => Promise<unknown>;
@@ -59,11 +58,10 @@ describe("local usage collectors", () => {
     expect(mocks.scanAntigravityUsage).toHaveBeenCalledTimes(1);
   });
 
-  it("passes the abort signal and active WSL scopes into the Antigravity scan", async () => {
+  it("passes the abort signal and runtime lookup into the Antigravity scan", async () => {
     const controller = new AbortController();
     mocks.scanAntigravityUsage.mockResolvedValue(snapshot());
     const collectors = createLocalUsageCollectors({
-      getActiveAntigravityWslDistros: () => ["Ubuntu"],
       getUsageRuntime: async () => undefined,
     });
     const antigravity = collectors.find((collector) => collector.id === "antigravity")!;
@@ -72,10 +70,9 @@ describe("local usage collectors", () => {
 
     expect(mocks.scanAntigravityUsage).toHaveBeenCalledWith(
       NOW,
-      ["Ubuntu"],
       expect.objectContaining({ signal: controller.signal }),
     );
-    const deps = mocks.scanAntigravityUsage.mock.calls[0]?.[2];
+    const deps = mocks.scanAntigravityUsage.mock.calls[0]?.[1];
     await expect(deps?.getRuntime?.()).resolves.toBeUndefined();
   });
 });

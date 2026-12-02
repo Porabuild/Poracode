@@ -433,12 +433,10 @@ enum RemoteIntegrationsScheduleAgentCatalog {
 
   private static func efforts(_ agent: AgentStatusRecord, model: String) -> [String] {
     let capabilities = HomeComposerCatalog.capabilities(for: agent, presentationMode: .gui)
-    let scoped =
-      capabilities["modelEfforts"]?.objectValue?[model]?.arrayValue?
-      .compactMap(\.stringValue) ?? []
-    return scoped.isEmpty
-      ? capabilities["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? []
-      : scoped
+    if let scoped = capabilities["modelEfforts"]?.objectValue?[model]?.arrayValue {
+      return scoped.compactMap(\.stringValue)
+    }
+    return capabilities["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? []
   }
 
   private static func defaultEffort(_ agent: AgentStatusRecord, model: String) -> String? {

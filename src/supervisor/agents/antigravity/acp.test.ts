@@ -4,7 +4,10 @@ import type { AgentStatus } from "@/shared/contracts";
 import { agentStatusForPresentation } from "@/shared/agentSelection";
 import { defaultAntigravityCapabilities } from "./detection";
 import {
+  ANTIGRAVITY_ACP_PROMPT_STEERING,
+  antigravityProviderMetadataFromProbe,
   applyAntigravityAcpStatus,
+  createAntigravityCliAcpInstance,
   isAntigravityDroppedSessionError,
   preferDefaultAntigravityAcpAuthMethod,
 } from "./acp";
@@ -57,6 +60,34 @@ function acpStatus(installed: boolean): AgentStatus {
     },
   };
 }
+
+describe("built-in agy ACP runtime", () => {
+  it("keeps chat data out of the interactive CLI profile and declares plain-prompt steering", () => {
+    const instance = createAntigravityCliAcpInstance();
+    expect(instance.config).toMatchObject({
+      binary: "agy",
+      args: ["acp", "--app-data-dir", "antigravity-acp"],
+      env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    });
+    expect(ANTIGRAVITY_ACP_PROMPT_STEERING.requestMeta).toEqual({});
+    expect(
+      ANTIGRAVITY_ACP_PROMPT_STEERING.isSupported({
+        agentInfo: { name: "Antigravity ACP Server", version: "1.5.18" },
+      } as never),
+    ).toBe(true);
+  });
+});
+
+describe("antigravityProviderMetadataFromProbe", () => {
+  it("translates the official ACP tier metadata into plan metadata", () => {
+    expect(
+      antigravityProviderMetadataFromProbe({
+        acpMeta: { antigravity: { tier: { name: "Google AI Pro" } } },
+      } as never),
+    ).toEqual({ plan: "Google AI Pro" });
+    expect(antigravityProviderMetadataFromProbe({ acpMeta: {} } as never)).toBeUndefined();
+  });
+});
 
 describe("preferDefaultAntigravityAcpAuthMethod", () => {
   it("puts personal Google OAuth first when Chat advertises several methods", () => {

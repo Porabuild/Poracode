@@ -44,21 +44,28 @@ function status(cli: boolean, acp: boolean): AgentStatus {
 }
 
 describe("Antigravity runtime install options", () => {
-  it("offers the combined install and a registry-only Chat install when nothing is detected", () => {
-    expect(
-      availableRuntimeInstallOptions(antigravityRuntimeSlots, undefined).map((o) => o.id),
-    ).toEqual(["both", "acp"]);
+  it("offers only the CLI install when nothing is detected", () => {
+    // Antigravity Chat ships inside the agy CLI (`agy acp`); the retired
+    // registry artifact must never appear as an install offer again.
+    const options = availableRuntimeInstallOptions(antigravityRuntimeSlots, undefined);
+    expect(options.map((o) => o.id)).toEqual(["cli"]);
+    expect(options.every((o) => o.registryAgentId === undefined)).toBe(true);
   });
 
-  it("offers only Chat when the CLI is already installed", () => {
-    expect(
-      availableRuntimeInstallOptions(antigravityRuntimeSlots, status(true, false)).map((o) => o.id),
-    ).toEqual(["acp"]);
+  it("offers nothing when the CLI is already installed", () => {
+    // A CLI older than the Chat minimum has no separate Chat install either:
+    // the chat surface arrives by updating the CLI, not installing anything.
+    expect(availableRuntimeInstallOptions(antigravityRuntimeSlots, status(true, false))).toEqual(
+      [],
+    );
   });
 
-  it("offers only the CLI when Chat is already installed", () => {
-    expect(
-      availableRuntimeInstallOptions(antigravityRuntimeSlots, status(false, true)).map((o) => o.id),
-    ).toEqual(["cli"]);
+  it("offers only the CLI when a cached status still carries the Chat runtime", () => {
+    // A status cached before the registry artifact's retirement can still read
+    // as Chat-installed without the CLI. Detection like that must not resurrect
+    // a registry install — the only offer is the CLI shell command.
+    const options = availableRuntimeInstallOptions(antigravityRuntimeSlots, status(false, true));
+    expect(options.map((o) => o.id)).toEqual(["cli"]);
+    expect(options.every((o) => o.registryAgentId === undefined)).toBe(true);
   });
 });

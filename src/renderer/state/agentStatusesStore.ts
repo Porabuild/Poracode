@@ -412,38 +412,19 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
     }),
     {
       name: "poracode-agent-statuses-v1",
-      version: 80,
+      version: 82,
       // hasCompletedDiscovery is additive: old readers ignore it. Keep v67
       // inventories valid; infer the flag from older snapshots before clearing
       // outdated capabilities, independently of supervisor STATUS_CACHE_VERSION.
       // Discovery interaction flags are excluded by partialize and do not
       // change the persisted format.
-      // v63-v80 mirror host generations v67-v84. Reuse their unchanged rows
+      // v63-v82 mirror host generations v67-v86. Reuse their unchanged rows
       // through the host codec; only affected providers need new observations.
       migrate: (persisted, version) => {
         const prev = (persisted ?? {}) as Partial<AgentStatusesStore>;
-        const hostVersions: Record<number, number> = {
-          63: 67,
-          64: 68,
-          65: 69,
-          66: 70,
-          67: 71,
-          68: 72,
-          69: 73,
-          70: 74,
-          71: 75,
-          72: 76,
-          73: 77,
-          74: 78,
-          75: 79,
-          76: 80,
-          77: 81,
-          78: 82,
-          79: 83,
-          80: 84,
-        };
+        const hostVersion = version >= 63 && version <= 82 ? version + 4 : 1;
         const cached = decodeAgentStatusCache({
-          version: hostVersions[version] ?? 1,
+          version: hostVersion,
           windows: prev.agentStatuses ?? [],
           wsl: prev.wslAgentStatuses ?? [],
         }).statuses;

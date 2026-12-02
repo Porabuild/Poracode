@@ -3,7 +3,8 @@ export * from "./AntigravityIcon";
 import { msg } from "@lingui/core/macro";
 import { AntigravityIcon } from "./AntigravityIcon";
 import providerManifest from "./manifest";
-import { ANTIGRAVITY_ACP_REGISTRY_ID } from "@/shared/agents/antigravity";
+import { ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION } from "@/shared/agents/antigravity";
+import { compareVersions } from "@/shared/changelog";
 import { standardPlanApprovalControls } from "../composerControlBuilders";
 import { registerProviderIcon } from "../ProviderIcon";
 import {
@@ -19,62 +20,50 @@ import { registerComposerRuntimeRequirement } from "../composerRuntimeRequiremen
 const PROVIDER_KIND = providerManifest.kind;
 
 registerProviderIcon(PROVIDER_KIND, AntigravityIcon);
-registerComposerRuntimeRequirement(PROVIDER_KIND, (status, presentation) =>
-  presentation === "gui" && status.runtimeVariants?.acp?.installed !== true
-    ? {
-        description: msg`For GUI chats, install Antigravity ACP.`,
-        installLabel: msg`Install ACP`,
-        registryAgentId: ANTIGRAVITY_ACP_REGISTRY_ID,
-      }
-    : undefined,
-);
+// Chat is the built-in `agy acp` server, so a CLI older than the minimum needs
+// an `agy update` to unlock GUI chats. Surface an inline Update action wherever
+// a GUI surface is picked.
+registerComposerRuntimeRequirement(PROVIDER_KIND, (status, presentation) => {
+  if (presentation !== "gui") return undefined;
+  if (status.runtimeVariants?.acp?.installed === true) return undefined;
+  const cli = status.runtimeVariants?.cli;
+  if (cli?.installed !== true || !cli.version) return undefined;
+  if (compareVersions(cli.version, ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION) >= 0) return undefined;
+  const minVersion = ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION;
+  return {
+    title: msg`Update required`,
+    description: msg`Update Antigravity to ${minVersion} or newer to use GUI chats.`,
+    updateAgentBinary: {
+      label: msg`Update`,
+      pendingLabel: msg`Updating`,
+      minVersion,
+    },
+  };
+});
 registerCombinedRuntimeUpdates(PROVIDER_KIND, ({ agentStatus }) => {
   const cli = agentStatus.runtimeVariants?.cli;
-  const acp = agentStatus.runtimeVariants?.acp;
   return [
     {
       id: "cli",
-      label: msg`agy CLI`,
+      label: msg`Antigravity`,
       installed: cli?.installed === true,
       ...(cli?.version ? { installedVersion: cli.version } : {}),
       channel: { kind: "agent-binary" },
     },
-    {
-      id: "acp",
-      label: msg`Antigravity ACP`,
-      installed: acp?.installed === true,
-      ...(acp?.version ? { installedVersion: acp.version } : {}),
-      channel: { kind: "acp-registry", agentId: ANTIGRAVITY_ACP_REGISTRY_ID },
-    },
   ];
 });
 
-// Antigravity runs the same Google models as the Gemini provider, expressed
-// through its per-variant effort suffix (Low/Medium/High). A local benchmark
-// (latency + type-correctness over real diffs) confirmed: Flash at Low effort is
-// fastest and ties on title quality (titles saturate); Flash at Medium is the
-// only Flash/Pro config that types BOTH a fix and a feat commit correctly (Low
-// mislabels the fix, Pro mislabels the feat and is ~2-3x slower); Pro stays for
-// the heavier conflict resolver. Without these, Antigravity fell through to its
-// first listed model for every task — leaving the conflict resolver on weak Flash.
-registerTitleGenDefaults(PROVIDER_KIND, {
+// Antigravity discovers its live model catalog dynamically from `agy models`
+// and `agy acp`, so utility tasks pick from the detected catalog rather than
+// pinning hardcoded model names.
+const ANTIGRAVITY_UTILITY_DEFAULTS = {
   label: "Antigravity",
-  hint: "Gemini 3.5 Flash Low",
-  model: "Gemini 3.5 Flash",
-  effort: "Low",
-});
-registerCommitGenDefaults(PROVIDER_KIND, {
-  label: "Antigravity",
-  hint: "Gemini 3.5 Flash Medium",
-  model: "Gemini 3.5 Flash",
-  effort: "Medium",
-});
-registerConflictResolverDefaults(PROVIDER_KIND, {
-  label: "Antigravity",
-  hint: "Gemini 3.1 Pro High",
-  model: "Gemini 3.1 Pro",
-  effort: "High",
-});
+  model: "",
+  effort: "",
+};
+registerTitleGenDefaults(PROVIDER_KIND, ANTIGRAVITY_UTILITY_DEFAULTS);
+registerCommitGenDefaults(PROVIDER_KIND, ANTIGRAVITY_UTILITY_DEFAULTS);
+registerConflictResolverDefaults(PROVIDER_KIND, ANTIGRAVITY_UTILITY_DEFAULTS);
 
 registerComposerControls(PROVIDER_KIND, (input) => standardPlanApprovalControls(input));
 registerConfigNormalizer(PROVIDER_KIND, ({ capabilities, config }) => {

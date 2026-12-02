@@ -14,7 +14,7 @@ import { createDevinProfileAdapter } from "./devin/profiles";
  * adapter via `createAcpGenericAdapter`.
  */
 import type { AgentInstanceConfig } from "@/shared/contracts";
-import { ANTIGRAVITY_ACP_REGISTRY_ID } from "@/shared/agents/antigravity";
+import { isRetiredAcpRegistryAgent } from "./acpRegistryRetired";
 import { createAcpGenericAdapter } from "./acp-generic";
 import { createAntigravityAdapter } from "./antigravity";
 import type { AgentAdapter } from "./base";
@@ -75,12 +75,6 @@ function instanceInputKey(instance: AgentInstanceConfig | undefined): string {
 export function buildAgentRegistryEntries(
   userInstances: AgentInstanceConfig[],
 ): AgentRegistryEntry[] {
-  const antigravityAcpInstance = userInstances.find(
-    (instance) =>
-      instance.id === ANTIGRAVITY_ACP_REGISTRY_ID &&
-      instance.driver === "acp-generic" &&
-      instance.enabled !== false,
-  );
   const builtIn = (adapter: AgentAdapter): AgentRegistryEntry => ({ adapter, inputKey: "" });
   const builtIns: AgentRegistryEntry[] = [
     builtIn(createClaudeAdapter()),
@@ -92,10 +86,7 @@ export function buildAgentRegistryEntries(
     builtIn(createGrokAdapter()),
     builtIn(createKimiAdapter()),
     builtIn(createMuseAdapter()),
-    {
-      adapter: createAntigravityAdapter(antigravityAcpInstance),
-      inputKey: instanceInputKey(antigravityAcpInstance),
-    },
+    builtIn(createAntigravityAdapter()),
     builtIn(createCommandCodeAdapter()),
     builtIn(createCursorAdapter()),
     builtIn(createOpenCodeAdapter()),
@@ -119,6 +110,9 @@ export function buildAgentRegistryEntries(
       (inst) =>
         inst.enabled !== false &&
         inst.driver === "acp-generic" &&
+        // Retired registry artifacts never come back as generic providers even
+        // if a stale instance survives migration or arrives through sync.
+        !isRetiredAcpRegistryAgent(inst.id) &&
         !firstClassRegistryIds.has(inst.id),
     )
     .map((inst): AgentRegistryEntry => ({

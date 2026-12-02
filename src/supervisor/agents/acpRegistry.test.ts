@@ -168,9 +168,12 @@ describe("ACP registry installs", () => {
     process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "windows" : "linux"
   }-${process.arch === "arm64" ? "aarch64" : "x86_64"}`;
 
+  /** Bare file name of the fixture binary inside its archive (no `./` prefix). */
+  const binaryCmdName = process.platform === "win32" ? "codex-acp.exe" : "codex-acp";
+
   /** A parsed registry whose raw manifest published `digest` for the native binary target. */
   function registryWithDigest(version: string, digest: unknown): AcpRegistryListResult {
-    const raw = antigravityRegistry(version) as unknown as {
+    const raw = codexBinaryRegistry(version) as unknown as {
       agents: [{ distribution: { binary: Record<string, Record<string, unknown>> } }];
     };
     raw.agents[0]!.distribution.binary[nativeTarget]!.sha256 = digest;
@@ -180,31 +183,35 @@ describe("ACP registry installs", () => {
   }
 
   function expectFailedInstallIsClean(dir: string, settingsPath: string): void {
-    const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
+    const versionDir = join(dir, "acp-registry", "codex-acp", "1.0.0");
     expect(
       existsSync(versionDir) ? readdirSync(versionDir).filter((name) => name.endsWith(".zip")) : [],
     ).toEqual([]);
     expect(existsSync(join(versionDir, "bin"))).toBe(false);
-    expect(readAcpRegistrySettings(settingsPath).agentInstances["antigravity-acp"]).toBeUndefined();
+    expect(readAcpRegistrySettings(settingsPath).agentInstances["codex-acp"]).toBeUndefined();
   }
 
-  function antigravityRegistry(version: string): AcpRegistryListResult {
+  /**
+   * Binary-distribution fixture for the generic install machinery. The retired
+   * `antigravity-acp` artifact can never be installed again, so these tests
+   * exercise the archive/digest/staging logic through `codex-acp` instead.
+   */
+  function codexBinaryRegistry(version: string): AcpRegistryListResult {
     return {
       version: "1.0.0",
       agents: [
         {
-          id: "antigravity-acp",
-          name: "Google Antigravity",
+          id: "codex-acp",
+          name: "Codex ACP",
           version,
-          description: "Official Antigravity ACP server",
-          authors: ["Google LLC"],
+          description: "Codex via ACP",
+          authors: ["OpenAI"],
           license: "proprietary",
           distribution: {
             binary: {
               [nativeTarget]: {
-                archive: `https://dl.google.com/antigravity/antigravity-acp-${version}.zip`,
-                cmd: process.platform === "win32" ? "./agy_acp_server.exe" : "./agy_acp_server.par",
-                ...(process.platform === "linux" ? { args: ["--uid="] } : {}),
+                archive: `https://example.com/codex-acp/codex-acp-${version}.zip`,
+                cmd: `./${binaryCmdName}`,
               },
             },
           },
@@ -213,8 +220,50 @@ describe("ACP registry installs", () => {
     };
   }
 
-  it("fresh-installs the official Antigravity ACP artifact as a first-class runtime", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+  it("refuses to install the retired standalone Antigravity ACP artifact", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-retired-"));
+    const settingsPath = join(dir, "settings.json");
+    const retiredRegistry: AcpRegistryListResult = {
+      version: "1.0.0",
+      agents: [
+        {
+          id: "antigravity-acp",
+          name: "Google Antigravity",
+          version: "1.0.0",
+          description: "Official Antigravity ACP server",
+          distribution: {
+            binary: {
+              [nativeTarget]: {
+                archive: "https://dl.google.com/antigravity/antigravity-acp-1.0.0.zip",
+                cmd: "./agy_acp_server.par",
+              },
+            },
+          },
+        },
+      ],
+    };
+
+    // The registry still lists the artifact and the machine could download it —
+    // the refusal is the retirement, not a missing manifest entry, so no
+    // download or settings write may happen.
+    await expect(
+      installAcpRegistryAgent({
+        agentId: "antigravity-acp",
+        baseDir: dir,
+        ...fileSettingsTarget(settingsPath),
+        iconsDir: join(dir, "acp-icons"),
+        registry: retiredRegistry,
+        adapterKind: "antigravity",
+        installKind: "first-class",
+      }),
+    ).rejects.toThrow("The standalone Antigravity ACP server is retired");
+    expect(readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents).toEqual({});
+    expect(readAcpRegistrySettings(settingsPath).agentInstances).toEqual({});
+    expect(existsSync(join(dir, "acp-registry", "antigravity-acp"))).toBe(false);
+  });
+
+  it("fresh-installs a binary artifact as a first-class runtime", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -222,39 +271,37 @@ describe("ACP registry installs", () => {
     );
     try {
       const installed = await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.0.0"),
-        adapterKind: "antigravity",
+        registry: codexBinaryRegistry("1.0.0"),
+        adapterKind: "codex",
         installKind: "first-class",
       });
 
       expect(installed).toMatchObject([
         {
-          id: "antigravity-acp",
+          id: "codex-acp",
           version: "1.0.0",
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
           installations: { native: { version: "1.0.0", target: nativeTarget } },
         },
       ]);
-      expect(readAcpRegistrySettings(settingsPath).agentInstances["antigravity-acp"]).toMatchObject(
-        {
-          driver: "acp-generic",
-          config: {
-            environmentCommands: { native: { version: "1.0.0" } },
-          },
+      expect(readAcpRegistrySettings(settingsPath).agentInstances["codex-acp"]).toMatchObject({
+        driver: "acp-generic",
+        config: {
+          environmentCommands: { native: { version: "1.0.0" } },
         },
-      );
+      });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   it("installs an archive whose digest matches the registry manifest", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-"));
     const settingsPath = join(dir, "settings.json");
     const digest = createHash("sha256")
       .update(new Uint8Array([1]))
@@ -265,55 +312,52 @@ describe("ACP registry installs", () => {
     );
     try {
       const installed = await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
         registry: registryWithDigest("1.0.0", digest),
-        adapterKind: "antigravity",
+        adapterKind: "codex",
         installKind: "first-class",
       });
 
       expect(installed).toMatchObject([
         {
-          id: "antigravity-acp",
+          id: "codex-acp",
           version: "1.0.0",
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
           installations: { native: { version: "1.0.0", target: nativeTarget } },
         },
       ]);
-      expect(readAcpRegistrySettings(settingsPath).agentInstances["antigravity-acp"]).toMatchObject(
-        {
-          driver: "acp-generic",
-          config: { environmentCommands: { native: { version: "1.0.0" } } },
-        },
-      );
+      expect(readAcpRegistrySettings(settingsPath).agentInstances["codex-acp"]).toMatchObject({
+        driver: "acp-generic",
+        config: { environmentCommands: { native: { version: "1.0.0" } } },
+      });
 
       // An uppercase digest is the same digest.
-      const upperDir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-upper-"));
+      const upperDir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-upper-"));
       const upperSettings = join(upperDir, "settings.json");
       const upperInstalled = await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: upperDir,
         ...fileSettingsTarget(upperSettings),
         iconsDir: join(upperDir, "acp-icons"),
         registry: registryWithDigest("1.0.0", digest.toUpperCase()),
-        adapterKind: "antigravity",
+        adapterKind: "codex",
         installKind: "first-class",
       });
-      expect(upperInstalled).toMatchObject([{ id: "antigravity-acp", version: "1.0.0" }]);
+      expect(upperInstalled).toMatchObject([{ id: "codex-acp", version: "1.0.0" }]);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   it("preserves a preexisting same-version install when a staged archive fails verification", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-preserve-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-preserve-"));
     const settingsPath = join(dir, "settings.json");
-    const cmd = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
-    const binDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0", "bin");
-    const existingCommand = join(binDir, cmd);
+    const binDir = join(dir, "acp-registry", "codex-acp", "1.0.0", "bin");
+    const existingCommand = join(binDir, binaryCmdName);
     mkdirSync(binDir, { recursive: true });
     writeFileSync(existingCommand, "previously installed artifact");
     vi.stubGlobal(
@@ -323,26 +367,24 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
           registry: registryWithDigest("1.0.0", "0".repeat(64)),
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow(/SHA-256 mismatch/);
 
       expect(readFileSync(existingCommand, "utf8")).toBe("previously installed artifact");
-      const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
+      const versionDir = join(dir, "acp-registry", "codex-acp", "1.0.0");
       expect(
         readdirSync(versionDir).filter(
           (name) => name.startsWith(ACP_REGISTRY_STAGING_PREFIX) || name.endsWith(".zip"),
         ),
       ).toEqual([]);
-      expect(
-        readAcpRegistrySettings(settingsPath).agentInstances["antigravity-acp"],
-      ).toBeUndefined();
+      expect(readAcpRegistrySettings(settingsPath).agentInstances["codex-acp"]).toBeUndefined();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -351,7 +393,7 @@ describe("ACP registry installs", () => {
   it("serializes concurrent installs on the shared version destination", async () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-acp-install-lock-"));
     const settingsPath = join(dir, "settings.json");
-    const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
+    const versionDir = join(dir, "acp-registry", "codex-acp", "1.0.0");
     mkdirSync(versionDir, { recursive: true });
     vi.stubGlobal(
       "fetch",
@@ -361,12 +403,12 @@ describe("ACP registry installs", () => {
     let settled = false;
     try {
       const pending = installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
         registry: registryWithDigest("1.0.0", "0".repeat(64)),
-        adapterKind: "antigravity",
+        adapterKind: "codex",
         installKind: "first-class",
       }).finally(() => {
         settled = true;
@@ -402,11 +444,10 @@ describe("ACP registry installs", () => {
   it("restores an orphaned newest recovery backup before downloading", async () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-acp-recovery-"));
     const settingsPath = join(dir, "settings.json");
-    const cmd = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
-    const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
+    const versionDir = join(dir, "acp-registry", "codex-acp", "1.0.0");
     const backupDir = join(versionDir, `${ACP_REGISTRY_RECOVERY_PREFIX}backup-bin-orphan`);
     mkdirSync(backupDir, { recursive: true });
-    writeFileSync(join(backupDir, cmd), "recovered install");
+    writeFileSync(join(backupDir, binaryCmdName), "recovered install");
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(new Uint8Array([1]), { status: 200 })),
@@ -414,17 +455,19 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
           registry: registryWithDigest("1.0.0", "0".repeat(64)),
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow(/SHA-256 mismatch/);
 
-      expect(readFileSync(join(versionDir, "bin", cmd), "utf8")).toBe("recovered install");
+      expect(readFileSync(join(versionDir, "bin", binaryCmdName), "utf8")).toBe(
+        "recovered install",
+      );
       expect(existsSync(backupDir)).toBe(false);
     } finally {
       vi.unstubAllGlobals();
@@ -434,11 +477,10 @@ describe("ACP registry installs", () => {
   it("age-sweeps abandoned scratch trees but leaves young ones", async () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-acp-scratch-age-"));
     const settingsPath = join(dir, "settings.json");
-    const cmd = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
-    const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
+    const versionDir = join(dir, "acp-registry", "codex-acp", "1.0.0");
     const binDir = join(versionDir, "bin");
     mkdirSync(binDir, { recursive: true });
-    writeFileSync(join(binDir, cmd), "existing install");
+    writeFileSync(join(binDir, binaryCmdName), "existing install");
     const staleStaging = join(versionDir, `${ACP_REGISTRY_STAGING_PREFIX}stale`);
     const youngStaging = join(versionDir, `${ACP_REGISTRY_STAGING_PREFIX}young`);
     const staleBackup = join(versionDir, `${ACP_REGISTRY_RECOVERY_PREFIX}backup-bin-stale`);
@@ -455,12 +497,12 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
           registry: registryWithDigest("1.0.0", "0".repeat(64)),
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow(/SHA-256 mismatch/);
@@ -468,14 +510,14 @@ describe("ACP registry installs", () => {
       expect(existsSync(staleStaging)).toBe(false);
       expect(existsSync(staleBackup)).toBe(false);
       expect(existsSync(youngStaging)).toBe(true);
-      expect(readFileSync(join(binDir, cmd), "utf8")).toBe("existing install");
+      expect(readFileSync(join(binDir, binaryCmdName), "utf8")).toBe("existing install");
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   it("refuses an archive whose digest does not match the registry manifest", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-bad-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-bad-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -484,12 +526,12 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
           registry: registryWithDigest("1.0.0", "0".repeat(64)),
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow(/SHA-256 mismatch/);
@@ -501,7 +543,7 @@ describe("ACP registry installs", () => {
   });
 
   it("refuses an archive whose published digest is malformed", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-malformed-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-malformed-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -510,12 +552,12 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
           registry: registryWithDigest("1.0.0", "abc"),
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow(/malformed sha256/);
@@ -527,39 +569,39 @@ describe("ACP registry installs", () => {
   });
 
   it("verifies only a registry that carried its digests", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-unremembered-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-unremembered-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(new Uint8Array([1]), { status: 200 })),
     );
     try {
-      const raw = antigravityRegistry("1.0.0") as unknown as {
+      const raw = codexBinaryRegistry("1.0.0") as unknown as {
         agents: [{ distribution: { binary: Record<string, Record<string, unknown>> } }];
       };
       raw.agents[0]!.distribution.binary[nativeTarget]!.sha256 = "0".repeat(64);
       const registry = acpRegistryListResultSchema.parse(raw);
 
       const installed = await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
         registry,
-        adapterKind: "antigravity",
+        adapterKind: "codex",
         installKind: "first-class",
       });
 
-      expect(installed).toMatchObject([{ id: "antigravity-acp", version: "1.0.0" }]);
+      expect(installed).toMatchObject([{ id: "codex-acp", version: "1.0.0" }]);
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   it("verifies archives installed from fetchAcpRegistry", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-fetch-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-fetch-"));
     const settingsPath = join(dir, "settings.json");
-    const raw = antigravityRegistry("1.0.0") as unknown as {
+    const raw = codexBinaryRegistry("1.0.0") as unknown as {
       agents: [{ distribution: { binary: Record<string, Record<string, unknown>> } }];
     };
     raw.agents[0]!.distribution.binary[nativeTarget]!.sha256 = "0".repeat(64);
@@ -575,12 +617,12 @@ describe("ACP registry installs", () => {
       const registry = await fetchAcpRegistry();
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
           registry,
-          adapterKind: "antigravity",
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow(/SHA-256 mismatch/);
@@ -589,8 +631,72 @@ describe("ACP registry installs", () => {
     }
   });
 
+  it("pairs archive SHA-256 digests by agent id after filtering retired registry entries", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-sha-after-retired-"));
+    const settingsPath = join(dir, "settings.json");
+    const codex = codexBinaryRegistry("1.0.0").agents[0]!;
+    const raw = {
+      version: "1.0.0",
+      agents: [
+        {
+          id: "antigravity-acp",
+          name: "Antigravity ACP",
+          version: "1.0.0",
+          description: "Retired standalone ACP server",
+          distribution: {
+            binary: {
+              [nativeTarget]: {
+                archive: "https://example.invalid/antigravity.tar.gz",
+                cmd: "./antigravity-acp",
+                sha256: "f".repeat(64),
+              },
+            },
+          },
+        },
+        {
+          ...codex,
+          distribution: {
+            binary: {
+              [nativeTarget]: {
+                ...codex.distribution.binary![nativeTarget]!,
+                // SHA-256 of Uint8Array([1]) — must match codex-acp, not antigravity-acp's "f".repeat(64).
+                sha256: createHash("sha256")
+                  .update(new Uint8Array([1]))
+                  .digest("hex"),
+              },
+            },
+          },
+        },
+      ],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) =>
+        String(input).endsWith("/registry.json")
+          ? new Response(JSON.stringify(raw), { status: 200 })
+          : new Response(new Uint8Array([1]), { status: 200 }),
+      ),
+    );
+    try {
+      const registry = await fetchAcpRegistry();
+      expect(registry.agents.map((agent) => agent.id)).toEqual(["codex-acp"]);
+      const installed = await installAcpRegistryAgent({
+        agentId: "codex-acp",
+        baseDir: dir,
+        ...fileSettingsTarget(settingsPath),
+        iconsDir: join(dir, "acp-icons"),
+        registry,
+        adapterKind: "codex",
+        installKind: "first-class",
+      });
+      expect(installed).toMatchObject([{ id: "codex-acp", version: "1.0.0" }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("records a removal opt-out and clears it on the next install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-optout-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-optout-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -599,24 +705,24 @@ describe("ACP registry installs", () => {
     try {
       const install = () =>
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
-          registry: antigravityRegistry("1.0.0"),
-          adapterKind: "antigravity",
+          registry: codexBinaryRegistry("1.0.0"),
+          adapterKind: "codex",
           installKind: "first-class",
         });
       await install();
       await removeAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
       });
 
       // Auto-install reads this list, so a manual removal has to stick.
       expect(readAcpRegistrySettings(settingsPath).acpRegistryAutoInstallOptOuts).toEqual([
-        "antigravity-acp",
+        "codex-acp",
       ]);
 
       await install();
@@ -628,7 +734,7 @@ describe("ACP registry installs", () => {
   });
 
   it("preserves concurrent settings and honors an opt-out added during auto-install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-race-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-race-"));
     const settingsPath = join(dir, "settings.json");
     let finishProbe: (() => void) | undefined;
     probeAcpGenericInstanceMock.mockImplementationOnce(
@@ -647,12 +753,12 @@ describe("ACP registry installs", () => {
     );
     try {
       const install = installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.0.0"),
-        adapterKind: "antigravity",
+        registry: codexBinaryRegistry("1.0.0"),
+        adapterKind: "codex",
         installKind: "first-class",
         respectAutoInstallOptOut: true,
       });
@@ -661,7 +767,7 @@ describe("ACP registry installs", () => {
         settingsPath,
         JSON.stringify({
           collapseTerminalComposer: true,
-          acpRegistryAutoInstallOptOuts: ["antigravity-acp"],
+          acpRegistryAutoInstallOptOuts: ["codex-acp"],
         }),
         "utf8",
       );
@@ -670,7 +776,7 @@ describe("ACP registry installs", () => {
       await expect(install).rejects.toThrow("auto-install was disabled");
       const settings = readAcpRegistrySettings(settingsPath);
       expect(settings.collapseTerminalComposer).toBe(true);
-      expect(settings.acpRegistryAutoInstallOptOuts).toEqual(["antigravity-acp"]);
+      expect(settings.acpRegistryAutoInstallOptOuts).toEqual(["codex-acp"]);
       expect(settings.acpRegistryInstalledAgents).toEqual({});
       expect(settings.agentInstances).toEqual({});
     } finally {
@@ -678,7 +784,7 @@ describe("ACP registry installs", () => {
     }
   });
 
-  it("persists adoption of an existing generic Antigravity ACP install", async () => {
+  it("drops the retired standalone Antigravity ACP install while keeping first-class settings", async () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-migration-"));
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
@@ -713,29 +819,41 @@ describe("ACP registry installs", () => {
         providerConfigs: { "acp-generic:antigravity-acp": { model: "gemini" } },
       }),
     );
+    // The retired artifact is a re-downloadable cache, never user data: the
+    // migration removes it together with the registration records.
+    const artifactDir = join(dir, "acp-registry", "antigravity-acp");
+    mkdirSync(artifactDir, { recursive: true });
+    writeFileSync(join(artifactDir, "agy_acp_server.par"), "retired artifact");
 
     await expect(
       persistAcpRegistrySettingsMigrations(fileSettingsTarget(settingsPath)),
     ).resolves.toBe(true);
     const migrated = readAcpRegistrySettings(settingsPath);
-    expect(migrated.acpRegistryInstalledAgents["antigravity-acp"]).toMatchObject({
-      adapterKind: "antigravity",
-      installKind: "first-class",
-    });
+    // The install record and the instance registration are gone — not rewritten
+    // to first-class: the built-in `agy acp` server needs neither.
+    expect(migrated.acpRegistryInstalledAgents["antigravity-acp"]).toBeUndefined();
+    expect(migrated.agentInstances["antigravity-acp"]).toBeUndefined();
+    // User settings already rewritten to the first-class `antigravity` kind survive.
     expect(migrated.providerConfigs.antigravity).toMatchObject({ model: "gemini" });
     expect(migrated.providerConfigs["acp-generic:antigravity-acp"]).toBeUndefined();
+    expect(migrated.agentInstances.unrelated).toBeDefined();
+    expect(existsSync(artifactDir)).toBe(false);
     const raw = JSON.parse(readFileSync(settingsPath, "utf8")) as {
       agentInstances: Record<string, { environment?: Record<string, { value: string }> }>;
+      acpRegistryInstalledAgents: Record<string, unknown>;
     };
     expect(raw.agentInstances.unrelated?.environment?.API_KEY?.value).toBe(
       "lc-safe:v1:invalid:payload",
     );
+    expect(raw.agentInstances["antigravity-acp"]).toBeUndefined();
+    expect(raw.acpRegistryInstalledAgents?.["antigravity-acp"]).toBeUndefined();
+    // Idempotent: nothing left to migrate on the second pass.
     await expect(
       persistAcpRegistrySettingsMigrations(fileSettingsTarget(settingsPath)),
     ).resolves.toBe(false);
   });
 
-  it("does not persist a schema-collapsed collection when adopting", async () => {
+  it("does not persist a schema-collapsed collection when migrating", async () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-collapse-"));
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
@@ -780,7 +898,7 @@ describe("ACP registry installs", () => {
   });
 
   it("does not adopt a first-class binary whose ACP initialization probe fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-probe-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-probe-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -793,20 +911,18 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
-          registry: antigravityRegistry("1.0.0"),
-          adapterKind: "antigravity",
+          registry: codexBinaryRegistry("1.0.0"),
+          adapterKind: "codex",
           installKind: "first-class",
         }),
       ).rejects.toThrow("ACP server did not complete initialization");
       expect(readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents).toEqual({});
       expect(readAcpRegistrySettings(settingsPath).agentInstances).toEqual({});
-      expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("install probe for antigravity-acp"),
-      );
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("install probe for codex-acp"));
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining("returned no capability result"),
       );
@@ -817,7 +933,7 @@ describe("ACP registry installs", () => {
   });
 
   it("keeps a same-version artifact when the first-class install probe fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-repair-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-repair-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -825,12 +941,12 @@ describe("ACP registry installs", () => {
     );
     try {
       await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.0.0"),
-        adapterKind: "antigravity",
+        registry: codexBinaryRegistry("1.0.0"),
+        adapterKind: "codex",
         installKind: "first-class",
       });
 
@@ -839,34 +955,34 @@ describe("ACP registry installs", () => {
       // settings keep pointing at it.
       probeAcpGenericInstanceMock.mockResolvedValueOnce(undefined);
       const installed = await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.0.0"),
-        adapterKind: "antigravity",
+        registry: codexBinaryRegistry("1.0.0"),
+        adapterKind: "codex",
         installKind: "first-class",
       });
 
       expect(installed[0]).toMatchObject({ version: "1.0.0", installKind: "first-class" });
-      expect(readAcpRegistrySettings(settingsPath).agentInstances["antigravity-acp"]).toMatchObject(
-        { enabled: true },
-      );
+      expect(readAcpRegistrySettings(settingsPath).agentInstances["codex-acp"]).toMatchObject({
+        enabled: true,
+      });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
   it("installs a WSL-targeted artifact into the distro home and records the installation", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-wsl-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-wsl-"));
     const settingsPath = join(dir, "settings.json");
     const distroRoot = mkdtempSync(join(tmpdir(), "poracode-wsl-home-"));
     const originalPlatform = process.platform;
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
-    const registry = antigravityRegistry("1.0.0");
+    const registry = codexBinaryRegistry("1.0.0");
     registry.agents[0]!.distribution.binary!["linux-x86_64"] = {
-      archive: "https://dl.google.com/antigravity/antigravity-acp-1.0.0.zip",
-      cmd: "./agy_acp_server.par",
+      archive: "https://example.com/codex-acp/codex-acp-1.0.0.zip",
+      cmd: "./codex-acp",
     };
     vi.stubGlobal(
       "fetch",
@@ -880,12 +996,12 @@ describe("ACP registry installs", () => {
     batchWslCommandsAsyncMock.mockResolvedValueOnce([{ ok: true, stdout: "" }]);
     try {
       const installed = await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
         registry,
-        adapterKind: "antigravity",
+        adapterKind: "codex",
         installKind: "first-class",
         target: { kind: "wsl", distro: "Ubuntu" },
       });
@@ -896,20 +1012,17 @@ describe("ACP registry installs", () => {
           wsl: { Ubuntu: { version: "1.0.0", target: "linux-x86_64", layoutVersion: 2 } },
         },
       });
-      expect(readAcpRegistrySettings(settingsPath).agentInstances["antigravity-acp"]).toMatchObject(
-        {
-          config: {
-            environmentCommands: {
-              wsl: {
-                Ubuntu: {
-                  binary:
-                    "/home/tester/.poracode/acp-registry/antigravity-acp/1.0.0/bin/agy_acp_server.par",
-                },
+      expect(readAcpRegistrySettings(settingsPath).agentInstances["codex-acp"]).toMatchObject({
+        config: {
+          environmentCommands: {
+            wsl: {
+              Ubuntu: {
+                binary: "/home/tester/.poracode/acp-registry/codex-acp/1.0.0/bin/codex-acp",
               },
             },
           },
         },
-      );
+      });
       expect(batchWslCommandsAsyncMock).toHaveBeenCalledWith("Ubuntu", [
         expect.stringContaining("chmod -R 755 '/home/tester/.poracode/acp-registry/"),
       ]);
@@ -919,8 +1032,8 @@ describe("ACP registry installs", () => {
     }
   });
 
-  it("updates the Antigravity ACP artifact while preserving auth and provider settings", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+  it("updates a first-class binary artifact while preserving auth and provider settings", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-update-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -928,38 +1041,38 @@ describe("ACP registry installs", () => {
     );
     try {
       await installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.0.0"),
-        adapterKind: "antigravity",
+        registry: codexBinaryRegistry("1.0.0"),
+        adapterKind: "codex",
         installKind: "first-class",
       });
       await setAcpRegistryAgentAuth({
-        agentId: "antigravity-acp",
-        environment: { GOOGLE_TOKEN: "secret" },
+        agentId: "codex-acp",
+        environment: { OPENAI_API_KEY: "secret" },
         ...fileSettingsTarget(settingsPath),
       });
       await setAcpGenericAgentAuthAcknowledged(
         fileSettingsTarget(settingsPath),
-        "antigravity-acp",
+        "codex-acp",
         undefined,
         true,
       );
       const before = readAcpRegistrySettings(settingsPath);
       writeFileSync(
         settingsPath,
-        JSON.stringify({ ...before, providerConfigs: { antigravity: { model: "gemini" } } }),
+        JSON.stringify({ ...before, providerConfigs: { codex: { model: "gpt-5" } } }),
       );
 
       const installed = await updateAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.1.0"),
-        adapterKind: "antigravity",
+        registry: codexBinaryRegistry("1.1.0"),
+        adapterKind: "codex",
         installKind: "first-class",
       });
 
@@ -968,36 +1081,36 @@ describe("ACP registry installs", () => {
         installations: { native: { version: "1.1.0", target: nativeTarget } },
       });
       const settings = readAcpRegistrySettings(settingsPath);
-      expect(settings.agentInstances["antigravity-acp"]).toMatchObject({
+      expect(settings.agentInstances["codex-acp"]).toMatchObject({
         authAcknowledged: { native: true },
-        environment: { GOOGLE_TOKEN: { value: "secret", sensitive: true } },
+        environment: { OPENAI_API_KEY: { value: "secret", sensitive: true } },
         config: { environmentCommands: { native: { version: "1.1.0" } } },
       });
-      expect(settings.providerConfigs.antigravity).toMatchObject({ model: "gemini" });
+      expect(settings.providerConfigs.codex).toMatchObject({ model: "gpt-5" });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it("rejects unsupported-platform Antigravity artifacts without recording an install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+  it("rejects unsupported-platform binary artifacts without recording an install", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-unsupported-"));
     const settingsPath = join(dir, "settings.json");
-    const registry = antigravityRegistry("1.0.0");
+    const registry = codexBinaryRegistry("1.0.0");
     registry.agents[0]!.distribution.binary = {
       "unsupported-x86_64": {
-        archive: "https://dl.google.com/antigravity/unsupported.zip",
-        cmd: "./agy_acp_server",
+        archive: "https://example.com/codex-acp/unsupported.zip",
+        cmd: "./codex-acp",
       },
     };
 
     await expect(
       installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId: "codex-acp",
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
         registry,
-        adapterKind: "antigravity",
+        adapterKind: "codex",
         installKind: "first-class",
       }),
     ).rejects.toThrow(`does not publish a binary for ${nativeTarget}`);
@@ -1005,7 +1118,7 @@ describe("ACP registry installs", () => {
   });
 
   it("does not record a first-class install when the registry artifact download fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+    const dir = mkdtempSync(join(tmpdir(), "poracode-codex-acp-download-"));
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -1014,15 +1127,15 @@ describe("ACP registry installs", () => {
     try {
       await expect(
         installAcpRegistryAgent({
-          agentId: "antigravity-acp",
+          agentId: "codex-acp",
           baseDir: dir,
           ...fileSettingsTarget(settingsPath),
           iconsDir: join(dir, "acp-icons"),
-          registry: antigravityRegistry("1.0.0"),
-          adapterKind: "antigravity",
+          registry: codexBinaryRegistry("1.0.0"),
+          adapterKind: "codex",
           installKind: "first-class",
         }),
-      ).rejects.toThrow(/HTTP 503.*dl\.google\.com/u);
+      ).rejects.toThrow(/HTTP 503.*example\.com/u);
       expect(readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents).toEqual({});
       expect(readAcpRegistrySettings(settingsPath).agentInstances).toEqual({});
     } finally {
@@ -1611,23 +1724,23 @@ describe("ACP registry installs", () => {
       settingsPath,
       JSON.stringify({
         acpRegistryInstalledAgents: {
-          "antigravity-acp": {
-            id: "antigravity-acp",
-            name: "Google Antigravity",
+          "codex-acp": {
+            id: "codex-acp",
+            name: "Codex ACP",
             version: "0.9.0",
             installedAt: new Date(0).toISOString(),
-            adapterKind: "antigravity",
+            adapterKind: "codex",
             installKind: "first-class",
           },
         },
         agentInstances: {
-          "antigravity-acp": {
-            id: "antigravity-acp",
+          "codex-acp": {
+            id: "codex-acp",
             driver: "acp-generic",
-            displayName: "Google Antigravity",
+            displayName: "Codex ACP",
             version: "0.9.0",
             enabled: true,
-            config: { binary: "agy_acp_server.par", authMode: "none" },
+            config: { binary: "codex-acp", authMode: "none" },
           },
         },
       }),
@@ -1635,17 +1748,17 @@ describe("ACP registry installs", () => {
     );
 
     const result = await autoUpdateAcpRegistryAgents({
-      registry: antigravityRegistry("1.0.0"),
+      registry: codexBinaryRegistry("1.0.0"),
       wslDistros: [],
       baseDir: dir,
       ...fileSettingsTarget(settingsPath),
       iconsDir: join(dir, "acp-icons"),
-      firstClassAgents: { "antigravity-acp": "antigravity" },
+      firstClassAgents: { "codex-acp": "codex" },
     });
 
     expect(result).toEqual({ updated: [], changed: [], failed: [] });
     expect(
-      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["antigravity-acp"],
+      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["codex-acp"],
     ).toMatchObject({ version: "0.9.0", installKind: "first-class" });
   });
 
@@ -1873,8 +1986,7 @@ describe("ACP registry installs", () => {
 });
 
 describe("ACP registry install layout repair", () => {
-  const wslBinary =
-    "/home/tester/.poracode/acp-registry/antigravity-acp/1.0.0/bin/agy_acp_server.par";
+  const wslBinary = "/home/tester/.poracode/acp-registry/codex-acp/1.0.0/bin/codex-acp";
 
   function writeLegacyLayoutSettings(dir: string, layoutVersion?: number): string {
     const settingsPath = join(dir, "settings.json");
@@ -1888,10 +2000,10 @@ describe("ACP registry install layout repair", () => {
       settingsPath,
       JSON.stringify({
         agentInstances: {
-          "antigravity-acp": {
-            id: "antigravity-acp",
+          "codex-acp": {
+            id: "codex-acp",
             driver: "acp-generic",
-            displayName: "Google Antigravity",
+            displayName: "Codex ACP",
             enabled: true,
             config: {
               binary: wslBinary,
@@ -1899,19 +2011,19 @@ describe("ACP registry install layout repair", () => {
               cwd: "project",
               authMode: "none",
               environmentCommands: {
-                native: { binary: "C:\\acp\\agy_acp_server.exe", args: [], version: "1.0.0" },
-                wsl: { Ubuntu: { binary: wslBinary, args: ["--uid="], version: "1.0.0" } },
+                native: { binary: "C:\\acp\\codex-acp.exe", args: [], version: "1.0.0" },
+                wsl: { Ubuntu: { binary: wslBinary, args: [], version: "1.0.0" } },
               },
             },
           },
         },
         acpRegistryInstalledAgents: {
-          "antigravity-acp": {
-            id: "antigravity-acp",
-            name: "Google Antigravity",
+          "codex-acp": {
+            id: "codex-acp",
+            name: "Codex ACP",
             version: "1.0.0",
             installedAt: "2026-08-30T16:38:53.661Z",
-            adapterKind: "antigravity",
+            adapterKind: "codex",
             installKind: "first-class",
             installations: {
               native: { ...installation, target: "windows-x86_64" },
@@ -1943,8 +2055,8 @@ describe("ACP registry install layout repair", () => {
     ).resolves.toBe(false);
     expect(batchWslCommandsAsyncMock).not.toHaveBeenCalled();
     expect(
-      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["antigravity-acp"]
-        ?.installations?.wsl?.Ubuntu?.layoutVersion,
+      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["codex-acp"]?.installations
+        ?.wsl?.Ubuntu?.layoutVersion,
     ).toBeUndefined();
 
     batchWslCommandsAsyncMock.mockResolvedValueOnce([{ ok: true, stdout: "" }]);
@@ -1955,11 +2067,11 @@ describe("ACP registry install layout repair", () => {
       }),
     ).resolves.toBe(true);
     expect(batchWslCommandsAsyncMock).toHaveBeenCalledExactlyOnceWith("Ubuntu", [
-      "chmod -R 755 '/home/tester/.poracode/acp-registry/antigravity-acp/1.0.0/bin'",
+      "chmod -R 755 '/home/tester/.poracode/acp-registry/codex-acp/1.0.0/bin'",
     ]);
     expect(
-      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["antigravity-acp"]
-        ?.installations?.wsl?.Ubuntu?.layoutVersion,
+      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["codex-acp"]?.installations
+        ?.wsl?.Ubuntu?.layoutVersion,
     ).toBe(2);
   });
 
@@ -1976,10 +2088,9 @@ describe("ACP registry install layout repair", () => {
     ).resolves.toBe(true);
 
     expect(batchWslCommandsAsyncMock).toHaveBeenCalledExactlyOnceWith("Ubuntu", [
-      "chmod -R 755 '/home/tester/.poracode/acp-registry/antigravity-acp/1.0.0/bin'",
+      "chmod -R 755 '/home/tester/.poracode/acp-registry/codex-acp/1.0.0/bin'",
     ]);
-    const record =
-      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["antigravity-acp"];
+    const record = readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["codex-acp"];
     expect(record?.installations).toEqual({
       native: {
         version: "1.0.0",
@@ -2019,8 +2130,7 @@ describe("ACP registry install layout repair", () => {
       }),
     ).resolves.toBe(true);
 
-    const record =
-      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["antigravity-acp"];
+    const record = readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["codex-acp"];
     expect(record?.installations?.native?.layoutVersion).toBe(2);
     expect(record?.installations?.wsl?.Ubuntu?.layoutVersion).toBeUndefined();
 
@@ -2032,8 +2142,8 @@ describe("ACP registry install layout repair", () => {
       }),
     ).resolves.toBe(true);
     expect(
-      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["antigravity-acp"]
-        ?.installations?.wsl?.Ubuntu?.layoutVersion,
+      readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents["codex-acp"]?.installations
+        ?.wsl?.Ubuntu?.layoutVersion,
     ).toBe(2);
   });
 

@@ -23,7 +23,7 @@ const NOW = 1_700_000_000_000;
 
 /**
  * Stub the supervisor-local collectors so unit tests never touch disk or spawn a
- * process (opencode reads SQLite, antigravity probes a language server). Each
+ * process (opencode reads SQLite, antigravity invokes `agy -p /usage`). Each
  * returns auth-missing.
  */
 function stubLocalCollectors(): LocalUsageCollector[] {

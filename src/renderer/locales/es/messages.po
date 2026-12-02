@@ -443,14 +443,18 @@ msgid "{0} updated to v{latestRegistryVersion}."
 msgstr "{0} actualizado a v{latestRegistryVersion}."
 
 #. placeholder {0}: agent.label
+#. placeholder {0}: agentStatus.label
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated to v{newVersion}."
 msgstr "{0} actualizado a v{newVersion}."
 
 #. placeholder {0}: agent.label
+#. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0} actualizado."
@@ -1286,12 +1290,10 @@ msgstr "ACP"
 msgid "ACP Agents"
 msgstr "Agentes ACP"
 
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "ACP installed"
 msgstr "ACP instalado"
 
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "ACP not installed"
 msgstr "ACP no instalado"
@@ -1844,10 +1846,6 @@ msgstr "Los agentes entregaron {summary} esta semana"
 msgid "Agents, skills, MCP, plugins, usage, and more"
 msgstr "Agentes, skills, MCP, plugins, uso y más"
 
-#: src/renderer/components/providers/antigravity/index.tsx
-msgid "agy CLI"
-msgstr "agy CLI"
-
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
 msgstr "Orquestador de agentes de IA: gestiona agentes de programación mediante Terminal y ACP nativo."
@@ -2129,13 +2127,14 @@ msgstr "Responde todas las preguntas para enviar"
 msgid "Answer this question to continue"
 msgstr "Responde esta pregunta para continuar"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/antigravity/manifest.ts
 msgid "Antigravity"
 msgstr "Antigravity"
 
 #: src/renderer/components/providers/antigravity/index.tsx
-msgid "Antigravity ACP"
-msgstr "Antigravity ACP"
+#~ msgid "Antigravity ACP"
+#~ msgstr "Antigravity ACP"
 
 #: src/renderer/components/common/EffortContextMenu/ContextSizeReloadPopover.tsx
 msgid "Any subagents still running when the session reloads will be stopped."
@@ -8244,8 +8243,8 @@ msgid "Finishing…"
 msgstr "Finalizando…"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Antigravity integration using the agy terminal CLI and Google's official ACP Chat runtime."
-msgstr "Integración de primera clase de Antigravity mediante la CLI de terminal agy y el runtime oficial de ACP Chat de Google."
+msgid "First-class Antigravity integration with terminal and built-in ACP Chat runtimes."
+msgstr "Integración de primera clase de Antigravity con entornos de ejecución de terminal y ACP Chat integrado."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Claude Code integration using Poracode's native SDK runtime."
@@ -8436,8 +8435,8 @@ msgid "Food & drink"
 msgstr "Comida y bebida"
 
 #: src/renderer/components/providers/antigravity/index.tsx
-msgid "For GUI chats, install Antigravity ACP."
-msgstr "Para los chats con interfaz gráfica, instala Antigravity ACP."
+#~ msgid "For GUI chats, install Antigravity ACP."
+#~ msgstr "Para los chats con interfaz gráfica, instala Antigravity ACP."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Force Delete"
@@ -9737,8 +9736,8 @@ msgstr "Instalar {badge}"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-msgid "Install ACP"
-msgstr "Instalar ACP"
+#~ msgid "Install ACP"
+#~ msgstr "Instalar ACP"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "Install ACP + SDK"
@@ -9749,8 +9748,8 @@ msgid "Install ACP + SDK in {environment}"
 msgstr "Instalar ACP + SDK en {environment}"
 
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-msgid "Install ACP in {environment}"
-msgstr "Instalar ACP en {environment}"
+#~ msgid "Install ACP in {environment}"
+#~ msgstr "Instalar ACP en {environment}"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Install agents from the ACP registry"
@@ -21578,6 +21577,7 @@ msgstr "No se pueden actualizar los hooks de {0}."
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "No se puede actualizar {0}: {1}"
 
@@ -21592,6 +21592,7 @@ msgstr "No se puede actualizar {0}: {detailText}"
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to update {0}."
 msgstr "No se puede actualizar {0}."
@@ -21890,6 +21891,7 @@ msgstr "Actualizado con 1 host."
 msgid "update"
 msgstr "actualización"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
@@ -21928,6 +21930,10 @@ msgstr "Actualiza {label} para mover hilos entre máquinas."
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Update all ({outdatedCount})"
 msgstr "Actualizar todo ({outdatedCount})"
+
+#: src/renderer/components/providers/antigravity/index.tsx
+msgid "Update Antigravity to {minVersion} or newer to use GUI chats."
+msgstr "Actualiza Antigravity a {minVersion} o una versión posterior para usar los chats con interfaz gráfica."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
@@ -21975,6 +21981,10 @@ msgstr "Actualiza Poracode en tu escritorio para usar el reenvío de puertos."
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Update Poracode to use browser chats."
 msgstr "Actualiza Poracode para usar los chats del navegador."
+
+#: src/renderer/components/providers/antigravity/index.tsx
+msgid "Update required"
+msgstr "Actualización necesaria"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "Update SDK"
@@ -22048,6 +22058,7 @@ msgstr "Actualizado {0}"
 msgid "Updated {formattedUpdatedAt}"
 msgstr "Actualizado {formattedUpdatedAt}"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx

@@ -217,7 +217,6 @@ describe("readAntigravityCliUsage", () => {
       "missing remaining fraction",
       reportWith({ groups: [{ buckets: [bucket({ remaining_fraction: undefined })] }] }),
     ],
-    ["zero reset", reportWith({ groups: [{ buckets: [bucket({ reset_time: 0 })] }] })],
     [
       "invalid reset",
       reportWith({ groups: [{ buckets: [bucket({ reset_time: "not-a-date" })] }] }),
@@ -233,6 +232,58 @@ describe("readAntigravityCliUsage", () => {
       readAntigravityCliUsage(EXE, POSIX, NOW, { runCommand: run }),
     ).resolves.toBeUndefined();
     expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves full measured buckets when the vendor uses epoch zero as no-reset sentinel", async () => {
+    const run = runner();
+    run.mockResolvedValueOnce(version()).mockResolvedValueOnce(
+      report(
+        reportWith({
+          groups: [
+            {
+              name: "Claude and GPT models",
+              buckets: [
+                bucket({
+                  id: "3p-weekly",
+                  remaining_fraction: 1,
+                  reset_time: "1970-01-01T00:00:00Z",
+                }),
+                bucket({
+                  id: "3p-5h",
+                  name: "Five Hour Limit Remaining",
+                  window: "5h",
+                  remaining_fraction: 1,
+                  reset_time: 0,
+                }),
+              ],
+            },
+          ],
+        }),
+      ),
+    );
+
+    const snapshot = await readAntigravityCliUsage(EXE, POSIX, NOW, { runCommand: run });
+
+    expect(
+      snapshot?.windows.map((window) => [window.id, window.usedPercent, window.resetsAt]),
+    ).toEqual([
+      ["antigravity:claude:session-5h", 0, undefined],
+      ["antigravity:claude:weekly", 0, undefined],
+    ]);
+  });
+
+  it("rejects negative and unparseable resets as malformed", async () => {
+    for (const reset of [-1, "-1", "not-a-date"]) {
+      const run = runner();
+      run
+        .mockResolvedValueOnce(version())
+        .mockResolvedValueOnce(
+          report(reportWith({ groups: [{ buckets: [bucket({ reset_time: reset })] }] })),
+        );
+      await expect(
+        readAntigravityCliUsage(EXE, POSIX, NOW, { runCommand: run }),
+      ).resolves.toBeUndefined();
+    }
   });
 
   it("accepts measured buckets without an optional id when cadence is known", async () => {

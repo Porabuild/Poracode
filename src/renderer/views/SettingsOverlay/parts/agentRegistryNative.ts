@@ -229,8 +229,8 @@ export interface NativeAgentRegistryEntry {
   ownsInstallRows?: boolean;
   /**
    * Resolve the provider's signed-in account when it isn't part of the
-   * detected status (e.g. Antigravity's credential sits in the OS keyring
-   * behind its language server). Called when the agent's settings page opens;
+   * detected status (for example, when credentials sit in the OS keyring).
+   * Called when the agent's settings page opens;
    * resolving `undefined` hides the account line.
    */
   accountResolver?: (
@@ -446,13 +446,12 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
   },
   {
     id: "antigravity",
-    acpRegistryAliases: [{ id: "antigravity-acp", nativeSupport: true }],
-    description: msg`First-class Antigravity integration using the agy terminal CLI and Google's official ACP Chat runtime.`,
+    description: msg`First-class Antigravity integration with terminal and built-in ACP Chat runtimes.`,
     docsUrl: "https://antigravity.google/docs/ide/extensions/zed/",
     installCommand: antigravityCliInstallCommand,
     runtimeSlots: antigravityRuntimeSlots,
-    // Antigravity's signed-in account lives behind its language server (the
-    // credential sits in the OS keyring), so it isn't in the detected status.
+    // Antigravity account metadata is limited to what supported CLI/ACP
+    // detection reports; the credential itself stays in the OS keyring.
     accountResolver: (wslDistros, host = LOCAL_AGENT_MANAGEMENT_HOST) =>
       host
         .resolveAgentAccount({ agentKind: "antigravity", wslDistros })

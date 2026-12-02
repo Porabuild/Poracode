@@ -61,6 +61,7 @@ import {
 import { readSessionFileText, resolveWslHomeDirectoryAsync, statSessionPaths } from "../base";
 import {
   asRecord,
+  hasInvokeSubagentArray,
   mapChildTranscriptToolCall,
   parseCreatedSubagents,
   parseInvokeSubagentSpecs,
@@ -173,6 +174,8 @@ interface RunCommandPlan {
 const SYSTEM_MESSAGE_SENDER_RE =
   /<SYSTEM_MESSAGE>\s*\[Message\]\s+timestamp=\S+\s+sender=([^\s/]+)\s+priority=\S+\s+content=([\s\S]*?)\s*<\/SYSTEM_MESSAGE>/g;
 const ACTIVE_SUBAGENTS_JSON_RE = /You have \d+ active subagent\(s\):\s*(\[[\s\S]*?\])/;
+/** Line-anchored header emitted by agy 1.5.18+ when a `GENERIC` step records subagent creation. */
+const CREATED_SUBAGENTS_HEADER_RE = /^Created the following subagents?:/m;
 
 interface ParentPlannerToolCall {
   key: string;
@@ -267,8 +270,22 @@ export function antigravityRunningTitleFor(name: string): string {
   return `Running ${name}`;
 }
 
+/** `agy` 1.5.18+ titles generic tool calls `Run <tool name>` (without a trailing `?`). */
+export function antigravityRunTitleFor(name: string): string {
+  return `Run ${name}`;
+}
+
 /** Title the server gives `invoke_subagent` while it waits for the client's approval. */
 export const ANTIGRAVITY_PENDING_LAUNCH_TITLE = "Run invoke_subagent?";
+
+function isInvokeSubagentTitle(title: string | null | undefined): boolean {
+  return (
+    title === ANTIGRAVITY_PENDING_LAUNCH_TITLE ||
+    title === antigravityRunTitleFor("invoke_subagent") ||
+    title === antigravityRunningTitleFor("invoke_subagent") ||
+    title === "invoke_subagent"
+  );
+}
 
 interface InvokeSubagentLaunch {
   toolCallId: string;
@@ -280,9 +297,11 @@ interface InvokeSubagentLaunch {
 /**
  * An `invoke_subagent` launch as the wire announces it. Auto-approved, the
  * server opens it as a running `tool_call` titled `Running invoke_subagent`
- * with empty `rawInput`. When the launch itself needs approval it first opens a
- * pending `tool_call` titled `Run invoke_subagent?` whose `rawInput` carries the
- * `Subagents` spec, and advances the same id once the client approves.
+ * (1.4.1–1.5.2, empty `rawInput`) or `Run invoke_subagent` (1.5.18+, carrying
+ * either a `Subagents` array or a flat single-subagent spec `{ Prompt, Role,
+ * TypeName }`). When the launch itself needs approval it first opens a pending
+ * `tool_call` titled `Run invoke_subagent?` whose `rawInput` carries the spec,
+ * and advances the same id once the client approves.
  */
 function readInvokeSubagentLaunch(
   update: SessionNotification["update"],
@@ -293,14 +312,17 @@ function readInvokeSubagentLaunch(
   }
   if (update.kind != null && update.kind !== "other") return undefined;
   const record = asRecord(update.rawInput);
-  const specs = record ? parseInvokeSubagentSpecs(record) : [];
   const knownPending = pendingLaunches?.has(update.toolCallId) === true;
-  if (
-    specs.length === 0 &&
-    !knownPending &&
-    update.title !== ANTIGRAVITY_PENDING_LAUNCH_TITLE &&
-    update.title !== antigravityRunningTitleFor("invoke_subagent")
-  ) {
+  const titleMatches = isInvokeSubagentTitle(update.title);
+  const hasArraySpecs = record ? hasInvokeSubagentArray(record) : false;
+  // Flat single-subagent specs (`{ Prompt, Role, TypeName }`) are only parsed
+  // when the wire title or a tracked pending launch identifies `invoke_subagent`,
+  // so an unrelated generic tool carrying `type`/`prompt` fields is never intercepted.
+  const specs =
+    record && (hasArraySpecs || knownPending || titleMatches)
+      ? parseInvokeSubagentSpecs(record)
+      : [];
+  if (specs.length === 0 && !knownPending && !titleMatches) {
     return undefined;
   }
   return { toolCallId: update.toolCallId, status: update.status ?? undefined, specs };
@@ -344,7 +366,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
   /** Session-confirmed start of the current prompt turn. */
   private currentTurnStartedAt: number | undefined;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private pollInFlight = false;
+  private pollPromise: Promise<void> | null = null;
   /** Set when the agent's turn ended with subagent reports still pending. */
   private turnEndedAt: number | undefined;
   /** Last time a tracked transcript produced a new completed step. */
@@ -461,11 +483,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
   private rememberSettledChildExecute(toolCallId: string, state: "sealed" | "passthrough"): void {
     this.settledChildExecuteTombstones.delete(toolCallId);
     this.settledChildExecuteTombstones.set(toolCallId, state);
-    while (this.settledChildExecuteTombstones.size > MAX_SETTLED_CHILD_EXECUTE_TOMBSTONES) {
-      const oldest = this.settledChildExecuteTombstones.keys().next().value;
-      if (oldest === undefined) break;
-      this.settledChildExecuteTombstones.delete(oldest);
-    }
+    trimMapToLimit(this.settledChildExecuteTombstones, MAX_SETTLED_CHILD_EXECUTE_TOMBSTONES);
   }
 
   /**
@@ -610,11 +628,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         cwd: call.cwd,
         receivedAt: call.receivedAt,
       });
-      while (this.fallbackChildExecuteIdentities.size > MAX_FALLBACK_CHILD_EXECUTE_IDENTITIES) {
-        const oldest = this.fallbackChildExecuteIdentities.keys().next().value;
-        if (oldest === undefined) break;
-        this.fallbackChildExecuteIdentities.delete(oldest);
-      }
+      trimMapToLimit(this.fallbackChildExecuteIdentities, MAX_FALLBACK_CHILD_EXECUTE_IDENTITIES);
     }
     this.suppressPlansForBufferedExecute(call);
     this.bufferedChildExecutes.delete(call.toolCallId);
@@ -685,15 +699,18 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     this.pendingLaunches.clear();
     if (state === "completed") {
       this.turnTerminalState = undefined;
-      if (!this.hasActiveSubagents()) {
+      if (!this.hasActiveSubagents() && this.resolvingCount === 0) {
         this.settleBufferedChildExecutes();
         return;
       }
       // Reports genuinely arrive after end_turn when agy answers without
-      // waiting for children, so keep polling; the inactivity bound in
-      // pollOnce settles cards whose reports never come.
+      // waiting for children, and a candidate resolution may still be in
+      // flight; latch turnEndedAt so the inactivity bound in pollOnce settles
+      // cards whose reports never come.
       this.turnEndedAt = Date.now();
-      this.ensurePolling();
+      if (this.hasActiveSubagents()) {
+        this.ensurePolling();
+      }
       return;
     }
     // Latch the terminal state even with nothing tracked yet: a candidate
@@ -705,6 +722,9 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
 
   /** Trigger an immediate transcript poll (exported for deterministic tests). */
   async flush(): Promise<void> {
+    if (this.pollPromise) {
+      await this.pollPromise;
+    }
     await this.pollOnce();
   }
 
@@ -759,13 +779,21 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         await this.resolveApprovedLaunch(notification);
         return;
       }
-      if (launch?.specs.length && notification.update.sessionUpdate === "tool_call") {
+      if (
+        launch?.specs.length &&
+        notification.update.sessionUpdate === "tool_call" &&
+        launch.status !== "failed"
+      ) {
         // Auto-approved with the spec on the wire: no transcript lookup needed.
         this.launchSubagents(
           launch.toolCallId,
           notification.update.title ?? undefined,
           launch.specs,
         );
+        if (this.turnTerminalState) {
+          this.settleUncompletedSubagents(this.turnTerminalState);
+          return;
+        }
         await this.pollOnceQuietly();
         this.ensurePolling();
         return;
@@ -806,7 +834,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     const toolCallId = update.toolCallId;
     const wireSpecs = this.pendingLaunches.get(toolCallId) ?? [];
     this.pendingLaunches.delete(toolCallId);
-    if (update.status !== "in_progress") {
+    if (update.status !== "in_progress" && update.status !== "completed") {
       // Denied or failed before it ran: nothing to track.
       this.ingest(notification);
       return;
@@ -937,7 +965,8 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       (call) =>
         call.expectedTitle === title ||
         call.name === title ||
-        title === antigravityRunningTitleFor(call.name),
+        title === antigravityRunningTitleFor(call.name) ||
+        title === antigravityRunTitleFor(call.name),
     );
   }
 
@@ -1089,11 +1118,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         if (plan.state === "staged") continue;
         this.runCommandPlans.delete(key);
       }
-      while (this.runCommandPlans.size > MAX_RUN_COMMAND_PLANS) {
-        const oldest = this.runCommandPlans.keys().next().value;
-        if (oldest === undefined) break;
-        this.runCommandPlans.delete(oldest);
-      }
+      trimMapToLimit(this.runCommandPlans, MAX_RUN_COMMAND_PLANS);
     }
   }
 
@@ -1428,12 +1453,17 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     if (!entry.completed) this.emitProgressUpdate(entry);
   }
 
-  private countRunCommandPlan(entry: TrackedAntigravitySubagent, plan: RunCommandPlan): void {
-    if (plan.counted) return;
+  private countRunCommandPlan(
+    entry: TrackedAntigravitySubagent,
+    plan: RunCommandPlan,
+    description?: string,
+  ): boolean {
+    if (plan.counted) return false;
     plan.counted = true;
     entry.stepCount += 1;
     entry.lastToolName = plan.toolCall.name;
-    entry.lastDescription = mapChildTranscriptToolCall(plan.toolCall).description;
+    entry.lastDescription = description ?? mapChildTranscriptToolCall(plan.toolCall).description;
+    return true;
   }
 
   /**
@@ -1480,23 +1510,22 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
   }
 
   private async pollOnce(): Promise<void> {
-    if (this.disposed || this.pollInFlight || !this.sessionId) return;
-    this.pollInFlight = true;
+    if (this.disposed || this.pollPromise || !this.sessionId) return;
     const pollEpoch = this.turnEpoch;
-    try {
+    const run = (async () => {
       const brainRoot = await this.resolveBrainRoot();
       if (!brainRoot) return;
       const sessionBrainDir = appendBrainPath(brainRoot, this.sessionId);
       const parentSteps = await this.readTranscriptSteps(sessionBrainDir);
       const pendingCompletions = new Map<string, string>();
-      const deferredReportStepIndices: number[] = [];
+      const deferredReportSteps: { stepIndex: number; senders: string[] }[] = [];
 
       let sawNewActivity = false;
       if (parentSteps) {
         sawNewActivity = this.processParentSteps(
           parentSteps,
           pendingCompletions,
-          deferredReportStepIndices,
+          deferredReportSteps,
         );
       }
 
@@ -1513,8 +1542,14 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       // A poll that spanned a prompt turn change must not match or close rows
       // against the previous turn's snapshot.
       if (this.disposed || this.turnEpoch !== pollEpoch) return;
-      for (const stepIndex of deferredReportStepIndices) {
-        this.seenParentStepIndices.add(stepIndex);
+      const awaitingBinding = this.resolvingCount > 0 || this.unassignedSubagents.length > 0;
+      for (const report of deferredReportSteps) {
+        const hasUnboundSender =
+          awaitingBinding &&
+          report.senders.some((sender) => !this.subagentsByConversationId.has(sender));
+        if (!hasUnboundSender) {
+          this.seenParentStepIndices.add(report.stepIndex);
+        }
       }
       this.refreshRunCommandPlans(childStepsByCard);
       this.resolveBufferedChildExecutes(parentSteps, childStepsByCard);
@@ -1522,7 +1557,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
 
       for (const entry of this.trackedSubagents.values()) {
         if (entry.completed || !entry.conversationId) continue;
-        const childActivity = await this.syncChildTranscript(
+        const childActivity = this.syncChildTranscript(
           entry,
           childStepsByCard.get(entry.toolCallId),
         );
@@ -1553,8 +1588,14 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         this.settleBufferedChildExecutes();
         this.stopPolling();
       }
+    })();
+    this.pollPromise = run;
+    try {
+      await run;
     } finally {
-      this.pollInFlight = false;
+      if (this.pollPromise === run) {
+        this.pollPromise = null;
+      }
     }
   }
 
@@ -1562,7 +1603,7 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
   private processParentSteps(
     steps: readonly TranscriptStep[],
     pendingCompletions: Map<string, string>,
-    deferredReportStepIndices: number[],
+    deferredReportSteps: { stepIndex: number; senders: string[] }[],
   ): boolean {
     const sorted = [...steps].sort((a, b) => a.step_index - b.step_index);
     let sawNew = false;
@@ -1570,13 +1611,30 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       if (step.status && step.status !== "DONE") continue;
       if (this.seenParentStepIndices.has(step.step_index)) continue;
 
-      if (step.type === "INVOKE_SUBAGENT" && typeof step.content === "string") {
-        this.seenParentStepIndices.add(step.step_index);
-        sawNew = true;
-        for (const created of parseCreatedSubagents(step.content)) {
-          this.bindConversationId(created.conversationId, created.logAbsoluteUri);
+      if (
+        typeof step.content === "string" &&
+        (step.type === "INVOKE_SUBAGENT" ||
+          (step.type === "GENERIC" && CREATED_SUBAGENTS_HEADER_RE.test(step.content)))
+      ) {
+        const created = parseCreatedSubagents(step.content);
+        if (created.length > 0) {
+          let allBound = true;
+          for (const item of created) {
+            if (!this.bindConversationId(item.conversationId, item.logAbsoluteUri)) {
+              allBound = false;
+            }
+          }
+          if (allBound) {
+            this.seenParentStepIndices.add(step.step_index);
+            sawNew = true;
+          }
+          continue;
         }
-        continue;
+        if (step.type === "INVOKE_SUBAGENT") {
+          this.seenParentStepIndices.add(step.step_index);
+          sawNew = true;
+          continue;
+        }
       }
 
       if (step.type === "GENERIC" && typeof step.content === "string") {
@@ -1590,27 +1648,30 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
       }
 
       if (step.type === "SYSTEM_MESSAGE" && typeof step.content === "string") {
-        // Commit this report only after the poll epoch fence: a turn change
-        // while child reads are in flight must re-deliver it next poll.
-        deferredReportStepIndices.push(step.step_index);
+        // Commit this report only after the poll epoch fence and once every
+        // sender can be matched (not while a sibling launch is still resolving).
+        const senders: string[] = [];
         sawNew = true;
         for (const match of step.content.matchAll(SYSTEM_MESSAGE_SENDER_RE)) {
           const sender = match[1]?.trim();
           const messageContent = match[2]?.trim() ?? "";
           if (sender) {
+            senders.push(sender);
             pendingCompletions.set(sender, messageContent);
           }
         }
+        deferredReportSteps.push({ stepIndex: step.step_index, senders });
       }
     }
     return sawNew;
   }
 
-  private bindConversationId(conversationId: string, logAbsoluteUri?: string): void {
-    if (this.subagentsByConversationId.has(conversationId)) return;
+  private bindConversationId(conversationId: string, logAbsoluteUri?: string): boolean {
+    if (this.subagentsByConversationId.has(conversationId)) return true;
     const next = this.takeUnassignedSubagent();
-    if (!next) return;
+    if (!next) return false;
     this.registerConversationId(next, conversationId, logAbsoluteUri);
+    return true;
   }
 
   private applyManageSubagentsList(rawJson: string): void {
@@ -1657,10 +1718,10 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
   }
 
   /** Returns true when any previously unseen child step was processed. */
-  private async syncChildTranscript(
+  private syncChildTranscript(
     entry: TrackedAntigravitySubagent,
     steps: TranscriptStep[] | undefined,
-  ): Promise<boolean> {
+  ): boolean {
     if (!entry.conversationId) return false;
     if (!steps || steps.length === 0) return false;
     const conversationId = entry.conversationId;
@@ -1721,28 +1782,12 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
             );
             if (plan) {
               if (plan.state !== "staged" || this.shouldDeferRunCommandPlan(plan)) {
-                this.countRunCommandPlan(entry, plan);
+                if (this.countRunCommandPlan(entry, plan, mapped.description)) {
+                  progressDirty = true;
+                }
                 continue;
               }
-              plan.state = "emitted";
-              this.countRunCommandPlan(entry, plan);
-              const mappedRun = mapChildTranscriptToolCall(tc);
-              this.ingest({
-                sessionId: this.sessionId,
-                update: {
-                  sessionUpdate: "tool_call",
-                  toolCallId: childToolCallId,
-                  title: mappedRun.title,
-                  kind: mappedRun.kind,
-                  status: "completed",
-                  rawInput: mappedRun.rawInput,
-                  ...(mappedRun.locations ? { locations: mappedRun.locations } : {}),
-                  _meta: {
-                    [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: entry.toolCallId,
-                    [PORACODE_ACP_DETACHED_SUBAGENT_ACTIVITY_META_KEY]: entry.toolCallId,
-                  },
-                },
-              });
+              this.emitRunCommandPlan(entry, plan);
               progressDirty = true;
               continue;
             }
@@ -1880,9 +1925,20 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
         this.location.kind === "wsl"
           ? resolveWslHomeDirectoryAsync(this.location.distro)
           : Promise.resolve(homedir());
-      this.brainRootPromise = homePromise.then((home) =>
-        home ? appendBrainPath(home, ...ANTIGRAVITY_BRAIN_SUBDIR) : undefined,
+      const pending = homePromise.then(
+        (home) => {
+          if (!home) {
+            if (this.brainRootPromise === pending) this.brainRootPromise = null;
+            return undefined;
+          }
+          return appendBrainPath(home, ...ANTIGRAVITY_BRAIN_SUBDIR);
+        },
+        () => {
+          if (this.brainRootPromise === pending) this.brainRootPromise = null;
+          return undefined;
+        },
       );
+      this.brainRootPromise = pending;
     }
     return this.brainRootPromise;
   }
@@ -1911,7 +1967,10 @@ export class AntigravitySubagentBridge implements AcpExternalSessionUpdateSource
     let filePath = uri;
     if (uri.startsWith("file://")) {
       try {
-        filePath = fileURLToPath(uri);
+        filePath = fileURLToPath(
+          uri,
+          this.location.kind === "wsl" ? { windows: false } : undefined,
+        );
       } catch {
         return undefined;
       }
@@ -1997,6 +2056,7 @@ function withTopLevelMeta(notification: SessionNotification): SessionNotificatio
  */
 const NON_GENERIC_TOOL_NAMES = new Set([
   "view_file",
+  "read_file",
   "client_view_file",
   "list_dir",
   "view_file_outline",
@@ -2026,6 +2086,14 @@ function readToolCallId(update: SessionNotification["update"]): string | undefin
   return update.toolCallId;
 }
 
+function trimMapToLimit<K, V>(map: Map<K, V>, limit: number): void {
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 function readWireExecuteIdentity(update: SessionNotification["update"]): {
   command?: string;
   cwd?: string;
@@ -2035,14 +2103,8 @@ function readWireExecuteIdentity(update: SessionNotification["update"]): {
   }
   const raw = asRecord(update.rawInput) ?? asRecord(update.rawOutput);
   if (!raw) return {};
-  const command =
-    readNonEmptyString(raw, "CommandLine") ??
-    readNonEmptyString(raw, "command_line") ??
-    readNonEmptyString(raw, "command");
-  const cwd =
-    readNonEmptyString(raw, "Cwd") ??
-    readNonEmptyString(raw, "working_dir") ??
-    readNonEmptyString(raw, "cwd");
+  const command = readRunCommandText(raw);
+  const cwd = readRunCommandCwd(raw);
   return {
     ...(command ? { command } : {}),
     ...(cwd ? { cwd } : {}),

@@ -140,8 +140,8 @@ export function builtInUsageProviderDescriptors(): UsageProviderDescriptor[] {
  * Most providers are HTTP collectors registered in `registry.ts`. Several are
  * collected supervisor-side because they need process / SQLite access the pure
  * HTTP registry can't do — they have a descriptor here but no package collector:
- * `antigravity` reads signed-in CLI/ACP quota or its already-running local
- * language server, while `opencode` needs the supervisor to read the CLI's
+ * `antigravity` reads the signed-in CLI's `/usage` report, while `opencode`
+ * needs the supervisor to read the CLI's
  * local `auth.json` Go key
  * (direct `/zen/go/v1/usage` endpoint) plus the opencode.ai cookie session for
  * the Zen balance. Go quota meters come from

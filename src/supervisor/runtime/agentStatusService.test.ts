@@ -347,7 +347,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
           wsl: [],
         }),
       );
-      expect(STATUS_CACHE_VERSION).toBe(84);
+      expect(STATUS_CACHE_VERSION).toBe(86);
       expect(service.getCachedCapabilities("codex")).toBeUndefined();
     },
   );

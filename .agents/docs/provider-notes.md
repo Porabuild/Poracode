@@ -17,26 +17,37 @@ every provider are in [Agent Adapter Rules](agent-adapters.md).
 
 ## Antigravity
 
-One built-in agent and one registry card with two managed runtime
-prerequisites: `agy` backs Terminal, and the official `antigravity-acp`
-registry artifact backs Chat. Install reconciles whichever prerequisite is
-missing; the registry alias is not exposed as a second provider (a
-pre-adoption `installKind: "generic"` install keeps its own registry card so it
-stays updatable and removable).
-
-When detection finds the CLI in an environment where the artifact is missing,
-the supervisor installs it there in the background (once per environment per
-session). Removing the artifact records an opt-out in
-`acpRegistryAutoInstallOptOuts`, so a deliberate removal is never undone; the
-next explicit install clears it. Composer, registry-card, and provider-settings
-update surfaces compare both installed versions with their independent latest
-sources, and one action updates whichever runtimes are stale.
+One built-in agent whose two presentations both come from the `agy` CLI:
+Terminal is the CLI itself, and Chat is the built-in `agy acp` server,
+requiring agy 1.5.4 or newer (older CLIs must upgrade; there is no fallback).
+The separate `antigravity-acp` registry artifact is retired: installation is
+refused, the artifact never appears in registry listings, stale instances never
+instantiate a generic provider, and the settings migration drops its install
+record, registration, and opt-out entries while rewriting every legacy
+`acp-generic:antigravity-acp` kind key to first-class `antigravity`. Existing
+conversations survive the retirement untouched because Chat launches
+`agy acp --app-data-dir antigravity-acp`, intentionally keeping the shared
+conversation/brain root instead of polluting interactive CLI history; registry
+1.5.2 and built-in 1.5.x read each other's sessions in both directions. Usage
+quota comes only from `agy -p /usage` (the built-in server has no `/usage`
+slash command), so native Windows — where the CLI lane stays suppressed to
+avoid a stray browser auth popup — has no quota read.
 
 Antigravity's background-task text and held-prompt handling are the worked
-example in [Provider Isolation](agent-adapters.md#worked-example). The server
-was last qualified against `agy_acp_server` 1.5.2 on a recorded wire and
-transcripts (2026-11-25; 1.4.1-1.5.0 share the shape). It is never pinned: the
-registry artifact installs whatever the public ACP registry publishes.
+example in [Provider Isolation](agent-adapters.md#worked-example). The harness
+behavior below was first qualified against the retired registry artifact
+(`agy_acp_server` 1.5.2, recorded wire and transcripts 2026-11-25); the built-in
+`agy acp` server shares the same harness family and was re-verified live on
+1.5.18 for sessions, modes, steering, cancel, images, questions, and MCP. On
+2026-12-01, `agy` 1.5.21 was audited across the 1.5.0–1.5.21 changelog and
+live-probed read-only (`models`, `--help`, `acp --help`, `-p /usage --output-format json`,
+and `agy acp` `initialize`/`session/new` handshake): Poracode supports `--mode auto`
+in CLI argv/capabilities/status-line sync, `XHigh`/`Max` efforts and official
+two-column model display labels (`Orchestrator (Neon/Carbon/Argon)`), user-global
+`~/.agents/skills` (added in 1.5.16, lower precedence than `~/.gemini/config/skills`),
+and WSL `.db` conversation discovery. Live multi-turn prompts and steering were
+not re-run on 1.5.21 (last live-verified on 1.5.18). The runtime is never pinned:
+it is whatever `agy` version the user has installed.
 
 **Turn hold.** `agy_acp_server` keeps `session/prompt` open until every
 background task exits. From 1.4.1 its only stderr boundary
@@ -52,18 +63,23 @@ bring the line back: debug output logs request headers including an API key,
 and about 380 KB per process start.
 
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
-v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.2, and the
+v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
 shared client does not advertise `clientCapabilities.subagents`. Antigravity's
 own launches (`invoke_subagent` and `browser_subagent`) are bridged in
 `src/supervisor/agents/antigravity/acpSubagents.ts`. The wire carries the launch
-as a `tool_call` titled `Running invoke_subagent` with empty `rawInput`, closes
-it within milliseconds with a receipt, and forwards the child's tool calls on
-the parent session untagged; ids are `<conversationId>:<stepIndex>`. The specs,
-the child's text and its report are never on the wire, so the adapter tails
+as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
+or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
+single-subagent `{ Prompt, Role, TypeName }` spec), closes it within
+milliseconds with a receipt, and forwards the child's tool calls on the parent
+session untagged; ids are `<conversationId>:<stepIndex>`. In 1.5.18+, the parent
+transcript records the creation receipt as a `GENERIC` step containing a
+line-anchored `Created the following subagent:` JSON block rather than an
+`INVOKE_SUBAGENT` step, and child reads use `read_file` with `{ Path }`. Because
+the child's text and report are never on the wire, the adapter tails
 `~/.gemini/antigravity-acp/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`
 through `AcpExternalSessionUpdateSource` and `AcpSubagentCoordinator`.
-Interception requires a fresh planner call whose `toolSummary`, `toolAction` or
-name equals the wire title, or whose name matches its `Running <name>` form
+Interception requires a fresh planner call whose `toolSummary`, `toolAction`, or
+name equals the wire title, or whose name matches `Running <name>` / `Run <name>`
 (never a positional or stale match), and the receipt and the wire rows of a
 tracked child are dropped so they do not render as top-level duplicates. When
 the launch itself needs approval, the server first announces it as a pending
@@ -81,7 +97,7 @@ parses did not appear in 39 real 1.5.2 sessions, so that parser and the
 `WaitMsBeforeAsync` launch marker are inert there (not yet reworked).
 
 **Settings.** Over ACP the server exposes exactly three session config options
-(`model`, `thinking_level`, `mode`), which the composer renders dynamically. It
+(`model`, `thought_level`, `mode`), which the composer renders dynamically. It
 also accepts a per-session built-in tool filter and system prompt under
 `_meta.antigravity` (`enabledTools`, `disabledTools`, `eagerMcpServers`,
 `systemPrompt`); Poracode sends none of them. The engine's `run_workflow`

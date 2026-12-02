@@ -443,14 +443,18 @@ msgid "{0} updated to v{latestRegistryVersion}."
 msgstr "{0}更新为 v{latestRegistryVersion}。"
 
 #. placeholder {0}: agent.label
+#. placeholder {0}: agentStatus.label
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated to v{newVersion}."
 msgstr "{0}更新为 v{newVersion}。"
 
 #. placeholder {0}: agent.label
+#. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0}已更新。"
@@ -1286,12 +1290,10 @@ msgstr "ACP"
 msgid "ACP Agents"
 msgstr "ACP 代理"
 
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "ACP installed"
 msgstr "ACP 已安装"
 
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "ACP not installed"
 msgstr "ACP 未安装"
@@ -1844,10 +1846,6 @@ msgstr "本周代理完成了 {summary}"
 msgid "Agents, skills, MCP, plugins, usage, and more"
 msgstr "代理、技能、MCP、插件、用量等"
 
-#: src/renderer/components/providers/antigravity/index.tsx
-msgid "agy CLI"
-msgstr "agy CLI"
-
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
 msgstr "AI 代理协调器 — 通过终端和本机 ACP 管理编码代理。"
@@ -2129,13 +2127,14 @@ msgstr "回答所有问题后才能提交"
 msgid "Answer this question to continue"
 msgstr "请回答此问题以继续"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/antigravity/manifest.ts
 msgid "Antigravity"
 msgstr "Antigravity"
 
 #: src/renderer/components/providers/antigravity/index.tsx
-msgid "Antigravity ACP"
-msgstr "Antigravity ACP"
+#~ msgid "Antigravity ACP"
+#~ msgstr "Antigravity ACP"
 
 #: src/renderer/components/common/EffortContextMenu/ContextSizeReloadPopover.tsx
 msgid "Any subagents still running when the session reloads will be stopped."
@@ -8244,8 +8243,8 @@ msgid "Finishing…"
 msgstr "正在完成…"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Antigravity integration using the agy terminal CLI and Google's official ACP Chat runtime."
-msgstr "使用 agy 终端 CLI 和 Google 官方 ACP Chat 运行时的一流 Antigravity 集成。"
+msgid "First-class Antigravity integration with terminal and built-in ACP Chat runtimes."
+msgstr "具备终端和内置 ACP Chat 运行时的一流 Antigravity 集成。"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Claude Code integration using Poracode's native SDK runtime."
@@ -8436,8 +8435,8 @@ msgid "Food & drink"
 msgstr "美食与饮品"
 
 #: src/renderer/components/providers/antigravity/index.tsx
-msgid "For GUI chats, install Antigravity ACP."
-msgstr "要使用图形界面聊天，请安装 Antigravity ACP。"
+#~ msgid "For GUI chats, install Antigravity ACP."
+#~ msgstr "要使用图形界面聊天，请安装 Antigravity ACP。"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Force Delete"
@@ -9737,8 +9736,8 @@ msgstr "安装 {badge}"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-msgid "Install ACP"
-msgstr "安装 ACP"
+#~ msgid "Install ACP"
+#~ msgstr "安装 ACP"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "Install ACP + SDK"
@@ -9749,8 +9748,8 @@ msgid "Install ACP + SDK in {environment}"
 msgstr "在 {environment} 中安装 ACP + SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-msgid "Install ACP in {environment}"
-msgstr "在 {environment} 中安装 ACP"
+#~ msgid "Install ACP in {environment}"
+#~ msgstr "在 {environment} 中安装 ACP"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Install agents from the ACP registry"
@@ -21577,6 +21576,7 @@ msgstr "无法更新{0}挂钩。"
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "无法更新{0}：{1}"
 
@@ -21591,6 +21591,7 @@ msgstr "无法更新{0}：{detailText}"
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to update {0}."
 msgstr "无法更新{0}。"
@@ -21889,6 +21890,7 @@ msgstr "已与 1 台主机保持最新。"
 msgid "update"
 msgstr "更新"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
@@ -21927,6 +21929,10 @@ msgstr "请更新 {label} 以在设备之间移动线程。"
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Update all ({outdatedCount})"
 msgstr "全部更新（{outdatedCount}）"
+
+#: src/renderer/components/providers/antigravity/index.tsx
+msgid "Update Antigravity to {minVersion} or newer to use GUI chats."
+msgstr "将 Antigravity 更新到 {minVersion} 或更高版本以使用 GUI 聊天。"
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
@@ -21974,6 +21980,10 @@ msgstr "请在桌面端更新 Poracode 以使用端口转发。"
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Update Poracode to use browser chats."
 msgstr "更新 Poracode 以使用浏览器聊天。"
+
+#: src/renderer/components/providers/antigravity/index.tsx
+msgid "Update required"
+msgstr "需要更新"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "Update SDK"
@@ -22047,6 +22057,7 @@ msgstr "更新了{0}"
 msgid "Updated {formattedUpdatedAt}"
 msgstr "更新于 {formattedUpdatedAt}"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx

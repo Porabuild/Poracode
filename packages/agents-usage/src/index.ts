@@ -155,17 +155,13 @@ export {
 } from "./collectors/qoder";
 export type { QoderUsagesResponse } from "./collectors/qoder";
 export {
-  antigravityPool,
-  antigravityPoolWindows,
   antigravityQuotaSummaryWindows,
   antigravityRingGroups,
   antigravityWindowId,
-  hasAntigravityQuotaSummaryGroups,
 } from "./collectors/antigravity";
 export type {
   AntigravityCadence,
   AntigravityGroupKey,
-  AntigravityModelQuota,
   AntigravityRingGroup,
 } from "./collectors/antigravity";
 export {

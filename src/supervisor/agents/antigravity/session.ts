@@ -85,13 +85,15 @@ async function readAntigravityConversationFilesAsync(
   if (!dir) return [];
   const entries = await listSessionDir(location, dir);
   if (!entries) return [];
-  const files = entries.filter((entry) => entry.type === "file" && entry.name.endsWith(".pb"));
+  const files = entries.filter(
+    (entry) => entry.type === "file" && CONVERSATION_FILE_RE.test(entry.name),
+  );
   const paths = files.map((file) => `${dir}/${file.name}`);
   const stats = await statSessionPaths(location, paths);
   return files.map((file) => {
     const path = `${dir}/${file.name}`;
     return {
-      id: file.name.replace(/\.pb$/, ""),
+      id: file.name.replace(CONVERSATION_FILE_RE, ""),
       path,
       mtimeMs: stats.get(path)?.mtimeMs ?? 0,
     };

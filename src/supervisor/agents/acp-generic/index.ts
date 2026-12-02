@@ -51,6 +51,8 @@ import {
   type CreateStructuredSessionInput,
 } from "../base";
 import { getAgentProbeCwd, resolveProbeSpawnCwd } from "../probeCwd";
+import type { AcpMcpCapabilities } from "../userMcp";
+import type { AcpPromptSteering } from "../acp/promptSteering";
 import { applyAcpRegistryNpxArgsOverride } from "../acpRegistryNpx";
 
 /** First-time `npx` installs can exceed the default probe budget. */
@@ -75,6 +77,12 @@ export interface AcpGenericAdapterOptions {
   kind?: string;
   label?: string;
   probeTimeoutMs?: number;
+  /**
+   * Record `modelEfforts[modelId] = []` for probed models that expose no
+   * thought-level selector, preventing them from inheriting the top-level
+   * `efforts` fallback in the composer.
+   */
+  preserveEmptyModelEfforts?: boolean;
   /** Provider-owned normalization of discovered capabilities before merging defaults. */
   normalizeProbeResult?: (result: AcpProbeResult) => AcpProbeResult;
   synthesizeApprovalPolicies?: boolean;
@@ -93,6 +101,16 @@ export interface AcpGenericAdapterOptions {
   attachSession?: (session: AcpStructuredSession, input: CreateStructuredSessionInput) => void;
   /** Provider hook identifying errors that mean the server tore down the live session. */
   isDroppedSessionError?: (error: unknown) => boolean;
+  /** MCP transports the provider has qualified even when initialize omits the capability block. */
+  assumedMcpCapabilities?: AcpMcpCapabilities;
+  /** Provider-qualified native steering for a running prompt. */
+  promptSteering?: AcpPromptSteering;
+  /** Provider-owned translation of probe metadata into account/plan status metadata. */
+  providerMetadataFromProbe?: (
+    result: AcpProbeResult,
+  ) => AgentStatus["providerMetadata"] | undefined;
+  /** True when this provider refuses `session/new` while signed out, making a successful probe authoritative. */
+  sessionProbeProvesAuthentication?: boolean;
 }
 
 export function createAcpGenericAdapter(
@@ -126,7 +144,15 @@ export function createAcpGenericAdapter(
           : isProbablyInstalled(commandConfig.binary)
         : false;
       const rawProbe = installed
-        ? await probeGenericCapabilities(ctx, cfg, instance, label, options.probeTimeoutMs)
+        ? await probeGenericCapabilities(
+            ctx,
+            cfg,
+            instance,
+            label,
+            options.probeTimeoutMs,
+            undefined,
+            options.preserveEmptyModelEfforts,
+          )
         : undefined;
       const normalizedProbe =
         rawProbe && options.normalizeProbeResult
@@ -140,11 +166,19 @@ export function createAcpGenericAdapter(
               : {}),
           }
         : undefined;
-      const authState: AuthState = resolveGenericAuthState(cfg, instance, probeResult, ctx);
+      const authState: AuthState = resolveGenericAuthState(
+        cfg,
+        instance,
+        probeResult,
+        ctx,
+        options.sessionProbeProvesAuthentication === true,
+      );
       const loginCommand = commandConfig
         ? resolveGenericLoginCommand(commandConfig, probeResult)
         : undefined;
-      const providerMetadata = resolveGenericProviderMetadata(probeResult);
+      const providerMetadata =
+        options.providerMetadataFromProbe?.(probeResult ?? {}) ??
+        resolveGenericProviderMetadata(probeResult);
       return {
         kind,
         label,
@@ -198,6 +232,10 @@ export function createAcpGenericAdapter(
           ...(options.isDroppedSessionError
             ? { isDroppedSessionError: options.isDroppedSessionError }
             : {}),
+          ...(options.assumedMcpCapabilities
+            ? { assumedMcpCapabilities: options.assumedMcpCapabilities }
+            : {}),
+          ...(options.promptSteering ? { promptSteering: options.promptSteering } : {}),
         },
       );
       if (session) {
@@ -300,6 +338,7 @@ async function probeGenericCapabilities(
   label: string,
   timeoutMs?: number,
   onFailureDetail?: (reason: string) => void,
+  preserveEmptyModelEfforts?: boolean,
 ): Promise<AcpProbeResult | undefined> {
   const location = detectProbeLocation(ctx);
   await prepareAgentLocationEnvironment(location, { signal: ctx?.signal });
@@ -318,6 +357,7 @@ async function probeGenericCapabilities(
     ...(command.env ? { env: command.env } : {}),
     label,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(preserveEmptyModelEfforts ? { preserveEmptyModelEfforts } : {}),
     ...(onFailureDetail ? { onFailureDetail } : {}),
     ...(ctx?.signal ? { signal: ctx.signal } : {}),
   });
@@ -466,6 +506,7 @@ function resolveGenericAuthState(
   instance: AgentInstanceConfig,
   probeResult: AcpProbeResult | undefined,
   ctx: AgentEnvContext | undefined,
+  sessionProbeProvesAuthentication = false,
 ): AuthState {
   if (cfg.authMode === "envVar" && cfg.authEnvVar) {
     const value = instance.environment?.[cfg.authEnvVar]?.value ?? process.env[cfg.authEnvVar];
@@ -476,9 +517,10 @@ function resolveGenericAuthState(
   }
   if (
     probeResult?.authState === "authenticated" &&
-    !probeResult.authMethods?.some(
-      (method) => isAcpTerminalAuthMethod(method) || isAcpAgentAuthMethod(method),
-    )
+    (sessionProbeProvesAuthentication ||
+      !probeResult.authMethods?.some(
+        (method) => isAcpTerminalAuthMethod(method) || isAcpAgentAuthMethod(method),
+      ))
   ) {
     return "authenticated";
   }

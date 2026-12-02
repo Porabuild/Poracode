@@ -1,7 +1,6 @@
 import type { HostPort, UsageSnapshot } from "@poracode/agents-usage";
 import type { AgentKind, AgentStatus } from "@/shared/contracts";
 import { coalesceByKey } from "@/shared/coalesce";
-import type { AgentAdapter } from "../agents/base";
 import {
   scanAntigravityUsage,
   type AntigravityUsageRuntime,
@@ -13,7 +12,7 @@ import { scanOpenCodeUsage } from "../agents/opencode/openCodeUsageScanner";
  * Providers collected supervisor-side rather than via the package's pure HTTP
  * registry, because they need process / SQLite access it can't do: `opencode`
  * reads a local SQLite store plus the opencode.ai web session, `antigravity`
- * reads signed-in CLI/ACP quota or its local language server, and `fx` runs the
+ * reads the signed-in CLI's `/usage` report, and `fx` runs the
  * CLI's `fx usage --json`.
  *
  * Modeled on the package's `UsageCollector` registry so the service stays
@@ -27,12 +26,10 @@ export interface LocalUsageCollector {
 
 export interface LocalUsageRuntime {
   status: AgentStatus;
-  adapter: AgentAdapter;
 }
 
 export interface LocalUsageCollectorsOptions {
-  getActiveAntigravityWslDistros?: () => readonly string[];
-  /** Actual detected runtime statuses/adapters; never inferred from provider ids. */
+  /** Actual detected runtime status; never inferred from provider ids. */
   getUsageRuntime?: (agentKind: AgentKind) => Promise<LocalUsageRuntime | undefined>;
 }
 
@@ -48,7 +45,7 @@ export function createLocalUsageCollectors(
       id: ANTIGRAVITY_USAGE_ID,
       collect: (nowMs, _host, signal) =>
         coalesceByKey(antigravityInFlight, ANTIGRAVITY_USAGE_ID, () =>
-          scanAntigravityUsage(nowMs, options.getActiveAntigravityWslDistros?.() ?? [], {
+          scanAntigravityUsage(nowMs, {
             ...(signal ? { signal } : {}),
             getRuntime: async (): Promise<AntigravityUsageRuntime | undefined> =>
               options.getUsageRuntime?.(ANTIGRAVITY_USAGE_ID),

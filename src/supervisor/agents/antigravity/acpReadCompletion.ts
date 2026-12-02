@@ -144,7 +144,7 @@ function completePendingRead(state: AcpMapperState, toolCallId: string): Runtime
 function readRequestedPath(rawInput: unknown, locations: unknown): string | undefined {
   if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)) {
     const input = rawInput as Record<string, unknown>;
-    const candidate = input.absolute_path ?? input.AbsolutePath;
+    const candidate = input.absolute_path ?? input.AbsolutePath ?? input.path ?? input.Path;
     if (typeof candidate === "string" && candidate.length > 0) return normalizePath(candidate);
   }
   if (Array.isArray(locations)) {

@@ -410,12 +410,10 @@ enum ModelFamilies {
     }
     // Ordinary (non-family) ladder: advertised as-is, unsorted — matching
     // `modelSelectionFor(...).reasoning.values`.
-    let scoped =
-      capabilities["modelEfforts"]?.objectValue?[config.model]?.arrayValue?
-      .compactMap(\.stringValue) ?? []
-    return scoped.isEmpty
-      ? capabilities["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? []
-      : scoped
+    if let scoped = capabilities["modelEfforts"]?.objectValue?[config.model]?.arrayValue {
+      return scoped.compactMap(\.stringValue)
+    }
+    return capabilities["efforts"]?.arrayValue?.compactMap(\.stringValue) ?? []
   }
 
   /// Whether the Fast toggle can flip for the current selection: inside a

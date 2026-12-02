@@ -8,6 +8,7 @@ import "@/renderer/components/providers/bootstrap";
 import type { ReactNode, ComponentProps } from "react";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { toast } from "@heroui/react";
+import { msg } from "@lingui/core/macro";
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -15,6 +16,7 @@ import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
 import { listClientSubmissions } from "@/renderer/state/composerDrafts/clientDraftDatabase";
 import { RemoteClientError } from "@/shared/remote/clientErrors";
 import type { AgentStatus, Project } from "@/shared/contracts";
+import { registerComposerRuntimeRequirement } from "../providers/composerRuntimeRequirement";
 import { ThreadDraftComposerArea } from "./ThreadDraftComposerArea";
 
 vi.mock("@/renderer/bridge", () => ({
@@ -115,12 +117,25 @@ beforeEach(async () => {
 
 it("preserves a new GUI draft while its provider runtime needs installation", async () => {
   const onStart = vi.fn<() => Promise<void>>();
-  const view = form(onStart, undefined, { ...agent, kind: "antigravity", authState: "missing" });
+  // No built-in provider registers a composer runtime requirement anymore
+  // (Antigravity's retired with the registry artifact), so a fixture provider
+  // carries one to cover the shared install-dock blocking path.
+  const kind = "fixture-install-required";
+  registerComposerRuntimeRequirement(kind, (status, presentation) =>
+    presentation === "gui" && status.runtimeVariants?.acp?.installed !== true
+      ? {
+          description: msg`For GUI chats, install the fixture runtime.`,
+          installLabel: msg`Install runtime`,
+          registryAgentId: "fixture-runtime",
+        }
+      : undefined,
+  );
+  const view = form(onStart, undefined, { ...agent, kind, authState: "missing" });
   await waitFor(() =>
     expect(screen.getByRole("textbox")).toHaveTextContent("Preserve this prompt"),
   );
-  expect(screen.getByText("For GUI chats, install Antigravity ACP.")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Install ACP" })).toBeEnabled();
+  expect(screen.getByText("For GUI chats, install the fixture runtime.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Install runtime" })).toBeEnabled();
   expect(screen.queryByText("Sign in required")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send fixture" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Send fixture" }));

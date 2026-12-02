@@ -720,7 +720,6 @@ export class SupervisorRuntime {
       // only for distros this machine is actively using.
       activeWslDistros: () => this.getLiveWslDistros(),
       localCollectors: createLocalUsageCollectors({
-        getActiveAntigravityWslDistros: () => this.getActiveAntigravityWslDistros(),
         getUsageRuntime: (agentKind) => this.getUsageRuntime(agentKind),
       }),
     });
@@ -975,12 +974,11 @@ export class SupervisorRuntime {
     this.settingsWriter.confirm(payload);
   }
 
-  /** Distinct WSL distros hosting a live `antigravity` session (the only
-   * locations the usage scanner needs — native scanning is host-wide). */
-  private getActiveAntigravityWslDistros(): string[] {
+  /** Distinct WSL distros hosting a live session for `agentKind`. */
+  private getActiveWslDistros(agentKind: AgentKind): string[] {
     const distros = new Set<string>();
     for (const session of this.sessions.values()) {
-      if (session.agentKind !== "antigravity" || session.ptyExited) continue;
+      if (session.agentKind !== agentKind || session.ptyExited) continue;
       if (session.projectLocation.kind === "wsl") distros.add(session.projectLocation.distro);
     }
     return [...distros];
@@ -989,23 +987,24 @@ export class SupervisorRuntime {
   /** Actual detected runtime for supervisor-local quota collectors. */
   private async getUsageRuntime(
     agentKind: AgentKind,
-  ): Promise<{ status: AgentStatus; adapter: AgentAdapter } | undefined> {
-    const adapter = this.adapters.get(agentKind);
-    if (!adapter) return undefined;
+  ): Promise<{ status: AgentStatus } | undefined> {
+    if (!this.adapters.has(agentKind)) return undefined;
     const { windows, wsl } = await this.agentStatusService.getAgentStatuses({
-      wslDistros: this.getActiveAntigravityWslDistros(),
+      wslDistros: this.getActiveWslDistros(agentKind),
     });
     const statuses = [...windows, ...wsl].filter((entry) => entry.kind === agentKind);
     const usable = statuses.find((status) => {
       const variants = Object.values(status.runtimeVariants ?? {});
       if (variants.length > 0) {
         return variants.some(
-          (variant) => variant.installed && variant.authState === "authenticated",
+          (variant) =>
+            variant.installed &&
+            (variant.authState === "authenticated" || status.acpSessionEstablished === true),
         );
       }
       return status.installed && status.authState === "authenticated";
     });
-    return usable ? { status: usable, adapter } : undefined;
+    return usable ? { status: usable } : undefined;
   }
 
   async gitRemoveWorktree(payload: GitRemoveWorktreePayload): Promise<void> {

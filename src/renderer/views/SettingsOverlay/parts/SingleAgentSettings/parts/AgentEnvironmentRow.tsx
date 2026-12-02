@@ -56,7 +56,7 @@ export function AgentInstallEnvironmentRow(props: {
 
 /**
  * A provider whose tile hosts several independently installed runtimes
- * (Antigravity's `agy` CLI plus its ACP chat artifact) reports all of them
+ * (e.g. a CLI alongside a separate chat runtime) reports all of them
  * through one environment row: one version chip, one install action for
  * whichever runtime is missing, one update action for whichever is stale.
  * Composed by the caller so the row stays presentational.
@@ -96,8 +96,8 @@ export function AgentEnvironmentRow(props: {
   includeAuthFallback: boolean;
   acpInstanceId: string | undefined;
   /**
-   * Identity resolved out-of-band (Antigravity's account lives behind its
-   * language server, not in the detected status). When present it overrides the
+   * Identity resolved out-of-band when a provider's account is not carried
+   * in the detected status. When present it overrides the
    * status's own `providerMetadata` for the summary line.
    */
   accountMetadata?: AgentProviderMetadata | undefined;

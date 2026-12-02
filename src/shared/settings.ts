@@ -1311,7 +1311,9 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
   // Every field this function rewrites has to be able to trigger it, otherwise a
   // profile whose only remnant is e.g. `providerOrder` keeps the dead kind.
   const hasLegacySettings =
-    record?.adapterKind === LEGACY_ANTIGRAVITY_ACP_KIND ||
+    record !== undefined ||
+    settings.agentInstances[ANTIGRAVITY_ACP_REGISTRY_ID] !== undefined ||
+    settings.acpRegistryAutoInstallOptOuts.includes(ANTIGRAVITY_ACP_REGISTRY_ID) ||
     [
       settings.providerConfigs,
       settings.providerModelPreferences,
@@ -1329,16 +1331,18 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
       settings.agentSelectionUsage,
       settings.crossagentSelectionUsage,
     ].some((entries) => entries.some((entry) => entry.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND)) ||
-    settings.crews.some(
-      (crew) =>
-        crew.lead.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND ||
-        crew.roles.some(
-          (role) =>
-            role.selection.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND ||
-            role.fallbacks?.some(
-              (fallback) => fallback.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND,
-            ) === true,
-        ),
+    [settings.crews, ...Object.values(settings.wslCrews)].some((crews) =>
+      crews.some(
+        (crew) =>
+          crew.lead.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND ||
+          crew.roles.some(
+            (role) =>
+              role.selection.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND ||
+              role.fallbacks?.some(
+                (fallback) => fallback.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND,
+              ) === true,
+          ),
+      ),
     ) ||
     settings.crossagentRoutingOverrides.some(
       (entry) =>
@@ -1355,6 +1359,17 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
       settings.wslTitleGenProvider,
       settings.wslConflictResolverProvider,
     ].includes(LEGACY_ANTIGRAVITY_ACP_KIND) ||
+    [
+      settings.commitGenSelection,
+      settings.titleGenSelection,
+      settings.conflictResolverSelection,
+      settings.experimentJudgeSelection,
+      settings.wslCommitGenSelection,
+      settings.wslTitleGenSelection,
+      settings.wslConflictResolverSelection,
+    ].some(
+      (selection) => selection?.selectionBinding?.owner.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND,
+    ) ||
     hasLegacyHookSupportKey(settings.agentHookSupport) ||
     Object.values(settings.machineSettings).some(
       (entry) =>
@@ -1401,17 +1416,9 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
   const uniqueStrings = (values: string[]) => [...new Set(values.map(migrateProvider))];
   // The legacy kind was the ACP chat provider on its own. Rewriting a disable
   // or crossagents pause onto "antigravity" would hide the provider's whole
-  // surface — the `agy` CLI included — so those entries are dropped and the
-  // adopted chat runtime is disabled below instead.
+  // surface — the `agy` CLI included — so those entries are dropped.
   const withoutLegacy = (values: string[]) =>
     values.filter((k) => k !== LEGACY_ANTIGRAVITY_ACP_KIND);
-  const hadLegacyChatDisable =
-    settings.disabledAgents.includes(LEGACY_ANTIGRAVITY_ACP_KIND) ||
-    settings.crossagentPausedProviders.includes(LEGACY_ANTIGRAVITY_ACP_KIND) ||
-    Object.values(settings.machineSettings).some((entry) =>
-      entry.disabledAgents?.includes(LEGACY_ANTIGRAVITY_ACP_KIND),
-    );
-  const adoptedInstance = settings.agentInstances[ANTIGRAVITY_ACP_REGISTRY_ID];
   const mergeObjects = <T extends object>(legacy: T, current: T): T => ({
     ...legacy,
     ...current,
@@ -1453,16 +1460,15 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
   const migrated: SharedSettings = hasLegacySettings
     ? {
         ...settings,
-        acpRegistryInstalledAgents: record
-          ? {
-              ...settings.acpRegistryInstalledAgents,
-              [ANTIGRAVITY_ACP_REGISTRY_ID]: {
-                ...record,
-                adapterKind: "antigravity",
-                installKind: "first-class",
-              },
-            }
-          : settings.acpRegistryInstalledAgents,
+        // The separate artifact is retired: its install record never survives
+        // the migration, regardless of whether it is still generic-keyed or
+        // was already rewritten first-class by the intermediate adoption
+        // migration. Chat is the built-in agy acp lane now.
+        acpRegistryInstalledAgents: Object.fromEntries(
+          Object.entries(settings.acpRegistryInstalledAgents).filter(
+            ([key]) => key !== ANTIGRAVITY_ACP_REGISTRY_ID,
+          ),
+        ),
         providerConfigs: moveRecordKey(
           settings.providerConfigs,
           LEGACY_ANTIGRAVITY_ACP_KIND,
@@ -1504,22 +1510,18 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
         disabledAgents: withoutLegacy(settings.disabledAgents),
         providerOrder: uniqueStrings(settings.providerOrder),
         crossagentPausedProviders: withoutLegacy(settings.crossagentPausedProviders),
-        agentInstances: adoptedInstance
-          ? {
-              ...settings.agentInstances,
-              [ANTIGRAVITY_ACP_REGISTRY_ID]: hadLegacyChatDisable
-                ? { ...adoptedInstance, enabled: false }
-                : adoptedInstance,
-            }
-          : settings.agentInstances,
-        // `enabled: false` alone cannot keep the runtime down: the supervisor
-        // auto-installs the artifact wherever the CLI is detected, and an
-        // install rebuilds the instance enabled. Record the opt-out so a
-        // removal-grade opt-out survives the adoption; an explicit install
-        // clears it again.
-        acpRegistryAutoInstallOptOuts: hadLegacyChatDisable
-          ? [...new Set([...settings.acpRegistryAutoInstallOptOuts, ANTIGRAVITY_ACP_REGISTRY_ID])]
-          : settings.acpRegistryAutoInstallOptOuts,
+        // The registration dies with the artifact: nothing may instantiate
+        // the retired server again, and Chat availability is agy detection.
+        agentInstances: Object.fromEntries(
+          Object.entries(settings.agentInstances).filter(
+            ([key]) => key !== ANTIGRAVITY_ACP_REGISTRY_ID,
+          ),
+        ),
+        // Opt-outs only mattered while the artifact could be auto-installed;
+        // with installation blocked outright the entry is dead weight.
+        acpRegistryAutoInstallOptOuts: settings.acpRegistryAutoInstallOptOuts.filter(
+          (key) => key !== ANTIGRAVITY_ACP_REGISTRY_ID,
+        ),
         agentHookSupport: migrateHookSupportKeys(settings.agentHookSupport),
         favoriteModels: settings.favoriteModels.map(migrateEntry),
         recentModels: settings.recentModels.map(migrateEntry),
@@ -1532,6 +1534,12 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
             : {}),
         })),
         crews: mapSavedCrewSelections(settings.crews, migrateCrewSelection),
+        wslCrews: Object.fromEntries(
+          Object.entries(settings.wslCrews).map(([distro, crews]) => [
+            distro,
+            mapSavedCrewSelections(crews, migrateCrewSelection),
+          ]),
+        ),
         commitGenProvider: migrateProvider(settings.commitGenProvider),
         titleGenProvider: migrateProvider(settings.titleGenProvider),
         conflictResolverProvider: migrateProvider(settings.conflictResolverProvider),
@@ -1541,6 +1549,32 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
         wslConflictResolverProvider: migrateProvider(settings.wslConflictResolverProvider),
       }
     : settings;
+  if (hasLegacySettings) {
+    for (const key of [
+      "commitGenSelection",
+      "titleGenSelection",
+      "conflictResolverSelection",
+      "experimentJudgeSelection",
+      "wslCommitGenSelection",
+      "wslTitleGenSelection",
+      "wslConflictResolverSelection",
+    ] as const) {
+      const selection = migrated[key];
+      const binding = selection?.selectionBinding;
+      if (selection && binding && binding.owner.agentKind === LEGACY_ANTIGRAVITY_ACP_KIND) {
+        migrated[key] = {
+          ...selection,
+          selectionBinding: {
+            ...binding,
+            owner: {
+              ...binding.owner,
+              agentKind: "antigravity",
+            },
+          },
+        };
+      }
+    }
+  }
 
   const normalizeConfig = <T extends { model: string; effort?: string | undefined }>(
     config: T,
@@ -1566,26 +1600,24 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
     acpOrigin = false,
   ): Record<string, ProviderModelPreference> => {
     const normalized: Record<string, ProviderModelPreference> = {};
+    const unchanged: [string, ProviderModelPreference][] = [];
     for (const [model, preference] of Object.entries(preferences)) {
       const selection = normalizePersistedAntigravityModelSelection(
         model,
         preference.effort,
         acpOrigin,
       );
-      if (selection.model === model) continue;
+      if (selection.model === model) {
+        unchanged.push([model, preference]);
+        continue;
+      }
       normalized[selection.model] = {
         ...normalized[selection.model],
         ...preference,
         ...(selection.effort ? { effort: selection.effort } : {}),
       };
     }
-    for (const [model, preference] of Object.entries(preferences)) {
-      const selection = normalizePersistedAntigravityModelSelection(
-        model,
-        preference.effort,
-        acpOrigin,
-      );
-      if (selection.model !== model) continue;
+    for (const [model, preference] of unchanged) {
       normalized[model] = { ...normalized[model], ...preference };
     }
     if (currentConfig) {
@@ -1780,6 +1812,12 @@ function migrateAntigravityAcpAliasState(settings: SharedSettings): {
         : primary;
     }),
     crews: mapSavedCrewSelections(migrated.crews, normalizeCrewSelection),
+    wslCrews: Object.fromEntries(
+      Object.entries(migrated.wslCrews).map(([distro, crews]) => [
+        distro,
+        mapSavedCrewSelections(crews, normalizeCrewSelection),
+      ]),
+    ),
     commitGenModel: commitGen.model,
     commitGenEffort: commitGen.effort,
     titleGenModel: titleGen.model,
@@ -2116,13 +2154,35 @@ export const ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS = [
   "crossagentSelectionUsage",
   "crossagentRoutingOverrides",
   "crews",
+  "wslCrews",
   "commitGenProvider",
+  "commitGenModel",
+  "commitGenEffort",
+  "commitGenSelection",
   "titleGenProvider",
+  "titleGenModel",
+  "titleGenEffort",
+  "titleGenSelection",
   "conflictResolverProvider",
+  "conflictResolverModel",
+  "conflictResolverEffort",
+  "conflictResolverSelection",
   "experimentJudgeProvider",
+  "experimentJudgeModel",
+  "experimentJudgeEffort",
+  "experimentJudgeSelection",
   "wslCommitGenProvider",
+  "wslCommitGenModel",
+  "wslCommitGenEffort",
+  "wslCommitGenSelection",
   "wslTitleGenProvider",
+  "wslTitleGenModel",
+  "wslTitleGenEffort",
+  "wslTitleGenSelection",
   "wslConflictResolverProvider",
+  "wslConflictResolverModel",
+  "wslConflictResolverEffort",
+  "wslConflictResolverSelection",
   "agentInstances",
   "acpRegistryAutoInstallOptOuts",
   "agentHookSupport",
@@ -2130,10 +2190,12 @@ export const ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS = [
 
 export function pickAntigravityAcpAliasMigratedFields(
   settings: SharedSettings,
-): Pick<SharedSettings, (typeof ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS)[number]> {
+): Partial<Pick<SharedSettings, (typeof ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS)[number]>> {
   return Object.fromEntries(
-    ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS.map((key) => [key, settings[key]]),
-  ) as Pick<SharedSettings, (typeof ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS)[number]>;
+    ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS.flatMap((key) =>
+      settings[key] !== undefined ? [[key, settings[key]]] : [],
+    ),
+  ) as Partial<Pick<SharedSettings, (typeof ANTIGRAVITY_ACP_ALIAS_MIGRATED_KEYS)[number]>>;
 }
 
 /**

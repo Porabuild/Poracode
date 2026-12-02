@@ -1,5 +1,4 @@
 import type { ThreadConfig } from "@/shared/contracts";
-import { ANTIGRAVITY_DEFAULT_MODEL_ID } from "./detection";
 import { ANTIGRAVITY_KNOWN_MODEL_VARIANTS, splitModelEffort } from "./models";
 
 function slugifyModelPart(value: string): string {
@@ -10,27 +9,30 @@ function slugifyModelPart(value: string): string {
 }
 
 function isAgyModelSlug(value: string): boolean {
-  return /^[a-z0-9.]+(?:-[a-z0-9.]+)+$/i.test(value);
+  return value === value.toLowerCase() && /^[a-z0-9._]+(?:-[a-z0-9._]+)*$/.test(value);
 }
 
-function resolvedModelSelection(
-  model: string | undefined,
-  effort?: string,
-  defaultModel = ANTIGRAVITY_DEFAULT_MODEL_ID,
-) {
-  const normalizedModel = !model || model === "auto" ? defaultModel : model;
+function resolvedModelSelection(model: string | undefined, effort?: string, defaultModel?: string) {
+  const trimmedModel = model?.trim();
+  const normalizedModel =
+    !trimmedModel || trimmedModel === "auto" ? defaultModel?.trim() : trimmedModel;
+  const trimmedEffort = effort?.trim() || undefined;
+  if (!normalizedModel) {
+    return { baseModel: undefined, selectedEffort: trimmedEffort };
+  }
   const persisted = splitModelEffort(normalizedModel);
   const baseModel = persisted?.model ?? normalizedModel;
-  const selectedEffort = effort ?? persisted?.effort;
+  const selectedEffort = trimmedEffort ?? persisted?.effort;
   return { baseModel, selectedEffort };
 }
 
 export function resolveAntigravityModel(
   model: string | undefined,
   effort?: string,
-  defaultModel = ANTIGRAVITY_DEFAULT_MODEL_ID,
-): string {
+  defaultModel?: string,
+): string | undefined {
   const { baseModel, selectedEffort } = resolvedModelSelection(model, effort, defaultModel);
+  if (!baseModel) return undefined;
   if (isAgyModelSlug(baseModel)) {
     return selectedEffort ? `${baseModel}-${slugifyModelPart(selectedEffort)}` : baseModel;
   }
@@ -47,9 +49,16 @@ export function resolveAntigravityModel(
 function buildSeparateModelEffortArgs(
   model: string | undefined,
   effort?: string,
-  defaultModel = ANTIGRAVITY_DEFAULT_MODEL_ID,
+  defaultModel?: string,
 ): string[] {
   const selection = resolvedModelSelection(model, effort, defaultModel);
+  if (!selection.baseModel) {
+    const effortSlug =
+      selection.selectedEffort && selection.selectedEffort.toLowerCase() !== "thinking"
+        ? slugifyModelPart(selection.selectedEffort)
+        : undefined;
+    return effortSlug ? ["--effort", effortSlug] : [];
+  }
   const variant = ANTIGRAVITY_KNOWN_MODEL_VARIANTS.find(
     (item) =>
       item.model === selection.baseModel &&
@@ -73,8 +82,8 @@ function buildSeparateModelEffortArgs(
   }
 
   // Dynamically discovered slug models only expose efforts accepted by the
-  // installed CLI's `--effort` flag. Legacy fallback metadata still models
-  // Claude's baked-in "Thinking" suffix as an effort, so do not emit it there.
+  // installed CLI's `--effort` flag. Legacy persisted-config metadata still
+  // models Claude's baked-in "Thinking" suffix as an effort, so do not emit it there.
   const canPassEffort = Boolean(
     selectedEffort &&
     (isAgyModelSlug(selection.baseModel) || selectedEffort.toLowerCase() !== "thinking"),
@@ -86,11 +95,13 @@ export function buildAntigravityModelArgs(
   model: string | undefined,
   effort?: string,
   separateModelEffort = true,
-  defaultModel = ANTIGRAVITY_DEFAULT_MODEL_ID,
+  defaultModel?: string,
 ): string[] {
-  return separateModelEffort
-    ? buildSeparateModelEffortArgs(model, effort, defaultModel)
-    : ["--model", resolveAntigravityModel(model, effort, defaultModel)];
+  if (separateModelEffort) {
+    return buildSeparateModelEffortArgs(model, effort, defaultModel);
+  }
+  const resolved = resolveAntigravityModel(model, effort, defaultModel);
+  return resolved ? ["--model", resolved] : [];
 }
 
 export function buildAntigravityArgs(
@@ -98,7 +109,7 @@ export function buildAntigravityArgs(
   prompt: string,
   resumeConversationId?: string,
   separateModelEffort = true,
-  defaultModel = ANTIGRAVITY_DEFAULT_MODEL_ID,
+  defaultModel?: string,
 ): string[] {
   const args: string[] = [];
 
@@ -112,6 +123,8 @@ export function buildAntigravityArgs(
     args.push("--mode", "plan");
   } else if (config.approvalPolicy === "accept-edits") {
     args.push("--mode", "accept-edits");
+  } else if (config.approvalPolicy === "auto") {
+    args.push("--mode", "auto");
   }
   if (config.approvalPolicy === "never" || config.approvalPolicy === "yolo") {
     args.push("--dangerously-skip-permissions");
