@@ -117,6 +117,8 @@ function harness(bounds: Partial<RuntimeQueueBounds> = {}) {
     port,
     grant,
     deliver,
+    notify: (kind: "spilled" | "plan-released") =>
+      listener?.({ kind, generation: 1, revision: 1, throughPersistSeq: 0 }),
     peer: (next: typeof peer) => {
       peer = next;
     },
@@ -155,6 +157,21 @@ describe("host canonical admission2 owner", () => {
       h.controls.filter((c) => c.control === "canonical-admission-grant").map((c) => c.requestSeq),
     ).toEqual([1]);
   });
+
+  it.each(["spilled", "plan-released"] as const)(
+    "retries blocked quotes after %s capacity is freed",
+    (kind) => {
+      const h = harness({ maxPendingEventsPerThread: 1 });
+      h.owner.negotiate();
+      h.owner.handle(request(1, "a"));
+      h.owner.handle(request(2, "a"));
+      expect(h.port.reserve).toHaveBeenCalledTimes(2);
+      h.notify(kind);
+      expect(h.port.reserve).toHaveBeenCalledTimes(2);
+      vi.runOnlyPendingTimers();
+      expect(h.port.reserve).toHaveBeenCalledTimes(3);
+    },
+  );
 
   it("health-only storage recovery wakes a blocked quote without any queue capacity change", () => {
     const h = harness();

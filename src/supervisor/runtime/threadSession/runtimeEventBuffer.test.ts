@@ -137,7 +137,7 @@ describe("RuntimeEventBuffer B1 pause and bounds", () => {
     expect(event.delta).toBe("one two");
   });
 
-  it("reports a per-thread overflow once while paused and keeps the bounded batch", () => {
+  it("spools a per-thread burst while paused and retains it for resume", () => {
     const emitted: SupervisorEvent[] = [];
     const overflows: unknown[] = [];
     const buffer = new RuntimeEventBuffer(
@@ -157,15 +157,14 @@ describe("RuntimeEventBuffer B1 pause and bounds", () => {
     buffer.append("t1", bigDelta("t1", 10));
     buffer.append("t1", bigDelta("t1", 10));
 
-    expect(overflows).toHaveLength(1);
-    expect(overflows[0]).toMatchObject({ threadId: "t1", reason: "thread", pendingEvents: 3 });
+    expect(overflows).toHaveLength(0);
     // The batch is retained for the resume path; the cap is not an eviction.
     expect(buffer.pendingStats().events).toBe(3);
     buffer.setPaused(false);
-    expect(emitted).toHaveLength(1);
+    expect(emitted.length).toBeGreaterThan(0);
   });
 
-  it("reports global overflow and never flushes while paused", () => {
+  it("spools global overflow and never flushes while paused", () => {
     const emitted: SupervisorEvent[] = [];
     const overflows: Array<{ threadId: string; reason: string }> = [];
     const buffer = new RuntimeEventBuffer(
@@ -186,8 +185,9 @@ describe("RuntimeEventBuffer B1 pause and bounds", () => {
     buffer.append("t3", bigDelta("t3", 10));
 
     expect(emitted).toHaveLength(0);
-    expect(overflows.length).toBeGreaterThanOrEqual(1);
-    expect(overflows.some((info) => info.reason === "global")).toBe(true);
+    expect(overflows).toHaveLength(0);
+    buffer.setPaused(false);
+    expect(buffer.hasPending()).toBe(false);
   });
 
   it("flushes immediately instead of overflowing when not paused", () => {
@@ -271,7 +271,7 @@ describe("RuntimeEventBuffer canonical credit and chunking (B1)", () => {
     vi.useRealTimers();
   });
 
-  it("stops the producer when the healthy path cannot release a capped batch", () => {
+  it("spools a capped batch when positive credit cannot release it", () => {
     vi.useFakeTimers();
     const emitted: SupervisorEvent[] = [];
     const overflows: Array<{ threadId: string; reason: string; creditBound?: boolean }> = [];
@@ -289,20 +289,21 @@ describe("RuntimeEventBuffer canonical credit and chunking (B1)", () => {
 
     buffer.append("t1", textDelta("t1", "item-1", 10));
     buffer.append("t1", textDelta("t1", "item-2", 10));
-    // Healthy path: the cap is exceeded, the flush cannot fit the credit, and
-    // the overflow hook stops the producer instead of growing without limit.
     buffer.append("t1", textDelta("t1", "item-3", 10));
-    expect(overflows).toEqual([
-      expect.objectContaining({ threadId: "t1", reason: "thread", creditBound: true }),
-    ]);
+    expect(overflows).toEqual([]);
     expect(emitted).toHaveLength(0);
     expect(buffer.pendingStats().events).toBe(3);
 
     // Credit returning flushes the retained batch unchanged, in order.
     credit = Number.POSITIVE_INFINITY;
     buffer.setCanonicalCapacity(credit);
-    expect(emitted).toHaveLength(1);
-    const events = (emitted[0] as { events: RuntimeEvent[] }).events;
+    const events = emitted.flatMap((envelope) =>
+      envelope.type === "thread-runtime-event"
+        ? [envelope.event]
+        : envelope.type === "thread-runtime-events"
+          ? envelope.events
+          : [],
+    );
     expect(events.map((event) => (event as { itemId: string }).itemId)).toEqual([
       "item-1",
       "item-2",
@@ -345,7 +346,12 @@ describe("RuntimeEventBuffer canonical credit and chunking (B1)", () => {
       },
       { maxSingleEventBytes: 1_000, onOverflow: (info) => overflows.push(info) },
     );
-    buffer.append("t1", textDelta("t1", "item-1", 5_000));
+    buffer.append("t1", {
+      type: "item.updated",
+      threadId: "t1",
+      itemId: "item-1",
+      payload: { text: "x".repeat(5_000) },
+    } as RuntimeEvent);
 
     expect(overflows).toEqual([expect.objectContaining({ threadId: "t1", reason: "oversize" })]);
     expect(emitted).toHaveLength(0);

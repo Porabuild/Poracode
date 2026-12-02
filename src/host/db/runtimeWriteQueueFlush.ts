@@ -1,6 +1,7 @@
 import type { RuntimeEvent } from "@/shared/contracts";
 import { coalesceRuntimeEvents } from "@/shared/coalesce";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
+import { RuntimeScratchReadError } from "./runtimeWriteQueueSpill";
 
 export interface RuntimeFlushOutcome {
   kind: "committed" | "failed" | "empty";
@@ -70,6 +71,8 @@ export interface PendingRuntimeEvent {
   event: RuntimeEvent;
   persistSeq: number;
   bytes: number;
+  residentBytes: number;
+  spilled?: boolean;
   enqueuedAt: number;
 }
 
@@ -81,6 +84,8 @@ export interface PendingRuntimeThread {
   firstPersistSeq: number;
   lastPersistSeq: number;
   forceFlush: boolean;
+  spilledCount: number;
+  spillCursor: number;
 }
 
 /** Everything that could throw (coalescing/estimation) is prepared before SQL. */
@@ -98,23 +103,39 @@ export function planRuntimeFlush(
   entry: PendingRuntimeThread | undefined,
   throughSeq: number,
   chunk: RuntimeFlushChunkBounds,
+  materialize: (item: PendingRuntimeEvent, entry: PendingRuntimeThread) => RuntimeEvent = (item) =>
+    item.event,
+  prepare: (threadId: string, entry: PendingRuntimeThread, count: number) => boolean = () => true,
 ): RuntimeFlushPlan | null {
   if (!entry) return null;
   let eventCount = 0;
   let inputBytes = 0;
+  const limits =
+    entry.spilledCount > 0
+      ? {
+          maxEvents: Math.min(chunk.maxEvents, DEFAULT_RUNTIME_FLUSH_CHUNK.maxEvents),
+          maxBytes: Math.min(chunk.maxBytes, DEFAULT_RUNTIME_FLUSH_CHUNK.maxBytes),
+        }
+      : chunk;
   for (const pending of entry.events) {
     if (pending.persistSeq > throughSeq) break;
     // A single canonical event is indivisible, including the reserved oversize slot.
     if (
       eventCount > 0 &&
-      (eventCount >= chunk.maxEvents || inputBytes + pending.bytes > chunk.maxBytes)
+      (eventCount >= limits.maxEvents || inputBytes + pending.bytes > limits.maxBytes)
     )
       break;
     eventCount += 1;
     inputBytes += pending.bytes;
   }
+  while (eventCount > 0 && !prepare(threadId, entry, eventCount)) {
+    eventCount -= 1;
+    inputBytes -= entry.events[eventCount]!.bytes;
+  }
   if (eventCount === 0) return null;
-  const events = coalesceRuntimeEvents(entry.events.slice(0, eventCount).map((item) => item.event));
+  const events = coalesceRuntimeEvents(
+    entry.events.slice(0, eventCount).map((item) => materialize(item, entry)),
+  );
   return {
     threadId,
     entry,
@@ -133,8 +154,11 @@ export function acknowledgeRuntimeFlush(
   plan: RuntimeFlushPlan,
 ): void {
   const entry = plan.entry;
+  entry.estimatedBytes -= entry.events
+    .slice(0, plan.eventCount)
+    .reduce((sum, item) => sum + item.residentBytes, 0);
   entry.events.splice(0, plan.eventCount);
-  entry.estimatedBytes -= plan.inputBytes;
+  entry.spillCursor = Math.max(0, entry.spillCursor - plan.eventCount);
   if (entry.events.length === 0) pending.delete(plan.threadId);
   else {
     entry.firstPersistSeq = entry.events[0]!.persistSeq;
@@ -155,6 +179,8 @@ interface FlushHost {
   atomicBatchWriter: RuntimeAtomicBatchWriter | undefined;
   recovery: RuntimeFlushRecovery;
   acknowledge(plan: RuntimeFlushPlan): void;
+  materialize(item: PendingRuntimeEvent, entry: PendingRuntimeThread): RuntimeEvent;
+  prepare(threadId: string, entry: PendingRuntimeThread, count: number): boolean;
 }
 
 const ATOMIC_MAX_THREADS = 4;
@@ -189,11 +215,15 @@ export function flushRuntimeQueueBudgeted(
     result.committedEvents += plan.eventCount;
     result.committedBytes += plan.inputBytes;
   };
+  const recordWriteFailure = (threadId: string, error: unknown) => {
+    if (!(error instanceof RuntimeScratchReadError) || !result.failure)
+      result.failure = { threadId, error };
+  };
   const writeSingle = (plan: RuntimeFlushPlan): boolean => {
     try {
       host.write(plan.threadId, plan.events);
     } catch (error) {
-      result.failure = { threadId: plan.threadId, error };
+      recordWriteFailure(plan.threadId, error);
       return false;
     }
     acknowledge(plan);
@@ -218,11 +248,13 @@ export function flushRuntimeQueueBudgeted(
           entry,
           host.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER,
           requestedChunk,
+          host.materialize,
+          host.prepare,
         );
         if (plan && !writeSingle(plan)) break;
       } catch (error) {
-        result.failure = { threadId, error };
-        break;
+        result.failure ??= { threadId, error };
+        continue;
       }
     }
     if (result.flushedThreads > 0 && !result.failure) host.recovery.retryIndividually = false;
@@ -247,6 +279,8 @@ export function flushRuntimeQueueBudgeted(
             maxEvents: chunk.maxEvents,
             maxBytes: Math.min(chunk.maxBytes, maxBytes - normalBytes),
           },
+          host.materialize,
+          host.prepare,
         );
         if (!plan) continue;
         if (plan.inputBytes > chunk.maxBytes) {
@@ -258,8 +292,8 @@ export function flushRuntimeQueueBudgeted(
         }
         plans.push(plan);
       } catch (error) {
-        result.failure = { threadId, error };
-        break;
+        result.failure ??= { threadId, error };
+        continue;
       }
     }
     if (plans.length === 1) writeSingle(plans[0]!);
@@ -269,7 +303,7 @@ export function flushRuntimeQueueBudgeted(
         if (outcome.kind === "committed") {
           for (const plan of plans) acknowledge(plan);
         } else if (outcome.kind === "rolled-back") {
-          result.failure = { threadId: plans[0]!.threadId, error: outcome.error };
+          recordWriteFailure(plans[0]!.threadId, outcome.error);
           // Only proven rollback permits replay. If the group consumed the
           // deadline, the next cycle runs sequentially instead of regrouping
           // the same poison event with healthy older prefixes forever.
@@ -283,7 +317,7 @@ export function flushRuntimeQueueBudgeted(
           throw new Error("An atomic runtime writer must return a synchronous commit result.");
         }
       } catch (error) {
-        result.failure = { threadId: plans[0]!.threadId, error };
+        recordWriteFailure(plans[0]!.threadId, error);
       }
     }
   }
@@ -311,10 +345,15 @@ export interface AsyncFlushHost {
   writeAsync: RuntimeAsyncWriteFlush;
   atomicBatchWriterAsync: RuntimeAsyncAtomicBatchWriter;
   recovery: RuntimeFlushRecovery;
+  isGenerationCurrent(): boolean;
   isThreadInFlight(threadId: string): boolean;
-  reserveThreadInFlight(threadId: string, promise: Promise<void>): () => void;
+  reserveThreadInFlight(threadId: string, promise: Promise<void>, lastSeq: number): () => void;
+  isEntryCurrent(threadId: string, entry: PendingRuntimeThread): boolean;
   isPlanCurrent(plan: RuntimeFlushPlan): boolean;
   acknowledge(plan: RuntimeFlushPlan): void;
+  materialize(item: PendingRuntimeEvent, entry: PendingRuntimeThread): RuntimeEvent;
+  prepare(threadId: string, entry: PendingRuntimeThread, count: number): boolean;
+  withPlanning<T>(fn: () => T): T;
 }
 
 export async function flushRuntimeQueueBudgetedAsync(
@@ -340,12 +379,16 @@ export async function flushRuntimeQueueBudgetedAsync(
     result.committedEvents += plan.eventCount;
     result.committedBytes += plan.inputBytes;
   };
+  const recordWriteFailure = (threadId: string, error: unknown) => {
+    if (!(error instanceof RuntimeScratchReadError) || !result.failure)
+      result.failure = { threadId, error };
+  };
   const writeSingleWithExistingReservation = async (plan: RuntimeFlushPlan): Promise<boolean> => {
     if (!host.isPlanCurrent(plan)) return true;
     try {
       await host.writeAsync(plan.threadId, plan.events);
     } catch (error) {
-      result.failure = { threadId: plan.threadId, error };
+      if (host.isGenerationCurrent()) recordWriteFailure(plan.threadId, error);
       return false;
     }
     acknowledge(plan);
@@ -354,7 +397,7 @@ export async function flushRuntimeQueueBudgetedAsync(
   const writeSingle = async (plan: RuntimeFlushPlan): Promise<boolean> => {
     if (!host.isPlanCurrent(plan) || host.isThreadInFlight(plan.threadId)) return true;
     const settled = Promise.withResolvers<void>();
-    const release = host.reserveThreadInFlight(plan.threadId, settled.promise);
+    const release = host.reserveThreadInFlight(plan.threadId, settled.promise, plan.lastSeq);
     try {
       return await writeSingleWithExistingReservation(plan);
     } finally {
@@ -368,18 +411,22 @@ export async function flushRuntimeQueueBudgetedAsync(
     for (const [threadId, entry] of order) {
       if (result.flushedThreads >= options.maxThreads || result.committedBytes >= options.maxBytes)
         break;
-      if (host.isThreadInFlight(threadId)) continue;
+      if (host.isThreadInFlight(threadId) || !host.isEntryCurrent(threadId, entry)) continue;
       try {
-        const plan = planRuntimeFlush(
-          threadId,
-          entry,
-          host.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER,
-          requestedChunk,
+        const plan = host.withPlanning(() =>
+          planRuntimeFlush(
+            threadId,
+            entry,
+            host.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER,
+            requestedChunk,
+            host.materialize,
+            host.prepare,
+          ),
         );
         if (plan && !(await writeSingle(plan))) break;
       } catch (error) {
-        result.failure = { threadId, error };
-        break;
+        result.failure ??= { threadId, error };
+        continue;
       }
     }
     if (result.flushedThreads > 0 && !result.failure) host.recovery.retryIndividually = false;
@@ -395,7 +442,7 @@ export async function flushRuntimeQueueBudgetedAsync(
     let oversizeBytes = 0;
     for (const [threadId, entry] of order) {
       if (plans.length >= maxThreads || normalBytes >= maxBytes) break;
-      if (host.isThreadInFlight(threadId)) continue;
+      if (host.isThreadInFlight(threadId) || !host.isEntryCurrent(threadId, entry)) continue;
       try {
         const plan = planRuntimeFlush(
           threadId,
@@ -405,6 +452,8 @@ export async function flushRuntimeQueueBudgetedAsync(
             maxEvents: chunk.maxEvents,
             maxBytes: Math.min(chunk.maxBytes, maxBytes - normalBytes),
           },
+          host.materialize,
+          host.prepare,
         );
         if (!plan) continue;
         if (plan.inputBytes > chunk.maxBytes) {
@@ -416,8 +465,8 @@ export async function flushRuntimeQueueBudgetedAsync(
         }
         plans.push(plan);
       } catch (error) {
-        result.failure = { threadId, error };
-        break;
+        result.failure ??= { threadId, error };
+        continue;
       }
     }
     if (plans.length === 1) {
@@ -432,7 +481,7 @@ export async function flushRuntimeQueueBudgetedAsync(
         // cannot race between batch rollback and fallback!
         const handles = currentPlans.map((plan) => {
           const settled = Promise.withResolvers<void>();
-          const release = host.reserveThreadInFlight(plan.threadId, settled.promise);
+          const release = host.reserveThreadInFlight(plan.threadId, settled.promise, plan.lastSeq);
           let released = false;
           return () => {
             if (released) return;
@@ -446,11 +495,15 @@ export async function flushRuntimeQueueBudgetedAsync(
         };
         try {
           const outcome = await host.atomicBatchWriterAsync(currentPlans);
+          if (!host.isGenerationCurrent()) {
+            releaseAllRemaining();
+            return result;
+          }
           if (outcome.kind === "committed") {
             for (const plan of currentPlans) acknowledge(plan);
             releaseAllRemaining();
           } else if (outcome.kind === "rolled-back") {
-            result.failure = { threadId: currentPlans[0]!.threadId, error: outcome.error };
+            recordWriteFailure(currentPlans[0]!.threadId, outcome.error);
             host.recovery.retryIndividually = true;
             for (let i = 0; i < currentPlans.length; i += 1) {
               let ok = false;
@@ -469,11 +522,11 @@ export async function flushRuntimeQueueBudgetedAsync(
             }
           } else {
             releaseAllRemaining();
-            result.failure = { threadId: currentPlans[0]!.threadId, error: outcome.error };
+            recordWriteFailure(currentPlans[0]!.threadId, outcome.error);
           }
         } catch (error) {
           releaseAllRemaining();
-          result.failure = { threadId: currentPlans[0]!.threadId, error };
+          if (host.isGenerationCurrent()) recordWriteFailure(currentPlans[0]!.threadId, error);
         }
       }
     }

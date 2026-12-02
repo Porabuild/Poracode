@@ -34,6 +34,7 @@ import { RuntimeDurableGapCoordinator } from "./runtimeDurableGapCoordinator";
 import type { RuntimeHistoryNoticeLookup } from "./runtimeHistoryNotice";
 import type { RuntimeDurableGapDatabase } from "./runtimeDurableGap";
 import { RuntimePersistenceHealth } from "./runtimePersistenceHealth";
+import { RuntimeScratchReadError } from "./runtimeWriteQueueSpill";
 import {
   RuntimePersistenceBusyError,
   RuntimePersistenceContaminatedError,
@@ -226,7 +227,7 @@ export class RuntimePersistenceController {
       this.options.now,
       options.atomicBatchWriter,
       options.onCapacityChange,
-      (threadId, scope) => this.relieveCapacity(scope, threadId),
+      (threadId, scope, byteDeficit) => this.relieveCapacity(scope, threadId, byteDeficit),
     );
     this.health = new RuntimePersistenceHealth({
       observe: () => this.observation(),
@@ -263,7 +264,7 @@ export class RuntimePersistenceController {
         lastPersistSeqForThread: (threadId) => this.queue.lastPersistSeqForThread(threadId),
         committedThrough: (threadId) => this.queue.committedThrough(threadId),
         pendingEvents: (threadId) => this.queue.pendingEvents(threadId),
-        pendingBytes: (threadId) => this.queue.pendingBytes(threadId),
+        pendingBytes: (threadId) => this.queue.pendingLogicalBytes(threadId),
         setPin: (threadId, through) => this.queue.setPin(threadId, through),
         flushChunk: (threadId, through) =>
           this.queue.flushThreadThrough(threadId, through, this.options.fenceFlushChunk),
@@ -813,7 +814,7 @@ export class RuntimePersistenceController {
       // a concurrent flush that committed part of the prefix before the gate
       // grant is not miscounted as superseded loss.
       const acceptedEvents = this.queue.pendingEvents(threadId);
-      const acceptedBytes = this.queue.pendingBytes(threadId);
+      const acceptedBytes = this.queue.pendingLogicalBytes(threadId);
       const result = this.durableGap.acknowledgeThreadGap(threadId, token, {
         events: acceptedEvents,
         bytes: acceptedBytes,
@@ -1222,6 +1223,7 @@ export class RuntimePersistenceController {
     if (asyncWriters) {
       if (this.asyncFlushInFlight) return;
       this.asyncFlushInFlight = true;
+      const generation = this.queue.generation;
       void this.queue
         .flushBudgetedAsync(
           {
@@ -1236,6 +1238,7 @@ export class RuntimePersistenceController {
           asyncWriters,
         )
         .then((result) => {
+          if (generation !== this.queue.generation) return;
           this.asyncFlushInFlight = false;
           if (this.health.isAdmissionClosed()) return;
           const failed = this.recordBudgetedResult(result, true);
@@ -1297,16 +1300,17 @@ export class RuntimePersistenceController {
   }
 
   /**
-   * Synchronous capacity relief for admission: commit one bounded chunk of the
-   * bound thread's prefix (or of the oldest pending thread for a global bound)
+   * Synchronous capacity relief for admission: spill unposted stream text if a
+   * worker owns a prefix, or commit a bounded chunk of the bound thread's prefix
+   * (or of the oldest pending thread for a global bound)
    * so a burst waits on SQLite instead of being refused. The admission loop
    * calls again until the event fits, so the host blocks only for the bytes the
    * burst needs, never for a whole backlog. A read fence that pins the prefix
    * is preempted (its reader gets a retryable refusal). A storage failure
    * stops relief and takes the normal failure/backoff path, so the caller then
-   * refuses truthfully. True only when an event committed.
+   * refuses truthfully. True only when resident capacity was freed.
    */
-  private relieveCapacity(scope: RuntimeRefusalScope, threadId?: string): boolean {
+  private relieveCapacity(scope: RuntimeRefusalScope, threadId?: string, byteDeficit = 0): boolean {
     if (this.options.capacityRelief === false || this.health.isAdmissionClosed()) return false;
     // Fatal storage never recovers, and failing storage retries only on its
     // backoff schedule; any other refusing state is a backlog verdict that
@@ -1315,6 +1319,11 @@ export class RuntimePersistenceController {
       return false;
     if (!this.health.isStorageRetryDue()) return false;
     const asyncWritersActive = Boolean(this.options.resolveAsyncWriters?.());
+    if (
+      byteDeficit > 0 &&
+      this.queue.spillQueuedText(scope === "thread" ? threadId : undefined, byteDeficit)
+    )
+      return true;
     const threadIds =
       scope === "thread" && threadId !== undefined ? [threadId] : this.queue.pendingThreadIds();
     for (const id of threadIds) {
@@ -1325,14 +1334,12 @@ export class RuntimePersistenceController {
         id,
         Number.MAX_SAFE_INTEGER,
         DEFAULT_RUNTIME_FLUSH_CHUNK,
-        // When `databaseWriteWorker` is active, wait briefly (up to 100ms) if the
-        // worker holds SQLite's writer lock on another thread instead of failing
-        // relief with `SQLITE_BUSY` and contaminating the admitting thread!
         asyncWritersActive ? 100 : undefined,
       );
       this.health.recordDuration(this.options.now() - started);
       if (outcome.kind === "failed") {
         this.applyFailure(outcome.error, classifyStorageError(outcome.error), id);
+        if (scope === "global" && outcome.error instanceof RuntimeScratchReadError) continue;
         return false;
       }
       if (outcome.kind === "committed" && outcome.committedEvents > 0) {
@@ -1384,6 +1391,11 @@ export class RuntimePersistenceController {
     threadId?: string,
     schedule = true,
   ): void {
+    if (error instanceof RuntimeScratchReadError) {
+      this.options.onFailure?.(error, "storage", threadId);
+      if (schedule) this.scheduleFlush(this.options.flushIntervalMs);
+      return;
+    }
     this.health.applyFailure(error, errorClass, threadId);
     if (schedule) this.scheduleFlush(this.health.currentRetryDelayMs(errorClass));
   }

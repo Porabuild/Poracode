@@ -35,12 +35,7 @@ export function mapPersistenceRefusal(error: unknown): unknown {
     );
   }
   if (error instanceof RuntimePersistenceContaminatedError) {
-    return new RemoteHttpError(
-      "persistence_contaminated",
-      `Host persistence for this thread is contaminated (${error.reason}): an authoritative rebase (reset/replace/delete) is required before its transcript can be served; retrying alone cannot repair it.`,
-      503,
-      error.retryAfterMs,
-    );
+    return new RemoteHttpError("persistence_contaminated", error.message, 503, error.retryAfterMs);
   }
   if (error instanceof RuntimePersistenceBusyError) {
     return new RemoteHttpError(

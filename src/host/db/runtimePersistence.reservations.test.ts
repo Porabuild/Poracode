@@ -12,6 +12,7 @@ import {
 } from "./runtimePersistenceController";
 import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
+import { RuntimePersistenceContaminatedError } from "./runtimePersistenceTypes";
 
 function cost(events: readonly RuntimeEvent[]) {
   const bytes = events.map(estimateRuntimeEventBytes);
@@ -68,6 +69,87 @@ describe.skipIf(!sqliteAvailable)("reserved admission through controller durabil
     vi.useRealTimers();
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  });
+
+  it("keeps repeated refusal counts and the first reason consistent across a rebind", () => {
+    const c = controller({ bounds: { maxSingleEventBytes: 1_000 } });
+    const durable = () =>
+      getSqlite()
+        .prepare(
+          "SELECT reason, refused_events AS refusedEvents, refused_bytes AS refusedBytes FROM thread_runtime_gaps WHERE thread_id = 'a'",
+        )
+        .get();
+    const first = c.admit("a", [delta("a", "x".repeat(2_000))]);
+    expect(first).toMatchObject({ kind: "refused", reason: "oversize", refusedEvents: 1 });
+    let count = first.refusedEvents;
+    let bytes = first.refusedBytes;
+    const expectCounts = () => {
+      expect(c.getContamination("a")).toMatchObject({
+        reason: "oversize",
+        refusedEvents: count,
+        refusedBytes: bytes,
+      });
+      expect(durable()).toEqual({ reason: "oversize", refusedEvents: count, refusedBytes: bytes });
+    };
+    expectCounts();
+
+    const repeated = c.admit("a", [started("a"), delta("a", "later")]);
+    count += repeated.refusedEvents;
+    bytes += repeated.refusedBytes;
+    expectCounts();
+    const beforeEmpty = totalChanges();
+    expect(c.admit("a", [])).toMatchObject({ kind: "refused", refusedEvents: 0, refusedBytes: 0 });
+    expect(totalChanges()).toEqual(beforeEmpty);
+    expectCounts();
+
+    // Shutdown is a different refusal reason but must not overwrite the first.
+    c.shutdown();
+    const shutdown = c.admit("a", [started("a")]);
+    expect(shutdown).toMatchObject({ kind: "refused", reason: "shutdown" });
+    count += shutdown.refusedEvents;
+    bytes += shutdown.refusedBytes;
+    expectCounts();
+
+    // The same controller loses its derived cache on rebind. Its first
+    // admission must incorporate the durable count before recording the batch.
+    c.resetForNewConnection();
+    c.bindDurableGapForConnection(getSqlite());
+    const afterRebind = c.admit("a", [started("a"), delta("a", "after rebind")]);
+    expect(afterRebind).toMatchObject({ kind: "refused", reason: "oversize" });
+    count += afterRebind.refusedEvents;
+    bytes += afterRebind.refusedBytes;
+    expectCounts();
+    const warm = c.admit("a", [delta("a", "warm")]);
+    count += warm.refusedEvents;
+    bytes += warm.refusedBytes;
+    expectCounts();
+  });
+
+  it("keeps zero-event rebase evidence without inventing refused events or bytes", () => {
+    const c = controller();
+    c.markDroppedRebase("a");
+    expect(c.getContamination("a")).toMatchObject({
+      reason: "rebase-dropped",
+      refusedEvents: 0,
+      refusedBytes: 0,
+    });
+    const before = totalChanges();
+    expect(c.admit("a", [])).toMatchObject({ kind: "refused", refusedEvents: 0, refusedBytes: 0 });
+    expect(totalChanges()).toEqual(before);
+    expect(c.getContamination("a")).toMatchObject({ refusedEvents: 0, refusedBytes: 0 });
+  });
+
+  it("describes incomplete history and its non-destructive recovery", () => {
+    for (const reason of ["oversize", "rebase-dropped", "unclean-epoch"] as const) {
+      const error = new RuntimePersistenceContaminatedError("a", reason, 4, 20, 250);
+      expect(error.message).toContain("Continue with incomplete history");
+      expect(error.message).toContain("missing history is not restored");
+      expect(error.message).toContain("open the thread in a client that supports it");
+      expect(error.message).not.toContain("reset/replace/delete");
+    }
+    expect(new RuntimePersistenceContaminatedError("a", "oversize", 4, 20, 250).message).toContain(
+      "at least 4 event(s)",
+    );
   });
 
   it("a quote does no durable write; touch commits before transfer and the ordinary scheduler commits payload", () => {

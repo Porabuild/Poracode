@@ -73,6 +73,8 @@ export class HostCanonicalAdmissionControl {
       // every blocked quote on those hot-path notifications cannot help it fit.
       if (
         change.kind !== "committed" &&
+        change.kind !== "spilled" &&
+        change.kind !== "plan-released" &&
         change.kind !== "discarded" &&
         change.kind !== "reservation-released" &&
         change.kind !== "reset" &&
