@@ -308,7 +308,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
   it("invalidates v32 snapshots so connected accounts and credentials are re-probed", async () => {
@@ -330,7 +330,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -394,7 +394,7 @@ describe("agent status cache", () => {
     const service = runtime.agentStatusService as unknown as {
       readCachedStatuses(distros: string[]): unknown;
     };
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(service.readCachedStatuses([])).toEqual({ windows: [], wsl: [], fromCache: false });
   });
   it("invalidates v11 caches produced before successful ACP sessions established auth", async () => {
@@ -749,7 +749,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses(["Ubuntu"]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -800,7 +800,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses(["Ubuntu"]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -840,7 +840,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -881,7 +881,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -936,7 +936,7 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses([]);
 
-      expect(STATUS_CACHE_VERSION).toBe(86);
+      expect(STATUS_CACHE_VERSION).toBe(87);
       expect(cached).toEqual({
         windows: [expect.objectContaining({ kind: "kimi" })],
         wsl: [],
@@ -979,7 +979,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -1022,7 +1022,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -1061,7 +1061,7 @@ describe("agent status cache", () => {
       }
     ).readCachedStatuses([]);
 
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -1122,7 +1122,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses(["Ubuntu"]);
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -1162,7 +1162,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses([]);
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -1193,7 +1193,7 @@ describe("agent status cache", () => {
         readCachedStatuses: (distros: readonly string[]) => unknown;
       }
     ).readCachedStatuses([]);
-    expect(STATUS_CACHE_VERSION).toBe(86);
+    expect(STATUS_CACHE_VERSION).toBe(87);
     expect(cached).toEqual({ windows: [], wsl: [], fromCache: false });
   });
 
@@ -1307,7 +1307,96 @@ describe("agent status cache", () => {
         }
       ).readCachedStatuses(["Ubuntu"]);
 
-      expect(STATUS_CACHE_VERSION).toBe(86);
+      expect(STATUS_CACHE_VERSION).toBe(87);
+      expect(cached.fromCache).toBe(false);
+      expect(cached.windows.map((status) => status.kind)).toEqual(["kimi"]);
+      expect(cached.wsl.map((status) => status.kind)).toEqual(["kimi"]);
+    },
+  );
+
+  it.each(["antigravity", "antigravity:profile"])(
+    "invalidates v86 %s statuses cached before synthetic Bypass Permissions and goal capabilities",
+    async (kind) => {
+      const dataDir = makeTempDir();
+      process.env.PORACODE_DATA_DIR = dataDir;
+
+      const { cacheDir, statusCachePath } = resolvePoracodePaths(dataDir);
+      mkdirSync(cacheDir, { recursive: true });
+      const baseCaps = {
+        models: [],
+        efforts: [],
+        modelEfforts: {},
+        modes: [],
+        approvalPolicies: [
+          { id: "default", label: "Default" },
+          { id: "accept-edits", label: "Accept edits" },
+          { id: "auto", label: "Auto" },
+        ],
+        defaultApprovalPolicy: "default",
+        sandboxModes: [],
+        supportsResume: true,
+        supportsDirectInput: true,
+        liveInputMode: "server",
+        presentationMode: "gui",
+        settingDefs: [],
+      };
+      writeFileSync(
+        statusCachePath,
+        JSON.stringify({
+          version: 86,
+          windows: [
+            {
+              kind,
+              label: "Antigravity",
+              installed: true,
+              authState: "authenticated",
+              capabilities: baseCaps,
+              envKind: "windows",
+            },
+            {
+              kind: "kimi",
+              label: "Kimi",
+              installed: true,
+              authState: "authenticated",
+              capabilities: baseCaps,
+              envKind: "windows",
+            },
+          ],
+          wsl: [
+            {
+              kind,
+              label: "Antigravity",
+              installed: true,
+              authState: "authenticated",
+              capabilities: baseCaps,
+              envKind: "wsl",
+              envDistro: "Ubuntu",
+            },
+            {
+              kind: "kimi",
+              label: "Kimi",
+              installed: true,
+              authState: "authenticated",
+              capabilities: baseCaps,
+              envKind: "wsl",
+              envDistro: "Ubuntu",
+            },
+          ],
+        }),
+      );
+
+      const runtime = await makeRuntime(() => {});
+      const cached = (
+        runtime.agentStatusService as unknown as {
+          readCachedStatuses: (wslDistros: readonly string[]) => {
+            windows: AgentStatus[];
+            wsl: AgentStatus[];
+            fromCache: boolean;
+          };
+        }
+      ).readCachedStatuses(["Ubuntu"]);
+
+      expect(STATUS_CACHE_VERSION).toBe(87);
       expect(cached.fromCache).toBe(false);
       expect(cached.windows.map((status) => status.kind)).toEqual(["kimi"]);
       expect(cached.wsl.map((status) => status.kind)).toEqual(["kimi"]);

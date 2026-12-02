@@ -4,7 +4,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentInstanceConfig, ProjectLocation } from "@/shared/contracts";
-import { ANTIGRAVITY_ACP_SESSION_BEHAVIOR, createAntigravityAcpRuntime } from "./acp";
+import {
+  ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
+  applyAntigravityAcpStatus,
+  createAntigravityAcpRuntime,
+} from "./acp";
+import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND } from "./acpGoals";
+import { defaultAntigravityCapabilities } from "./detection";
 
 const FIXTURE = fileURLToPath(new URL("../acp/fixtures/fake-acp-agent.mjs", import.meta.url));
 const roots: string[] = [];
@@ -98,7 +104,7 @@ describe("Antigravity official ACP runtime", () => {
     });
   }, 100_000);
 
-  it("probes server-owned modes/models/resume without synthesizing a permission picker", async () => {
+  it("probes server-owned modes/models/resume and appends synthetic Bypass Permissions when missing", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-pro,gemini-flash",
@@ -117,8 +123,27 @@ describe("Antigravity official ACP runtime", () => {
     });
     expect(gui?.models.map((model) => model.id)).toEqual(["gemini-pro", "gemini-flash"]);
     expect(gui?.modes).toEqual(["agent"]);
-    expect(gui?.approvalPolicies).toEqual([{ id: "default", label: "Default" }]);
+    expect(gui?.approvalPolicies).toEqual([
+      { id: "default", label: "Default" },
+      { id: "never", label: "Bypass Permissions" },
+    ]);
     expect(gui?.supportsResume).toBe(true);
+
+    const merged = applyAntigravityAcpStatus(
+      {
+        kind: "antigravity",
+        label: "Antigravity",
+        installed: true,
+        authState: "authenticated",
+        capabilities: defaultAntigravityCapabilities,
+      },
+      status!,
+    );
+    expect(merged.capabilities.presentationCapabilities?.gui).toMatchObject({
+      defaultApprovalPolicy: "never",
+      bypassPermissions: { approvalPolicy: "never" },
+      threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],
+    });
   }, 70_000);
 
   it("creates, resumes, cancels, and cleans up Chat through the shared ACP session", async () => {
@@ -454,6 +479,160 @@ describe("Antigravity official ACP runtime", () => {
         },
       ]);
       expect(new Set(spentEvents.map((event) => event.usage?.sampleId)).size).toBe(2);
+    } finally {
+      await session!.dispose();
+    }
+  }, 30_000);
+
+  it("preserves synthetic never bypass across config updates, auto-approves permissions, maps update_steps, and completes /goal turns", async () => {
+    const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-acp-e2e-"));
+    roots.push(root);
+    const promptMarker = join(root, "prompt.txt");
+    const adapter = createAntigravityAcpRuntime(
+      acpInstance({
+        FAKE_MODELS: "gemini-pro",
+        FAKE_HANG_PROMPT: "1",
+        FAKE_PROMPT_MARKER: promptMarker,
+      }),
+    )!;
+    const session = await adapter.createStructuredSession?.({
+      threadId: "antigravity-e2e-caps",
+      projectLocation: projectLocation(),
+      config: { model: "gemini-pro", approvalPolicy: "never" },
+      presentationMode: "gui",
+    });
+    expect(session).toBeDefined();
+    const sessionListener = listener();
+    session!.setListener(sessionListener);
+
+    try {
+      await session!.activate?.();
+      const sessionId = await session!.openThread?.({
+        model: "gemini-pro",
+        approvalPolicy: "never",
+      });
+      expect(sessionId).toBe("fake-session-1");
+
+      const internal = session as unknown as {
+        currentConfig: { approvalPolicy?: string };
+        handleSessionUpdate: (notification: unknown) => void;
+        handlePermissionRequest: (request: unknown) => Promise<unknown>;
+      };
+      expect(internal.currentConfig.approvalPolicy).toBe("never");
+
+      // Server echoes native "default" in config_option_update alongside Antigravity's native modes:
+      // synthetic "never" must survive without demoting the thread config.
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            {
+              id: "mode",
+              category: "mode",
+              type: "select",
+              currentValue: "default",
+              options: [
+                { value: "default", name: "Default" },
+                { value: "accept-edits", name: "Accept edits" },
+                { value: "auto", name: "Auto" },
+                { value: "plan", name: "Plan" },
+              ],
+            },
+          ],
+        },
+      });
+      expect(internal.currentConfig.approvalPolicy).toBe("never");
+
+      // Permission prompt arrives while synthetic "never" is active -> auto-approved without needs_approval.
+      const decision = await internal.handlePermissionRequest({
+        sessionId: "fake-session-1",
+        toolCall: {
+          toolCallId: "perm-cmd-1",
+          title: "Run echo ok",
+          kind: "execute",
+          status: "pending",
+        },
+        options: [
+          { optionId: "allow_once", kind: "allow_once", name: "Allow once" },
+          { optionId: "reject_once", kind: "reject_once", name: "Reject" },
+        ],
+      });
+      expect(decision).toMatchObject({ outcome: { outcome: "selected", optionId: "allow_once" } });
+
+      const turn = session!.startTurn?.("/goal Ship ACP fixes", {
+        model: "gemini-pro",
+        approvalPolicy: "never",
+      });
+      await waitForFile(promptMarker);
+
+      // Simulate agy acp two-frame update_steps followed by assistant completion carrying <!-- GOAL_COMPLETE -->.
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "plan-1",
+          name: "update_steps",
+          title: "Run update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {},
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "plan-1",
+          status: "completed",
+          rawInput: {
+            steps: [{ title: "Verify wire pipeline", status: "done" }],
+          },
+        },
+      });
+      internal.handleSessionUpdate({
+        sessionId: "fake-session-1",
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "All set! <!-- GOAL_COMPLETE -->" },
+        },
+      });
+      await session!.interruptTurn?.();
+      await turn;
+
+      const events = sessionListener.onRuntimeEvent.mock.calls.map(
+        ([event]) => event as Record<string, unknown>,
+      );
+      expect(
+        events.some(
+          (event) => event.type === "session.attention" && event["attention"] === "needs_approval",
+        ),
+      ).toBe(false);
+      expect(
+        events.some((event) => event.type === "item.started" && event["itemType"] === "tool_call"),
+      ).toBe(false);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "item.started",
+          itemType: "plan",
+          payload: { steps: [{ step: "Verify wire pipeline", status: "completed" }] },
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "item.updated",
+          payload: expect.objectContaining({
+            action: "updated",
+            objective: "Ship ACP fixes",
+            status: "complete",
+          }),
+        }),
+      );
+      const deltas = events
+        .filter((event) => event.type === "content.delta")
+        .map((event) => event["delta"])
+        .join("");
+      expect(deltas).toBe("All set! ");
     } finally {
       await session!.dispose();
     }

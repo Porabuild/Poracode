@@ -73,7 +73,6 @@ import {
   closeOpenTurnItems,
   createAcpMapperState,
   getDetachedSubAgentToolCallIdForNotification,
-  mapAcpGoalSlashCommand,
   mapAcpSessionUpdate,
   attributeAcpCommandTerminal,
   type AcpMapperState,
@@ -294,7 +293,7 @@ export interface AcpStructuredSessionOptions {
    */
   sessionUpdateTransform?: (notification: SessionNotification) => SessionNotification;
   /** Paint canonical state for this provider's `/goal` command family. */
-  goalCommands?: boolean;
+  goalCommandMapper?: (prompt: string, state: AcpMapperState) => RuntimeEvent[];
   extensionSessionUpdateTransform?: import("../base/types").AcpExtensionSessionUpdateTransform;
   /** Vendor capability requests sent on ACP initialize. */
   initializeMeta?: Record<string, unknown>;
@@ -512,7 +511,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     options?: StartTurnOptions,
   ) => Promise<void>;
 
-  private readonly goalCommands: boolean;
+  private readonly goalCommandMapper:
+    | ((prompt: string, state: AcpMapperState) => RuntimeEvent[])
+    | undefined;
 
   private extensionNotificationHandler?: import("../base/types").AcpExtensionNotificationHandler;
 
@@ -949,7 +950,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     if (options?.sessionUpdateTransform) {
       this.sessionUpdateTransform = options.sessionUpdateTransform;
     }
-    this.goalCommands = options?.goalCommands === true;
+    this.goalCommandMapper = options?.goalCommandMapper;
     if (options?.extensionSessionUpdateTransform) {
       this.extensionSessionUpdateTransform = options.extensionSessionUpdateTransform;
     }
@@ -1965,10 +1966,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
       { type: "turn.started", threadId: this.threadId, turnId: this.currentTurnId },
       ...this.userMessageItemEvents(userItemId, prompt, segments),
     ]);
-    if (this.goalCommands) {
-      const goalEvents = mapAcpGoalSlashCommand(prompt, this.ensureMapperState());
-      if (goalEvents.length > 0) this.emitRuntimeEvents(goalEvents);
-    }
+    this.emitGoalCommandEvents(prompt);
 
     // Signal working state immediately
     this.emitListenerUpdate({ status: "working", attention: "working" });
@@ -2301,6 +2299,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         userMessageItemId: userItemId,
       });
     }
+    this.emitGoalCommandEvents(prompt);
 
     if (isTextOnlyPrompt(blocks)) {
       const response = this.connection.prompt({
@@ -2324,6 +2323,12 @@ export class AcpStructuredSession implements StructuredSessionHandle {
    * ordinary prompt. Entries pushed while awaiting join this same drain because
    * `promptInFlight` stays true until `runStartTurn` completes.
    */
+  private emitGoalCommandEvents(prompt: string): void {
+    if (!this.goalCommandMapper) return;
+    const goalEvents = this.goalCommandMapper(prompt, this.ensureMapperState());
+    if (goalEvents.length > 0) this.emitRuntimeEvents(goalEvents);
+  }
+
   private async drainPendingSteers(
     result: PromptResponse,
     turnId: string,

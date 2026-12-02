@@ -1,11 +1,10 @@
 import { LEGACY_ANTIGRAVITY_ACP_KIND } from "@/shared/agents/antigravity";
 
-// v86 refreshes Antigravity observations after removing the registry artifact
-// lane and hardcoded default CLI models, switching CLI probing to non-PTY
-// `agy models` / `--help` dynamic discovery (auto mode, XHigh/Max efforts,
-// display labels), and preserving empty effort lists on effort-less ACP models.
+// v87 refreshes Antigravity observations so built-in `agy acp` exposes the
+// synthetic `never` ("Bypass Permissions") policy, defaultApprovalPolicy, and
+// bypassPermissions alongside its advertised `default`/`accept-edits`/`auto` modes.
 export const antigravityStatusCachePolicy = {
   kind: "antigravity",
-  minimumVersion: 86,
+  minimumVersion: 87,
   retiredKinds: [LEGACY_ANTIGRAVITY_ACP_KIND],
 } as const;

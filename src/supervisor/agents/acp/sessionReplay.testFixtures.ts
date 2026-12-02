@@ -94,7 +94,6 @@ export function createReplaySession(method: "load" | "resume") {
     agentSessionCapabilities: method === "resume" ? { resume: {} } : {},
     behavior: {},
     booleanConfigOptions: false,
-    goalCommands: false,
     stderrChunks: [],
     bufferedRuntimeEvents: [],
     acpToolCallIdToItemId: new Map(),

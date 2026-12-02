@@ -48,12 +48,6 @@ function cliExecutable(status: AgentStatus): string | undefined {
   const variant = status.runtimeVariants?.cli;
   if (variant?.installed !== true || variant.authState !== "authenticated") return undefined;
   if (!status.executablePath) return undefined;
-  // CLI detection auth is only the config-directory soft signal. Native
-  // Windows browser suppression is unqualified, so never start the CLI there;
-  // usage stays unavailable on that lane rather than risking a stray browser.
-  if (isNativeWindows(status) && variant.authUsesProviderLogin) {
-    return undefined;
-  }
   return status.executablePath;
 }
 

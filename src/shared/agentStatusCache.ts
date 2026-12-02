@@ -38,9 +38,12 @@ import {
 // hardcoded default CLI models, fixing non-PTY `agy models` / `--help`
 // dynamic discovery (auto mode, XHigh/Max efforts, display labels), and
 // preserving empty effort lists on effort-less ACP models.
+// v87 re-probes Antigravity so built-in `agy acp` adds synthetic `never`
+// ("Bypass Permissions") approval policy, defaultApprovalPolicy, and
+// bypassPermissions when the server advertises only supervised/auto modes.
 // Provider-only changes advance the producer and provider policy together;
 // incompatible shared changes also advance the minimum compatible generation.
-export const STATUS_CACHE_VERSION = 86;
+export const STATUS_CACHE_VERSION = 87;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

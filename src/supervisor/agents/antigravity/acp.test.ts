@@ -11,6 +11,7 @@ import {
   isAntigravityDroppedSessionError,
   preferDefaultAntigravityAcpAuthMethod,
 } from "./acp";
+import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND } from "./acpGoals";
 
 function cliStatus(installed: boolean): AgentStatus {
   return {
@@ -206,12 +207,61 @@ describe("Antigravity runtime detection", () => {
       expect(guiCapabilities?.defaultApprovalPolicy).toBe("never");
       expect(guiCapabilities?.bypassPermissions).toEqual({ approvalPolicy: "never" });
     }
+    for (const fullCapabilities of [
+      status.runtimeVariants?.acp?.capabilities,
+      agentStatusForPresentation(status, "gui").capabilities,
+    ]) {
+      expect(fullCapabilities?.threadTitleCommands).toEqual([
+        ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND,
+      ]);
+    }
 
     // The terminal surface keeps the CLI's own vocabulary.
     expect(agentStatusForPresentation(status, "terminal").capabilities).toMatchObject({
       defaultApprovalPolicy: "yolo",
       bypassPermissions: { approvalPolicy: "yolo" },
     });
+  });
+
+  it("appends synthetic Bypass Permissions and defaults to it when agy acp advertises only supervised/auto modes", () => {
+    const chat = acpStatus(true);
+    const status = applyAntigravityAcpStatus(cliStatus(true), {
+      ...chat,
+      capabilities: {
+        ...chat.capabilities,
+        // Built-in `agy acp` advertises default / accept-edits / auto (plus plan),
+        // without a native yolo/never mode.
+        approvalPolicies: [
+          { id: "default", label: "Default" },
+          { id: "accept-edits", label: "Accept edits" },
+          { id: "auto", label: "Auto" },
+        ],
+        threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],
+      },
+    });
+
+    for (const guiCapabilities of [
+      status.capabilities.presentationCapabilities?.gui,
+      status.runtimeVariants?.acp?.capabilities,
+      agentStatusForPresentation(status, "gui").capabilities,
+    ]) {
+      expect(guiCapabilities?.approvalPolicies).toEqual([
+        { id: "default", label: "Default" },
+        { id: "accept-edits", label: "Accept edits" },
+        { id: "auto", label: "Auto" },
+        { id: "never", label: "Bypass Permissions" },
+      ]);
+      expect(guiCapabilities?.defaultApprovalPolicy).toBe("never");
+      expect(guiCapabilities?.bypassPermissions).toEqual({ approvalPolicy: "never" });
+    }
+    for (const fullCapabilities of [
+      status.runtimeVariants?.acp?.capabilities,
+      agentStatusForPresentation(status, "gui").capabilities,
+    ]) {
+      expect(fullCapabilities?.threadTitleCommands).toEqual([
+        ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND,
+      ]);
+    }
   });
 
   it("inherits the root permission defaults while Chat advertises no modes of its own", () => {

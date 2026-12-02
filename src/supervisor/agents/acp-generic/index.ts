@@ -53,6 +53,7 @@ import {
 import { getAgentProbeCwd, resolveProbeSpawnCwd } from "../probeCwd";
 import type { AcpMcpCapabilities } from "../userMcp";
 import type { AcpPromptSteering } from "../acp/promptSteering";
+import type { AcpStructuredSessionOptions } from "../acp/session";
 import { applyAcpRegistryNpxArgsOverride } from "../acpRegistryNpx";
 
 /** First-time `npx` installs can exceed the default probe budget. */
@@ -105,6 +106,8 @@ export interface AcpGenericAdapterOptions {
   assumedMcpCapabilities?: AcpMcpCapabilities;
   /** Provider-qualified native steering for a running prompt. */
   promptSteering?: AcpPromptSteering;
+  /** Provider-supplied `/goal` slash-command mapper for custom goal syntaxes. */
+  goalCommandMapper?: AcpStructuredSessionOptions["goalCommandMapper"];
   /** Provider-owned translation of probe metadata into account/plan status metadata. */
   providerMetadataFromProbe?: (
     result: AcpProbeResult,
@@ -236,6 +239,7 @@ export function createAcpGenericAdapter(
             ? { assumedMcpCapabilities: options.assumedMcpCapabilities }
             : {}),
           ...(options.promptSteering ? { promptSteering: options.promptSteering } : {}),
+          ...(options.goalCommandMapper ? { goalCommandMapper: options.goalCommandMapper } : {}),
         },
       );
       if (session) {

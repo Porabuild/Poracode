@@ -28,6 +28,7 @@ import {
 } from "../acp/canonicalMapping/subagents";
 import type { AcpMapperState } from "../acp/canonicalMapping/state";
 import { finalizeToolCallPayload } from "../acp/canonicalMapping/toolCallPayloads";
+import { normalizeAntigravityWindowsPath } from "./acpToolNormalization";
 import {
   getExtensionStore,
   type AcpExtensionToolCallInput,
@@ -113,7 +114,7 @@ function isUnresolvedGenericToolCall(input: AcpExtensionToolCallInput): boolean 
   return isEmptyGenericRawInput(input.toolCall.rawInput);
 }
 
-function isSubAgentActivity(update: { _meta?: unknown }): boolean {
+export function isSubAgentActivity(update: { _meta?: unknown }): boolean {
   const meta = update._meta;
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
   const record = meta as Record<string, unknown>;
@@ -155,5 +156,5 @@ function readRequestedPath(rawInput: unknown, locations: unknown): string | unde
 }
 
 function normalizePath(path: string): string {
-  return path.replace(/\\/g, "/").toLowerCase();
+  return normalizeAntigravityWindowsPath(path).replace(/\\/g, "/").toLowerCase();
 }
