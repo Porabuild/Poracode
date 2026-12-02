@@ -89,8 +89,8 @@ const QODER_COLLECTOR: UsageCollector = {
 // CLI's `muse usage --json` and composes optional dashboard billed spend. See
 // src/supervisor/agents/muse/usage.ts.
 
-// The supervisor collects Antigravity quota from its running language server
-// or a native runtime report. See
+// The supervisor collects Antigravity quota through the vendor-supported CLI
+// `/usage` report. See
 // src/supervisor/agents/antigravity/antigravityUsageScanner.ts.
 
 const BUILT_IN: UsageCollector[] = [

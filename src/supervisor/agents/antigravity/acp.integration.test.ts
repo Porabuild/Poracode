@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentInstanceConfig, ProjectLocation } from "@/shared/contracts";
-import { createAntigravityAdapter } from ".";
 import { ANTIGRAVITY_ACP_SESSION_BEHAVIOR, createAntigravityAcpRuntime } from "./acp";
 
 const FIXTURE = fileURLToPath(new URL("../acp/fixtures/fake-acp-agent.mjs", import.meta.url));
@@ -128,7 +127,7 @@ describe("Antigravity official ACP runtime", () => {
     const resumeMarker = join(root, "resume.txt");
     const promptMarker = join(root, "prompt.txt");
     const cancelMarker = join(root, "cancel.txt");
-    const adapter = createAntigravityAdapter(
+    const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_SESSION_RESUME_CAPABILITY: "1",
         FAKE_SESSION_OPEN_MARKER: resumeMarker,
@@ -136,7 +135,7 @@ describe("Antigravity official ACP runtime", () => {
         FAKE_PROMPT_MARKER: promptMarker,
         FAKE_CANCEL_MARKER: cancelMarker,
       }),
-    );
+    )!;
     const sessionRef = {
       providerSessionId: "existing-antigravity-session",
       discoveredAt: new Date().toISOString(),
@@ -150,9 +149,13 @@ describe("Antigravity official ACP runtime", () => {
       baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
     });
     expect(session).toBeDefined();
-    expect((session as unknown as { behavior: unknown }).behavior).toEqual(
-      ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
-    );
+    expect((session as unknown as { behavior: unknown }).behavior).toEqual({
+      ...ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
+      // The built-in `agy acp` server reports real context-window occupancy
+      // in its prompt usage (live-verified on agy 1.5.18), so the runtime
+      // overrides the base constant's `promptUsageReportsContext` to true.
+      promptUsageReportsContext: true,
+    });
     session!.setListener(listener());
 
     try {
@@ -344,7 +347,7 @@ describe("Antigravity official ACP runtime", () => {
     }
   });
 
-  it("keeps UsageUpdate as context occupancy and records PromptResponse.usage as per-call spend", async () => {
+  it("reports UsageUpdate and prompt usage as context occupancy and records per-call spend", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-4-hydrogen",
@@ -393,8 +396,32 @@ describe("Antigravity official ACP runtime", () => {
       );
       const contextEvents = events.filter((event) => event.type === "context.updated");
       expect(contextEvents.map((event) => event.usage)).toEqual([
+        // The usage_update notification is pure occupancy against the 1 MiB window.
         { usedTokens: 195_000, maxTokens: 1_000_000 },
+        // `promptUsageReportsContext` is true for the built-in server: the
+        // prompt response usage is real context occupancy too, so it lands as
+        // a second context event per turn carrying the token breakdown (the
+        // response itself reports no window size). Zero cache-write rows are
+        // dropped from the breakdown.
+        {
+          usedTokens: 2_930_395,
+          breakdown: [
+            { id: "input", label: "Input", tokens: 891_788 },
+            { id: "output", label: "Output", tokens: 21_813 },
+            { id: "reasoning", label: "Reasoning", tokens: 8_704 },
+            { id: "cache-read", label: "Cache read", tokens: 2_016_794 },
+          ],
+        },
         { usedTokens: 210_000, maxTokens: 1_000_000 },
+        {
+          usedTokens: 210_000,
+          breakdown: [
+            { id: "input", label: "Input", tokens: 12_000 },
+            { id: "output", label: "Output", tokens: 500 },
+            { id: "reasoning", label: "Reasoning", tokens: 100 },
+            { id: "cache-read", label: "Cache read", tokens: 197_500 },
+          ],
+        },
       ]);
 
       const spentEvents = events.filter((event) => event.type === "usage.spent");

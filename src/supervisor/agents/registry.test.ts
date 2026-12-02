@@ -197,7 +197,10 @@ describe("profile agent registry", () => {
 });
 
 describe("first-class ACP registry aliases", () => {
-  it("adopts antigravity-acp into the built-in adapter without a duplicate generic provider", () => {
+  it("ignores a stale antigravity-acp instance instead of reviving the retired artifact", () => {
+    // The drop migration deletes persisted registrations, but a stale instance
+    // can still arrive through settings sync or a hand-edited file. It must
+    // never instantiate a generic provider: Chat is the built-in agy acp lane.
     const adapters = buildAgentRegistry([
       {
         id: "antigravity-acp",
@@ -210,9 +213,8 @@ describe("first-class ACP registry aliases", () => {
 
     expect(adapters.filter((adapter) => adapter.kind === "antigravity")).toHaveLength(1);
     expect(adapters.some((adapter) => adapter.kind === "acp-generic:antigravity-acp")).toBe(false);
-    expect(adapters.find((adapter) => adapter.kind === "antigravity")).toMatchObject({
+    expect(adapters.find((adapter) => adapter.kind === "antigravity")).not.toMatchObject({
       firstClassAcpRegistryId: "antigravity-acp",
-      capabilities: { presentationModes: ["terminal", "gui"] },
     });
   });
 
@@ -229,7 +231,10 @@ describe("first-class ACP registry aliases", () => {
     },
   );
 
-  it("does not enable Chat from a disabled antigravity-acp instance", () => {
+  it("keeps Chat capability independent of any legacy antigravity-acp instance state", () => {
+    // Instance enabled/disabled state drove Chat availability in the adoption
+    // architecture. With the artifact retired, detection of the agy CLI alone
+    // decides, so even an enabled stale instance changes nothing.
     const adapters = buildAgentRegistry([
       {
         id: "antigravity-acp",
@@ -239,9 +244,10 @@ describe("first-class ACP registry aliases", () => {
       },
     ]);
 
-    expect(adapters.find((adapter) => adapter.kind === "antigravity")?.capabilities).toMatchObject({
-      presentationModes: ["terminal"],
-    });
     expect(adapters.some((adapter) => adapter.kind === "acp-generic:antigravity-acp")).toBe(false);
+    const baseline = buildAgentRegistry([]);
+    expect(adapters.find((adapter) => adapter.kind === "antigravity")?.capabilities).toEqual(
+      baseline.find((adapter) => adapter.kind === "antigravity")?.capabilities,
+    );
   });
 });

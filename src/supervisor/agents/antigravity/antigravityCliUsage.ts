@@ -18,8 +18,8 @@ import { ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV } from "./detection";
  *
  * Commands run in a neutral temporary directory with auto-update disabled and
  * browser launch suppressed where the vendor honors it. Native POSIX/WSL use
- * `open`/`xdg-open` stubs or `BROWSER=/bin/true`. The scanner uses the local
- * and ACP paths on native Windows, where browser suppression is unqualified.
+ * `open`/`xdg-open` stubs or `BROWSER=/bin/true`. Native Windows is skipped
+ * by the scanner when browser suppression is unqualified.
  * `readAgentCommandOutput` runs print mode with stdin closed and a bounded
  * timeout, and all failure diagnostics stay generic: stdout/stderr are never
  * surfaced.
@@ -70,27 +70,31 @@ function remainingFraction(raw: Record<string, unknown>): number | undefined {
 }
 
 /**
- * A reset is context only when the vendor supplied one, but a present reset
- * must be a usable positive instant. Zero/negative epochs and unparseable
- * strings mark the bucket unavailable instead of leaking a bogus reset.
+ * A reset is context only when the vendor supplied a usable positive instant.
+ * The vendor uses epoch zero as the sentinel for an untouched/full bucket;
+ * preserve that measurement and omit the meaningless reset. Negative epochs
+ * and unparseable strings still mark the bucket unavailable.
  */
 function usableResetMs(raw: Record<string, unknown>): number | undefined | false {
   const value = raw.resetTime ?? raw.reset_time;
   if (value === undefined || value === null) return undefined;
   if (typeof value === "number") {
-    if (!Number.isFinite(value) || value <= 0) return false;
+    if (!Number.isFinite(value) || value < 0) return false;
+    if (value === 0) return undefined;
     return Math.round(value < 1e12 ? value * 1000 : value);
   }
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
     const epoch = Number(trimmed);
-    if (!Number.isFinite(epoch) || epoch <= 0) return false;
+    if (!Number.isFinite(epoch) || epoch < 0) return false;
+    if (epoch === 0) return undefined;
     return Math.round(epoch < 1e12 ? epoch * 1000 : epoch);
   }
   const parsed = Date.parse(trimmed);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : false;
+  if (!Number.isFinite(parsed) || parsed < 0) return false;
+  return parsed === 0 ? undefined : parsed;
 }
 
 function hasKnownCadence(raw: Record<string, unknown>): boolean {
@@ -110,8 +114,9 @@ function usableBucket(raw: unknown): Record<string, unknown> | undefined {
   if (fraction === undefined || fraction < 0 || fraction > 1) return undefined;
   const resetMs = usableResetMs(raw);
   if (resetMs === false) return undefined;
+  const { resetTime: _camelReset, reset_time: _snakeReset, ...withoutRawReset } = raw;
   return {
-    ...raw,
+    ...withoutRawReset,
     remainingFraction: fraction,
     ...(resetMs !== undefined ? { resetTime: new Date(resetMs).toISOString() } : {}),
   };

@@ -3,6 +3,10 @@ import { baseAgentKind } from "@/shared/contracts/agentInstance";
 export const ANTIGRAVITY_ACP_REGISTRY_ID = "antigravity-acp";
 export const LEGACY_ANTIGRAVITY_ACP_KIND = `acp-generic:${ANTIGRAVITY_ACP_REGISTRY_ID}`;
 
+/** Chat needs the CLI's built-in `agy acp` server, introduced at 1.5.0 and
+ * reliable for close/reload/resume, permissions, and mode persistence at 1.5.4. */
+export const ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION = "1.5.4";
+
 export function isAntigravityAgentKind(agentKind: string): boolean {
   return baseAgentKind(agentKind) === "antigravity" || agentKind === LEGACY_ANTIGRAVITY_ACP_KIND;
 }

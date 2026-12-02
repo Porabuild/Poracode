@@ -36,7 +36,7 @@ const ANTIGRAVITY_FALLBACK_IDLE = [
 interface AntigravityStatusLineState {
   model: string;
   effort?: string;
-  mode?: "default" | "accept-edits" | "plan";
+  mode?: "default" | "accept-edits" | "auto" | "plan";
 }
 
 type AntigravityConfigCapabilities = Pick<AgentCapability, "models" | "modelEfforts">;
@@ -73,12 +73,17 @@ export function detectAntigravityStatusLineState(
       .filter(Boolean);
     if (!segments || segments.length === 0) continue;
 
-    const modelIndex = segments.findIndex((segment) =>
-      modelForStatusSegment(segment, capabilities),
-    );
-    if (modelIndex === -1) continue;
-    const model = modelForStatusSegment(segments[modelIndex]!, capabilities);
-    if (!model) continue;
+    let modelIndex = -1;
+    let model: string | undefined;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      const candidate = modelForStatusSegment(segments[segIdx]!, capabilities);
+      if (candidate) {
+        modelIndex = segIdx;
+        model = candidate;
+        break;
+      }
+    }
+    if (modelIndex === -1 || !model) continue;
 
     const allowedEfforts = capabilities.modelEfforts?.[model] ?? [];
     const effortSegment = segments
@@ -95,9 +100,11 @@ export function detectAntigravityStatusLineState(
       ? "plan"
       : prefix.includes("accept-edits")
         ? "accept-edits"
-        : modelIndex === 0
-          ? "default"
-          : undefined;
+        : prefix.includes("auto")
+          ? "auto"
+          : modelIndex === 0
+            ? "default"
+            : undefined;
 
     return { model, ...(effort ? { effort } : {}), ...(mode ? { mode } : {}) };
   }
@@ -117,7 +124,8 @@ export function detectAntigravityTerminalStatus(
   if (state.effort) hint.effort = state.effort;
   if (state.mode) {
     hint.planMode = state.mode === "plan";
-    hint.approvalPolicy = state.mode === "accept-edits" ? "accept-edits" : "default";
+    hint.approvalPolicy =
+      state.mode === "accept-edits" ? "accept-edits" : state.mode === "auto" ? "auto" : "default";
   }
   return hint;
 }

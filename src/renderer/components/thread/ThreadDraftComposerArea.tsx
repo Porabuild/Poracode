@@ -961,7 +961,13 @@ export function ThreadDraftComposerArea(props: {
   }
 
   function addExperimentCandidate() {
-    if (authRequired || isSubmitting || experimentCandidates.length >= MAX_EXPERIMENT_CANDIDATES) {
+    if (
+      authRequired ||
+      runtimeRequirement ||
+      agentUpdating ||
+      isSubmitting ||
+      experimentCandidates.length >= MAX_EXPERIMENT_CANDIDATES
+    ) {
       return;
     }
     const modelLabel = resolveModelLabel(props.selectedAgent, props.config.model) ?? "";
@@ -1340,16 +1346,19 @@ export function ThreadDraftComposerArea(props: {
                 requirement={runtimeRequirement}
                 agentStatus={props.selectedAgent}
                 project={props.project}
+                onUpdatingChange={setAgentUpdating}
               />
             ) : null}
             {/* Agent updates and hook plugins are installed on this machine. */}
             {hostIsLocalToClient ? (
               <>
-                <ThreadAgentUpdateDock
-                  agentStatus={props.selectedAgent}
-                  project={props.project}
-                  onUpdatingChange={setAgentUpdating}
-                />
+                {!runtimeRequirement?.updateAgentBinary ? (
+                  <ThreadAgentUpdateDock
+                    agentStatus={props.selectedAgent}
+                    project={props.project}
+                    onUpdatingChange={setAgentUpdating}
+                  />
+                ) : null}
                 <HookInstallProposal
                   project={props.project}
                   selectedAgent={props.selectedAgent}
@@ -1376,6 +1385,7 @@ export function ThreadDraftComposerArea(props: {
                 isSubmitting={isSubmitting}
                 isAddDisabled={
                   authRequired ||
+                  Boolean(runtimeRequirement) ||
                   agentUpdating ||
                   isSubmitting ||
                   experimentCandidates.length >= MAX_EXPERIMENT_CANDIDATES
@@ -1542,6 +1552,7 @@ export function ThreadDraftComposerArea(props: {
                   scopeId={inboxKey}
                   isDisabled={
                     authRequired ||
+                    Boolean(runtimeRequirement) ||
                     agentUpdating ||
                     hostUpdateRestarting ||
                     isSubmitting ||
@@ -1617,7 +1628,8 @@ export function ThreadDraftComposerArea(props: {
               ? {
                   experiment: {
                     enabled: experimentMode,
-                    disabled: authRequired || agentUpdating || isSubmitting,
+                    disabled:
+                      authRequired || Boolean(runtimeRequirement) || agentUpdating || isSubmitting,
                     onToggle: (next: boolean) => {
                       setExperimentMode(next);
                       if (next) {

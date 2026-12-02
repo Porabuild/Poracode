@@ -443,14 +443,18 @@ msgid "{0} updated to v{latestRegistryVersion}."
 msgstr "{0}이 v{latestRegistryVersion}로 업데이트되었습니다."
 
 #. placeholder {0}: agent.label
+#. placeholder {0}: agentStatus.label
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated to v{newVersion}."
 msgstr "{0}이 v{newVersion}로 업데이트되었습니다."
 
 #. placeholder {0}: agent.label
+#. placeholder {0}: agentStatus.label
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{0} updated."
 msgstr "{0} 업데이트되었습니다."
@@ -1286,12 +1290,10 @@ msgstr "ACP"
 msgid "ACP Agents"
 msgstr "ACP 에이전트"
 
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "ACP installed"
 msgstr "ACP 설치됨"
 
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "ACP not installed"
 msgstr "ACP 설치되지 않음"
@@ -1844,10 +1846,6 @@ msgstr "이번 주 에이전트가 {summary}를 완료했습니다"
 msgid "Agents, skills, MCP, plugins, usage, and more"
 msgstr "에이전트, 스킬, MCP, 플러그인, 사용량 등"
 
-#: src/renderer/components/providers/antigravity/index.tsx
-msgid "agy CLI"
-msgstr "agy CLI"
-
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
 msgstr "AI 에이전트 오케스트레이터 — 터미널 및 기본 ACP를 통해 코딩 에이전트를 관리합니다."
@@ -2129,13 +2127,14 @@ msgstr "제출하려면 모든 질문에 답변하세요"
 msgid "Answer this question to continue"
 msgstr "계속하려면 이 질문에 답하세요"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/antigravity/manifest.ts
 msgid "Antigravity"
 msgstr "Antigravity"
 
 #: src/renderer/components/providers/antigravity/index.tsx
-msgid "Antigravity ACP"
-msgstr "Antigravity ACP"
+#~ msgid "Antigravity ACP"
+#~ msgstr "Antigravity ACP"
 
 #: src/renderer/components/common/EffortContextMenu/ContextSizeReloadPopover.tsx
 msgid "Any subagents still running when the session reloads will be stopped."
@@ -8244,8 +8243,8 @@ msgid "Finishing…"
 msgstr "마무리하는 중…"
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Antigravity integration using the agy terminal CLI and Google's official ACP Chat runtime."
-msgstr "agy 터미널 CLI와 Google 공식 ACP Chat 런타임을 사용하는 일급 Antigravity 통합입니다."
+msgid "First-class Antigravity integration with terminal and built-in ACP Chat runtimes."
+msgstr "터미널 및 내장 ACP Chat 런타임을 지원하는 일급 Antigravity 통합입니다."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Claude Code integration using Poracode's native SDK runtime."
@@ -8436,8 +8435,8 @@ msgid "Food & drink"
 msgstr "음식 및 음료"
 
 #: src/renderer/components/providers/antigravity/index.tsx
-msgid "For GUI chats, install Antigravity ACP."
-msgstr "GUI 채팅을 사용하려면 Antigravity ACP를 설치하세요."
+#~ msgid "For GUI chats, install Antigravity ACP."
+#~ msgstr "GUI 채팅을 사용하려면 Antigravity ACP를 설치하세요."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Force Delete"
@@ -9737,8 +9736,8 @@ msgstr "{badge} 설치"
 
 #: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-msgid "Install ACP"
-msgstr "ACP 설치"
+#~ msgid "Install ACP"
+#~ msgstr "ACP 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "Install ACP + SDK"
@@ -9749,8 +9748,8 @@ msgid "Install ACP + SDK in {environment}"
 msgstr "{environment}에 ACP + SDK 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-msgid "Install ACP in {environment}"
-msgstr "{environment}에 ACP 설치"
+#~ msgid "Install ACP in {environment}"
+#~ msgstr "{environment}에 ACP 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Install agents from the ACP registry"
@@ -21578,6 +21577,7 @@ msgstr "{0} 후크를 업데이트할 수 없습니다."
 #. placeholder {1}: detail.slice(0, 240)
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 msgid "Unable to update {0}: {1}"
 msgstr "{0}을(를) 업데이트할 수 없습니다: {1}"
 
@@ -21592,6 +21592,7 @@ msgstr "{0}을(를) 업데이트할 수 없습니다: {detailText}"
 #: src/renderer/components/providers/settings/useProviderUpdates.ts
 #: src/renderer/components/providers/useCombinedProviderRuntimeUpdates.ts
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
+#: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Unable to update {0}."
 msgstr "{0}을(를) 업데이트할 수 없습니다."
@@ -21890,6 +21891,7 @@ msgstr "호스트 1대와 최신 상태입니다."
 msgid "update"
 msgstr "업데이트"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
@@ -21928,6 +21930,10 @@ msgstr "기기 간에 스레드를 이동하려면 {label}을(를) 업데이트�
 #: src/renderer/views/SettingsOverlay/parts/ModelOrderSection.tsx
 msgid "Update all ({outdatedCount})"
 msgstr "모두 업데이트({outdatedCount})"
+
+#: src/renderer/components/providers/antigravity/index.tsx
+msgid "Update Antigravity to {minVersion} or newer to use GUI chats."
+msgstr "GUI 채팅을 사용하려면 Antigravity를 {minVersion} 이상으로 업데이트하세요."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
@@ -21975,6 +21981,10 @@ msgstr "포트 포워딩을 사용하려면 데스크톱의 Poracode를 업데�
 #: src/renderer/sidebar/ChatSidebarView.tsx
 msgid "Update Poracode to use browser chats."
 msgstr "브라우저 채팅을 사용하려면 Poracode를 업데이트하세요."
+
+#: src/renderer/components/providers/antigravity/index.tsx
+msgid "Update required"
+msgstr "업데이트 필요"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "Update SDK"
@@ -22048,6 +22058,7 @@ msgstr "{0} 업데이트됨"
 msgid "Updated {formattedUpdatedAt}"
 msgstr "업데이트됨 {formattedUpdatedAt}"
 
+#: src/renderer/components/providers/antigravity/index.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginCards.tsx
 #: src/renderer/components/thread/ThreadAgentUpdateDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx

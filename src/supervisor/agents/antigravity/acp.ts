@@ -3,7 +3,10 @@ import type { AgentCapability, AgentInstanceConfig, AgentStatus } from "@/shared
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
 import { resolveUnrestrictedPermissionConfig } from "@/shared/agents/unrestrictedPermissions";
 import { createAcpGenericAdapter } from "../acp-generic";
+import type { AcpProbeResult } from "../acp/probe";
+import type { AcpPromptSteering } from "../acp/promptSteering";
 import type { AgentAdapter } from "../base";
+import { ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV } from "./detection";
 import { buildAntigravityAcpModelCapabilities } from "./models";
 import { createAntigravityAcpExtension } from "./acpExtension";
 import {
@@ -18,7 +21,8 @@ const ANTIGRAVITY_ACP_PROBE_TIMEOUT_MS = 60_000;
 export const ANTIGRAVITY_DEFAULT_ACP_AUTH_METHOD_ID = "oauth-personal";
 export const ANTIGRAVITY_ACP_SESSION_BEHAVIOR = {
   promptUsageCounterKind: "per-call",
-  promptUsageReportsContext: false,
+  // `agy acp` emits usage_update reporting the true 1 MiB context window.
+  promptUsageReportsContext: true,
   suppressOutputAfterInterrupt: true,
   suppressStderrLogging: true,
 } as const;
@@ -92,20 +96,69 @@ export function isAntigravityDroppedSessionError(error: unknown): boolean {
   return code === -32002 && /\bsession\b/i.test(text);
 }
 
-export function createAntigravityAcpRuntime(
-  instance: AgentInstanceConfig | undefined,
-): AgentAdapter | undefined {
-  if (!instance) return undefined;
+/**
+ * agy 1.5+ accepts a second plain-text `session/prompt` while a turn runs and
+ * folds it into that turn. No marker is needed; the concurrent prompt itself
+ * is the steering wire shape. The shared runtime retries a rejected steer as
+ * the next ordinary prompt, so older/broken servers degrade to queuing.
+ */
+export const ANTIGRAVITY_ACP_PROMPT_STEERING: AcpPromptSteering = {
+  isSupported: (initialize) => initialize.agentInfo?.name === "Antigravity ACP Server",
+  requestMeta: {},
+};
+
+/** Synthetic in-memory instance for the built-in `agy acp` runtime. */
+export function createAntigravityCliAcpInstance(): AgentInstanceConfig {
+  return {
+    id: "antigravity-cli-acp",
+    driver: "acp-generic",
+    displayName: "Antigravity",
+    config: {
+      binary: "agy",
+      // Keep Chat conversations in the established antigravity-acp data root
+      // instead of polluting the user's interactive agy CLI history. Auth is
+      // still shared through agy's OS credential store.
+      args: ["acp", "--app-data-dir", "antigravity-acp"],
+      cwd: "project",
+      authMode: "none",
+      env: { ...ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV },
+    },
+  };
+}
+
+/** Translate `_meta.antigravity.tier` from the official ACP runtime into account metadata. */
+export function antigravityProviderMetadataFromProbe(
+  result: AcpProbeResult,
+): AgentStatus["providerMetadata"] | undefined {
+  const antigravityMeta = result.acpMeta?.antigravity;
+  if (!antigravityMeta || typeof antigravityMeta !== "object" || Array.isArray(antigravityMeta)) {
+    return undefined;
+  }
+  const tier = (antigravityMeta as Record<string, unknown>).tier;
+  if (!tier || typeof tier !== "object" || Array.isArray(tier)) return undefined;
+  const name = (tier as Record<string, unknown>).name;
+  if (typeof name !== "string" || !name.trim()) return undefined;
+  return { plan: name };
+}
+
+export function createAntigravityAcpRuntime(instance: AgentInstanceConfig): AgentAdapter {
   return createAcpGenericAdapter(instance, {
     kind: "antigravity",
     label: "Antigravity",
     probeTimeoutMs: ANTIGRAVITY_ACP_PROBE_TIMEOUT_MS,
+    // Effort-less models (e.g. Orchestrator) must record `modelEfforts[id] = []`
+    // so they don't inherit the top-level effort ladder in the composer.
+    preserveEmptyModelEfforts: true,
     normalizeProbeResult: (result) => {
       const authMethods = preferDefaultAntigravityAcpAuthMethod(result.authMethods);
       const withPreferredAuth = authMethods ? { ...result, authMethods } : result;
       if (!withPreferredAuth.models?.length) return withPreferredAuth;
-      // Native config options own both model IDs and their effort values.
-      if (withPreferredAuth.efforts?.length || withPreferredAuth.modelEfforts) {
+      // Native config options own both model IDs and their effort values whenever
+      // at least one model advertises native thought-level options.
+      const hasNativeEfforts =
+        Boolean(withPreferredAuth.efforts?.length) ||
+        Object.values(withPreferredAuth.modelEfforts ?? {}).some((efforts) => efforts.length > 0);
+      if (hasNativeEfforts) {
         return withPreferredAuth;
       }
       const normalized = buildAntigravityAcpModelCapabilities(withPreferredAuth.models);
@@ -124,6 +177,14 @@ export function createAntigravityAcpRuntime(
     },
     // Only modes actually advertised by Google's server belong in the picker.
     synthesizeApprovalPolicies: false,
+    // `agy acp` omits MCP capabilities from initialize even though it
+    // successfully connects to and invokes HTTP MCP servers.
+    assumedMcpCapabilities: { http: true },
+    providerMetadataFromProbe: antigravityProviderMetadataFromProbe,
+    // `agy acp` rejects unauthenticated `session/new`; a successful probe is
+    // positive proof of the shared agy sign-in.
+    sessionProbeProvesAuthentication: true,
+    promptSteering: ANTIGRAVITY_ACP_PROMPT_STEERING,
     sessionBehavior: ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
     // Antigravity multiplexes background-task reports through assistant text
     // and reports file reads as finished only at end of turn; both parsers
@@ -250,7 +311,7 @@ export function applyAntigravityAcpStatus(
   // Supervisor consumers gate on the root `authState`, and the supervisor's
   // child lane runs through the CLI one-shot — so while the CLI is installed
   // the root state is the CLI's, and an installed-but-not-signed-in chat
-  // artifact cannot demote a signed-in CLI to "missing". Per-surface truth
+  // server cannot demote a signed-in CLI to "missing". Per-surface truth
   // lives in `presentationAuthStates`/`runtimeVariants`; the root login fields
   // below keep preferring the chat runtime.
   const rootAuthState = cliInstalled ? cliStatus.authState : (acpStatus?.authState ?? "missing");

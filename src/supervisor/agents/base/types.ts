@@ -844,8 +844,7 @@ export interface AgentDetector {
   detectInstall(ctx?: AgentEnvContext): Promise<AgentStatus>;
   /**
    * Resolve the provider's signed-in account when it isn't part of the
-   * detected status (e.g. Antigravity's credential sits in the OS keyring
-   * behind its language server). `status` is the provider's freshest native
+   * detected status. `status` is the provider's freshest native
    * detection result (undefined when not installed). Implementations must
    * never trigger an interactive auth flow.
    */
@@ -873,6 +872,13 @@ export interface AgentDetector {
  */
 export interface AgentAcpAuth {
   buildAcpAuthCommand(ctx?: AgentEnvContext): Promise<CommandSpec | undefined>;
+  /**
+   * Adapter-owned post-authentication verification for runtimes not backed by
+   * the first-class ACP registry instance. Return a boolean when this adapter
+   * fully owns verification for the selected runtime; return undefined to use
+   * the generic registry-instance verification and acknowledgement flow.
+   */
+  verifyAcpAuthentication?(ctx?: AgentEnvContext): Promise<boolean | undefined>;
   /**
    * Build the CLI fallback that signs the agent out. Must stay side-effect
    * free — callers inspect the spec without running it, so a builder that
