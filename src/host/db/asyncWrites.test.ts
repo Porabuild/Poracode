@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -111,6 +112,82 @@ afterAll(() => {
 });
 
 describe("AsyncDatabaseWrites worker offload", () => {
+  it("preserves a same-thread burst larger than the queue bound while a worker write is in flight", async () => {
+    enableAsyncDatabaseWrites(dbPath, writeWorkerPath);
+    await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());
+    const writer = getAsyncDatabaseWrites()!;
+    const signals: string[] = [];
+    const controller = new RuntimePersistenceController({
+      write: applyThreadRuntimeEventsNow,
+      flushIntervalMs: 60_000,
+      onSignal: (signal) => signals.push(signal.kind),
+      resolveAsyncWriters: () => ({
+        writeAsync: (id, events) => writer.writeSingle(id, events),
+        atomicBatchWriterAsync: (batches) => writer.writeBatches(batches),
+      }),
+    });
+    const threadId = "thread-1";
+    const part = (index: number) => `${String(index).padStart(3, "0")}:${"x".repeat(250_000)}`;
+    try {
+      controller.admit(threadId, [
+        { type: "item.started", threadId, itemId: "cmd-0", itemType: "command_execution" },
+      ]);
+      const initial = controller.commitThreadPrefixAsync(threadId);
+      void initial.catch(() => {});
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const events: RuntimeEvent[] = Array.from({ length: 70 }, (_, index): RuntimeEvent[] => [
+        ...(index === 0
+          ? []
+          : [
+              {
+                type: "item.started" as const,
+                threadId,
+                itemId: `cmd-${index}`,
+                itemType: "command_execution" as const,
+              },
+            ]),
+        {
+          type: "content.delta",
+          threadId,
+          itemId: `cmd-${index}`,
+          stream: "command_output",
+          delta: part(index),
+        },
+      ]).flat();
+      expect(controller.admit(threadId, events)).toMatchObject({
+        kind: "accepted",
+        acceptedEvents: events.length,
+        refusedEvents: 0,
+      });
+      expect(
+        controller.admit(threadId, [
+          {
+            type: "item.started",
+            threadId,
+            itemId: "user",
+            itemType: "user_message",
+            payload: { content: [{ kind: "text", text: "next" }] },
+          },
+        ]),
+      ).toMatchObject({ kind: "accepted", refusedEvents: 0 });
+      await initial;
+      await controller.commitThreadPrefixAsync(threadId);
+      const items = dbReadThreadRuntimeItems(threadId);
+      expect(items.map((item) => item.id)).toEqual([
+        ...Array.from({ length: 70 }, (_, index) => `cmd-${index}`),
+        "user",
+      ]);
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      expect(items.slice(0, 70).map((item) => hash(item.streams.command_output ?? ""))).toEqual(
+        Array.from({ length: 70 }, (_, index) => hash(part(index))),
+      );
+      expect(controller.getContamination(threadId)).toBeNull();
+      expect(signals).not.toContain("stop");
+      expect(items[70]?.payload).toMatchObject({ content: [{ kind: "text", text: "next" }] });
+    } finally {
+      controller.stopTimers();
+    }
+  });
   it("commits multi-thread runtime batches, usage ledger updates, and fence flushes on the dedicated worker thread", async () => {
     enableAsyncDatabaseWrites(dbPath, writeWorkerPath);
     await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());

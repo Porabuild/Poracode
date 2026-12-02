@@ -845,7 +845,9 @@ export class ThreadSessionManager {
     const detail =
       info.reason === "oversize"
         ? `a single canonical event exceeded the hard event bound (${info.pendingBytes} estimated bytes)`
-        : `host persistence backpressure (${info.reason} buffer limit: ${info.pendingEvents} events, ${info.pendingBytes} estimated bytes${info.creditBound ? ", canonical credit exhausted" : ""})`;
+        : info.reason === "disk"
+          ? "runtime event backlog disk storage failed"
+          : `host persistence backpressure (${info.reason} buffer limit: ${info.pendingEvents} events, ${info.pendingBytes} estimated bytes${info.creditBound ? ", canonical credit exhausted" : ""})`;
     this.stopSessionForCanonicalOverflow(info.threadId, detail);
   }
 

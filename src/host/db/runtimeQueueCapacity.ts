@@ -37,6 +37,9 @@ export interface RuntimeQueueCapacityChange {
   kind:
     | "admitted"
     | "committed"
+    | "spilled"
+    | "hydrated"
+    | "plan-released"
     | "discarded"
     | "pin"
     | "reset"
