@@ -22,6 +22,12 @@ import {
   type ThreadGalleryCollection,
   type ThreadGalleryImage,
 } from "./ChatPane/parts/items/threadGalleryImages";
+import {
+  currentThreadHistoryIndexEntry,
+  ensureThreadHistoryIndexLoaded,
+  mergedRuntimeItemsView,
+  useThreadHistoryIndexEntry,
+} from "@/renderer/state/threadHistoryIndex";
 
 const EMPTY_IDS: readonly string[] = [];
 const EMPTY_BY_ID: Record<string, never> = {};
@@ -35,7 +41,7 @@ const EMPTY_COLLECTION: ThreadGalleryCollection = {
 };
 
 /**
- * Ordered gallery of every renderable image in a thread's loaded history:
+ * Ordered gallery of every renderable image in a thread's history (loaded window plus the older-history index prefix when present):
  * user attachments, assistant markdown images + image blocks, and generated
  * `image_view` / tool-call images. Resolvers mirror `ChatPane` so remote
  * sessions (paired-desktop image endpoints, host-held refs) and local
@@ -94,6 +100,7 @@ export function useThreadGalleryCollection(
   const structuralVersion = useAppStore((s) =>
     threadId ? (s.runtimeStructuralVersionByThread[threadId] ?? 0) : 0,
   );
+  const historyIndexEntry = useThreadHistoryIndexEntry(threadId);
   const remoteServerId = thread?.remoteServerId;
   const browserImageReadiness = useRemoteBridgeImageReadiness();
   const managedImageSession = useManagedLoopbackImageSession();
@@ -111,27 +118,42 @@ export function useThreadGalleryCollection(
   // without requiring unrelated transcript or connection changes.
   const [readinessRevision, setReadinessRevision] = useState(0);
 
+  const mergedView = threadId
+    ? mergedRuntimeItemsView(
+        threadId,
+        itemIds,
+        itemsById as Record<
+          string,
+          import("@/renderer/state/slices/runtimeEventSlice").RuntimeChatItem
+        >,
+        historyIndexEntry,
+      )
+    : {
+        itemIds,
+        itemsById: itemsById as Record<
+          string,
+          import("@/renderer/state/slices/runtimeEventSlice").RuntimeChatItem
+        >,
+      };
+  const mergedItemIds = mergedView.itemIds;
+  const mergedItemsById = mergedView.itemsById;
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- intentional escape hatch: the module cache below already dedupes across subscribers; this memo only re-reads the live remote clients per store update
   const collection = useMemo(() => {
     if (!threadId) return EMPTY_COLLECTION;
     const resolvers = buildGalleryResolversFromState(useAppStore.getState(), threadId);
     const readiness = lightbox ? resolveThreadImageAuthority(thread).readiness : undefined;
     if (readiness) resolvers.lightboxReadiness = readiness;
-    return getCachedThreadGallery(
-      threadId,
-      itemIds,
-      itemsById as Record<
-        string,
-        import("@/renderer/state/slices/runtimeEventSlice").RuntimeChatItem
-      >,
-      resolvers,
-      { structuralVersion, remoteRevision, locale, imageAuthority },
-    );
+    return getCachedThreadGallery(threadId, mergedItemIds, mergedItemsById, resolvers, {
+      structuralVersion,
+      remoteRevision,
+      locale,
+      imageAuthority,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: resolvers derive from live store state per update
   }, [
     threadId,
-    itemIds,
-    itemsById,
+    mergedItemIds,
+    mergedItemsById,
     thread,
     project,
     structuralVersion,
@@ -140,6 +162,7 @@ export function useThreadGalleryCollection(
     readinessRevision,
     imageAuthority,
     lightbox,
+    historyIndexEntry,
   ]);
   const images = collection.images;
   const readyRefs = collection.readyRemoteRefs;
@@ -243,11 +266,20 @@ export function getThreadGalleryImages(
   const state = useAppStore.getState();
   const itemIds = state.runtimeItemIdsByThread[threadId] ?? EMPTY_IDS;
   const itemsById = state.runtimeItemsByIdByThread[threadId] ?? EMPTY_BY_ID;
+  const merged = mergedRuntimeItemsView(
+    threadId,
+    itemIds,
+    itemsById as Record<
+      string,
+      import("@/renderer/state/slices/runtimeEventSlice").RuntimeChatItem
+    >,
+    currentThreadHistoryIndexEntry(threadId),
+  );
   const thread = state.threads.find((t) => t.id === threadId);
   const resolvers = buildGalleryResolversFromState(state, threadId);
   const readiness = options?.lightbox ? resolveThreadImageAuthority(thread).readiness : undefined;
   if (readiness) resolvers.lightboxReadiness = readiness;
-  return getCachedThreadGallery(threadId, itemIds, itemsById, resolvers, {
+  return getCachedThreadGallery(threadId, merged.itemIds, merged.itemsById, resolvers, {
     structuralVersion: state.runtimeStructuralVersionByThread[threadId] ?? 0,
     remoteRevision: selectRemoteGalleryRevision(
       useRemoteServersStore.getState(),
@@ -270,6 +302,7 @@ export function openThreadGallery(
   threadId?: string,
 ): void {
   if (images.length === 0) return;
+  if (threadId) ensureThreadHistoryIndexLoaded(threadId);
   const selected = initialSrc
     ? images.find((image) => image.src === initialSrc)
     : images[initialIndex];

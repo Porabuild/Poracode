@@ -27,6 +27,11 @@ import {
 } from "./ChatPane/parts/items/markdownPathRefs";
 import { resolveThreadMarkdownImageRoots, threadHostHomeDir } from "./threadMarkdownImageRoots";
 import { resolveThreadTranscriptMarkdownFormatter } from "./threadTranscriptMarkdown";
+import {
+  mergedRuntimeItemsView,
+  useThreadHistoryIndexEntry,
+} from "@/renderer/state/threadHistoryIndex";
+import type { ThreadHistoryIndexEntry } from "@/renderer/state/threadHistoryIndexStore";
 
 type MarkdownFormatter = ((text: string) => string) | undefined;
 
@@ -362,46 +367,56 @@ export function collectThreadVideos(
   return videos;
 }
 
+export function selectThreadVideos(
+  state: ReturnType<typeof useAppStore.getState>,
+  threadId: string | undefined,
+  entry?: ThreadHistoryIndexEntry,
+): readonly ThreadVideo[] {
+  if (!threadId) return EMPTY_VIDEOS;
+  const ids = state.runtimeItemIdsByThread[threadId];
+  const byId = state.runtimeItemsByIdByThread[threadId];
+  if (!ids || !byId) return EMPTY_VIDEOS;
+  const merged = mergedRuntimeItemsView(threadId, ids, byId, entry);
+  const mergedIds = merged.itemIds;
+  const mergedById = merged.itemsById;
+  const revision = state.runtimeStructuralVersionByThread[threadId] ?? 0;
+  const thread = state.threads.find((candidate) => candidate.id === threadId);
+  const formatter = thread?.agentKind
+    ? resolveThreadTranscriptMarkdownFormatter(thread.agentKind)
+    : undefined;
+  const project = thread
+    ? state.projects.find((candidate) => candidate.id === thread.projectId)
+    : undefined;
+  const resolvers: ThreadVideoResolvers = {};
+  if (project && thread) {
+    const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
+    resolvers.projectRoot = getProjectFsPath(projectLocation);
+    const homeDir = threadHostHomeDir(thread);
+    const extraRoots = resolveThreadMarkdownImageRoots({
+      agentKind: thread.agentKind,
+      ...(thread.sessionRef?.providerSessionId
+        ? { sessionId: thread.sessionRef.providerSessionId }
+        : {}),
+      projectLocation,
+      ...(homeDir ? { homeDir } : {}),
+    });
+    if (extraRoots) resolvers.extraRoots = extraRoots;
+  }
+  const resolverKey = resolversCacheKey(formatter, resolvers);
+  const cached = collectionCache.get(mergedIds);
+  if (cached?.revision === revision && cached.resolverKey === resolverKey) {
+    return cached.videos;
+  }
+  const videos = collectThreadVideos(
+    mergedIds.flatMap((id) => (mergedById[id] ? [mergedById[id]] : [])),
+    formatter,
+    resolvers,
+  );
+  collectionCache.set(mergedIds, { revision, resolverKey, videos });
+  return videos;
+}
+
 export function useThreadVideos(threadId: string | undefined): readonly ThreadVideo[] {
-  return useAppStore((state) => {
-    if (!threadId) return EMPTY_VIDEOS;
-    const ids = state.runtimeItemIdsByThread[threadId];
-    const byId = state.runtimeItemsByIdByThread[threadId];
-    if (!ids || !byId) return EMPTY_VIDEOS;
-    const revision = state.runtimeStructuralVersionByThread[threadId] ?? 0;
-    const thread = state.threads.find((candidate) => candidate.id === threadId);
-    const formatter = thread?.agentKind
-      ? resolveThreadTranscriptMarkdownFormatter(thread.agentKind)
-      : undefined;
-    const project = thread
-      ? state.projects.find((candidate) => candidate.id === thread.projectId)
-      : undefined;
-    const resolvers: ThreadVideoResolvers = {};
-    if (project && thread) {
-      const projectLocation = resolveProjectLocation(project.location, thread.worktreePath);
-      resolvers.projectRoot = getProjectFsPath(projectLocation);
-      const homeDir = threadHostHomeDir(thread);
-      const extraRoots = resolveThreadMarkdownImageRoots({
-        agentKind: thread.agentKind,
-        ...(thread.sessionRef?.providerSessionId
-          ? { sessionId: thread.sessionRef.providerSessionId }
-          : {}),
-        projectLocation,
-        ...(homeDir ? { homeDir } : {}),
-      });
-      if (extraRoots) resolvers.extraRoots = extraRoots;
-    }
-    const resolverKey = resolversCacheKey(formatter, resolvers);
-    const cached = collectionCache.get(ids);
-    if (cached?.revision === revision && cached.resolverKey === resolverKey) {
-      return cached.videos;
-    }
-    const videos = collectThreadVideos(
-      ids.flatMap((id) => (byId[id] ? [byId[id]] : [])),
-      formatter,
-      resolvers,
-    );
-    collectionCache.set(ids, { revision, resolverKey, videos });
-    return videos;
-  });
+  const entry = useThreadHistoryIndexEntry(threadId);
+  return useAppStore((state) => selectThreadVideos(state, threadId, entry));
 }

@@ -7953,6 +7953,10 @@ msgstr "Pull-Anfrage konnte nicht erstellt werden: {detail}"
 msgid "Failed to load"
 msgstr "Laden fehlgeschlagen"
 
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
+msgid "Failed to load earlier messages."
+msgstr "Frühere Nachrichten konnten nicht geladen werden."
+
 #: src/renderer/views/ProfileOverlay/useProfileData.ts
 msgid "Failed to load profile stats."
 msgstr "Profilstatistiken konnten nicht geladen werden."
@@ -10652,6 +10656,7 @@ msgid "Loading diff..."
 msgstr "Unterschiede werden geladen..."
 
 #: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Loading earlier messages…"
 msgstr "Frühere Nachrichten werden geladen…"
 
@@ -16458,6 +16463,7 @@ msgstr "Nur gespeicherte Nutzung auf diesem Host."
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/SideChat/SideChatThreadView.tsx
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadHistoryLoadFailureDock.tsx
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx

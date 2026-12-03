@@ -1,5 +1,6 @@
 import type { RuntimeChatItem } from "./slices/runtimeEventSlice";
 import { forgetThreadPromptIndex } from "./threadPromptIndexCache";
+import { forgetThreadHistoryIndex } from "./threadHistoryIndexStore";
 
 export interface RuntimeHistoryBoundary {
   /** Replaced whenever an authoritative installation changes the read proof. */
@@ -55,11 +56,13 @@ export function isRuntimeHistoryBoundaryCurrent(
 
 export function forgetRuntimeHistoryBoundary(threadId: string): void {
   boundaries.delete(threadId);
+  forgetThreadHistoryIndex(threadId);
 }
 
 /** A rollback may target a checkpoint outside this bounded projection. */
 export function invalidateRuntimeHistoryRead(threadId: string): void {
   forgetThreadPromptIndex(threadId);
+  forgetThreadHistoryIndex(threadId);
   const boundary = boundaries.get(threadId);
   if (!boundary) return;
   boundary.generation = {};

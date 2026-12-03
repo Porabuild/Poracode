@@ -1,10 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { useAppStore } from "@/renderer/state/appStore";
+import {
+  forgetRuntimeHistoryBoundary,
+  runtimeHistoryBoundary,
+} from "@/renderer/state/runtimeHistoryBoundary";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import { useThreadHistoryIndexStore } from "@/renderer/state/threadHistoryIndexStore";
 import { pathRefUrl } from "./ChatPane/parts/items/markdownPathRefs";
 import {
   collectThreadArtifacts,
   collectThreadFilesAndArtifacts,
   splitThreadArtifacts,
+  useThreadFilesAndArtifacts,
 } from "./threadArtifacts";
 import { resolveThreadTranscriptMarkdownFormatter } from "./threadTranscriptMarkdown";
 
@@ -218,5 +226,50 @@ describe("collectThreadArtifacts", () => {
         { target: "src/index.ts", name: "index.ts", external: false, category: "artifact" },
       ],
     });
+  });
+});
+
+describe("useThreadFilesAndArtifacts with the history index", () => {
+  const threadId = "thread-history-index-artifacts-1";
+  const olderItem = message("older", "[Old](old.pdf)");
+  const loadedItem = message("loaded", "[New](new.pdf)");
+
+  afterEach(() => {
+    forgetRuntimeHistoryBoundary(threadId);
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
+  });
+
+  function seedStores() {
+    useAppStore.setState({
+      threads: [],
+      projects: [],
+      runtimeItemIdsByThread: { [threadId]: [loadedItem.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [loadedItem.id]: loadedItem } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    const boundary = runtimeHistoryBoundary(threadId);
+    useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(threadId, {
+      status: "complete",
+      items: [olderItem],
+      boundary,
+      generation: boundary.generation,
+    });
+  }
+
+  it("includes the older prefix newest-first, and a stale generation excludes it", () => {
+    seedStores();
+    const hook = renderHook(() => useThreadFilesAndArtifacts(threadId));
+    expect(hook.result.current.files.map((file) => file.target)).toEqual(["new.pdf", "old.pdf"]);
+
+    const boundary = runtimeHistoryBoundary(threadId);
+    act(() => {
+      useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(threadId, {
+        status: "complete",
+        items: [olderItem],
+        boundary,
+        generation: {},
+      });
+    });
+    expect(hook.result.current.files.map((file) => file.target)).toEqual(["new.pdf"]);
   });
 });
