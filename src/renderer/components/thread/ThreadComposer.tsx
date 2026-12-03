@@ -212,6 +212,9 @@ function getOptionLabel(option: OptionMenuOption): string {
 
 function resolveControlProbeLabel(control: ComposerControl, thinkingLabel: string): string {
   if (control.kind === "provider-model") {
+    // The probe must measure what the trigger displays: with an active crew
+    // the trigger shows the crew name, not the lead model label.
+    if (control.crewSection?.current?.name) return control.crewSection.current.name;
     const provider =
       control.providers.find(
         (candidate) =>
@@ -382,7 +385,7 @@ export function ThreadComposer(props: {
               `${provider.modelPickerKey ?? provider.kind}:${provider.capabilities.models.map((model) => `${model.id}:${model.label}`).join(",")}`,
           )
           .join(";");
-        return `provider-model:${control.currentAgentKind}:${control.currentModel}:${control.presentationMode ?? ""}:${control.currentRuntimeVariant ?? ""}:${control.hideLabelOnWrap ? "hide" : "show"}:${providersKey}`;
+        return `provider-model:${control.currentAgentKind}:${control.currentModel}:${control.presentationMode ?? ""}:${control.currentRuntimeVariant ?? ""}:${control.hideLabelOnWrap ? "hide" : "show"}:${providersKey}:${control.crewSection?.current?.name ?? ""}`;
       }
       if (control.kind === "effort-context") {
         return `effort-context:${control.effortValue ?? ""}:${control.contextValue ?? ""}:${control.thinkingValue ?? ""}:${control.familySelection ? modelFamilyMenuSummary(control.familySelection) : ""}:${control.hideLabelOnWrap ? "hide" : "show"}`;
