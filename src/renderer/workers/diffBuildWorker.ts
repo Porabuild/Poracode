@@ -8,6 +8,8 @@ export interface DiffBuildItem {
   fileLang: string;
   oldContent?: string;
   newContent?: string;
+  /** Skip building split-view diff lines when only unified view is needed. */
+  unifiedOnly?: boolean;
 }
 
 export type DiffBuildRequest = {
@@ -53,7 +55,9 @@ self.onmessage = (e: MessageEvent<DiffBuildRequest>) => {
       instance.initTheme(theme);
       instance.initRaw();
       instance.initSyntax({ registerHighlighter: highlighter });
-      instance.buildSplitDiffLines();
+      if (!item.unifiedOnly) {
+        instance.buildSplitDiffLines();
+      }
       instance.buildUnifiedDiffLines();
       const bundle = instance._getFullBundle();
       instance.clear();

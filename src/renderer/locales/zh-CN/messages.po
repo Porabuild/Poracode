@@ -222,8 +222,10 @@ msgstr "{0}已验证。"
 msgid "{0} can't lead a crew. Pick another model first."
 msgstr "{0} 无法领导团队。请先选择其他模型。"
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "{0} copy"
 msgstr "{0} 的副本"
 
@@ -3370,7 +3372,6 @@ msgid "Changed files"
 msgstr "已更改文件"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Changed for this thread"
 msgstr "已为此线程更改"
 
@@ -4177,6 +4178,11 @@ msgstr "关闭子代理面板"
 msgid "Close tab"
 msgstr "关闭选项卡"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "Close terminal"
+msgstr "关闭终端"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "Close the source browser before importing. On macOS, allow access to its Safe Storage key when Keychain asks."
 msgstr "导入前请关闭来源浏览器。在 macOS 上，当钥匙串询问时，请允许访问该浏览器的 Safe Storage 密钥。"
@@ -4338,6 +4344,7 @@ msgid "Collapse All"
 msgstr "全部折叠"
 
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Collapse all folders"
 msgstr "折叠所有文件夹"
 
@@ -5608,6 +5615,7 @@ msgid "Crew first"
 msgstr "优先使用 Crew"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew first: may also use other agents"
 msgstr "Crew 优先：也可以使用其他代理"
 
@@ -5624,6 +5632,7 @@ msgid "Crew members"
 msgstr "Crew 成员"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Crew name"
@@ -5635,6 +5644,7 @@ msgid "Crew only"
 msgstr "仅 Crew"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew only: automatic delegation uses this crew; you can request other agents"
 msgstr "仅限团队：自动委派使用此团队；你可以指定其他智能体"
 
@@ -7073,12 +7083,12 @@ msgstr "编辑 {serverName}"
 msgid "Edit comment"
 msgstr "编辑评论"
 
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Edit crew"
 msgstr "编辑团队"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Edit crews in settings"
 msgstr "在设置中编辑团队"
 
@@ -7652,6 +7662,7 @@ msgstr "展开智能体用量"
 msgid "Expand agent vision"
 msgstr "展开智能体视野"
 
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9130,10 +9141,9 @@ msgstr "隐藏来自 {0} 的技能"
 msgid "Hide tasks; they keep running"
 msgstr "隐藏任务；任务将继续运行"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-msgid "Hide terminal"
-msgstr "隐藏终端"
+#~ msgid "Hide terminal"
+#~ msgstr "隐藏终端"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -10271,7 +10281,6 @@ msgstr "启动线程"
 #: src/renderer/components/crew/CrewMemberRow.tsx
 #: src/renderer/components/providers/devin/modelPricing.ts
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
@@ -10308,6 +10317,7 @@ msgstr "学习与研究"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Leave a comment"
@@ -11898,6 +11908,7 @@ msgid "Mute voice replies"
 msgstr "静音语音回复"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "My crew"
 msgstr "我的 Crew"
 
@@ -12018,6 +12029,8 @@ msgid "Never capture deleted threads"
 msgstr "不记录已删除的会话"
 
 #: src/renderer/components/changelog/ChangelogView.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "New"
 msgstr "新增"
 
@@ -12125,6 +12138,11 @@ msgstr "新标签页"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "New tab in group"
 msgstr "在分组中新建标签页"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "New terminal"
+msgstr "新建终端"
 
 #: src/renderer/actions/remoteStartCommandActions.ts
 #: src/renderer/components/thread/ThreadDraftChrome.tsx
@@ -16090,8 +16108,10 @@ msgstr "重置模型顺序"
 msgid "Reset sidebar frosting to default"
 msgstr "将侧边栏磨砂效果重置为默认"
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Reset to {0}"
 msgstr "重置为 {0}"
 
@@ -16898,6 +16918,7 @@ msgstr "饱和度与亮度"
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
@@ -16930,6 +16951,7 @@ msgid "Save and apply"
 msgstr "保存并应用"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as crew:"
 msgstr "另存为 Crew："
 
@@ -16938,6 +16960,7 @@ msgid "Save as crew…"
 msgstr "另存为团队…"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as new crew:"
 msgstr "另存为新 Crew："
 
@@ -17002,8 +17025,10 @@ msgstr "保存偏好、工作流或项目约定，以便在不同线程间共享
 msgid "Save shortcut"
 msgstr "保存快捷键"
 
+#. placeholder {0}: saved?.name ?? label
 #. placeholder {0}: savedCrew?.name ?? title
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save to {0}"
 msgstr "保存到 {0}"
 
@@ -17943,6 +17968,10 @@ msgstr "显示数据表"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show device toolbar"
 msgstr "显示设备工具栏"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+msgid "Show diff"
+msgstr "显示差异"
 
 #: src/renderer/components/thread/ThreadDocksPlacementToggle.tsx
 msgid "Show docks above the composer"
@@ -21093,7 +21122,6 @@ msgid "Tokens from {0}"
 msgstr "来自{0}的token"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "指示不要编辑文件。不会强制执行。"
 

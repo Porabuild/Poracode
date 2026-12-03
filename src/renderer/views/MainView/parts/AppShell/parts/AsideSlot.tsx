@@ -105,9 +105,7 @@ export function AsideSlot(props: {
     // Vertical right panels have no resting divider line to main content; the
     // adjacent resize handle provides a hover-revealed neutral grab affordance.
     const borderClass = isHorizontal
-      ? isOpen
-        ? "border-t border-[var(--hairline)]"
-        : "border-t-0 border-transparent"
+      ? "border-t-0 border-transparent"
       : "border-l-0 border-transparent";
     asideClassName = `relative overflow-hidden bg-[var(--content-background)] ${
       isHorizontal ? "min-w-0" : "min-h-0"

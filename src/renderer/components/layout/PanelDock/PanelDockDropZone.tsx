@@ -47,7 +47,7 @@ export function PanelDockDropZone(props: {
       {placement && props.highlight !== false ? (
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute z-20 rounded border border-accent/70 bg-accent/10 ${HIGHLIGHT_INSET[placement]}`}
+          className={`pointer-events-none absolute z-20 rounded-[10px] border border-accent/60 bg-accent/10 backdrop-blur-[2px] transition-all duration-150 ${HIGHLIGHT_INSET[placement]}`}
         />
       ) : null}
     </div>

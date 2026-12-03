@@ -1,6 +1,10 @@
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { useLingui } from "@lingui/react/macro";
+import { Tooltip } from "@heroui/react";
+import { CopyMinus, GitBranch } from "lucide-react";
+import { Trans, useLingui } from "@lingui/react/macro";
+import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
+import { useProjectTreeStore } from "@/renderer/state/projectTreeStore";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { PanelExitContent } from "@/renderer/components/layout/panelMotion";
 import { DeferredDeviceWorkspace } from "@/renderer/deferredFeatures";
@@ -545,6 +549,7 @@ function ProjectAuxiliaryPanelContent(props: {
           <ProjectFilesPanel
             rootContext={resolvedFilesPanelContext}
             visible={props.visible && (activeTab === "files" || rightPanelSplit?.tab === "files")}
+            hideCollapseButton={activeTab === "files"}
           />
         ) : undefined
       }
@@ -637,6 +642,42 @@ function ProjectAuxiliaryPanelContent(props: {
       }
       portsHeaderActions={
         <PortsPanelHeaderActions dragControlClass="poracode-overlay-header__controls" />
+      }
+      filesHeaderTitle={
+        resolvedFilesPanelContext?.rootLabel ? (
+          <Tooltip delay={300}>
+            <Tooltip.Trigger
+              className="poracode-overlay-header__controls inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-3xl bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] px-2 py-0.5 text-left outline-none"
+              tabIndex={-1}
+              role="none"
+            >
+              <GitBranch className="size-3 shrink-0 text-muted/60" />
+              <span className="min-w-0 truncate text-xs font-medium text-foreground/90">
+                {resolvedFilesPanelContext.rootLabel}
+              </span>
+            </Tooltip.Trigger>
+            <Tooltip.Content placement="bottom">
+              {resolvedFilesPanelContext.rootLabel}
+            </Tooltip.Content>
+          </Tooltip>
+        ) : undefined
+      }
+      filesHeaderActions={
+        <Tooltip delay={200}>
+          <Tooltip.Trigger>
+            <button
+              type="button"
+              className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass}`}
+              aria-label={t`Collapse all folders`}
+              onClick={() => useProjectTreeStore.getState().collapseAll()}
+            >
+              <CopyMinus className="size-3.5" />
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Content placement="bottom">
+            <Trans>Collapse all folders</Trans>
+          </Tooltip.Content>
+        </Tooltip>
       }
       showTerminalTab={props.includeTerminal}
       showFilesTab={!isHomeScope}

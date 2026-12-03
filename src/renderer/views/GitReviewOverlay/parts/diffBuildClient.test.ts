@@ -66,6 +66,28 @@ describe("browser diff builds", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("skips split lines for unifiedOnly items built on the main thread", async () => {
+    vi.stubGlobal(
+      "Worker",
+      class {
+        constructor() {
+          throw new Error("Worker unavailable");
+        }
+      },
+    );
+    const { buildInWorker, diffFileFromBundle } = await import("./diffBuildClient");
+    const diff = ["--- a/r.txt", "+++ b/r.txt", "@@ -1 +1 @@", "-a", "+b", ""].join("\n");
+    const item = { ...fixture, oldName: "r.txt", newName: "r.txt", diff };
+    const [unified] = await buildInWorker([{ ...item, unifiedOnly: true }]);
+    const [full] = await buildInWorker([item]);
+    expect(unified?.bundle && full?.bundle).toBeTruthy();
+    const unifiedFile = diffFileFromBundle(unified!.data, unified!.bundle!);
+    const fullFile = diffFileFromBundle(full!.data, full!.bundle!);
+    expect(unifiedFile.unifiedLineLength).toBe(fullFile.unifiedLineLength);
+    expect(unifiedFile.splitLineLength).toBe(0);
+    expect(fullFile.splitLineLength).toBeGreaterThan(0);
+  });
+
   it("retains the diff data when the browser cannot construct the worker", async () => {
     vi.stubGlobal(
       "Worker",

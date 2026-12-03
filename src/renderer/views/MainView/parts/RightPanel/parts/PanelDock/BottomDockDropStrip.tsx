@@ -1,3 +1,4 @@
+import { PanelLeft, PanelRight } from "lucide-react";
 import { Trans } from "@lingui/react/macro";
 import { PanelDockDropZone } from "@/renderer/components/layout/PanelDock/PanelDockDropZone";
 import { useDragSource, usePanelDockPlacement } from "@/renderer/dnd";
@@ -22,10 +23,10 @@ export function BottomDockDropStrip() {
 
   function halfClass(side: "left" | "right") {
     const active = placement === side;
-    return `flex flex-1 items-center justify-center rounded-lg border border-dashed text-xs transition-colors ${
+    return `flex flex-1 items-center justify-center gap-2 rounded-[10px] border text-xs font-medium backdrop-blur-md transition-all duration-150 ${
       active
-        ? "border-accent bg-accent/10 text-foreground"
-        : "border-[color:var(--hairline-strong)] text-muted"
+        ? "border-accent/60 bg-[color-mix(in_oklab,var(--accent)_12%,var(--sidebar-background)_88%)] text-foreground shadow-sm"
+        : "border-[var(--hairline-soft)] bg-[color-mix(in_oklab,var(--sidebar-background)_76%,var(--content-surface-fill)_24%)] text-muted"
     }`;
   }
 
@@ -33,12 +34,14 @@ export function BottomDockDropStrip() {
     <PanelDockDropZone
       zone="bottom-panel"
       highlight={false}
-      className="absolute inset-x-0 bottom-0 z-30 flex h-32 gap-2 p-2"
+      className="poracode-right-panel-split-in absolute inset-x-0 bottom-0 z-30 flex h-32 gap-2.5 px-2 pb-2 pt-1"
     >
       <div className={halfClass("left")}>
+        <PanelLeft className="size-3.5 shrink-0 opacity-75" />
         <Trans>Dock left</Trans>
       </div>
       <div className={halfClass("right")}>
+        <PanelRight className="size-3.5 shrink-0 opacity-75" />
         <Trans>Dock right</Trans>
       </div>
     </PanelDockDropZone>

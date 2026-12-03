@@ -1,20 +1,53 @@
-import { useState, type ReactNode } from "react";
-import { Lock, LockOpen, Pencil, PencilOff, Square, UsersRound, Zap } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  Check,
+  Lock,
+  LockOpen,
+  RotateCcw,
+  Save,
+  Settings2,
+  Square,
+  UsersRound,
+} from "lucide-react";
+import { Separator } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/shallow";
-import { capabilitiesForPresentation } from "@/shared/agentSelection";
-import { distinctSubProviderLabel } from "@/renderer/components/common/ProviderModelMenu/parts/deriveSubProvider";
-import type { AgentStatus, Thread, ToolCallPayload } from "@/shared/contracts";
-import type { CrewMemberSelection, ThreadCrewBinding } from "@/shared/crew";
+import type { Thread, ThreadConfig, ToolCallPayload } from "@/shared/contracts";
 import {
+  MAX_CREW_ROLES,
+  crewBindingFromSavedCrew,
+  type CrewMemberSelection,
+  type SavedCrew,
+  type ThreadCrewBinding,
+} from "@/shared/crew";
+import {
+  addRole,
+  crewSummary,
+  isCrewEdited,
+  isCrewNameValid,
   isLeadEdited,
   isRoleEdited,
-  savedCrewFor,
-  crewModelLabelOf,
   leadSelectionOf,
+  removeRole,
+  resetBinding,
+  saveAsNewCrew,
+  saveToCrew,
+  savedCrewFor,
+  setPolicy,
+  updateRole,
+  type CrewRosterModel,
 } from "@/renderer/components/crew/crewComposerModel";
-import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
+import { useCrewHelperOptions } from "@/renderer/components/crew/crewHelperOptions";
+import { CREW_ROLE_TEMPLATE_DESCRIPTORS } from "@/renderer/components/crew/crewRoleTemplates";
+import { CrewMemberRow } from "@/renderer/components/crew/CrewMemberRow";
+import { HEADER_ICON_BUTTON_CLASS } from "@/renderer/components/crew/CrewRosterPanel";
+import { AddCrewRoleMenu } from "@/renderer/components/crew/AddCrewRoleMenu";
+import { Input } from "@/renderer/components/common/Input";
+import { OptionMenu } from "@/renderer/components/common/OptionMenu";
+import { filterHiddenModels, withModelVisible } from "@/shared/agentSelection";
+import { modelVisibilityKey } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
 import { useHostAgentStatuses } from "@/renderer/hooks/useHostAgentStatuses";
+import { useHostSetting } from "@/renderer/state/pairedHostSettings";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useProject } from "@/renderer/state/useThread";
 import { getRuntimeItemPayload } from "@/renderer/state/slices/runtimeEventSlice";
@@ -22,9 +55,11 @@ import { getRuntimeItemStoreSelector } from "./ChatPane/chatPaneSelectors";
 import { readSubAgentType } from "./ChatPane/parts/items/toolDisplay";
 import { AnimatedFraction } from "@/renderer/components/common/AnimatedNumber";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
+import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
+import { changeThreadConfig } from "@/renderer/actions/threadRuntimeActions";
+import { openCrewsSettings } from "@/renderer/actions/panelActions";
 import { machineKeyForLocation } from "@/shared/machines";
-import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
-import { formatEffortLabel } from "@/renderer/components/thread/threadDraftViewHelpers";
+import { patchConfigForModelChange } from "./buildModelPickerControls";
 import { ThreadDocksPlacementToggle } from "./ThreadDocksPlacementToggle";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import {
@@ -34,7 +69,6 @@ import {
   ThreadDockList,
   ThreadDockSection,
 } from "./ThreadDockUI";
-import { CrewRolePill } from "@/renderer/components/crew/CrewRolePill";
 
 export function CrewDockSection(props: {
   threadId: string;
@@ -50,14 +84,30 @@ export function CrewDockSection(props: {
   const resolvedHost =
     props.thread.remoteServerId ?? project?.remoteServerId ?? project?.location.remoteServerId;
   const statuses = useHostAgentStatuses(resolvedHost, location);
-  const { crews } = useCrewLibrary(
-    machineKeyForLocation({
-      ...(location ?? { kind: "native" }),
-      ...(resolvedHost ? { remoteServerId: resolvedHost } : {}),
-    }),
-  );
+  const machineKey = machineKeyForLocation({
+    ...(location ?? { kind: "native" }),
+    ...(resolvedHost ? { remoteServerId: resolvedHost } : {}),
+  });
+  const { crews, upsertCrew } = useCrewLibrary(machineKey);
+  const helperOptions = useCrewHelperOptions(machineKey);
   const saved = savedCrewFor(props.binding, crews);
   const lead = leadSelectionOf(props.thread.agentKind, props.thread.config);
+  const effectiveAgentStatus = statuses.find((status) => status.kind === props.thread.agentKind);
+  const hiddenModelsKey = modelVisibilityKey(
+    props.thread.agentKind,
+    props.thread.presentationMode,
+    effectiveAgentStatus?.capabilities.runtimeLabel,
+  );
+  const hiddenModels = useHostSetting(isRemoteSession() ? undefined : resolvedHost, "hiddenModels");
+  const hiddenModelIds = hiddenModels[hiddenModelsKey];
+
+  const roleTemplates = CREW_ROLE_TEMPLATE_DESCRIPTORS.map(({ brief, label, ...template }) => ({
+    ...template,
+    label: t(label),
+    ...(brief ? { brief: t(brief) } : {}),
+  }));
+  const defaultHelper = helperOptions.defaultSelectionFor(lead);
+
   const roleForRun = useAppStore(
     useShallow((state) =>
       Object.fromEntries(
@@ -92,8 +142,6 @@ export function CrewDockSection(props: {
         return item?.state === "completed" && payload?.status !== "running";
       }).length,
   );
-  const requestOpenControl = useThreadComposerControlStore((state) => state.requestOpenControl);
-  const leadEdited = Boolean(saved && isLeadEdited(lead, saved));
   const runningIds = useAppStore(
     useShallow((state) =>
       props.runIds.filter((id) => {
@@ -107,96 +155,346 @@ export function CrewDockSection(props: {
   );
   const canStopRuns = !isRemoteSession();
   const [collapsed, setCollapsed] = useState(false);
+  const [editingRoleId, setEditingRoleId] = useState<string | undefined>();
+  const [editingName, setEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
   const label = props.binding.name ?? t`Crew`;
+  const differs = isCrewEdited(props.binding, lead, saved);
+
+  useEffect(() => {
+    if (!editingName) return;
+    document.querySelector<HTMLInputElement>("input[data-crew-dock-name-input]")?.focus();
+  }, [editingName]);
+
+  // Mirrors the composer's lead-change path: a model switch rewrites the
+  // model-dependent fields (context size, thinking) before the caller's overrides.
+  function leadConfigFor(next: CrewMemberSelection): ThreadConfig {
+    const modelPatch =
+      next.model !== lead.model && effectiveAgentStatus
+        ? patchConfigForModelChange(
+            effectiveAgentStatus.capabilities,
+            next.model,
+            {
+              ...(next.effort ? { effort: next.effort } : {}),
+              ...(next.contextSize ? { contextSize: next.contextSize } : {}),
+              ...(next.fast !== undefined ? { fast: next.fast } : {}),
+            },
+            props.thread.agentKind,
+          )
+        : { model: next.model };
+    return {
+      ...props.thread.config,
+      ...modelPatch,
+      effort: next.effort ?? "",
+      fast: next.fast ?? false,
+      ...(next.contextSize ? { contextSize: next.contextSize } : {}),
+    };
+  }
+
+  const rosterModel: CrewRosterModel = {
+    binding: props.binding,
+    lead,
+    ...(saved ? { savedCrew: saved } : {}),
+    helperOptions,
+    roleTemplates,
+    leadProviders: effectiveAgentStatus
+      ? [
+          {
+            kind: props.thread.agentKind,
+            label: effectiveAgentStatus.label,
+            ...(effectiveAgentStatus.icon ? { icon: effectiveAgentStatus.icon } : {}),
+            capabilities: withModelVisible(
+              filterHiddenModels(effectiveAgentStatus.capabilities, hiddenModelIds),
+              effectiveAgentStatus.capabilities,
+              lead.model,
+            ),
+            presentationMode: "gui" as const,
+          },
+        ]
+      : [],
+    ...(defaultHelper ? { defaultHelper } : {}),
+    summary: crewSummary(
+      helperOptions.modelLabelOf(lead),
+      props.binding.roles,
+      helperOptions.modelLabelOf,
+    ),
+    isDraft: false,
+    isDisabled: !props.thread.canResumeWithConfig && props.thread.status !== "launching",
+    onBindingChange: (next: ThreadCrewBinding) =>
+      changeThreadConfig(props.threadId, { ...props.thread.config, crew: next }),
+    onEditInSettings: () => openCrewsSettings(props.binding.crewId, machineKey),
+    onLeadChange: (next: CrewMemberSelection) => {
+      if (next.agentKind !== lead.agentKind) {
+        useContinueInProviderStore.getState().request(props.threadId);
+        return;
+      }
+      changeThreadConfig(props.threadId, leadConfigFor(next));
+    },
+    onSaveToCrew: (nextSaved: SavedCrew, nextBinding: ThreadCrewBinding) => {
+      upsertCrew(nextSaved);
+      changeThreadConfig(props.threadId, { ...props.thread.config, crew: nextBinding });
+    },
+    onSaveAsNewCrew: (nextSaved: SavedCrew, nextBinding: ThreadCrewBinding) => {
+      upsertCrew(nextSaved);
+      changeThreadConfig(props.threadId, { ...props.thread.config, crew: nextBinding });
+    },
+    onHandOff: () => useContinueInProviderStore.getState().request(props.threadId),
+  };
+
+  const saveOptions = [
+    { id: "save-to", label: t`Save to ${saved?.name ?? label}` },
+    { id: "save-as-new", label: t`Save as new crew:` },
+  ];
+
+  function handleReset() {
+    if (!saved) return;
+    const config =
+      saved.lead.agentKind === lead.agentKind
+        ? leadConfigFor({ ...saved.lead })
+        : props.thread.config;
+    changeThreadConfig(props.threadId, { ...config, crew: resetBinding(saved) });
+    setEditingRoleId(undefined);
+  }
+
+  function handleSaveToCrew() {
+    if (!saved) return;
+    const nextSaved = saveToCrew(saved, props.binding, lead);
+    rosterModel.onSaveToCrew(nextSaved, crewBindingFromSavedCrew(nextSaved));
+  }
+
+  function beginSaveAsNew() {
+    setNameDraft(saved ? t`${saved.name} copy` : t`My crew`);
+    setEditingName(true);
+  }
+
+  function commitSaveAsNew() {
+    if (!isCrewNameValid(nameDraft)) return;
+    const nextSaved = saveAsNewCrew(nameDraft, props.binding, lead);
+    rosterModel.onSaveAsNewCrew(nextSaved, crewBindingFromSavedCrew(nextSaved));
+    setEditingName(false);
+  }
+
+  function handleAddRole(selection: CrewMemberSelection) {
+    const result = addRole(props.binding, roleTemplates, selection);
+    if (!result.roleId) return;
+    rosterModel.onBindingChange(result.binding);
+    setEditingRoleId(result.roleId);
+  }
 
   return (
     <ThreadDockSection placement="right" collapsed={collapsed}>
-      <ThreadDockHeader
-        icon={UsersRound}
-        title={label}
-        collapse={{ collapsed, onToggle: () => setCollapsed(!collapsed) }}
-        actions={
-          <>
-            {props.showPlacementToggle ? <ThreadDocksPlacementToggle placement="right" /> : null}
-            <ThreadDockIconButton
-              label={t`Edit crew`}
-              tooltip={t`Edit crew`}
-              onPress={() => requestOpenControl(props.threadId, "crew")}
-            >
-              <Pencil className="size-3.5" />
-            </ThreadDockIconButton>
-            <ThreadDockCollapseButton
-              collapsed={collapsed}
-              label={collapsed ? t`Expand ${label}` : t`Collapse ${label}`}
-              onPress={() => setCollapsed(!collapsed)}
-            />
-          </>
-        }
-      >
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
-          {props.binding.policy === "crew-only" ? (
-            <Lock className="size-3" />
-          ) : (
-            <LockOpen className="size-3" />
-          )}
-          <span>{props.binding.policy === "crew-only" ? t`Crew only` : t`Crew first`}</span>
-          {props.runIds.length > 0 ? (
+      {editingName ? (
+        <div className="flex min-h-9 items-center gap-1.5 px-3 py-1">
+          <Input
+            data-crew-dock-name-input=""
+            aria-label={t`Crew name`}
+            maxLength={40}
+            value={nameDraft}
+            onChange={(event) => setNameDraft(event.target.value)}
+            onFocus={(event) => event.currentTarget.select()}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commitSaveAsNew();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setEditingName(false);
+              }
+            }}
+            variant="secondary"
+            className="h-6 min-w-0 flex-1 text-xs font-semibold"
+          />
+          <ThreadDockIconButton
+            label={t`Save`}
+            isDisabled={!isCrewNameValid(nameDraft)}
+            onPress={commitSaveAsNew}
+          >
+            <Check className="size-3.5" />
+          </ThreadDockIconButton>
+        </div>
+      ) : (
+        <ThreadDockHeader
+          icon={UsersRound}
+          title={label}
+          collapse={{ collapsed, onToggle: () => setCollapsed(!collapsed) }}
+          actions={
             <>
-              <span aria-hidden="true">·</span>
-              <AnimatedFraction value={completedCount} total={props.runIds.length} />
+              {props.showPlacementToggle ? <ThreadDocksPlacementToggle placement="right" /> : null}
+              <ThreadDockIconButton
+                label={
+                  props.binding.policy === "crew-only"
+                    ? t`Crew only: automatic delegation uses this crew; you can request other agents`
+                    : t`Crew first: may also use other agents`
+                }
+                tooltip={props.binding.policy === "crew-only" ? t`Crew only` : t`Crew first`}
+                ariaPressed={props.binding.policy === "crew-only"}
+                onPress={() =>
+                  rosterModel.onBindingChange(
+                    setPolicy(
+                      props.binding,
+                      props.binding.policy === "crew-only" ? "crew-first" : "crew-only",
+                    ),
+                  )
+                }
+              >
+                {props.binding.policy === "crew-only" ? (
+                  <Lock className="size-3.5" />
+                ) : (
+                  <LockOpen className="size-3.5" />
+                )}
+              </ThreadDockIconButton>
+              {saved && differs ? (
+                <ThreadDockIconButton
+                  label={t`Reset to ${saved.name}`}
+                  tooltip={t`Reset to ${saved.name}`}
+                  onPress={handleReset}
+                >
+                  <RotateCcw className="size-3.5" />
+                </ThreadDockIconButton>
+              ) : null}
+              {saved && differs ? (
+                <OptionMenu
+                  value=""
+                  placeholder={t`Save`}
+                  tooltip={t`Save`}
+                  icon={<Save className="size-3.5" />}
+                  iconOnly
+                  options={saveOptions}
+                  buttonVariant="ghost"
+                  className={HEADER_ICON_BUTTON_CLASS}
+                  onChange={(action) => {
+                    if (action === "save-to") handleSaveToCrew();
+                    else if (action === "save-as-new") beginSaveAsNew();
+                  }}
+                />
+              ) : !saved ? (
+                <ThreadDockIconButton
+                  label={t`Save as crew:`}
+                  tooltip={t`Save as crew:`}
+                  onPress={beginSaveAsNew}
+                >
+                  <Save className="size-3.5" />
+                </ThreadDockIconButton>
+              ) : null}
+              <ThreadDockIconButton
+                label={t`Edit crews in settings`}
+                tooltip={t`Edit crews in settings`}
+                onPress={() => rosterModel.onEditInSettings?.()}
+              >
+                <Settings2 className="size-3.5" />
+              </ThreadDockIconButton>
+              <ThreadDockCollapseButton
+                collapsed={collapsed}
+                label={collapsed ? t`Expand ${label}` : t`Collapse ${label}`}
+                onPress={() => setCollapsed(!collapsed)}
+              />
             </>
+          }
+        >
+          {props.runIds.length > 0 ? (
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] text-muted">
+              <AnimatedFraction value={completedCount} total={props.runIds.length} />
+            </span>
           ) : null}
-        </span>
-      </ThreadDockHeader>
+        </ThreadDockHeader>
+      )}
       {!collapsed ? (
         <ThreadDockList placement="right" collapsed={false} gap="1">
-          <CrewMemberInfo
-            label={t`Lead`}
-            selection={lead}
-            statuses={statuses}
-            changed={leadEdited}
-            fast={lead.fast === true}
-            pill={<CrewRolePill isLead leadLabel={t`Lead`} />}
-          />
-          {roleGroups.map(({ role, ids }) => (
-            <div key={role.id}>
-              <CrewMemberInfo
-                label={role.label}
-                selection={role.selection}
-                statuses={statuses}
-                changed={Boolean(saved && isRoleEdited(role, saved))}
-                fast={role.selection.fast === true}
-                {...(role.noEdits !== undefined ? { noEdits: role.noEdits } : {})}
-                stop={
-                  canStopRuns && ids.some((id) => runningIds.includes(id))
-                    ? () =>
-                        runningIds
-                          .filter((id) => ids.includes(id))
-                          .forEach((id) => {
-                            const runId = id.startsWith("sub:") ? id.slice(4) : id;
-                            void readBridge().cancelCrossagentRun({
-                              threadId: props.threadId,
-                              runId,
-                            });
-                          })
-                    : undefined
-                }
-                stopLabel={t`Stop ${role.label} runs`}
-                pill={<CrewRolePill role={role} isLead={false} leadLabel={t`Lead`} />}
-              />
-              {ids.length > 0 ? (
-                <div data-crew-role-runs={role.id} className="ml-[22px] min-w-0">
-                  {ids.map((id) => props.renderRun(id, true))}
+          <div>
+            <CrewMemberRow
+              model={rosterModel}
+              selection={lead}
+              isLead
+              isEdited={isLeadEdited(lead, saved)}
+              isEditing={false}
+              providerTone="active"
+              showProviderInMeta
+              fallbackStatus={effectiveAgentStatus}
+              onEditToggle={() => {}}
+              onSelectionChange={rosterModel.onLeadChange}
+              onRoleChange={() => {}}
+              onRemoveRole={() => {}}
+            />
+            <Separator className="my-1 h-px w-full bg-[var(--hairline-soft)]" />
+          </div>
+          {roleGroups.map(({ role, ids }) => {
+            const hasRunning = canStopRuns && ids.some((id) => runningIds.includes(id));
+            return (
+              <div key={role.id}>
+                <div>
+                  <CrewMemberRow
+                    model={rosterModel}
+                    selection={role.selection}
+                    role={role}
+                    isLead={false}
+                    isEdited={Boolean(saved && isRoleEdited(role, saved))}
+                    isEditing={editingRoleId === role.id}
+                    providerTone="active"
+                    showProviderInMeta
+                    fallbackStatus={statuses.find((s) => s.kind === role.selection.agentKind)}
+                    extraTrailing={
+                      hasRunning ? (
+                        <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                          <ThreadDockIconButton
+                            danger
+                            compact
+                            label={t`Stop ${role.label} runs`}
+                            tooltip={t`Stop ${role.label} runs`}
+                            onPress={() =>
+                              runningIds
+                                .filter((id) => ids.includes(id))
+                                .forEach((id) => {
+                                  const runId = id.startsWith("sub:") ? id.slice(4) : id;
+                                  void readBridge().cancelCrossagentRun({
+                                    threadId: props.threadId,
+                                    runId,
+                                  });
+                                })
+                            }
+                          >
+                            <Square className="size-3" />
+                          </ThreadDockIconButton>
+                        </span>
+                      ) : null
+                    }
+                    onEditToggle={() =>
+                      setEditingRoleId((current) => (current === role.id ? undefined : role.id))
+                    }
+                    onSelectionChange={(selection) =>
+                      rosterModel.onBindingChange(updateRole(props.binding, role.id, { selection }))
+                    }
+                    onRoleChange={(patch) => {
+                      rosterModel.onBindingChange(updateRole(props.binding, role.id, patch));
+                      if (patch.id && patch.id !== role.id) setEditingRoleId(patch.id);
+                    }}
+                    onRemoveRole={() => {
+                      rosterModel.onBindingChange(removeRole(props.binding, role.id));
+                      setEditingRoleId(undefined);
+                    }}
+                  />
                 </div>
-              ) : null}
-            </div>
-          ))}
+                {ids.length > 0 ? (
+                  <div data-crew-role-runs={role.id} className="ml-[18px] min-w-0">
+                    {ids.map((id) => props.renderRun(id, true))}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+          <div className="pt-0.5">
+            <AddCrewRoleMenu
+              providers={helperOptions.providers}
+              isDisabled={props.binding.roles.length >= MAX_CREW_ROLES}
+              selectionFor={helperOptions.selectionFor}
+              onAdd={handleAddRole}
+            />
+          </div>
           {otherIds.length > 0 ? (
             <div>
-              <div className="px-2 pb-0.5 pt-2 text-[11px] font-medium text-muted">
+              <div className="px-1.5 pb-0.5 pt-2 text-[11px] font-medium text-muted">
                 {t`Other agents`}
               </div>
-              <div data-crew-role-runs="other" className="ml-[22px] min-w-0">
+              <div data-crew-role-runs="other" className="ml-[18px] min-w-0">
                 {otherIds.map((id) => props.renderRun(id, false))}
               </div>
             </div>
@@ -204,93 +502,5 @@ export function CrewDockSection(props: {
         </ThreadDockList>
       ) : null}
     </ThreadDockSection>
-  );
-}
-
-function CrewMemberInfo(props: {
-  label: string;
-  selection: CrewMemberSelection;
-  statuses: readonly AgentStatus[];
-  changed: boolean;
-  fast?: boolean;
-  noEdits?: boolean;
-  pill?: ReactNode;
-  stop?: (() => void) | undefined;
-  stopLabel?: string;
-}) {
-  const { t } = useLingui();
-  const status = props.statuses.find((item) => item.kind === props.selection.agentKind);
-  const model = crewModelLabelOf(props.statuses, props.selection);
-  const provider = status?.label ?? props.selection.agentKind;
-  const subProvider = status
-    ? distinctSubProviderLabel(
-        props.selection.model,
-        capabilitiesForPresentation(status.capabilities, "gui"),
-        provider,
-      )
-    : undefined;
-  const effort = props.selection.effort;
-  const reasoning = effort ? formatEffortLabel(effort) : undefined;
-
-  return (
-    <div
-      data-crew-member-row={props.label}
-      className="group grid min-h-9 grid-cols-[8px_14px_minmax(0,1fr)_auto] items-center gap-x-2 px-2 py-0.5"
-    >
-      <span className="col-start-1 row-span-2 row-start-1 flex size-2 items-center justify-center">
-        {props.changed ? (
-          <span
-            aria-label={t`Changed for this thread`}
-            title={t`Changed for this thread`}
-            className="size-1.5 rounded-full bg-accent"
-          />
-        ) : null}
-      </span>
-      <ProviderIcon
-        kind={props.selection.agentKind}
-        tone="active"
-        {...(status?.icon ? { icon: status.icon } : {})}
-        fallbackLabel={provider}
-        className="col-start-2 row-span-2 row-start-1 size-3.5"
-      />
-      <span
-        data-crew-member-line="text"
-        className="col-start-3 row-start-1 flex min-w-0 items-center gap-1 truncate text-xs leading-5"
-      >
-        <span className="min-w-0 truncate font-medium">{model}</span>
-        {props.fast ? <Zap className="size-3 shrink-0 fill-current" /> : null}
-        {props.noEdits ? (
-          <PencilOff
-            aria-label={t`Told not to edit files. Not enforced.`}
-            className="size-3 shrink-0 text-muted"
-            role="img"
-          />
-        ) : null}
-      </span>
-      <span className="col-start-4 row-span-2 flex items-center justify-end gap-0.5">
-        {props.stop ? (
-          <span className="opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
-            <ThreadDockIconButton
-              danger
-              compact
-              label={props.stopLabel ?? ""}
-              tooltip={props.stopLabel ?? ""}
-              onPress={props.stop}
-            >
-              <Square className="size-3" />
-            </ThreadDockIconButton>
-          </span>
-        ) : null}
-        {props.pill}
-      </span>
-      <span
-        data-crew-member-line="meta"
-        className="col-start-3 row-start-2 truncate text-[11px] leading-tight text-muted"
-      >
-        {provider}
-        {subProvider ? <span> · {subProvider}</span> : null}
-        {reasoning ? <span> · {reasoning}</span> : null}
-      </span>
-    </div>
   );
 }

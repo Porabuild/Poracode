@@ -1,5 +1,4 @@
-import { Columns2, Loader2, PanelBottomClose, Play, Plus, Trash2 } from "lucide-react";
-import { Tabs } from "@heroui/react";
+import { Columns2, Loader2, Play, Plus, Terminal, Trash2, X } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import type { TerminalSize } from "@/shared/contracts";
 import { useDevTerminalStore, type TerminalTab } from "@/renderer/state/devTerminalStore";
@@ -9,7 +8,9 @@ import {
   panelHeaderIconButtonClass,
   panelHeaderRowClass,
 } from "@/renderer/components/layout/sidebarChrome";
+import { handleKeyActivate } from "@/renderer/utils/a11y";
 import { TerminalSurfaces } from "./TerminalSurfaces";
+import { handleTerminalTabArrowKeys } from "./terminalTabKeyNav";
 import {
   BOTTOM_TERMINAL_SIDEBAR_MAX_WIDTH,
   BOTTOM_TERMINAL_SIDEBAR_MIN_WIDTH,
@@ -77,104 +78,114 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
         className="flex shrink-0 flex-col overflow-hidden"
         style={{ width: sidebarWidth, minWidth: sidebarWidth }}
       >
-        {activeScopeLabel && (
+        {activeScopeLabel ? (
           <div className={panelHeaderRowClass}>
-            <PanelHeaderProjectName
-              name={activeScopeLabel}
-              maxWidthClass="max-w-[calc(100%-1.75rem)]"
-            />
-            <div className="flex-1" />
-            <button
-              type="button"
-              className={panelHeaderIconButtonClass}
-              title={t`Hide terminal`}
-              onClick={() => useDevTerminalStore.getState().closePanel()}
-            >
-              <PanelBottomClose className="size-3" />
-            </button>
+            <PanelHeaderProjectName name={activeScopeLabel} maxWidthClass="max-w-full flex-1" />
           </div>
-        )}
-        <div className="min-h-0 flex-1 overflow-y-auto py-1">
-          <Tabs
-            className="w-full"
-            orientation="vertical"
-            variant="secondary"
-            selectedKey={selectedTabId}
-            onSelectionChange={handleSelectionChange}
+        ) : null}
+        <div
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label={t`Terminal tabs`}
+          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-1.5 pb-1.5 pt-0.5"
+        >
+          {tabRows.map(({ id, tab, isSplit }) => {
+            const isSelected = selectedTabId === id;
+            const parentSelected = selectedTabId === tab.id;
+            const rowTitle = isSplit || tab.mainExited ? (tab.splitTitle ?? tab.title) : tab.title;
+            const isRunningAction =
+              !isSplit && Boolean(tab.runActionId) && Boolean(runningTabs[tab.id]);
+            const rowIcon = isSplit ? (
+              <Columns2 className="size-3.5 shrink-0 text-accent" aria-hidden />
+            ) : !isSplit && tab.runActionId ? (
+              isRunningAction ? (
+                <Loader2 className="size-3.5 shrink-0 animate-spin text-accent" aria-hidden />
+              ) : (
+                <Play className="size-3.5 shrink-0 text-accent" aria-hidden />
+              )
+            ) : (
+              <Terminal className="size-3.5 shrink-0 opacity-70" aria-hidden />
+            );
+            const rowContent = (
+              <div
+                role="tab"
+                tabIndex={isSelected ? 0 : -1}
+                aria-selected={isSelected}
+                {...(!isSplit && tab.runActionId
+                  ? {
+                      "aria-label": runningTabs[tab.id]
+                        ? t`${tab.title}, Running`
+                        : t`${tab.title}, Idle`,
+                    }
+                  : {})}
+                onClick={() => handleSelectionChange(id)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  handleKeyActivate(e, () => handleSelectionChange(id));
+                  handleTerminalTabArrowKeys(e, {
+                    orientation: "vertical",
+                    tabIds: tabRows.map((row) => row.id),
+                    currentId: selectedTabId,
+                    onSelect: handleSelectionChange,
+                  });
+                }}
+                className={`group flex w-full shrink-0 cursor-default items-center gap-1.5 rounded-3xl px-2 py-1 text-left text-xs outline-none transition-colors focus-visible:focus-ring ${
+                  isSelected
+                    ? "bg-[var(--row-active)] text-foreground"
+                    : isSplit && parentSelected
+                      ? "text-foreground hover:bg-[var(--row-hover)]"
+                      : "text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
+                }`}
+              >
+                {rowIcon}
+                <span className="min-w-0 flex-1 truncate" title={rowTitle}>
+                  {rowTitle}
+                </span>
+                <button
+                  className="ml-auto flex size-4 shrink-0 items-center justify-center rounded-full text-muted opacity-0 transition hover:bg-[var(--row-hover)] hover:text-danger group-hover:opacity-100 focus-visible:opacity-100"
+                  aria-label={t`Close tab`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    if (isSplit) handleCloseSplit(tab);
+                    else handleCloseTab(tab);
+                  }}
+                  tabIndex={-1}
+                  type="button"
+                >
+                  <Trash2 className="size-3" />
+                </button>
+              </div>
+            );
+
+            return (
+              <ContextMenu
+                key={id}
+                items={getTabContextItems(tab)}
+                onAction={(key) => handleTabContextAction(tab, key)}
+              >
+                {rowContent}
+              </ContextMenu>
+            );
+          })}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={false}
+            aria-label={t`New terminal`}
+            title={t`New terminal`}
+            onClick={() => handleSelectionChange("__add__")}
+            className="flex w-full shrink-0 cursor-default items-center gap-1.5 rounded-3xl px-2 py-1 text-left text-xs text-muted outline-none transition-colors hover:bg-[var(--row-hover)] hover:text-foreground focus-visible:focus-ring"
           >
-            <Tabs.ListContainer className="w-full p-0">
-              <Tabs.List aria-label={t`Terminal tabs`} className="w-full *:h-6">
-                {tabRows.map(({ id, tab, isSplit }) => {
-                  const parentSelected = selectedTabId === tab.id;
-                  const rowTitle =
-                    isSplit || tab.mainExited ? (tab.splitTitle ?? tab.title) : tab.title;
-                  return (
-                    <Tabs.Tab
-                      key={id}
-                      id={id}
-                      className={`group w-full gap-0 pl-3 pr-1 text-xs ${isSplit && parentSelected ? "text-foreground" : ""}`}
-                      {...(!isSplit && tab.runActionId
-                        ? {
-                            "aria-label": runningTabs[tab.id]
-                              ? t`${tab.title}, Running`
-                              : t`${tab.title}, Idle`,
-                          }
-                        : {})}
-                    >
-                      <ContextMenu
-                        items={getTabContextItems(tab)}
-                        onAction={(key) => handleTabContextAction(tab, key)}
-                      >
-                        <span className="flex min-w-0 flex-1 items-center gap-1">
-                          <span className="truncate" title={rowTitle}>
-                            {rowTitle}
-                          </span>
-                          {!isSplit && tab.runActionId ? (
-                            <>
-                              {runningTabs[tab.id] ? (
-                                <Loader2
-                                  className="size-3 shrink-0 animate-spin text-accent"
-                                  aria-hidden
-                                />
-                              ) : (
-                                <Play className="size-3 shrink-0 text-accent" aria-hidden />
-                              )}
-                            </>
-                          ) : null}
-                          {isSplit ? <Columns2 className="size-3 shrink-0 text-accent" /> : null}
-                        </span>
-                      </ContextMenu>
-                      <button
-                        className="ml-auto flex size-4 shrink-0 items-center justify-center rounded opacity-0 transition hover:text-danger group-hover:opacity-100"
-                        aria-label={t`Close tab`}
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          if (isSplit) handleCloseSplit(tab);
-                          else handleCloseTab(tab);
-                        }}
-                        tabIndex={-1}
-                        type="button"
-                      >
-                        <Trash2 className="size-3" />
-                      </button>
-                      <Tabs.Indicator />
-                    </Tabs.Tab>
-                  );
-                })}
-                <Tabs.Tab id="__add__" className="min-w-8 max-w-8 px-0">
-                  <Plus className="size-3.5 text-muted" />
-                  <Tabs.Indicator className="invisible" />
-                </Tabs.Tab>
-              </Tabs.List>
-            </Tabs.ListContainer>
-          </Tabs>
+            <Plus className="size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">{t`New`}</span>
+          </button>
         </div>
       </div>
 
       <div
-        className="poracode-pane-divider"
+        className="poracode-bottom-split-divider"
         onPointerDown={handleResizeStart}
         onKeyDown={handleResizeKeyDown}
         role="separator"
@@ -186,19 +197,30 @@ export function BottomTerminalLayout<T extends TerminalTab>(props: {
         aria-valuenow={sidebarWidth}
       />
 
-      <div className="relative min-h-0 min-w-0 flex-1 px-2 pt-2">
-        <TerminalSurfaces
-          tabs={tabs}
-          selectedTabId={selectedTabId}
-          activeTab={activeTab}
-          focusRequestId={focusRequestId}
-          markTabActive={markTabActive}
-          updateTabTitle={updateTabTitle}
-          visible={visible}
-          {...(onTerminalResize ? { onTerminalResize } : {})}
-          {...(onTerminalExited ? { onTerminalExited } : {})}
-        />
-        {emptyState}
+      <div className="relative flex min-h-0 min-w-0 flex-1 p-2">
+        <button
+          type="button"
+          className={`${panelHeaderIconButtonClass} absolute right-2.5 top-2.5 z-10`}
+          aria-label={t`Close terminal`}
+          title={t`Close terminal`}
+          onClick={() => useDevTerminalStore.getState().closePanel()}
+        >
+          <X className="size-3.5" />
+        </button>
+        <div className="relative min-h-0 min-w-0 flex-1">
+          <TerminalSurfaces
+            tabs={tabs}
+            selectedTabId={selectedTabId}
+            activeTab={activeTab}
+            focusRequestId={focusRequestId}
+            markTabActive={markTabActive}
+            updateTabTitle={updateTabTitle}
+            visible={visible}
+            {...(onTerminalResize ? { onTerminalResize } : {})}
+            {...(onTerminalExited ? { onTerminalExited } : {})}
+          />
+          {emptyState}
+        </div>
       </div>
     </div>
   );

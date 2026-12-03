@@ -4434,7 +4434,9 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 :is(
   .poracode-resize-handle-overlay,
   .poracode-resize-handle--right,
-  .poracode-right-split-divider
+  .poracode-resize-handle-horizontal,
+  .poracode-right-split-divider,
+  .poracode-bottom-split-divider
 )::after {
   content: "";
   position: absolute;
@@ -4452,13 +4454,17 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-content-over
 :is(
     .poracode-resize-handle-overlay,
     .poracode-resize-handle--right,
-    .poracode-right-split-divider
+    .poracode-resize-handle-horizontal,
+    .poracode-right-split-divider,
+    .poracode-bottom-split-divider
   ):is(:hover, [data-dragging="true"])::after,
 html[data-keyboard-navigation]
   :is(
     .poracode-resize-handle-overlay,
     .poracode-resize-handle--right,
-    .poracode-right-split-divider
+    .poracode-resize-handle-horizontal,
+    .poracode-right-split-divider,
+    .poracode-bottom-split-divider
   ):focus-visible::after {
   opacity: 1;
 }
@@ -4500,9 +4506,18 @@ html[data-keyboard-navigation]
   height: 62px;
 }
 
-/* Horizontal bottom dock handle: quiet neutral highlight on hover. */
-.poracode-resize-handle-horizontal[aria-label="Resize terminal panel"]:hover + aside {
-  border-top-color: var(--hairline-strong);
+/* Horizontal bottom dock handle: hover/drag-revealed neutral grab pill matching right panel. */
+.poracode-resize-handle-horizontal::after {
+  left: 50%;
+  width: 36px;
+  height: 3px;
+  transform: translate(-50%, -50%);
+  background: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.poracode-resize-handle-horizontal[data-dragging="true"]::after {
+  width: 52px;
+  background: color-mix(in oklab, var(--foreground) 46%, transparent);
 }
 
 /* Floating inset right-panel sheet: soft hairline rounded card whose scoped
@@ -4567,6 +4582,29 @@ html[data-keyboard-navigation]
   background: color-mix(in oklab, var(--foreground) 46%, transparent);
 }
 
+/* Bottom-panel vertical split divider (between side-by-side floating sheets):
+   invisible breathing room at rest, neutral vertical grab pill on hover/drag. */
+.poracode-bottom-split-divider {
+  width: 10px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 5;
+  flex-shrink: 0;
+}
+
+.poracode-bottom-split-divider::after {
+  left: 50%;
+  width: 3px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+  background: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+
+.poracode-bottom-split-divider[data-dragging="true"]::after {
+  height: 52px;
+  background: color-mix(in oklab, var(--foreground) 46%, transparent);
+}
+
 .poracode-right-panel-tab-indicator {
   position: absolute;
   top: 2px;
@@ -4597,7 +4635,8 @@ html[data-keyboard-navigation]
   }
 }
 
-.poracode-right-panel-header-in {
+.poracode-right-panel-header-in,
+.poracode-right-panel-title-in {
   animation: poracode-right-panel-header-in 160ms
     var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1));
 }
@@ -4630,6 +4669,38 @@ html[data-keyboard-navigation]
 .poracode-right-panel-browser-in {
   animation: poracode-right-panel-browser-in 160ms
     var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1));
+}
+
+@keyframes poracode-right-panel-tab-in-right {
+  from {
+    opacity: 0;
+    transform: translate3d(10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes poracode-right-panel-tab-in-left {
+  from {
+    opacity: 0;
+    transform: translate3d(-10px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.poracode-right-panel-tab-in-right {
+  animation: poracode-right-panel-tab-in-right 200ms
+    var(--ease-out-fluid, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.poracode-right-panel-tab-in-left {
+  animation: poracode-right-panel-tab-in-left 200ms
+    var(--ease-out-fluid, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .poracode-pane-divider {
@@ -6683,6 +6754,13 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
 
 .diff-view-wrapper {
   container-type: inline-size;
+}
+
+.poracode-git-review-panel .diff-tailwindcss-wrapper,
+.poracode-git-review-panel .diff-tailwindcss-wrapper .diff-style-root,
+.poracode-git-review-panel .diff-view-wrapper {
+  border: 0 !important;
+  --diff-border--: transparent;
 }
 
 @supports selector(:has(*)) {
@@ -9052,8 +9130,11 @@ html[data-compact-layout] .poracode-thread-composer-section > .m-thread-compose-
   .poracode-tab-panel-from-right,
   .poracode-tab-panel-from-left,
   .poracode-right-panel-header-in,
+  .poracode-right-panel-title-in,
   .poracode-right-panel-split-in,
-  .poracode-right-panel-browser-in {
+  .poracode-right-panel-browser-in,
+  .poracode-right-panel-tab-in-right,
+  .poracode-right-panel-tab-in-left {
     animation: none;
   }
 

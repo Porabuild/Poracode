@@ -222,8 +222,10 @@ msgstr "{0}が認証されました。"
 msgid "{0} can't lead a crew. Pick another model first."
 msgstr "{0} は Crew を率いられません。先に別のモデルを選んでください。"
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "{0} copy"
 msgstr "{0} のコピー"
 
@@ -3369,7 +3371,6 @@ msgid "Changed files"
 msgstr "変更されたファイル"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Changed for this thread"
 msgstr "このスレッドで変更"
 
@@ -4176,6 +4177,11 @@ msgstr "サブエージェントパネルを閉じる"
 msgid "Close tab"
 msgstr "タブを閉じる"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "Close terminal"
+msgstr "ターミナルを閉じる"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "Close the source browser before importing. On macOS, allow access to its Safe Storage key when Keychain asks."
 msgstr "インポートする前に元のブラウザを閉じてください。macOSでは、キーチェーンに確認されたらSafe Storageキーへのアクセスを許可してください。"
@@ -4337,6 +4343,7 @@ msgid "Collapse All"
 msgstr "すべて折りたたむ"
 
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Collapse all folders"
 msgstr "すべてのフォルダーを折りたたむ"
 
@@ -5607,6 +5614,7 @@ msgid "Crew first"
 msgstr "Crew優先"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew first: may also use other agents"
 msgstr "Crew 優先: 他のエージェントも利用可能"
 
@@ -5623,6 +5631,7 @@ msgid "Crew members"
 msgstr "Crew メンバー"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Crew name"
@@ -5634,6 +5643,7 @@ msgid "Crew only"
 msgstr "Crewのみ"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew only: automatic delegation uses this crew; you can request other agents"
 msgstr "クルーのみ：自動委任にはこのクルーを使用します。ほかのエージェントも指定できます"
 
@@ -7072,12 +7082,12 @@ msgstr "{serverName}を編集"
 msgid "Edit comment"
 msgstr "コメントを編集"
 
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Edit crew"
 msgstr "クルーを編集"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Edit crews in settings"
 msgstr "設定でクルーを編集"
 
@@ -7651,6 +7661,7 @@ msgstr "エージェントの使用状況を展開"
 msgid "Expand agent vision"
 msgstr "エージェントの視覚を展開"
 
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9129,10 +9140,9 @@ msgstr "{0} のスキルを非表示"
 msgid "Hide tasks; they keep running"
 msgstr "タスクを非表示にする（実行は継続）"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-msgid "Hide terminal"
-msgstr "ターミナルを隠す"
+#~ msgid "Hide terminal"
+#~ msgstr "ターミナルを隠す"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -10270,7 +10280,6 @@ msgstr "スレッドを起動する"
 #: src/renderer/components/crew/CrewMemberRow.tsx
 #: src/renderer/components/providers/devin/modelPricing.ts
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
@@ -10307,6 +10316,7 @@ msgstr "学習とリサーチ"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Leave a comment"
@@ -11897,6 +11907,7 @@ msgid "Mute voice replies"
 msgstr "音声の返答をミュート"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "My crew"
 msgstr "マイ Crew"
 
@@ -12017,6 +12028,8 @@ msgid "Never capture deleted threads"
 msgstr "削除したスレッドは取り込まない"
 
 #: src/renderer/components/changelog/ChangelogView.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "New"
 msgstr "新機能"
 
@@ -12124,6 +12137,11 @@ msgstr "新しいタブ"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "New tab in group"
 msgstr "グループ内に新しいタブ"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "New terminal"
+msgstr "新しいターミナル"
 
 #: src/renderer/actions/remoteStartCommandActions.ts
 #: src/renderer/components/thread/ThreadDraftChrome.tsx
@@ -16089,8 +16107,10 @@ msgstr "モデルの順序をリセット"
 msgid "Reset sidebar frosting to default"
 msgstr "サイドバーのすりガラス効果をデフォルトに戻す"
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Reset to {0}"
 msgstr "{0} にリセット"
 
@@ -16897,6 +16917,7 @@ msgstr "彩度と明度"
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
@@ -16929,6 +16950,7 @@ msgid "Save and apply"
 msgstr "保存して適用"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as crew:"
 msgstr "Crew として保存:"
 
@@ -16937,6 +16959,7 @@ msgid "Save as crew…"
 msgstr "クルーとして保存…"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as new crew:"
 msgstr "新しい Crew として保存:"
 
@@ -17001,8 +17024,10 @@ msgstr "設定、ワークフロー、またはプロジェクト規約を保存
 msgid "Save shortcut"
 msgstr "ショートカットを保存"
 
+#. placeholder {0}: saved?.name ?? label
 #. placeholder {0}: savedCrew?.name ?? title
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save to {0}"
 msgstr "{0} に保存"
 
@@ -17942,6 +17967,10 @@ msgstr "データ表を表示"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show device toolbar"
 msgstr "デバイス ツールバーを表示"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+msgid "Show diff"
+msgstr "差分を表示"
 
 #: src/renderer/components/thread/ThreadDocksPlacementToggle.tsx
 msgid "Show docks above the composer"
@@ -21092,7 +21121,6 @@ msgid "Tokens from {0}"
 msgstr "{0}からのトークン"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "ファイルを編集しないよう指示。強制ではありません。"
 

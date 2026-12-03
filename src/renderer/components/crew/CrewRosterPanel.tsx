@@ -26,7 +26,7 @@ import { AddCrewRoleMenu } from "./AddCrewRoleMenu";
 import type { CrewRosterModel } from "./crewComposerModel";
 import { CREW_TEMPLATE_DESCRIPTORS, crewRolesFromTemplate } from "./crewTemplates";
 
-const HEADER_ICON_BUTTON_CLASS =
+export const HEADER_ICON_BUTTON_CLASS =
   "size-6 min-h-6 min-w-6 shrink-0 rounded p-0 text-muted/70 hover:bg-foreground/5 hover:text-foreground";
 
 export function CrewRosterPanel(props: {

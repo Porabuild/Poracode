@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { ArrowLeftRight, PencilOff, SlidersHorizontal, Zap } from "lucide-react";
 import { ToggleButton, Tooltip } from "@heroui/react";
@@ -10,7 +11,8 @@ import { splitModelLabel } from "@/renderer/components/common/ProviderModelMenu/
 import { EffortContextMenu } from "@/renderer/components/common/EffortContextMenu/EffortContextMenu";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { ThreadDockIconButton } from "@/renderer/components/thread/ThreadDockUI";
-import type { AgentCapability } from "@/shared/contracts";
+import type { AgentCapability, AgentStatus } from "@/shared/contracts";
+import { capabilitiesForPresentation } from "@/shared/agentSelection";
 import type { CrewMemberSelection, CrewRole } from "@/shared/crew";
 import { formatEffortLabel } from "@/renderer/components/thread/threadDraftViewHelpers";
 import { CrewRoleDetails } from "./CrewRoleDetails";
@@ -54,6 +56,14 @@ export function CrewMemberRow(props: {
   onSelectionChange: (selection: CrewMemberSelection) => void;
   onRoleChange: (patch: Partial<CrewRole>) => void;
   onRemoveRole: () => void;
+  /** Optional extra trailing action (e.g. stop running subagents for this role). */
+  extraTrailing?: ReactNode;
+  /** Provider icon tone; defaults to "inactive" in popovers and "active" in Thread Info. */
+  providerTone?: "active" | "inactive";
+  /** Show provider label alongside reasoning on the secondary line. */
+  showProviderInMeta?: boolean;
+  /** Optional host status fallback when a provider is absent from helperOptions.providers. */
+  fallbackStatus?: AgentStatus | undefined;
 }) {
   const { t } = useLingui();
   const { model, selection, role, isLead } = props;
@@ -66,12 +76,19 @@ export function CrewMemberRow(props: {
   const modelFamily = provider
     ? modelFamilyMemberDisplay(provider.capabilities, selection.model)
     : undefined;
+  const fallbackCaps = props.fallbackStatus
+    ? capabilitiesForPresentation(props.fallbackStatus.capabilities, "gui")
+    : undefined;
+  const resolvedCapabilities = provider?.capabilities ?? fallbackCaps;
+  const resolvedProviderLabel =
+    provider?.label ?? props.fallbackStatus?.label ?? selection.agentKind;
+  const resolvedProviderIcon = provider?.icon ?? props.fallbackStatus?.icon;
   const subProviderLabel =
-    provider && !modelFamily
+    resolvedCapabilities && !modelFamily
       ? distinctSubProviderLabel(
           selection.model,
-          provider.capabilities,
-          provider.label,
+          resolvedCapabilities,
+          resolvedProviderLabel,
           splitModelLabel(modelLabel).name,
         )
       : undefined;
@@ -79,7 +96,7 @@ export function CrewMemberRow(props: {
     ? crewMemberDisplayState(provider.capabilities, selection)
     : undefined;
   const efforts = displayState?.efforts.map((id) => ({ id, label: formatEffortLabel(id) })) ?? [];
-  const effortValue = displayState?.effortValue;
+  const effortValue = displayState?.effortValue ?? selection.effort;
   const reasoning = effortValue ? formatEffortLabel(effortValue) : undefined;
   const memberLabel = isLead ? t`Lead` : (role?.label ?? "");
   const contextSizes = contextSizesFor(provider?.capabilities, selection.model);
@@ -249,16 +266,18 @@ export function CrewMemberRow(props: {
   // next. Without a label the row stays on a single, taller line.
   const compact = useCompactLayout();
   const stacked = compact && (reasoningControl !== null || noEditsIcon !== null);
+  const providerLabel = resolvedProviderLabel;
   const nameLine = (
     <span
-      className={`${
-        subProviderLabel
+      data-crew-member-line="text"
+      className={`truncate ${
+        subProviderLabel && !props.showProviderInMeta
           ? "grid min-w-0 max-w-full grid-cols-[minmax(0,max-content)_minmax(0,1fr)] items-center gap-x-0.5"
           : "flex min-w-0 max-w-full items-center"
       } ${selectedModel ? "text-foreground" : "text-muted"}`}
     >
       {modelButton}
-      {subProviderLabel ? (
+      {subProviderLabel && !props.showProviderInMeta ? (
         <span title={subProviderLabel} className="min-w-0 truncate text-[9px] leading-4 text-muted">
           {subProviderLabel}
         </span>
@@ -266,7 +285,17 @@ export function CrewMemberRow(props: {
     </span>
   );
   const reasoningLine = (
-    <span className="flex min-w-0 max-w-full items-center gap-1">
+    <span
+      data-crew-member-line="meta"
+      className="flex min-w-0 max-w-full items-center gap-1 truncate text-[11px] leading-tight text-muted"
+    >
+      {props.showProviderInMeta ? (
+        <span className="min-w-0 truncate">
+          {providerLabel}
+          {subProviderLabel ? <span> · {subProviderLabel}</span> : null}
+          {reasoningControl ? <span> · </span> : null}
+        </span>
+      ) : null}
       {reasoningControl}
       {noEditsIcon}
     </span>
@@ -275,12 +304,13 @@ export function CrewMemberRow(props: {
   return (
     <>
       <div
+        data-crew-member-row={memberLabel}
         className={
           stacked
-            ? "grid grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-[minmax(44px,auto)_minmax(44px,auto)] items-center gap-x-2 py-1"
+            ? "group grid grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-[minmax(44px,auto)_minmax(44px,auto)] items-center gap-x-2 py-1"
             : compact
-              ? "grid grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-[minmax(44px,auto)] items-center gap-x-2 py-1"
-              : "grid min-h-12 grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-2 items-center gap-x-2 gap-y-1 py-1"
+              ? "group grid grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-[minmax(44px,auto)] items-center gap-x-2 py-1"
+              : "group grid min-h-12 grid-cols-[8px_14px_minmax(0,1fr)_auto] grid-rows-2 items-center gap-x-2 gap-y-1 py-1"
         }
       >
         <span
@@ -299,9 +329,9 @@ export function CrewMemberRow(props: {
         </span>
         <ProviderIcon
           kind={selection.agentKind}
-          {...(provider?.icon ? { icon: provider.icon } : {})}
-          fallbackLabel={provider?.label ?? selection.agentKind}
-          tone="inactive"
+          {...(resolvedProviderIcon ? { icon: resolvedProviderIcon } : {})}
+          fallbackLabel={resolvedProviderLabel}
+          tone={props.providerTone ?? "inactive"}
           className={`col-start-2 size-3.5 shrink-0 ${compact ? "row-start-1" : "row-span-2"}`}
         />
         {stacked ? (
@@ -316,6 +346,7 @@ export function CrewMemberRow(props: {
               {rolePill}
             </span>
             <span className="col-start-4 row-start-2 flex items-center justify-end gap-1">
+              {props.extraTrailing}
               {fastToggle}
               {trailing}
             </span>
@@ -326,6 +357,7 @@ export function CrewMemberRow(props: {
               {nameLine}
             </span>
             <span className="col-start-4 row-start-1 flex items-center justify-end gap-1">
+              {props.extraTrailing}
               {rolePill}
               {fastToggle}
               {trailing}
@@ -338,6 +370,7 @@ export function CrewMemberRow(props: {
               {reasoningLine}
             </div>
             <span className="col-start-4 row-span-2 flex items-center justify-end gap-1">
+              {props.extraTrailing}
               {rolePill}
               {fastToggle}
               {trailing}
