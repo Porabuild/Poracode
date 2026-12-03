@@ -1,5 +1,6 @@
 package com.poracode.app.ui.richchat
 
+import com.poracode.app.model.ProjectLocation
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -60,6 +61,7 @@ internal fun RichChatProviderUsageControl(
     expectedConnectionId: String?,
     thread: RemoteThread?,
     agentLabel: String?,
+    projectLocation: ProjectLocation? = null,
     onOpenUsage: () -> Unit,
 ) {
     if (thread == null) return
@@ -69,10 +71,16 @@ internal fun RichChatProviderUsageControl(
     val current = lease?.takeIf { it.connectionId.value == expectedConnectionId && access.canRead }
     val entry = current?.key?.let(information.entries::get)
     val rows = remember(entry?.providerUsage) { projectAgents(null, entry?.providerUsage).usage }
-    val row = RichChatProviderUsagePresentation.resolve(thread.agentKind, thread.agentInstanceId, rows)
+    val row = RichChatProviderUsagePresentation.resolve(
+        thread.agentKind, thread.agentInstanceId, rows,
+        runtimeVariant = thread.config.runtimeVariant,
+        providerSessionId = thread.sessionRef?.providerSessionId,
+        wslDistro = thread.config.executionEnvironment?.takeIf { it.kind == "wsl" }?.distro,
+        location = projectLocation,
+    )
     val failure = entry?.failures?.get(SettingsInformationSlot.ProviderUsage)
     val rings = RichChatProviderUsagePresentation.rings(row.takeIf { failure == null })
-    val label = agentLabel ?: row?.displayName ?: thread.agentKind.substringBefore(':')
+    val label = row?.displayName ?: agentLabel ?: thread.agentKind.substringBefore(':')
     val usageTitle = stringResource(R.string.settings_usage_title)
     var expanded by rememberSaveable(thread.id, current?.key) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()

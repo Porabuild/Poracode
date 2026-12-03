@@ -996,6 +996,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -1063,7 +1068,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -1080,7 +1088,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -1175,6 +1183,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -1915,6 +1927,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -1982,7 +1999,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -1999,7 +2019,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -2094,6 +2114,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -3330,6 +3354,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -4065,7 +4094,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -4082,7 +4114,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -4177,6 +4209,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -15458,6 +15494,10 @@
           ],
           "type": "object",
           "x-poracode-unknownFields": "strip"
+        },
+        "wslDistro": {
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [
@@ -32541,6 +32581,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -32659,7 +32704,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -32676,7 +32724,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -32771,6 +32819,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -37069,6 +37121,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -37152,7 +37209,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -37169,7 +37229,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -37264,6 +37324,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -37549,6 +37613,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -37616,7 +37685,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -37633,7 +37705,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -37728,6 +37800,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -39196,6 +39272,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -39931,7 +40012,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -39948,7 +40032,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -40043,6 +40127,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -46376,6 +46464,10 @@
                     "minLength": 1,
                     "type": "string"
                   },
+                  "runtimeVariant": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "selectionBinding": {
                     "additionalProperties": false,
                     "properties": {
@@ -51973,6 +52065,19 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "threadRuntimeSelection": {
+              "additionalProperties": true,
+              "properties": {
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "threadTransfer": {
               "additionalProperties": true,
               "properties": {
@@ -54522,6 +54627,19 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
+            "threadRuntimeSelection": {
+              "additionalProperties": true,
+              "properties": {
+                "versions": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              "required": [
+                "versions"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "threadTransfer": {
               "additionalProperties": true,
               "properties": {
@@ -55131,6 +55249,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -55300,7 +55423,10 @@
                               "type": "array"
                             },
                             "version": {
-                              "const": 1,
+                              "enum": [
+                                1,
+                                2
+                              ],
                               "type": "number"
                             }
                           },
@@ -55317,7 +55443,7 @@
                           "properties": {
                             "version": {
                               "maximum": 9007199254740991,
-                              "minimum": 2,
+                              "minimum": 3,
                               "type": "integer"
                             }
                           },
@@ -55412,6 +55538,10 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "runtimeVariant": {
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "sandboxMode": {
                   "type": "string"
@@ -56931,57 +57061,96 @@
               "x-poracode-unknownFields": "strip"
             },
             {
-              "additionalProperties": true,
-              "properties": {
-                "kind": {
-                  "const": "project",
-                  "type": "string"
-                },
-                "projectId": {
-                  "minLength": 1,
-                  "type": "string"
-                }
-              },
-              "required": [
-                "kind",
-                "projectId"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
+              "$ref": "#/$defs/__schema1"
             }
           ]
         },
         "__schema1": {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "project",
+              "type": "string"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema2": {
+          "additionalProperties": true,
+          "properties": {
+            "description": {
+              "$ref": "#/$defs/__schema5"
+            },
+            "disabledTools": {
+              "$ref": "#/$defs/__schema8"
+            },
+            "enabled": {
+              "$ref": "#/$defs/__schema6"
+            },
+            "id": {
+              "$ref": "#/$defs/__schema3"
+            },
+            "name": {
+              "$ref": "#/$defs/__schema4"
+            },
+            "timeoutMs": {
+              "$ref": "#/$defs/__schema7"
+            },
+            "transport": {
+              "$ref": "#/$defs/__schema9"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "transport"
+          ],
+          "type": "object",
+          "x-poracode-semanticValidators": [
+            "mcp.reserved-name"
+          ],
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema3": {
           "minLength": 1,
           "type": "string"
         },
-        "__schema2": {
+        "__schema4": {
           "minLength": 1,
           "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
           "type": "string"
         },
-        "__schema3": {
+        "__schema5": {
           "default": "",
           "type": "string"
         },
-        "__schema4": {
+        "__schema6": {
           "default": true,
           "type": "boolean"
         },
-        "__schema5": {
+        "__schema7": {
           "default": 30000,
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
         },
-        "__schema6": {
+        "__schema8": {
           "items": {
             "minLength": 1,
             "type": "string"
           },
           "type": "array"
         },
-        "__schema7": {
+        "__schema9": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -57107,40 +57276,7 @@
               "$ref": "#/$defs/__schema0"
             },
             "server": {
-              "additionalProperties": true,
-              "properties": {
-                "description": {
-                  "$ref": "#/$defs/__schema3"
-                },
-                "disabledTools": {
-                  "$ref": "#/$defs/__schema6"
-                },
-                "enabled": {
-                  "$ref": "#/$defs/__schema4"
-                },
-                "id": {
-                  "$ref": "#/$defs/__schema1"
-                },
-                "name": {
-                  "$ref": "#/$defs/__schema2"
-                },
-                "timeoutMs": {
-                  "$ref": "#/$defs/__schema5"
-                },
-                "transport": {
-                  "$ref": "#/$defs/__schema7"
-                }
-              },
-              "required": [
-                "id",
-                "name",
-                "transport"
-              ],
-              "type": "object",
-              "x-poracode-semanticValidators": [
-                "mcp.reserved-name"
-              ],
-              "x-poracode-unknownFields": "strip"
+              "$ref": "#/$defs/__schema2"
             }
           },
           "required": [
@@ -57197,6 +57333,57 @@
             "source",
             "destination",
             "serverId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "desired": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/__schema2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-poracode-semanticValidators": [
+                "mcp.reserved-name"
+              ]
+            },
+            "expected": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/__schema2"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-poracode-semanticValidators": [
+                "mcp.reserved-name"
+              ]
+            },
+            "kind": {
+              "const": "compare-and-set-project",
+              "type": "string"
+            },
+            "scope": {
+              "$ref": "#/$defs/__schema1"
+            },
+            "serverId": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "scope",
+            "serverId",
+            "expected",
+            "desired"
           ],
           "type": "object",
           "x-poracode-unknownFields": "strip"
@@ -59735,6 +59922,10 @@
               "minLength": 1,
               "type": "string"
             },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
+            },
             "selectionBinding": {
               "additionalProperties": false,
               "properties": {
@@ -60131,6 +60322,10 @@
                       "minLength": 1,
                       "type": "string"
                     },
+                    "runtimeVariant": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
                     "selectionBinding": {
                       "additionalProperties": false,
                       "properties": {
@@ -60517,6 +60712,10 @@
               "minLength": 1,
               "type": "string"
             },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
+            },
             "selectionBinding": {
               "additionalProperties": false,
               "properties": {
@@ -60854,6 +61053,10 @@
                   "$ref": "#/$defs/__schema1"
                 },
                 "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runtimeVariant": {
                   "minLength": 1,
                   "type": "string"
                 },
@@ -61196,6 +61399,10 @@
               "minLength": 1,
               "type": "string"
             },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
+            },
             "selectionBinding": {
               "additionalProperties": false,
               "properties": {
@@ -61514,6 +61721,10 @@
                   "$ref": "#/$defs/__schema1"
                 },
                 "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runtimeVariant": {
                   "minLength": 1,
                   "type": "string"
                 },
@@ -63400,6 +63611,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -64101,7 +64317,10 @@
                                   "type": "array"
                                 },
                                 "version": {
-                                  "const": 1,
+                                  "enum": [
+                                    1,
+                                    2
+                                  ],
                                   "type": "number"
                                 }
                               },
@@ -64118,7 +64337,7 @@
                               "properties": {
                                 "version": {
                                   "maximum": 9007199254740991,
-                                  "minimum": 2,
+                                  "minimum": 3,
                                   "type": "integer"
                                 }
                               },
@@ -64212,6 +64431,10 @@
                         "type": "string"
                       },
                       "type": "object"
+                    },
+                    "runtimeVariant": {
+                      "minLength": 1,
+                      "type": "string"
                     },
                     "sandboxMode": {
                       "type": "string"
@@ -64494,7 +64717,10 @@
                               "type": "array"
                             },
                             "version": {
-                              "const": 1,
+                              "enum": [
+                                1,
+                                2
+                              ],
                               "type": "number"
                             }
                           },
@@ -64511,7 +64737,7 @@
                           "properties": {
                             "version": {
                               "maximum": 9007199254740991,
-                              "minimum": 2,
+                              "minimum": 3,
                               "type": "integer"
                             }
                           },
@@ -64605,6 +64831,10 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "runtimeVariant": {
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "sandboxMode": {
                   "type": "string"
@@ -65069,6 +65299,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -65257,6 +65492,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -65370,7 +65610,10 @@
                                 "type": "array"
                               },
                               "version": {
-                                "const": 1,
+                                "enum": [
+                                  1,
+                                  2
+                                ],
                                 "type": "number"
                               }
                             },
@@ -65387,7 +65630,7 @@
                             "properties": {
                               "version": {
                                 "maximum": 9007199254740991,
-                                "minimum": 2,
+                                "minimum": 3,
                                 "type": "integer"
                               }
                             },
@@ -65481,6 +65724,10 @@
                       "type": "string"
                     },
                     "type": "object"
+                  },
+                  "runtimeVariant": {
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "sandboxMode": {
                     "type": "string"
@@ -68862,6 +69109,10 @@
                   "minLength": 1,
                   "type": "string"
                 },
+                "runtimeVariant": {
+                  "minLength": 1,
+                  "type": "string"
+                },
                 "selectionBinding": {
                   "additionalProperties": false,
                   "properties": {
@@ -69579,6 +69830,10 @@
                   "$ref": "#/$defs/__schema2"
                 },
                 "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runtimeVariant": {
                   "minLength": 1,
                   "type": "string"
                 },
@@ -70329,6 +70584,10 @@
                   "$ref": "#/$defs/__schema2"
                 },
                 "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "runtimeVariant": {
                   "minLength": 1,
                   "type": "string"
                 },
@@ -71192,14 +71451,19 @@
           "x-poracode-unknownFields": "reject"
         },
         "__schema10": {
-          "type": "boolean"
-        },
-        "__schema11": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
         },
+        "__schema11": {
+          "type": "boolean"
+        },
         "__schema12": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema13": {
           "additionalProperties": true,
           "properties": {
             "brief": {
@@ -71208,7 +71472,7 @@
             },
             "fallbacks": {
               "items": {
-                "$ref": "#/$defs/__schema13"
+                "$ref": "#/$defs/__schema14"
               },
               "maxItems": 3,
               "type": "array"
@@ -71232,7 +71496,7 @@
               "type": "integer"
             },
             "selection": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema14"
             }
           },
           "required": [
@@ -71243,23 +71507,26 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema13": {
+        "__schema14": {
           "additionalProperties": false,
           "properties": {
             "agentKind": {
               "$ref": "#/$defs/__schema7"
             },
             "contextSize": {
-              "$ref": "#/$defs/__schema11"
+              "$ref": "#/$defs/__schema12"
             },
             "effort": {
-              "$ref": "#/$defs/__schema9"
+              "$ref": "#/$defs/__schema10"
             },
             "fast": {
-              "$ref": "#/$defs/__schema10"
+              "$ref": "#/$defs/__schema11"
             },
             "model": {
               "$ref": "#/$defs/__schema8"
+            },
+            "runtimeVariant": {
+              "$ref": "#/$defs/__schema9"
             }
           },
           "required": [
@@ -71304,16 +71571,19 @@
                   "$ref": "#/$defs/__schema7"
                 },
                 "contextSize": {
-                  "$ref": "#/$defs/__schema11"
+                  "$ref": "#/$defs/__schema12"
                 },
                 "effort": {
-                  "$ref": "#/$defs/__schema9"
+                  "$ref": "#/$defs/__schema10"
                 },
                 "fast": {
-                  "$ref": "#/$defs/__schema10"
+                  "$ref": "#/$defs/__schema11"
                 },
                 "model": {
                   "$ref": "#/$defs/__schema8"
+                },
+                "runtimeVariant": {
+                  "$ref": "#/$defs/__schema9"
                 }
               },
               "required": [
@@ -71337,7 +71607,7 @@
             },
             "roles": {
               "items": {
-                "$ref": "#/$defs/__schema12"
+                "$ref": "#/$defs/__schema13"
               },
               "maxItems": 6,
               "minItems": 1,
@@ -72207,14 +72477,19 @@
           "x-poracode-unknownFields": "reject"
         },
         "__schema10": {
-          "type": "boolean"
-        },
-        "__schema11": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
         },
+        "__schema11": {
+          "type": "boolean"
+        },
         "__schema12": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema13": {
           "additionalProperties": true,
           "properties": {
             "brief": {
@@ -72223,7 +72498,7 @@
             },
             "fallbacks": {
               "items": {
-                "$ref": "#/$defs/__schema13"
+                "$ref": "#/$defs/__schema14"
               },
               "maxItems": 3,
               "type": "array"
@@ -72247,7 +72522,7 @@
               "type": "integer"
             },
             "selection": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema14"
             }
           },
           "required": [
@@ -72258,23 +72533,26 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema13": {
+        "__schema14": {
           "additionalProperties": false,
           "properties": {
             "agentKind": {
               "$ref": "#/$defs/__schema7"
             },
             "contextSize": {
-              "$ref": "#/$defs/__schema11"
+              "$ref": "#/$defs/__schema12"
             },
             "effort": {
-              "$ref": "#/$defs/__schema9"
+              "$ref": "#/$defs/__schema10"
             },
             "fast": {
-              "$ref": "#/$defs/__schema10"
+              "$ref": "#/$defs/__schema11"
             },
             "model": {
               "$ref": "#/$defs/__schema8"
+            },
+            "runtimeVariant": {
+              "$ref": "#/$defs/__schema9"
             }
           },
           "required": [
@@ -72319,16 +72597,19 @@
                   "$ref": "#/$defs/__schema7"
                 },
                 "contextSize": {
-                  "$ref": "#/$defs/__schema11"
+                  "$ref": "#/$defs/__schema12"
                 },
                 "effort": {
-                  "$ref": "#/$defs/__schema9"
+                  "$ref": "#/$defs/__schema10"
                 },
                 "fast": {
-                  "$ref": "#/$defs/__schema10"
+                  "$ref": "#/$defs/__schema11"
                 },
                 "model": {
                   "$ref": "#/$defs/__schema8"
+                },
+                "runtimeVariant": {
+                  "$ref": "#/$defs/__schema9"
                 }
               },
               "required": [
@@ -72352,7 +72633,7 @@
             },
             "roles": {
               "items": {
-                "$ref": "#/$defs/__schema12"
+                "$ref": "#/$defs/__schema13"
               },
               "maxItems": 6,
               "minItems": 1,
@@ -73116,14 +73397,19 @@
           "x-poracode-unknownFields": "reject"
         },
         "__schema10": {
-          "type": "boolean"
-        },
-        "__schema11": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
         },
+        "__schema11": {
+          "type": "boolean"
+        },
         "__schema12": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema13": {
           "additionalProperties": true,
           "properties": {
             "brief": {
@@ -73132,7 +73418,7 @@
             },
             "fallbacks": {
               "items": {
-                "$ref": "#/$defs/__schema13"
+                "$ref": "#/$defs/__schema14"
               },
               "maxItems": 3,
               "type": "array"
@@ -73156,7 +73442,7 @@
               "type": "integer"
             },
             "selection": {
-              "$ref": "#/$defs/__schema13"
+              "$ref": "#/$defs/__schema14"
             }
           },
           "required": [
@@ -73167,23 +73453,26 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema13": {
+        "__schema14": {
           "additionalProperties": false,
           "properties": {
             "agentKind": {
               "$ref": "#/$defs/__schema7"
             },
             "contextSize": {
-              "$ref": "#/$defs/__schema11"
+              "$ref": "#/$defs/__schema12"
             },
             "effort": {
-              "$ref": "#/$defs/__schema9"
+              "$ref": "#/$defs/__schema10"
             },
             "fast": {
-              "$ref": "#/$defs/__schema10"
+              "$ref": "#/$defs/__schema11"
             },
             "model": {
               "$ref": "#/$defs/__schema8"
+            },
+            "runtimeVariant": {
+              "$ref": "#/$defs/__schema9"
             }
           },
           "required": [
@@ -73228,16 +73517,19 @@
                   "$ref": "#/$defs/__schema7"
                 },
                 "contextSize": {
-                  "$ref": "#/$defs/__schema11"
+                  "$ref": "#/$defs/__schema12"
                 },
                 "effort": {
-                  "$ref": "#/$defs/__schema9"
+                  "$ref": "#/$defs/__schema10"
                 },
                 "fast": {
-                  "$ref": "#/$defs/__schema10"
+                  "$ref": "#/$defs/__schema11"
                 },
                 "model": {
                   "$ref": "#/$defs/__schema8"
+                },
+                "runtimeVariant": {
+                  "$ref": "#/$defs/__schema9"
                 }
               },
               "required": [
@@ -73261,7 +73553,7 @@
             },
             "roles": {
               "items": {
-                "$ref": "#/$defs/__schema12"
+                "$ref": "#/$defs/__schema13"
               },
               "maxItems": 6,
               "minItems": 1,
@@ -74009,7 +74301,7 @@
           "type": "string"
         },
         "__schema10": {
-          "type": "boolean"
+          "type": "string"
         },
         "__schema11": {
           "type": "boolean"
@@ -74018,6 +74310,9 @@
           "type": "boolean"
         },
         "__schema13": {
+          "type": "boolean"
+        },
+        "__schema14": {
           "additionalProperties": false,
           "properties": {
             "inertValues": {
@@ -74026,16 +74321,16 @@
                   "additionalProperties": false,
                   "properties": {
                     "contextSize": {
-                      "$ref": "#/$defs/__schema16"
+                      "$ref": "#/$defs/__schema17"
                     },
                     "effort": {
                       "type": "string"
                     },
                     "fast": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema15"
                     },
                     "thinking": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema16"
                     }
                   },
                   "required": [
@@ -74048,16 +74343,16 @@
                   "additionalProperties": false,
                   "properties": {
                     "contextSize": {
-                      "$ref": "#/$defs/__schema16"
+                      "$ref": "#/$defs/__schema17"
                     },
                     "effort": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "fast": {
                       "type": "boolean"
                     },
                     "thinking": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema16"
                     }
                   },
                   "required": [
@@ -74070,13 +74365,13 @@
                   "additionalProperties": false,
                   "properties": {
                     "contextSize": {
-                      "$ref": "#/$defs/__schema16"
-                    },
-                    "effort": {
                       "$ref": "#/$defs/__schema17"
                     },
+                    "effort": {
+                      "$ref": "#/$defs/__schema18"
+                    },
                     "fast": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema15"
                     },
                     "thinking": {
                       "type": "boolean"
@@ -74095,13 +74390,13 @@
                       "type": "string"
                     },
                     "effort": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "fast": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema15"
                     },
                     "thinking": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema16"
                     }
                   },
                   "required": [
@@ -74161,19 +74456,19 @@
           "type": "object",
           "x-poracode-unknownFields": "reject"
         },
-        "__schema14": {
-          "type": "boolean"
-        },
         "__schema15": {
           "type": "boolean"
         },
         "__schema16": {
-          "type": "string"
+          "type": "boolean"
         },
         "__schema17": {
           "type": "string"
         },
         "__schema18": {
+          "type": "string"
+        },
+        "__schema19": {
           "anyOf": [
             {
               "anyOf": [
@@ -74199,14 +74494,17 @@
                     },
                     "roles": {
                       "items": {
-                        "$ref": "#/$defs/__schema19"
+                        "$ref": "#/$defs/__schema20"
                       },
                       "maxItems": 6,
                       "minItems": 1,
                       "type": "array"
                     },
                     "version": {
-                      "const": 1,
+                      "enum": [
+                        1,
+                        2
+                      ],
                       "type": "number"
                     }
                   },
@@ -74223,7 +74521,7 @@
                   "properties": {
                     "version": {
                       "maximum": 9007199254740991,
-                      "minimum": 2,
+                      "minimum": 3,
                       "type": "integer"
                     }
                   },
@@ -74240,7 +74538,11 @@
             }
           ]
         },
-        "__schema19": {
+        "__schema2": {
+          "const": "wsl",
+          "type": "string"
+        },
+        "__schema20": {
           "additionalProperties": false,
           "properties": {
             "brief": {
@@ -74249,7 +74551,7 @@
             },
             "fallbacks": {
               "items": {
-                "$ref": "#/$defs/__schema20"
+                "$ref": "#/$defs/__schema21"
               },
               "maxItems": 3,
               "type": "array"
@@ -74273,7 +74575,7 @@
               "type": "integer"
             },
             "selection": {
-              "$ref": "#/$defs/__schema20"
+              "$ref": "#/$defs/__schema21"
             }
           },
           "required": [
@@ -74284,11 +74586,7 @@
           "type": "object",
           "x-poracode-unknownFields": "reject"
         },
-        "__schema2": {
-          "const": "wsl",
-          "type": "string"
-        },
-        "__schema20": {
+        "__schema21": {
           "additionalProperties": false,
           "properties": {
             "agentKind": {
@@ -74313,6 +74611,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -74322,15 +74625,12 @@
           "type": "object",
           "x-poracode-unknownFields": "reject"
         },
-        "__schema21": {
+        "__schema22": {
           "enum": [
             "agent",
             "plan",
             "autopilot"
           ],
-          "type": "string"
-        },
-        "__schema22": {
           "type": "string"
         },
         "__schema23": {
@@ -74340,7 +74640,7 @@
           "type": "string"
         },
         "__schema25": {
-          "type": "boolean"
+          "type": "string"
         },
         "__schema26": {
           "type": "boolean"
@@ -74352,14 +74652,7 @@
           "type": "boolean"
         },
         "__schema29": {
-          "additionalProperties": {
-            "type": "boolean"
-          },
-          "propertyNames": {
-            "minLength": 1,
-            "type": "string"
-          },
-          "type": "object"
+          "type": "boolean"
         },
         "__schema3": {
           "minLength": 1,
@@ -74376,6 +74669,16 @@
           "type": "object"
         },
         "__schema31": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "propertyNames": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "__schema32": {
           "additionalProperties": true,
           "properties": {
             "distro": {
@@ -74394,7 +74697,7 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema32": {
+        "__schema33": {
           "additionalProperties": true,
           "properties": {
             "importedAt": {
@@ -74413,11 +74716,11 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema33": {
+        "__schema34": {
           "minLength": 1,
           "type": "string"
         },
-        "__schema34": {
+        "__schema35": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -74426,7 +74729,7 @@
                   "$ref": "#/$defs/__schema0"
                 },
                 "path": {
-                  "$ref": "#/$defs/__schema35"
+                  "$ref": "#/$defs/__schema36"
                 },
                 "remoteServerId": {
                   "$ref": "#/$defs/__schema1"
@@ -74449,7 +74752,7 @@
                   "$ref": "#/$defs/__schema2"
                 },
                 "linuxPath": {
-                  "$ref": "#/$defs/__schema35"
+                  "$ref": "#/$defs/__schema36"
                 },
                 "remoteServerId": {
                   "$ref": "#/$defs/__schema5"
@@ -74474,7 +74777,7 @@
                   "$ref": "#/$defs/__schema6"
                 },
                 "path": {
-                  "$ref": "#/$defs/__schema35"
+                  "$ref": "#/$defs/__schema36"
                 },
                 "remoteServerId": {
                   "$ref": "#/$defs/__schema7"
@@ -74489,18 +74792,18 @@
             }
           ]
         },
-        "__schema35": {
+        "__schema36": {
           "maxLength": 4096,
           "minLength": 1,
-          "type": "string"
-        },
-        "__schema36": {
           "type": "string"
         },
         "__schema37": {
           "type": "string"
         },
         "__schema38": {
+          "type": "string"
+        },
+        "__schema39": {
           "enum": [
             "model",
             "effort",
@@ -74511,7 +74814,11 @@
           ],
           "type": "string"
         },
-        "__schema39": {
+        "__schema4": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema40": {
           "additionalProperties": true,
           "properties": {
             "hostId": {
@@ -74528,25 +74835,21 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema4": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "__schema40": {
+        "__schema41": {
           "additionalProperties": true,
           "properties": {
             "ahead": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "behind": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "branch": {
               "type": "string"
             },
             "conflictFiles": {
               "items": {
-                "$ref": "#/$defs/__schema42"
+                "$ref": "#/$defs/__schema43"
               },
               "type": "array"
             },
@@ -74612,22 +74915,22 @@
             },
             "staged": {
               "items": {
-                "$ref": "#/$defs/__schema42"
+                "$ref": "#/$defs/__schema43"
               },
               "type": "array"
             },
             "totalDeletions": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "totalInsertions": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "tracking": {
               "type": "string"
             },
             "unstaged": {
               "items": {
-                "$ref": "#/$defs/__schema42"
+                "$ref": "#/$defs/__schema43"
               },
               "type": "array"
             }
@@ -74648,19 +74951,19 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema41": {
+        "__schema42": {
           "maximum": 9007199254740991,
           "minimum": -9007199254740991,
           "type": "integer"
         },
-        "__schema42": {
+        "__schema43": {
           "additionalProperties": true,
           "properties": {
             "deletions": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "insertions": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "oldPath": {
               "type": "string"
@@ -74685,14 +74988,14 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema43": {
+        "__schema44": {
           "additionalProperties": true,
           "properties": {
             "account": {
               "additionalProperties": true,
               "properties": {
                 "forge": {
-                  "$ref": "#/$defs/__schema44"
+                  "$ref": "#/$defs/__schema45"
                 },
                 "host": {
                   "format": "uri",
@@ -74773,7 +75076,7 @@
                 },
                 "reactions": {
                   "items": {
-                    "$ref": "#/$defs/__schema45"
+                    "$ref": "#/$defs/__schema46"
                   },
                   "maxItems": 32,
                   "type": "array"
@@ -74840,7 +75143,7 @@
               "x-poracode-unknownFields": "strip"
             },
             "forge": {
-              "$ref": "#/$defs/__schema44"
+              "$ref": "#/$defs/__schema45"
             },
             "host": {
               "minLength": 1,
@@ -74865,7 +75168,7 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema44": {
+        "__schema45": {
           "enum": [
             "github",
             "gitlab",
@@ -74877,17 +75180,17 @@
           ],
           "type": "string"
         },
-        "__schema45": {
+        "__schema46": {
           "maxLength": 64,
           "minLength": 1,
           "type": "string"
         },
-        "__schema46": {
+        "__schema47": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
         },
-        "__schema47": {
+        "__schema48": {
           "additionalProperties": true,
           "properties": {
             "avatarUrl": {
@@ -74903,11 +75206,11 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema48": {
+        "__schema49": {
           "additionalProperties": true,
           "properties": {
             "author": {
-              "$ref": "#/$defs/__schema47"
+              "$ref": "#/$defs/__schema48"
             },
             "body": {
               "type": "string"
@@ -74920,7 +75223,7 @@
             },
             "reactions": {
               "items": {
-                "$ref": "#/$defs/__schema49"
+                "$ref": "#/$defs/__schema50"
               },
               "type": "array"
             },
@@ -74937,7 +75240,11 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema49": {
+        "__schema5": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema50": {
           "additionalProperties": true,
           "properties": {
             "content": {
@@ -74962,16 +75269,12 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema5": {
-          "minLength": 1,
-          "type": "string"
-        },
-        "__schema50": {
+        "__schema51": {
           "additionalProperties": true,
           "properties": {
             "comments": {
               "items": {
-                "$ref": "#/$defs/__schema48"
+                "$ref": "#/$defs/__schema49"
               },
               "type": "array"
             },
@@ -74985,7 +75288,7 @@
               "type": "boolean"
             },
             "line": {
-              "$ref": "#/$defs/__schema41"
+              "$ref": "#/$defs/__schema42"
             },
             "path": {
               "type": "string"
@@ -75005,7 +75308,7 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema51": {
+        "__schema52": {
           "additionalProperties": true,
           "properties": {
             "color": {
@@ -75026,7 +75329,7 @@
           "type": "object",
           "x-poracode-unknownFields": "strip"
         },
-        "__schema52": {
+        "__schema53": {
           "additionalProperties": true,
           "properties": {
             "avatarUrl": {
@@ -75063,6 +75366,7 @@
           "type": "string"
         },
         "__schema8": {
+          "minLength": 1,
           "type": "string"
         },
         "__schema9": {
@@ -75080,7 +75384,7 @@
                 "additionalProperties": true,
                 "properties": {
                   "project": {
-                    "$ref": "#/$defs/__schema39"
+                    "$ref": "#/$defs/__schema40"
                   },
                   "pullRequestKeys": {
                     "items": {
@@ -75164,13 +75468,13 @@
                     "type": "boolean"
                   },
                   "ref": {
-                    "$ref": "#/$defs/__schema39"
+                    "$ref": "#/$defs/__schema40"
                   },
                   "refreshedAt": {
                     "type": "string"
                   },
                   "status": {
-                    "$ref": "#/$defs/__schema40"
+                    "$ref": "#/$defs/__schema41"
                   },
                   "worktrees": {
                     "items": {
@@ -75266,13 +75570,13 @@
                         "type": "string"
                       },
                       "number": {
-                        "$ref": "#/$defs/__schema46"
+                        "$ref": "#/$defs/__schema47"
                       },
                       "reviewDecision": {
                         "type": "string"
                       },
                       "source": {
-                        "$ref": "#/$defs/__schema43"
+                        "$ref": "#/$defs/__schema44"
                       },
                       "state": {
                         "enum": [
@@ -75312,10 +75616,10 @@
                     "additionalProperties": true,
                     "properties": {
                       "additions": {
-                        "$ref": "#/$defs/__schema41"
+                        "$ref": "#/$defs/__schema42"
                       },
                       "author": {
-                        "$ref": "#/$defs/__schema47"
+                        "$ref": "#/$defs/__schema48"
                       },
                       "baseBranch": {
                         "type": "string"
@@ -75324,7 +75628,7 @@
                         "type": "string"
                       },
                       "changedFiles": {
-                        "$ref": "#/$defs/__schema41"
+                        "$ref": "#/$defs/__schema42"
                       },
                       "checks": {
                         "items": {
@@ -75374,7 +75678,7 @@
                       },
                       "comments": {
                         "items": {
-                          "$ref": "#/$defs/__schema48"
+                          "$ref": "#/$defs/__schema49"
                         },
                         "type": "array"
                       },
@@ -75386,7 +75690,7 @@
                               "type": "string"
                             },
                             "author": {
-                              "$ref": "#/$defs/__schema47"
+                              "$ref": "#/$defs/__schema48"
                             },
                             "authoredDate": {
                               "type": "string"
@@ -75419,14 +75723,14 @@
                         "type": "string"
                       },
                       "deletions": {
-                        "$ref": "#/$defs/__schema41"
+                        "$ref": "#/$defs/__schema42"
                       },
                       "headBranch": {
                         "type": "string"
                       },
                       "labels": {
                         "items": {
-                          "$ref": "#/$defs/__schema51"
+                          "$ref": "#/$defs/__schema52"
                         },
                         "type": "array"
                       },
@@ -75443,7 +75747,7 @@
                       "mergedBy": {
                         "anyOf": [
                           {
-                            "$ref": "#/$defs/__schema47"
+                            "$ref": "#/$defs/__schema48"
                           },
                           {
                             "type": "null"
@@ -75451,23 +75755,23 @@
                         ]
                       },
                       "number": {
-                        "$ref": "#/$defs/__schema46"
+                        "$ref": "#/$defs/__schema47"
                       },
                       "reactions": {
                         "items": {
-                          "$ref": "#/$defs/__schema49"
+                          "$ref": "#/$defs/__schema50"
                         },
                         "type": "array"
                       },
                       "requestedReviewers": {
                         "items": {
-                          "$ref": "#/$defs/__schema52"
+                          "$ref": "#/$defs/__schema53"
                         },
                         "type": "array"
                       },
                       "reviewThreads": {
                         "items": {
-                          "$ref": "#/$defs/__schema50"
+                          "$ref": "#/$defs/__schema51"
                         },
                         "type": "array"
                       },
@@ -75476,7 +75780,7 @@
                           "additionalProperties": true,
                           "properties": {
                             "author": {
-                              "$ref": "#/$defs/__schema47"
+                              "$ref": "#/$defs/__schema48"
                             },
                             "body": {
                               "type": "string"
@@ -75513,14 +75817,14 @@
                         "type": "array"
                       },
                       "source": {
-                        "$ref": "#/$defs/__schema43"
+                        "$ref": "#/$defs/__schema44"
                       },
                       "timeline": {
                         "items": {
                           "additionalProperties": true,
                           "properties": {
                             "actor": {
-                              "$ref": "#/$defs/__schema47"
+                              "$ref": "#/$defs/__schema48"
                             },
                             "createdAt": {
                               "type": "string"
@@ -75538,10 +75842,10 @@
                               "type": "string"
                             },
                             "label": {
-                              "$ref": "#/$defs/__schema51"
+                              "$ref": "#/$defs/__schema52"
                             },
                             "reviewer": {
-                              "$ref": "#/$defs/__schema52"
+                              "$ref": "#/$defs/__schema53"
                             },
                             "text": {
                               "type": "string"
@@ -75589,10 +75893,10 @@
                       "additionalProperties": true,
                       "properties": {
                         "additions": {
-                          "$ref": "#/$defs/__schema41"
+                          "$ref": "#/$defs/__schema42"
                         },
                         "deletions": {
-                          "$ref": "#/$defs/__schema41"
+                          "$ref": "#/$defs/__schema42"
                         },
                         "path": {
                           "type": "string"
@@ -75655,7 +75959,7 @@
                   },
                   "reviewThreads": {
                     "items": {
-                      "$ref": "#/$defs/__schema50"
+                      "$ref": "#/$defs/__schema51"
                     },
                     "type": "array"
                   }
@@ -75748,7 +76052,7 @@
                     "x-poracode-unknownFields": "strip"
                   },
                   "status": {
-                    "$ref": "#/$defs/__schema40"
+                    "$ref": "#/$defs/__schema41"
                   }
                 },
                 "required": [
@@ -75912,67 +76216,70 @@
                 "additionalProperties": true,
                 "properties": {
                   "agentKind": {
-                    "$ref": "#/$defs/__schema33"
+                    "$ref": "#/$defs/__schema34"
                   },
                   "approvalPolicy": {
-                    "$ref": "#/$defs/__schema22"
-                  },
-                  "approvalsReviewer": {
                     "$ref": "#/$defs/__schema23"
                   },
+                  "approvalsReviewer": {
+                    "$ref": "#/$defs/__schema24"
+                  },
                   "browserMcp": {
-                    "$ref": "#/$defs/__schema25"
-                  },
-                  "chromeMcp": {
-                    "$ref": "#/$defs/__schema28"
-                  },
-                  "computerUse": {
-                    "$ref": "#/$defs/__schema27"
-                  },
-                  "contextSize": {
-                    "$ref": "#/$defs/__schema9"
-                  },
-                  "crew": {
-                    "$ref": "#/$defs/__schema18"
-                  },
-                  "crossagentMcp": {
                     "$ref": "#/$defs/__schema26"
                   },
-                  "effort": {
-                    "$ref": "#/$defs/__schema8"
-                  },
-                  "executionEnvironment": {
-                    "$ref": "#/$defs/__schema31"
-                  },
-                  "fast": {
-                    "$ref": "#/$defs/__schema10"
-                  },
-                  "importedFrom": {
-                    "$ref": "#/$defs/__schema32"
-                  },
-                  "mcpServerOverrides": {
+                  "chromeMcp": {
                     "$ref": "#/$defs/__schema29"
                   },
+                  "computerUse": {
+                    "$ref": "#/$defs/__schema28"
+                  },
+                  "contextSize": {
+                    "$ref": "#/$defs/__schema10"
+                  },
+                  "crew": {
+                    "$ref": "#/$defs/__schema19"
+                  },
+                  "crossagentMcp": {
+                    "$ref": "#/$defs/__schema27"
+                  },
+                  "effort": {
+                    "$ref": "#/$defs/__schema9"
+                  },
+                  "executionEnvironment": {
+                    "$ref": "#/$defs/__schema32"
+                  },
+                  "fast": {
+                    "$ref": "#/$defs/__schema11"
+                  },
+                  "importedFrom": {
+                    "$ref": "#/$defs/__schema33"
+                  },
+                  "mcpServerOverrides": {
+                    "$ref": "#/$defs/__schema30"
+                  },
                   "mode": {
-                    "$ref": "#/$defs/__schema21"
+                    "$ref": "#/$defs/__schema22"
                   },
                   "model": {
                     "type": "string"
                   },
                   "pluginOverrides": {
-                    "$ref": "#/$defs/__schema30"
+                    "$ref": "#/$defs/__schema31"
+                  },
+                  "runtimeVariant": {
+                    "$ref": "#/$defs/__schema8"
                   },
                   "sandboxMode": {
-                    "$ref": "#/$defs/__schema24"
+                    "$ref": "#/$defs/__schema25"
                   },
                   "selectionBinding": {
-                    "$ref": "#/$defs/__schema13"
+                    "$ref": "#/$defs/__schema14"
                   },
                   "thinking": {
-                    "$ref": "#/$defs/__schema11"
+                    "$ref": "#/$defs/__schema12"
                   },
                   "workflows": {
-                    "$ref": "#/$defs/__schema12"
+                    "$ref": "#/$defs/__schema13"
                   },
                   "worktreeMode": {
                     "type": "boolean"
@@ -76320,7 +76627,7 @@
               },
               "additionalDirectories": {
                 "items": {
-                  "$ref": "#/$defs/__schema34"
+                  "$ref": "#/$defs/__schema35"
                 },
                 "maxItems": 16,
                 "type": "array"
@@ -76332,7 +76639,7 @@
                 "type": "string"
               },
               "agentKind": {
-                "$ref": "#/$defs/__schema33"
+                "$ref": "#/$defs/__schema34"
               },
               "archived": {
                 "default": false,
@@ -76360,65 +76667,68 @@
                 "additionalProperties": true,
                 "properties": {
                   "approvalPolicy": {
-                    "$ref": "#/$defs/__schema22"
-                  },
-                  "approvalsReviewer": {
                     "$ref": "#/$defs/__schema23"
                   },
+                  "approvalsReviewer": {
+                    "$ref": "#/$defs/__schema24"
+                  },
                   "browserMcp": {
-                    "$ref": "#/$defs/__schema25"
-                  },
-                  "chromeMcp": {
-                    "$ref": "#/$defs/__schema28"
-                  },
-                  "computerUse": {
-                    "$ref": "#/$defs/__schema27"
-                  },
-                  "contextSize": {
-                    "$ref": "#/$defs/__schema9"
-                  },
-                  "crew": {
-                    "$ref": "#/$defs/__schema18"
-                  },
-                  "crossagentMcp": {
                     "$ref": "#/$defs/__schema26"
                   },
-                  "effort": {
-                    "$ref": "#/$defs/__schema8"
-                  },
-                  "executionEnvironment": {
-                    "$ref": "#/$defs/__schema31"
-                  },
-                  "fast": {
-                    "$ref": "#/$defs/__schema10"
-                  },
-                  "importedFrom": {
-                    "$ref": "#/$defs/__schema32"
-                  },
-                  "mcpServerOverrides": {
+                  "chromeMcp": {
                     "$ref": "#/$defs/__schema29"
                   },
+                  "computerUse": {
+                    "$ref": "#/$defs/__schema28"
+                  },
+                  "contextSize": {
+                    "$ref": "#/$defs/__schema10"
+                  },
+                  "crew": {
+                    "$ref": "#/$defs/__schema19"
+                  },
+                  "crossagentMcp": {
+                    "$ref": "#/$defs/__schema27"
+                  },
+                  "effort": {
+                    "$ref": "#/$defs/__schema9"
+                  },
+                  "executionEnvironment": {
+                    "$ref": "#/$defs/__schema32"
+                  },
+                  "fast": {
+                    "$ref": "#/$defs/__schema11"
+                  },
+                  "importedFrom": {
+                    "$ref": "#/$defs/__schema33"
+                  },
+                  "mcpServerOverrides": {
+                    "$ref": "#/$defs/__schema30"
+                  },
                   "mode": {
-                    "$ref": "#/$defs/__schema21"
+                    "$ref": "#/$defs/__schema22"
                   },
                   "model": {
                     "minLength": 1,
                     "type": "string"
                   },
                   "pluginOverrides": {
-                    "$ref": "#/$defs/__schema30"
+                    "$ref": "#/$defs/__schema31"
+                  },
+                  "runtimeVariant": {
+                    "$ref": "#/$defs/__schema8"
                   },
                   "sandboxMode": {
-                    "$ref": "#/$defs/__schema24"
+                    "$ref": "#/$defs/__schema25"
                   },
                   "selectionBinding": {
-                    "$ref": "#/$defs/__schema13"
+                    "$ref": "#/$defs/__schema14"
                   },
                   "thinking": {
-                    "$ref": "#/$defs/__schema11"
+                    "$ref": "#/$defs/__schema12"
                   },
                   "workflows": {
-                    "$ref": "#/$defs/__schema12"
+                    "$ref": "#/$defs/__schema13"
                   }
                 },
                 "required": [
@@ -76587,7 +76897,7 @@
                           "additionalProperties": true,
                           "properties": {
                             "category": {
-                              "$ref": "#/$defs/__schema37"
+                              "$ref": "#/$defs/__schema38"
                             },
                             "currentValue": {
                               "type": "string"
@@ -76615,10 +76925,10 @@
                               "type": "string"
                             },
                             "name": {
-                              "$ref": "#/$defs/__schema36"
+                              "$ref": "#/$defs/__schema37"
                             },
                             "role": {
-                              "$ref": "#/$defs/__schema38"
+                              "$ref": "#/$defs/__schema39"
                             },
                             "type": {
                               "const": "select",
@@ -76660,7 +76970,7 @@
                           "additionalProperties": true,
                           "properties": {
                             "category": {
-                              "$ref": "#/$defs/__schema37"
+                              "$ref": "#/$defs/__schema38"
                             },
                             "currentValue": {
                               "type": "boolean"
@@ -76669,10 +76979,10 @@
                               "type": "string"
                             },
                             "name": {
-                              "$ref": "#/$defs/__schema36"
+                              "$ref": "#/$defs/__schema37"
                             },
                             "role": {
-                              "$ref": "#/$defs/__schema38"
+                              "$ref": "#/$defs/__schema39"
                             },
                             "type": {
                               "const": "boolean",
@@ -76691,7 +77001,7 @@
                           "additionalProperties": true,
                           "properties": {
                             "category": {
-                              "$ref": "#/$defs/__schema37"
+                              "$ref": "#/$defs/__schema38"
                             },
                             "controlType": {
                               "type": "string"
@@ -76700,10 +77010,10 @@
                               "type": "string"
                             },
                             "name": {
-                              "$ref": "#/$defs/__schema36"
+                              "$ref": "#/$defs/__schema37"
                             },
                             "role": {
-                              "$ref": "#/$defs/__schema38"
+                              "$ref": "#/$defs/__schema39"
                             },
                             "type": {
                               "const": "unsupported",
@@ -77550,7 +77860,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -77567,7 +77880,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -77662,6 +77975,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -77902,6 +78219,11 @@
             },
             "model": {
               "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
               "minLength": 1,
               "type": "string"
             }
@@ -79078,7 +79400,10 @@
                               "type": "array"
                             },
                             "version": {
-                              "const": 1,
+                              "enum": [
+                                1,
+                                2
+                              ],
                               "type": "number"
                             }
                           },
@@ -79095,7 +79420,7 @@
                           "properties": {
                             "version": {
                               "maximum": 9007199254740991,
-                              "minimum": 2,
+                              "minimum": 3,
                               "type": "integer"
                             }
                           },
@@ -79190,6 +79515,10 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "runtimeVariant": {
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "sandboxMode": {
                   "type": "string"
@@ -80492,6 +80821,11 @@
             },
             "model": {
               "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
               "minLength": 1,
               "type": "string"
             }
@@ -82053,6 +82387,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -82772,7 +83111,10 @@
                               "type": "array"
                             },
                             "version": {
-                              "const": 1,
+                              "enum": [
+                                1,
+                                2
+                              ],
                               "type": "number"
                             }
                           },
@@ -82789,7 +83131,7 @@
                           "properties": {
                             "version": {
                               "maximum": 9007199254740991,
-                              "minimum": 2,
+                              "minimum": 3,
                               "type": "integer"
                             }
                           },
@@ -82884,6 +83226,10 @@
                     "type": "string"
                   },
                   "type": "object"
+                },
+                "runtimeVariant": {
+                  "minLength": 1,
+                  "type": "string"
                 },
                 "sandboxMode": {
                   "type": "string"
@@ -84849,6 +85195,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -85171,7 +85522,10 @@
                                 "type": "array"
                               },
                               "version": {
-                                "const": 1,
+                                "enum": [
+                                  1,
+                                  2
+                                ],
                                 "type": "number"
                               }
                             },
@@ -85188,7 +85542,7 @@
                             "properties": {
                               "version": {
                                 "maximum": 9007199254740991,
-                                "minimum": 2,
+                                "minimum": 3,
                                 "type": "integer"
                               }
                             },
@@ -85283,6 +85637,10 @@
                       "type": "string"
                     },
                     "type": "object"
+                  },
+                  "runtimeVariant": {
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "sandboxMode": {
                     "type": "string"
@@ -85909,6 +86267,1385 @@
       "type": "object",
       "x-poracode-unknownFields": "strip"
     },
+    "route.thread-runtime-command.path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "threadId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.thread-runtime-command.request": {
+      "$defs": {
+        "__schema0": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema1": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9_\\-:.]*$",
+          "type": "string"
+        },
+        "__schema10": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema11": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema12": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema13": {
+          "enum": [
+            "before",
+            "after"
+          ],
+          "type": "string"
+        },
+        "__schema2": {
+          "additionalProperties": true,
+          "properties": {
+            "approvalPolicy": {
+              "type": "string"
+            },
+            "approvalsReviewer": {
+              "type": "string"
+            },
+            "browserMcp": {
+              "type": "boolean"
+            },
+            "chromeMcp": {
+              "type": "boolean"
+            },
+            "computerUse": {
+              "type": "boolean"
+            },
+            "contextSize": {
+              "type": "string"
+            },
+            "crew": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "crewId": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "policy": {
+                          "enum": [
+                            "crew-only",
+                            "crew-first"
+                          ],
+                          "type": "string"
+                        },
+                        "roles": {
+                          "items": {
+                            "$ref": "#/$defs/__schema7"
+                          },
+                          "maxItems": 6,
+                          "minItems": 1,
+                          "type": "array"
+                        },
+                        "version": {
+                          "enum": [
+                            1,
+                            2
+                          ],
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "policy",
+                        "roles"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": {},
+                      "properties": {
+                        "version": {
+                          "maximum": 9007199254740991,
+                          "minimum": 3,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "version"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "passthrough"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "crossagentMcp": {
+              "type": "boolean"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "executionEnvironment": {
+              "additionalProperties": true,
+              "properties": {
+                "distro": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "wsl",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "distro"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "fast": {
+              "type": "boolean"
+            },
+            "importedFrom": {
+              "additionalProperties": true,
+              "properties": {
+                "importedAt": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "importedAt"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "mcpServerOverrides": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "agent",
+                "plan",
+                "autopilot"
+              ],
+              "type": "string"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "pluginOverrides": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "sandboxMode": {
+              "type": "string"
+            },
+            "selectionBinding": {
+              "additionalProperties": false,
+              "properties": {
+                "inertValues": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema5"
+                        },
+                        "effort": {
+                          "type": "string"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "effort"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema5"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema6"
+                        },
+                        "fast": {
+                          "type": "boolean"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "fast"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema5"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema6"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "thinking": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "thinking"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "type": "string"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema6"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema4"
+                        }
+                      },
+                      "required": [
+                        "contextSize"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    }
+                  ]
+                },
+                "kind": {
+                  "const": "family-member",
+                  "type": "string"
+                },
+                "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "owner": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agentInstanceId": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "agentKind": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "presentationMode": {
+                      "enum": [
+                        "terminal",
+                        "gui"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "agentKind",
+                    "presentationMode"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "reject"
+                },
+                "version": {
+                  "const": 1,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "version",
+                "kind",
+                "owner",
+                "model",
+                "inertValues"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "reject"
+            },
+            "thinking": {
+              "type": "boolean"
+            },
+            "workflows": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "__schema3": {
+          "type": "boolean"
+        },
+        "__schema4": {
+          "type": "boolean"
+        },
+        "__schema5": {
+          "type": "string"
+        },
+        "__schema6": {
+          "type": "string"
+        },
+        "__schema7": {
+          "additionalProperties": false,
+          "properties": {
+            "brief": {
+              "maxLength": 160,
+              "type": "string"
+            },
+            "fallbacks": {
+              "items": {
+                "$ref": "#/$defs/__schema8"
+              },
+              "maxItems": 3,
+              "type": "array"
+            },
+            "id": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "noEdits": {
+              "const": true,
+              "type": "boolean"
+            },
+            "parallel": {
+              "maximum": 4,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "selection": {
+              "$ref": "#/$defs/__schema8"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "selection"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema8": {
+          "additionalProperties": false,
+          "properties": {
+            "agentKind": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "contextSize": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "effort": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "fast": {
+              "type": "boolean"
+            },
+            "model": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "agentKind",
+            "model"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema9": {
+          "enum": [
+            "terminal",
+            "gui"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "oneOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "fork",
+              "type": "string"
+            },
+            "sourceThreadId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "throughItemId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sourceThreadId",
+            "title"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "agentKind": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "import-session",
+              "type": "string"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "path": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "providerSessionId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "agentKind",
+            "model",
+            "title",
+            "path",
+            "providerSessionId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "prepare-worktree",
+              "type": "string"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "worktreePath": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "worktreePath"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "agentInstanceId": {
+              "$ref": "#/$defs/__schema1"
+            },
+            "agentKind": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "clientContext": {
+              "additionalProperties": true,
+              "properties": {
+                "browserFocus": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "activeTab": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "tabId": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "title": {
+                          "maxLength": 300,
+                          "type": "string"
+                        },
+                        "url": {
+                          "maxLength": 2048,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "tabId"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "strip"
+                    }
+                  },
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
+                "conversationSnapshot": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "text": {
+                      "maxLength": 50000,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                }
+              },
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "config": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "focus": {
+              "type": "boolean"
+            },
+            "groupId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "groupName": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "initialSize": {
+              "additionalProperties": true,
+              "properties": {
+                "cols": {
+                  "maximum": 400,
+                  "minimum": 20,
+                  "type": "integer"
+                },
+                "rows": {
+                  "maximum": 200,
+                  "minimum": 5,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "cols",
+                "rows"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "isNewWorktree": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "start",
+              "type": "string"
+            },
+            "launchRuntime": {
+              "type": "boolean"
+            },
+            "parentThreadId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "prNumber": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "presentationMode": {
+              "$ref": "#/$defs/__schema9"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "providerSwitch": {
+              "additionalProperties": true,
+              "properties": {
+                "contextStrategy": {
+                  "enum": [
+                    "thread-transcript",
+                    "context-file"
+                  ],
+                  "type": "string"
+                },
+                "fromAgentKind": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "handoffItemId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "previousStatus": {
+                  "enum": [
+                    "inactive",
+                    "launching",
+                    "working",
+                    "idle",
+                    "finished",
+                    "needs_approval",
+                    "needs_reply",
+                    "error"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "fromAgentKind"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "segments": {
+              "items": {
+                "oneOf": [
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "content": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "text",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "content"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "file",
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "attachment",
+                        "type": "string"
+                      },
+                      "mimeType": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "body": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "diff_comment",
+                        "type": "string"
+                      },
+                      "lineNumber": {
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991,
+                        "type": "integer"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "side": {
+                        "enum": [
+                          "old",
+                          "new"
+                        ],
+                        "type": "string"
+                      },
+                      "staged": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "path",
+                      "lineNumber",
+                      "side",
+                      "staged",
+                      "body"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "invocation": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "skill",
+                        "type": "string"
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "path": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "pluginId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "pluginName": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "provider": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "scope": {
+                        "enum": [
+                          "global",
+                          "project"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name",
+                      "invocation",
+                      "provider",
+                      "scope"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "id": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "mcp",
+                        "type": "string"
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "id",
+                      "name"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
+                  {
+                    "additionalProperties": true,
+                    "properties": {
+                      "kind": {
+                        "const": "thread",
+                        "type": "string"
+                      },
+                      "threadId": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "threadId",
+                      "title"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "userMessageItemId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "workspaceId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "worktreeBranch": {
+              "type": "string"
+            },
+            "worktreePath": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "agentKind",
+            "config",
+            "prompt"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "groupId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "groupName": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "kind": {
+              "const": "set-group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "clear-group",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "rename",
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "title"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "acknowledge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "done": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "set-done",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "done"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "set-starred",
+              "type": "string"
+            },
+            "starred": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "starred"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "isNewWorktree": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "set-worktree",
+              "type": "string"
+            },
+            "worktreeBranch": {
+              "type": "string"
+            },
+            "worktreePath": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "worktreePath"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "delete-worktree-group",
+              "type": "string"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "threadIds": {
+              "items": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "worktreePath": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "worktreePath",
+            "threadIds"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "action": {
+              "enum": [
+                "archive",
+                "delete"
+              ],
+              "type": "string"
+            },
+            "kind": {
+              "const": "remove-threads",
+              "type": "string"
+            },
+            "removeOwnedWorktrees": {
+              "type": "boolean"
+            },
+            "threadIds": {
+              "items": {
+                "$ref": "#/$defs/__schema11"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "threadIds",
+            "action"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "archive",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "unarchive",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "reorder",
+              "type": "string"
+            },
+            "placement": {
+              "$ref": "#/$defs/__schema13"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "targetThreadId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "threadIds": {
+              "items": {
+                "$ref": "#/$defs/__schema12"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "threadIds",
+            "targetThreadId",
+            "placement"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "reorder-flat",
+              "type": "string"
+            },
+            "placement": {
+              "$ref": "#/$defs/__schema13"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "targetThreadId": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "projectId",
+            "targetThreadId",
+            "placement"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "set-workspace",
+              "type": "string"
+            },
+            "workspaceId": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "workspaceId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        {
+          "additionalProperties": true,
+          "properties": {
+            "agentInstanceId": {
+              "$ref": "#/$defs/__schema1"
+            },
+            "agentKind": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "config": {
+              "$ref": "#/$defs/__schema2"
+            },
+            "groupId": {
+              "type": "string"
+            },
+            "groupName": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "create",
+              "type": "string"
+            },
+            "parentThreadId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "prNumber": {
+              "type": "number"
+            },
+            "presentationMode": {
+              "$ref": "#/$defs/__schema9"
+            },
+            "projectId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "workspaceId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "worktreeBranch": {
+              "type": "string"
+            },
+            "worktreePath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "projectId",
+            "title",
+            "agentKind",
+            "config",
+            "kind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        }
+      ]
+    },
+    "route.thread-runtime-command.response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "ok": {
+          "const": true,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
     "route.thread-runtime-gap-acknowledge.path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -86323,6 +88060,1250 @@
       "type": "object",
       "x-poracode-unknownFields": "strip"
     },
+    "route.thread-runtime-procedure.request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "payload": {},
+        "procedure": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "procedure",
+        "payload"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.thread-runtime-start.request": {
+      "$defs": {
+        "__schema0": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema1": {
+          "type": "boolean"
+        },
+        "__schema10": {
+          "default": true,
+          "type": "boolean"
+        },
+        "__schema11": {
+          "default": 30000,
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "__schema12": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "__schema13": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "args": {
+                  "default": [],
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "command": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "cwd": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "env": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": {
+                  "const": "stdio",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "command"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": {
+                  "const": "http",
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "mcp.valid-url"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "url"
+              ],
+              "type": "object",
+              "x-poracode-semanticValidators": [
+                "mcp.valid-url"
+              ],
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "default": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": {
+                  "const": "sse",
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string",
+                  "x-poracode-semanticValidators": [
+                    "mcp.valid-url"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "url"
+              ],
+              "type": "object",
+              "x-poracode-semanticValidators": [
+                "mcp.valid-url"
+              ],
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "__schema2": {
+          "type": "boolean"
+        },
+        "__schema3": {
+          "type": "string"
+        },
+        "__schema4": {
+          "type": "string"
+        },
+        "__schema5": {
+          "additionalProperties": false,
+          "properties": {
+            "brief": {
+              "maxLength": 160,
+              "type": "string"
+            },
+            "fallbacks": {
+              "items": {
+                "$ref": "#/$defs/__schema6"
+              },
+              "maxItems": 3,
+              "type": "array"
+            },
+            "id": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+              "type": "string"
+            },
+            "label": {
+              "maxLength": 24,
+              "minLength": 1,
+              "type": "string"
+            },
+            "noEdits": {
+              "const": true,
+              "type": "boolean"
+            },
+            "parallel": {
+              "maximum": 4,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "selection": {
+              "$ref": "#/$defs/__schema6"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "selection"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema6": {
+          "additionalProperties": false,
+          "properties": {
+            "agentKind": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "contextSize": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "effort": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            "fast": {
+              "type": "boolean"
+            },
+            "model": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "agentKind",
+            "model"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema7": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "__schema8": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        "__schema9": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "agentInstanceId": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9_\\-:.]*$",
+          "type": "string"
+        },
+        "agentKind": {
+          "$ref": "#/$defs/__schema0"
+        },
+        "clientContext": {
+          "additionalProperties": true,
+          "properties": {
+            "browserFocus": {
+              "additionalProperties": true,
+              "properties": {
+                "activeTab": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "tabId": {
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "title": {
+                      "maxLength": 300,
+                      "type": "string"
+                    },
+                    "url": {
+                      "maxLength": 2048,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tabId"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                }
+              },
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "conversationSnapshot": {
+              "additionalProperties": true,
+              "properties": {
+                "text": {
+                  "maxLength": 50000,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          },
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "config": {
+          "additionalProperties": true,
+          "properties": {
+            "approvalPolicy": {
+              "type": "string"
+            },
+            "approvalsReviewer": {
+              "type": "string"
+            },
+            "browserMcp": {
+              "type": "boolean"
+            },
+            "chromeMcp": {
+              "type": "boolean"
+            },
+            "computerUse": {
+              "type": "boolean"
+            },
+            "contextSize": {
+              "type": "string"
+            },
+            "crew": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "crewId": {
+                          "maxLength": 64,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "name": {
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "policy": {
+                          "enum": [
+                            "crew-only",
+                            "crew-first"
+                          ],
+                          "type": "string"
+                        },
+                        "roles": {
+                          "items": {
+                            "$ref": "#/$defs/__schema5"
+                          },
+                          "maxItems": 6,
+                          "minItems": 1,
+                          "type": "array"
+                        },
+                        "version": {
+                          "enum": [
+                            1,
+                            2
+                          ],
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "policy",
+                        "roles"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": {},
+                      "properties": {
+                        "version": {
+                          "maximum": 9007199254740991,
+                          "minimum": 3,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "version"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "passthrough"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "crossagentMcp": {
+              "type": "boolean"
+            },
+            "effort": {
+              "type": "string"
+            },
+            "executionEnvironment": {
+              "additionalProperties": true,
+              "properties": {
+                "distro": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "wsl",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "distro"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "fast": {
+              "type": "boolean"
+            },
+            "importedFrom": {
+              "additionalProperties": true,
+              "properties": {
+                "importedAt": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "importedAt"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "mcpServerOverrides": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "agent",
+                "plan",
+                "autopilot"
+              ],
+              "type": "string"
+            },
+            "model": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "pluginOverrides": {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "sandboxMode": {
+              "type": "string"
+            },
+            "selectionBinding": {
+              "additionalProperties": false,
+              "properties": {
+                "inertValues": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "effort": {
+                          "type": "string"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema2"
+                        }
+                      },
+                      "required": [
+                        "effort"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "fast": {
+                          "type": "boolean"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema2"
+                        }
+                      },
+                      "required": [
+                        "fast"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "$ref": "#/$defs/__schema3"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "thinking": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "thinking"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "contextSize": {
+                          "type": "string"
+                        },
+                        "effort": {
+                          "$ref": "#/$defs/__schema4"
+                        },
+                        "fast": {
+                          "$ref": "#/$defs/__schema1"
+                        },
+                        "thinking": {
+                          "$ref": "#/$defs/__schema2"
+                        }
+                      },
+                      "required": [
+                        "contextSize"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    }
+                  ]
+                },
+                "kind": {
+                  "const": "family-member",
+                  "type": "string"
+                },
+                "model": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "owner": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agentInstanceId": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "agentKind": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "presentationMode": {
+                      "enum": [
+                        "terminal",
+                        "gui"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "agentKind",
+                    "presentationMode"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "reject"
+                },
+                "version": {
+                  "const": 1,
+                  "type": "number"
+                }
+              },
+              "required": [
+                "version",
+                "kind",
+                "owner",
+                "model",
+                "inertValues"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "reject"
+            },
+            "thinking": {
+              "type": "boolean"
+            },
+            "workflows": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "model"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "disabledBuiltInMcpServerIds": {
+          "items": {
+            "enum": [
+              "browser",
+              "crossagents",
+              "chrome",
+              "computer-use",
+              "app-controls"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "disabledBuiltInMcpTools": {
+          "additionalProperties": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "propertyNames": {
+            "enum": [
+              "browser",
+              "crossagents",
+              "chrome",
+              "computer-use",
+              "app-controls"
+            ],
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "ensureRunning": {
+          "const": true,
+          "type": "boolean"
+        },
+        "initialInstructions": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "initialSize": {
+          "additionalProperties": true,
+          "properties": {
+            "cols": {
+              "maximum": 400,
+              "minimum": 20,
+              "type": "integer"
+            },
+            "rows": {
+              "maximum": 200,
+              "minimum": 5,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "cols",
+            "rows"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "invariantDisabledBuiltInMcpServerIds": {
+          "items": {
+            "enum": [
+              "browser",
+              "crossagents",
+              "chrome",
+              "computer-use",
+              "app-controls"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mcpServers": {
+          "default": [],
+          "items": {
+            "additionalProperties": true,
+            "properties": {
+              "description": {
+                "$ref": "#/$defs/__schema9"
+              },
+              "disabledTools": {
+                "$ref": "#/$defs/__schema12"
+              },
+              "enabled": {
+                "$ref": "#/$defs/__schema10"
+              },
+              "id": {
+                "$ref": "#/$defs/__schema7"
+              },
+              "name": {
+                "$ref": "#/$defs/__schema8"
+              },
+              "timeoutMs": {
+                "$ref": "#/$defs/__schema11"
+              },
+              "transport": {
+                "$ref": "#/$defs/__schema13"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "transport"
+            ],
+            "type": "object",
+            "x-poracode-semanticValidators": [
+              "mcp.reserved-name"
+            ],
+            "x-poracode-unknownFields": "strip"
+          },
+          "type": "array"
+        },
+        "mentionHandoff": {
+          "const": true,
+          "type": "boolean"
+        },
+        "modelSwitchItemId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "presentationMode": {
+          "enum": [
+            "terminal",
+            "gui"
+          ],
+          "type": "string"
+        },
+        "previousTurnModel": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectLocation": {
+          "oneOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "windows",
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "distro": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "wsl",
+                  "type": "string"
+                },
+                "linuxPath": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "uncPath": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "distro",
+                "linuxPath",
+                "uncPath"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            {
+              "additionalProperties": true,
+              "properties": {
+                "kind": {
+                  "const": "posix",
+                  "type": "string"
+                },
+                "path": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "remoteServerId": {
+                  "minLength": 1,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "path"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          ]
+        },
+        "projectPluginOverrides": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "propertyNames": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "prompt": {
+          "default": "",
+          "type": "string"
+        },
+        "providerSwitch": {
+          "additionalProperties": true,
+          "properties": {
+            "contextStrategy": {
+              "enum": [
+                "thread-transcript",
+                "context-file"
+              ],
+              "type": "string"
+            },
+            "fromAgentKind": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "handoffItemId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "previousStatus": {
+              "enum": [
+                "inactive",
+                "launching",
+                "working",
+                "idle",
+                "finished",
+                "needs_approval",
+                "needs_reply",
+                "error"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "fromAgentKind"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "questionAnswer": {
+          "additionalProperties": true,
+          "properties": {
+            "questions": {
+              "items": {
+                "additionalProperties": true,
+                "properties": {
+                  "customAnswer": {
+                    "type": "string"
+                  },
+                  "header": {
+                    "type": "string"
+                  },
+                  "question": {
+                    "type": "string"
+                  },
+                  "selected": {
+                    "items": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "strip"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "header",
+                  "question",
+                  "selected"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              "type": "array"
+            },
+            "sourceItemId": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "questions"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "segments": {
+          "items": {
+            "oneOf": [
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "content": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "text",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "content"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "file",
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "attachment",
+                    "type": "string"
+                  },
+                  "mimeType": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "body": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "diff_comment",
+                    "type": "string"
+                  },
+                  "lineNumber": {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "side": {
+                    "enum": [
+                      "old",
+                      "new"
+                    ],
+                    "type": "string"
+                  },
+                  "staged": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "path",
+                  "lineNumber",
+                  "side",
+                  "staged",
+                  "body"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "invocation": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "skill",
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "pluginId": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "pluginName": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "provider": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "scope": {
+                    "enum": [
+                      "global",
+                      "project"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "name",
+                  "invocation",
+                  "provider",
+                  "scope"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "mcp",
+                    "type": "string"
+                  },
+                  "name": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "name"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "kind": {
+                    "const": "thread",
+                    "type": "string"
+                  },
+                  "threadId": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "threadId",
+                  "title"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "sessionRef": {
+          "additionalProperties": true,
+          "properties": {
+            "discoveredAt": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "executionIdentity": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "providerSessionId": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "providerSessionId",
+            "discoveredAt"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "threadId": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "userMessageItemId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "projectLocation",
+        "agentKind",
+        "config",
+        "initialSize"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
+    "route.thread-runtime-start.response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": true,
+      "properties": {
+        "threadId": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId"
+      ],
+      "type": "object",
+      "x-poracode-unknownFields": "strip"
+    },
     "route.thread-runtime-truncate.path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": true,
@@ -86466,6 +89447,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -86584,7 +89570,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -86601,7 +89590,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -86696,6 +89685,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -87366,6 +90359,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -87506,7 +90504,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -87523,7 +90524,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -87618,6 +90619,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -88500,6 +91505,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -88618,7 +91628,10 @@
                           "type": "array"
                         },
                         "version": {
-                          "const": 1,
+                          "enum": [
+                            1,
+                            2
+                          ],
                           "type": "number"
                         }
                       },
@@ -88635,7 +91648,7 @@
                       "properties": {
                         "version": {
                           "maximum": 9007199254740991,
-                          "minimum": 2,
+                          "minimum": 3,
                           "type": "integer"
                         }
                       },
@@ -88730,6 +91743,10 @@
                 "type": "string"
               },
               "type": "object"
+            },
+            "runtimeVariant": {
+              "minLength": 1,
+              "type": "string"
             },
             "sandboxMode": {
               "type": "string"
@@ -89215,6 +92232,11 @@
               "maxLength": 256,
               "minLength": 1,
               "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
             }
           },
           "required": [
@@ -89411,7 +92433,10 @@
                                   "type": "array"
                                 },
                                 "version": {
-                                  "const": 1,
+                                  "enum": [
+                                    1,
+                                    2
+                                  ],
                                   "type": "number"
                                 }
                               },
@@ -89428,7 +92453,7 @@
                               "properties": {
                                 "version": {
                                   "maximum": 9007199254740991,
-                                  "minimum": 2,
+                                  "minimum": 3,
                                   "type": "integer"
                                 }
                               },
@@ -89523,6 +92548,10 @@
                         "type": "string"
                       },
                       "type": "object"
+                    },
+                    "runtimeVariant": {
+                      "minLength": 1,
+                      "type": "string"
                     },
                     "sandboxMode": {
                       "type": "string"
@@ -89835,6 +92864,11 @@
             },
             "model": {
               "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "runtimeVariant": {
+              "maxLength": 64,
               "minLength": 1,
               "type": "string"
             }
@@ -90377,7 +93411,10 @@
                                   "type": "array"
                                 },
                                 "version": {
-                                  "const": 1,
+                                  "enum": [
+                                    1,
+                                    2
+                                  ],
                                   "type": "number"
                                 }
                               },
@@ -90394,7 +93431,7 @@
                               "properties": {
                                 "version": {
                                   "maximum": 9007199254740991,
-                                  "minimum": 2,
+                                  "minimum": 3,
                                   "type": "integer"
                                 }
                               },
@@ -90489,6 +93526,10 @@
                         "type": "string"
                       },
                       "type": "object"
+                    },
+                    "runtimeVariant": {
+                      "minLength": 1,
+                      "type": "string"
                     },
                     "sandboxMode": {
                       "type": "string"
@@ -91458,13 +94499,13 @@
     "jsonProcedureResults": 128,
     "procedures": 195,
     "replayableEventTypes": 17,
-    "routes": 128,
+    "routes": 131,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
     "webSocketClientMessages": 11,
     "webSocketServerMessages": 12
   },
-  "manifestHash": "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec",
+  "manifestHash": "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
   "protocolVersion": 15,
-  "sourceHash": "sha256:8a553404b346e36dbe7aff866d3fff40640d49b2b55098ab526778b5e5ee55e7"
+  "sourceHash": "sha256:91ac816d4092eeef8c85db3fa10ab5a0746f7366f1737b119f00e963240829cf"
 }

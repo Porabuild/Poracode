@@ -327,8 +327,8 @@ msgstr "{0} воспоминаний · {1} ожидают · {2} предлож
 
 #. placeholder {0}: capabilities.models.length
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "{0} models"
-msgstr "Моделей: {0}"
+#~ msgid "{0} models"
+#~ msgstr "Моделей: {0}"
 
 #. placeholder {0}: agent.name
 #. placeholder {0}: props.agentLabel
@@ -693,6 +693,10 @@ msgstr "{minutes}м назад"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{missingAuthLabel} needs authentication."
 msgstr "{missingAuthLabel} требует аутентификации."
+
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "{models} models"
+msgstr "Моделей: {models}"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1069,8 +1073,8 @@ msgid "A candidate is no longer on its experiment branch."
 msgstr "Один из кандидатов больше не находится в ветке эксперимента."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "A Cursor profile with this name already exists."
-msgstr "Профиль Cursor с таким именем уже существует."
+#~ msgid "A Cursor profile with this name already exists."
+#~ msgstr "Профиль Cursor с таким именем уже существует."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -1117,6 +1121,7 @@ msgstr "В профиле может быть не более 100 репозит
 msgid "A profile with this name already exists for this harness."
 msgstr "Для этого harness уже существует профиль с таким именем."
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "A profile with this name already exists."
 msgstr "Профиль с таким именем уже существует."
@@ -1282,7 +1287,6 @@ msgstr "Аккаунты"
 msgid "Accounts belong to this plugin and service. Account labels are yours; the service may not report a verified identity. Provider logins are separate."
 msgstr "Аккаунты относятся к этому плагину и сервису. Названия задаёте вы; сервис может не сообщать подтверждённые данные личности. Вход в аккаунты провайдеров выполняется отдельно."
 
-#: src/renderer/components/providers/cursor/index.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "ACP"
@@ -1293,12 +1297,12 @@ msgid "ACP Agents"
 msgstr "Агенты ACP"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "ACP installed"
-msgstr "ACP установлен"
+#~ msgid "ACP installed"
+#~ msgstr "ACP установлен"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "ACP not installed"
-msgstr "ACP не установлен"
+#~ msgid "ACP not installed"
+#~ msgstr "ACP не установлен"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ActionsSection.tsx
 msgid "Action command"
@@ -1758,7 +1762,7 @@ msgstr "Агент сейчас отключён"
 msgid "Agent not found"
 msgstr "Агент не найден"
 
-#: src/renderer/components/providers/settings/AgentSettingsHostContext.tsx
+#: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
 msgstr "Профиль агента не найден."
 
@@ -2086,6 +2090,7 @@ msgid "An investigator finds the root cause, and a fixer lands the fix with a re
 msgstr "Следователь находит первопричину, а исправитель вносит исправление с регрессионным тестом."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "Сервер MCP с таким именем уже существует."
 
@@ -2159,6 +2164,7 @@ msgstr "API-ключ"
 msgid "API key configured"
 msgstr "Ключ API настроен"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "API key required"
 msgstr "Требуется ключ API"
@@ -2450,6 +2456,7 @@ msgstr "Настройки звука"
 msgid "Authenticate"
 msgstr "Войти"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "Authenticated"
 msgstr "Аутентифицировано"
@@ -2471,6 +2478,7 @@ msgstr "Требуется аутентификация"
 msgid "Authentication setup cannot be imported"
 msgstr "Настройку аутентификации нельзя импортировать"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "Authentication unavailable"
 msgstr "Аутентификация недоступна"
@@ -2534,7 +2542,7 @@ msgid "Auto-refresh interval in minutes, 0 to turn off"
 msgstr "Интервал автообновления в минутах, 0 — отключить"
 
 #: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/cursor/index.tsx
+#: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Auto-review"
 msgstr "Автопроверка"
 
@@ -3929,6 +3937,19 @@ msgstr "Очистить расшифровку"
 msgid "CLI"
 msgstr "CLI"
 
+#: src/renderer/components/providers/grok/index.tsx
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "CLI / ACP"
+msgstr "CLI / ACP"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "CLI and ACP"
+msgstr "CLI и ACP"
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "CLI and ACP share this profile’s sign-in. The SDK uses its own API key."
+msgstr "CLI и ACP используют общий вход для этого профиля. У SDK отдельный ключ API."
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "CLI hooks"
 msgstr "Хуки CLI"
@@ -3936,6 +3957,10 @@ msgstr "Хуки CLI"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "CLI MCP setup"
 msgstr "Настройка MCP для CLI"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "CLI, ACP and SDK"
+msgstr "CLI, ACP и SDK"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Click"
@@ -4838,6 +4863,7 @@ msgstr "Сведения о подключении"
 msgid "Connection error"
 msgstr "Ошибка подключения"
 
+#: src/renderer/actions/projectActions.ts
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -5443,6 +5469,10 @@ msgstr "Отчёты о сбоях"
 msgid "Create"
 msgstr "Создать"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Create a Grok Build profile with its own sign-in and an optional SDK API key."
+msgstr "Создайте профиль Grok Build с отдельным входом и необязательным ключом API для SDK."
+
 #. placeholder {0}: props.candidateNumber
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Create a pull request for candidate {0} ({label})"
@@ -5453,8 +5483,8 @@ msgid "Create a schedule"
 msgstr "Создать расписание"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-msgstr "Создайте второй аккаунт Cursor с собственным пользовательским API-ключом. Cursor CLI и ACP используют один вход на машине, поэтому они остаются на основной плитке Cursor."
+#~ msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
+#~ msgstr "Создайте второй аккаунт Cursor с собственным пользовательским API-ключом. Cursor CLI и ACP используют один вход на машине, поэтому они остаются на основной плитке Cursor."
 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
@@ -5467,6 +5497,10 @@ msgstr "Создайте полезный распорядок одним щел
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
 msgstr "Создать рабочую область"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
+#~ msgid "Create another Grok Build SDK profile with its own User API key."
+#~ msgstr "Создайте ещё один профиль Grok Build SDK с отдельным пользовательским ключом API."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Create custom theme"
@@ -5781,7 +5815,6 @@ msgid "Currency"
 msgstr "Валюта"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorRuntimeCard.tsx
 msgid "Current"
 msgstr "Текущие"
 
@@ -5798,71 +5831,71 @@ msgid "Current streak"
 msgstr "Текущая серия"
 
 #: src/renderer/components/providers/cursor/manifest.ts
-msgid "Cursor"
-msgstr "Cursor"
+#~ msgid "Cursor"
+#~ msgstr "Cursor"
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
-msgstr "Cursor не может сжать беседу, пока выполняется ход. Отправьте /summarize ещё раз после его завершения."
+#~ msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
+#~ msgstr "Cursor не может сжать беседу, пока выполняется ход. Отправьте /summarize ещё раз после его завершения."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Cursor CLI (ACP)"
-msgstr "Cursor CLI (ACP)"
+#~ msgid "Cursor CLI (ACP)"
+#~ msgstr "Cursor CLI (ACP)"
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
-msgstr "Cursor не смог сжать беседу, поэтому она осталась без изменений."
+#~ msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
+#~ msgstr "Cursor не смог сжать беседу, поэтому она осталась без изменений."
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
-msgstr "Cursor не смог записать сводку, поэтому сохранил усечённую копию беседы."
+#~ msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
+#~ msgstr "Cursor не смог записать сводку, поэтому сохранил усечённую копию беседы."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor profile API key"
-msgstr "Ключ API профиля Cursor"
+#~ msgid "Cursor profile API key"
+#~ msgstr "Ключ API профиля Cursor"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor profile API key saved."
-msgstr "Ключ API профиля Cursor сохранён."
+#~ msgid "Cursor profile API key saved."
+#~ msgstr "Ключ API профиля Cursor сохранён."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Cursor profile name"
-msgstr "Имя профиля Cursor"
+#~ msgid "Cursor profile name"
+#~ msgstr "Имя профиля Cursor"
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Cursor profile renamed."
-msgstr "Профиль Cursor переименован."
+#~ msgid "Cursor profile renamed."
+#~ msgstr "Профиль Cursor переименован."
 
 #: src/renderer/components/providers/cursor/index.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Cursor SDK"
-msgstr "Cursor SDK"
+#~ msgid "Cursor SDK"
+#~ msgstr "Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key"
-msgstr "API-ключ Cursor SDK"
+#~ msgid "Cursor SDK API key"
+#~ msgstr "API-ключ Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key removed."
-msgstr "API-ключ Cursor SDK удалён."
+#~ msgid "Cursor SDK API key removed."
+#~ msgstr "API-ключ Cursor SDK удалён."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key saved."
-msgstr "API-ключ Cursor SDK сохранён."
+#~ msgid "Cursor SDK API key saved."
+#~ msgstr "API-ключ Cursor SDK сохранён."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Cursor SDK is up to date."
-msgstr "Cursor SDK обновлён до последней версии."
+#~ msgid "Cursor SDK is up to date."
+#~ msgstr "Cursor SDK обновлён до последней версии."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Cursor SDK update targets"
-msgstr "Цели обновления Cursor SDK"
+#~ msgid "Cursor SDK update targets"
+#~ msgstr "Цели обновления Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK updated to v{nextVersion}."
-msgstr "Cursor SDK обновлён до v{nextVersion}."
+#~ msgid "Cursor SDK updated to v{nextVersion}."
+#~ msgstr "Cursor SDK обновлён до v{nextVersion}."
 
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
@@ -6780,6 +6813,10 @@ msgstr "Доки"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Docs"
+msgstr "Документация"
+
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "Documentation"
 msgstr "Документация"
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -8270,8 +8307,8 @@ msgid "First-class Command Code CLI integration using Poracode's native runtime.
 msgstr "Первоклассная интеграция Command Code CLI с использованием нативной среды выполнения Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Cursor integration using ACP or the public SDK runtime."
-msgstr "Полноценная интеграция Cursor через ACP или общедоступную среду выполнения SDK."
+#~ msgid "First-class Cursor integration using ACP or the public SDK runtime."
+#~ msgstr "Полноценная интеграция Cursor через ACP или общедоступную среду выполнения SDK."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Factory Droid integration using Poracode's ACP runtime."
@@ -8286,8 +8323,8 @@ msgid "First-class GitHub Copilot CLI integration using Poracode's native runtim
 msgstr "Первоклассная интеграция GitHub Copilot CLI с использованием нативной среды выполнения Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Grok Build CLI integration using Poracode's native runtime."
-msgstr "Первоклассная интеграция Grok Build CLI с использованием нативной среды выполнения Poracode."
+#~ msgid "First-class Grok Build CLI integration using Poracode's native runtime."
+#~ msgstr "Первоклассная интеграция Grok Build CLI с использованием нативной среды выполнения Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Kimi Code CLI integration using Poracode's native runtime."
@@ -8874,6 +8911,63 @@ msgstr "Зелёный"
 msgid "Grok Build"
 msgstr "Grok Build"
 
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {instanceId}"
+msgstr "Grok Build {instanceId}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {profile}"
+msgstr "Grok Build {profile}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {profile} SDK"
+msgstr "Grok Build {profile} SDK"
+
+#: src/renderer/components/providers/cursor/sdkRenderer.tsx
+msgid "Grok Build SDK"
+msgstr "Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key"
+msgstr "API-ключ Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key removed."
+msgstr "API-ключ Grok Build SDK удалён."
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key saved."
+msgstr "API-ключ Grok Build SDK сохранён."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
+msgstr "Grok Build SDK не может сжать беседу, пока выполняется ход. Отправьте /summarize ещё раз после его завершения."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK couldn't summarize the conversation, so it was left unchanged."
+msgstr "Grok Build SDK не смог сжать беседу, поэтому она осталась без изменений."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK couldn't write a summary, so it saved a trimmed copy of the conversation instead."
+msgstr "Grok Build SDK не смог записать сводку, поэтому сохранил усечённую копию беседы."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Grok Build SDK is up to date."
+msgstr "Grok Build SDK обновлён до последней версии."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK only supports Chat. Use Grok Build CLI for new terminal threads."
+msgstr "Grok Build SDK поддерживает только чат. Для новых терминальных веток используйте Grok Build CLI."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Grok Build SDK update targets"
+msgstr "Цели обновления Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK updated to v{nextVersion}."
+msgstr "Grok Build SDK обновлён до v{nextVersion}."
+
 #: src/renderer/views/MainView/parts/AppContent/AppContent.tsx
 msgid "Group"
 msgstr "Группа"
@@ -8904,8 +8998,8 @@ msgid "GUI chat font size"
 msgstr "Размер шрифта чата в GUI"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "GUI runtime"
-msgstr "Среда выполнения GUI"
+#~ msgid "GUI runtime"
+#~ msgstr "Среда выполнения GUI"
 
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 msgid "Guide"
@@ -9730,7 +9824,7 @@ msgstr "Установить"
 msgid "Install · {engineSize} MB"
 msgstr "Установить · {engineSize} МБ"
 
-#. placeholder {0}: formatAgentList(props.agentStatuses.map((s) => s.label))
+#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
 #: src/renderer/components/thread/ThreadDraftView.tsx
 msgid "Install {0} to create a thread."
 msgstr "Установить {0}, чтобы создать тред."
@@ -9750,12 +9844,12 @@ msgstr "Установить {badge}"
 #~ msgstr "Установить ACP"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install ACP + SDK"
-msgstr "Установить ACP + SDK"
+#~ msgid "Install ACP + SDK"
+#~ msgstr "Установить ACP + SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install ACP + SDK in {environment}"
-msgstr "Установить ACP + SDK в {environment}"
+#~ msgid "Install ACP + SDK in {environment}"
+#~ msgstr "Установить ACP + SDK в {environment}"
 
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #~ msgid "Install ACP in {environment}"
@@ -9798,30 +9892,47 @@ msgstr "Устанавливайте наборы навыков и MCP-серв
 msgid "Install Chrome extension"
 msgstr "Установить расширение Chrome"
 
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Install CLI / ACP"
+msgstr "Установить CLI / ACP"
+
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Install CLI / ACP in {environment}"
+msgstr "Установить CLI / ACP в {environment}"
+
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
 msgid "Install CLI hooks"
 msgstr "Установить хуки CLI"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor Agent (ACP)"
-msgstr "Установить Cursor Agent (ACP)"
+#~ msgid "Install Cursor Agent (ACP)"
+#~ msgstr "Установить Cursor Agent (ACP)"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor Agent (ACP) in {environment}"
-msgstr "Установить Cursor Agent (ACP) в {environment}"
+#~ msgid "Install Cursor Agent (ACP) in {environment}"
+#~ msgstr "Установить Cursor Agent (ACP) в {environment}"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Install Cursor SDK"
-msgstr "Установить Cursor SDK"
+#~ msgid "Install Cursor SDK"
+#~ msgstr "Установить Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor SDK in {environment}"
-msgstr "Установить Cursor SDK в {environment}"
+#~ msgid "Install Cursor SDK in {environment}"
+#~ msgstr "Установить Cursor SDK в {environment}"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "Install GitHub CLI (gh) on {executionHost}, then retry."
 msgstr "Установите GitHub CLI (gh) на {executionHost}, затем повторите попытку."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Install Grok Build SDK"
+msgstr "Установить Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Install Grok Build SDK in {environment}"
+msgstr "Установить Grok Build SDK в {environment}"
 
 #. placeholder {0}: props.targetLabel
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
@@ -9913,6 +10024,7 @@ msgstr "Не удалось проверить установку, поэтом�
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -11925,8 +12037,8 @@ msgstr "my-mcp-server"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 #: src/renderer/components/providers/devin/profileSettings.tsx
 #: src/renderer/components/providers/gemini/profileSettings.tsx
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/components/workspace/WorkspaceNameDialog.tsx
@@ -12069,8 +12181,8 @@ msgid "New crew"
 msgstr "Новая Crew"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "New Cursor profile API key"
-msgstr "Ключ API нового профиля Cursor"
+#~ msgid "New Cursor profile API key"
+#~ msgstr "Ключ API нового профиля Cursor"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "New environment"
@@ -12117,6 +12229,10 @@ msgstr "Новые телефоны, планшеты и браузеры поя
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "New profile name"
 msgstr "Имя нового профиля"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "New profile SDK API key"
+msgstr "Ключ API для SDK нового профиля"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
@@ -12895,6 +13011,7 @@ msgstr "не установлено"
 #: src/renderer/components/providers/CombinedRuntimeVersionList.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
@@ -13658,6 +13775,10 @@ msgstr "Необязательно"
 msgid "Optional comments on the plan as a whole"
 msgstr "Необязательные замечания ко всему плану"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Optional SDK API key"
+msgstr "Необязательный ключ API для SDK"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Optional status hooks. Installed hooks update automatically; missing hooks are never installed automatically."
 msgstr "Дополнительные хуки статуса. Установленные хуки обновляются автоматически; отсутствующие хуки никогда не устанавливаются автоматически."
@@ -14000,14 +14121,18 @@ msgstr "Вставьте API-ключ {label}"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "Вставьте <0>{0}</0> сюда. Нажмите, чтобы скопировать."
 
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Paste API key"
+msgstr "Вставить ключ API"
+
 #: src/renderer/components/common/EditContextMenuHost.tsx
 msgid "Paste as plain text"
 msgstr "Вставить как обычный текст"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Paste Cursor API key"
-msgstr "Вставьте API-ключ Cursor"
+#~ msgid "Paste Cursor API key"
+#~ msgstr "Вставьте API-ключ Cursor"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Paste either a named server object or an object wrapped in an mcpServers key."
@@ -14167,8 +14292,8 @@ msgid "Pick the profile whose login to share"
 msgstr "Выберите профиль, чей вход использовать"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
-msgstr "Выберите среду выполнения для новых GUI-чатов Cursor. Каждая среда выполнения устанавливается и аутентифицируется отдельно; открытые чаты сохраняют ту, с которой были запущены."
+#~ msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
+#~ msgstr "Выберите среду выполнения для новых GUI-чатов Cursor. Каждая среда выполнения устанавливается и аутентифицируется отдельно; открытые чаты сохраняют ту, с которой были запущены."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Picker failed"
@@ -14716,8 +14841,8 @@ msgstr "Аналитика продукта"
 msgid "Productivity"
 msgstr "Продуктивность"
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
@@ -14746,6 +14871,7 @@ msgstr "Профиль {trimmedName} создан, но его настройк�
 msgid "Profile home"
 msgstr "Каталог профиля"
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Profile name"
 msgstr "Имя профиля"
@@ -14757,6 +14883,10 @@ msgstr "Профиль удалён, но обновить статусы не �
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "Profile removed."
 msgstr "Профиль удалён."
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "Profile renamed."
+msgstr "Имя профиля изменено."
 
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Profile stats range"
@@ -14968,6 +15098,10 @@ msgstr "Данные провайдера"
 msgid "Provider saved, but its API key could not be stored. Reload and try again."
 msgstr "Поставщик сохранён, но сохранить ключ API не удалось. Обновите и повторите попытку."
 
+#: src/renderer/actions/projectActions.ts
+#: src/renderer/components/mcp/McpServersManager.tsx
+#: src/renderer/components/mcp/mcpServersMutation.ts
+#: src/renderer/components/providers/settings/localAgentProfiles.ts
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
 msgid "Provider settings changed. Reload before saving."
 msgstr "Настройки поставщика изменились. Обновите перед сохранением."
@@ -15706,8 +15840,8 @@ msgid "Remove connection and environments"
 msgstr "Удалить подключение и среды"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Remove Cursor SDK API key"
-msgstr "Удалить API-ключ Cursor SDK"
+#~ msgid "Remove Cursor SDK API key"
+#~ msgstr "Удалить API-ключ Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove engine"
@@ -15742,6 +15876,10 @@ msgstr "Удалить с панели"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "Удалить из недавних"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Remove Grok Build SDK API key"
+msgstr "Удалить API-ключ Grok Build SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove Hex engine?"
@@ -15843,8 +15981,8 @@ msgid "Removes this device's saved connection and credentials. It does not stop 
 msgstr "Удаляет подключение и учётные данные, сохранённые на этом устройстве. Не останавливает хост и не отзывает доступ на других устройствах."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
-msgstr "При удалении {profileName} сохранённый API-ключ будет удалён. Треды, использующие этот профиль, больше не найдут своего агента."
+#~ msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
+#~ msgstr "При удалении {profileName} сохранённый API-ключ будет удалён. Треды, использующие этот профиль, больше не найдут своего агента."
 
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Removing {profileName} drops it from Poracode. Its home directory and the Codex credentials inside it stay on disk."
@@ -16770,6 +16908,14 @@ msgstr "Запустить эксперимент"
 msgid "Run gh auth login in a terminal on {executionHost}, then retry. If GH_TOKEN or GITHUB_TOKEN is set, update or remove the invalid token there."
 msgstr "Выполните gh auth login в терминале на {executionHost}, затем повторите попытку. Если задан GH_TOKEN или GITHUB_TOKEN, обновите или удалите недействительный токен на этом хосте."
 
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#~ msgid "Run Grok Build chats using the public SDK."
+#~ msgstr "Используйте публичный SDK для чатов Grok Build."
+
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Run Grok Build in a terminal or use ACP for chat."
+msgstr "Запускайте Grok Build в терминале или используйте ACP для чатов."
+
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
 msgid "Run in a separate worktree"
 msgstr "Запустить в отдельном worktree"
@@ -16983,16 +17129,16 @@ msgid "Save Codex profile"
 msgstr "Сохранить профиль Codex"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Save Cursor profile API key"
-msgstr "Сохранить ключ API профиля Cursor"
+#~ msgid "Save Cursor profile API key"
+#~ msgstr "Сохранить ключ API профиля Cursor"
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Save Cursor profile name"
-msgstr "Сохранить имя профиля Cursor"
+#~ msgid "Save Cursor profile name"
+#~ msgstr "Сохранить имя профиля Cursor"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Save Cursor SDK API key"
-msgstr "Сохранить API-ключ Cursor SDK"
+#~ msgid "Save Cursor SDK API key"
+#~ msgstr "Сохранить API-ключ Cursor SDK"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Save Devin profile"
@@ -17005,6 +17151,10 @@ msgstr "Сохранить файл"
 #: src/renderer/components/providers/gemini/profileSettings.tsx
 msgid "Save Gemini profile"
 msgstr "Сохранить профиль Gemini"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Save Grok Build SDK API key"
+msgstr "Сохранить API-ключ Grok Build SDK"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Save image"
@@ -17021,6 +17171,10 @@ msgstr "Сохранить серверы MCP"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Save preferences, workflows, or project conventions to share across threads."
 msgstr "Сохраняйте предпочтения, рабочие процессы или соглашения проекта для использования в разных тредах."
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "Save profile name"
+msgstr "Сохранить имя профиля"
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Save shortcut"
@@ -17206,6 +17360,11 @@ msgstr "Прокрутить вниз"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Прокрутить к промпту: {preview}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "SDK"
+msgstr "SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "SDK installed"
@@ -17802,6 +17961,7 @@ msgstr "Настройки"
 msgid "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 msgstr "Настройки пока недоступны, поэтому не удалось сохранить ваши изменения. Попробуйте ещё раз."
 
+#: src/renderer/components/mcp/mcpServersMutation.ts
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -18148,7 +18308,7 @@ msgstr "Показаны последние сессии — уточните ф
 msgid "Showing tokens (model is unpriced)"
 msgstr "Показаны токены (нет цены модели)"
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 msgid "Shown in the sidebar and the model picker."
 msgstr "Отображается на боковой панели и в селекторе моделей."
 
@@ -18219,7 +18379,6 @@ msgid "Sign in on the paired desktop, then refresh."
 msgstr "Войдите на сопряжённом компьютере, затем обновите."
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Sign in required"
@@ -18994,8 +19153,8 @@ msgid "Stored on this device; the desktop keeps its own values."
 msgstr "Сохраняется на этом устройстве; на компьютере остаются собственные значения."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Structured runtime"
-msgstr "Структурированная среда выполнения"
+#~ msgid "Structured runtime"
+#~ msgstr "Структурированная среда выполнения"
 
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Sub-agent and planning defaults. They override config.toml and apply when a Codex session starts; running sessions keep their current values."
@@ -20049,6 +20208,10 @@ msgstr "Не удалось подтвердить сохранённые учё
 msgid "The scheduled automation failed."
 msgstr "Запланированная автоматизация завершилась с ошибкой."
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The selected Grok Build runtime is unavailable."
+msgstr "Выбранная среда выполнения Grok Build недоступна."
+
 #: src/renderer/views/SettingsOverlay/parts/ollamaModelContext.ts
 msgid "The selected host does not allow terminal access, so its Ollama context model cannot be prepared."
 msgstr "Выбранный хост не разрешает доступ к терминалу, поэтому его контекстную модель Ollama нельзя подготовить."
@@ -20351,8 +20514,12 @@ msgid "This agent is not installed."
 msgstr "Этот агент не установлен."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
-msgstr "Этот API-ключ аутентифицирует SDK-чаты этого профиля и его карточку использования. Он не меняет вход CLI основной плитки Cursor."
+#~ msgid "This API key authenticates this profile's SDK chats and its usage card."
+#~ msgstr "Этот API-ключ аутентифицирует SDK-чаты этого профиля и его карточку использования."
+
+#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
+#~ msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
+#~ msgstr "Этот API-ключ аутентифицирует SDK-чаты этого профиля и его карточку использования. Он не меняет вход CLI основной плитки Cursor."
 
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This branch is already checked out in a worktree"
@@ -20433,6 +20600,10 @@ msgstr "Это подключение доступно только для чт�
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "Это подключение владеет записями сред узла на этом устройстве. Его удаление также удалит эти локальные записи и их разрешения устройства. Узел сохраняет свои среды."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available."
+msgstr "Этот разговор использует выведенную из эксплуатации среду Cursor CLI или ACP, поэтому его нельзя возобновить. История по-прежнему доступна."
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "This desktop"
@@ -20604,8 +20775,8 @@ msgid "This profile launches its own OpenCode server on the selected host. The m
 msgstr "Этот профиль запускает собственный сервер OpenCode на выбранном хосте. Endpoint модели не используется совместно с базовым агентом OpenCode."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-msgstr "Этот профиль работает на Cursor SDK. Cursor CLI и ACP используют один вход на машине, поэтому они остаются на основной плитке Cursor."
+#~ msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
+#~ msgstr "Этот профиль работает на Cursor SDK. Cursor CLI и ACP используют один вход на машине, поэтому они остаются на основной плитке Cursor."
 
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/devin/profileSettings.tsx
@@ -20965,6 +21136,10 @@ msgstr "Треды из WSL-проектов пока нельзя перено�
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
 msgstr "Треды, помеченные как завершённые и не затронутые указанное число дней, автоматически архивируются при запуске приложения. Установите 0, чтобы отключить."
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Threads that use {profileName} will no longer find their agent."
+msgstr "Ветки, использующие {profileName}, больше не найдут своего агента."
 
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Thumbs down"
@@ -21635,8 +21810,13 @@ msgid "Unable to update {updateLabel}."
 msgstr "Не удалось обновить {updateLabel}."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Unable to update Cursor SDK."
-msgstr "Не удалось обновить Cursor SDK."
+#~ msgid "Unable to update Cursor SDK."
+#~ msgstr "Не удалось обновить Cursor SDK."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Unable to update Grok Build SDK."
+msgstr "Не удалось обновить Grok Build SDK."
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
@@ -21979,20 +22159,33 @@ msgstr "Проверка обновлений недоступна в режим
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Update Cursor SDK"
-msgstr "Обновить Cursor SDK"
+#~ msgid "Update Cursor SDK"
+#~ msgstr "Обновить Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Update Cursor SDK in {environment}"
-msgstr "Обновить Cursor SDK в {environment}"
+#~ msgid "Update Cursor SDK in {environment}"
+#~ msgstr "Обновить Cursor SDK в {environment}"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Update Cursor SDK to v{availableVersion}"
-msgstr "Обновить Cursor SDK до v{availableVersion}"
+#~ msgid "Update Cursor SDK to v{availableVersion}"
+#~ msgstr "Обновить Cursor SDK до v{availableVersion}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update error: {detail}"
 msgstr "Ошибка обновления: {detail}"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Update Grok Build SDK"
+msgstr "Обновить Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Update Grok Build SDK in {environment}"
+msgstr "Обновить Grok Build SDK в {environment}"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Update Grok Build SDK to v{availableVersion}"
+msgstr "Обновить Grok Build SDK до v{availableVersion}"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Update method"

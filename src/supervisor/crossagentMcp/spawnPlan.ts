@@ -1,3 +1,4 @@
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import { makeThreadTitle } from "@/shared/threadTitle";
 import type { AgentCapability, AgentKind, ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import { capabilitiesForPresentation, validateAgentModelSelection } from "@/shared/agentSelection";
@@ -43,7 +44,11 @@ export interface PreparedSubagentRun {
 interface SpawnPlanDeps {
   adapters: Map<AgentKind, AgentAdapter>;
   /** `null` means user-disabled; `undefined` means no cached status is available. */
-  getStatusCapabilities?: (kind: AgentKind) => AgentCapability | null | undefined;
+  getDefaultRuntimeVariant?: (kind: AgentKind) => string | null | undefined;
+  getStatusCapabilities?: (
+    kind: AgentKind,
+    runtimeVariant?: string,
+  ) => AgentCapability | null | undefined;
 }
 
 const WORKER_INSTRUCTIONS =
@@ -134,7 +139,14 @@ function resolveAttempt(
   selection: SpawnAgentSelection,
   runName: string | undefined,
 ): ResolvedSpawnAttempt {
-  const adapter = deps.adapters.get(selection.agent as AgentKind);
+  const normalized = normalizeProviderRuntimeSelection({
+    agentKind: selection.agent,
+    config: { runtimeVariant: selection.runtimeVariant },
+    presentationMode: "gui" as const,
+  });
+  const provider = normalized.agentKind;
+
+  const adapter = deps.adapters.get(provider as AgentKind);
   if (!adapter) throw new SubagentSpawnError(`Unknown provider: ${selection.agent}`);
 
   const execution = resolveSubagentExecution(adapter);
@@ -142,7 +154,16 @@ function resolveAttempt(
     throw new SubagentSpawnError(`Provider ${selection.agent} cannot be spawned as a subagent`);
   }
 
-  const configuredCapabilities = deps.getStatusCapabilities?.(adapter.kind);
+  const runtimeVariant =
+    normalized.config.runtimeVariant ??
+    (execution === "structured" ? deps.getDefaultRuntimeVariant?.(adapter.kind) : undefined);
+  if (runtimeVariant === null || (runtimeVariant && execution !== "structured")) {
+    throw new SubagentSpawnError(`Provider ${provider} cannot spawn the requested runtime`);
+  }
+  const configuredCapabilities = deps.getStatusCapabilities?.(adapter.kind, runtimeVariant);
+  if (runtimeVariant && !configuredCapabilities) {
+    throw new SubagentSpawnError(`Runtime ${runtimeVariant} is unavailable for ${provider}`);
+  }
   if (configuredCapabilities === null) {
     throw new SubagentSpawnError(`Provider ${selection.agent} is disabled in settings`);
   }
@@ -188,7 +209,7 @@ function resolveAttempt(
 
   return {
     adapter,
-    provider: selection.agent,
+    provider,
     model,
     execution,
     supportsResume: execution === "structured" && capabilities.supportsResume === true,
@@ -196,6 +217,7 @@ function resolveAttempt(
     config: buildUnrestrictedChildConfig(
       {
         model,
+        ...(runtimeVariant ? { runtimeVariant } : {}),
         ...(selection.effort ? { effort: selection.effort } : {}),
         ...(typeof selection.fast === "boolean" ? { fast: selection.fast } : {}),
         // A crew member's context length applies only where the provider offers it.

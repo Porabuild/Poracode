@@ -131,10 +131,11 @@ internal object HomeThreadListPresentation {
     ): HomeThreadLaunchDefaults? {
         project.lastDraftConfig?.let { draft ->
             return HomeThreadLaunchDefaults(
-                agentKind = draft.agentKind,
+                agentKind = canonicalHomeQuickComposeKind(draft.agentKind),
                 agentInstanceId = null,
                 config = ThreadConfig(
                     model = draft.model.ifBlank { "default" },
+                    runtimeVariant = draft.runtimeVariant ?: "sdk".takeIf { canonicalHomeQuickComposeKind(draft.agentKind) != draft.agentKind },
                     effort = draft.effort,
                     contextSize = draft.contextSize,
                     fast = draft.fast,
@@ -159,10 +160,13 @@ internal object HomeThreadListPresentation {
             .maxByOrNull { it.updatedAt }
             ?: return null
         // Workflow mode is a per-draft choice: a new thread never inherits it.
+        val kind = canonicalHomeQuickComposeKind(latest.agentKind)
+        val sdk = kind != latest.agentKind ||
+            (kind.substringBefore(':') == "grok" && latest.sessionRef?.providerSessionId?.startsWith("sdk:") == true)
         return HomeThreadLaunchDefaults(
-            latest.agentKind,
+            kind,
             latest.agentInstanceId,
-            latest.config.copy(workflows = null),
+            latest.config.copy(workflows = null, runtimeVariant = if (sdk) "sdk" else latest.config.runtimeVariant),
         )
     }
 }

@@ -324,9 +324,7 @@ describe("settings command service", () => {
 
   it("seals and clears only the declared global sensitive key", async () => {
     const test = await fixture();
-    const agentKind = AGENT_PROFILE_DRIVERS.find(
-      ({ driver }) => sensitiveAgentSettingKeys(driver).length > 0,
-    )!.driver;
+    const agentKind = "grok";
     const key = sensitiveAgentSettingKeys(agentKind)[0]!;
     const subject = { kind: "agent-setting", agentKind, key } as const;
     await expect(

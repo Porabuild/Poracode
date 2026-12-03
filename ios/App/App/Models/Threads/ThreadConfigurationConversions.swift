@@ -6,6 +6,7 @@ extension ThreadConfig {
   init(_ configuration: ThreadLaunchConfiguration) {
     self.init(
       model: configuration.model,
+      runtimeVariant: configuration.runtimeVariant,
       effort: configuration.effort,
       contextSize: configuration.contextSize,
       fast: configuration.fast,
@@ -32,6 +33,7 @@ extension ThreadLaunchConfiguration {
   init(_ configuration: ThreadConfig) {
     self.init(
       model: configuration.model,
+      runtimeVariant: configuration.runtimeVariant,
       effort: configuration.effort,
       contextSize: configuration.contextSize,
       fast: configuration.fast,

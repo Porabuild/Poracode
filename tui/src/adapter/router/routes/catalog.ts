@@ -1,5 +1,6 @@
 import { openCodeEvent } from "../../events";
 import { threadId } from "../../ids";
+import { tuiGuiChoices, tuiModelKey } from "../modelRuntime";
 import { guiModelEfforts, guiModels, json, record, supportsGui, supportsMode } from "../helpers";
 import { isThreadTurnActive, type AgentStatus } from "@/shared/contracts";
 import type {
@@ -145,28 +146,34 @@ export async function handleCatalogRoutes({
     return json(output);
   }
   if (path === "/api/model" && method === "GET") {
-    const data: ModelInfo[] = (await agentStatuses()).filter(supportsGui).flatMap((status) => {
-      const capabilities = status.capabilities.presentationCapabilities?.gui ?? status.capabilities;
-      return guiModels(status).map((option) => {
-        const model: ModelInfo = {
-          id: option.id,
-          modelID: option.id,
-          providerID: status.kind,
-          ...(capabilities.modelSubProvider?.[option.id]
-            ? { canonical: capabilities.modelSubProvider[option.id] }
-            : {}),
-          name: option.label,
-          capabilities: { tools: true, input: ["text"], output: ["text"] },
-          variants: guiModelEfforts(status, option.id).map((id) => ({ id })),
-          time: { released: 0 },
-          cost: [],
-          status: "active",
-          enabled: true,
-          limit: { context: 128_000, output: 8_192 },
-        };
-        return model;
+    const data: ModelInfo[] = (await agentStatuses())
+      .filter(supportsGui)
+      .flatMap(tuiGuiChoices)
+      .flatMap(({ status, runtimeVariant }) => {
+        const capabilities =
+          status.capabilities.presentationCapabilities?.gui ?? status.capabilities;
+        return guiModels(status).map((option) => {
+          const model: ModelInfo = {
+            id: tuiModelKey(option.id, runtimeVariant),
+            modelID: tuiModelKey(option.id, runtimeVariant),
+            providerID: status.kind,
+            ...(capabilities.modelSubProvider?.[option.id]
+              ? { canonical: capabilities.modelSubProvider[option.id] }
+              : {}),
+            name: runtimeVariant
+              ? `${option.label} · ${runtimeVariant.toUpperCase()}`
+              : option.label,
+            capabilities: { tools: true, input: ["text"], output: ["text"] },
+            variants: guiModelEfforts(status, option.id).map((id) => ({ id })),
+            time: { released: 0 },
+            cost: [],
+            status: "active",
+            enabled: true,
+            limit: { context: 128_000, output: 8_192 },
+          };
+          return model;
+        });
       });
-    });
     data.unshift(
       ...(await offeredCrews()).map((crew): ModelInfo => ({
         id: crew.id,

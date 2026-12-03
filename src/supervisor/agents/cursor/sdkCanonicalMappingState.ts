@@ -38,6 +38,7 @@ export interface CursorSdkToolItem {
   progress?: ToolCallProgress;
   lastPayloadFingerprint?: string;
   outputText: string;
+  shellOutputByStream?: { stdout: string; stderr: string };
 }
 
 export interface CursorSdkMapperState {

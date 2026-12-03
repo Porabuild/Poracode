@@ -213,7 +213,7 @@ struct RichChatComposerView: View {
       sessionConfigOptions: sessionConfigOptions, hiddenModels: hiddenModels,
       agentInstanceID: agentInstanceID,
       modelPreferences: preferences?.modelPreferences(for: .init(agentKind: agentKind,
-        agentInstanceID: agentInstanceID, presentationMode: .gui)) ?? [:]
+        agentInstanceID: agentInstanceID, presentationMode: .gui), runtimeVariant: configuration.runtimeVariant) ?? [:]
     )
   }
 

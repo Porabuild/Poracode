@@ -24,7 +24,7 @@ export function cursorModelGrouping(
 ): Pick<AgentCapability, "subProviders" | "modelSubProvider"> {
   return {
     subProviders: [
-      { id: CURSOR_MODEL_GROUP_ID, label: "Cursor Models" },
+      { id: CURSOR_MODEL_GROUP_ID, label: "Grok Build Models" },
       { id: OTHER_MODEL_GROUP_ID, label: "Other models" },
     ],
     modelSubProvider: Object.fromEntries(

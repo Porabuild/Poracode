@@ -13,7 +13,12 @@ import { createDevinProfileAdapter } from "./devin/profiles";
  * `buildAgentRegistry` — each `acp-generic` instance becomes a discrete
  * adapter via `createAcpGenericAdapter`.
  */
-import type { AgentInstanceConfig } from "@/shared/contracts";
+import type { AgentInstanceConfig, StartThreadPayload } from "@/shared/contracts";
+import { normalizeAgentProfileInstance } from "@/shared/contracts/agentProfiles";
+import {
+  assertProviderRuntimeSelection,
+  normalizeProviderRuntimeSelection,
+} from "@/shared/providerRuntimeSelection";
 import { isRetiredAcpRegistryAgent } from "./acpRegistryRetired";
 import { createAcpGenericAdapter } from "./acp-generic";
 import { createAntigravityAdapter } from "./antigravity";
@@ -22,12 +27,11 @@ import { createClaudeAdapter, createClaudeProfileAdapter } from "./claude";
 import { createCommandCodeAdapter } from "./commandcode";
 import { createCopilotAdapter } from "./copilot";
 import { createCodexAdapter, createCodexProfileAdapter } from "./codex";
-import { createCursorAdapter, createCursorProfileAdapter } from "./cursor";
 import { createDeepSeekAdapter } from "./deepseek";
 import { createFactoryAdapter, createFactoryAcpRegistryAdapter } from "./factory";
 import { createFxAdapter } from "./fx";
 import { createGeminiAdapter, createGeminiProfileAdapter } from "./gemini";
-import { createGrokAdapter } from "./grok";
+import { createGrokAdapter, createGrokProfileAdapter } from "./grok";
 import { createKimiAdapter } from "./kimi";
 import { createMuseAdapter } from "./muse";
 import { createOpenCodeAdapter, createOpenCodeProfileAdapter } from "./opencode";
@@ -37,6 +41,13 @@ import { createQwenAdapter } from "./qwen";
 
 export function createAgentRegistry(): AgentAdapter[] {
   return buildAgentRegistry([]);
+}
+
+/** Legacy start compatibility is independent of the public adapter registry. */
+export function normalizeAgentRuntimeStart<T extends StartThreadPayload>(input: T): T {
+  const selection = normalizeProviderRuntimeSelection(input);
+  assertProviderRuntimeSelection(selection);
+  return selection;
 }
 
 /**
@@ -88,7 +99,6 @@ export function buildAgentRegistryEntries(
     builtIn(createMuseAdapter()),
     builtIn(createAntigravityAdapter()),
     builtIn(createCommandCodeAdapter()),
-    builtIn(createCursorAdapter()),
     builtIn(createOpenCodeAdapter()),
     builtIn(createPiAdapter()),
     builtIn(createFactoryAdapter()),
@@ -129,11 +139,12 @@ export function buildAgentRegistryEntries(
     claude: createClaudeProfileAdapter,
     codex: createCodexProfileAdapter,
     opencode: createOpenCodeProfileAdapter,
-    cursor: createCursorProfileAdapter,
+    grok: createGrokProfileAdapter,
     devin: createDevinProfileAdapter,
     gemini: createGeminiProfileAdapter,
   };
   const profileAdapters = userInstances
+    .map(normalizeAgentProfileInstance)
     .filter((inst) => inst.enabled !== false && profileAdapterFactories[inst.driver] !== undefined)
     .flatMap((inst): AgentRegistryEntry[] => {
       try {
@@ -145,12 +156,8 @@ export function buildAgentRegistryEntries(
             return dependency;
           },
         });
-        return [
-          {
-            adapter,
-            inputKey: JSON.stringify([inst, [...dependencies]]),
-          },
-        ];
+        const inputKey = JSON.stringify([inst, [...dependencies]]);
+        return [{ adapter, inputKey }];
       } catch (error) {
         // A profile missing its credential or config is skipped, not fatal:
         // one broken profile must not take the whole registry down.

@@ -195,15 +195,22 @@ export function cursorSdkRawToolResultIsError(result: unknown): boolean {
 }
 
 export function readCursorSdkShellOutput(value: unknown): string | undefined {
+  const { stdout, stderr } = readCursorSdkShellOutputStreams(value);
+  return stdout + stderr || undefined;
+}
+
+export function readCursorSdkShellOutputStreams(value: unknown): {
+  stdout: string;
+  stderr: string;
+} {
   const record = objectValue(value);
-  if (!record) return typeof value === "string" && value.length > 0 ? value : undefined;
+  if (!record) return { stdout: typeof value === "string" ? value : "", stderr: "" };
   const nested =
     objectValue(record.value) ?? objectValue(record.output) ?? objectValue(record.event);
   const source = nested ?? record;
   const stdout = readUntrimmedString(source, "stdout", "output", "text", "data", "delta", "chunk");
   const stderr = readUntrimmedString(source, "stderr");
-  const combined = `${stdout ?? ""}${stderr ?? ""}`;
-  return combined.length > 0 ? combined : undefined;
+  return { stdout: stdout ?? "", stderr: stderr ?? "" };
 }
 
 export function cursorSdkToolKey(callId: string, parentCallId?: string): string {

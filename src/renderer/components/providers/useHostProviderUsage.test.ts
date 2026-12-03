@@ -5,7 +5,7 @@ import { useHostUsageStore } from "@/renderer/state/hostUsageStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { useHostProviderUsage } from "./useHostProviderUsage";
+import { threadUsageAgent, useHostProviderUsage } from "./useHostProviderUsage";
 
 function snapshot(providerId: string, account: string): UsageSnapshot {
   return { providerId, authenticatedAs: account, status: "ok", windows: [], fetchedAt: 100 };
@@ -60,6 +60,48 @@ describe("useHostProviderUsage", () => {
       ],
     });
     const { result } = renderHook(() => useHostProviderUsage("studio", codex));
+    expect(result.current.snapshot).toBeUndefined();
+  });
+
+  it("uses the SDK account when an older saved thread only has an SDK session reference", () => {
+    const store = useProviderUsageStore.getState();
+    store.mergeSnapshot(snapshot("grok:work@native", "Windows CLI"));
+    store.mergeSnapshot(snapshot("cursor:work", "SDK Account"));
+    const agent = threadUsageAgent(
+      {
+        agentKind: "grok:work",
+        config: { model: "shared", runtimeVariant: "acp" },
+        sessionRef: { providerSessionId: "sdk:resume", discoveredAt: "2026-01-01T00:00:00Z" },
+      },
+      { kind: "windows", path: "C:\\work" },
+    );
+    const { result } = renderHook(() => useHostProviderUsage(undefined, agent));
+    expect(result.current.providerId).toBe("cursor:work");
+    expect(result.current.snapshot?.authenticatedAs).toBe("SDK Account");
+  });
+
+  it("uses the paired host's exact WSL account and never falls back to native or another distro", () => {
+    const store = useHostUsageStore.getState();
+    const request = store.begin("studio");
+    store.complete("studio", request, [
+      snapshot("grok:work@native", "Windows CLI"),
+      snapshot("grok:work@wsl:Debian", "Debian CLI"),
+      snapshot("grok:work@wsl:Ubuntu%20Work", "Ubuntu CLI"),
+      snapshot("cursor:work", "SDK Account"),
+    ]);
+    const { result, rerender } = renderHook(
+      ({ distro }) =>
+        useHostProviderUsage("studio", {
+          kind: "grok:work",
+          instanceId: undefined,
+          runtimeVariant: "acp",
+          environment: { kind: "wsl", distro },
+        }),
+      { initialProps: { distro: "Ubuntu Work" } },
+    );
+    expect(result.current.providerId).toBe("grok:work@wsl:Ubuntu%20Work");
+    expect(result.current.snapshot?.authenticatedAs).toBe("Ubuntu CLI");
+    rerender({ distro: "Fedora" });
     expect(result.current.snapshot).toBeUndefined();
   });
 

@@ -59,7 +59,11 @@ export interface SubagentRunManagerDeps {
    * serves the roster. `null` explicitly denies a provider; `undefined` falls
    * back to live adapter capabilities when no cached status exists.
    */
-  getStatusCapabilities?: (kind: AgentKind) => AgentCapability | null | undefined;
+  getDefaultRuntimeVariant?: (kind: AgentKind) => string | null | undefined;
+  getStatusCapabilities?: (
+    kind: AgentKind,
+    runtimeVariant?: string,
+  ) => AgentCapability | null | undefined;
   /**
    * Optional join deadline for the whole child teardown, including creation,
    * startup and interrupt. Production uses the shared lifecycle constant.

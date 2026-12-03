@@ -13,6 +13,7 @@ import {
 } from "@/shared/hostAdminProtocol";
 import {
   hostRunEventSchema,
+  hostRunDirectoryOptionsCommandSchema,
   hostRunOptionsSchema,
   type HostRunEvent,
   type HostRunFinished,
@@ -238,6 +239,7 @@ function fixture(
           scope: "controlled-run-options",
           projectId: command.action === "run-options" ? command.projectId : "project",
           agentKind: command.agentKind,
+          ...(command.runtimeVariant ? { runtimeVariant: command.runtimeVariant } : {}),
           models: [{ id: "model", label: "Model", efforts: ["high"] }],
           approvalPolicies: available.approvalPolicies ?? [],
           sandboxModes: available.sandboxModes ?? [],
@@ -737,6 +739,56 @@ it("reads the pre-policy version-1 TUI selection and defaults the run through ru
       effort: "high",
     });
     expect(f.output()).toBe("Hello\n");
+  } finally {
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  { version: 1, provider: "cursor:work" },
+  { version: 2, provider: "grok:work", runtimeVariant: "sdk" },
+])("carries a pinned TUI default across options and launch (%j)", async (preference) => {
+  const profile = await mkdtemp(join(tmpdir(), "poracode-cli-runtime-pref-"));
+  try {
+    const home = join(profile, TUI_HOME_DIRECTORY);
+    await mkdir(home, { recursive: true });
+    await writeFile(
+      join(home, TUI_LAST_MODEL_FILE_NAME),
+      JSON.stringify({
+        ...preference,
+        model: "model",
+        updatedAt: "2026-10-21T00:00:00.000Z",
+      }),
+    );
+    const input = await prepareRunCli(
+      ["run", "--directory", resolve("project"), "Continue"],
+      profile,
+      { oneShot: true },
+    );
+    if (!input) throw new Error("Missing CLI run");
+    const f = fixture();
+    await runRunCli(input, f.connect, f);
+    expect(f.request.mock.calls.slice(0, 3).map(([command]) => command)).toMatchObject([
+      { action: "run-directory-options", agentKind: "grok:work", runtimeVariant: "sdk" },
+      {
+        action: "run-directory-prepare",
+        agentKind: "grok:work",
+        model: "model",
+        runtimeVariant: "sdk",
+      },
+      { action: "run-start" },
+    ]);
+    const options = f.request.mock.calls[0]![0];
+    expect(hostAdminRequest(options).adminVersion).toBe(20);
+    const releasedOptions = hostRunDirectoryOptionsCommandSchema.omit({ runtimeVariant: true });
+    expect(releasedOptions.safeParse(options).success).toBe(false);
+
+    const stale = fixture();
+    stale.request.mockRejectedValueOnce(new HostControlUnsupportedOperationError(404));
+    await expect(runRunCli(input, stale.connect, stale)).rejects.toThrow(
+      "not supported by this owner",
+    );
+    expect(stale.request).toHaveBeenCalledTimes(1);
   } finally {
     await rm(profile, { recursive: true, force: true });
   }

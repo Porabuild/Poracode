@@ -58,6 +58,8 @@ import { providerUsageResponse } from "./usageRingPresentation";
 // v20 discards Antigravity allowances that may have come from the retired cloud collector.
 // Muse quota moved to `muse usage --json` without a version bump: its source
 // fingerprint gained a v1 CLI namespace, so only Muse rows retire (see usageProfiles.ts).
+// Grok Build SDK uses a versioned key fingerprint to invalidate old Cursor rows
+// without expiring unrelated providers. Owners are validated before cache publication.
 const USAGE_CACHE_VERSION = 20;
 // Ring layouts are response-only and recomputed from current descriptors and
 // settings; they do not require cache invalidation.
@@ -89,7 +91,7 @@ export interface UsageServiceOptions {
   /** Supervisor-local collectors (opencode, antigravity); injectable in tests. */
   localCollectors?: LocalUsageCollector[];
   /** Provider-owned profile discovery; injectable for isolated host compositions. */
-  profileSources?: (settings: SharedSettings) => readonly UsageProfileSource[];
+  profileSources?: (settings: SharedSettings, host: HostPort) => readonly UsageProfileSource[];
   /** Live WSL distros for provider-owned sources that need an environment scope. */
   activeWslDistros?: () => readonly string[];
 }
@@ -170,7 +172,7 @@ export class UsageService {
   }
 
   private usageProfileSources(settings = this.readSharedSettings()): readonly UsageProfileSource[] {
-    return (this.options.profileSources ?? this.defaultProfileSources)(settings);
+    return (this.options.profileSources ?? this.defaultProfileSources)(settings, this.host);
   }
 
   /**
@@ -216,6 +218,7 @@ export class UsageService {
           baseIds.includes(id) ||
           (!this.options.providerIds && collectors.has(id))) &&
         !disabled.includes(id) &&
+        !disabled.includes(collectors.get(id)?.policyProviderId ?? id) &&
         this.isSupported(id, collectors),
     );
   }
@@ -349,7 +352,9 @@ export class UsageService {
     if (this.stopped) return { snapshots: [], fromCache: false };
     const sources = this.usageProfileSources();
     const profileCollectors = this.profileCollectors(sources);
-    await this.profileCacheIdentities.synchronize(profileCollectors, ids);
+    await this.profileCacheIdentities.synchronize(profileCollectors, [
+      ...new Set([...ids, ...this.snapshots.keys()]),
+    ]);
     // Account changes retire the old cooldown before this check. Repeated manual
     // refreshes of the same source must not keep a throttled API under pressure.
     const cooling = ids.flatMap((id) => {
@@ -560,8 +565,14 @@ export class UsageService {
    * override when present, otherwise the slower global/provider default. Floored at the 2-minute
    * rate-limit minimum either way.
    */
-  private effectiveIntervalMs(settings: UsageSettings, providerId: string): number | undefined {
-    const override = settings.providerRefreshIntervals[providerId];
+  private effectiveIntervalMs(
+    settings: UsageSettings,
+    providerId: string,
+    policyProviderId = providerId,
+  ): number | undefined {
+    const override =
+      settings.providerRefreshIntervals[providerId] ??
+      settings.providerRefreshIntervals[policyProviderId];
     if (!settings.autoRefresh) return undefined;
     const minutes =
       override ??
@@ -584,7 +595,7 @@ export class UsageService {
     const collectors = this.profileCollectors(this.usageProfileSources(settings));
     const now = this.host.now();
     return this.enabledProviderIds(usage.disabledProviders, collectors, candidates).filter((id) => {
-      const interval = this.effectiveIntervalMs(usage, id);
+      const interval = this.effectiveIntervalMs(usage, id, collectors.get(id)?.policyProviderId);
       if (interval === undefined) return false;
       const snap = this.snapshots.get(id);
       if (!snap) return true;
@@ -607,7 +618,7 @@ export class UsageService {
     const collectors = this.profileCollectors(this.usageProfileSources(settings));
     let min = Infinity;
     for (const id of this.enabledProviderIds(usage.disabledProviders, collectors)) {
-      const interval = this.effectiveIntervalMs(usage, id);
+      const interval = this.effectiveIntervalMs(usage, id, collectors.get(id)?.policyProviderId);
       if (interval !== undefined) min = Math.min(min, interval);
     }
     return Number.isFinite(min) ? min : this.intervalMs(usage);

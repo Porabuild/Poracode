@@ -21,6 +21,10 @@ import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads";
 import { isPersistedInlineImageStub } from "./runtimeInlineImages";
 import { testThread } from "./runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
+import {
+  createSchema53PayloadOriginDatabase,
+  migrateSchema53FixtureThrough,
+} from "./runtimePayloadOrigins.testFixtures";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
 import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
 import { RuntimeWriteQueue } from "./runtimeWriteQueue";
@@ -112,6 +116,74 @@ afterAll(() => {
 });
 
 describe("AsyncDatabaseWrites worker offload", () => {
+  it("writes a migrated SDK thread without changing an unrelated draft or unresolved history", async () => {
+    closeDatabase();
+    const legacyPath = join(tempDbDir, "schema-80.sqlite");
+    const legacy = createSchema53PayloadOriginDatabase(legacyPath);
+    const savedRef = '{"providerSessionId":"sdk:existing","discoveredAt":"2026-07-27T00:00:00Z"}';
+    try {
+      migrateSchema53FixtureThrough(legacy, 80);
+      // The exact pre-upgrade fixture already has durable items on thread-1.
+      legacy.prepare("UPDATE threads SET agent_kind = 'cursor:work' WHERE id = 'thread-1'").run();
+      legacy
+        .prepare(
+          "UPDATE threads SET agent_kind = 'cursor:work', session_ref = ? WHERE id = 'thread-2'",
+        )
+        .run(savedRef);
+      legacy.exec(`
+        INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+        VALUES ('unsent', 'project-1', 'Unsent draft', 'cursor:work', '{"model":"fixture"}',
+          'inactive', 'none', '2026-01-01', '2026-01-01')
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    initDatabase(legacyPath);
+    enableAsyncDatabaseWrites(legacyPath, writeWorkerPath);
+    await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());
+    const historyBefore = dbReadThreadRuntimeItems("thread-1");
+    expect(historyBefore.length).toBeGreaterThan(0);
+    // Directly await the worker receipt so the inline writer cannot mask failure.
+    await getAsyncDatabaseWrites()!.writeSingle("thread-2", [
+      {
+        type: "item.started",
+        threadId: "thread-2",
+        itemId: "worker-sdk",
+        itemType: "assistant_message",
+      },
+      {
+        type: "content.delta",
+        threadId: "thread-2",
+        itemId: "worker-sdk",
+        stream: "assistant_text",
+        delta: "worker verified",
+      },
+    ]);
+    await closeAsyncDatabaseWrites();
+    closeDatabase();
+
+    initDatabase(legacyPath);
+    expect(dbReadThreadRuntimeItems("thread-2")[0]?.streams.assistant_text).toBe("worker verified");
+    expect(dbReadThreadRuntimeItems("thread-1")).toEqual(historyBefore);
+    expect(dbReadThreadRuntimeItems("unsent")).toEqual([]);
+    expect(
+      getSqlite()
+        .prepare(`SELECT id, agent_kind, session_ref,
+      json_extract(config, '$.runtimeVariant') AS variant FROM threads ORDER BY id`)
+        .all(),
+    ).toEqual([
+      {
+        id: "thread-1",
+        agent_kind: "grok:work",
+        session_ref: null,
+        variant: "history-without-session",
+      },
+      { id: "thread-2", agent_kind: "grok:work", session_ref: savedRef, variant: "sdk" },
+      { id: "unsent", agent_kind: "grok:work", session_ref: null, variant: "sdk" },
+    ]);
+  });
+
   it("preserves a same-thread burst larger than the queue bound while a worker write is in flight", async () => {
     enableAsyncDatabaseWrites(dbPath, writeWorkerPath);
     await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());

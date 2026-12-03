@@ -1,4 +1,6 @@
+import { savedProviderRuntimeRefusal } from "@/shared/providerRuntimeSelection";
 import type Database from "better-sqlite3";
+import type { SessionRef } from "@/shared/contracts/common";
 import type { ProjectDraftConfig, ThreadConfig } from "@/shared/contracts/config";
 import { msg } from "@/shared/messages";
 import {
@@ -38,12 +40,43 @@ export function assertSelectionJsonReplaceable(json: string | null | undefined):
   if (json != null) assertSelectionDataReplaceable(JSON.parse(json));
 }
 
+interface StoredThreadSelection {
+  config: string;
+  agent_kind: string;
+  agent_instance_id: string | null;
+  session_ref: string | null;
+  presentation_mode: string;
+  can_resume_with_config: number;
+}
+
 /** Call inside the actual writer's transaction, never against a client projection. */
-export function assertStoredThreadSelectionReplaceable(sqlite: SqliteDatabase, id: string): void {
-  const row = sqlite.prepare("SELECT config FROM threads WHERE id = ?").get(id) as
-    | { config: string }
-    | undefined;
-  assertSelectionJsonReplaceable(row?.config);
+export function assertStoredThreadSelectionReplaceable(
+  sqlite: SqliteDatabase,
+  id: string,
+): StoredThreadSelection | undefined {
+  const row = sqlite
+    .prepare(
+      `SELECT config, agent_kind, agent_instance_id, session_ref, presentation_mode,
+        can_resume_with_config FROM threads WHERE id = ?`,
+    )
+    .get(id) as StoredThreadSelection | undefined;
+  if (!row) return undefined;
+  assertSelectionJsonReplaceable(row.config);
+  return row;
+}
+
+/** A stale thread projection may update metadata but cannot remove a saved history pin. */
+export function blockedStoredThreadRuntime(
+  stored: StoredThreadSelection | undefined,
+): StoredThreadSelection | undefined {
+  return stored &&
+    savedProviderRuntimeRefusal({
+      agentKind: stored.agent_kind,
+      config: JSON.parse(stored.config) as ThreadConfig,
+      ...(stored.session_ref ? { sessionRef: JSON.parse(stored.session_ref) as SessionRef } : {}),
+    })
+    ? stored
+    : undefined;
 }
 
 export function assertStoredProjectDraftReplaceable(sqlite: SqliteDatabase, id: string): void {

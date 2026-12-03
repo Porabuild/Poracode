@@ -772,8 +772,7 @@ describe("applyAgentSecretSetting", () => {
       agentSettings: { cursor: { structuredRuntime: "acp" } },
     });
 
-    expect(patched.agentSettings.cursor).toEqual({
-      structuredRuntime: "acp",
+    expect(patched.agentSettings.grok).toEqual({
       sdkApiKey: saved.storedValue,
     });
   });

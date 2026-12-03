@@ -35,6 +35,7 @@ import { useLingui } from "@lingui/react/macro";
 import { isDevApp, isRemoteSession } from "@/renderer/bridge";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
+import { isRetiredPickerKind } from "@/renderer/components/providers/providerManifest";
 import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { SettingsSection } from "./types";
@@ -228,18 +229,20 @@ function useSettingsDestinations(): SettingsDestination[] {
       icon: <Boxes className="size-4" />,
       label: t`Agent Registry`,
     },
-    ...getSettingsInstalledAgents(statuses, wslStatuses).map((agent) => ({
-      id: `agents:${agent.kind}` as const,
-      icon: (
-        <ProviderIcon
-          kind={agent.kind}
-          icon={agent.icon}
-          fallbackLabel={agent.label}
-          className="size-4"
-        />
-      ),
-      label: agent.label,
-    })),
+    ...getSettingsInstalledAgents(statuses, wslStatuses)
+      .filter((agent) => !isRetiredPickerKind(agent.kind))
+      .map((agent) => ({
+        id: `agents:${agent.kind}` as const,
+        icon: (
+          <ProviderIcon
+            kind={agent.kind}
+            icon={agent.icon}
+            fallbackLabel={agent.label}
+            className="size-4"
+          />
+        ),
+        label: agent.label,
+      })),
   ];
   return sectionGroups.flatMap((group) => [
     ...(group.id === "agents" ? agentPages : []),

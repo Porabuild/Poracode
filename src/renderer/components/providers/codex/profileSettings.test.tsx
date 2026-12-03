@@ -1,3 +1,4 @@
+import { localProfileTransactionFixture } from "../settings/localAgentProfiles.testFixtures";
 import { fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -106,6 +107,7 @@ vi.mock("@/renderer/bridge", () => ({
   readBridge: () => ({
     refreshAgentStatuses: refreshAgentStatusesMock,
     createProfile: createProfileMock,
+    ...localTransactions,
   }),
 }));
 
@@ -118,6 +120,9 @@ const settingsState = {
   setAgentInstance: vi.fn<(instance: AgentInstanceConfig) => void>(),
   removeAgentInstance: vi.fn<(id: string) => void>(),
 };
+const localTransactions = localProfileTransactionFixture(() => ({
+  agentInstances: settingsState.agentInstances,
+}));
 const statusState = {
   agentStatuses: [] as AgentStatus[],
   wslAgentStatuses: [] as AgentStatus[],
@@ -135,7 +140,11 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => {
   useSharedSettings.setState = (patch) => {
     Object.assign(settingsState, patch);
   };
-  return { useSharedSettings, flushSharedSettings: flushSharedSettingsMock };
+  return {
+    useSharedSettings,
+    flushSharedSettings: flushSharedSettingsMock,
+    waitForPendingSharedSettings: async () => {},
+  };
 });
 
 const appState = {
@@ -191,6 +200,9 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async ({ id, displayName }) => ({ id, driver: "codex", displayName }));
   flushSharedSettingsMock.mockReset().mockResolvedValue();
+  localTransactions.settingsTransactionMutate
+    .mockReset()
+    .mockImplementation(localTransactions.committed);
   toastMock.success.mockReset();
   toastMock.danger.mockReset();
 });
@@ -293,7 +305,7 @@ describe("CodexProfileSettings", () => {
     expect(settingsState.removeAgentInstance).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(settingsState.removeAgentInstance).toHaveBeenCalledWith("work");
+    await vi.waitFor(() => expect(settingsState.removeAgentInstance).toHaveBeenCalledWith("work"));
     await vi.waitFor(() =>
       expect(statusState.removeAgentStatus).toHaveBeenCalledWith("codex:work"),
     );
@@ -319,10 +331,12 @@ describe("CodexProfileProviderSettings", () => {
     expect(saveButton).toBeEnabled();
     fireEvent.click(saveButton);
 
-    expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
-      ...codexProfile(),
-      config: { homeDir: "~/.codex-work" },
-    });
+    await vi.waitFor(() =>
+      expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
+        ...codexProfile(),
+        config: { homeDir: "~/.codex-work" },
+      }),
+    );
     await vi.waitFor(() => {
       expect(toastMock.success).toHaveBeenCalledWith("Codex Work profile saved.");
       expect(refreshAgentStatusesMock).toHaveBeenCalledWith([], { agentKinds: ["codex:work"] });
@@ -350,19 +364,21 @@ describe("CodexProfileProviderSettings", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Save Codex profile" }));
 
-    expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
-      ...local,
-      displayName: "Local renamed",
-      config: local.config,
-    });
-    expect(settingsState.setAgentInstance.mock.calls[0]?.[0].config).toBe(local.config);
+    await vi.waitFor(() =>
+      expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
+        ...local,
+        displayName: "Local renamed",
+        config: local.config,
+      }),
+    );
+    expect(settingsState.setAgentInstance.mock.calls[0]?.[0].config).toEqual(local.config);
   });
 });
 
 describe("CodexProfileProviderSettings home changes", () => {
   const warning = /This profile already has threads/;
 
-  it("saves a home change directly when the profile has no threads", () => {
+  it("saves a home change directly when the profile has no threads", async () => {
     settingsState.agentInstances = { work: codexProfile() };
     appState.threads = [{ id: "t1", agentKind: "codex:other" }];
     render(<CodexProfileProviderSettings instanceId="work" />);
@@ -372,10 +388,10 @@ describe("CodexProfileProviderSettings home changes", () => {
     });
     expect(screen.queryByText(warning)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save Codex profile" }));
-    expect(settingsState.setAgentInstance).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(settingsState.setAgentInstance).toHaveBeenCalledTimes(1));
   });
 
-  it("warns and asks before moving the home of a profile that has threads", () => {
+  it("warns and asks before moving the home of a profile that has threads", async () => {
     settingsState.agentInstances = { work: codexProfile() };
     appState.threads = [{ id: "t1", agentKind: "codex:work" }];
     render(<CodexProfileProviderSettings instanceId="work" />);
@@ -394,11 +410,13 @@ describe("CodexProfileProviderSettings home changes", () => {
     expect(settingsState.setAgentInstance).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Change home" }));
-    expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
-      ...codexProfile(),
-      displayName: "Work 2",
-      config: { homeDir: "~/.codex-work" },
-    });
+    await vi.waitFor(() =>
+      expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
+        ...codexProfile(),
+        displayName: "Work 2",
+        config: { homeDir: "~/.codex-work" },
+      }),
+    );
   });
 });
 

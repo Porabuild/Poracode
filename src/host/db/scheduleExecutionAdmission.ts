@@ -112,7 +112,7 @@ function executionFieldsChanged(
     : undefined;
   if (!raw || !actual) return true;
 
-  for (const key of ["model", ...SELECTION_AXES]) {
+  for (const key of ["model", "runtimeVariant", ...SELECTION_AXES]) {
     if (ownDefined(raw, key) !== ownDefined(actual, key)) return true;
     if (ownDefined(raw, key) && raw[key] !== actual[key]) return true;
   }

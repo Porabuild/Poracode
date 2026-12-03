@@ -25,6 +25,7 @@ import {
   mapCursorSdkNormalizedToolCall,
   mapCursorSdkRawToolUpdate,
   mapCursorSdkShellOutputDelta,
+  mapCursorSdkShellToolCallDelta,
 } from "./sdkCanonicalToolMapping";
 import { cursorSdkUsageCategories, normalizeCursorSdkUsage } from "./sdkCanonicalToolPayload";
 import type {
@@ -229,10 +230,14 @@ export function mapCursorSdkInteractionUpdate(
     }
     case "shell-output-delta":
       return mapCursorSdkShellOutputDelta(state, update.event);
+    case "shell-tool-call-delta":
+      return mapCursorSdkShellToolCallDelta(state, update);
     case "tool-requests-listed":
       // This marks the end of enumeration, while the tools are still running.
       return [];
     default:
+      // In 1.5.x the SDK owns goal continuation and omits the goal tool
+      // calls from both public streams. No goal item is inferred from prose.
       // New informational SDK updates must not break the remaining stream.
       return [];
   }

@@ -84,6 +84,11 @@ actor RecordingThreadLifecycleHTTP: ThreadLifecycleRawHTTPExecuting {
   }
 
   private var recorded: [ThreadLifecycleHTTPRequest] = []
+  private var runtimeSelectionSupported = false
+
+  func supportsThreadRuntimeSelection() async throws -> Bool { runtimeSelectionSupported }
+
+  func advertiseRuntimeSelection() { runtimeSelectionSupported = true }
   private var outcome: Outcome = .automaticSuccess
   private var shouldBlockNext = false
   private var blocked = false
@@ -113,7 +118,7 @@ actor RecordingThreadLifecycleHTTP: ThreadLifecycleRawHTTPExecuting {
     }
     switch outcome {
     case .automaticSuccess:
-      if request.path == "/api/threads/start" {
+      if request.path == "/api/threads/start" || request.path == "/api/v1/thread-runtime/start" {
         let body = try JSONSerialization.jsonObject(with: request.body) as? [String: Any]
         let threadID = body?["threadId"] as? String ?? "thread-1"
         return try JSONSerialization.data(withJSONObject: ["threadId": threadID])

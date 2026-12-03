@@ -24,9 +24,15 @@ export function resolveThreadMarkdownImageRoots(input: {
   sessionId?: string | undefined;
   projectLocation: ProjectLocation;
   homeDir?: string | undefined;
+  managedProfileNamespace?: string | undefined;
 }): readonly string[] | undefined {
+  const managedProfileNamespace = input.homeDir
+    ? (input.managedProfileNamespace ?? readBridge()?.managedProfileNamespace)
+    : undefined;
   return getProviderManifest(input.agentKind)?.resolveMarkdownImageRoots?.({
+    agentKind: input.agentKind,
     projectLocation: input.projectLocation,
+    ...(managedProfileNamespace ? { managedProfileNamespace } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.homeDir ? { homeDir: input.homeDir } : {}),
   });

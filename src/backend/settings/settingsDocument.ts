@@ -18,6 +18,10 @@ import {
  * V1/V2 documents retain their shortcut order/visibility and all other values.
  * Missing-file recovery reuses the live owner's raw document; its shape and
  * older documents remain valid, so write admission needs no format bump.
+ * The Grok Build profile migration changes only an open driver value and
+ * marks its existing credential sensitive. V3 accepts either spelling and
+ * retains the same profile ID and sealed value. Runtime choices use the
+ * optional variant field and legacy SDK preference keys normalize to Grok.
  */
 export const SETTINGS_DOCUMENT_VERSION = 3 as const;
 export const SETTINGS_DOCUMENT_VERSION_KEY = "$poracodeSettingsVersion";

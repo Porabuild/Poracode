@@ -36,7 +36,7 @@ extension HomeQuickComposeView {
       configuration: composerControlsBinding.wrappedValue,
       hiddenModels: draft.hiddenModels,
       agentInstanceID: composerAgentInstanceID,
-      modelPreferences: composerSelectionOwner.map { draft.preferences.modelPreferences(for: $0) } ?? [:]
+      modelPreferences: composerSelectionOwner.map { draft.preferences.modelPreferences(for: $0, runtimeVariant: composerControlsBinding.wrappedValue.runtimeVariant) } ?? [:]
     )
   }
 
@@ -49,8 +49,10 @@ extension HomeQuickComposeView {
             .frame(width: 20, height: 20)
           VStack(alignment: .leading, spacing: 3) {
             Text(composerControlsCatalog.modelLabel(composerControlsBinding.wrappedValue.model))
-            if let label = selectedAgent?.label {
-              Text(label).font(.caption).foregroundStyle(.secondary)
+            if let agent = selectedAgent {
+              Text(HomeComposerCatalog.pickerProviderLabel(for: agent, presentationMode: draft.presentationMode,
+                runtimeVariant: composerControlsBinding.wrappedValue.runtimeVariant) ?? agent.label)
+                .font(.caption).foregroundStyle(.secondary)
             }
           }
         }

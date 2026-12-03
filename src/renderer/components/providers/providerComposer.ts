@@ -28,7 +28,7 @@ export interface ComposerControlsInput {
   presentationMode?: ThreadPresentationMode;
 }
 
-type ComposerControlsFactory = (input: ComposerControlsInput) => ComposerControl[];
+export type ComposerControlsFactory = (input: ComposerControlsInput) => ComposerControl[];
 
 /**
  * Providers can register controls shared by both presentation surfaces or

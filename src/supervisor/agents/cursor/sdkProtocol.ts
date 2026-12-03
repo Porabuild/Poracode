@@ -248,6 +248,15 @@ export interface CursorSdkShellOutputDeltaUpdate {
   event: Record<string, unknown>;
 }
 
+/** Call-correlated stdout/stderr chunks from 1.5.0 onward. */
+export interface CursorSdkShellToolCallDeltaUpdate {
+  type: "shell-tool-call-delta";
+  callId: string;
+  modelCallId: string;
+  stream: "stdout" | "stderr";
+  content: string;
+}
+
 export type CursorSdkNestedTaskUpdate =
   | CursorSdkTextDeltaUpdate
   | CursorSdkThinkingDeltaUpdate
@@ -284,7 +293,8 @@ export type CursorSdkInteractionUpdate =
   | CursorSdkSummaryUpdate
   | CursorSdkSummaryStartedUpdate
   | CursorSdkSummaryCompletedUpdate
-  | CursorSdkShellOutputDeltaUpdate;
+  | CursorSdkShellOutputDeltaUpdate
+  | CursorSdkShellToolCallDeltaUpdate;
 
 export interface CursorSdkRunResult {
   id: string;

@@ -77,6 +77,7 @@ import {
   dbGetThreadRuntimeSummariesCommitted,
   dbGetThreadTerminalScrollbackRecord,
   dbGetThreads,
+  dbRetargetThread,
   dbReplaceThreadRuntimeSnapshot,
   dbSetState,
   dbSetProjectNotes,
@@ -225,6 +226,7 @@ vi.mock("@/host/db", () => {
     dbUpsertProject: vi.fn<(project: unknown, sortOrder: number) => void>(),
     dbDeleteProject: vi.fn<(projectId: string) => void>(),
     dbUpsertThread: vi.fn<(thread: unknown, sortOrder: number) => void>(),
+    dbRetargetThread: vi.fn<typeof dbRetargetThread>(),
     dbGetState: vi.fn<(key: string) => string | null>((key) => appState.get(key) ?? null),
     dbSetState: vi.fn<(key: string, value: string) => void>((key, value) => {
       appState.set(key, value);
@@ -488,6 +490,12 @@ function mockThreadDb(initialThreads: Thread[] = []): { readonly threads: () => 
       index === -1
         ? [parsed, ...threads]
         : threads.map((entry) => (entry.id === parsed.id ? parsed : entry));
+  });
+  vi.mocked(dbRetargetThread).mockImplementation((threadId, update) => {
+    const current = threads.find((entry) => entry.id === threadId);
+    const replacement = current && update(current);
+    if (replacement) dbUpsertThread(replacement, 0);
+    return replacement;
   });
   vi.mocked(dbDeleteThread).mockImplementation((threadId) => {
     threads = threads.filter((thread) => thread.id !== threadId);

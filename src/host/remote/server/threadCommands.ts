@@ -1,3 +1,9 @@
+import { retainThreadToolOverrides } from "@/shared/contracts/config";
+import {
+  normalizeProviderRuntimeSelection,
+  providerRuntimeSelectionRefusal,
+  resolveProviderRuntimeStart,
+} from "@/shared/providerRuntimeSelection";
 import { mkdirSync } from "node:fs";
 import {
   remoteProjectCommandResponseSchema,
@@ -555,6 +561,9 @@ export async function ensureRemoteThreadRunning(
 ): Promise<StartThreadResult> {
   const thread = dbGetThread(threadId);
   if (!thread) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
+  const selection = normalizeProviderRuntimeSelection(thread);
+  const refusal = providerRuntimeSelectionRefusal(selection);
+  if (refusal) throw new RemoteHttpError("unsupported_runtime_selection", refusal, 400);
   const project = dbGetProjects().find((entry) => entry.id === thread.projectId);
   if (!project) throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
   const mcpSnapshot =
@@ -565,18 +574,41 @@ export async function ensureRemoteThreadRunning(
     projectLocation: thread.worktreePath
       ? buildWorktreeLocation(project.location, thread.worktreePath)
       : project.location,
-    agentKind: thread.agentKind,
+    agentKind: selection.agentKind,
     ...(thread.agentInstanceId ? { agentInstanceId: thread.agentInstanceId } : {}),
-    config: thread.config,
+    config: selection.config,
     prompt: "",
     initialSize,
-    ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
-    ...(thread.presentationMode ? { presentationMode: thread.presentationMode } : {}),
+    ...(selection.sessionRef ? { sessionRef: selection.sessionRef } : {}),
+    ...(selection.presentationMode ? { presentationMode: selection.presentationMode } : {}),
     ...mcpSnapshot,
   };
   return callOptions
     ? ctx.options.callSupervisor("ensureThreadRunning", launch, callOptions)
     : ctx.options.callSupervisor("ensureThreadRunning", launch);
+}
+
+/** Qualified before the remote command records dispatch or prepares a checkout. */
+export function qualifyPersistedThreadRuntimeStart(
+  command: Extract<RemoteThreadCommand, { kind: "start" }>,
+  saved = dbGetThread(command.threadId),
+) {
+  const normalized = normalizeProviderRuntimeSelection(command);
+  const config =
+    saved?.agentKind === normalized.agentKind
+      ? retainThreadToolOverrides(normalized.config, saved.config)
+      : normalized.config;
+  const start = resolveProviderRuntimeStart(
+    { ...normalized, config, sessionRef: undefined as StartThreadPayload["sessionRef"] },
+    saved ?? undefined,
+  );
+  if (start.refusal)
+    throw new RemoteHttpError(
+      "unsupported_runtime_selection",
+      start.refusal,
+      start.ownerChanged ? 409 : 400,
+    );
+  return start.selection;
 }
 
 /** Host-local admission does not replace the caller's runtime retirement ownership. */
@@ -586,6 +618,7 @@ export async function startPersistedThread(
   admitLaunch?: () => void,
   dispatchLaunch?: (payload: StartThreadPayload) => Promise<StartThreadResult>,
 ): Promise<void> {
+  command = normalizeProviderRuntimeSelection(command);
   admitLaunch?.();
   const project = dbGetProjects().find((entry) => entry.id === command.projectId);
   if (!project) {
@@ -594,7 +627,10 @@ export async function startPersistedThread(
 
   const threads = dbGetThreads();
   const now = new Date().toISOString();
-  const presentationMode = command.presentationMode ?? "terminal";
+  const saved = dbGetThread(command.threadId);
+  const selection = qualifyPersistedThreadRuntimeStart(command, saved);
+  const { config, sessionRef } = selection;
+  const presentationMode = selection.presentationMode ?? "terminal";
   // An explicit title wins below, so only a derived title reads agent statuses.
   const titlePrompt =
     command.title !== undefined
@@ -605,7 +641,6 @@ export async function startPersistedThread(
           project.location,
           titlePromptFromSegments(command.prompt, command.segments),
         );
-  const saved = dbGetThread(command.threadId);
   const worktreePath = saved?.worktreePath ?? command.worktreePath;
   if (saved?.worktreePath) {
     const key = (path: string) =>
@@ -634,10 +669,11 @@ export async function startPersistedThread(
     title: command.title ?? (makeThreadTitle(titlePrompt) || "New thread"),
     agentKind: command.agentKind,
     ...(command.agentInstanceId ? { agentInstanceId: command.agentInstanceId } : {}),
-    config: command.config,
+    config,
+    ...(sessionRef ? { sessionRef } : {}),
     status: "launching",
     attention: "none",
-    canResumeWithConfig: false,
+    canResumeWithConfig: saved?.canResumeWithConfig === true && sessionRef !== undefined,
     archived: false,
     done: false,
     starred: false,
@@ -661,7 +697,7 @@ export async function startPersistedThread(
     ? buildWorktreeLocation(project.location, worktreePath)
     : project.location;
   const mcpSnapshot =
-    host.resolveMcpLaunchSnapshot?.(command.projectId, command.config.mcpServerOverrides) ??
+    host.resolveMcpLaunchSnapshot?.(command.projectId, config.mcpServerOverrides) ??
     emptyMcpLaunchSnapshot();
   // The durable row written above IS the retained evidence: a failed supervisor
   // response does NOT prove the provider never started (the launch may have
@@ -675,11 +711,12 @@ export async function startPersistedThread(
     projectLocation,
     agentKind: command.agentKind,
     ...(command.agentInstanceId ? { agentInstanceId: command.agentInstanceId } : {}),
-    config: command.config,
+    config,
+    ...(sessionRef ? { sessionRef } : {}),
     prompt: command.prompt,
     ...(command.segments ? { segments: command.segments } : {}),
     initialSize: command.initialSize ?? DEFAULT_TERMINAL_SIZE,
-    ...(command.presentationMode ? { presentationMode: command.presentationMode } : {}),
+    ...(selection.presentationMode ? { presentationMode } : {}),
     ...(command.userMessageItemId ? { userMessageItemId: command.userMessageItemId } : {}),
     // Per-turn context reaches the launch only; the row and title above never see it.
     ...(command.clientContext ? { clientContext: command.clientContext } : {}),

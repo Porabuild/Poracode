@@ -4,7 +4,8 @@ import type { UsageSnapshot, UsageWindow, UsageRingGroup } from "@poracode/agent
 export type { UsageRingGroup } from "@poracode/agents-usage/types";
 import { baseAgentKind, agentProfileKind, type AgentInstanceConfigMap } from "@/shared/contracts";
 import type { RemoteAgentStatuses } from "@/shared/remote";
-import { USAGE_PROFILE_SUPPORT } from "./usageProfileRegistry";
+import { describeUsageAccount, usageProfileSupportForDriver } from "./usageProfileRegistry";
+import type { UsageAccountTarget } from "./usageProfileTypes";
 import { i18n } from "@/renderer/i18n/i18n";
 import { getProviderManifest } from "./providerManifest";
 export { isClaudeUsageProvider } from "./claude/usageProfileSupport";
@@ -59,7 +60,6 @@ const USAGE_PROVIDER_BY_ID = new Map(
 const RENDERER_META: Record<string, Omit<UsageProvider, "id" | "label">> = {
   copilot: { supportsBrowserLogin: true },
   factory: { supportsBrowserLogin: true },
-  grok: { supportsBrowserLogin: true },
   opencode: { supportsBrowserLogin: true },
   muse: { supportsBrowserLogin: true },
   qwen: { supportsBrowserLogin: true },
@@ -70,9 +70,7 @@ const STATIC_USAGE_PROVIDERS: ReadonlyArray<UsageProvider> = USAGE_PROVIDER_DESC
   (d) => ({
     id: d.id,
     label: d.label,
-    ...(d.rings ? { rings: d.rings } : {}),
-    ...(d.ringGroups ? { ringGroups: d.ringGroups } : {}),
-    ...RENDERER_META[d.id],
+    ...rendererMeta(d.id),
   }),
 );
 
@@ -86,20 +84,63 @@ function rendererMeta(providerId: string): Omit<UsageProvider, "id" | "label"> |
     ...(descriptor?.rings ? { rings: descriptor.rings } : {}),
     ...(descriptor?.ringGroups ? { ringGroups: descriptor.ringGroups } : {}),
     ...ui,
+    ...(usageProfileSupportForDriver(base)?.supportsBrowserLogin
+      ? { supportsBrowserLogin: true }
+      : {}),
   };
+}
+
+export type UsageAccountInventory = Readonly<Record<string, boolean>>;
+
+export function usageAccountInventory(snapshots: readonly UsageSnapshot[]): UsageAccountInventory {
+  return Object.fromEntries(
+    snapshots
+      .filter((snapshot) => describeUsageAccount(snapshot.providerId)?.profileScope)
+      .map((snapshot) => [snapshot.providerId, snapshot.status !== "unsupported"]),
+  );
 }
 
 function profileUsageProviders(
   agentInstances: AgentInstanceConfigMap | undefined,
+  inventory?: UsageAccountInventory,
 ): UsageProvider[] {
-  if (!agentInstances) return [];
+  const configured = agentInstances ?? {};
   const profiles: UsageProvider[] = [];
-  const supportByDriver = new Map(
-    USAGE_PROFILE_SUPPORT.map((support) => [support.driver, support]),
-  );
-  for (const instance of Object.values(agentInstances)) {
+  const scopedProfiles = new Set<string>();
+  for (const [id, supported] of Object.entries(inventory ?? {})) {
+    if (!supported) continue;
+    const account = describeUsageAccount(id);
+    const scope = account?.profileScope;
+    if (!account || !scope?.scoped) continue;
+    const instance = configured[scope.instanceId];
+    if (instance?.enabled === false) continue;
+    const support = usageProfileSupportForDriver(baseAgentKind(account.groupId));
+    const ownerLabel =
+      (instance && instance.driver === support?.driver
+        ? support.primaryLabel?.(instance)
+        : undefined) ?? scope.fallbackLabel;
+    scopedProfiles.add(account.groupId);
+    profiles.push({
+      id,
+      label: account.accountLabel?.(ownerLabel) ?? ownerLabel,
+      ...rendererMeta(id),
+    });
+  }
+  for (const instance of Object.values(configured)) {
     if (instance.enabled === false) continue;
-    const support = supportByDriver.get(instance.driver);
+    const support = usageProfileSupportForDriver(instance.driver);
+    const profileKind = agentProfileKind(instance.driver, instance.id);
+    if (
+      support?.primaryLabel &&
+      !scopedProfiles.has(profileKind) &&
+      inventory?.[profileKind] !== false
+    ) {
+      profiles.push({
+        id: profileKind,
+        label: support.primaryLabel(instance),
+        ...rendererMeta(instance.driver),
+      });
+    }
     if (!support || !support.accepts(instance)) {
       try {
         const label = getProviderManifest(instance.driver)?.profileUsageLabel?.(instance);
@@ -117,14 +158,12 @@ function profileUsageProviders(
     }
     const profile = instance.displayName ?? instance.id;
     const provider = support.labelPrefix;
-    const id = support.providerId
-      ? support.providerId(instance, agentInstances)
-      : agentProfileKind(instance.driver, instance.id);
+    const id = support.providerId ? support.providerId(instance, configured) : profileKind;
     if (!id) continue;
     profiles.push({
       id,
-      label: i18n._(msg`${provider} ${profile}`),
-      ...rendererMeta(instance.driver),
+      label: support.label?.(instance) ?? i18n._(msg`${provider} ${profile}`),
+      ...rendererMeta(id),
     });
   }
   profiles.sort((a, b) => a.label.localeCompare(b.label));
@@ -133,8 +172,9 @@ function profileUsageProviders(
 
 export function usageProvidersForAgentInstances(
   agentInstances: AgentInstanceConfigMap | undefined,
+  inventory?: UsageAccountInventory,
 ): UsageProvider[] {
-  const profiles = profileUsageProviders(agentInstances);
+  const profiles = profileUsageProviders(agentInstances, inventory);
   if (profiles.length === 0) {
     return [...STATIC_USAGE_PROVIDERS];
   }
@@ -157,13 +197,23 @@ export function usageProviderIdForAgent(
   agentKind: string,
   instanceId: string | undefined,
   instances: AgentInstanceConfigMap | undefined,
+  runtimeVariant?: string,
+  environment?: UsageAccountTarget["environment"],
+  providerSessionId?: string,
 ): string {
   const driver = baseAgentKind(agentKind);
   const id = instanceId ?? (driver !== agentKind ? agentKind.slice(driver.length + 1) : undefined);
+  const support = usageProfileSupportForDriver(driver);
+  const target = support?.resolveThreadAccount?.({
+    instanceId: id,
+    runtimeVariant,
+    providerSessionId,
+    environment,
+  });
+  if (target !== undefined) return target;
   if (!id) return getProviderManifest(driver)?.usageProviderId ?? agentKind;
   const candidate = agentProfileKind(driver, id);
   const instance = instances?.[id];
-  const support = USAGE_PROFILE_SUPPORT.find((entry) => entry.driver === driver);
   if (!instance || instance.driver !== driver || !support?.providerId) return candidate;
   return support.providerId(instance, instances!) ?? candidate;
 }
@@ -243,11 +293,28 @@ export function resolveHostUsageProviders(
     return index < 0 ? providerOrder.length : index;
   };
   return snapshots
-    .map((snapshot) => ({
-      id: snapshot.providerId,
-      label: labels.get(snapshot.providerId) ?? snapshot.providerId,
-    }))
+    .flatMap((snapshot) => {
+      const id = snapshot.providerId;
+      const account = describeUsageAccount(id);
+      if (snapshot.status === "unsupported" && account?.profileScope) return [];
+      const ownerLabel = account && labels.get(account.groupId);
+      const label = labels.get(id) ?? account?.accountLabel?.(ownerLabel) ?? id;
+      return [{ id, label }];
+    })
     .sort((a, b) => rank(a.id) - rank(b.id));
+}
+
+export function usageProviderTrackingIds(providerId: string): readonly string[] {
+  const account = describeUsageAccount(providerId);
+  return account?.profileScope?.scoped ? [providerId, account.groupId] : [providerId];
+}
+
+export function usageProviderMatchesAccount(providerId: string, selectedId: string): boolean {
+  return providerId === selectedId || describeUsageAccount(providerId)?.groupId === selectedId;
+}
+
+export function isScopedUsageProvider(providerId: string): boolean {
+  return describeUsageAccount(providerId)?.profileScope?.scoped === true;
 }
 
 /**
@@ -259,9 +326,10 @@ export function resolveDisplayedProviders(
   providerOrder: readonly string[],
   disabledProviders: readonly string[],
   agentInstances?: AgentInstanceConfigMap,
+  inventory?: UsageAccountInventory,
 ): UsageProvider[] {
-  const enabled = usageProvidersForAgentInstances(agentInstances).filter(
-    (p) => !disabledProviders.includes(p.id),
+  const enabled = usageProvidersForAgentInstances(agentInstances, inventory).filter(
+    (p) => !usageProviderTrackingIds(p.id).some((id) => disabledProviders.includes(id)),
   );
   const byId = new Map(enabled.map((p) => [p.id, p]));
   const ordered: UsageProvider[] = [];
@@ -280,6 +348,30 @@ export function resolveDisplayedProviders(
     }
   }
   return ordered;
+}
+
+/** Join collector cards that represent independently authenticated runtimes of one agent. */
+export function groupUsageProviders<T extends Pick<UsageProvider, "id" | "label">>(
+  providers: readonly T[],
+): { id: string; label: string; runtimes: T[] }[] {
+  const groups = new Map<string, { id: string; label: string; runtimes: T[] }>();
+  for (const provider of providers) {
+    const account = describeUsageAccount(provider.id);
+    const id = account?.groupId ?? provider.id;
+    const label = account?.groupLabel?.(provider.label) ?? provider.label;
+    const group = groups.get(id);
+    if (group) {
+      if (!account?.secondary) group.label = label;
+      group.runtimes.push(provider);
+    } else {
+      groups.set(id, { id, label, runtimes: [provider] });
+    }
+  }
+  return [...groups.values()];
+}
+
+export function usageRuntimeLabel(providerId: string): string {
+  return describeUsageAccount(providerId)?.runtimeLabel ?? providerId;
 }
 
 /** Pull a contextually selected provider into a separate current-provider section. */

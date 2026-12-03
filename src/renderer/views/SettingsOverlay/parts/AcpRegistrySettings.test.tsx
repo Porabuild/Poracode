@@ -1,3 +1,4 @@
+import { CURSOR_SDK_INSTALL_SPEC } from "@/shared/agents/cursorSdkPackage";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -167,7 +168,7 @@ describe("native ACP registry aliases", () => {
     expect(REGISTRY_AGENT_FAMILY_KIND).toEqual({
       "claude-acp": "claude",
       "codex-acp": "codex",
-      cursor: "cursor",
+      cursor: "grok",
       "factory-droid": "factory",
       gemini: "gemini",
       "github-copilot": "copilot",
@@ -187,11 +188,11 @@ describe("native ACP registry aliases", () => {
 
     expect([...APP_SUPPORTED_ACP_AGENT_IDS].toSorted()).toEqual(aliasesWithNativeSupport);
     expect([...APP_SUPPORTED_ACP_AGENT_IDS].toSorted()).toEqual([
-      "cursor",
       "factory-droid",
       "gemini",
       "github-copilot",
       "github-copilot-cli",
+      "grok-build",
       "qoder",
     ]);
     expect(
@@ -233,26 +234,17 @@ function makeStatus(kind: AgentStatus["kind"], input: Partial<AgentStatus> = {})
   };
 }
 
-function makeCursorStatus(input: {
-  acpInstalled: boolean;
+function makeGrokSdkStatus(input: {
   sdkInstalled: boolean;
-  acpVersion?: string;
   sdkVersion?: string;
   sdkInstallationSource?: string;
 }): AgentStatus {
-  return makeStatus("cursor", {
-    label: "Cursor",
-    ...(input.acpVersion ? { version: input.acpVersion } : {}),
+  return makeStatus("grok", {
+    label: "Grok Build",
+    installed: input.sdkInstalled,
+    ...(input.sdkVersion ? { version: input.sdkVersion } : {}),
     envKind: "posix",
     runtimeVariants: {
-      acp: {
-        presentationMode: "gui",
-        installed: input.acpInstalled,
-        ...(input.acpVersion ? { version: input.acpVersion } : {}),
-        authState: "authenticated",
-        authUsesProviderLogin: true,
-        capabilities: baseCapabilities,
-      },
       sdk: {
         presentationMode: "gui",
         installed: input.sdkInstalled,
@@ -476,6 +468,27 @@ describe("AcpRegistrySettings", () => {
     expect(screen.queryByRole("button", { name: "Show advanced ACP" })).toBeNull();
   });
 
+  it("keeps a restored Cursor ACP registration out of the registry", async () => {
+    settingsState.acpRegistryInstalledAgents = {
+      cursor: installedRecord({
+        id: "cursor",
+        name: "Cursor",
+        version: "0.0.1",
+        adapterKind: "acp-generic:cursor",
+      }),
+    };
+    statusesState.agentStatuses = [makeStatus("acp-generic:cursor", { label: "Cursor" })];
+
+    render(<AcpRegistrySettings />);
+
+    expect(
+      await screen.findByText("Run Grok Build in a terminal or use ACP for chat."),
+    ).toBeVisible();
+    expect(screen.queryByText("Cursor through ACP")).not.toBeInTheDocument();
+    expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
+    expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
+  });
+
   it("opens native install commands in the terminal", async () => {
     render(<AcpRegistrySettings />);
 
@@ -496,30 +509,34 @@ describe("AcpRegistrySettings", () => {
     });
   });
 
-  it("offers Cursor ACP, SDK, or both as distinct installation choices", async () => {
+  it("offers both installers on the single Grok Build tile and runs the chosen SDK installer", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
-      .closest('[data-slot="card"]');
-    expect(cursorCard).toBeTruthy();
+    const card = (
+      await screen.findByText("Run Grok Build in a terminal or use ACP for chat.")
+    ).closest<HTMLElement>('[data-slot="card"]')!;
+    fireEvent.click(within(card).getByRole("button", { name: "Install" }));
+    expect(await screen.findByRole("menuitem", { name: "Install CLI / ACP" })).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Install Grok Build SDK" }));
 
-    fireEvent.click(within(cursorCard as HTMLElement).getByRole("button", { name: "Install" }));
-
-    expect(
-      await screen.findByRole("menuitem", { name: "Install Cursor Agent (ACP)" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Install Cursor SDK" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Install ACP + SDK" })).toBeInTheDocument();
+    const install = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
+      | { command: (project: Project) => string }
+      | undefined;
+    const command = install?.command(
+      makeProject({
+        id: "project",
+        name: "Project",
+        location: { kind: "posix", path: "/repo" },
+      }),
+    );
+    expect(command).toContain(`npm install -g '${CURSOR_SDK_INSTALL_SPEC}'`);
+    expect(command).not.toContain("curl");
   });
 
-  it("shows independent Cursor runtime versions and updates a managed SDK", async () => {
+  it("shows the SDK version and updates its managed package", async () => {
     statusesState.agentStatuses = [
-      makeCursorStatus({
-        acpInstalled: true,
+      makeGrokSdkStatus({
         sdkInstalled: true,
-        acpVersion: "2026.07.23",
         sdkVersion: "1.0.31",
         sdkInstallationSource: "global-npm",
       }),
@@ -529,10 +546,9 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(cursorCard).toBeTruthy();
-    expect(within(cursorCard as HTMLElement).getByText(/ACP v2026\.07\.23/u)).toBeInTheDocument();
     expect(
       within(cursorCard as HTMLElement).getByText(/SDK v1\.0\.31 \(global npm\)/u),
     ).toBeInTheDocument();
@@ -543,7 +559,7 @@ describe("AcpRegistrySettings", () => {
     await waitFor(() =>
       expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          label: "Update Cursor SDK",
+          label: "Update Grok Build SDK",
           command: expect.any(Function),
           onCommandComplete: expect.any(Function),
         }),
@@ -563,12 +579,10 @@ describe("AcpRegistrySettings", () => {
     ).toContain("npm install -g '@cursor/sdk@1.0.40'");
   });
 
-  it("reports a Cursor SDK background update failure when the command exits non-zero", async () => {
+  it("reports a Grok Build SDK background update failure when the command exits non-zero", async () => {
     statusesState.agentStatuses = [
-      makeCursorStatus({
-        acpInstalled: true,
+      makeGrokSdkStatus({
         sdkInstalled: true,
-        acpVersion: "2026.07.23",
         sdkVersion: "1.0.31",
         sdkInstallationSource: "global-npm",
       }),
@@ -579,7 +593,7 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     fireEvent.click(within(cursorCard as HTMLElement).getByRole("button", { name: "Update SDK" }));
 
@@ -589,15 +603,13 @@ describe("AcpRegistrySettings", () => {
       | undefined;
     await act(async () => updateInput?.onCommandComplete(1));
 
-    expect(await screen.findByText("Unable to update Cursor.")).toBeInTheDocument();
+    expect(await screen.findByText("Unable to update Grok Build SDK.")).toBeInTheDocument();
   });
 
   it("shows externally managed SDK versions without a misleading update action", async () => {
     statusesState.agentStatuses = [
-      makeCursorStatus({
-        acpInstalled: true,
+      makeGrokSdkStatus({
         sdkInstalled: true,
-        acpVersion: "2026.07.23",
         sdkVersion: "1.0.31",
         sdkInstallationSource: "project",
       }),
@@ -607,7 +619,7 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(cursorCard).toBeTruthy();
     expect(
@@ -1029,7 +1041,6 @@ describe("AcpRegistrySettings", () => {
     await screen.findByRole("heading", { name: "Agent Registry" });
 
     const cases = [
-      { pattern: /First-class Cursor integration/u, label: "Cursor" },
       { pattern: /First-class Factory Droid integration/u, label: "Factory Droid" },
       { pattern: /First-class Gemini CLI integration/u, label: "Gemini" },
       { pattern: /First-class GitHub Copilot CLI integration/u, label: "GitHub Copilot" },
@@ -1040,11 +1051,6 @@ describe("AcpRegistrySettings", () => {
       expect(card).toBeTruthy();
 
       fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Install" }));
-      if (expected.label === "Cursor") {
-        fireEvent.click(
-          await screen.findByRole("menuitem", { name: "Install Cursor Agent (ACP)" }),
-        );
-      }
 
       await waitFor(() => {
         expect(runAgentInstallCommandMock).toHaveBeenLastCalledWith(
@@ -1056,7 +1062,7 @@ describe("AcpRegistrySettings", () => {
     }
   });
 
-  it("offers Grok Build as a native Windows install", async () => {
+  it("offers Grok Build CLI as a native Windows install", async () => {
     bridge.platform = "win32";
     const windowsProject = makeProject({
       id: "windows-project",
@@ -1068,13 +1074,15 @@ describe("AcpRegistrySettings", () => {
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
-    const grokCard = (await screen.findByText(/First-class Grok Build CLI integration/u)).closest(
-      '[data-slot="card"]',
-    );
+    const grokCard = (
+      await screen.findByText(/Run Grok Build in a terminal or use ACP for chat/u)
+    ).closest('[data-slot="card"]');
     expect(grokCard).toBeTruthy();
     expect(within(grokCard as HTMLElement).queryByText(/Windows is not supported/u)).toBeNull();
 
     fireEvent.click(within(grokCard as HTMLElement).getByRole("button", { name: "Install" }));
+
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Install CLI / ACP" }));
 
     await waitFor(() => {
       expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
@@ -1087,7 +1095,7 @@ describe("AcpRegistrySettings", () => {
       | { command: (project: Project) => string }
       | undefined;
     const command = installInput?.command(windowsProject);
-    expect(command).toContain("irm https://x.ai/cli/install.ps1 | iex");
+    expect(command).toContain("irm https://grok.com/product/build/install.ps1 | iex");
   });
 
   it("runs Muse's native Windows install through the PowerShell installer", async () => {
@@ -1155,8 +1163,13 @@ describe("AcpRegistrySettings", () => {
     expect(entries.get("antigravity")?.installCommand(wslProject)).toContain(
       "curl -fsSL https://antigravity.google/cli/install.sh -o",
     );
+    expect(entries.get("grok")?.docsUrl).toBe("https://grok.com/product/build");
+    expect(entries.has("cursor")).toBe(false);
+    expect(entries.get("grok")?.installCommand(macProject)).toContain(
+      "curl -fsSL https://grok.com/product/build/install.sh | bash",
+    );
     expect(entries.get("grok")?.installCommand(wslProject)).toContain(
-      "curl -fsSL https://x.ai/cli/install.sh | bash",
+      "curl -fsSL https://grok.com/product/build/install.sh | bash",
     );
     expect(entries.get("muse")?.installCommand(wslProject)).toContain(
       "curl -fsSL https://dev.meta.ai/install.sh | bash",
@@ -1164,9 +1177,12 @@ describe("AcpRegistrySettings", () => {
     expect(entries.get("factory")?.installCommand(wslProject)).toContain(
       "curl -fsSL https://app.factory.ai/cli | sh",
     );
-    expect(entries.get("cursor")?.installCommand(wslProject)).toContain(
-      "curl https://cursor.com/install -fsS | bash",
-    );
+    expect(
+      entries
+        .get("grok")
+        ?.runtimeSlots?.runtimes.find(({ id }) => id === "sdk")
+        ?.installCommand?.(wslProject),
+    ).toContain(`npm install -g '${CURSOR_SDK_INSTALL_SPEC}'`);
     expect(entries.get("gemini")?.installCommand(wslProject)).toContain(
       "npm install -g @google/gemini-cli",
     );
@@ -1219,14 +1235,17 @@ describe("AcpRegistrySettings", () => {
       });
 
       expect(entries.get("grok")?.installCommand(windowsProject)).toContain(
-        "irm https://x.ai/cli/install.ps1 | iex",
+        "irm https://grok.com/product/build/install.ps1 | iex",
       );
       expect(entries.get("factory")?.installCommand(windowsProject)).toContain(
         "irm https://app.factory.ai/cli/windows | iex",
       );
-      expect(entries.get("cursor")?.installCommand(windowsProject)).toContain(
-        "https://cursor.com/install?win32=true",
-      );
+      expect(
+        entries
+          .get("grok")
+          ?.runtimeSlots?.runtimes.find(({ id }) => id === "sdk")
+          ?.installCommand?.(windowsProject),
+      ).toContain(`npm install -g '${CURSOR_SDK_INSTALL_SPEC}'`);
       expect(entries.get("gemini")?.installCommand(windowsProject)).toContain(
         "npm install -g @google/gemini-cli",
       );
@@ -1409,24 +1428,17 @@ describe("AcpRegistrySettings", () => {
 
   it("shows WSL detection for app-supported native providers", async () => {
     statusesState.agentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
-        envKind: "windows",
-      }),
+      { ...makeGrokSdkStatus({ sdkInstalled: true }), envKind: "windows" },
     ];
     statusesState.wslAgentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor WSL",
-        envKind: "wsl",
-        envDistro: "Ubuntu",
-      }),
+      { ...makeGrokSdkStatus({ sdkInstalled: true }), envKind: "wsl", envDistro: "Ubuntu" },
     ];
 
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(cursorCard).toBeTruthy();
     expect(within(cursorCard as HTMLElement).getByText("Detected")).toBeInTheDocument();
@@ -1434,7 +1446,7 @@ describe("AcpRegistrySettings", () => {
 
     selectMachine("local/wsl:Ubuntu");
     const wslCursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(wslCursorCard).toBeTruthy();
     expect(within(wslCursorCard as HTMLElement).getByText("Detected")).toBeInTheDocument();
@@ -1507,7 +1519,7 @@ describe("AcpRegistrySettings", () => {
   it("preserves a native provider's terminal-login preference", async () => {
     statusesState.agentStatuses = [
       makeStatus("grok", {
-        label: "Grok",
+        label: "Grok Build",
         authState: "missing",
         authMethods: [{ id: "agent-auth", name: "Agent auth", type: "agent" }],
         loginCommand: "grok login --device-auth",
@@ -1519,7 +1531,7 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const grokCard = screen
-      .getByText(/First-class Grok Build CLI integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(grokCard).toBeTruthy();
 
@@ -1527,7 +1539,7 @@ describe("AcpRegistrySettings", () => {
 
     expect(runAgentLoginCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        label: "Grok",
+        label: "Grok Build",
         command: "grok login --device-auth",
       }),
     );

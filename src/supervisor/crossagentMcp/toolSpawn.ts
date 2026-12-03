@@ -1,7 +1,13 @@
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import { normalizeCrossagentTags } from "@/shared/crossagentRanking";
 import { MAX_CONCURRENT_CHILDREN_PER_PARENT } from "./SubagentRunManager";
 import { errorResult, runToolResult, parseOutputMode, parseWaitTimeoutMs } from "./toolResult";
-import { parseSpawnRequest, parseSpawnRequests, parseResultMode } from "./toolRequests";
+import {
+  parseSpawnRequest,
+  parseSpawnRequests,
+  parseResultMode,
+  readRuntimeVariant,
+} from "./toolRequests";
 import { resolveCrewRoleSpawn } from "./crewRoles";
 import type {
   McpToolResult,
@@ -10,6 +16,7 @@ import type {
   ExplicitSpawnAgentSelection,
   SpawnAgentSelection,
 } from "./types";
+import { spawnableRuntime } from "./types";
 import type { SubagentToolContext } from "./toolRegistry";
 import type { DispatchSelectionProvenance } from "./dispatchTrace";
 
@@ -26,8 +33,15 @@ export function resolveSelectionArgs(
   args: Record<string, unknown>,
   agents: readonly SpawnableAgent[],
 ): ResolvedSelectionArgs {
-  const requestedProvider =
+  const rawProvider =
     typeof args.provider === "string" && args.provider.length > 0 ? args.provider : undefined;
+  const rawVariant = readRuntimeVariant(args.runtimeVariant);
+  const normalized = normalizeProviderRuntimeSelection({
+    agentKind: rawProvider ?? "",
+    config: { runtimeVariant: rawVariant },
+  });
+  const requestedProvider = normalized.agentKind || undefined;
+  const requestedVariant = normalized.config.runtimeVariant;
   const requestedModel =
     typeof args.model === "string" && args.model.length > 0 ? args.model : undefined;
   const requestedReasoning =
@@ -43,24 +57,30 @@ export function resolveSelectionArgs(
   const eligibleAgents = agents.flatMap((candidate) => {
     if (requestedProvider && candidate.provider.value !== requestedProvider) return [];
     const preference = candidate.preference;
+    const runtimeVariant =
+      requestedVariant ?? preference?.override?.runtimeVariant ?? candidate.defaultRuntimeVariant;
+    const surface = spawnableRuntime(candidate, runtimeVariant);
+    if (!surface) return [];
+    const usePreference =
+      runtimeVariant === (preference?.override?.runtimeVariant ?? candidate.defaultRuntimeVariant);
     const modelIds = requestedModel
       ? [requestedModel]
       : [
           ...new Set([
-            ...(preference?.model ? [preference.model] : []),
-            candidate.defaultModel,
-            ...candidate.models.map((model) => model.value),
+            ...(usePreference && preference?.model ? [preference.model] : []),
+            surface.defaultModel,
+            ...surface.models.map((model) => model.value),
           ]),
         ];
     const model = modelIds
-      .map((modelId) => candidate.models.find((option) => option.value === modelId))
+      .map((modelId) => surface.models.find((option) => option.value === modelId))
       .find(
         (option) =>
           option !== undefined &&
           (!requestedReasoning || option.reasoning.values.includes(requestedReasoning)) &&
           (requestedFast !== true || option.fast?.available === true),
       );
-    return model ? [{ agent: candidate, model }] : [];
+    return model ? [{ agent: candidate, model, runtimeVariant, usePreference }] : [];
   });
   const selected = eligibleAgents[0];
   if (!selected) {
@@ -71,7 +91,7 @@ export function resolveSelectionArgs(
     }
     throw new Error("No available Crossagents provider supports the requested selection");
   }
-  const { agent, model: modelOption } = selected;
+  const { agent, model: modelOption, runtimeVariant, usePreference } = selected;
   const provider = agent.provider.value;
 
   const preferred = agent.preference ?? {
@@ -84,7 +104,7 @@ export function resolveSelectionArgs(
     learnedTags: [],
   };
   const model = modelOption.value;
-  const usePreferredDetails = preferred.model === model;
+  const usePreferredDetails = usePreference && preferred.model === model;
   const reasoning =
     requestedReasoning ??
     (usePreferredDetails ? preferred.reasoning : undefined) ??
@@ -96,12 +116,14 @@ export function resolveSelectionArgs(
   const primaryFromOverride =
     override !== undefined &&
     override.agentKind === provider &&
+    (override.runtimeVariant ?? agent.defaultRuntimeVariant) === runtimeVariant &&
     (override.modelId === undefined || override.modelId === model) &&
     (override.effort === undefined || override.effort === reasoning) &&
     (override.fast === undefined || override.fast === fast);
   const inheritedFallbacks = primaryFromOverride
     ? override.fallbacks?.map((fallback) => ({
         agent: fallback.agentKind,
+        ...(fallback.runtimeVariant ? { runtimeVariant: fallback.runtimeVariant } : {}),
         ...(fallback.modelId ? { model: fallback.modelId } : {}),
         ...(fallback.effort ? { effort: fallback.effort } : {}),
         ...(typeof fallback.fast === "boolean" ? { fast: fallback.fast } : {}),
@@ -111,7 +133,10 @@ export function resolveSelectionArgs(
 
   return {
     provenance: {
-      source: Object.values(explicitFields).some(Boolean) ? "explicit" : preferred.source,
+      source:
+        requestedVariant || Object.values(explicitFields).some(Boolean)
+          ? "explicit"
+          : preferred.source,
       rankSource: preferred.source,
       explicitFields,
       matchedTags: [...(preferred.matchedTags ?? [])],
@@ -122,6 +147,7 @@ export function resolveSelectionArgs(
     args: {
       ...args,
       provider,
+      ...(runtimeVariant ? { runtimeVariant } : {}),
       model,
       ...(reasoning ? { reasoning } : {}),
       fast,
@@ -171,6 +197,7 @@ export async function spawnAgent(
       ...(args.result_mode !== undefined ? { result_mode: args.result_mode } : {}),
       ...(typeof args.provider === "string" ? { provider: args.provider } : {}),
       ...(typeof args.model === "string" ? { model: args.model } : {}),
+      ...(args.runtimeVariant !== undefined ? { runtimeVariant: args.runtimeVariant } : {}),
       ...(typeof args.reasoning === "string" ? { reasoning: args.reasoning } : {}),
       ...(typeof args.fast === "boolean" ? { fast: args.fast } : {}),
       ...(typeof args.role === "string" ? { role: args.role } : {}),

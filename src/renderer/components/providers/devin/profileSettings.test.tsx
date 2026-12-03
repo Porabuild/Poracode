@@ -1,3 +1,4 @@
+import { localProfileTransactionFixture } from "../settings/localAgentProfiles.testFixtures";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -98,6 +99,7 @@ vi.mock("@/renderer/bridge", () => ({
     refreshAgentStatuses: refreshAgentStatusesMock,
     getSharedSettings: getSharedSettingsMock,
     createProfile: createProfileMock,
+    ...localTransactions,
   }),
 }));
 
@@ -113,6 +115,9 @@ const settingsState = {
   agentInstances: {} as Record<string, AgentInstanceConfig>,
   setAgentInstance: vi.fn<(instance: AgentInstanceConfig) => void>(),
 };
+const localTransactions = localProfileTransactionFixture(() => ({
+  agentInstances: settingsState.agentInstances,
+}));
 const flushSharedSettingsMock = vi.hoisted(() =>
   vi.fn<(options?: { requireSuccess?: boolean }) => Promise<void>>(),
 );
@@ -122,6 +127,7 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => ({
     { getState: () => settingsState },
   ),
   flushSharedSettings: flushSharedSettingsMock,
+  waitForPendingSharedSettings: async () => {},
 }));
 
 import {
@@ -205,8 +211,12 @@ describe("DevinProfileProviderSettings", () => {
     settingsState.agentInstances = {};
     settingsState.setAgentInstance.mockReset().mockImplementation((instance) => {
       persisted[instance.id] = instance;
+      settingsState.agentInstances[instance.id] = instance;
     });
     flushSharedSettingsMock.mockReset().mockResolvedValue(undefined);
+    localTransactions.settingsTransactionMutate
+      .mockReset()
+      .mockImplementation(localTransactions.committed);
     refreshAgentStatusesMock.mockReset().mockResolvedValue();
     getSharedSettingsMock
       .mockReset()
@@ -355,11 +365,7 @@ describe("DevinProfileProviderSettings", () => {
         }),
       ),
     );
-    // The flush must demand success: a host-rejected write has to reject
-    // instead of resolving into fake saved state.
-    await waitFor(() =>
-      expect(flushSharedSettingsMock).toHaveBeenCalledWith({ requireSuccess: true }),
-    );
+    await waitFor(() => expect(localTransactions.settingsTransactionMutate).toHaveBeenCalled());
     // Success is reported only after the host confirmed the write and the
     // status refresh ran.
     await waitFor(() => expect(refreshAgentStatusesMock).toHaveBeenCalled());
@@ -396,12 +402,14 @@ describe("DevinProfileProviderSettings", () => {
     );
   });
 
-  it("rolls the candidate back when the required flush rejects with a host refusal", async () => {
+  it("keeps the previous projection when the host refuses the profile transaction", async () => {
     const stored = devinProfile({
       config: { format: 1, auth: { kind: "native-default" }, orgId: "org-old" },
     });
     settingsState.agentInstances = { work: stored };
-    flushSharedSettingsMock.mockRejectedValueOnce(new Error("profile.dependencyUnavailable"));
+    localTransactions.settingsTransactionMutate.mockRejectedValueOnce(
+      new Error("profile.dependencyUnavailable"),
+    );
     renderExpandedSettings(
       <DevinAgentSettingsPanel agentKind="devin:work" statuses={[]} wslDistros={[]} />,
     );
@@ -412,12 +420,8 @@ describe("DevinProfileProviderSettings", () => {
     await waitFor(() => expect(toastMock.danger).toHaveBeenCalled());
     expect(toastMock.success).not.toHaveBeenCalled();
     expect(refreshAgentStatusesMock).not.toHaveBeenCalled();
-    // The rollback write re-queues the stored instance best-effort.
-    expect(settingsState.setAgentInstance).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        config: { format: 1, auth: { kind: "native-default" }, orgId: "org-old" },
-      }),
-    );
+    expect(settingsState.setAgentInstance).not.toHaveBeenCalled();
+    expect(settingsState.agentInstances.work).toBe(stored);
   });
 
   it("blocks a login change that would strand profiles sharing this isolated login", () => {

@@ -49,10 +49,14 @@ internal fun HomeQuickComposeAttachmentChips(
 }
 
 @Composable
-internal fun HomeQuickComposeErrors(failed: Boolean, attachmentError: AttachmentUiError?) {
+internal fun HomeQuickComposeErrors(
+    failed: Boolean,
+    attachmentError: AttachmentUiError?,
+    launchError: Int = R.string.home_new_thread_failed,
+) {
     if (failed) {
         Text(
-            stringResource(R.string.home_new_thread_failed),
+            stringResource(launchError),
             color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodySmall,
         )

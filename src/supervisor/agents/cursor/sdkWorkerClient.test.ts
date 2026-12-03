@@ -169,8 +169,9 @@ describe("spawnCursorSdkWorker", () => {
   it("stages into WSL, uses the resolved in-distro Node, and keeps API keys off argv", async () => {
     const fixture = makeProtocolFixture();
     const calls: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = [];
-    const originalApiKey = process.env.CURSOR_API_KEY;
-    delete process.env.CURSOR_API_KEY;
+    vi.stubEnv("CURSOR_API_KEY", "windows-cursor-key");
+    vi.stubEnv("GROK_BUILD_API_KEY", "windows-grok-key");
+    vi.stubEnv("WSLENV", "PATH/p:CURSOR_API_KEY/u:grok_build_api_key/u:KEEP_SDK_TEST");
     const spawnProcess: CursorSdkWorkerSpawnProcess = (command, args, options) => {
       calls.push({ command, args, options });
       const child = spawn(process.execPath, [fixture.path], {
@@ -201,6 +202,7 @@ describe("spawnCursorSdkWorker", () => {
           configuredPath: "/home/user/sdk",
           env: {
             CURSOR_API_KEY: "must-not-appear-in-command",
+            GROK_BUILD_API_KEY: "grok-build-key-must-not-appear",
             PORACODE_SAFE_TEST_VALUE: "visible",
           },
         },
@@ -228,14 +230,18 @@ describe("spawnCursorSdkWorker", () => {
       expect(serializedArgv).toContain("/tmp/poracode-test/cursor-sdk/cursor-sdk-worker.mjs");
       expect(serializedArgv).toContain("PORACODE_SAFE_TEST_VALUE");
       expect(serializedArgv).not.toContain("must-not-appear-in-command");
+      expect(serializedArgv).not.toContain("grok-build-key-must-not-appear");
       expect(call!.options.env?.CURSOR_API_KEY).toBeUndefined();
+      expect(call!.options.env?.GROK_BUILD_API_KEY).toBeUndefined();
+      expect(call!.options.env?.WSLENV).toBe("PATH/p:KEEP_SDK_TEST");
+      expect(serializedArgv).not.toContain("windows-cursor-key");
+      expect(serializedArgv).not.toContain("windows-grok-key");
       expect(resolveNode).toHaveBeenCalledExactlyOnceWith("Ubuntu", {
         minimumVersion: "22.13.0",
       });
       await client.dispose();
     } finally {
-      if (originalApiKey === undefined) delete process.env.CURSOR_API_KEY;
-      else process.env.CURSOR_API_KEY = originalApiKey;
+      vi.unstubAllEnvs();
     }
   });
 
@@ -369,12 +375,12 @@ describe("spawnCursorSdkWorker", () => {
     });
 
     await expect(client.start({ message: "delayed" })).rejects.toThrow(
-      "Cursor SDK worker request start timed out after 40ms. The run may still start server-side",
+      "Grok Build SDK worker request start timed out after 40ms. The run may still start server-side",
     );
     expect(transportErrors).toHaveLength(1);
     expect(transportErrors[0]?.message).toContain("start timed out after 40ms");
     await expect(client.start({ message: "second" })).rejects.toThrow(
-      "Cursor SDK worker is not running.",
+      "Grok Build SDK worker is not running.",
     );
     await client.dispose();
   });
@@ -405,7 +411,7 @@ describe("spawnCursorSdkWorker", () => {
     const acknowledgement = client.steer("run", "pending").catch((error: unknown) => error);
     await client.dispose();
     await expect(acknowledgement).resolves.toMatchObject({
-      message: "Cursor SDK worker terminated.",
+      message: "Grok Build SDK worker terminated.",
     });
   });
 
@@ -446,7 +452,7 @@ describe("spawnCursorSdkWorker", () => {
       },
     });
     await expect(reloader.reload()).rejects.toThrow(
-      "Cursor SDK worker request reload timed out after 1s.",
+      "Grok Build SDK worker request reload timed out after 1s.",
     );
     await reloader.dispose();
   });
@@ -468,9 +474,9 @@ describe("spawnCursorSdkWorker", () => {
           local: { cwd: fixture.directory },
         },
       }),
-    ).rejects.toThrow("Cursor SDK worker request initialize timed out after 40ms.");
+    ).rejects.toThrow("Grok Build SDK worker request initialize timed out after 40ms.");
     expect(transportErrors).toHaveLength(1);
-    await expect(client.listModels()).rejects.toThrow("Cursor SDK worker is not running.");
+    await expect(client.listModels()).rejects.toThrow("Grok Build SDK worker is not running.");
     await client.dispose();
   });
 
@@ -491,11 +497,11 @@ describe("spawnCursorSdkWorker", () => {
     });
 
     await expect(client.reload()).rejects.toThrow(
-      "Cursor SDK worker request reload timed out after 40ms.",
+      "Grok Build SDK worker request reload timed out after 40ms.",
     );
     expect(transportErrors).toHaveLength(1);
     await expect(client.start({ message: "second" })).rejects.toThrow(
-      "Cursor SDK worker is not running.",
+      "Grok Build SDK worker is not running.",
     );
     await client.dispose();
   });

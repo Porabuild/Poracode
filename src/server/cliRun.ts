@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { join, resolve as resolvePath } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Readable, Writable } from "node:stream";
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import { HostControlUnsupportedOperationError } from "@/backend/ownership/hostControlClient";
 import { hostRunToolEventsCommandSchema, type HostAdminCommand } from "@/shared/hostAdminProtocol";
 import { terminalText } from "./cliPrompts";
@@ -13,8 +14,9 @@ import type { HostProjectSummary } from "@/shared/contracts/hostProjects";
 import {
   TUI_HOME_DIRECTORY,
   TUI_LAST_MODEL_FILE_NAME,
-  tuiLastModelSchema,
-  type TuiLastModel,
+  TUI_LAST_MODEL_VERSION,
+  tuiRuntimeLastModelSchema,
+  type TuiRuntimeLastModel,
 } from "@/shared/tuiBootstrap";
 import {
   HOST_RUN_BUFFER_BYTES,
@@ -61,12 +63,13 @@ export interface RunCliDefaultSelection {
     | { readonly kind: "directory"; readonly directory: string }
     | { readonly kind: "project"; readonly projectId: string; readonly wslDistro?: string };
   readonly provider: string;
+  readonly runtimeVariant?: string;
   readonly explicitModel?: string;
   readonly explicitEffort?: string;
   readonly approvalPolicy?: string;
   readonly sandboxMode?: string;
   readonly files?: string[];
-  readonly lastModel?: TuiLastModel;
+  readonly lastModel?: TuiRuntimeLastModel;
 }
 
 export function runCliNeedsDefaults(args: readonly string[], oneShot = false) {
@@ -86,7 +89,9 @@ export function runCliNeedsDefaults(args: readonly string[], oneShot = false) {
   );
 }
 
-export async function readTuiLastModel(profileNamespace: string) {
+export async function readTuiLastModel(
+  profileNamespace: string,
+): Promise<TuiRuntimeLastModel | undefined> {
   const path = join(profileNamespace, TUI_HOME_DIRECTORY, TUI_LAST_MODEL_FILE_NAME);
   let text: string;
   try {
@@ -101,8 +106,19 @@ export async function readTuiLastModel(profileNamespace: string) {
   } catch {
     return undefined;
   }
-  const parsed = tuiLastModelSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  const parsed = tuiRuntimeLastModelSchema.safeParse(value);
+  if (!parsed.success) return undefined;
+  const saved = parsed.data;
+  const normalized = normalizeProviderRuntimeSelection({
+    agentKind: saved.provider,
+    config: {
+      runtimeVariant: saved.version === TUI_LAST_MODEL_VERSION ? saved.runtimeVariant : undefined,
+    },
+  });
+  const runtimeVariant = normalized.config.runtimeVariant;
+  return runtimeVariant
+    ? { ...saved, version: TUI_LAST_MODEL_VERSION, provider: normalized.agentKind, runtimeVariant }
+    : saved;
 }
 
 export async function prepareRunCli(
@@ -132,6 +148,10 @@ export function resolveRunCliDefaults(
 ) {
   if (options.agentKind !== selection.provider)
     throw new Error("The owner returned options for a different provider.");
+  if (selection.runtimeVariant !== undefined && options.runtimeVariant !== selection.runtimeVariant)
+    throw new Error(
+      "The owner did not confirm the requested runtime. Update the owner and try again.",
+    );
   const saved = selection.lastModel;
   const savedModel = saved?.provider === selection.provider ? saved.model : undefined;
   const model = selection.explicitModel ?? savedModel ?? options.models[0]?.id;
@@ -239,6 +259,7 @@ function commandForDefaultRun(
     const command = {
       directory: selection.target.directory,
       agentKind: selection.provider,
+      ...(selection.runtimeVariant ? { runtimeVariant: selection.runtimeVariant } : {}),
       model: defaults.model,
       ...(defaults.effort !== undefined ? { effort: defaults.effort } : {}),
       ...(defaults.approvalPolicy !== undefined ? { approvalPolicy: defaults.approvalPolicy } : {}),
@@ -255,6 +276,7 @@ function commandForDefaultRun(
   const command = {
     projectId: selection.target.projectId,
     agentKind: selection.provider,
+    ...(selection.runtimeVariant ? { runtimeVariant: selection.runtimeVariant } : {}),
     model: defaults.model,
     ...(defaults.effort !== undefined ? { effort: defaults.effort } : {}),
     ...(defaults.approvalPolicy !== undefined ? { approvalPolicy: defaults.approvalPolicy } : {}),
@@ -275,7 +297,7 @@ export function parseRunCli(
   args: readonly string[],
   defaults: {
     readonly oneShot?: boolean;
-    readonly lastModel?: TuiLastModel;
+    readonly lastModel?: TuiRuntimeLastModel;
     readonly defaultDirectory?: string;
   } = {},
 ) {
@@ -371,7 +393,12 @@ export function parseRunCli(
   ) {
     if (defaults.oneShot && parsed.values["prompt-stdin"])
       throw new Error("--print requires a quoted PROMPT.");
-    const provider = parsed.values.provider ?? defaults.lastModel?.provider;
+    const saved = defaults.lastModel;
+    const provider = parsed.values.provider ?? saved?.provider;
+    const runtimeVariant =
+      saved?.version === TUI_LAST_MODEL_VERSION && saved.provider === provider
+        ? saved.runtimeVariant
+        : undefined;
     if (!provider)
       throw new Error(
         'No provider is selected. Open poracode tui or start poracode serve, then run "poracode providers list"; or specify --provider and --model explicitly.',
@@ -401,11 +428,13 @@ export function parseRunCli(
             action: "run-directory-options",
             directory,
             agentKind: provider,
+            ...(runtimeVariant ? { runtimeVariant } : {}),
           })
         : hostRunCommandSchema.parse({
             action: "run-options",
             projectId: parsed.values.project,
             agentKind: provider,
+            ...(runtimeVariant ? { runtimeVariant } : {}),
             ...(parsed.values.wsl !== undefined ? { wslDistro: parsed.values.wsl } : {}),
           });
     return {
@@ -425,6 +454,7 @@ export function parseRunCli(
                 ...(parsed.values.wsl !== undefined ? { wslDistro: parsed.values.wsl } : {}),
               },
         provider,
+        ...(runtimeVariant ? { runtimeVariant } : {}),
         ...(parsed.values.model !== undefined ? { explicitModel: parsed.values.model } : {}),
         ...(parsed.values.effort !== undefined ? { explicitEffort: parsed.values.effort } : {}),
         ...(parsed.values["approval-policy"] !== undefined

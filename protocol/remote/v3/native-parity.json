@@ -1615,7 +1615,7 @@
         "id": "mcp-settings-command",
         "scopes": ["projects:manage"],
         "batch": "settings-integrations",
-        "note": "iOS supports redaction-preserving global CRUD and host-owned global/project scope transfers. Android bindings are generated, but its native management UI and transport remain planned.",
+        "note": "iOS and Android use the existing redaction-preserving upsert, remove, and move commands. The generated compare-and-set-project command is used by renderer editors that retain the prior row.",
         "ios": {
           "wire": {
             "disposition": "implemented",
@@ -2358,6 +2358,32 @@
         }
       },
       {
+        "id": "thread-runtime-procedure",
+        "scopes": [],
+        "batch": "explicitly-desktop-only",
+        "note": "Versioned host procedure transport for browser and managed-loopback starts. Native clients use the dedicated launch routes.",
+        "ios": {
+          "wire": {
+            "disposition": "desktop-only",
+            "evidence": ["src/shared/remote/clientApiThreads.ts"]
+          },
+          "ui": {
+            "disposition": "desktop-only",
+            "evidence": ["src/shared/remote/clientApiThreads.ts"]
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "desktop-only",
+            "evidence": ["src/shared/remote/clientApiThreads.ts"]
+          },
+          "ui": {
+            "disposition": "desktop-only",
+            "evidence": ["src/shared/remote/clientApiThreads.ts"]
+          }
+        }
+      },
+      {
         "id": "procedure-call",
         "scopes": [],
         "batch": "bindings",
@@ -2752,6 +2778,38 @@
         "note": "B4 bounded catalog/history transport and older-turn paging UI are implemented on both iOS and Android. Large-catalog device qualification remains pending."
       },
       {
+        "id": "thread-runtime-start",
+        "scopes": ["session:operate"],
+        "batch": "thread-lifecycle",
+        "note": "Requires the live threadRuntimeSelection v1 advertisement; ordinary starts retain the legacy v15 route.",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Transport/Threads/ThreadLifecycleRemoteAPI.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Transport/Threads/ThreadLifecycleRemoteAPI.swift"],
+            "note": "Native transport is wired; independent device evidence is pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/threads/ThreadLifecycleRemoteApiClient.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/threads/ThreadLifecycleRemoteApiClient.kt"
+            ],
+            "note": "Native transport is wired; independent device evidence is pending."
+          }
+        }
+      },
+      {
         "id": "thread-start-existing",
         "scopes": ["session:operate"],
         "batch": "thread-lifecycle",
@@ -2919,6 +2977,38 @@
               "android/app/src/main/kotlin/com/poracode/app/ui/richchat/RichTimelineView.kt"
             ],
             "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
+          }
+        }
+      },
+      {
+        "id": "thread-runtime-command",
+        "scopes": ["session:operate"],
+        "batch": "thread-lifecycle",
+        "note": "Requires the live threadRuntimeSelection v1 advertisement; ordinary starts retain the legacy v15 route.",
+        "ios": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": ["ios/App/App/Transport/Threads/ThreadLifecycleRemoteAPI.swift"]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": ["ios/App/App/Transport/Threads/ThreadLifecycleRemoteAPI.swift"],
+            "note": "Native transport is wired; independent device evidence is pending."
+          }
+        },
+        "android": {
+          "wire": {
+            "disposition": "implemented",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/threads/ThreadLifecycleRemoteApiClient.kt"
+            ]
+          },
+          "ui": {
+            "disposition": "partial",
+            "evidence": [
+              "android/app/src/main/kotlin/com/poracode/app/transport/threads/ThreadLifecycleRemoteApiClient.kt"
+            ],
+            "note": "Native transport is wired; independent device evidence is pending."
           }
         }
       },
@@ -5866,7 +5956,7 @@
           "ui": {
             "disposition": "partial",
             "evidence": ["ios/App/App/Features/ProviderUI/HostParityServices.swift"],
-            "note": "Implemented on iOS; device qualification remains pending."
+            "note": "Implemented on iOS; this client sends native-default requests. Device qualification remains pending."
           }
         },
         "android": {
@@ -5881,7 +5971,7 @@
             "evidence": [
               "android/app/src/main/kotlin/com/poracode/app/ui/settings/HostParityManagementPanes.kt"
             ],
-            "note": "Implemented on Android; device qualification remains pending."
+            "note": "Implemented on Android; this client sends native-default requests. Device qualification remains pending."
           }
         }
       },

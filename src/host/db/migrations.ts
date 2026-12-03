@@ -28,6 +28,7 @@ import {
 } from "./runtimeInlineImagesSchema";
 import { writeLegacyMigrationItemStreams } from "./runtimeStreamLegacyMigration";
 import { migrateTerminalScrollbackChunks } from "./terminalScrollbackSchema";
+import { migrateGrokSdkRuntimeSelections } from "./grokRuntimeSelectionMigration";
 import {
   assertHistoryCacheRevisionSchema,
   createHistoryCacheRevisionSchema,
@@ -1459,6 +1460,12 @@ export const DATABASE_MIGRATIONS = [
     rollback: "rollback-compatible",
     migrate: (sqlite) =>
       addColumnIfMissing(sqlite, "thread_terminal_scrollback", "column_changes", "TEXT"),
+  },
+  {
+    version: 81,
+    name: "unify Grok Build runtime selections",
+    rollback: "forward-only",
+    migrate: migrateGrokSdkRuntimeSelections,
   },
 ] as const satisfies readonly DatabaseMigration[];
 

@@ -1,3 +1,5 @@
+import { defaultCrossagentRuntime } from "./availability";
+import { prepareWorkerTurn } from "./continuationPlan";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentKind, AgentStatus } from "@/shared/contracts";
 import type { AgentAdapter } from "@/supervisor/agents/base";
@@ -10,6 +12,8 @@ import {
   TOOLS,
 } from "./toolRegistry";
 import type { SubagentToolContext } from "./toolRegistry";
+import { resolveSelectionArgs } from "./toolSpawn";
+import { prepareSubagentRun } from "./spawnPlan";
 import type { SpawnableAgent } from "./types";
 
 function makeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
@@ -37,6 +41,118 @@ function makeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
 }
 
 describe("buildSpawnableAgents", () => {
+  it("advertises one profile and keeps same-model ACP and SDK choices distinct through launch", () => {
+    const kind = "grok:work";
+    const status = makeStatus({ kind, label: "Work" });
+    const caps = { ...status.capabilities, models: [{ id: "shared", label: "Shared" }] };
+    const installed = {
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+    } as const;
+    status.runtimeVariants = {
+      acp: { ...installed, presentationMode: "gui", capabilities: caps },
+      sdk: {
+        ...installed,
+        presentationMode: "gui",
+        capabilities: { ...caps, modelEfforts: { shared: ["high"] } },
+      },
+      cli: { ...installed, presentationMode: "terminal", capabilities: caps },
+    };
+    status.sessionRuntimeRouting = { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" };
+    const adapters = new Map<AgentKind, AgentAdapter>([
+      [
+        kind,
+        {
+          kind,
+          label: "Work",
+          capabilities: caps,
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
+      ],
+    ]);
+    const agents = buildSpawnableAgents(adapters, [status]);
+    expect(agents).toHaveLength(1);
+    expect(Object.keys(agents[0]!.runtimeVariants!)).toEqual(["acp", "sdk"]);
+    expect(
+      resolveSelectionArgs({ provider: "cursor:work", model: "shared", reasoning: "high" }, agents)
+        .args,
+    ).toMatchObject({
+      provider: kind,
+      model: "shared",
+      runtimeVariant: "sdk",
+      reasoning: "high",
+    });
+    expect(() =>
+      resolveSelectionArgs({ provider: kind, model: "shared", runtimeVariant: "cli" }, agents),
+    ).toThrow(/not currently available/);
+    const plan = prepareSubagentRun(
+      {
+        adapters,
+        getStatusCapabilities: (_kind, runtime) =>
+          runtime ? status.runtimeVariants?.[runtime]?.capabilities : undefined,
+      },
+      {
+        projectLocation: { kind: "windows", path: "C:/repo" },
+        config: { model: "lead" },
+      },
+      {
+        agent: kind,
+        model: "shared",
+        runtimeVariant: "sdk",
+        prompt: "Check the fixture",
+        fallbacks: [{ agent: kind, model: "shared", runtimeVariant: "acp" }],
+      },
+    );
+    expect(plan.attempts.map(({ config }) => [config.model, config.runtimeVariant])).toEqual([
+      ["shared", "sdk"],
+      ["shared", "acp"],
+    ]);
+    status.runtimeVariants.acp!.authState = "missing";
+    const mixedAuth = buildSpawnableAgents(adapters, [status]);
+    expect(mixedAuth[0]?.defaultRuntimeVariant).toBe("sdk");
+    expect(resolveSelectionArgs({ provider: kind, model: "shared" }, mixedAuth).args).toMatchObject(
+      {
+        provider: kind,
+        model: "shared",
+        runtimeVariant: "sdk",
+      },
+    );
+    expect(() =>
+      resolveSelectionArgs(
+        {
+          provider: kind,
+          model: "shared",
+          runtimeVariant: "acp",
+        },
+        mixedAuth,
+      ),
+    ).toThrow(/not currently available/);
+
+    const deps = {
+      adapters,
+      getDefaultRuntimeVariant: () => defaultCrossagentRuntime(status, "structured"),
+      getStatusCapabilities: (_kind: AgentKind, runtime?: string) => {
+        const variant = runtime ? status.runtimeVariants?.[runtime] : undefined;
+        return variant?.authState === "authenticated" ? variant.capabilities : null;
+      },
+    };
+    const parent = {
+      projectLocation: { kind: "windows" as const, path: "C:/repo" },
+      config: { model: "lead" },
+    };
+    expect(
+      prepareSubagentRun(deps, parent, {
+        agent: kind,
+        model: "shared",
+        prompt: "Check the fixture",
+      }).attempts[0]?.config.runtimeVariant,
+    ).toBe("sdk");
+    expect(() =>
+      prepareWorkerTurn(deps, parent, { plan, attemptIndex: 1 }, "Continue", false),
+    ).toThrow("Runtime acp is unavailable");
+  });
+
   it("attaches a tier to each model", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [

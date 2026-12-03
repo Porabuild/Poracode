@@ -22,6 +22,11 @@ same-agent GUI conversation. Use `pr_watch` for PR-watch configuration and
 `github_actions` for workflows and runs. Confirm with the user before enabling
 automated fixes or merging, or changing a workflow run.
 
+For a provider with named runtimes, use `list_installed_agents` with
+`includeComposerOptions: true` to see each runtime's models and auth state.
+Pass its key in `create_thread`'s `config.runtimeVariant` with the model ID
+and matching presentation.
+
 `create_thread` inherits the New thread page's plugin/MCP defaults. Override
 `browserMcp`, `crossagentMcp`, `chromeMcp`, `computerUse`, `mcpServerOverrides`,
 and `pluginOverrides` inside `config`. These choices are per thread and survive

@@ -35,7 +35,7 @@ const SOCIAL_IMAGE_HEIGHT = 630;
 
 export const SITE_TITLE = "Poracode - AI Coding Agent Desktop for Claude Code, Codex & Gemini";
 export const SITE_DESCRIPTION =
-  "Poracode is an open-source desktop app for running Claude Code, Codex, Gemini, Cursor, OpenCode, and ACP agents side by side with terminals, diffs, browser previews, worktrees, and PRs.";
+  "Poracode is an open-source desktop app for running Claude Code, Codex, Gemini, Grok Build, OpenCode, and ACP agents side by side with terminals, diffs, browser previews, worktrees, and PRs.";
 
 export const SEO_KEYWORDS = [
   "Poracode",
@@ -45,7 +45,7 @@ export const SEO_KEYWORDS = [
   "Claude Code desktop app",
   "Codex desktop app",
   "Gemini coding agent",
-  "Cursor agent",
+  "Grok Build agent",
   "OpenCode",
   "ACP Registry",
   "AI agent orchestrator",
@@ -214,7 +214,7 @@ export function createHomeJsonLd(release: ReleaseInfo, locale: Locale = DEFAULT_
       "@id": `${SITE_URL}/#organization`,
     },
     featureList: [
-      "Run Claude Code, Codex, Gemini, Cursor, OpenCode, and ACP agents",
+      "Run Claude Code, Codex, Gemini, Grok Build, OpenCode, and ACP agents",
       "Use terminal-native and structured chat workflows side by side",
       "Keep browser previews, Git diffs, branches, worktrees, and PRs in one workspace",
       "Let agents orchestrate the app through built-in MCP servers: threads, worktrees, Git, pull requests, MCP servers, skills, and settings",

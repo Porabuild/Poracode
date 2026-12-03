@@ -492,6 +492,53 @@ describe("ScheduleRunCoordinator", () => {
     await expect(settled).resolves.toMatchObject({ status: "succeeded" });
   });
 
+  it("uses the saved Grok SDK runtime for launch, permission defaults, and persistence", async () => {
+    const base = agentStatuses().windows[0]!;
+    const { coordinator, startThread, threads, sent } = makeHarness({
+      getAgentStatuses: async () =>
+        agentStatusesResponseSchema.parse({
+          fromCache: true,
+          wsl: [],
+          windows: [
+            {
+              ...base,
+              kind: "grok:work",
+              sessionRuntimeRouting: { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" },
+              runtimeVariants: {
+                sdk: {
+                  presentationMode: "gui",
+                  installed: true,
+                  authState: "authenticated",
+                  authUsesProviderLogin: false,
+                  capabilities: {
+                    approvalPolicies: [],
+                    bypassPermissions: { approvalPolicy: "sdk-bypass" },
+                  },
+                },
+              },
+            },
+          ],
+        }),
+    });
+    const config = { model: "shared", runtimeVariant: "sdk" };
+    const settled = coordinator.runScheduleAsThread({ ...task, agentKind: "grok:work", config });
+    await flush();
+
+    const expected = { ...config, approvalPolicy: "sdk-bypass" };
+    expect(startThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKind: "grok:work",
+        presentationMode: "gui",
+        config: expected,
+      }),
+    );
+    expect(threads.get("thread-1")?.config).toEqual(expected);
+    expect(sent[0]).toMatchObject({ kind: "start", config: expected });
+    coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
+    coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
+    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+  });
+
   it("falls back to the declared bypass posture when no options are advertised", async () => {
     const { coordinator, startThread } = makeHarness({
       getAgentStatuses: async () =>

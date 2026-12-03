@@ -53,6 +53,7 @@ export function buildEnvironmentDescriptor(input: {
       ...(input.threadForks ? { threadForks: { versions: [1] } } : {}),
       ...(input.environmentManagement ? { sshEnvironments: { versions: [1] } } : {}),
       sessionImport: { versions: [1] },
+      threadRuntimeSelection: { versions: [1] },
       terminalCursorSync: {
         versions: [1],
       },

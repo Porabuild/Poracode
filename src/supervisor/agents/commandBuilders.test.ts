@@ -66,7 +66,6 @@ import { createCopilotAdapter } from "./copilot";
 import { buildCodexAppServerCommand, createCodexAdapter } from "./codex";
 import { primeCodexAgentsConfigSupport } from "./codex/agentsConfigSupport";
 import { buildCodexArgvFor, primeCodexGoalsSupport } from "./codex/argv";
-import { createCursorAdapter } from "./cursor";
 import { createGrokAdapter } from "./grok";
 
 /**
@@ -623,6 +622,7 @@ describe("agent command builders", () => {
       command: "grok",
       args: ["--no-auto-update", "-p", "Summarize this diff", "-m", "grok-4.5", "--always-approve"],
       stdin: "",
+      env: { CURSOR_API_KEY: "", GROK_BUILD_API_KEY: "", CURSOR_AUTH_TOKEN: "" },
     });
   });
 
@@ -713,6 +713,7 @@ describe("agent command builders", () => {
         "--always-approve",
       ],
       stdin: "",
+      env: { CURSOR_API_KEY: "", GROK_BUILD_API_KEY: "", CURSOR_AUTH_TOKEN: "" },
     });
   });
 
@@ -900,95 +901,4 @@ describe("agent command builders", () => {
       expect(script).not.toContain(", ''");
     },
   );
-
-  it.skipIf(process.platform !== "win32")("builds a Windows Cursor launch command", async () => {
-    const spec = await launch(createCursorAdapter(), windowsProject, { model: "auto" }, "hello");
-    expect(spec.cwd).toBe("C:\\Users\\demo\\project");
-    const { cmd, cmdArgs } = parseWindowsSpec(spec);
-    expect(cmd).toBe("cursor-agent");
-    expect(cmdArgs).toContain("hello");
-    expect(cmdArgs).toContain("auto");
-  });
-
-  it("builds a Cursor resume command with --resume", async () => {
-    const sessionRef: SessionRef = {
-      providerSessionId: "chat_019d6099-45a3-7962-a595-2d7f59276118",
-      discoveredAt: new Date().toISOString(),
-    };
-    const spec = await resume(
-      createCursorAdapter(),
-      windowsProject,
-      { model: "auto" },
-      "",
-      sessionRef,
-    );
-    const { cmdArgs } = parseWindowsSpec(spec);
-
-    expect(cmdArgs).toContain("--resume=chat_019d6099-45a3-7962-a595-2d7f59276118");
-    expect(cmdArgs).toContain("auto");
-    expect(cmdArgs).not.toContain("");
-  });
-
-  it.skipIf(process.platform !== "win32")(
-    "builds a Cursor launch command with plan mode",
-    async () => {
-      const spec = await launch(
-        createCursorAdapter(),
-        windowsProject,
-        { model: "gpt-5.4-medium", mode: "plan" },
-        "analyze code",
-      );
-      const { cmd, cmdArgs } = parseWindowsSpec(spec);
-      expect(cmd).toBe("cursor-agent");
-      expect(cmdArgs).toContain("--model");
-      expect(cmdArgs).toContain("gpt-5.4-medium");
-      expect(cmdArgs).toContain("--mode");
-      expect(cmdArgs).toContain("plan");
-    },
-  );
-
-  it("builds a Cursor launch command with --yolo for bypass approvals", async () => {
-    const spec = await launch(
-      createCursorAdapter(),
-      windowsProject,
-      { model: "auto", approvalPolicy: "never" },
-      "hello",
-    );
-    const { cmdArgs } = parseWindowsSpec(spec);
-    expect(cmdArgs).toContain("--yolo");
-    expect(cmdArgs).not.toContain("--force");
-    expect(cmdArgs).toContain("auto");
-  });
-
-  it("omits --yolo for default approval policy on Cursor", async () => {
-    const spec = await launch(
-      createCursorAdapter(),
-      windowsProject,
-      { model: "auto", approvalPolicy: "default" },
-      "hello",
-    );
-    const { cmdArgs } = parseWindowsSpec(spec);
-    expect(cmdArgs).not.toContain("--yolo");
-  });
-
-  it("uses Cursor print mode with --trust for one-shot commands", async () => {
-    const platformArgs = process.platform === "win32" ? ["--disable-auto-update"] : [];
-    expect(await createCursorAdapter().buildOneShotCommand?.("auto")).toEqual({
-      command: "cursor-agent",
-      args: [...platformArgs, "--print", "--force", "--trust", "--output-format", "json"],
-    });
-    expect(await createCursorAdapter().buildOneShotCommand?.("composer-2.5")).toEqual({
-      command: "cursor-agent",
-      args: [
-        ...platformArgs,
-        "--print",
-        "--force",
-        "--trust",
-        "--output-format",
-        "json",
-        "--model",
-        "composer-2.5",
-      ],
-    });
-  });
 });

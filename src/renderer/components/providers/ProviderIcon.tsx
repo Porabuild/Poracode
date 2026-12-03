@@ -1,12 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
-import {
-  ACP_GENERIC_KIND_PREFIX,
-  baseAgentKind,
-  isAgentProfileKind,
-  stripAgentProfileBasePrefix,
-} from "@/shared/contracts";
+import { ACP_GENERIC_KIND_PREFIX, baseAgentKind, isAgentProfileKind } from "@/shared/contracts";
 import type { StatusTone } from "./statusTone";
 import { useIconShine } from "@/renderer/thinkingAnimator";
+import { providerProfileDisplayName } from "./providerManifest";
 import { lookupProviderRegistration } from "./providerRegistry";
 
 // --- Icon registry ---
@@ -92,7 +88,7 @@ function profileBadgeLabel(kind: string, fallbackLabel: string | undefined): str
   // reads better as a badge than the provider's first letter.
   if (label === kind || label.toLowerCase().startsWith(`${baseKind.toLowerCase()}:`))
     return profileId;
-  return stripAgentProfileBasePrefix(label, kind) || profileId;
+  return providerProfileDisplayName(label, kind) || profileId;
 }
 
 function GenericProviderIcon(props: { label?: string; tone: StatusTone; className?: string }) {

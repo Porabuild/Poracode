@@ -77,7 +77,8 @@ public enum RemoteSchemaValidator {
 }
 public enum RemotePortableTransform {
   public static func applyPreValidation(_ ids: [String], to value: RemoteJSONValue) -> RemoteJSONValue { if ids.contains("string.trim"), case .string(let text) = value { return .string(RemoteECMAScriptTrim.trim(text)) }; return value }
-  public static func applyPostValidation(_ ids: [String], to value: RemoteJSONValue) -> RemoteJSONValue { var output = value; for id in ids { switch id { case "string.trim": break; case "push.routing.client-connection-id.lowercase": if case .string(let text) = output { output = .string(text.lowercased()) }; case "agent-settings.strip-sensitive": if case .object(var agents) = output, case .object(var cursor)? = agents["cursor"] { cursor.removeValue(forKey: "sdkApiKey"); agents["cursor"] = .object(cursor); output = .object(agents) }; default: break } }; return output }
+  private static let sensitiveAgentSettings: [String: [String]] = ["grok": ["sdkApiKey"], "cursor": ["sdkApiKey"]]
+  public static func applyPostValidation(_ ids: [String], to value: RemoteJSONValue) -> RemoteJSONValue { var output = value; for id in ids { switch id { case "string.trim": break; case "push.routing.client-connection-id.lowercase": if case .string(let text) = output { output = .string(text.lowercased()) }; case "agent-settings.strip-sensitive": if case .object(var agents) = output { for (kind, keys) in sensitiveAgentSettings { if case .object(var values)? = agents[kind] { for key in keys { values.removeValue(forKey: key) }; agents[kind] = .object(values) } }; output = .object(agents) }; default: break } }; return output }
 }
 public enum RemoteSemanticValidator {
   public static let supportedIds: Set<String> = [

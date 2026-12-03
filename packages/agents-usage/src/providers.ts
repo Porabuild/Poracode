@@ -31,14 +31,14 @@ export const BUILT_IN_USAGE_PROVIDER_DESCRIPTORS = {
   cursor: {
     id: "cursor",
     rings: { outer: ["weekly", "cursor-auto"], inner: ["cursor-api"] },
-    label: "Cursor",
+    label: "Grok Build SDK",
     mechanism: "oauth-endpoint",
     needsLogin: false,
     windowIds: ["weekly", "monthly", "cursor-auto", "cursor-api", "extra-usage"],
   },
   grok: {
     id: "grok",
-    label: "Grok",
+    label: "Grok Build",
     mechanism: "oauth-endpoint",
     needsLogin: false,
     windowIds: ["monthly"],

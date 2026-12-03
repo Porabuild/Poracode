@@ -1,3 +1,4 @@
+import { parseTuiModel, tuiModelKey } from "./modelRuntime";
 import { threadConfigSchema, threadStatusSchema } from "@/shared/contracts";
 import { remoteThreadsChangedEventSchema } from "@/shared/remote/protocol/resources";
 import { sessionId } from "../ids";
@@ -115,10 +116,11 @@ export function createRemoteEvents(ctx: RouterContext) {
       typeof value.agentKind === "string" &&
       config.success
     ) {
+      const choice = parseTuiModel(value.agentKind, config.data.model, config.data.runtimeVariant);
       input.registerThreadContext(value.threadId, {
         agent: config.data.mode === "plan" ? "plan" : "build",
-        providerID: value.agentKind,
-        model: config.data.model,
+        providerID: choice.providerID,
+        model: tuiModelKey(choice.model, choice.runtimeVariant),
         location: { directory: input.bootstrap.directory },
       });
     }

@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">The current runtime will stop. A new worktree and branch will be created, and uncommitted changes will move there before the thread resumes.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">The current runtime will stop. A clean worktree and branch will be created before the thread resumes.</string>
     <string name="thread_lifecycle_move_confirm">Move</string>
+    <string name="thread_lifecycle_runtime_unsupported">This host does not support selecting a thread runtime. Update the host and try again.</string>
 </resources>

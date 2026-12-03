@@ -21,14 +21,16 @@ data class ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73(
 }
 
 @Serializable
-data class ProceduregetLatestAgentVersionRequest_50280a13d2(
+data class ProceduregetLatestAgentVersionRequest_6b8e8b4962(
     @SerialName("agentKind") val agentKind: String,
     @SerialName("npmPackage") val npmPackage: RemoteField<ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73> = RemoteField.Missing,
+    @SerialName("wslDistro") val wslDistro: RemoteField<String> = RemoteField.Missing,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
             RemoteFieldDescriptor("agentKind", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("npmPackage", "ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("wslDistro", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

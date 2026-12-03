@@ -1,7 +1,7 @@
 import { msg } from "@lingui/core/macro";
 import {
   canUpdateCursorSdk,
-  cursorRuntimeInstallCommand,
+  cursorSdkInstallCommand,
   cursorRuntimeInstallState,
   cursorSdkUpdateCommand,
 } from "@/renderer/components/providers/cursor/runtimeInstall";
@@ -14,8 +14,6 @@ import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 
 export {
   canUpdateCursorSdk,
-  cursorAgentInstallCommand,
-  cursorRuntimeInstallCommand,
   cursorRuntimeInstallState,
   cursorSdkInstallCommand,
   cursorSdkUpdateCommand,
@@ -32,39 +30,16 @@ function cursorSdkSourceLabel(source: string) {
   return undefined;
 }
 
-/**
- * Cursor ships two independently installed runtimes behind one provider tile:
- * the Cursor Agent CLI (ACP) and the public `@cursor/sdk` package. The shared
- * registry card renders both from this declaration.
- */
 export const cursorRuntimeSlots: NativeAgentRuntimeSlots = {
   runtimes: [
-    {
-      id: "acp",
-      badge: "ACP",
-      installedTag: msg`ACP installed`,
-      notInstalledTag: msg`ACP not installed`,
-      installLabel: (environment) =>
-        environment
-          ? msg`Install Cursor Agent (ACP) in ${environment}`
-          : msg`Install Cursor Agent (ACP)`,
-      installCommand: (project) => cursorRuntimeInstallCommand("acp", project),
-      detect: (status) => {
-        const state = cursorRuntimeInstallState(status);
-        return {
-          installed: state.acpInstalled,
-          ...(state.acpVersion ? { version: state.acpVersion } : {}),
-        };
-      },
-    },
     {
       id: "sdk",
       badge: "SDK",
       installedTag: msg`SDK installed`,
       notInstalledTag: msg`SDK not installed`,
       installLabel: (environment) =>
-        environment ? msg`Install Cursor SDK in ${environment}` : msg`Install Cursor SDK`,
-      installCommand: (project) => cursorRuntimeInstallCommand("sdk", project),
+        environment ? msg`Install Grok Build SDK in ${environment}` : msg`Install Grok Build SDK`,
+      installCommand: cursorSdkInstallCommand,
       detect: (status) => {
         const state = cursorRuntimeInstallState(status);
         return {
@@ -78,11 +53,12 @@ export const cursorRuntimeSlots: NativeAgentRuntimeSlots = {
       sourceLabel: cursorSdkSourceLabel,
       update: {
         actionLabel: (environment) =>
-          environment ? msg`Update Cursor SDK in ${environment}` : msg`Update Cursor SDK`,
+          environment ? msg`Update Grok Build SDK in ${environment}` : msg`Update Grok Build SDK`,
         buttonLabel: msg`Update SDK`,
-        menuLabel: msg`Cursor SDK update targets`,
-        updatedToast: (nextVersion) => msg`Cursor SDK updated to v${nextVersion}.`,
-        upToDateToast: msg`Cursor SDK is up to date.`,
+        menuLabel: msg`Grok Build SDK update targets`,
+        updatedToast: (nextVersion) => msg`Grok Build SDK updated to v${nextVersion}.`,
+        failureToast: msg`Unable to update Grok Build SDK.`,
+        upToDateToast: msg`Grok Build SDK is up to date.`,
         canUpdate: canUpdateCursorSdk,
         command: (status, project, targetVersion) =>
           targetVersion ? cursorSdkUpdateCommand(status, project, targetVersion) : undefined,
@@ -94,10 +70,4 @@ export const cursorRuntimeSlots: NativeAgentRuntimeSlots = {
       },
     },
   ],
-  bundle: {
-    id: "both",
-    installLabel: (environment) =>
-      environment ? msg`Install ACP + SDK in ${environment}` : msg`Install ACP + SDK`,
-    installCommand: (project) => cursorRuntimeInstallCommand("both", project),
-  },
 };

@@ -114,8 +114,15 @@ enum ThreadLifecycleStrings {
     }
   }
 
+  static var runtimeSelectionUnsupported: String {
+    localized("thread.lifecycle.failure.runtimeUnsupported",
+      "This host does not support selecting a thread runtime. Update the host and try again.")
+  }
+
   static func failureMessage(_ failure: ThreadLifecycleFailure) -> String {
     switch failure {
+    case .rejected(_, let code) where code == threadRuntimeSelectionUnsupportedCode:
+      runtimeSelectionUnsupported
     case .ambiguousOutcome:
       localized(
         "thread.lifecycle.failure.ambiguous",

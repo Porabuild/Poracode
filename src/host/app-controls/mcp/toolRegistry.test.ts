@@ -539,6 +539,25 @@ describe("Poracode app control tools — schedules", () => {
     });
   });
 
+  it("inherits a named runtime only for the calling thread's provider", async () => {
+    const config = { model: "shared", runtimeVariant: "sdk" };
+    const { ctx, service } = context({ threads: [{ ...thread, agentKind: "grok", config }] });
+    const input = {
+      name: "Daily brief",
+      prompt: "Summarize priorities",
+      recurrence: { kind: "hourly", minute: 0 },
+    };
+
+    await dispatchTool("create_schedule", input, ctx);
+    await dispatchTool("create_schedule", { ...input, agentKind: "codex" }, ctx);
+
+    expect(service.create).toHaveBeenNthCalledWith(1, expect.objectContaining({ config }));
+    expect(service.create).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ config: { model: "shared" } }),
+    );
+  });
+
   it("preserves explicit schedule model settings and allows retargeting to Home", async () => {
     const projectId = "target-project";
     const task = {
@@ -769,6 +788,33 @@ describe("Poracode app control tools — threads", () => {
       effort: "high",
       fast: true,
     });
+  });
+
+  it("publishes and forwards a named runtime with the canonical model ID", async () => {
+    const { ctx, createThread } = context();
+    const config = { model: "shared", runtimeVariant: "sdk" };
+    expect(
+      TOOLS.find(({ name }) => name === "create_thread")?.inputSchema.properties,
+    ).toMatchObject({
+      config: { properties: { runtimeVariant: { type: "string" } } },
+    });
+    await dispatchTool(
+      "create_thread",
+      {
+        projectId: "p",
+        prompt: "Read this",
+        agentKind: "grok:work",
+        config,
+      },
+      ctx,
+    );
+    expect(createThread).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentKind: "grok:work",
+        presentationMode: "gui",
+        config,
+      }),
+    );
   });
 
   it("create_thread requests a worktree with canonical branch fields", async () => {
@@ -2501,6 +2547,73 @@ describe("Poracode app control tools — terminal / steer / rollback", () => {
 });
 
 describe("Poracode app control tools — agents", () => {
+  it("lists named runtimes on one provider and filters by the requested runtime", async () => {
+    const permissions = {
+      presentationMode: "gui" as const,
+      approvalPolicies: [],
+      sandboxModes: [],
+    };
+    const ready = {
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+    } as const;
+    const acp = {
+      ...ready,
+      presentationMode: "gui",
+      capabilities: { ...permissions, models: [{ id: "shared", label: "ACP choice" }] },
+    } as const;
+    const sdk = {
+      ...ready,
+      presentationMode: "gui",
+      capabilities: { ...permissions, models: [{ id: "shared", label: "SDK choice" }] },
+    } as const;
+    const { ctx } = context({
+      agentStatuses: {
+        windows: [
+          {
+            kind: "grok:work",
+            label: "Work",
+            ...ready,
+            capabilities: acp.capabilities,
+            runtimeVariants: { acp, sdk },
+          },
+        ],
+        wsl: [],
+        fromCache: true,
+      } as unknown as AgentStatusesResponse,
+    });
+    const listed = await dispatchTool(
+      "list_installed_agents",
+      { agentKind: "grok:work", includeComposerOptions: true },
+      ctx,
+    );
+    expect(listed).toMatchObject({
+      native: [
+        {
+          kind: "grok:work",
+          runtimeVariants: {
+            acp: { composerOptions: { models: acp.capabilities.models } },
+            sdk: { composerOptions: { models: sdk.capabilities.models } },
+          },
+        },
+      ],
+    });
+    const scoped = await dispatchTool(
+      "list_installed_agents",
+      { agentKind: "cursor:work", runtimeVariant: "sdk" },
+      ctx,
+    );
+    expect(scoped).toMatchObject({
+      native: [
+        {
+          kind: "grok:work",
+          composerOptions: { models: sdk.capabilities.models },
+        },
+      ],
+    });
+  });
+
   it("projects the chosen WSL environment and Chat capabilities without settings defaults", async () => {
     const project = {
       id: "p1",

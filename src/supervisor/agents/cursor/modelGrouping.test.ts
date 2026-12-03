@@ -40,7 +40,7 @@ describe("cursorModelGroup", () => {
 });
 
 describe("cursorModelGrouping", () => {
-  it("groups Cursor pool families under Cursor Models and every other id under Other models", () => {
+  it("groups Cursor pool families under Grok Build Models and every other id under Other models", () => {
     expect(
       cursorModelGrouping([
         { id: "composer-2.5", label: "Composer 2.5" },
@@ -53,7 +53,7 @@ describe("cursorModelGrouping", () => {
       ]),
     ).toEqual({
       subProviders: [
-        { id: "cursor", label: "Cursor Models" },
+        { id: "cursor", label: "Grok Build Models" },
         { id: "other", label: "Other models" },
       ],
       modelSubProvider: {

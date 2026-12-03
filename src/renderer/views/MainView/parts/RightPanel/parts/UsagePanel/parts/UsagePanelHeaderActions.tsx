@@ -1,9 +1,13 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { startTransition, useState } from "react";
 import { ChevronsDownUp, ChevronsUpDown, RefreshCw, Settings2 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { openUsageSettings } from "@/renderer/actions/panelActions";
 import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
-import { resolveDisplayedProviders } from "@/renderer/components/providers/usageProviders";
+import {
+  resolveDisplayedProviders,
+  resolveHostUsageProviders,
+} from "@/renderer/components/providers/usageProviders";
 import { useUsagePanelScope } from "@/renderer/components/providers/useUsagePanelScope";
 import { HostUsageInfo } from "@/renderer/components/providers/HostUsageInfo";
 import { useHostUsage } from "@/renderer/state/hostUsageStore";
@@ -33,11 +37,14 @@ export function UsagePanelHeaderActions(props: { dragControlClass: string }) {
     scope.server.scopes.includes("session:operate");
   const refreshing = scope.remote ? usage.refreshing : isRefreshing;
   const disabled = scope.remote ? !canRefresh || usage.refreshing : isRefreshing;
+  const usageInventory = useLocalUsageAccountInventory();
   const displayed = scope.remote
-    ? (scope.server?.scopes.includes("session:read") ? usage.snapshots : []).map((snapshot) => ({
-        id: snapshot.providerId,
-      }))
-    : resolveDisplayedProviders(providerOrder, disabledProviders, agentInstances);
+    ? resolveHostUsageProviders(
+        scope.server?.scopes.includes("session:read") ? usage.snapshots : [],
+        providerOrder,
+        undefined,
+      )
+    : resolveDisplayedProviders(providerOrder, disabledProviders, agentInstances, usageInventory);
   const allCollapsed =
     displayed.length > 0 && displayed.every((p) => collapsedProviders.includes(p.id));
 

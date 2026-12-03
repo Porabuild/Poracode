@@ -7,9 +7,15 @@ import type {
   CreateProfilePayload,
   SetProfileEnvironmentPayload,
 } from "@/shared/contracts";
-import { agentProfileDriver, isAgentProfileDriver } from "@/shared/contracts";
+import {
+  agentProfileDriver,
+  isAgentProfileCredential,
+  isAgentProfileDriver,
+  normalizeAgentProfileEnvironment,
+} from "@/shared/contracts";
 import { isSensitiveAgentSetting, sensitiveAgentSettingKeys } from "@/shared/agentSecrets";
 import { encryptSecret } from "@/shared/secretStorage";
+import { isRedactedSecret } from "@/shared/secretFormat";
 import {
   defaultSharedSettings,
   normalizeSharedSettings,
@@ -82,9 +88,30 @@ export function patchSharedSettingsFile(
   for (const [key, value] of Object.entries(patch)) {
     if (value !== undefined) (incoming as Record<string, unknown>)[key] = value;
   }
-  const next = mergeManagedSharedSettings(onDisk, incoming);
+  const next = mergeManagedSharedSettings(onDisk, normalizeSharedSettings(incoming));
   writeSharedSettingsFile(settingsPath, next);
   return next;
+}
+
+function mergeAgentSettingSecrets(
+  onDisk: SharedSettings["agentSettings"] = {},
+  incoming: SharedSettings["agentSettings"] = {},
+): SharedSettings["agentSettings"] {
+  const agentSettings = { ...incoming };
+  for (const agentKind of new Set([...Object.keys(onDisk), ...Object.keys(incoming)])) {
+    const sensitiveKeys = sensitiveAgentSettingKeys(agentKind);
+    if (sensitiveKeys.length === 0) continue;
+    const values = { ...incoming[agentKind] };
+    for (const key of sensitiveKeys) {
+      const stored = onDisk[agentKind]?.[key];
+      if (stored === undefined) delete values[key];
+      else values[key] = stored;
+    }
+    if (Object.hasOwn(incoming, agentKind) || Object.keys(values).length > 0) {
+      agentSettings[agentKind] = values;
+    }
+  }
+  return agentSettings;
 }
 
 /**
@@ -94,31 +121,29 @@ export function patchSharedSettingsFile(
  * field the supervisor owns. Preserves:
  *   - `acpRegistryInstalledAgents`, `acpRegistryAutoInstallOptOuts` and
  *     `agentHookSupport` (supervisor-managed),
- *   - `acp-generic` agent instances (supervisor-managed), and
- *   - each Claude/Cursor profile's `environment` (owned by an encrypting
- *     main-local write path).
- * Extracted verbatim from the IPC `setSharedSettings` path so every write —
- * including the app-controls MCP `update_settings` tool — applies one guard.
+ *   - `acp-generic` agent instances (supervisor-managed),
+ *   - sensitive agent settings in their original global or machine scope, and
+ *   - each registered profile's `environment` (owned by the host that seals it).
+ * IPC `setSharedSettings` and the app-controls `update_settings` tool share this guard.
  * `incoming` is assumed already normalized.
  */
 export function mergeManagedSharedSettings(
   onDisk: SharedSettings,
   incoming: SharedSettingsInput,
 ): SharedSettings {
-  const agentSettings = { ...incoming.agentSettings };
-  for (const agentKind of new Set([
-    ...Object.keys(onDisk.agentSettings),
-    ...Object.keys(incoming.agentSettings),
+  const machineSettings = { ...incoming.machineSettings };
+  for (const machine of new Set([
+    ...Object.keys(onDisk.machineSettings),
+    ...Object.keys(machineSettings),
   ])) {
-    const sensitiveKeys = sensitiveAgentSettingKeys(agentKind);
-    if (sensitiveKeys.length === 0) continue;
-    const values = { ...agentSettings[agentKind] };
-    for (const key of sensitiveKeys) {
-      const stored = onDisk.agentSettings[agentKind]?.[key];
-      if (stored === undefined) delete values[key];
-      else values[key] = stored;
+    const entry = machineSettings[machine];
+    const agentSettings = mergeAgentSettingSecrets(
+      onDisk.machineSettings[machine]?.agentSettings,
+      entry?.agentSettings,
+    );
+    if (entry?.agentSettings || Object.keys(agentSettings).length > 0) {
+      machineSettings[machine] = { ...entry, agentSettings };
     }
-    agentSettings[agentKind] = values;
   }
 
   const rendererManagedInstances = Object.fromEntries(
@@ -144,7 +169,8 @@ export function mergeManagedSharedSettings(
   );
   return {
     ...incoming,
-    agentSettings,
+    agentSettings: mergeAgentSettingSecrets(onDisk.agentSettings, incoming.agentSettings),
+    machineSettings,
     acpRegistryInstalledAgents: onDisk.acpRegistryInstalledAgents,
     acpRegistryAutoInstallOptOuts: onDisk.acpRegistryAutoInstallOptOuts,
     agentInstances: {
@@ -200,8 +226,7 @@ export function applyAgentSecretSetting(
  * next settings plus the updated instance so the renderer store can adopt the
  * sealed result without re-reading the file.
  *
- * Shared by every multi-profile provider: Claude sends a free-form environment,
- * Cursor sends its single credential var. Neither needs its own write path.
+ * Shared by profiles with a free-form environment or a single credential.
  */
 export function applyProfileEnvironment(
   settings: SharedSettings,
@@ -216,18 +241,42 @@ export function applyProfileEnvironment(
 
   if (
     profileDriver.credentialEnvVar &&
-    Object.keys(payload.environment).some((name) => name.trim() !== profileDriver.credentialEnvVar)
+    Object.keys(payload.environment).some(
+      (name) => !isAgentProfileCredential(instance.driver, name.trim()),
+    )
   ) {
     throw new Error(`${instance.driver} profiles only support ${profileDriver.credentialEnvVar}.`);
   }
 
+  const submitted = normalizeAgentProfileEnvironment(
+    instance.driver,
+    Object.fromEntries(
+      Object.entries(payload.environment).map(([name, value]) => [name.trim(), value]),
+    ),
+  );
+  const storedEnvironment = normalizeAgentProfileEnvironment(
+    instance.driver,
+    instance.environment ?? {},
+  );
   const nextEnv: Record<string, AgentInstanceEnvVar> = {};
-  for (const [name, variable] of Object.entries(payload.environment)) {
-    const key = name.trim();
-    if (key.length === 0 || variable.value.length === 0) continue;
+  for (const [key, input] of Object.entries(submitted)) {
+    if (key.length === 0 || input.value.length === 0) continue;
+    let variable = input;
+    if (isRedactedSecret(input.value)) {
+      const stored = storedEnvironment[key];
+      if (!stored?.value) {
+        throw new Error(`Cannot preserve secret "${key}" because no saved value exists.`);
+      }
+      variable = { value: stored.value, sensitive: true };
+    }
     nextEnv[key] =
       variable.sensitive || key === profileDriver.credentialEnvVar
-        ? { value: encryptSecret(baseDir, variable.value), sensitive: true }
+        ? {
+            value: isRedactedSecret(variable.value)
+              ? variable.value
+              : encryptSecret(baseDir, variable.value),
+            sensitive: true,
+          }
         : { value: variable.value };
   }
 
@@ -260,7 +309,8 @@ export function applyCreateProfile(
   if (settings.agentInstances[payload.id]) {
     throw new Error(`Agent profile already exists: ${payload.id}`);
   }
-  if (!isAgentProfileDriver(payload.driver)) {
+  const profileDriver = agentProfileDriver(payload.driver);
+  if (!profileDriver) {
     throw new Error(`Driver does not support profiles: ${payload.driver}`);
   }
   const displayName = payload.displayName.trim();
@@ -268,11 +318,11 @@ export function applyCreateProfile(
     throw new Error("Agent profiles require a name.");
   }
   if (payload.config !== undefined) {
-    agentProfileDriver(payload.driver)?.validateConfig?.(payload.config);
+    profileDriver.validateConfig?.(payload.config);
   }
   const created: AgentInstanceConfig = {
     id: payload.id,
-    driver: payload.driver,
+    driver: profileDriver.driver,
     displayName,
     ...(payload.config === undefined ? {} : { config: payload.config }),
   };

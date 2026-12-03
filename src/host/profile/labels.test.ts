@@ -5,12 +5,14 @@ describe("profile labels", () => {
   it("keeps the compact profile vocabulary distinct from chat and usage labels", () => {
     expect(providerLabel("claude")).toBe("Claude");
     expect(providerLabel("copilot")).toBe("Copilot");
-    expect(providerLabel("grok")).toBe("Grok");
+    expect(providerLabel("grok")).toBe("Grok Build");
+    expect(providerLabel("cursor")).toBe("Grok Build SDK");
     expect(providerLabel("acp-generic")).toBe("ACP Agent");
   });
 
   it("labels scoped accounts from their base provider", () => {
     expect(accountLabel("claude:work")).toBe("Claude - work");
+    expect(accountLabel("cursor:work")).toBe("Grok Build SDK - work");
     expect(accountLabel("claude:z-ai")).toBe("Claude - z.ai");
     expect(accountLabel("acp-generic:custom-agent")).toBe("ACP Agent - custom-agent");
   });

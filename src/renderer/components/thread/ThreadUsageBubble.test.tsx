@@ -2,17 +2,20 @@ import { fireEvent, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderUsageResponse, Thread, UsageSnapshot } from "@/shared/contracts";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { useAppStore } from "@/renderer/state/appStore";
+import { useHostUsageStore } from "@/renderer/state/hostUsageStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ComposerInfoChips } from "@/renderer/components/mobileComposer/ComposerInfoChips";
-import { ThreadUsageBubble } from "./ThreadUsageBubble";
+import { ThreadUsageBubble, ThreadUsageDock } from "./ThreadUsageBubble";
 import type { ThreadContextUsageSummary } from "./threadContextUsage";
 
 const { getProviderUsage, openUsagePanelForProvider } = vi.hoisted(() => ({
   getProviderUsage: vi
     .fn<() => Promise<ProviderUsageResponse>>()
     .mockResolvedValue({ snapshots: [], fromCache: true }),
-  openUsagePanelForProvider: vi.fn<(providerId: string) => void>(),
+  openUsagePanelForProvider: vi.fn<(providerId: string, remoteServerId: string | null) => void>(),
 }));
 
 vi.mock("@/renderer/bridge", () => ({
@@ -68,6 +71,9 @@ describe("ThreadUsageBubble", () => {
   beforeEach(() => {
     getProviderUsage.mockClear();
     openUsagePanelForProvider.mockClear();
+    useAppStore.setState({ projects: [] });
+    useHostUsageStore.setState({ hosts: {} });
+    useRemoteServersStore.setState({ servers: [], runtime: {} });
     useProviderUsageStore.setState({ snapshots: {} });
     useSharedSettings.setState((state) => ({
       usage: {
@@ -181,7 +187,72 @@ describe("ThreadUsageBubble", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /open usage panel/i }));
 
-    expect(openUsagePanelForProvider).toHaveBeenCalledWith("claude");
+    expect(openUsagePanelForProvider).toHaveBeenCalledWith("claude", null);
     expect(useSharedSettings.getState().usage.providerOrder).toEqual(["codex", "gemini", "claude"]);
+  });
+
+  it("previews and opens only the paired profile's selected WSL or SDK account", () => {
+    const thread = makeThread("grok:work");
+    const connectionId = "studio";
+    useAppStore.setState({
+      projects: [
+        {
+          id: thread.projectId,
+          name: "Work",
+          location: { kind: "windows", path: "C:\\work", remoteServerId: connectionId },
+          createdAt: thread.createdAt,
+        },
+      ],
+    });
+    useRemoteServersStore.setState({
+      servers: [
+        {
+          desktopId: connectionId,
+          label: "Studio",
+          endpoint: "http://127.0.0.1:1234",
+          accessToken: "fixture",
+          scopes: ["session:read"],
+        },
+      ],
+      runtime: { [connectionId]: { status: "offline", projects: [], threads: [] } },
+    });
+    const wslId = "grok:work@wsl:Team%20Linux";
+    const windows = (label: string): UsageSnapshot["windows"] => [
+      { id: "fixture-quota", label, usedPercent: 42 },
+    ];
+    useProviderUsageStore.getState().mergeSnapshot(snapshot(wslId, windows("Local quota")));
+    const usage = useHostUsageStore.getState();
+    usage.complete(connectionId, usage.begin(connectionId), [
+      snapshot("grok:work@native", windows("Windows quota")),
+      snapshot(wslId, windows("Team Linux quota")),
+      snapshot("grok:personal@wsl:Team%20Linux", windows("Personal quota")),
+      snapshot("cursor:work", windows("Work SDK quota")),
+    ]);
+
+    const acpThread: Thread = {
+      ...thread,
+      config: {
+        ...thread.config,
+        runtimeVariant: "acp",
+        executionEnvironment: { kind: "wsl", distro: "Team Linux" },
+      },
+    };
+    const { rerender } = render(<ThreadUsageDock thread={acpThread} onClose={() => undefined} />);
+    expect(screen.getByText("Team Linux quota")).toBeInTheDocument();
+    expect(screen.queryByText("Windows quota")).not.toBeInTheDocument();
+    expect(screen.queryByText("Local quota")).not.toBeInTheDocument();
+    expect(screen.queryByText("Personal quota")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /open usage panel/i }));
+    expect(openUsagePanelForProvider).toHaveBeenLastCalledWith(wslId, connectionId);
+
+    const sdkThread = {
+      ...acpThread,
+      sessionRef: { providerSessionId: "sdk:saved", discoveredAt: thread.createdAt },
+    };
+    rerender(<ThreadUsageDock thread={sdkThread} onClose={() => undefined} />);
+    expect(screen.getByText("Work SDK quota")).toBeInTheDocument();
+    expect(screen.queryByText("Team Linux quota")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /open usage panel/i }));
+    expect(openUsagePanelForProvider).toHaveBeenLastCalledWith("cursor:work", connectionId);
   });
 });

@@ -5,6 +5,7 @@ struct ThreadLifecyclePreparedRequest: Sendable {
   let path: String
   let body: Data
   let headers: [String: String]
+  var selectsRuntime: Bool = false
 }
 
 struct ThreadLifecycleRouteContract: Sendable {
@@ -20,27 +21,37 @@ extension GeneratedRemoteV3Contract {
     _ request: ThreadStartExistingRequest,
     commandID: String
   ) throws -> ThreadLifecyclePreparedRequest {
-    let route = try threadLifecycleRoute(
-      id: "thread-start-existing", expectedPath: "/api/threads/start")
-    let body = try canonicalData(
-      try threadLifecycleData(request),
-      codec: RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2ERequest,
-      boundary: "thread start-existing request"
-    )
+    var request = request
+    if request.config.runtimeVariant == nil,
+      request.agentKind == "grok" || request.agentKind.hasPrefix("grok:"),
+      request.sessionReference?.providerSessionID.hasPrefix("sdk:") == true {
+      request.config.runtimeVariant = "sdk"
+    }
+    let selectsRuntime = request.config.runtimeVariant != nil
+    let route = selectsRuntime
+      ? try threadLifecycleRoute(id: "thread-runtime-start", expectedPath: "/api/v1/thread-runtime/start")
+      : try threadLifecycleRoute(id: "thread-start-existing", expectedPath: "/api/threads/start")
+    let raw = try threadLifecycleData(request)
+    let body = selectsRuntime
+      ? try canonicalData(raw, codec: RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DStartU2ERequest,
+        boundary: "thread runtime start request")
+      : try canonicalData(raw, codec: RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2ERequest,
+        boundary: "thread start-existing request")
     return ThreadLifecyclePreparedRequest(
       method: route.method,
       path: route.path,
       body: body,
-      headers: [ProtocolConstants.commandIdHeader: commandID]
+      headers: [ProtocolConstants.commandIdHeader: commandID],
+      selectsRuntime: selectsRuntime
     )
   }
 
-  static func threadStartExistingResponse(_ data: Data) throws -> String {
-    let canonical = try canonicalData(
-      data,
-      codec: RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2EResponse,
-      boundary: "thread start-existing response"
-    )
+  static func threadStartExistingResponse(_ data: Data, selectsRuntime: Bool = false) throws -> String {
+    let canonical = selectsRuntime
+      ? try canonicalData(data, codec: RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DStartU2EResponse,
+        boundary: "thread start-existing response")
+      : try canonicalData(data, codec: RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2EResponse,
+        boundary: "thread start-existing response")
     let object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any]
     guard let threadID = object?["threadId"] as? String, !threadID.isEmpty else {
       throw RemoteClientError.invalidResponse("Invalid thread start-existing response.")
@@ -62,14 +73,18 @@ extension GeneratedRemoteV3Contract {
     body: Data,
     commandID: String?
   ) throws -> ThreadLifecyclePreparedRequest {
-    let route = try threadLifecycleRoute(
-      id: "thread-command", expectedPath: "/api/threads/{threadId}/command")
-    let pathID = try threadLifecyclePathThreadID(threadID)
-    let canonicalBody = try canonicalData(
-      body,
-      codec: RemoteRootCodecs.routeU2EThreadU2DCommandU2ERequest,
-      boundary: "thread command request"
-    )
+    let object = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+    let selectsRuntime = object?["kind"] as? String == "start" &&
+      (object?["config"] as? [String: Any])?["runtimeVariant"] != nil
+    let route = selectsRuntime
+      ? try threadLifecycleRoute(id: "thread-runtime-command", expectedPath: "/api/v1/thread-runtime/{threadId}/command")
+      : try threadLifecycleRoute(id: "thread-command", expectedPath: "/api/threads/{threadId}/command")
+    let pathID = try threadLifecyclePathThreadID(threadID, selectsRuntime: selectsRuntime)
+    let canonicalBody = selectsRuntime
+      ? try canonicalData(body, codec: RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DCommandU2ERequest,
+        boundary: "thread command request")
+      : try canonicalData(body, codec: RemoteRootCodecs.routeU2EThreadU2DCommandU2ERequest,
+        boundary: "thread command request")
     let headers: [String: String]
     if let commandID {
       headers = [ProtocolConstants.commandIdHeader: commandID]
@@ -81,16 +96,17 @@ extension GeneratedRemoteV3Contract {
       path: route.path.replacingOccurrences(
         of: "{threadId}", with: threadLifecycleEncodePathSegment(pathID)),
       body: canonicalBody,
-      headers: headers
+      headers: headers,
+      selectsRuntime: selectsRuntime
     )
   }
 
-  static func validateThreadCommandResponse(_ data: Data) throws {
-    _ = try canonicalData(
-      data,
-      codec: RemoteRootCodecs.routeU2EThreadU2DCommandU2EResponse,
-      boundary: "thread command response"
-    )
+  static func validateThreadCommandResponse(_ data: Data, selectsRuntime: Bool = false) throws {
+    _ = selectsRuntime
+      ? try canonicalData(data, codec: RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DCommandU2EResponse,
+        boundary: "thread command response")
+      : try canonicalData(data, codec: RemoteRootCodecs.routeU2EThreadU2DCommandU2EResponse,
+        boundary: "thread command response")
   }
 
   static func threadLifecycleRouteContract(id: String) throws -> ThreadLifecycleRouteContract {
@@ -129,12 +145,12 @@ extension GeneratedRemoteV3Contract {
     )
   }
 
-  private static func threadLifecyclePathThreadID(_ threadID: String) throws -> String {
-    let canonical = try canonicalData(
-      try JSONSerialization.data(withJSONObject: ["threadId": threadID]),
-      codec: RemoteRootCodecs.routeU2EThreadU2DCommandU2EPath,
-      boundary: "thread command path"
-    )
+  private static func threadLifecyclePathThreadID(_ threadID: String, selectsRuntime: Bool) throws -> String {
+    let canonical = selectsRuntime
+      ? try canonicalData(try JSONSerialization.data(withJSONObject: ["threadId": threadID]), codec: RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DCommandU2EPath,
+        boundary: "thread command path")
+      : try canonicalData(try JSONSerialization.data(withJSONObject: ["threadId": threadID]), codec: RemoteRootCodecs.routeU2EThreadU2DCommandU2EPath,
+        boundary: "thread command path")
     let object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any]
     guard let value = object?["threadId"] as? String, !value.isEmpty else {
       throw RemoteClientError.invalidResponse("Invalid thread command path.")

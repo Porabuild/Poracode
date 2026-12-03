@@ -202,16 +202,19 @@ enum ProviderIconPresentation {
   }
 
   static func assetName(for kind: String) -> String? {
-    switch normalizedKind(kind) {
+    let normalized = normalizedKind(kind)
+    switch normalized.split(separator: ":", maxSplits: 1).first {
+    case "cursor", "grok": return "ProviderGrok"
+    default: break
+    }
+    return switch normalized {
     case "antigravity": "ProviderAntigravity"
     case "claude": "ProviderClaude"
     case "codex": "ProviderCodex"
     case "commandcode": "ProviderCommandCode"
     case "copilot": "ProviderCopilot"
-    case "cursor": "ProviderCursor"
     case "factory": "ProviderFactory"
     case "gemini": "ProviderGemini"
-    case "grok": "ProviderGrok"
     case "kimi": "ProviderKimi"
     case "opencode": "ProviderOpenCode"
     case "qwen": "ProviderQwen"

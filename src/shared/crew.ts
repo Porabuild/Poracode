@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { resolveComposerMcpScope, type AgentCapability } from "./contracts/agent";
+import { normalizeProviderRuntimeSelection } from "./providerRuntimeSelection";
 import type { ThreadPresentationMode } from "./contracts/common";
 
-// Absence stays compatible with pre-crew writers; unknown future versions are preserved and inert.
-// Explicit user-request exceptions are per-call MCP input, so existing v1 crews stay valid.
-export const CREW_BINDING_VERSION = 1;
+// V2 pins runtime variants. V1 bindings remain readable; older readers preserve V2 as inert.
+export const CREW_BINDING_VERSION = 2;
+export const LEGACY_CREW_BINDING_VERSION = 1;
 export const MAX_CREW_ROLES = 6;
 export const MAX_CREW_ROLE_PARALLEL = 4;
 export const MAX_CREW_ROLE_FALLBACKS = 3;
@@ -19,6 +20,7 @@ export const crewPolicySchema = z.enum(CREW_POLICIES);
 const crewMemberSelectionShape = {
   agentKind: z.string().min(1).max(128),
   model: z.string().min(1).max(256),
+  runtimeVariant: z.string().min(1).max(64).optional(),
   effort: z.string().min(1).max(64).optional(),
   fast: z.boolean().optional(),
   contextSize: z.string().min(1).max(64).optional(),
@@ -41,7 +43,7 @@ export const crewRoleSchema = z.object(crewRoleShape).strict();
 
 export const threadCrewBindingSchema = z
   .object({
-    version: z.literal(CREW_BINDING_VERSION),
+    version: z.literal([LEGACY_CREW_BINDING_VERSION, CREW_BINDING_VERSION]),
     crewId: z.string().min(1).max(64).optional(),
     name: z.string().min(1).max(CREW_NAME_MAX_LENGTH).optional(),
     policy: crewPolicySchema,
@@ -81,6 +83,14 @@ export type ThreadCrewBinding = z.infer<typeof threadCrewBindingSchema>;
 export type SavedCrew = z.infer<typeof savedCrewSchema>;
 export type ThreadConfigCrew = z.infer<typeof threadConfigCrewSchema>;
 
+export function normalizeCrewSelection(selection: CrewMemberSelection): CrewMemberSelection {
+  const resolved = normalizeProviderRuntimeSelection({
+    agentKind: selection.agentKind,
+    config: selection,
+  });
+  return { ...resolved.config, agentKind: resolved.agentKind };
+}
+
 export function normalizeCrewRoles(roles: readonly CrewRole[]): CrewRole[] {
   const ids = new Set<string>();
   const labels = new Set<string>();
@@ -97,8 +107,10 @@ export function normalizeCrewRoles(roles: readonly CrewRole[]): CrewRole[] {
       label,
       ...(brief ? { brief } : {}),
       ...(role.noEdits ? { noEdits: role.noEdits } : {}),
-      selection: role.selection,
-      ...(role.fallbacks !== undefined ? { fallbacks: role.fallbacks } : {}),
+      selection: normalizeCrewSelection(role.selection),
+      ...(role.fallbacks !== undefined
+        ? { fallbacks: role.fallbacks.map(normalizeCrewSelection) }
+        : {}),
       ...(role.parallel !== undefined ? { parallel: role.parallel } : {}),
     };
     const parsed = crewRoleSchema.safeParse(next);
@@ -113,7 +125,18 @@ export function threadCrewBinding(
   const parsed = threadCrewBindingSchema.safeParse(config?.crew);
   if (!parsed.success) return undefined;
   const roles = normalizeCrewRoles(parsed.data.roles);
-  return roles.length > 0 ? { ...parsed.data, roles } : undefined;
+  return roles.length > 0 ? pinCrewRuntimeVersion({ ...parsed.data, roles }) : undefined;
+}
+
+export function pinCrewRuntimeVersion(binding: ThreadCrewBinding): ThreadCrewBinding {
+  const pinsRuntime = binding.roles.some((role) =>
+    [role.selection, ...(role.fallbacks ?? [])].some(
+      (selection) => selection.runtimeVariant !== undefined,
+    ),
+  );
+  return pinsRuntime && binding.version !== CREW_BINDING_VERSION
+    ? { ...binding, version: CREW_BINDING_VERSION }
+    : binding;
 }
 
 export function hasUnsupportedCrewBinding(
@@ -137,20 +160,22 @@ export function crewBindingFromSavedCrew(crew: SavedCrew): ThreadCrewBinding {
       label: role.label,
       ...(role.brief !== undefined ? { brief: role.brief } : {}),
       ...(role.noEdits !== undefined ? { noEdits: role.noEdits } : {}),
-      selection: role.selection,
-      ...(role.fallbacks !== undefined ? { fallbacks: role.fallbacks } : {}),
+      selection: normalizeCrewSelection(role.selection),
+      ...(role.fallbacks !== undefined
+        ? { fallbacks: role.fallbacks.map(normalizeCrewSelection) }
+        : {}),
       ...(role.parallel !== undefined ? { parallel: role.parallel } : {}),
     }),
   );
   const normalizedRoles = normalizeCrewRoles(roles);
   if (normalizedRoles.length === 0) throw new Error("Saved crew has no valid roles");
-  return {
-    version: CREW_BINDING_VERSION,
+  return pinCrewRuntimeVersion({
+    version: LEGACY_CREW_BINDING_VERSION,
     crewId: crew.id,
     name: crew.name,
     policy: crew.policy,
     roles: normalizedRoles,
-  };
+  });
 }
 
 export function crewFingerprint(binding?: ThreadCrewBinding): string {

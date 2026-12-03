@@ -6,6 +6,8 @@ import { isThreadConfigCrewEqual, threadConfigCrewSchema } from "../crew";
 
 const threadConfigShape = {
   model: z.string().min(1),
+  /** Named runtime within the selected provider. Absence uses the provider default. */
+  runtimeVariant: z.string().min(1).optional(),
   effort: z.string().optional(),
   contextSize: z.string().optional(),
   fast: z.boolean().optional(),
@@ -58,6 +60,9 @@ export function retainThreadToolOverrides(
 ): ThreadConfig {
   return {
     ...config,
+    ...(config.runtimeVariant === undefined && previous.runtimeVariant !== undefined
+      ? { runtimeVariant: previous.runtimeVariant }
+      : {}),
     ...(config.mcpServerOverrides === undefined && previous.mcpServerOverrides !== undefined
       ? { mcpServerOverrides: previous.mcpServerOverrides }
       : {}),
@@ -141,6 +146,7 @@ export function isThreadConfigEqual(
   }
   return (
     left.model === right.model &&
+    left.runtimeVariant === right.runtimeVariant &&
     left.effort === right.effort &&
     left.contextSize === right.contextSize &&
     left.fast === right.fast &&

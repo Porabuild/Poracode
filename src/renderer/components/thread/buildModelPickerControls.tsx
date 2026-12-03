@@ -41,6 +41,10 @@ import {
   providerMenuKey,
   providerVisibilityKey,
 } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
+import {
+  getProviderManifest,
+  isRetiredPickerKind,
+} from "@/renderer/components/providers/providerManifest";
 import { getComposerControls } from "@/renderer/components/providers/providerComposer";
 import { EffortIcon } from "@/renderer/components/providers/EffortIcon";
 import {
@@ -52,7 +56,11 @@ import {
   withModelVisible,
 } from "@/shared/agentSelection";
 import type { ComposerControl } from "./ThreadComposer";
-import { formatEffortLabel, supportsUsableFastMode } from "./threadDraftViewHelpers";
+import {
+  agentWithCapabilities,
+  formatEffortLabel,
+  supportsUsableFastMode,
+} from "./threadDraftViewHelpers";
 import type { ProviderModelPreference } from "@/shared/settings";
 import { threadCrewBinding } from "@/shared/crew";
 
@@ -76,6 +84,7 @@ export type BuildModelPickerControlsInput = {
   workflows?: boolean;
   capabilities: AgentCapability;
   presentationMode?: ThreadPresentationMode;
+  currentRuntimeVariant?: string;
   lockedAgentKind?: string;
   /** Machine whose provider-order preference applies to the picker. */
   machineKey?: string;
@@ -115,8 +124,10 @@ function makeMenuProvider(
   // A surface is runtime-scoped when the adapter declares a runtime badge that
   // names one of its runtime variants for this presentation mode.
   const declaredRuntimeVariant = presentationCapabilities.runtimeLabel?.toLowerCase();
+  const groupRuntimes = getProviderManifest(agent.kind)?.groupPickerRuntimes === true;
   const resolvedRuntimeVariant =
     runtimeVariant ??
+    (groupRuntimes && presentationMode === "terminal" ? "cli" : undefined) ??
     (declaredRuntimeVariant &&
     agent.runtimeVariants?.[declaredRuntimeVariant]?.presentationMode === presentationMode
       ? declaredRuntimeVariant
@@ -124,6 +135,8 @@ function makeMenuProvider(
   const runtime = resolvedRuntimeVariant
     ? agent.runtimeVariants?.[resolvedRuntimeVariant]
     : undefined;
+  const capabilities = runtime?.capabilities ?? presentationCapabilities;
+  const runtimeLabel = capabilities.runtimeLabel ?? resolvedRuntimeVariant?.toUpperCase();
   const provider: ProviderModelMenuProvider = {
     kind: agent.kind,
     label: agent.label,
@@ -136,9 +149,10 @@ function makeMenuProvider(
       ...(resolvedRuntimeVariant ? { runtimeVariant: resolvedRuntimeVariant } : {}),
     }),
     hiddenModelsKey: modelVisibilityKey(agent.kind, presentationMode, resolvedRuntimeVariant),
-    capabilities: runtime?.capabilities ?? presentationCapabilities,
+    capabilities,
+    ...(groupRuntimes && runtimeLabel ? { groupedRuntimeLabel: runtimeLabel } : {}),
   };
-  return { ...provider, label: providerLabelForPresentation(provider) };
+  return groupRuntimes ? provider : { ...provider, label: providerLabelForPresentation(provider) };
 }
 
 export function buildProviderModelMenuProviders(
@@ -148,24 +162,62 @@ export function buildProviderModelMenuProviders(
     resolvePresentationMode?: (agent: AgentStatus) => ThreadPresentationMode;
     hiddenModelsByAgent?: Readonly<Record<string, readonly string[] | undefined>>;
     filterAgent?: (agent: AgentStatus) => boolean;
+    includeAlternatePresentations?: boolean;
+    includeRuntimeVariants?: boolean;
+    /** Restrict the picker to the requested presentation, even for grouped providers. */
+    lockPresentation?: boolean;
   },
 ): ProviderModelMenuProvider[] {
-  const { presentationMode, resolvePresentationMode, hiddenModelsByAgent, filterAgent } =
-    options ?? {};
+  const {
+    presentationMode,
+    resolvePresentationMode,
+    hiddenModelsByAgent,
+    filterAgent,
+    includeAlternatePresentations,
+    includeRuntimeVariants = includeAlternatePresentations,
+    lockPresentation,
+  } = options ?? {};
 
   return agents
-    .filter((agent) => (filterAgent ? filterAgent(agent) : true))
-    .map((agent) => {
+    .filter((agent) => !isRetiredPickerKind(agent.kind) && (filterAgent?.(agent) ?? true))
+    .flatMap((agent) => {
       const agentPresentationMode =
         resolvePresentationMode?.(agent) ?? presentationMode ?? agent.capabilities.presentationMode;
-      const menuProvider = makeMenuProvider(agent, agentPresentationMode);
-      return {
-        ...menuProvider,
-        capabilities: filterHiddenModels(
-          menuProvider.capabilities,
-          hiddenModelsByAgent?.[providerVisibilityKey(menuProvider)],
-        ),
-      };
+      const supported = agent.capabilities.presentationModes ?? [
+        agent.capabilities.presentationMode,
+      ];
+      const presentations =
+        !lockPresentation &&
+        includeAlternatePresentations &&
+        getProviderManifest(agent.kind)?.offerAllPresentationModesInPicker
+          ? supported
+          : [agentPresentationMode];
+      return presentations
+        .filter((mode) => supported.includes(mode))
+        .flatMap((mode) => {
+          if (!includeRuntimeVariants || !getProviderManifest(agent.kind)?.groupPickerRuntimes)
+            return [makeMenuProvider(agent, mode)];
+          const variants = Object.entries(agent.runtimeVariants ?? {}).filter(
+            ([, runtime]) => runtime.presentationMode === mode,
+          );
+          if (variants.length === 0) return [makeMenuProvider(agent, mode)];
+          return variants
+            .filter(
+              ([, runtime]) =>
+                runtime.installed &&
+                (runtime.authUsesProviderLogin || runtime.authState === "authenticated"),
+            )
+            .map(([variant]) => makeMenuProvider(agent, mode, variant));
+        })
+        .map((menuProvider) => {
+          return {
+            ...menuProvider,
+            capabilities: filterHiddenModels(
+              menuProvider.capabilities,
+              hiddenModelsByAgent?.[providerVisibilityKey(menuProvider)],
+            ),
+          };
+        });
     });
 }
 
@@ -207,6 +259,7 @@ function hasRealModel(provider: ProviderModelMenuProvider): boolean {
  * selectable model earns no visibility section at all.
  */
 export function expandAgentToVisibilityProviders(agent: AgentStatus): ProviderModelMenuProvider[] {
+  if (isRetiredPickerKind(agent.kind)) return [];
   const supported = agent.capabilities.presentationModes ?? [agent.capabilities.presentationMode];
   const runtimeVariants = agent.runtimeVariants;
   if (!runtimeVariants || Object.keys(runtimeVariants).length === 0) {
@@ -430,6 +483,9 @@ export function buildModelPickerControls(input: BuildModelPickerControlsInput): 
       providers,
       currentAgentKind: selectedAgentKind,
       currentModel: model,
+      ...(input.currentRuntimeVariant
+        ? { currentRuntimeVariant: input.currentRuntimeVariant }
+        : {}),
       ...(lockedAgentKind ? { lockedAgentKind } : {}),
       ...(machineKey ? { machineKey } : {}),
       ...(presentationMode ? { presentationMode } : {}),
@@ -582,7 +638,7 @@ function normalizeCursorComposerConfig(
 ): ThreadConfig {
   if (!config) return { model: capabilities.models[0]?.id ?? "auto" };
   if (
-    baseAgentKind(agentKind) !== "cursor" ||
+    (baseAgentKind(agentKind) !== "cursor" && capabilities.runtimeLabel !== "SDK") ||
     capabilities.models.some((model) => model.id === config.model)
   ) {
     return config;
@@ -635,7 +691,12 @@ export function buildControls(
   // own model folds back into the control detection already uses.
   const presentationCapabilities = composerCapabilitiesForSession(
     thread.agentKind,
-    capabilitiesForPresentation(agentStatus.capabilities, presentationMode),
+    agentWithCapabilities(
+      agentStatus,
+      presentationMode,
+      thread.config.runtimeVariant,
+      thread.sessionRef,
+    ).capabilities,
     thread.sessionConfigOptions,
   );
   const normalizedConfig = normalizeProviderModelConfig(

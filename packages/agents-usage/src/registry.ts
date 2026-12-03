@@ -3,7 +3,6 @@ import { collectClaude } from "./collectors/claude";
 import { collectCodex } from "./collectors/codex";
 import { collectCommandCode } from "./collectors/commandcode";
 import { collectCopilot } from "./collectors/copilot";
-import { collectCursor } from "./collectors/cursor";
 import { collectFactory } from "./collectors/factory";
 import { collectGemini } from "./collectors/gemini";
 import { collectGrok } from "./collectors/grok";
@@ -42,7 +41,13 @@ const COPILOT_COLLECTOR: UsageCollector = {
 
 const CURSOR_COLLECTOR: UsageCollector = {
   descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.cursor,
-  collect: collectCursor,
+  // The host's SDK-key source overrides this descriptor for its own account.
+  collect: async (host) => ({
+    providerId: "cursor",
+    status: "auth-missing",
+    windows: [],
+    fetchedAt: host.now(),
+  }),
 };
 
 const GROK_COLLECTOR: UsageCollector = {

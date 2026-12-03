@@ -86,6 +86,48 @@ describe("useSavedCrewLead", () => {
     expect(restoredRef.current).toBe(true);
   });
 
+  it("restores the requested runtime or uses the runtime which actually offers an older saved model", () => {
+    const pick = vi.fn<() => boolean>(() => true);
+    const runtimeCrew: SavedCrew = {
+      ...savedCrew,
+      lead: { agentKind: "grok", model: "shared-model", runtimeVariant: "sdk" },
+    };
+    const providers: ProviderModelMenuProvider[] = [
+      { kind: "grok", label: "Grok Build", runtimeVariant: "acp", capabilities: capability },
+      {
+        kind: "grok",
+        label: "Grok Build",
+        runtimeVariant: "sdk",
+        capabilities: { ...capability, models: [{ id: "shared-model", label: "Shared model" }] },
+      },
+    ];
+    const { result } = renderHook(() =>
+      useSavedCrewLead(
+        makeInput({
+          activeSavedCrew: runtimeCrew,
+          leadProviders: providers,
+          pickRef: { current: pick },
+        }),
+      ),
+    );
+    expect(pick).toHaveBeenCalledWith(
+      { agentKind: "grok", model: "shared-model", presentationMode: "gui", runtimeVariant: "sdk" },
+      expect.objectContaining({ suppressFailureToast: true }),
+    );
+    const legacyCrew: SavedCrew = {
+      ...runtimeCrew,
+      lead: { agentKind: "grok", model: "shared-model" },
+    };
+    expect(result.current(legacyCrew)).toBe("applied");
+    expect(pick).toHaveBeenLastCalledWith(
+      { agentKind: "grok", model: "shared-model", presentationMode: "gui", runtimeVariant: "sdk" },
+      expect.objectContaining({ crew: crewBindingFromSavedCrew(legacyCrew) }),
+    );
+    expect(
+      result.current({ ...runtimeCrew, lead: { ...runtimeCrew.lead, runtimeVariant: "acp" } }),
+    ).toBe("unavailable");
+  });
+
   it("reports a lead that is not offered without picking", () => {
     const pick = vi.fn<() => boolean>(() => true);
     const { result } = renderHook(() =>

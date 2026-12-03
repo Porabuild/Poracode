@@ -1344,6 +1344,155 @@ describe("RemoteDesktopClient", () => {
     });
   });
 
+  it.each(["new", "existing", "passthrough"] as const)(
+    "preflights an explicit %s launch against the live host and never falls back",
+    async (transport) => {
+      const current = [1];
+      let advertised: number[] | null | "unreadable" = null;
+      let swappedToOldHost = false;
+      const posts: { path: string; version: string | null; body: unknown }[] = [];
+      const paths = {
+        new: "/api/v1/thread-runtime/test/command",
+        existing: "/api/v1/thread-runtime/start",
+        passthrough: "/api/v1/thread-runtime/procedure",
+      };
+      const client = new RemoteDesktopClient(
+        "http://127.0.0.1:38987/",
+        "lc_access_test",
+        async (url, init) => {
+          const path = new URL(url).pathname;
+          if (path === "/.well-known/poracode/environment") {
+            if (advertised === "unreadable") return new Response("broken");
+            const descriptor = (await descriptorResponse(15, ["session:operate"]).json()) as object;
+            return Response.json({
+              ...descriptor,
+              ...(advertised
+                ? { capabilities: { threadRuntimeSelection: { versions: advertised } } }
+                : {}),
+            });
+          }
+          posts.push({
+            path,
+            version: new Headers(init?.headers).get("x-poracode-protocol-version"),
+            body: JSON.parse(String(init?.body)),
+          });
+          if (swappedToOldHost && path === paths[transport]) {
+            return Response.json(
+              { error: { code: "not_found", message: "Not found." } },
+              { status: 404 },
+            );
+          }
+          return Response.json(
+            transport === "new"
+              ? { ok: true }
+              : transport === "existing"
+                ? { threadId: "test" }
+                : { result: { threadId: "test" } },
+          );
+        },
+      );
+      const start = (runtimeVariant?: string) => {
+        const input = {
+          threadId: "test",
+          agentKind: "grok",
+          config: { model: "fixture", ...(runtimeVariant ? { runtimeVariant } : {}) },
+          prompt: "",
+          presentationMode: "gui" as const,
+        };
+        if (transport === "new") return client.startNewThread({ ...input, projectId: "p1" });
+        const existing = {
+          ...input,
+          projectLocation: { kind: "posix" as const, path: "/tmp/fixture" },
+        };
+        return transport === "existing"
+          ? client.startThread(existing)
+          : client.callRemoteProcedure("startThread", existing);
+      };
+
+      for (const previous of [null, [2], "unreadable"] as const) {
+        advertised = previous === "unreadable" || previous === null ? previous : [...previous];
+        await expect(start("sdk")).rejects.toMatchObject({
+          code: "thread_runtime_selection_unsupported",
+        });
+      }
+      expect(posts).toEqual([]);
+
+      // Unchanged protocol-15 traffic still starts against the previous host.
+      advertised = null;
+      await start();
+      expect(posts[0]!.version).toBe("15");
+      expect(posts[0]!.path).not.toContain("/thread-runtime/");
+      posts.length = 0;
+
+      advertised = current;
+      await start("sdk");
+      expect(posts).toEqual([expect.objectContaining({ path: paths[transport], version: "15" })]);
+      const wire = JSON.stringify(posts[0]!.body);
+      expect(wire).toContain('"runtimeVariant":"sdk"');
+
+      swappedToOldHost = true;
+      await expect(start("sdk")).rejects.toMatchObject({ status: 404 });
+      expect(posts.map(({ path }) => path)).toEqual([paths[transport], paths[transport]]);
+    },
+  );
+
+  it("only starts same-model Crew runtime fallbacks through the versioned v15 route", async () => {
+    const config = {
+      model: "shared",
+      crew: {
+        version: 2 as const,
+        policy: "crew-only" as const,
+        roles: [
+          {
+            id: "helper",
+            label: "Helper",
+            selection: { agentKind: "grok:work", model: "shared", runtimeVariant: "acp" },
+            fallbacks: [{ agentKind: "grok:work", model: "shared", runtimeVariant: "sdk" }],
+          },
+        ],
+      },
+    };
+    const paths: string[] = [];
+    let supported = false;
+    const client = new RemoteDesktopClient("http://127.0.0.1:38987/", undefined, async (url) => {
+      const path = new URL(url).pathname;
+      paths.push(path);
+      if (path === "/.well-known/poracode/environment") {
+        const descriptor = await descriptorResponse(PORACODE_REMOTE_PROTOCOL_VERSION, [
+          "session:operate",
+        ]).json();
+        return Response.json(
+          supported
+            ? {
+                ...descriptor,
+                capabilities: { threadRuntimeSelection: { versions: [1] } },
+              }
+            : descriptor,
+        );
+      }
+      // A stale v15 owner appeared after negotiation. Never retry its legacy route.
+      return Response.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 });
+    });
+    const input = {
+      threadId: "thread",
+      projectId: "project",
+      agentKind: "grok:work",
+      config,
+      prompt: "Continue",
+      presentationMode: "gui" as const,
+    };
+    await expect(client.startNewThread(input)).rejects.toMatchObject({
+      code: "thread_runtime_selection_unsupported",
+    });
+    expect(paths).toEqual(["/.well-known/poracode/environment"]);
+    supported = true;
+    await expect(client.startNewThread(input)).rejects.toMatchObject({ status: 404 });
+    expect(paths.slice(1)).toEqual([
+      "/.well-known/poracode/environment",
+      "/api/v1/thread-runtime/thread/command",
+    ]);
+  });
+
   it("falls back to the legacy environment endpoint when the Poracode endpoint is unavailable", async () => {
     const requestedPaths: string[] = [];
     const client = new RemoteDesktopClient("http://127.0.0.1:38987/", undefined, async (url) => {

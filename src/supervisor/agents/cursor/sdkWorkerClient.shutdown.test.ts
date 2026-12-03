@@ -74,9 +74,9 @@ describe("Cursor SDK worker shutdown", () => {
     const error = await failed;
     expect(error).toBeInstanceOf(CursorSdkWorkerStartupError);
     if (!(error instanceof CursorSdkWorkerStartupError)) throw new Error("Missing startup error");
-    expect(error.message).toBe("Cursor SDK worker boot timed out.");
+    expect(error.message).toBe("Grok Build SDK worker boot timed out.");
     expect((error.cause as AggregateError).errors).toEqual([
-      expect.objectContaining({ message: "Cursor SDK worker boot timed out." }),
+      expect.objectContaining({ message: "Grok Build SDK worker boot timed out." }),
       cleanupError,
     ]);
     await error.worker.dispose();

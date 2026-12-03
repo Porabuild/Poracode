@@ -877,6 +877,7 @@ export type NpmPackageVersionQuery = z.infer<typeof npmPackageVersionQuerySchema
 
 export const getLatestAgentVersionPayloadSchema = z.object({
   agentKind: agentKindSchema,
+  wslDistro: z.string().min(1).optional(),
   npmPackage: npmPackageVersionQuerySchema.optional(),
 });
 export type GetLatestAgentVersionPayload = z.infer<typeof getLatestAgentVersionPayloadSchema>;

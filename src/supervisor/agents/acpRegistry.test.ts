@@ -220,17 +220,20 @@ describe("ACP registry installs", () => {
     };
   }
 
-  it("refuses to install the retired standalone Antigravity ACP artifact", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-retired-"));
+  it.each([
+    ["antigravity-acp", "antigravity", "Antigravity"],
+    ["cursor", "cursor", "Cursor"],
+  ])("refuses to install the retired %s registry artifact", async (agentId, adapterKind, label) => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-retired-"));
     const settingsPath = join(dir, "settings.json");
     const retiredRegistry: AcpRegistryListResult = {
       version: "1.0.0",
       agents: [
         {
-          id: "antigravity-acp",
-          name: "Google Antigravity",
+          id: agentId,
+          name: label,
           version: "1.0.0",
-          description: "Official Antigravity ACP server",
+          description: "Retired ACP server",
           distribution: {
             binary: {
               [nativeTarget]: {
@@ -248,18 +251,18 @@ describe("ACP registry installs", () => {
     // download or settings write may happen.
     await expect(
       installAcpRegistryAgent({
-        agentId: "antigravity-acp",
+        agentId,
         baseDir: dir,
         ...fileSettingsTarget(settingsPath),
         iconsDir: join(dir, "acp-icons"),
         registry: retiredRegistry,
-        adapterKind: "antigravity",
+        adapterKind,
         installKind: "first-class",
       }),
-    ).rejects.toThrow("The standalone Antigravity ACP server is retired");
+    ).rejects.toThrow(`The standalone ${label} ACP server is retired`);
     expect(readAcpRegistrySettings(settingsPath).acpRegistryInstalledAgents).toEqual({});
     expect(readAcpRegistrySettings(settingsPath).agentInstances).toEqual({});
-    expect(existsSync(join(dir, "acp-registry", "antigravity-acp"))).toBe(false);
+    expect(existsSync(join(dir, "acp-registry", agentId))).toBe(false);
   });
 
   it("fresh-installs a binary artifact as a first-class runtime", async () => {

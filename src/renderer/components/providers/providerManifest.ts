@@ -1,13 +1,17 @@
 import type { MessageDescriptor } from "@lingui/core";
+import { i18n } from "@/renderer/i18n/i18n";
 import type { SplitHtmlVisualFileReferences } from "../thread/ChatPane/parts/items/htmlVisualFileReference";
 import {
   baseAgentKind,
+  stripAgentProfileBasePrefix,
   type AgentCapability,
   type AgentInstanceConfig,
   type ProjectLocation,
 } from "@/shared/contracts";
 
 export interface ProviderMarkdownImageRootsInput {
+  agentKind?: string;
+  managedProfileNamespace?: string;
   sessionId?: string;
   projectLocation: ProjectLocation;
   /**
@@ -21,6 +25,13 @@ export interface ProviderMarkdownImageRootsInput {
 export interface RendererProviderManifest {
   /** Preserve surface labels and persisted visibility keys from before named runtimes. */
   legacyTerminalRuntimeLabel?: string;
+  /** Show all supported presentations together in the new-thread model picker. */
+  offerAllPresentationModesInPicker?: boolean;
+  /** Group named runtime choices beneath a single provider heading in model pickers. */
+  groupPickerRuntimes?: boolean;
+  /** Retired adapter kinds hidden from new picks and redirected in Settings. */
+  retiredPickerKinds?: readonly string[];
+  /** Default GUI runtime variant for statuses without an explicit variant. */
   legacyGuiRuntimeVariant?: string;
   /** Default Fast preference when the user has not saved one. */
   defaultFastEnabled?: boolean;
@@ -42,6 +53,8 @@ export interface RendererProviderManifest {
   order: number;
   /** Optional override for automatic utility tasks; otherwise `order` applies. */
   utilityOrder?: number;
+  /** Profile status labels begin with the full provider label before the account name. */
+  profileLabelUsesProviderName?: boolean;
   /** Validate and label an instance whose usage can be collected independently. */
   profileUsageLabel?: (instance: AgentInstanceConfig) => string | undefined;
   /** Billing collector shared by this provider's default account; otherwise its own kind. */
@@ -107,8 +120,40 @@ const manifests = loadProviderManifests();
 const manifestByKind = new Map(manifests.map((manifest) => [manifest.kind, manifest]));
 const UNKNOWN_PROVIDER_RANK = Number.MAX_SAFE_INTEGER;
 
+const canonicalKindByRetiredKind = new Map(
+  manifests.flatMap(({ kind, retiredPickerKinds }) =>
+    (retiredPickerKinds ?? []).map((retired) => [retired, kind] as const),
+  ),
+);
+
+export function isRetiredPickerKind(kind: string): boolean {
+  return canonicalKindByRetiredKind.has(baseAgentKind(kind));
+}
+
+/** Resolve retired Settings links while preserving their profile suffix. */
+export function canonicalSettingsAgentKind(kind: string): string {
+  const base = baseAgentKind(kind);
+  const canonical = canonicalKindByRetiredKind.get(base);
+  return canonical ? `${canonical}${kind.slice(base.length)}` : kind;
+}
+
 export function getProviderManifest(kind: string): RendererProviderManifest | undefined {
   return manifestByKind.get(baseAgentKind(kind));
+}
+
+/** Display the account name under its provider, including profiles of a renamed provider. */
+export function providerProfileDisplayName(label: string, kind: string): string {
+  const trimmed = label.trim();
+  const manifest = getProviderManifest(kind);
+  const providerName = manifest ? i18n._(manifest.label) : undefined;
+  const hasProviderPrefix = providerName
+    ? trimmed.toLowerCase().startsWith(`${providerName.toLowerCase()} `)
+    : false;
+  const byProvider =
+    hasProviderPrefix && providerName ? trimmed.slice(providerName.length + 1).trim() : undefined;
+  if (manifest?.profileLabelUsesProviderName && byProvider) return byProvider;
+  const byDriver = stripAgentProfileBasePrefix(trimmed, kind);
+  return byDriver !== trimmed ? byDriver : byProvider || trimmed;
 }
 
 export function getProviderManifests(): RendererProviderManifest[] {

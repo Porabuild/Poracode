@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import "./codex";
-import "./cursor";
+import "./grok";
 import "./muse";
 import {
   resolveAvailableSlashCommands,
@@ -24,7 +24,7 @@ describe("provider slash-command registry", () => {
   });
 
   it("builds Cursor commands from the active control capabilities", () => {
-    const registration = getGuiSlashCommands("cursor");
+    const registration = getGuiSlashCommands("grok");
 
     expect(registration).toBeDefined();
     expect(
@@ -51,30 +51,30 @@ describe("provider slash-command registry", () => {
 
   it("offers Cursor local commands only under the SDK runtime", () => {
     const sdk = resolveAvailableSlashCommands(undefined, undefined, {
-      agentKind: "cursor",
+      agentKind: "grok",
       presentationMode: "gui",
       runtimeLabel: "SDK",
     });
     expect(sdk.map(({ id }) => id)).toEqual(["model", "crew", "plan", "agent"]);
 
-    // ACP sessions keep the commands cursor-agent reports itself.
+    // ACP sessions keep the commands their runtime reports.
     const acp = resolveAvailableSlashCommands(
       [{ id: "summarize", label: "summarize" }],
       undefined,
-      { agentKind: "cursor", presentationMode: "gui", runtimeLabel: "ACP" },
+      { agentKind: "grok", presentationMode: "gui", runtimeLabel: "ACP" },
     );
     expect(acp.map(({ id }) => id)).toEqual(["summarize"]);
 
     expect(
       resolveLocalSlashCommandAction("/model", {
-        agentKind: "cursor",
+        agentKind: "grok",
         presentationMode: "gui",
         runtimeLabel: "SDK",
       }),
     ).toEqual({ kind: "open-control", target: "model" });
     expect(
       resolveLocalSlashCommandAction("/model", {
-        agentKind: "cursor",
+        agentKind: "grok",
         presentationMode: "gui",
         runtimeLabel: "ACP",
       }),
@@ -90,7 +90,7 @@ describe("provider slash-command registry", () => {
     ["/goal", null],
   ])("resolves local action %s", (typed, expected) => {
     expect(getGuiSlashCommands("codex")?.resolveLocalAction(typed)).toEqual(expected);
-    expect(getGuiSlashCommands("cursor")?.resolveLocalAction(typed)).toEqual(expected);
+    expect(getGuiSlashCommands("grok")?.resolveLocalAction(typed)).toEqual(expected);
   });
 
   it("appends session commands after the local set when the registration opts in", () => {
@@ -98,7 +98,7 @@ describe("provider slash-command registry", () => {
       [{ id: "summarize", label: "summarize" }],
       undefined,
       {
-        agentKind: "cursor",
+        agentKind: "grok",
         presentationMode: "gui",
         runtimeLabel: "SDK",
         skillCommands: [{ id: "one", label: "one", section: "skills" }],
@@ -124,7 +124,7 @@ describe("provider slash-command registry", () => {
       ],
       undefined,
       {
-        agentKind: "cursor",
+        agentKind: "grok",
         presentationMode: "gui",
         runtimeLabel: "SDK",
         skillCommands: [{ id: "one", label: "one", section: "skills" }],
@@ -155,7 +155,7 @@ describe("provider slash-command registry", () => {
     const commands = resolveAvailableSlashCommands(
       undefined,
       [{ id: "capability-only", label: "capability-only" }],
-      { agentKind: "cursor", presentationMode: "gui", runtimeLabel: "SDK" },
+      { agentKind: "grok", presentationMode: "gui", runtimeLabel: "SDK" },
     );
 
     expect(commands.map(({ id }) => id)).toEqual(["model", "crew", "plan", "agent"]);

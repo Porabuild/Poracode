@@ -13,11 +13,19 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_990414ab422b8838 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_8345d2f810cef034, RemoteSchemas.schema_89bc4017c2e23cd6, RemoteSchemas.schema_a087b069daed224f, RemoteSchemas.schema_f7b5b7321a03f64f], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_9909a6f0ceffadb2 = RemoteSchema(type: "object", required: Set(["fields", "summary"]), properties: ["detail": RemoteSchemas.schema_7673f46694e3b986, "fields": RemoteSchemas.schema_ddc83cdddf708141, "summary": RemoteSchemas.schema_7673f46694e3b986, "title": RemoteSchemas.schema_7673f46694e3b986], additionalAllowed: true, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
   static let schema_9939fd9aa16e34e6 = RemoteSchema(type: "object", required: Set(["day", "model", "totals"]), properties: ["day": RemoteSchemas.schema_bf0b727f7b1c6d07, "model": RemoteSchemas.schema_bf0b727f7b1c6d07, "totals": RemoteSchemas.schema_e0fa095c6a9a1aed], additionalAllowed: true, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_995d42e249d34178 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_cd9a361e554145c9, RemoteSchemas.schema_e30d1bfa71891ffd, RemoteSchemas.schema_0e5eb227708be551, RemoteSchemas.schema_73d7644dc835b94d, RemoteSchemas.schema_4734a988c0fc7988, RemoteSchemas.schema_65139c7716e725a6, RemoteSchemas.schema_cb09d6f7d6659d21], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

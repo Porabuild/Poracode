@@ -12,6 +12,8 @@ import type {
 import { areToolOverridesEqual, nonEmptyPluginOverrides } from "@/shared/contracts";
 import { friendlyError, msg as resolveMessage } from "@/shared/messages";
 import type { RemoteProjectCommand } from "@/shared/remote";
+import { RemoteClientError } from "@/shared/remote/clientErrors";
+import type { RemoteMcpSettingsScope } from "@/shared/remote/contract/routeSchemas";
 import { readBridge } from "@/renderer/bridge";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -23,7 +25,8 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { closeThreads } from "@/renderer/utils/shellUtils";
-import { entityHost, intentHost } from "@/renderer/state/entityHost";
+import { entityHost, hostHandle, intentHost, isSameHost } from "@/renderer/state/entityHost";
+import { loadAuthoritativeProjectMcpServers } from "@/renderer/state/projectSettings/projectSettingsLoader";
 import { isRemoteProjectUnreachable } from "@/renderer/state/remoteServers/reachability";
 import {
   catalogEditPatch,
@@ -217,35 +220,111 @@ export function updateProjectWorktreeBaseBranch(
   apply();
 }
 
-/**
- * Persist one project's MCP server list, resolving only after its owner has
- * confirmed the save: a remote-project save awaits the host command (the local
- * row is patched only on acceptance), a root-project save awaits the managed
- * loopback command, a local project applies immediately. Rejects with the
- * transport's error, so a caller that sequences another write after this one —
- * moving a server between destinations must not delete the source copy until
- * the destination save is confirmed — can refuse to continue when the save did
- * not land. Owner resolution and the host-originated fence are read
- * synchronously before the first await, exactly like
- * `dispatchHostProjectMutation`.
- */
+/** Send only changed rows with the prior values observed by the editor. */
 export async function saveProjectMcpServers(
   projectId: string,
   mcpServers: McpServer[],
+  previous: McpServer[],
 ): Promise<void> {
+  const changedMessage = msg`Provider settings changed. Reload before saving.`;
   const project = useAppStore.getState().projects.find((candidate) => candidate.id === projectId);
   if (!project) throw new Error(resolveMessage("remote.project.notFound"));
-  const apply = () => useAppStore.getState().updateProjectMcpServers(projectId, mcpServers);
-  const patch: RemoteProjectPatch = { mcpServers: mcpServers.length > 0 ? mcpServers : null };
-  const host = intentHost(project);
-  if (host) await host.runProjectCommand({ kind: "update", projectId: host.hostId, patch });
-  apply();
+  const host = entityHost(project);
+  if (!host) {
+    if (JSON.stringify(project.mcpServers ?? []) !== JSON.stringify(previous)) {
+      throw new Error(i18n._(changedMessage));
+    }
+    useAppStore.getState().updateProjectMcpServers(projectId, mcpServers);
+    return;
+  }
+  const scope = { kind: "project", projectId: host.hostId } as const;
+  const previousById = new Map(previous.map((server) => [server.id, server]));
+  const nextIds = new Set(mcpServers.map((server) => server.id));
+  const upserts = mcpServers.filter(
+    (server) => JSON.stringify(server) !== JSON.stringify(previousById.get(server.id)),
+  );
+  const removals = previous.filter((server) => !nextIds.has(server.id));
+  if (upserts.length === 0 && removals.length === 0) return;
+  try {
+    await host.withClient(async (client) => {
+      for (const server of upserts) {
+        if (!host.isCurrent()) throw new Error(i18n._(msg`Connection failed.`));
+        await client.commandMcpServers({
+          kind: "compare-and-set-project",
+          scope,
+          serverId: server.id,
+          expected: previousById.get(server.id) ?? null,
+          desired: server,
+        });
+      }
+      for (const server of removals) {
+        if (!host.isCurrent()) throw new Error(i18n._(msg`Connection failed.`));
+        await client.commandMcpServers({
+          kind: "compare-and-set-project",
+          scope,
+          serverId: server.id,
+          expected: server,
+          desired: null,
+        });
+      }
+    });
+  } catch (error) {
+    if (error instanceof RemoteClientError && error.code === "mcp_project_edit_conflict") {
+      throw new Error(i18n._(changedMessage), { cause: error });
+    }
+    throw error;
+  } finally {
+    if (host.isCurrent()) {
+      await loadAuthoritativeProjectMcpServers(projectId).catch(() => undefined);
+    }
+  }
 }
 
-export function updateProjectMcpServers(projectId: string, mcpServers: McpServer[]): void {
-  void saveProjectMcpServers(projectId, mcpServers).catch((error) =>
-    toast.danger(friendlyError(error)),
-  );
+/** Undefined means both scopes are device-local and can use local persistence. */
+export function resolveMcpServerOwnerMove(from: string | undefined, to: string | undefined) {
+  const projects = useAppStore.getState().projects;
+  const sourceProject = from === undefined ? undefined : projects.find((row) => row.id === from);
+  const targetProject = to === undefined ? undefined : projects.find((row) => row.id === to);
+  const sourceHost = from === undefined ? hostHandle(undefined) : entityHost(sourceProject);
+  const targetHost = to === undefined ? hostHandle(undefined) : entityHost(targetProject);
+  if (
+    (from === undefined || sourceProject) &&
+    (to === undefined || targetProject) &&
+    !sourceHost &&
+    !targetHost
+  )
+    return;
+
+  return async (serverId: string): Promise<void> => {
+    if (
+      !sourceHost ||
+      !targetHost ||
+      !isSameHost(sourceHost, targetHost) ||
+      !sourceHost.isCurrent() ||
+      !targetHost.isCurrent()
+    ) {
+      throw new Error(i18n._(msg`Connection failed.`));
+    }
+    const scope = (id: string | undefined, hostId: string): RemoteMcpSettingsScope =>
+      id === undefined ? { kind: "global" } : { kind: "project", projectId: hostId };
+    await sourceHost.withClient((client) => {
+      if (!sourceHost.isCurrent() || !targetHost.isCurrent()) {
+        return Promise.reject(new Error(i18n._(msg`Connection failed.`)));
+      }
+      return client.commandMcpServers({
+        kind: "move",
+        source: scope(from, sourceHost.hostId),
+        destination: scope(to, targetHost.hostId),
+        serverId,
+      });
+    });
+    if (!sourceHost.isCurrent()) return;
+    await Promise.allSettled(
+      [from, to].flatMap((id) =>
+        id === undefined ? [] : [loadAuthoritativeProjectMcpServers(id)],
+      ),
+    );
+  };
 }
 
 export function updateProjectGhAccount(

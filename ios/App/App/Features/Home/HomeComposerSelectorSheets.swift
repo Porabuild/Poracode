@@ -72,14 +72,29 @@ extension HomeQuickComposeView {
     }
   }
 
+  private func pickerRuntimes(for agent: AgentStatusRecord) -> [HomeComposerRuntime] {
+    HomeComposerCatalog.runtimes(for: agent).filter {
+      (launchSeed?.locksPresentationMode != true || $0.presentationMode == draft.presentationMode) &&
+        (agent.kind != launchSeed?.handoffSourceKind || ($0.variant ?? "cli") != launchSeed?.handoffSourceRuntime)
+    }
+  }
+
   @ViewBuilder
   var modelRows: some View {
     crewPickerRows
-    let agents = ComposerProviderCatalog.ordered(availableAgents,
-      providerOrder: effectiveProviderOrder(draft.visibilityDocument.document?.providerOrder ?? []))
-    let models = agents.flatMap { agent in modelOptions(for: agent) }.filter {
-      $0.matches(draft.modelSearch)
+    let candidates = environmentAgents.filter { agent in
+      !pickerRuntimes(for: agent).isEmpty &&
+        agent.kind != launchSeed?.excludedAgentKind &&
+        draft.visibilityDocument.document?.disabledAgents.contains(agent.kind) != true
     }
+    let agents = ComposerProviderCatalog.ordered(
+      availableAgents + candidates.filter { candidate in !availableAgents.contains { $0.kind == candidate.kind } },
+      providerOrder: effectiveProviderOrder(draft.visibilityDocument.document?.providerOrder ?? []))
+    let models = agents.flatMap { agent -> [HomeComposerModel] in
+      let runtimes = pickerRuntimes(for: agent)
+      return runtimes.isEmpty ? modelOptions(for: agent)
+        : runtimes.flatMap { modelOptions(for: agent, runtime: $0) }
+    }.filter { $0.matches(draft.modelSearch) }
     if models.isEmpty, let defaults,
       defaults.agentKind != launchSeed?.excludedAgentKind
     {
@@ -96,7 +111,23 @@ extension HomeQuickComposeView {
         )
       )
     } else {
-      ForEach(models) { model in modelRow(model) }
+      ForEach(agents, id: \.kind) { agent in
+        let rows = models.filter { $0.agentKind == agent.kind }
+        let runtimes = pickerRuntimes(for: agent)
+        if runtimes.isEmpty && agent.kind != launchSeed?.handoffSourceKind {
+          ForEach(rows) { modelRow($0) }
+        } else if !rows.isEmpty {
+          Section(agent.label) {
+            ForEach(runtimes) { runtime in
+              let choices = rows.filter { $0.runtime == runtime }
+              if !choices.isEmpty {
+                Text(runtime.label).font(.caption).foregroundStyle(.secondary)
+                ForEach(choices) { modelRow($0) }
+              }
+            }
+          }
+        }
+      }
       if models.isEmpty {
         ContentUnavailableView(ProviderSelectionStrings.noAgents, systemImage: "person.crop.circle.badge.exclamationmark",
           description: Text(ProviderSelectionStrings.manageAgentsHint))
@@ -117,7 +148,7 @@ extension HomeQuickComposeView {
           Text(model.label).foregroundStyle(.primary)
           // Provider-content pricing and the sub-provider hint share the
           // muted caption line, joined like the desktop row hints.
-          let hints = [model.subProviderLabel, model.modelDescription].compactMap(\.self)
+          let hints = [model.runtime == nil ? model.providerLabel : nil, model.subProviderLabel, model.modelDescription].compactMap(\.self)
           if !hints.isEmpty {
             Text(hints.joined(separator: " · "))
               .font(.caption)
@@ -126,6 +157,8 @@ extension HomeQuickComposeView {
         }
         Spacer()
         if (draft.selectedAgentKind ?? defaults?.agentKind) == model.agentKind,
+          (model.runtime == nil || (model.runtime?.presentationMode == draft.presentationMode &&
+            model.runtime?.variant == effectiveConfiguration?.runtimeVariant)),
           effectiveModelIsRepresentedByRow(model)
         {
           Image(systemName: "checkmark").foregroundStyle(.tint)
@@ -135,16 +168,28 @@ extension HomeQuickComposeView {
     }
     .buttonStyle(.plain)
     .poracodeDrawerRowSurface()
-    .accessibilityIdentifier("native-e2e.new-thread-model.\(model.agentKind).\(model.modelID)")
+    .accessibilityIdentifier("native-e2e.new-thread-model.\(model.agentKind).\(model.runtime.map { $0.id + "." } ?? "")\(model.modelID)")
   }
 
   func selectModel(_ model: HomeComposerModel, preservingCrew: Bool = false, persist: Bool = true, dismiss: Bool = true) {
     let previousCrew = effectiveConfiguration?.crew ?? draft.configuredConfiguration?.crew
       ?? draft.restoredSelection?.configuration.crew
     let clearsCrew = !preservingCrew && ThreadCrewBinding(wire: previousCrew) != nil
-    guard ownsCurrentConnection,
-      let agent = availableAgents.first(where: { $0.kind == model.agentKind }) else { return }
-    if selectedAgent?.kind == agent.kind, let current = effectiveConfiguration {
+    let mode = model.runtime?.presentationMode ?? draft.presentationMode
+    let modeChanged = mode != draft.presentationMode
+    let oldConfiguration = effectiveConfiguration
+    guard ownsCurrentConnection, !modeChanged || launchSeed?.locksPresentationMode != true,
+      let agent = ComposerProviderCatalog.available(environmentAgents, presentation: mode,
+        settings: draft.visibilityDocument.document).first(where: { $0.kind == model.agentKind })
+        ?? availableAgents.first(where: { $0.kind == model.agentKind }) else { return }
+    if modeChanged {
+      draft.preserveRuntimeSelectionOnModeChange = true
+      draft.presentationMode = mode
+    }
+    let variant = model.runtime == nil && !modeChanged && selectedAgent?.kind == agent.kind
+      ? oldConfiguration?.runtimeVariant : model.runtime?.variant
+    if !modeChanged, selectedAgent?.kind == agent.kind, let current = oldConfiguration,
+      current.runtimeVariant == variant {
       var next = ThreadConfig(current)
       let catalog = composerControlsCatalog
       // Pinning an implicit default provider is not a provider change. A
@@ -155,14 +200,15 @@ extension HomeQuickComposeView {
     } else {
       let instanceID = agent.kind == defaults?.agentKind ? defaults?.agentInstanceID : nil
       let owner = ModelSelectionOwner(agentKind: agent.kind, agentInstanceID: instanceID, presentationMode: draft.presentationMode)
-      let preferences = draft.preferences.modelPreferences(for: owner)
-      let capabilities = HomeComposerCatalog.capabilities(for: agent, presentationMode: draft.presentationMode)
-      let provider = draft.projectID == RemoteProject.homeScopeID ? nil : draft.preferences.providerConfiguration(for: owner)
+      let preferences = draft.preferences.modelPreferences(for: owner, runtimeVariant: variant)
+      let capabilities = HomeComposerCatalog.capabilities(for: agent, presentationMode: draft.presentationMode, runtimeVariant: variant)
+      let provider = draft.projectID == RemoteProject.homeScopeID ? nil : draft.preferences.providerConfiguration(for: owner, runtimeVariant: variant)
       let saved = ComposerPreferenceResolution.saved(project: nil, provider: provider,
         preferences: preferences, capabilities: capabilities)
       let base = saved.map(ThreadLaunchConfiguration.init) ?? ThreadLaunchConfiguration(model: "")
       var configuration = ThreadConfig(HomeQuickComposePermissionDefaults.resolve(base, saved: saved != nil,
         capabilities: capabilities))
+      configuration.runtimeVariant = variant
       let catalog = RichChatComposerControlCatalog(agentStatus: agent, presentationMode: draft.presentationMode,
         configuration: configuration, hiddenModels: draft.hiddenModels,
         agentInstanceID: instanceID,

@@ -70,6 +70,7 @@ export function resolveCrewContinuationSelection(
     request: {
       agent: attempt.provider,
       model: attempt.model,
+      ...(attempt.config.runtimeVariant ? { runtimeVariant: attempt.config.runtimeVariant } : {}),
       ...(activeOption.effort !== undefined ? { effort: activeOption.effort } : {}),
       ...(activeOption.fast !== undefined ? { fast: activeOption.fast } : {}),
       ...(activeOption.contextSize !== undefined ? { contextSize: activeOption.contextSize } : {}),
@@ -97,6 +98,7 @@ function sameConfiguredIdentity(
   return (
     left.provider === right.provider &&
     left.model === right.model &&
+    left.runtimeVariant === right.runtimeVariant &&
     (left.contextSize || undefined) === (right.contextSize || undefined)
   );
 }

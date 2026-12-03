@@ -18,11 +18,11 @@ export async function probeCursorSdkAccountEmail(
   cursor: unknown,
   apiKey?: string,
 ): Promise<string | undefined> {
-  if (!cursor || typeof cursor !== "object") return undefined;
+  if (!cursor || (typeof cursor !== "object" && typeof cursor !== "function")) return undefined;
   const me = (cursor as { me?: unknown }).me;
   if (typeof me !== "function") return undefined;
   try {
-    const account = await me(apiKey ? { apiKey } : undefined);
+    const account = await me.call(cursor, apiKey ? { apiKey } : undefined);
     return readCursorSdkAccountEmail(account);
   } catch {
     return undefined;

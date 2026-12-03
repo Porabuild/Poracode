@@ -218,7 +218,7 @@ describe("Cursor SDK 1.0.38 isolated worker", () => {
       }),
     ).rejects.toMatchObject({
       code: "version_incompatible",
-      message: expect.stringContaining("install version 1.0.38 or later"),
+      message: expect.stringContaining("Install version 1.0.38 or later"),
     });
     await harness.client.dispose();
   });

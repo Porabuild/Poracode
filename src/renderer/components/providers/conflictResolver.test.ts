@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { resolveConflictResolverConfig } from "./conflictResolver";
 import "./claude";
 import "./codex";
-import "./cursor";
+import "./grok";
 import "./gemini";
 
 const claudeStatus = {
@@ -42,19 +42,19 @@ const codexStatus = {
   },
 };
 
-const cursorStatus = {
-  kind: "cursor",
+const grokStatus = {
+  kind: "grok:work",
   capabilities: {
     models: [
       { id: "composer-2.5", label: "Composer 2.5" },
-      { id: "composer-2.5-fast", label: "Composer 2.5 Fast" },
+      { id: "grok-4.5", label: "Grok 4.5" },
       { id: "gpt-5.5", label: "GPT-5.5" },
     ],
     efforts: ["none", "low", "medium", "high", "xhigh", "max"],
     defaultEffort: "medium" as string | undefined,
     modelEfforts: {
       "composer-2.5": [] as string[],
-      "composer-2.5-fast": [] as string[],
+      "grok-4.5": [] as string[],
       "gpt-5.5": ["none", "low", "medium", "high", "xhigh"],
     } as Record<string, string[]>,
   },
@@ -75,9 +75,9 @@ describe("resolveConflictResolverConfig", () => {
     });
   });
 
-  it("falls back to registered defaults (Cursor → Composer 2.5 Fast)", () => {
-    const result = resolveConflictResolverConfig(cursorStatus, "", "");
-    expect(result).toEqual({ model: "composer-2.5-fast", effort: "", availableEfforts: [] });
+  it("falls back to registered defaults (Grok Build profile → Grok 4.5)", () => {
+    const result = resolveConflictResolverConfig(grokStatus, "", "");
+    expect(result).toEqual({ model: "grok-4.5", effort: "", availableEfforts: [] });
   });
 
   it("preserves user-selected model when it exists in capabilities", () => {
@@ -106,8 +106,8 @@ describe("resolveConflictResolverConfig", () => {
     expect(result.availableEfforts).toEqual([]);
   });
 
-  it("does not show efforts for Cursor Composer models without effort variants", () => {
-    const result = resolveConflictResolverConfig(cursorStatus, "composer-2.5", "");
+  it("does not show efforts for Grok Build SDK models without effort variants", () => {
+    const result = resolveConflictResolverConfig(grokStatus, "composer-2.5", "");
     expect(result).toEqual({ model: "composer-2.5", effort: "", availableEfforts: [] });
   });
 });

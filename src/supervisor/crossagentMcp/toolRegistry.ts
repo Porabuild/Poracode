@@ -2,7 +2,8 @@ import {
   loadPluginCoreSkillPhrase,
   uniqueCoreSkillForBuiltInMcp,
 } from "@/shared/plugins/builtInCoreSkills";
-import type { AgentKind, AgentStatus } from "@/shared/contracts";
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
+import type { AgentCapability, AgentKind, AgentStatus } from "@/shared/contracts";
 import type { ThreadCrewBinding } from "@/shared/crew";
 import { modelSelectionFor } from "@/shared/agentSelection";
 import {
@@ -20,6 +21,8 @@ import {
 } from "@/shared/settings";
 import type { AgentAdapter } from "@/supervisor/agents/base";
 import {
+  crossagentRuntimeSurfaces,
+  defaultCrossagentRuntime,
   filterCrossagentCapabilities,
   isCrossagentProviderEnabled,
   presentedCrossagentCapabilities,
@@ -36,12 +39,12 @@ import {
   TIMEOUT_S_DESCRIPTION,
   workflowTimeoutDescription,
 } from "./toolResult";
-import { parseRunIds, parseSpawnRequests } from "./toolRequests";
+import { parseRunIds, parseSpawnRequests, readRuntimeVariant } from "./toolRequests";
 import { crewListDescription } from "./crewRoles";
 import { resolveSelectionArgs, spawnAgent } from "./toolSpawn";
 import { dispatchWorkflow } from "./toolWorkflow";
 import { steerAgent } from "./toolSteer";
-import { rankingCandidateOf, resolveSubagentExecution } from "./types";
+import { rankingCandidateOf, resolveSubagentExecution, spawnableRuntime } from "./types";
 import type {
   McpToolResult,
   ExplicitSpawnAgentSelection,
@@ -89,7 +92,10 @@ export function buildSubagentInstructions(
   return guide ? `${base}\n\n${guide}` : base;
 }
 
+const RUNTIME_VARIANT_PROPERTY = { type: "string" } as const;
+
 const NESTED_SELECTION_PROPERTIES = {
+  runtimeVariant: RUNTIME_VARIANT_PROPERTY,
   provider: { type: "string" },
   model: { type: "string" },
   reasoning: { type: "string" },
@@ -98,6 +104,7 @@ const NESTED_SELECTION_PROPERTIES = {
 } as const;
 
 const SUBAGENT_SELECTION_PROPERTIES = {
+  runtimeVariant: RUNTIME_VARIANT_PROPERTY,
   provider: { type: "string", description: "Provider id from list_agents; omit for auto-rank." },
   model: { type: "string", description: "Model id from get_agent; omit for provider default." },
   reasoning: { type: "string", description: "Reasoning level from get_agent." },
@@ -280,6 +287,7 @@ const RAW_TOOLS: ToolSpec[] = [
       required: ["id"],
       properties: {
         id: { type: "string", description: "Provider ID." },
+        runtimeVariant: RUNTIME_VARIANT_PROPERTY,
         model: { type: "string", description: "Optional exact model filter." },
         tags: NESTED_TAGS_PROPERTY,
       },
@@ -288,7 +296,7 @@ const RAW_TOOLS: ToolSpec[] = [
   {
     name: "spawn_agent",
     description:
-      "Call only after the user explicitly asked to delegate in this thread; never spawn before it. Spawns one task or parallel tasks=[...] and waits by default (background=true returns run_id). With tasks=[...], root provider/model/reasoning/fast/permissions/role/user_requested are batch defaults.",
+      "Call only after the user explicitly asked to delegate in this thread; never spawn before it. Spawns one task or parallel tasks=[...] and waits by default (background=true returns run_id). With tasks=[...], root provider/model/reasoning/fast/permissions/role/user_requested are batch defaults. This also applies to runtimeVariant.",
     inputSchema: {
       type: "object",
       properties: {
@@ -330,6 +338,7 @@ const RAW_TOOLS: ToolSpec[] = [
         tags: NESTED_TAGS_PROPERTY,
         provider: NESTED_SELECTION_PROPERTIES.provider,
         model: NESTED_SELECTION_PROPERTIES.model,
+        runtimeVariant: RUNTIME_VARIANT_PROPERTY,
         reasoning: NESTED_SELECTION_PROPERTIES.reasoning,
         fast: NESTED_SELECTION_PROPERTIES.fast,
         fallbacks: {
@@ -341,6 +350,7 @@ const RAW_TOOLS: ToolSpec[] = [
             properties: {
               provider: { type: "string" },
               model: { type: "string" },
+              runtimeVariant: RUNTIME_VARIANT_PROPERTY,
               reasoning: { type: "string" },
               fast: { type: "boolean" },
             },
@@ -500,6 +510,42 @@ export function isKnownToolName(name: string): boolean {
  * The `execution` field is surfaced so calling agents can see which lane a child
  * uses (one-shot children stream a single result and can't be steered).
  */
+function buildRuntimeChoices(capabilities: AgentCapability) {
+  const reasoningOptions = new Map<string, string>();
+  const models = capabilities.models.map((m) => {
+    const selection = modelSelectionFor(capabilities, m.id);
+    for (const value of selection.reasoning.values)
+      reasoningOptions.set(value, formatReasoningLabel(value));
+    return {
+      value: m.id,
+      label: m.label,
+      tier: classifyModelTier(m.id, m.label),
+      reasoning: {
+        values: selection.reasoning.values,
+        ...(selection.reasoning.default ? { default: selection.reasoning.default } : {}),
+      },
+      ...(selection.fast.supported
+        ? {
+            fast: {
+              available: selection.fast.available,
+              ...(selection.fast.disabledReason
+                ? { disabledReason: selection.fast.disabledReason }
+                : {}),
+            },
+          }
+        : {}),
+    };
+  });
+  const first = models[0];
+  return (
+    first && {
+      models,
+      defaultModel: first.value,
+      reasoningOptions: [...reasoningOptions].map(([value, label]) => ({ value, label })),
+    }
+  );
+}
+
 export function buildSpawnableAgents(
   adapters: Map<AgentKind, AgentAdapter>,
   statuses: readonly AgentStatus[],
@@ -520,54 +566,38 @@ export function buildSpawnableAgents(
 ): SpawnableAgent[] {
   const out: Array<Omit<SpawnableAgent, "preference">> = [];
   for (const status of statuses) {
-    if (!status.installed || status.authState !== "authenticated") continue;
     if (!isCrossagentProviderEnabled(status.kind, visibility)) continue;
     const adapter = adapters.get(status.kind);
     if (!adapter) continue;
     const execution = resolveSubagentExecution(adapter);
     if (!execution) continue;
-    const presentationCapabilities = presentedCrossagentCapabilities(
-      execution,
-      status.capabilities,
+    const filterChoices = (capabilities: AgentCapability) =>
+      buildRuntimeChoices(
+        filterCrossagentCapabilities(status.kind, execution, capabilities, visibility),
+      );
+    const hasStructuredVariants =
+      execution === "structured" && status.runtimeVariants !== undefined;
+    const runtimeVariants = Object.fromEntries(
+      crossagentRuntimeSurfaces(status, execution).flatMap(({ id, capabilities }) => {
+        const choices = filterChoices(capabilities);
+        return choices ? [[id, choices] as const] : [];
+      }),
     );
-    const capabilities = filterCrossagentCapabilities(
-      status.kind,
-      execution,
-      presentationCapabilities,
-      visibility,
-    );
-    const reasoningOptions = new Map<string, string>();
-    const models = capabilities.models.map((m) => {
-      const selection = modelSelectionFor(capabilities, m.id);
-      for (const value of selection.reasoning.values) {
-        reasoningOptions.set(value, formatReasoningLabel(value));
-      }
-      return {
-        value: m.id,
-        label: m.label,
-        tier: classifyModelTier(m.id, m.label),
-        reasoning: {
-          values: selection.reasoning.values,
-          ...(selection.reasoning.default ? { default: selection.reasoning.default } : {}),
-        },
-        ...(selection.fast.supported
-          ? {
-              fast: {
-                available: selection.fast.available,
-                ...(selection.fast.disabledReason
-                  ? { disabledReason: selection.fast.disabledReason }
-                  : {}),
-              },
-            }
-          : {}),
-      };
-    });
-    if (models.length === 0) continue;
+    const preferred = defaultCrossagentRuntime(status, execution);
+    const defaultRuntimeVariant = preferred && runtimeVariants[preferred] ? preferred : undefined;
+    const choices = hasStructuredVariants
+      ? defaultRuntimeVariant
+        ? runtimeVariants[defaultRuntimeVariant]
+        : undefined
+      : status.installed && status.authState === "authenticated"
+        ? filterChoices(presentedCrossagentCapabilities(execution, status.capabilities))
+        : undefined;
+    if (!choices && Object.keys(runtimeVariants).length === 0) continue;
     out.push({
       provider: { value: status.kind, label: status.label },
-      models,
-      reasoningOptions: [...reasoningOptions].map(([value, label]) => ({ value, label })),
-      defaultModel: models[0]!.value,
+      ...(choices ?? { models: [], defaultModel: "", reasoningOptions: [] }),
+      ...(hasStructuredVariants ? { runtimeVariants } : {}),
+      ...(defaultRuntimeVariant ? { defaultRuntimeVariant } : {}),
       execution,
       permissions: {
         options: [{ value: "full-access", label: "Full access" }],
@@ -615,6 +645,8 @@ function summarizeAgent(agent: SpawnableAgent): SpawnableAgentSummary {
     execution: agent.execution,
     defaultModel: agent.defaultModel,
     modelCount: agent.models.length,
+    ...(agent.defaultRuntimeVariant ? { defaultRuntimeVariant: agent.defaultRuntimeVariant } : {}),
+    ...(agent.runtimeVariants ? { runtimeVariants: Object.keys(agent.runtimeVariants) } : {}),
     rank: preference.rank,
     preferenceSource: preference.source,
     usageCount: preference.usageCount,
@@ -669,8 +701,15 @@ async function setRoutingPreference(
           ? fallback.provider
           : "";
       if (!fallbackProvider) return errorResult(`fallbacks[${i}].provider is required`);
-      mapped.push({
+      const fallbackSelection = normalizeProviderRuntimeSelection({
         agentKind: fallbackProvider,
+        config: { runtimeVariant: readRuntimeVariant(fallback.runtimeVariant) },
+      });
+      mapped.push({
+        agentKind: fallbackSelection.agentKind,
+        ...(fallbackSelection.config.runtimeVariant
+          ? { runtimeVariant: fallbackSelection.config.runtimeVariant }
+          : {}),
         ...(typeof fallback.model === "string" && fallback.model.length > 0
           ? { modelId: fallback.model }
           : {}),
@@ -691,10 +730,27 @@ async function setRoutingPreference(
   }
 
   const selectionArgs = { ...args, tags, provider };
-  resolveSelectionArgs(selectionArgs, await ctx.listSpawnableAgents(tags));
+  const agents = await ctx.listSpawnableAgents(tags);
+  const resolved = resolveSelectionArgs(selectionArgs, agents);
+  for (const fallback of fallbacks ?? []) {
+    if (fallback.runtimeVariant)
+      resolveSelectionArgs(
+        {
+          provider: fallback.agentKind,
+          model: fallback.modelId,
+          runtimeVariant: fallback.runtimeVariant,
+          reasoning: fallback.effort,
+          fast: fallback.fast,
+        },
+        agents,
+      );
+  }
   const override = {
     tags,
-    agentKind: provider,
+    agentKind: resolved.args.provider,
+    ...(readRuntimeVariant(args.runtimeVariant) || resolved.args.provider !== provider
+      ? { runtimeVariant: resolved.args.runtimeVariant }
+      : {}),
     ...(typeof args.model === "string" && args.model.length > 0 ? { modelId: args.model } : {}),
     ...(typeof args.reasoning === "string" && args.reasoning.length > 0
       ? { effort: args.reasoning }
@@ -755,14 +811,35 @@ export async function dispatchTool(
         if (args.model !== undefined && (typeof args.model !== "string" || !args.model.trim())) {
           return errorResult("model must be a non-empty model value");
         }
+        const { agentKind, config } = normalizeProviderRuntimeSelection({
+          agentKind: id,
+          config: { runtimeVariant: readRuntimeVariant(args.runtimeVariant) },
+        });
         const agent = (await ctx.listSpawnableAgents(normalizeCrossagentTags(args.tags))).find(
-          (candidate) => candidate.provider.value === id,
+          (candidate) => candidate.provider.value === agentKind,
         );
         if (!agent) return errorResult(`Unknown provider id: ${id}`);
-        if (args.model === undefined) return jsonResult(agent);
-        const model = agent.models.find((candidate) => candidate.value === args.model);
-        return model
-          ? jsonResult({ ...agent, models: [model] })
+        const variant = config.runtimeVariant;
+        const surface = spawnableRuntime(agent, variant);
+        if (!surface) return errorResult(`Runtime ${variant} is unavailable for ${agentKind}`);
+        if (args.model === undefined) return jsonResult(variant ? { ...agent, ...surface } : agent);
+        const models = surface.models.filter((candidate) => candidate.value === args.model);
+        const runtimeVariants =
+          agent.runtimeVariants &&
+          Object.fromEntries(
+            Object.entries(agent.runtimeVariants).flatMap(([key, choices]) => {
+              if (variant && key !== variant) return [];
+              const matches = choices.models.filter((candidate) => candidate.value === args.model);
+              return matches.length ? [[key, { ...choices, models: matches }]] : [];
+            }),
+          );
+        return models.length > 0 || Object.keys(runtimeVariants ?? {}).length > 0
+          ? jsonResult({
+              ...agent,
+              ...surface,
+              models,
+              ...(runtimeVariants ? { runtimeVariants } : {}),
+            })
           : errorResult(`Unknown model value for ${id}: ${args.model}`);
       }
       case "list_routing_preferences":

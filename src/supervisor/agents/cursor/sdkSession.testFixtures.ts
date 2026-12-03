@@ -203,7 +203,7 @@ export async function createSessionWithWorkers(
   let workerIndex = 0;
   const spawnWorker = vi.fn<(input: unknown) => Promise<FakeWorker>>(async () => {
     const worker = workers[workerIndex++];
-    if (!worker) throw new Error("No fake Cursor SDK worker remains.");
+    if (!worker) throw new Error("No fake Grok Build SDK worker remains.");
     return worker;
   });
   let id = 0;

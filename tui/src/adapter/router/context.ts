@@ -68,6 +68,7 @@ export type SessionRecord = {
   agentID?: string;
   providerID?: string;
   model?: string;
+  runtimeVariant?: string | undefined;
   effort?: string;
   fast?: boolean;
   thinking?: boolean;
@@ -123,7 +124,9 @@ export interface RouterContext {
   statusesRevision: number;
   statusesSettled: boolean;
   statusPollAbort: AbortController | undefined;
-  defaultModel: { providerID: string; model: string } | undefined;
+  defaultModel:
+    | { providerID: string; model: string; runtimeVariant?: string | undefined }
+    | undefined;
   activeProviderID: string | undefined;
 
   // threads.ts
@@ -157,12 +160,14 @@ export interface RouterContext {
 
   // catalog.ts
   resolveProject: () => Promise<RemoteProject>;
-  agentStatuses: () => Promise<AgentStatus[]>;
+  agentStatuses: (location?: ProjectLocation) => Promise<AgentStatus[]>;
   hasGuiAuthentication: (status: AgentStatus) => boolean;
-  resolveDefaultModel: () => Promise<{ providerID: string; model: string } | undefined>;
-  resolveDefaultSelection: () => Promise<
-    { providerID: string; model: string; variant?: string } | undefined
-  >;
+  resolveDefaultModel: (
+    location?: ProjectLocation,
+  ) => Promise<{ providerID: string; model: string } | undefined>;
+  resolveDefaultSelection: (
+    location?: ProjectLocation,
+  ) => Promise<{ providerID: string; model: string; variant?: string } | undefined>;
   applyStatusesSnapshot: (fetched: RemoteAgentStatuses) => boolean;
   disposeStatusPolling: () => void;
   requestLocation: (url: URL) => { directory: string };
@@ -298,7 +303,7 @@ export interface RouterContext {
       contextSize?: string;
     },
   ) => Promise<{ error: string; status: number } | { ok: true }>;
-  takeDraftApproval: (providerID: string) => string | undefined;
+  takeDraftApproval: (providerID: string, runtimeVariant?: string) => string | undefined;
   draftWorktreeStartPoint: (projectId: string) => string | undefined;
   setDraftWorktree: (projectId: string, startPoint?: string) => void;
   composerState: (session: string) => Promise<{

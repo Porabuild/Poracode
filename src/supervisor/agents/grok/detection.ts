@@ -1,23 +1,33 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { stripAnsi } from "@/shared/ansi";
 import {
   compactAgentProviderMetadata,
   type AgentCapability,
   type AgentProviderMetadata,
   type ProjectLocation,
 } from "@/shared/contracts";
+import { parseGrokAuth } from "../../runtime/grokCredentials";
+import { readWslTextFile } from "../plugin/installerBase";
 import { dedupeAcpAuthMethods, probeAcpCapabilities } from "../acp";
 import {
   batchWslCommandsAsync,
   buildAgentCommand,
   envVarAuthProbe,
+  type DetectProbeCtx,
+  readAgentCommandOutput,
   type CapabilitiesProbeResult,
   type DetectionSpec,
 } from "../base";
 import { buildContextSizeCapabilities } from "../contextWindowLabel";
 import { getAgentProbeCwd, resolveProbeSpawnCwd } from "../probeCwd";
 import { foldGrokFastModels } from "./fastMode";
+import { grokCliEnv, grokProfileArgs } from "./profile";
+import { grokUpdateInfo, isUnifiedGrokVersion } from "./update";
+
+const GROK_BUILD_LABEL = "Grok Build";
 
 // Approval policies surfaced to Poracode. Grok only honors `--always-approve`
 // (bypass) at launch — `--permission-mode <MODE>` is silently ignored by both
@@ -39,7 +49,7 @@ const GROK_APPROVAL_POLICIES = [
 // launch and the ACP handshake advertises per-model tiers in the models'
 // `_meta.reasoningEfforts` — the capabilities probe fills `efforts` /
 // `modelEfforts` / `defaultEffort` from it (see mapGrokEffortCapabilities).
-export const grokDefaultCapabilities: AgentCapability = {
+const grokBaseCapabilities: AgentCapability = {
   models: [],
   efforts: [],
   modelEfforts: {},
@@ -58,16 +68,61 @@ export const grokDefaultCapabilities: AgentCapability = {
   settingDefs: [],
 };
 
-export function buildGrokCommand(location: ProjectLocation, args: string[], wslExecPath?: string) {
-  return buildAgentCommand(location, "grok", args, wslExecPath);
+function grokPresentationCatalog(
+  capabilities: AgentCapability,
+): NonNullable<AgentCapability["presentationCapabilities"]> {
+  const {
+    models,
+    efforts,
+    modelEfforts,
+    defaultEffort,
+    modelDefaultEfforts,
+    contextSizes,
+    modelContextSizes,
+    fastModels,
+    thinkingModels,
+  } = capabilities;
+  const catalog = {
+    models,
+    efforts,
+    modelEfforts,
+    ...(defaultEffort !== undefined ? { defaultEffort } : {}),
+    ...(modelDefaultEfforts ? { modelDefaultEfforts } : {}),
+    ...(contextSizes ? { contextSizes } : {}),
+    ...(modelContextSizes ? { modelContextSizes } : {}),
+    ...(fastModels ? { fastModels } : {}),
+    ...(thinkingModels ? { thinkingModels } : {}),
+  };
+  return {
+    terminal: { ...catalog, runtimeLabel: "CLI" },
+    gui: { ...catalog, runtimeLabel: "ACP" },
+  };
 }
 
-async function probeCapabilities(
+export const grokDefaultCapabilities: AgentCapability = {
+  ...grokBaseCapabilities,
+  presentationCapabilities: grokPresentationCatalog(grokBaseCapabilities),
+};
+
+export function buildGrokCommand(
   location: ProjectLocation,
-  executablePath?: string,
-  signal?: AbortSignal,
-): Promise<CapabilitiesProbeResult> {
-  const spec = buildGrokCommand(location, ["--no-auto-update", "agent", "stdio"], executablePath);
+  args: string[],
+  wslExecPath?: string,
+  env?: Record<string, string>,
+) {
+  return env
+    ? buildAgentCommand(location, "grok", args, wslExecPath, env)
+    : buildAgentCommand(location, "grok", args, wslExecPath);
+}
+
+async function probeCapabilities(ctx: DetectProbeCtx): Promise<CapabilitiesProbeResult> {
+  const { location, executablePath, signal, probeEnv } = ctx;
+  const args = grokProfileArgs(probeEnv?.["GROK_HOME"], location, [
+    "--no-auto-update",
+    "agent",
+    "stdio",
+  ]);
+  const spec = buildGrokCommand(location, args, executablePath, probeEnv);
   const sessionCwd = getAgentProbeCwd(location);
   const processCwd = resolveProbeSpawnCwd(location, spec.cwd);
   const probe = await probeAcpCapabilities(spec.command, spec.args, sessionCwd, {
@@ -104,15 +159,23 @@ async function probeCapabilities(
   const effortCaps = mapGrokEffortCapabilities(probe?.modelMetadata);
 
   const dedupedAuth = probe?.authMethods?.length
-    ? dedupeAcpAuthMethods(probe.authMethods)
+    ? dedupeAcpAuthMethods(probe.authMethods).map((method) =>
+        method.id === "grok.com"
+          ? {
+              ...method,
+              name: GROK_BUILD_LABEL,
+              description: `Sign in to ${GROK_BUILD_LABEL}`,
+            }
+          : method,
+      )
     : undefined;
 
   const providerMetadata = buildGrokProviderMetadata(probe?.acpMeta);
 
   // Grok lists Fast as its own model (`grok-4.7-build-fast`). The picker
   // shows one model plus the shared Fast toggle.
-  return foldGrokFastModels({
-    ...grokDefaultCapabilities,
+  const capabilities = foldGrokFastModels({
+    ...grokBaseCapabilities,
     ...(probe?.models?.length ? { models: probe.models } : {}),
     // Grok advertises effort tiers in model `_meta`, not standard ACP
     // configOptions — derive them ourselves, but let the generic probe win
@@ -130,15 +193,21 @@ async function probeCapabilities(
     ...(probe?.approvalPolicies?.length ? { approvalPolicies: probe.approvalPolicies } : {}),
     ...(probe?.slashCommands?.length ? { slashCommands: probe.slashCommands } : {}),
     ...contextCaps,
+  });
+  return {
+    ...capabilities,
+    presentationCapabilities: grokPresentationCatalog(capabilities),
     ...(dedupedAuth?.length ? { authMethods: dedupedAuth } : {}),
     // Grok always supports `grok logout` when the binary is present (CLI + ACP path).
     authLogoutSupported: true,
     // Grok's supported sign-in path is its CLI login flow; ACP auth methods
     // exist but the terminal command is what login UIs should lead with.
     preferTerminalLogin: true,
-    ...(probe?.authState ? { authState: probe.authState } : {}),
+    ...(probe?.authState && !isUnifiedGrokVersion(ctx.version)
+      ? { authState: probe.authState }
+      : {}),
     ...(providerMetadata ? { providerMetadata } : {}),
-  });
+  };
 }
 
 /**
@@ -240,11 +309,54 @@ function formatGrokAuthMode(mode: string): string {
 }
 
 /**
- * Grok stores auth in ~/.grok/auth.json.
+ * The unified CLI creates auth.json even when no account is signed in.
+ * Use whoami on that CLI, where a signed-out result can also exit zero.
  */
-async function grokAuthFileProbe(
+export async function probeGrokAuth(
   ctx: Parameters<NonNullable<DetectionSpec["statusProbe"]>>[0],
 ): Promise<"authenticated" | "missing" | "unknown"> {
+  const profileHome = ctx.probeEnv?.["GROK_HOME"];
+  if (ctx.executablePath && isUnifiedGrokVersion(ctx.version)) {
+    const args = grokProfileArgs(profileHome, ctx.location, ["whoami"]);
+    const result = await readAgentCommandOutput(ctx.location, ctx.executablePath, args, {
+      posixCwd: getAgentProbeCwd(ctx.location),
+      wslLinuxCwd: "/tmp",
+      timeoutMs: 5_000,
+      ...(ctx.probeEnv ? { env: ctx.probeEnv } : {}),
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
+    const output = stripAnsi(`${result.stdout}\n${result.stderr}`);
+    if (
+      /^(?:error:\s*)?(?:you are\s+)?not (?:logged in|signed in|authenticated)\b/im.test(output)
+    ) {
+      return "missing";
+    }
+    return result.ok && /\b(?:logged|signed) in as[^\S\r\n]+\S/i.test(output)
+      ? "authenticated"
+      : "unknown";
+  }
+  if (profileHome) {
+    // Older builds lack whoami. Only the ACP probe can validate a cached
+    // account. A file can prove sign-out, but cannot prove a token still works.
+    const { location, signal } = ctx;
+    try {
+      const content =
+        location.kind === "wsl"
+          ? await readWslTextFile(
+              location.distro,
+              `${profileHome}/auth.json`,
+              signal ? { signal } : undefined,
+            )
+          : await readFile(join(profileHome, "auth.json"), { encoding: "utf8", signal });
+      if (!content) return "missing";
+      const token = parseGrokAuth(content);
+      if (!token || (token.expiresAt !== undefined && token.expiresAt <= Date.now()))
+        return "missing";
+      return "unknown";
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unknown";
+    }
+  }
   const check = (home: string) => {
     if (existsSync(join(home, ".grok", "auth.json"))) return "authenticated";
     // `grok logout` removes this file, so absence is a definitive signed-out
@@ -266,29 +378,19 @@ async function grokAuthFileProbe(
 
 export const grokDetectionSpec: DetectionSpec = {
   kind: "grok",
-  label: "Grok Build",
+  label: GROK_BUILD_LABEL,
   binary: "grok",
+  baseSpawnEnv: grokCliEnv,
   loginCommand: ({ location }) =>
     location.kind === "wsl" ? "grok login --device-auth" : "grok login",
   capabilities: grokDefaultCapabilities,
-  update: {
-    builtIn: { binary: "grok", args: ["update"] },
-    // The native updater cannot spawn npm.cmd; npm 12 needs approval for the
-    // postinstall that replaces ~/.grok/bin/grok.exe.
-    preferPackageManagerOnWindows: ["npm-global"],
-    windowsNpmInstallArgs: ["--allow-scripts=@xai-official/grok"],
-    npm: "@xai-official/grok",
-    latestVersionUrls: [
-      "https://x.ai/cli/stable",
-      "https://storage.googleapis.com/grok-build-public-artifacts/cli/stable",
-    ],
-  },
+  update: grokUpdateInfo,
   // Auth detection prefers XAI_API_KEY / GROK_API_KEY (for "xai.api_key" ACP method)
   // then falls back to ~/.grok/auth.json (populated by `grok login` → "cached_token").
   // See https://docs.x.ai/build/enterprise#authentication
-  authProbes: [envVarAuthProbe(["GROK_API_KEY", "XAI_API_KEY"]), grokAuthFileProbe],
+  authProbes: [envVarAuthProbe(["GROK_API_KEY", "XAI_API_KEY"]), probeGrokAuth],
   async capabilitiesProbe(ctx) {
     if (!ctx.executablePath) return undefined;
-    return probeCapabilities(ctx.location, ctx.executablePath, ctx.signal);
+    return probeCapabilities(ctx);
   },
 };

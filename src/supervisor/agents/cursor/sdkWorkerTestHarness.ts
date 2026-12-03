@@ -24,6 +24,7 @@ export interface CursorSdkWorkerHarnessOptions {
   entrySubdirectory?: string;
   /** Spawn the client without a configured package root. Defaults to false. */
   omitPackageRoot?: boolean;
+  workerEnv?: NodeJS.ProcessEnv;
 }
 
 export async function createCursorSdkWorkerHarness(
@@ -64,7 +65,7 @@ export async function createCursorSdkWorkerHarness(
   }
   const child = spawn(process.execPath, [workerPath], {
     cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.."),
-    env: { ...process.env, CURSOR_API_KEY: "inherited-test-key" },
+    env: { ...process.env, CURSOR_API_KEY: "inherited-test-key", ...options?.workerEnv },
     stdio: ["pipe", "pipe", "pipe"],
   });
   children.push(child);

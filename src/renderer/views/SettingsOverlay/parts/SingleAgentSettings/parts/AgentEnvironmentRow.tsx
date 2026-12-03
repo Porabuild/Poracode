@@ -87,8 +87,7 @@ export function AgentEnvironmentRow(props: {
   onLogin: (method: AgentOwnedAuthMethod | AgentTerminalAuthMethod) => void;
   onLogout: () => void;
 
-  latestNpmVersion: string | undefined;
-  newestInstalledVersion: string | undefined;
+  latestBinaryVersion: string | undefined;
   binaryUpdatePending: boolean;
   isRedetecting: boolean;
   onUpdate: (status: AgentStatus) => void;
@@ -146,19 +145,12 @@ export function AgentEnvironmentRow(props: {
   );
 
   const installedVer = status.version;
-  const registryTargetVersion =
-    props.latestNpmVersion !== undefined &&
+  const targetVersion =
+    props.latestBinaryVersion !== undefined &&
     installedVer !== undefined &&
-    isNewerVersion(props.latestNpmVersion, installedVer)
-      ? props.latestNpmVersion
+    isNewerVersion(props.latestBinaryVersion, installedVer)
+      ? props.latestBinaryVersion
       : undefined;
-  const peerTargetVersion =
-    props.newestInstalledVersion !== undefined &&
-    installedVer !== undefined &&
-    isNewerVersion(props.newestInstalledVersion, installedVer)
-      ? props.newestInstalledVersion
-      : undefined;
-  const targetVersion = registryTargetVersion ?? peerTargetVersion;
   const updateLabel = props.runtimes
     ? props.runtimes.update?.label
     : targetVersion

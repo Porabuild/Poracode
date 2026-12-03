@@ -1,3 +1,4 @@
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import Database from "better-sqlite3";
 import type { Project, Thread } from "@/shared/contracts";
 import { projectMutableRow } from "./rowMappers";
@@ -5,6 +6,7 @@ import {
   assertSelectionDataReplaceable,
   assertStoredProjectDraftReplaceable,
   assertStoredThreadSelectionReplaceable,
+  blockedStoredThreadRuntime,
 } from "./persistedSelectionData";
 
 /**
@@ -69,6 +71,8 @@ export function runProjectUpsert(stmt: SqliteStatement, project: Project, sortOr
 }
 
 export interface ThreadUpsertOptions {
+  /** Existing runtime ownership is writable only by the owning host. */
+  readonly runtimeOwner?: "replica" | "retarget";
   /**
    * Whether `thread_status_source` is written. The single-row writer owns that
    * column; the bulk renderer sync leaves it untouched so a stale renderer
@@ -147,18 +151,25 @@ export function runThreadUpsert(
   sortOrder: number,
   options: ThreadUpsertOptions,
 ): void {
+  thread = normalizeProviderRuntimeSelection(thread);
   stmt.database
     .transaction(() => {
-      assertStoredThreadSelectionReplaceable(stmt.database, thread.id);
+      const stored = assertStoredThreadSelectionReplaceable(stmt.database, thread.id);
+      const owner =
+        options.runtimeOwner === "replica"
+          ? stored
+          : options.runtimeOwner === "retarget"
+            ? undefined
+            : blockedStoredThreadRuntime(stored);
       assertSelectionDataReplaceable(thread.config);
       stmt.run({
         id: thread.id,
         projectId: thread.projectId,
         workspaceId: thread.workspaceId ?? null,
         title: thread.title,
-        agentKind: thread.agentKind,
-        agentInstanceId: thread.agentInstanceId ?? null,
-        config: JSON.stringify(thread.config),
+        agentKind: owner?.agent_kind ?? thread.agentKind,
+        agentInstanceId: owner ? owner.agent_instance_id : (thread.agentInstanceId ?? null),
+        config: owner?.config ?? JSON.stringify(thread.config),
         status: thread.status,
         attention: thread.attention,
         errorMessage:
@@ -168,8 +179,12 @@ export function runThreadUpsert(
         threadStatusSource: options.writeThreadStatusSource
           ? (thread.threadStatusSource ?? null)
           : null,
-        canResumeWithConfig: thread.canResumeWithConfig ? 1 : 0,
-        sessionRef: thread.sessionRef ? JSON.stringify(thread.sessionRef) : null,
+        canResumeWithConfig: owner?.can_resume_with_config ?? (thread.canResumeWithConfig ? 1 : 0),
+        sessionRef: owner
+          ? owner.session_ref
+          : thread.sessionRef
+            ? JSON.stringify(thread.sessionRef)
+            : null,
         worktreePath: thread.worktreePath ?? null,
         worktreeBranch: thread.worktreeBranch ?? null,
         prNumber: thread.prNumber ?? null,
@@ -182,7 +197,7 @@ export function runThreadUpsert(
         done: thread.done ? 1 : 0,
         doneAt: thread.doneAt ?? null,
         starred: thread.starred ? 1 : 0,
-        presentationMode: thread.presentationMode ?? "terminal",
+        presentationMode: owner?.presentation_mode ?? thread.presentationMode ?? "terminal",
         sortOrder,
         createdAt: thread.createdAt,
         updatedAt: thread.updatedAt,

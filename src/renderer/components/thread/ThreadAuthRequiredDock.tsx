@@ -3,7 +3,7 @@ import { toast } from "@heroui/react";
 import { KeyRound, LogIn, RefreshCw, Settings } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { AgentStatus, Project } from "@/shared/contracts";
-import { agentStatusForPresentation } from "@/shared/agentSelection";
+import { agentWithCapabilities } from "./threadDraftViewHelpers";
 import { friendlyError } from "@/shared/messages";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { runAgentLoginCommand } from "@/renderer/actions/agentLoginActions";
@@ -130,9 +130,10 @@ export function ThreadAuthRequiredDock(props: {
       const thread = useAppStore.getState().threads.find((entry) => entry.id === props.threadId);
       const refreshed = await refreshHostAgentAuthStatus(agentStatus, project?.remoteServerId);
       const refreshedForThread = refreshed
-        ? agentStatusForPresentation(
+        ? agentWithCapabilities(
             refreshed,
             thread?.presentationMode ?? agentStatus.capabilities.presentationMode,
+            thread?.config.runtimeVariant,
             thread?.sessionRef,
           )
         : undefined;

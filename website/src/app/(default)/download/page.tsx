@@ -9,7 +9,7 @@ import { DownloadContent } from "@/app/download/download-content";
 export const metadata: Metadata = createPageMetadata({
   title: "Download Poracode",
   description:
-    "Download Poracode for macOS, Windows, and Linux. Install the desktop workspace for Claude Code, Codex, Gemini, Cursor, OpenCode, and ACP agents.",
+    "Download Poracode for macOS, Windows, and Linux. Install the desktop workspace for Claude Code, Codex, Gemini, Grok Build, OpenCode, and ACP agents.",
   path: "/download",
 });
 

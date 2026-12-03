@@ -6,8 +6,12 @@ import com.poracode.app.model.threads.ExistingThreadStartRequest
 import com.poracode.app.model.threads.ThreadCommandId
 import com.poracode.app.model.threads.ThreadLifecycleCommand
 import com.poracode.app.model.threads.ThreadTerminalSize
+import com.poracode.app.model.threads.ThreadPresentationMode
+import com.poracode.app.session.threads.ThreadGatewayException
 import com.poracode.app.protocol.ProtocolConstants
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.OkHttpClient
@@ -33,6 +37,78 @@ class ThreadLifecycleRemoteApiClientTest {
     fun tearDown() {
         server.shutdown()
     }
+
+    @Test
+    fun explicitRuntimeSelectionsUseVersionedCommandsAndResumeOnV15() = runTest {
+        assertEquals(15, ProtocolConstants.REMOTE_PROTOCOL_VERSION)
+        for (variant in listOf("cli", "acp", "sdk")) {
+            val mode = if (variant == "cli") ThreadPresentationMode.Terminal else ThreadPresentationMode.Gui
+            val config = ThreadConfig(runtimeVariant = variant)
+            server.enqueue(MockResponse().setBody(environment("""{"threadRuntimeSelection":{"versions":[1]}}""")))
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            client.command(ThreadLifecycleCommand.Start(
+                threadId = "thread/one", projectId = "p1", agentKind = "grok:work",
+                config = config, prompt = "go", commandId = ThreadCommandId("handoff-$variant"),
+                presentationMode = mode,
+            ))
+            assertEquals(ProtocolConstants.ENVIRONMENT_PATH, server.takeRequest().requestUrl!!.encodedPath)
+            val handoff = server.takeRequest()
+            assertEquals("/api/v1/thread-runtime/thread%2Fone/command", handoff.requestUrl!!.encodedPath)
+            assertTrue(handoff.body.readUtf8().contains(""""runtimeVariant":"$variant""""))
+
+            server.enqueue(MockResponse().setBody(environment("""{"threadRuntimeSelection":{"versions":[1]}}""")))
+            server.enqueue(MockResponse().setBody("""{"threadId":"t1"}"""))
+            val resumeRequest = resumeRequest(config, mode).let {
+                if (variant == "sdk") it.copy(
+                    config = ThreadConfig(),
+                    sessionRef = buildJsonObject {
+                        put("providerSessionId", "sdk:existing-v15-ref")
+                        put("discoveredAt", "2026-01-01T00:00:00Z")
+                    },
+                ) else it
+            }
+            assertEquals("t1", client.startExisting(resumeRequest))
+            assertEquals(ProtocolConstants.ENVIRONMENT_PATH, server.takeRequest().requestUrl!!.encodedPath)
+            val resume = server.takeRequest()
+            assertEquals("/api/v1/thread-runtime/start", resume.requestUrl!!.encodedPath)
+            assertTrue(resume.body.readUtf8().contains(""""runtimeVariant":"$variant""""))
+        }
+        assertEquals(12, server.requestCount)
+    }
+
+    @Test
+    fun absentUnreadableOrUnknownRuntimeCapabilityCannotPostALegacyStart() = runTest {
+        val request = resumeRequest(ThreadConfig(runtimeVariant = "sdk"), ThreadPresentationMode.Gui)
+        for (descriptor in listOf(environment("{}"), "unreadable",
+            environment("""{"threadRuntimeSelection":{"versions":[2]}}"""))) {
+            server.enqueue(MockResponse().setBody(descriptor))
+            val failure = runCatching { client.startExisting(request) }.exceptionOrNull() as ThreadGatewayException
+            assertEquals(THREAD_RUNTIME_SELECTION_UNSUPPORTED, failure.code)
+            assertEquals(ProtocolConstants.ENVIRONMENT_PATH, server.takeRequest().requestUrl!!.encodedPath)
+        }
+        assertEquals(3, server.requestCount)
+        server.enqueue(MockResponse().setBody(environment("""{"threadRuntimeSelection":{"versions":[1]}}""")))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":{"code":"not_found","message":"Unknown route"}}"""))
+        val failure = runCatching { client.startExisting(request) }.exceptionOrNull() as ThreadGatewayException
+        assertEquals(THREAD_RUNTIME_SELECTION_UNSUPPORTED, failure.code)
+        assertEquals(ProtocolConstants.ENVIRONMENT_PATH, server.takeRequest().requestUrl!!.encodedPath)
+        assertEquals("/api/v1/thread-runtime/start", server.takeRequest().requestUrl!!.encodedPath)
+        assertEquals(5, server.requestCount)
+    }
+
+    private fun environment(capabilities: String) = """{
+        "protocolVersion":15,"hostMode":"desktop","desktopId":"existing-host","label":"Fixture",
+        "appVersion":"3.0.0","platform":"darwin",
+        "auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"scopes":["session:operate"]},
+        "endpoints":{"httpBaseUrl":"https://poracode.example/","wsBaseUrl":"wss://poracode.example/"},
+        "capabilities":$capabilities
+    }"""
+
+    private fun resumeRequest(config: ThreadConfig, mode: ThreadPresentationMode) = ExistingThreadStartRequest(
+        threadId = "t1", projectLocation = PosixProjectLocation("/repo"),
+        agentKind = "grok:work", config = config, initialSize = ThreadTerminalSize(120, 30),
+        commandId = ThreadCommandId("resume"), presentationMode = mode,
+    )
 
     @Test
     fun ordinaryCommandHasExactEncodedPathAndNoCommandId() = runTest {

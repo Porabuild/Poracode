@@ -10,6 +10,7 @@ import {
   resolveComposerPresentationMode,
   resolveModelSelection,
 } from "@/shared/agentSelection";
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
 import { appControlToolDomain, defineAppControlTool } from "../defineTools";
 import { requireProject, type AppControlsToolContext } from "./types";
@@ -45,16 +46,17 @@ export const agentTools = appControlToolDomain(
   defineAppControlTool({
     name: "list_installed_agents",
     description:
-      "List the host’s detected providers, installed versions, executable paths, and auth states. Set projectId to inspect only its execution environment, or agentKind to filter to one provider or profile. Use includeComposerOptions:true to include model IDs, effort and context options, supported modes and permission choices for the provider’s remembered presentation. Pass presentationMode to inspect a particular Chat or Terminal runtime. refresh:true forces a new detection sweep.",
+      "List the host’s detected providers, installed versions, executable paths, and auth states. Set projectId to inspect only its execution environment, or agentKind to filter to one provider or profile. Use includeComposerOptions:true to include model IDs, effort and context options, supported modes and permission choices for the provider’s remembered presentation. Pass presentationMode to inspect a particular Chat or Terminal presentation. Named runtimeVariants include their own models and auth state. refresh:true forces a new detection sweep.",
     input: z.strictObject({
       refresh: z.boolean().optional(),
       projectId: z.string().min(1).optional(),
       agentKind: agentKindSchema.optional(),
       includeComposerOptions: z.boolean().optional(),
       presentationMode: threadPresentationModeSchema.optional(),
+      runtimeVariant: z.string().min(1).optional(),
     }),
     run: async (
-      { refresh, projectId, agentKind, includeComposerOptions, presentationMode },
+      { refresh, projectId, agentKind, includeComposerOptions, presentationMode, runtimeVariant },
       ctx,
     ) => {
       const project = projectId ? requireProject(ctx, projectId) : undefined;
@@ -69,22 +71,58 @@ export const agentTools = appControlToolDomain(
       const response = refresh
         ? await ctx.supervisor.refreshAgentStatuses(payload)
         : await ctx.supervisor.getAgentStatuses(payload);
-      const includeOptions = includeComposerOptions === true || presentationMode !== undefined;
+      const target = normalizeProviderRuntimeSelection({
+        agentKind: agentKind ?? "",
+        config: { runtimeVariant },
+        presentationMode,
+      });
+      const variantId = target.config.runtimeVariant;
+      const includeOptions =
+        includeComposerOptions === true ||
+        presentationMode !== undefined ||
+        variantId !== undefined;
       const savedModes = includeOptions ? ctx.settings.read().lastPresentationModeByAgent : {};
       const view = (statuses: AgentStatus[]) =>
         statuses
-          .filter((status) => agentKind === undefined || status.kind === agentKind)
+          .filter((status) => !target.agentKind || status.kind === target.agentKind)
           .flatMap((status) => {
-            if (!includeOptions) return [agentView(status)];
+            const variants = Object.entries(status.runtimeVariants ?? {}).filter(
+              ([id, variant]) =>
+                (!variantId || id === variantId) &&
+                (!target.presentationMode || variant.presentationMode === target.presentationMode),
+            );
+            if (variantId && variants.length === 0) return [];
+            const runtimeVariants = Object.fromEntries(
+              variants.map(([id, variant]) => [
+                id,
+                {
+                  presentationMode: variant.presentationMode,
+                  installed: variant.installed,
+                  authState: variant.authState,
+                  ...(includeOptions
+                    ? {
+                        composerOptions: composerOptionsSchema.parse(variant.capabilities),
+                        defaultModel: resolveModelSelection(variant.capabilities),
+                      }
+                    : {}),
+                },
+              ]),
+            );
+            const runtimeDetails = variants.length ? { runtimeVariants } : {};
+            if (!includeOptions) return [{ ...agentView(status), ...runtimeDetails }];
             const modes = status.capabilities.presentationModes ?? [
               status.capabilities.presentationMode,
             ];
             if (presentationMode && !modes.includes(presentationMode)) return [];
-            const mode = presentationMode ?? resolveComposerPresentationMode(status, savedModes);
-            const projected = agentStatusForPresentation(status, mode);
+            const mode =
+              variants[0] && variantId
+                ? variants[0][1].presentationMode
+                : (target.presentationMode ?? resolveComposerPresentationMode(status, savedModes));
+            const projected = agentStatusForPresentation(status, mode, undefined, variantId);
             return [
               {
                 ...agentView(projected),
+                ...runtimeDetails,
                 presentationMode: mode,
                 presentationModes: modes,
                 composerOptions: composerOptionsSchema.parse(projected.capabilities),

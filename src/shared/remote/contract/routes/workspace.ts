@@ -1,3 +1,4 @@
+import { REMOTE_RUNTIME_PROCEDURE_PATH } from "../../protocol/threadRuntimeSelection";
 import { defineRoute, remoteOkResponseSchema } from "../helpers";
 import { auditEvent, noAudit } from "../../auditKinds";
 import {
@@ -462,6 +463,20 @@ export const workspaceRoutes: readonly RemoteHttpRouteContract[] = [
     id: "procedure-call",
     method: "POST",
     path: "/api/git/call",
+    auth: "bearer",
+    scopes: [],
+    audit: auditEvent("procedure"),
+    scopeResolution: "procedure-defined",
+    request: { bodyKind: "json", jsonSchema: remoteGitCallPayloadSchema },
+    response: {
+      wireKind: "procedure-result",
+      status: 200,
+    },
+  }),
+  defineRoute({
+    id: "thread-runtime-procedure",
+    method: "POST",
+    path: REMOTE_RUNTIME_PROCEDURE_PATH,
     auth: "bearer",
     scopes: [],
     audit: auditEvent("procedure"),

@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { normalizeAgentProfileInstance } from "./contracts/agentProfiles";
+import { normalizeProviderRuntimeSelection } from "./providerRuntimeSelection";
+import { migrateGrokProfileSettings } from "./agents/grok/settingsMigration";
 import { DEFAULT_TELEMETRY_CONSENT } from "./telemetryConsent";
 import { defaultMemorySettings, memorySettingsSchema } from "./memory";
 import {
@@ -54,6 +57,7 @@ import { LEGACY_OPENCODE2_KIND, OPENCODE_PROVIDER_KIND } from "./agents/opencode
 import {
   MAX_SAVED_CREWS,
   normalizeCrewRoles,
+  normalizeCrewSelection as normalizeCrewRuntimeSelection,
   savedCrewSchema,
   type CrewMemberSelection,
   type SavedCrew,
@@ -77,9 +81,24 @@ const modelPickerEntrySchema = z.object({
   agentKind: z.string().min(1),
   modelId: z.string().min(1),
   presentationMode: threadPresentationModeSchema.default("terminal"),
+  runtimeVariant: z.string().min(1).optional(),
   // Optional history metadata: legacy entries retain their existing list order.
   lastUsedAt: z.number().int().nonnegative().optional(),
 });
+
+export function modelPickerEntryIdentity(
+  entry: Pick<
+    z.infer<typeof modelPickerEntrySchema>,
+    "agentKind" | "modelId" | "presentationMode" | "runtimeVariant"
+  >,
+): string {
+  return JSON.stringify([
+    entry.agentKind,
+    entry.modelId,
+    entry.presentationMode,
+    entry.runtimeVariant ?? "",
+  ]);
+}
 
 export const agentSelectionUsageEntrySchema = z.object({
   agentKind: z.string().min(1),
@@ -137,6 +156,7 @@ export type CrossagentSelectionUsageEntryKey = z.infer<
 >;
 
 export const crossagentRoutingSelectionSchema = z.object({
+  runtimeVariant: z.string().min(1).max(64).optional(),
   agentKind: z.string().min(1).max(MAX_CROSSAGENT_SELECTION_VALUE_LENGTH),
   modelId: z.string().min(1).max(MAX_CROSSAGENT_SELECTION_VALUE_LENGTH).optional(),
   effort: z.string().min(1).max(MAX_CROSSAGENT_SELECTION_VALUE_LENGTH).optional(),
@@ -152,6 +172,16 @@ export const crossagentRoutingOverrideSchema = z.object({
   updatedAt: z.number().int().nonnegative(),
 });
 export type CrossagentRoutingOverride = z.infer<typeof crossagentRoutingOverrideSchema>;
+
+function normalizeCrossagentRoutingSelection<T extends CrossagentRoutingSelection>(
+  selection: T,
+): T {
+  const resolved = normalizeProviderRuntimeSelection({
+    agentKind: selection.agentKind,
+    config: selection,
+  });
+  return { ...resolved.config, agentKind: resolved.agentKind };
+}
 
 /**
  * Cache entry recording whether a given agent supports the **CLI hook plugin**
@@ -1168,7 +1198,7 @@ function migrateRetiredModels(settings: SharedSettings): SharedSettings {
         : entry,
     )
     .filter((entry) => {
-      const key = `${entry.agentKind}\0${entry.modelId}\0${entry.presentationMode}`;
+      const key = modelPickerEntryIdentity(entry);
       if (seenFavorites.has(key)) return false;
       seenFavorites.add(key);
       return true;
@@ -1977,6 +2007,7 @@ function migrateLegacyOpenCode2Kind(settings: SharedSettings): SharedSettings {
       agentKind: string;
       modelId: string;
       presentationMode: string;
+      runtimeVariant?: string | undefined;
       lastUsedAt?: number | undefined;
     },
   >(
@@ -1989,7 +2020,12 @@ function migrateLegacyOpenCode2Kind(settings: SharedSettings): SharedSettings {
         rawEntry.agentKind === LEGACY_OPENCODE2_KIND
           ? { ...rawEntry, agentKind: OPENCODE_PROVIDER_KIND }
           : rawEntry;
-      const key = `${entry.agentKind}\0${entry.modelId}\0${entry.presentationMode}`;
+      const key = JSON.stringify([
+        entry.agentKind,
+        entry.modelId,
+        entry.presentationMode,
+        entry.runtimeVariant ?? "",
+      ]);
       const existingIndex = seen.get(key);
       if (existingIndex === undefined) {
         seen.set(key, result.length);
@@ -2225,7 +2261,7 @@ function normalizeSavedCrews(value: unknown): SavedCrew[] {
     const roles = normalizeCrewRoles(parsed.data.roles);
     if (roles.length === 0) continue;
     ids.add(parsed.data.id);
-    crews.push({ ...parsed.data, roles });
+    crews.push({ ...parsed.data, lead: normalizeCrewRuntimeSelection(parsed.data.lead), roles });
     if (crews.length === MAX_SAVED_CREWS) break;
   }
   return crews;
@@ -2311,6 +2347,12 @@ export function migrateSharedSettingsValues(
   const antigravityMigrated = migrateAntigravityAcpAliasState(
     migrateRetiredModels({
       ...normalized,
+      agentInstances: Object.fromEntries(
+        Object.entries(normalized.agentInstances).map(([id, instance]) => [
+          id,
+          normalizeAgentProfileInstance(instance),
+        ]),
+      ),
       // Raw memory dumps cannot outlive the ordinary crash-report stream they
       // extend: a stale `true` from a hand-edited or newer document never
       // grants raw consent while crash reports are off.
@@ -2346,7 +2388,19 @@ export function migrateSharedSettingsValues(
   );
   return {
     ...antigravityMigrated,
-    settings: migrateLegacyOpenCode2Kind(antigravityMigrated.settings),
+    settings: migrateGrokProfileSettings(
+      migrateLegacyOpenCode2Kind({
+        ...antigravityMigrated.settings,
+        crossagentRoutingOverrides: antigravityMigrated.settings.crossagentRoutingOverrides.map(
+          (entry) => ({
+            ...normalizeCrossagentRoutingSelection(entry),
+            ...(entry.fallbacks
+              ? { fallbacks: entry.fallbacks.map(normalizeCrossagentRoutingSelection) }
+              : {}),
+          }),
+        ),
+      }),
+    ),
   };
 }
 

@@ -53,7 +53,7 @@ export function composerCustomMcpItems(input: {
   const projectSink: McpServersSink = {
     servers: [...input.projectServers],
     loadServers: () => loadAuthoritativeProjectMcpServers(input.projectId),
-    saveServers: (servers) => saveProjectMcpServers(input.projectId, servers),
+    saveServers: (servers, previous) => saveProjectMcpServers(input.projectId, servers, previous),
   };
   return input.servers.map((server) => {
     const isProject = projectIds.has(server.id);

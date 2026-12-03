@@ -198,6 +198,7 @@ extension ThreadConfig {
   var lifecycleLaunchConfiguration: ThreadLaunchConfiguration {
     ThreadLaunchConfiguration(
       model: model,
+      runtimeVariant: runtimeVariant,
       effort: effort,
       contextSize: contextSize,
       fast: fast,

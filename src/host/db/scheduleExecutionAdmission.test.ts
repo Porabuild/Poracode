@@ -143,6 +143,7 @@ describe.skipIf(!sqliteAvailable)("dbAdmitScheduleExecution (real sqlite)", () =
     ["agentKind", { agentKind: "claude:home" }],
     ["projectId", { projectId: WORK_PROJECT_ID }],
     ["model", { config: { ...task().config, model: "another-model" } }],
+    ["runtimeVariant", { config: { ...task().config, runtimeVariant: "sdk" } }],
     ["effort value", { config: { ...task().config, effort: "high" } }],
     ["fast value", { config: { ...task().config, fast: true } }],
     ["contextSize value", { config: { ...task().config, contextSize: "32k" } }],

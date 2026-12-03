@@ -4,8 +4,10 @@ import {
   applyCreateProfile,
   applyProfileEnvironment,
 } from "@/host/sharedSettingsFile";
-import { agentProfileDriver, isAgentProfileDriver } from "@/shared/contracts/agentProfiles";
+import { isAgentProfileCredential, isAgentProfileDriver } from "@/shared/contracts/agentProfiles";
+import { assertAgentProfileDependencies } from "@/shared/agentProfileDependencies";
 import { isSensitiveAgentSetting } from "@/shared/agentSecrets";
+import { legacyGrokSdkTarget } from "@/shared/agents/grok/runtimeSelection";
 import type { AgentInstanceEnvVar } from "@/shared/contracts";
 import {
   removeCrossagentRoutingOverride,
@@ -13,7 +15,7 @@ import {
   retagCrossagentSelectionUsageEntry,
 } from "@/shared/crossagentRanking";
 import { settingsProcedures } from "@/shared/ipc/procedures/settings";
-import { isEncryptedSecret } from "@/shared/secretFormat";
+import { isEncryptedSecret, isRedactedSecret } from "@/shared/secretFormat";
 import type { SharedSettings } from "@/shared/settings";
 import {
   SETTINGS_TRANSACTION_VERSION,
@@ -53,14 +55,20 @@ export class SettingsCommandService {
   }
 
   mutateSettings(input: unknown): Promise<SettingsMutationResult> {
-    return this.authority.mutate(input, authorizeSettingsPreferences);
+    return this.authority.mutate(input, (edits, previous, next) => {
+      if (!authorizeSettingsPreferences(edits, previous, next)) return false;
+      if (edits.some(({ subject }) => settingsSubjectField(subject) === "agentInstances"))
+        assertAgentProfileDependencies(previous.agentInstances, next.agentInstances);
+      return true;
+    });
   }
 
   async setAgentSecretSetting(
     input: unknown,
     expectation: SettingsCommandExpectation,
   ): Promise<SettingsMutationResult> {
-    const payload = settingsProcedures.setAgentSecretSetting.payloadSchema.parse(input);
+    const raw = settingsProcedures.setAgentSecretSetting.payloadSchema.parse(input);
+    const payload = { ...raw, agentKind: legacyGrokSdkTarget(raw.agentKind) ?? raw.agentKind };
     if (!isSensitiveAgentSetting(payload.agentKind, payload.key))
       throw new Error("Unsupported sensitive agent setting.");
     const subject = {
@@ -163,12 +171,12 @@ export class SettingsCommandService {
     driver: string,
     environment: Record<string, AgentInstanceEnvVar>,
   ): void {
-    const credential = agentProfileDriver(driver)?.credentialEnvVar;
     for (const [name, variable] of Object.entries(environment))
       if (
         variable.value &&
-        (variable.sensitive || name.trim() === credential) &&
-        !isEncryptedSecret(variable.value)
+        (variable.sensitive || isAgentProfileCredential(driver, name.trim())) &&
+        !isEncryptedSecret(variable.value) &&
+        !isRedactedSecret(variable.value)
       ) {
         // The authority also checks newly classified/replaced ciphertext at
         // commit. This earlier guard prevents producing new ciphertext with a

@@ -149,23 +149,24 @@ describe("remote v3 native binding generator", () => {
         // Additive host settings (autoMarkDoneOnPrMerge, staleThreadUnloadMinutes,
         // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
         // add one read procedure, two roots, five structural types, and one Kotlin shard.
-        sourceHash: "sha256:8a553404b346e36dbe7aff866d3fff40640d49b2b55098ab526778b5e5ee55e7",
-        manifestHash: "sha256:e924e670bf97b99c5a254cb3278ba8f15bc6aa22fbfc6258efec065fc71f5fec",
+        // The conditional project MCP command adds three structural types.
+        sourceHash: "sha256:91ac816d4092eeef8c85db3fa10ab5a0746f7366f1737b119f00e963240829cf",
+        manifestHash: "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
         counts: {
-          routes: 128,
+          routes: 131,
           procedures: 195,
           voidProcedureResults: 67,
           jsonProcedureResults: 128,
           webSocketClientVariants: 11,
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 12,
-          schemaRoots: 624,
-          structuralTypes: 1652,
+          schemaRoots: 630,
+          structuralTypes: 1656,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
           swiftFiles: 179,
-          kotlinFiles: 151,
+          kotlinFiles: 152,
           stateMachines: 5,
         },
       });
@@ -435,7 +436,7 @@ describe("remote v3 native binding generator", () => {
       const output = outputForAuthority().files;
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
-        expect(adapters).toHaveLength(624);
+        expect(adapters).toHaveLength(630);
         expect(
           adapters
             .map((adapter) => adapter.id)

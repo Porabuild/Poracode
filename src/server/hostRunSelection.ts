@@ -1,3 +1,7 @@
+import {
+  normalizeProviderRuntimeSelection,
+  providerRuntimeSelectionRefusal,
+} from "@/shared/providerRuntimeSelection";
 import { isDeepStrictEqual } from "node:util";
 import type { HostControlContext } from "@/backend/ownership/HostControlServer";
 import { dbGetProject, dbGetThread } from "@/host/db";
@@ -13,8 +17,11 @@ import {
   runtimeVariantForSession,
   validateAgentModelSelection,
 } from "@/shared/agentSelection";
-import { extractAgentProfileInstanceId } from "@/shared/contracts/agentProfiles";
-import { baseAgentKind, extractAcpGenericInstanceId } from "@/shared/contracts/agentInstance";
+import {
+  agentProfileOwnedKinds,
+  extractAgentProfileInstanceId,
+} from "@/shared/contracts/agentProfiles";
+import { extractAcpGenericInstanceId } from "@/shared/contracts/agentInstance";
 import type { HostRunCommand, HostRunResumeCommand } from "@/shared/contracts/hostRun";
 import {
   sessionRefSchema,
@@ -41,14 +48,27 @@ export async function readHostRunTarget(
   call: AdminSupervisorCall,
   readSettings: () => SharedSettings,
   sessionRef?: SessionRef,
+  requestedRuntimeVariant?: string,
 ) {
   context.assertActive();
+  const selection = normalizeProviderRuntimeSelection({
+    agentKind: input.agentKind,
+    config: { runtimeVariant: requestedRuntimeVariant },
+    sessionRef,
+    presentationMode: "gui" as const,
+  });
+  const {
+    agentKind,
+    config: { runtimeVariant },
+  } = selection;
+  const refusal = providerRuntimeSelectionRefusal(selection);
+  if (refusal) throw new Error(refusal);
   const project = dbGetProject(input.projectId);
   if (!project || project.disabled || project.remoteServerId || project.location.remoteServerId)
     throw new Error("Select an enabled project owned by this server. Run projects list.");
   const providerDisabled = () =>
     effectiveDisabledAgents(readSettings(), localMachineKey({ kind: "native" })).includes(
-      input.agentKind,
+      agentKind,
     );
   if (providerDisabled())
     throw new Error(
@@ -56,17 +76,19 @@ export async function readHostRunTarget(
     );
   const scope = captureProjectExecutionScope(project);
   const instanceId =
-    extractAgentProfileInstanceId(input.agentKind) ?? extractAcpGenericInstanceId(input.agentKind);
+    extractAgentProfileInstanceId(agentKind) ?? extractAcpGenericInstanceId(agentKind);
   const instance = instanceId ? readSettings().agentInstances[instanceId] : undefined;
   if (
     instanceId &&
-    (!instance || instance.enabled === false || instance.driver !== baseAgentKind(input.agentKind))
+    (!instance ||
+      instance.enabled === false ||
+      !agentProfileOwnedKinds(instance).includes(agentKind))
   )
     throw new Error("The selected provider profile is missing or disabled. Run providers list.");
   const revision = JSON.stringify(instance);
   const nativeSettingsRevision = () =>
     JSON.stringify(
-      effectiveAgentSettings(readSettings(), localMachineKey({ kind: "native" }), input.agentKind),
+      effectiveAgentSettings(readSettings(), localMachineKey({ kind: "native" }), agentKind),
     );
   const selectedNativeSettings = nativeSettingsRevision();
   const assertSelection = () => {
@@ -97,24 +119,25 @@ export async function readHostRunTarget(
   const selected = selectedAgentProbeResultSchema.parse(
     await call("probeSelectedAgent", {
       version: SELECTED_AGENT_PROBE_VERSION,
-      agentKind: input.agentKind,
+      agentKind,
     }),
   );
   assertSelection();
   if (
-    selected.agentKind !== input.agentKind ||
-    selected.status?.kind !== input.agentKind ||
+    selected.agentKind !== agentKind ||
+    selected.status?.kind !== agentKind ||
     selected.status.envKind === "wsl"
   )
     throw new Error(
       "The exact provider is unavailable or ambiguous on this host. Run providers list.",
     );
   const source = selected.status;
-  if (source.runtimeVariants && !runtimeVariantForSession(source, "gui", sessionRef))
+  const selectedRuntime = runtimeVariantForSession(source, "gui", sessionRef, runtimeVariant);
+  if ((runtimeVariant || source.runtimeVariants) && !selectedRuntime)
     throw new Error(
       "This provider has no unique structured runtime. Select a supported provider profile.",
     );
-  const status = agentStatusForPresentation(source, "gui", sessionRef);
+  const status = agentStatusForPresentation(source, "gui", sessionRef, runtimeVariant);
   if (
     !status.installed ||
     !(source.capabilities.presentationModes ?? [source.capabilities.presentationMode]).includes(
@@ -128,7 +151,14 @@ export async function readHostRunTarget(
     throw new Error(
       "The selected structured runtime requires authentication. Run auth methods for this exact provider or configure its profile credentials.",
     );
-  return { status, instanceId, assertSelection };
+  const resolvedRuntimeVariant =
+    runtimeVariant ??
+    (selectedRuntime
+      ? Object.entries(source.runtimeVariants ?? {}).find(
+          ([, variant]) => variant === selectedRuntime,
+        )?.[0]
+      : undefined);
+  return { status, instanceId, assertSelection, runtimeVariant: resolvedRuntimeVariant };
 }
 
 export async function prepareHostRunSelection(
@@ -137,11 +167,13 @@ export async function prepareHostRunSelection(
   call: AdminSupervisorCall,
   readSettings: () => SharedSettings,
 ) {
-  const { status, instanceId, assertSelection } = await readHostRunTarget(
+  const { status, instanceId, assertSelection, runtimeVariant } = await readHostRunTarget(
     input,
     context,
     call,
     readSettings,
+    undefined,
+    input.runtimeVariant,
   );
   const selectionError = validateAgentModelSelection(status.capabilities, {
     model: input.model,
@@ -164,6 +196,7 @@ export async function prepareHostRunSelection(
   const project = dbGetProject(input.projectId);
   const config: ThreadConfig = {
     model: input.model,
+    ...(runtimeVariant ? { runtimeVariant } : {}),
     ...(input.effort !== undefined ? { effort: input.effort } : {}),
     ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
     ...(input.sandboxMode !== undefined ? { sandboxMode: input.sandboxMode } : {}),
@@ -179,7 +212,7 @@ export async function prepareHostRunSelection(
         )
       : {}),
   };
-  return { config, instanceId, assertSelection };
+  return { agentKind: status.kind, config, instanceId, assertSelection };
 }
 
 export async function prepareHostRunResumeSelection(
@@ -213,7 +246,10 @@ export async function prepareHostRunResumeSelection(
       "The saved configuration contains unsupported fields. No configuration fallback was applied.",
     );
   sessionRefSchema.strict().parse(resume.sessionRef);
+  const savedSelection = normalizeProviderRuntimeSelection({ ...resume, config });
   const owner = dbReadThreadWorkspaceGrantOwner(resume.id).owner;
+  const agentKindAtRead = resume.agentKind;
+  const agentInstanceAtRead = resume.agentInstanceId;
   const configRevision = JSON.stringify(resume.config);
   const sessionRevision = JSON.stringify(resume.sessionRef);
   const assertSavedSelection = () => {
@@ -225,6 +261,8 @@ export async function prepareHostRunResumeSelection(
       current.done ||
       current.remoteServerId ||
       current.remoteId ||
+      current.agentKind !== agentKindAtRead ||
+      current.agentInstanceId !== agentInstanceAtRead ||
       dbReadThreadWorkspaceGrantOwner(resume.id).owner !== owner ||
       JSON.stringify(current.config) !== configRevision ||
       JSON.stringify(current.sessionRef) !== sessionRevision
@@ -244,6 +282,7 @@ export async function prepareHostRunResumeSelection(
     call,
     readSettings,
     resume.sessionRef,
+    config.runtimeVariant,
   );
   assertSavedSelection();
   if (resume.agentInstanceId !== undefined && resume.agentInstanceId !== target.instanceId)
@@ -272,7 +311,11 @@ export async function prepareHostRunResumeSelection(
       );
   return {
     resume,
-    config,
+    agentKind: target.status.kind,
+    config: {
+      ...savedSelection.config,
+      ...(target.runtimeVariant ? { runtimeVariant: target.runtimeVariant } : {}),
+    },
     instanceId: target.instanceId,
     assertSelection() {
       target.assertSelection();

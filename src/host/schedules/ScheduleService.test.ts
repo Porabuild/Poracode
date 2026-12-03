@@ -30,6 +30,19 @@ const input: ScheduledTaskInput = {
 };
 
 describe("ScheduleService", () => {
+  it("retains the saved runtime on edits for the same provider", () => {
+    const service = new ScheduleService({
+      store: memoryStore(),
+      runTask: async () => "Done",
+    });
+    const config = { model: "shared", runtimeVariant: "sdk" };
+    const created = service.create({ ...input, enabled: false, agentKind: "grok", config });
+    const edit = { ...input, enabled: false, agentKind: "grok", config: { model: "next" } };
+    expect(service.update(created.id, edit).config).toEqual({ ...config, model: "next" });
+    expect(service.update(created.id, { ...edit, agentKind: "codex" }).config).toEqual(edit.config);
+    service.dispose();
+  });
+
   it("does not retain a running ID or launch after a rejected save", async () => {
     const store = memoryStore();
     const runTask = vi.fn<() => Promise<string>>().mockResolvedValue("Done");

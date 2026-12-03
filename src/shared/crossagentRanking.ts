@@ -85,6 +85,7 @@ export interface CrossagentRankingCandidate {
   provider: string;
   defaultModel: string;
   models: readonly CrossagentRankingModel[];
+  runtimeVariants?: Record<string, Pick<CrossagentRankingCandidate, "defaultModel" | "models">>;
 }
 
 export interface RankedCrossagentCandidate {
@@ -684,17 +685,24 @@ function selectionWithOverride(
   base: RankedCrossagentCandidate["preferredSelection"],
   override: SharedSettings["crossagentRoutingOverrides"][number],
 ): RankedCrossagentCandidate["preferredSelection"] | undefined {
+  const variant = override.runtimeVariant;
+  const runtime = variant
+    ? candidate.runtimeVariants && Object.hasOwn(candidate.runtimeVariants, variant)
+      ? candidate.runtimeVariants[variant]
+      : undefined
+    : candidate;
+  if (!runtime) return undefined;
   const modelIds = override.modelId
     ? [override.modelId]
     : [
         ...new Set([
           base.model,
-          candidate.defaultModel,
-          ...candidate.models.map((model) => model.id),
+          runtime.defaultModel,
+          ...runtime.models.map((option) => option.id),
         ]),
       ];
   const model = modelIds
-    .map((modelId) => modelFor(candidate, modelId))
+    .map((modelId) => runtime.models.find((option) => option.id === modelId))
     .find(
       (option) =>
         option !== undefined &&
@@ -702,7 +710,7 @@ function selectionWithOverride(
         (override.fast !== true || option.fastAvailable),
     );
   if (!model) return undefined;
-  const usesBase = model.id === base.model;
+  const usesBase = !override.runtimeVariant && model.id === base.model;
   const effort = override.effort ?? (usesBase ? base.effort : undefined) ?? model.defaultEffort;
   const fast = override.fast ?? (usesBase ? base.fast : false);
   return {

@@ -92,6 +92,7 @@ import { SubagentRunManager } from "./crossagentMcp/SubagentRunManager";
 import { RoutingOverridePersistence } from "./crossagentMcp/RoutingOverridePersistence";
 import { SupervisorSettingsEditsChannel } from "./runtime/supervisorSettingsWriter";
 import {
+  defaultCrossagentRuntime,
   visibleCrossagentCapabilitiesForAdapter,
   type CrossagentVisibilitySettings,
 } from "./crossagentMcp/availability";
@@ -482,15 +483,30 @@ export class SupervisorRuntime {
     // manager's host is the thread session manager (assigned just below — the
     // closures resolve it lazily at call time).
     this.subagentRunManager = new SubagentRunManager({
+      getDefaultRuntimeVariant: (kind) => {
+        const status = this.agentStatusService.getCachedNativeStatus(kind);
+        return status?.runtimeVariants
+          ? (defaultCrossagentRuntime(status, "structured") ?? null)
+          : undefined;
+      },
       adapters: this.adapters,
       admission: this.hostResourceAdmission,
       // Validate spawn selections against the persisted status pipeline — the
       // same source list_agents/get_agent (and the composer) are served from —
       // so the executor never disagrees with the roster it advertised.
-      getStatusCapabilities: (kind) => {
+      getStatusCapabilities: (kind, runtimeVariant) => {
         const adapter = this.adapters.get(kind);
         if (!adapter) return null;
         const settings = this.sharedSettingsCache.read();
+        const status = this.agentStatusService.getCachedNativeStatus(kind);
+        if (runtimeVariant) {
+          const variant = status?.runtimeVariants?.[runtimeVariant];
+          return variant?.presentationMode === "gui" &&
+            variant.installed &&
+            variant.authState === "authenticated"
+            ? visibleCrossagentCapabilitiesForAdapter(adapter, variant.capabilities, settings)
+            : null;
+        }
         const cachedCapabilities = this.agentStatusService.getCachedCapabilities(kind);
         if (cachedCapabilities === null) return null;
         return visibleCrossagentCapabilitiesForAdapter(adapter, cachedCapabilities, settings);

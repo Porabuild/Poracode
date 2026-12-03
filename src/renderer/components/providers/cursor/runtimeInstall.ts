@@ -4,12 +4,8 @@ import {
 } from "@/shared/agents/cursorSdkPackage";
 import type { AgentStatus, Project } from "@/shared/contracts";
 
-export type CursorInstallRuntime = "acp" | "sdk" | "both";
-
 export interface CursorRuntimeInstallState {
-  acpInstalled: boolean;
   sdkInstalled: boolean;
-  acpVersion?: string;
   sdkVersion?: string;
   sdkInstallationSource?: string;
 }
@@ -17,21 +13,14 @@ export interface CursorRuntimeInstallState {
 export function cursorRuntimeInstallState(
   status: AgentStatus | undefined,
 ): CursorRuntimeInstallState {
-  const variants = status?.runtimeVariants;
-  const acpVersion =
-    variants?.acp?.version ?? (variants?.acp?.installed ? status?.version : undefined);
-  const sdkVersion =
-    variants?.sdk?.version ?? (!variants?.acp?.installed ? status?.version : undefined);
+  const sdk = status?.runtimeVariants?.sdk;
+  const sdkInstalled =
+    sdk?.installed ?? (status?.capabilities.runtimeLabel === "SDK" && status.installed);
+  const sdkVersion = sdk?.version ?? (sdkInstalled ? status?.version : undefined);
   return {
-    // Older cached Cursor statuses predate runtimeVariants and always represent
-    // the installed Cursor Agent, so preserve that as the ACP fallback.
-    acpInstalled: variants?.acp?.installed ?? status?.installed ?? false,
-    sdkInstalled: variants?.sdk?.installed ?? false,
-    ...(acpVersion ? { acpVersion } : {}),
+    sdkInstalled,
     ...(sdkVersion ? { sdkVersion } : {}),
-    ...(variants?.sdk?.installationSource
-      ? { sdkInstallationSource: variants.sdk.installationSource }
-      : {}),
+    ...(sdk?.installationSource ? { sdkInstallationSource: sdk.installationSource } : {}),
   };
 }
 
@@ -60,29 +49,9 @@ function guardedCommand(
 
 /** Shell-quoted install spec; the range itself lives in `cursorSdkPackage.ts`. */
 const CURSOR_SDK_PACKAGE_SPEC = `'${CURSOR_SDK_INSTALL_SPEC}'`;
-const MISSING_CURL_MESSAGE =
-  "curl is required to install Cursor. Install curl, then refresh detected agents.";
-const MISSING_WINDOWS_INSTALLER_MESSAGE =
-  "No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.";
 const MISSING_NPM_MESSAGE =
-  "npm is required to install the Cursor SDK. Install Node.js/npm first, then refresh detected agents.";
-const MISSING_PNPM_MESSAGE = "pnpm is required to update this Cursor SDK installation.";
-
-export function cursorAgentInstallCommand(project: Project): string {
-  return isWindowsProject(project)
-    ? guardedCommand(
-        project,
-        "irm",
-        "irm 'https://cursor.com/install?win32=true' | iex",
-        MISSING_WINDOWS_INSTALLER_MESSAGE,
-      )
-    : guardedCommand(
-        project,
-        "curl",
-        "curl https://cursor.com/install -fsS | bash",
-        MISSING_CURL_MESSAGE,
-      );
-}
+  "npm is required to install the Grok Build SDK. Install Node.js/npm first, then refresh detected agents.";
+const MISSING_PNPM_MESSAGE = "pnpm is required to update this Grok Build SDK installation.";
 
 export function cursorSdkInstallCommand(project: Project): string {
   return guardedCommand(
@@ -122,9 +91,7 @@ export function cursorSdkUpdateCommand(
   project: Project,
   targetVersion: string,
 ): string | undefined {
-  // The probed release, not the install range. `npm install -g @cursor/sdk@^1.0.38`
-  // exits 0 while 1.0.38 is installed, because that version already satisfies
-  // the range, so the Update action finished without changing the package.
+  // An exact version moves an existing release that already satisfies the install range.
   const spec = cursorSdkExactPackageSpec(targetVersion);
   if (!spec) return undefined;
   const source = cursorRuntimeInstallState(status).sdkInstallationSource;
@@ -136,16 +103,4 @@ export function cursorSdkUpdateCommand(
 export function canUpdateCursorSdk(status: AgentStatus): boolean {
   const source = cursorRuntimeInstallState(status).sdkInstallationSource;
   return source === "global-pnpm" || (!!source && NPM_UPDATABLE_SDK_SOURCES.has(source));
-}
-
-export function cursorRuntimeInstallCommand(
-  runtime: CursorInstallRuntime,
-  project: Project,
-): string {
-  if (runtime === "acp") return cursorAgentInstallCommand(project);
-  if (runtime === "sdk") return cursorSdkInstallCommand(project);
-
-  const acp = cursorAgentInstallCommand(project);
-  const sdk = cursorSdkInstallCommand(project);
-  return isWindowsProject(project) ? `${acp}; if ($?) { ${sdk} }` : `( ${acp} ) && ( ${sdk} )`;
 }

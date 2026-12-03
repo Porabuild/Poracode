@@ -849,6 +849,14 @@
     },
     {
       "auth": "bearer",
+      "id": "thread-runtime-procedure",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/procedure",
+      "scopeResolution": "procedure-defined",
+      "scopes": []
+    },
+    {
+      "auth": "bearer",
       "id": "project-command",
       "idempotency": "command-id-header-for-catalog-kinds",
       "method": "POST",
@@ -1043,6 +1051,16 @@
     },
     {
       "auth": "bearer",
+      "id": "thread-runtime-start",
+      "idempotency": "command-id-header-unless-ensure-running",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/start",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
       "id": "terminal-start",
       "method": "POST",
       "path": "/api/terminal/start",
@@ -1075,6 +1093,16 @@
       "idempotency": "command-id-header-for-start-and-catalog-kinds",
       "method": "POST",
       "path": "/api/threads/{threadId}/command",
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "thread-runtime-command",
+      "idempotency": "command-id-header-for-start-and-catalog-kinds",
+      "method": "POST",
+      "path": "/api/v1/thread-runtime/{threadId}/command",
       "scopes": [
         "session:operate"
       ]

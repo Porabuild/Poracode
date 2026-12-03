@@ -1,5 +1,6 @@
 package com.poracode.app.ui.richchat
 
+import com.poracode.app.transport.threads.THREAD_RUNTIME_SELECTION_UNSUPPORTED
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -137,10 +138,10 @@ internal fun richChatFailureText(failure: RichChatOperationFailure?): String? = 
     RichChatOperationFailure.InvalidRequest -> stringResource(R.string.rich_chat_invalid_request)
     RichChatOperationFailure.InvalidResponse -> stringResource(R.string.rich_chat_invalid_response)
     is RichChatOperationFailure.Remote -> stringResource(
-        if (failure.requestMayHaveCommitted) {
-            R.string.rich_chat_request_uncertain
-        } else {
-            R.string.rich_chat_request_failed
+        when {
+            failure.code == THREAD_RUNTIME_SELECTION_UNSUPPORTED -> R.string.thread_lifecycle_runtime_unsupported
+            failure.requestMayHaveCommitted -> R.string.rich_chat_request_uncertain
+            else -> R.string.rich_chat_request_failed
         },
     )
 }

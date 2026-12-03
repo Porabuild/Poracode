@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSharedSettingsFile, writeSharedSettingsFile } from "@/host/sharedSettingsFile";
+import {
+  AGENT_INSTANCE_REMOVAL_FIELDS,
+  removeAgentInstanceSettings,
+} from "@/shared/agentInstanceSettings";
 import { AGENT_PROFILE_DRIVERS } from "@/shared/contracts";
 import type { AgentInstanceConfig } from "@/shared/contracts";
 import { defaultSharedSettings } from "@/shared/settings";
@@ -10,11 +14,14 @@ import type { SupervisorEvent } from "@/shared/ipc";
 import {
   configureSecretStorageKey,
   decryptSecret,
+  encryptSecret,
   isEncryptedSecret,
 } from "@/shared/secretStorage";
+import { REDACTED_SECRET_VALUE } from "@/shared/secretFormat";
 import type { SharedSettings } from "@/shared/settings";
 import {
   SETTINGS_TRANSACTION_VERSION,
+  settingsEditSchema,
   settingsSubjectId,
   type SettingsEdit,
   type SettingsMutation,
@@ -56,6 +63,65 @@ describe("backend settings authority access", () => {
       const settings = await service.call("getSharedSettings", {});
       expect(settings.themeMode).toBe("dark");
       expect(service.onChanged).toHaveBeenCalled();
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("an old window's preference save preserves MCP creation, edits and deletion", async () => {
+    const service = access();
+    const subject = { kind: "field", field: "mcpServers" } as const;
+    const saveServers = async (servers: SharedSettings["mcpServers"]) => {
+      const snapshot = await service.call("settingsTransactionSnapshot", {});
+      const edit = settingsEditSchema.parse({
+        subject,
+        expectedRevision: snapshot.revisions[settingsSubjectId(subject)],
+        operation: "set",
+        value: servers,
+      });
+      const result = await service.call("settingsTransactionMutate", {
+        version: SETTINGS_TRANSACTION_VERSION,
+        authorityId: snapshot.authorityId,
+        edits: [edit],
+      });
+      expect(result.status).toBe("committed");
+    };
+
+    try {
+      const beforeAdd = await service.call("getSharedSettings", {});
+      const server = {
+        id: "shared",
+        name: "shared",
+        description: "",
+        enabled: true,
+        timeoutMs: 30_000,
+        transport: {
+          type: "stdio" as const,
+          command: "fixture",
+          args: [],
+          env: { TOKEN: "fixture-only" },
+        },
+      };
+      await saveServers([server]);
+      await service.call("setSharedSettings", { ...beforeAdd, themeMode: "dark" });
+      const beforeEdit = await service.call("getSharedSettings", {});
+      expect(beforeEdit).toMatchObject({ themeMode: "dark", mcpServers: [server] });
+
+      const updated = {
+        ...server,
+        enabled: false,
+        transport: { ...server.transport, command: "updated" },
+      };
+      await saveServers([updated]);
+      await service.call("setSharedSettings", { ...beforeEdit, themeMode: "light" });
+      expect(await service.call("getSharedSettings", {})).toMatchObject({
+        themeMode: "light",
+        mcpServers: [updated],
+      });
+      await saveServers([]);
+      await service.call("setSharedSettings", beforeEdit);
+      expect((await service.call("getSharedSettings", {})).mcpServers).toEqual([]);
+      expect(readSharedSettingsFile(path).mcpServers).toEqual([]);
     } finally {
       await service.dispose();
     }
@@ -182,6 +248,213 @@ describe("backend settings authority access", () => {
       );
       expect(readSharedSettingsFile(path).agentInstances[created.id]).toEqual(updated);
       expect(readFileSync(path, "utf8")).not.toContain("fixture-secret");
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("accepts a legacy desktop profile create and preserves the key on redacted replay", async () => {
+    const service = access();
+    try {
+      const created = await service.call("createProfile", {
+        driver: "cursor",
+        id: "work",
+        displayName: "Work",
+      });
+      expect(created).toEqual({ id: "work", driver: "grok", displayName: "Work" });
+      const withKey = await service.call("setProfileEnvironment", {
+        instanceId: created.id,
+        environment: { CURSOR_API_KEY: { value: "desktop-grok-fixture" } },
+      });
+      await expect(
+        service.call("setProfileEnvironment", {
+          instanceId: created.id,
+          environment: { CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE } },
+        }),
+      ).resolves.toEqual(withKey);
+      expect(readFileSync(path, "utf8")).not.toContain("desktop-grok-fixture");
+      expect(JSON.stringify(withKey)).not.toContain("desktop-grok-fixture");
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("keeps stale desktop preference flushes from deleting, undoing, or recreating a profile", async () => {
+    const machineCredentials = {
+      "fixture-agent": { token: encryptSecret(root, "legacy-machine") },
+    };
+    writeSharedSettingsFile(path, {
+      ...defaultSharedSettings,
+      machineSettings: { local: { agentSettings: machineCredentials } },
+    });
+    const service = access();
+    try {
+      const beforeCreate = await service.call("getSharedSettings", {});
+      const profile = await service.call("createProfile", {
+        driver: "grok",
+        id: "work",
+        displayName: "Work",
+        environment: { CURSOR_API_KEY: { value: "desktop-profile-fixture" } },
+      });
+      const sibling = await service.call("createProfile", {
+        driver: "grok",
+        id: "work-sdk",
+        displayName: "Sibling",
+        environment: { CURSOR_API_KEY: { value: "desktop-sibling-fixture", sensitive: true } },
+      });
+      const siblingSecret = sibling.environment?.CURSOR_API_KEY?.value;
+      const sealed = profile.environment?.CURSOR_API_KEY?.value;
+      expect(isEncryptedSecret(sealed ?? "")).toBe(true);
+      await service.call("setSharedSettings", { ...beforeCreate, themeMode: "light" });
+      const saved = await service.call("getSharedSettings", {});
+      expect(saved.agentInstances.work).toEqual(profile);
+      const baseVisibility = { "grok-sdk": ["base-sdk"], "grok:work-sdk": ["sibling-model"] };
+      const visibility = {
+        ...baseVisibility,
+        "grok:work": ["model"],
+        "grok:work-acp": ["work-acp-model"],
+      };
+      const favorites: SharedSettings["favoriteModels"] = [
+        {
+          agentKind: "grok:work",
+          modelId: "model",
+          presentationMode: "gui",
+          runtimeVariant: "acp",
+        },
+        {
+          agentKind: "grok:work",
+          modelId: "model",
+          presentationMode: "gui",
+          runtimeVariant: "sdk",
+        },
+        {
+          agentKind: "grok:work-sdk",
+          modelId: "model",
+          presentationMode: "gui",
+          runtimeVariant: "sdk",
+        },
+      ];
+      await service.call("setSharedSettings", {
+        ...saved,
+        hiddenModels: visibility,
+        favoriteModels: favorites,
+        recentModels: favorites,
+        providerOrder: ["grok", "grok:work"],
+      });
+      await service.editSettingsField("machineSettings", () => ({
+        local: { hiddenModels: visibility, agentSettings: machineCredentials },
+      }));
+      const stale = await service.call("getSharedSettings", {});
+      const snapshot = await service.call("settingsTransactionSnapshot", {});
+      const profileSubject = { kind: "entry", field: "agentInstances", key: "work" } as const;
+      const profiles = snapshot.settings.agentInstances;
+      expect(profiles).toEqual({ work: profile, "work-sdk": sibling });
+      expect(JSON.stringify(snapshot)).not.toContain("desktop-profile-fixture");
+      expect(JSON.stringify(snapshot)).not.toContain("desktop-sibling-fixture");
+      const mapSubject = { kind: "field", field: "agentInstances" } as const;
+      await expect(
+        service.call("settingsTransactionMutate", {
+          version: SETTINGS_TRANSACTION_VERSION,
+          authorityId: snapshot.authorityId,
+          edits: [
+            settingsEditSchema.parse({
+              subject: mapSubject,
+              operation: "set",
+              expectedRevision: snapshot.revisions[settingsSubjectId(mapSubject)],
+              value: {
+                ...profiles,
+                "work-sdk": {
+                  ...sibling,
+                  environment: {
+                    CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE, sensitive: true },
+                  },
+                },
+              },
+            }),
+          ],
+        }),
+      ).rejects.toThrow("not authorized");
+      expect(
+        (await service.call("settingsTransactionSnapshot", {})).settings.agentInstances,
+      ).toEqual(profiles);
+      await expect(
+        service.call("settingsTransactionMutate", {
+          version: SETTINGS_TRANSACTION_VERSION,
+          authorityId: snapshot.authorityId,
+          edits: [
+            settingsEditSchema.parse({
+              subject: profileSubject,
+              operation: "set",
+              expectedRevision: snapshot.revisions[settingsSubjectId(profileSubject)],
+              value: { ...profile, displayName: "Renamed", enabled: false },
+            }),
+          ],
+        }),
+      ).resolves.toMatchObject({ status: "committed" });
+      await service.call("setSharedSettings", { ...stale, themeMode: "dark" });
+      expect((await service.call("getSharedSettings", {})).agentInstances.work).toMatchObject({
+        displayName: "Renamed",
+        enabled: false,
+        environment: { CURSOR_API_KEY: { value: sealed } },
+      });
+
+      const beforeDelete = await service.call("settingsTransactionSnapshot", {});
+      const removal = removeAgentInstanceSettings(
+        beforeDelete.settings,
+        beforeDelete.settings.agentInstances.work!,
+      );
+      await expect(
+        service.call("settingsTransactionMutate", {
+          version: SETTINGS_TRANSACTION_VERSION,
+          authorityId: beforeDelete.authorityId,
+          edits: [
+            settingsEditSchema.parse({
+              subject: profileSubject,
+              operation: "delete",
+              expectedRevision: beforeDelete.revisions[settingsSubjectId(profileSubject)],
+            }),
+            ...AGENT_INSTANCE_REMOVAL_FIELDS.filter(
+              (field) =>
+                field !== "agentInstances" &&
+                JSON.stringify(beforeDelete.settings[field]) !== JSON.stringify(removal[field]),
+            ).map((field) => {
+              const fieldSubject = { kind: "field", field } as const;
+              return settingsEditSchema.parse({
+                subject: fieldSubject,
+                operation: "set",
+                expectedRevision: beforeDelete.revisions[settingsSubjectId(fieldSubject)],
+                value: removal[field],
+              });
+            }),
+          ],
+        }),
+      ).resolves.toMatchObject({ status: "committed" });
+      const afterDelete = await service.call("getSharedSettings", {});
+      expect(afterDelete.hiddenModels).toEqual(baseVisibility);
+      expect(afterDelete.machineSettings.local?.hiddenModels).toEqual(baseVisibility);
+      await service.call("setSharedSettings", { ...stale, themeMode: "light" });
+      const after = await service.call("getSharedSettings", {});
+      expect(after.agentInstances.work).toBeUndefined();
+      expect(after.agentInstances["work-sdk"]).toEqual(sibling);
+      expect(after.agentInstances["work-sdk"]?.environment?.CURSOR_API_KEY?.value).toBe(
+        siblingSecret,
+      );
+      expect(after.hiddenModels).toEqual(baseVisibility);
+      expect(after.machineSettings).toEqual({
+        local: { hiddenModels: baseVisibility, agentSettings: machineCredentials },
+      });
+      expect(after.favoriteModels).toEqual([favorites[2]]);
+      expect(after.recentModels).toEqual([favorites[2]]);
+      expect(after.providerOrder).toEqual(["grok"]);
+      expect(readFileSync(path, "utf8")).not.toContain(sealed ?? "desktop-profile-fixture");
+      await service.call("createProfile", {
+        driver: "grok",
+        id: "work",
+        displayName: "Work again",
+      });
+      const recreated = await service.call("getSharedSettings", {});
+      expect(recreated.hiddenModels).toEqual(baseVisibility);
+      expect(recreated.machineSettings).toEqual(after.machineSettings);
     } finally {
       await service.dispose();
     }

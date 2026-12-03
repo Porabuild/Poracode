@@ -46,6 +46,7 @@ export interface NativeAgentRuntimeUpdateSlot {
   menuLabel: MessageDescriptor;
   updatedToast: (version: string) => MessageDescriptor;
   upToDateToast: MessageDescriptor;
+  failureToast?: MessageDescriptor;
   /** False when this installation is not app-managed (no update action shown). */
   canUpdate: (status: AgentStatus, registryAgent: AcpRegistryAgent | undefined) => boolean;
   /**

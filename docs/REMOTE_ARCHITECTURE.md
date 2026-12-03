@@ -106,9 +106,9 @@ derives every published artifact from it: the language-neutral inventory at
 the HTTP router dispatches from the same registry through an exhaustively-typed
 per-route handler table, so a route that is not in the registry fails
 typecheck. The `v3` directory name is retained; the current wire protocol
-version is 14. The inventory describes:
+version is 15. The inventory describes:
 
-- 128 HTTP routes;
+- 131 HTTP routes;
 - 195 supervisor procedures;
 - 11 client-to-server WebSocket messages; and
 - 12 server-to-client WebSocket messages (including the admission-gated `desktop-event` stream).
@@ -127,7 +127,7 @@ null representation changes, even when the wire protocol version is unchanged. A
 binding bundle must embed the matching version/hash identity so stale Swift or
 Kotlin output cannot silently compile against a newer contract.
 
-Protocol 13 is the current generation: it adds strict selection-binding schemas
+Protocol 13 introduced strict selection-binding schemas
 and writer-generation admission, including the canonical session-control
 procedures. The reviewed native stored-pairing upgrade path can rebind stored
 9–12 records only after verifying host identity and completing an authenticated

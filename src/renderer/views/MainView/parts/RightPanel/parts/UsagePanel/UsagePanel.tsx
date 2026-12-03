@@ -1,3 +1,4 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { startTransition, useEffect, useRef, useState } from "react";
 import { PanelActivity } from "@/renderer/components/layout/panelMotion";
 import { PointerActivationConstraints } from "@dnd-kit/dom";
@@ -24,6 +25,8 @@ import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePage
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import {
   resolveDisplayedProviders,
+  groupUsageProviders,
+  usageRuntimeLabel,
   resolveHostUsageProviders,
   separateCurrentUsageProvider,
   usageProviderIdForAgent,
@@ -154,10 +157,12 @@ function UsagePanelContent(props: {
     maxFadePx: 10,
   });
 
+  const usageInventory = useLocalUsageAccountInventory();
   const localProviders = resolveDisplayedProviders(
     providerOrder,
     disabledProviders,
     agentInstances,
+    usageInventory,
   );
   const orderedProviders = remoteView
     ? resolveHostUsageProviders(
@@ -220,6 +225,40 @@ function UsagePanelContent(props: {
       <UsageProviderCard key={provider.id} {...common} />
     );
   }
+
+  function renderGroup(
+    group: ReturnType<typeof groupUsageProviders>[number],
+    index: number,
+    draggable = true,
+  ) {
+    if (group.runtimes.length === 1 && group.runtimes[0]?.id === group.id) {
+      return renderCard(group.runtimes[0], index, draggable);
+    }
+    return (
+      <section key={group.id} aria-label={group.label} className="space-y-1.5">
+        <h3 className="px-1 text-xs font-medium text-foreground">{group.label}</h3>
+        {group.runtimes.map((runtime) =>
+          renderCard(
+            {
+              ...runtime,
+              label: usageRuntimeLabel(runtime.id),
+            },
+            index,
+            draggable && runtime.id === group.runtimes[0]?.id,
+          ),
+        )}
+      </section>
+    );
+  }
+  const visibleGroups = groupUsageProviders(
+    currentProvider ? [currentProvider, ...sortableProviders] : sortableProviders,
+  );
+  const contextualGroup = currentProvider
+    ? visibleGroups.find((group) =>
+        group.runtimes.some((runtime) => runtime.id === currentProvider.id),
+      )
+    : undefined;
+  const sortableGroups = visibleGroups.filter((group) => group !== contextualGroup);
 
   const lastUpdated = (() => {
     let max = 0;
@@ -310,18 +349,18 @@ function UsagePanelContent(props: {
             )
           ) : (
             <div className="flex flex-col gap-3">
-              {currentProvider ? (
+              {contextualGroup ? (
                 <section aria-label={t`Current`} className="flex flex-col gap-1.5">
                   <p className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted/70">
                     <Trans>Current</Trans>
                   </p>
-                  {renderCard(currentProvider, 0, false)}
+                  {renderGroup(contextualGroup, 0, false)}
                 </section>
               ) : null}
-              {sortableProviders.length > 0 ? (
+              {sortableGroups.length > 0 ? (
                 <DragDropProvider sensors={USAGE_SORT_SENSORS} onDragEnd={handleDragEnd}>
                   <div className="flex flex-col gap-2">
-                    {sortableProviders.map((provider, index) => renderCard(provider, index))}
+                    {sortableGroups.map((group, index) => renderGroup(group, index))}
                   </div>
                 </DragDropProvider>
               ) : null}

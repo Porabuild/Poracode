@@ -304,12 +304,18 @@ const messages = {
   "codex.compactFailed": "Codex could not compact the conversation: {detail}",
   "codex.modelRerouted": "Model rerouted from {fromModel} to {toModel}.",
 
-  // ── Cursor ────────────────────────────────────────────────
+  // ── Grok Build SDK ────────────────────────────────────────────────
+  "grok.runtimeUnavailable": "The selected Grok Build runtime is unavailable.",
+  "cursor.retiredSession":
+    "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available.",
+  "cursor.terminalUnavailable":
+    "Grok Build SDK only supports Chat. Use Grok Build CLI for new terminal threads.",
   "cursor.summarizeUnavailableDuringTurn":
-    "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes.",
-  "cursor.compactFailed": "Cursor couldn't summarize the conversation, so it was left unchanged.",
+    "Grok Build SDK can't summarize the conversation while a turn is running. Send /summarize again once it finishes.",
+  "cursor.compactFailed":
+    "Grok Build SDK couldn't summarize the conversation, so it was left unchanged.",
   "cursor.compactFallback":
-    "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead.",
+    "Grok Build SDK couldn't write a summary, so it saved a trimmed copy of the conversation instead.",
 
   // ── App update ────────────────────────────────────────────
   "update.error": "Update error: {detail}",

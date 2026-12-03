@@ -132,7 +132,7 @@ export class CursorSdkWorkerRuntime {
     )
       return;
     const loaded = this.loadedSdk;
-    if (!loaded) throw new Error("The Cursor SDK has not been loaded.");
+    if (!loaded) throw new Error("The Grok Build SDK has not been loaded.");
     this.setModelCatalog(await loaded.Cursor.models.list(apiKey ? { apiKey } : undefined));
   }
 
@@ -210,7 +210,7 @@ export class CursorSdkWorkerRuntime {
       if (this.discoveryKey !== key) {
         throw new WorkerDiagnosticError(
           "sdk_already_loaded",
-          "The Cursor SDK worker cannot switch package installations after loading.",
+          "The Grok Build SDK worker cannot switch package installations after loading.",
         );
       }
       return this.loadedSdk;
@@ -262,7 +262,7 @@ export class CursorSdkWorkerRuntime {
     if (!validated) {
       throw new WorkerDiagnosticError(
         "module_api_incompatible",
-        "The installed package does not expose the expected public Cursor SDK API.",
+        "The installed package does not expose the expected public Grok Build SDK API.",
       );
     }
     this.discoveryKey = key;
@@ -381,21 +381,21 @@ function validateExplicitEntry(discovery: CursorSdkWorkerDiscovery): void {
   if (!isAbsolute(entryPath)) {
     throw new WorkerDiagnosticError(
       "configured_path_invalid",
-      "The explicit Cursor SDK entry path must be absolute.",
+      "The explicit Grok Build SDK entry path must be absolute.",
     );
   }
   if (!discovery.packageRoot) return;
   if (!isAbsolute(discovery.packageRoot)) {
     throw new WorkerDiagnosticError(
       "configured_path_invalid",
-      "The explicit Cursor SDK package root must be absolute.",
+      "The explicit Grok Build SDK package root must be absolute.",
     );
   }
   const fromRoot = relative(discovery.packageRoot, entryPath);
   if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
     throw new WorkerDiagnosticError(
       "configured_path_invalid",
-      "The explicit Cursor SDK entry path is outside its package root.",
+      "The explicit Grok Build SDK entry path is outside its package root.",
     );
   }
 }

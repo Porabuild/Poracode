@@ -1,7 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isRemoteProcedure } from "../../../src/shared/remote/procedures.ts";
 import { z } from "zod";
-import { remoteTokenExchangePayloadSchema } from "../../../src/shared/remote/protocol.ts";
+import {
+  hasExplicitThreadRuntimeSelection,
+  isThreadRuntimeLaunchProcedure,
+  remoteTokenExchangePayloadSchema,
+} from "../../../src/shared/remote/protocol.ts";
 import { configuredProcedureFixture, isConfiguredProcedureName } from "./contractFixtures.ts";
 import {
   headerValue,
@@ -69,7 +73,8 @@ export async function handleLabHttp(
         return;
       }
       case "procedure-call":
-        await handleProcedureCall(runtime, req, res, url);
+      case "thread-runtime-procedure":
+        await handleProcedureCall(runtime, req, res, url, matched.route.id);
         return;
       case "forward-enter":
         await handleForwardEnter(runtime, req, res, url, matched.params);
@@ -144,12 +149,13 @@ async function handleProcedureCall(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
+  routeId: "procedure-call" | "thread-runtime-procedure",
 ): Promise<void> {
   const token = bearerToken(req, url);
   runtime.auth.authenticateBearer(token, []);
   const body = await readBoundedJsonBody(req);
   const envelope = parseWithSchema(
-    resolveRouteSchemas("procedure-call").requestSchema,
+    resolveRouteSchemas(routeId).requestSchema,
     body,
     "procedure-call request",
   ) as { procedure: string; payload: unknown };
@@ -166,6 +172,16 @@ async function handleProcedureCall(
     throw new LabHttpError("unknown_procedure", "Unknown procedure.", 400);
   }
   runtime.auth.authenticateBearer(token, [spec.scope]);
+  const explicit =
+    isThreadRuntimeLaunchProcedure(envelope.procedure) &&
+    hasExplicitThreadRuntimeSelection(envelope.payload);
+  if (explicit !== (routeId === "thread-runtime-procedure")) {
+    throw new LabHttpError(
+      "thread_runtime_selection_unsupported",
+      "Wrong runtime launch route.",
+      400,
+    );
+  }
   const fixture = configuredProcedureFixture(envelope.procedure);
   if (!fixture) {
     runtime.ledger.observeProcedure(envelope.procedure, { statusCode: 501, source: "negative" });
@@ -201,7 +217,7 @@ async function handleProcedureCall(
       ? parseWithSchema(schemas.responseSchema, {}, `${fixture.name} envelope`)
       : parseWithSchema(schemas.responseSchema, { result }, `${fixture.name} envelope`);
   runtime.ledger.observeProcedure(fixture.name, { statusCode: 200, source: "mock" });
-  runtime.ledger.observeHttpRoute("procedure-call", { statusCode: 200, source: "mock" });
+  runtime.ledger.observeHttpRoute(routeId, { statusCode: 200, source: "mock" });
   for (const mutation of runtime.workspace.takeFollowUps(fixture.name)) {
     runtime.ledger.recordFollowUp("procedure", mutation, { statusCode: 200, source: "mock" });
   }

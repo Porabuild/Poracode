@@ -461,6 +461,7 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
   flatThreadReorder: remoteFlatThreadReorderCapabilitySchema.optional(),
   boundedCatalogChanges: remoteBoundedCatalogChangesCapabilitySchema.optional(),
   threadLaunchMetadata: remoteThreadLaunchMetadataCapabilitySchema.optional(),
+  threadRuntimeSelection: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   projectCommandResults: remoteProjectCommandResultsCapabilitySchema.optional(),
   experiments: remoteExperimentsCapabilitySchema.optional(),
   bulkThreadRemoval: remoteBulkThreadRemovalCapabilitySchema.optional(),

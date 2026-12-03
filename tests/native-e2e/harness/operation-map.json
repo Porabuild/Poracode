@@ -3,10 +3,10 @@
   "contract": "poracode.remote",
   "protocolVersion": 15,
   "bindingFormatVersion": 2,
-  "manifestHash": "sha256:fa850918425b726c47998ba274efda65ec9e0d5bd762743328337092be818e64",
-  "keyCount": 379,
+  "manifestHash": "sha256:0fe771d1ee897b9e063aef0d46105df54e6b4dd17e40633b718a41d684b5ac4b",
+  "keyCount": 382,
   "counts": {
-    "route": 128,
+    "route": 131,
     "procedure": 195,
     "ws-client": 11,
     "ws-server": 12,
@@ -1326,6 +1326,10 @@
       "kind": "route",
       "id": "thread-list"
     },
+    "route:thread-runtime-command": {
+      "kind": "route",
+      "id": "thread-runtime-command"
+    },
     "route:thread-runtime-gap": {
       "kind": "route",
       "id": "thread-runtime-gap"
@@ -1333,6 +1337,14 @@
     "route:thread-runtime-gap-acknowledge": {
       "kind": "route",
       "id": "thread-runtime-gap-acknowledge"
+    },
+    "route:thread-runtime-procedure": {
+      "kind": "route",
+      "id": "thread-runtime-procedure"
+    },
+    "route:thread-runtime-start": {
+      "kind": "route",
+      "id": "thread-runtime-start"
     },
     "route:thread-runtime-truncate": {
       "kind": "route",

@@ -95,7 +95,6 @@ import { useAttachments } from "../composer/useAttachments";
 import { flattenSegments } from "../composer/serializeMentions";
 import { PresentationModeTabs } from "./PresentationModeTabs";
 import {
-  agentStatusForPresentation,
   capabilitiesForPresentation,
   filterHiddenModels,
   hasSelectableReasoning,
@@ -107,7 +106,7 @@ import {
   resolveInitialPresentationMode,
   supportsPresentation,
 } from "@/shared/continueProviderRanking";
-import { supportsUsableFastMode } from "./threadDraftViewHelpers";
+import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
 import { useAppStore } from "@/renderer/state/appStore";
 import { hostRunsOnThisMachine } from "@/renderer/state/hostLocality";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
@@ -320,7 +319,12 @@ export function ContinueInProviderDialog(props: {
   });
   useAgentSlashCommandCatalog(thread.remoteServerId, selectedAgent?.kind, props.isOpen);
   const sourceRuntimeStatus = sourceAgent
-    ? agentStatusForPresentation(sourceAgent, sourcePresentationMode, thread.sessionRef)
+    ? agentWithCapabilities(
+        sourceAgent,
+        sourcePresentationMode,
+        thread.config.runtimeVariant,
+        thread.sessionRef,
+      )
     : undefined;
 
   const sourceCrew = threadCrewBinding(thread.config);

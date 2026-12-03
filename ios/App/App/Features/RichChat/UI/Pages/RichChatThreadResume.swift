@@ -36,6 +36,9 @@ enum RichChatResumeRelaunch {
     case .failed(_, .ambiguousOutcome)?:
       await conversation.replaceFailure(refusal, with: .ambiguousOutcome)
       return false
+    case .failed(_, .rejected(let status, let code))? where code == threadRuntimeSelectionUnsupportedCode:
+      await conversation.replaceFailure(refusal, with: .rejected(statusCode: status, code: code))
+      return false
     case .failed?, nil:
       return false
     }

@@ -25,6 +25,8 @@ export {
   dbUpsertProject,
   dbUpdateProject,
   dbUpsertThread,
+  dbUpsertReplicaThread,
+  dbRetargetThread,
   dbUpdateThreadMetadata,
   dbSetThreadGroup,
   dbSetThreadsDone,

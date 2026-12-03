@@ -6,6 +6,12 @@ import type {
 import type { CursorSdkPackageSource, CursorSdkPinHint } from "./sdkLoaderSupport";
 
 /**
+ * The SDK 1.5.0 shell chunk is additive. Version 8 workers already forward
+ * unrecognized onDelta payloads, and older hosts ignore this new event type.
+ *
+ * Version 9 adds a package-only probe. An older worker would ignore the
+ * flag and could make account requests with its inherited credentials.
+ *
  * Version 8 adds `sdk.pinFallbackOnly` (so detection probes query active global
  * package managers before falling back to a recorded `pinnedRoot`) and optional
  * `CursorSdkWorkerError.sdk` metadata (so post-discovery auth/catalog errors
@@ -51,7 +57,7 @@ import type { CursorSdkPackageSource, CursorSdkPinHint } from "./sdkLoaderSuppor
  * gets it re-staged from current source (the SSH runtime bundle re-installs
  * whenever the built worker bytes change).
  */
-export const CURSOR_SDK_WORKER_PROTOCOL_VERSION = 8;
+export const CURSOR_SDK_WORKER_PROTOCOL_VERSION = 9;
 
 export interface CursorSdkWorkerModelParameter {
   id: string;
@@ -173,7 +179,7 @@ export interface CursorSdkWorkerSendOptions {
 
 export interface CursorSdkWorkerInitializeInput {
   /**
-   * Normally omitted so the SDK reads CURSOR_API_KEY inside the target
+   * Normally omitted so the worker resolves SDK API-key aliases inside the target
    * environment. Useful for callers that already hold a scoped key.
    */
   apiKey?: string;
@@ -287,6 +293,7 @@ export interface CursorSdkWorkerInitializeParams extends CursorSdkWorkerInitiali
 }
 
 export interface CursorSdkWorkerModelsListParams {
+  installOnly?: true;
   apiKey?: string;
   sdk: CursorSdkWorkerDiscovery;
   projectCwd: string;

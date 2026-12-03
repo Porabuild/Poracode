@@ -58,6 +58,7 @@ struct RemoteEnvironmentDescriptor: Codable, Sendable, Equatable {
         /// Existing narrow project catalog intents v1. Never infer support
         /// from the protocol generation or bounded-result capability.
         var catalogMutations: VersionedCapability?
+        var threadRuntimeSelection: VersionedCapability? = nil
 
         struct VersionedCapability: Codable, Sendable, Equatable {
             var versions: [Int]
@@ -151,6 +152,7 @@ struct RemoteExecutionEnvironment: Codable, Sendable, Hashable {
 
 struct ThreadConfig: Codable, Sendable, Hashable {
     var model: String
+    var runtimeVariant: String? = nil
     var effort: String?
     var contextSize: String?
     var fast: Bool?
@@ -178,7 +180,7 @@ struct ThreadConfig: Codable, Sendable, Hashable {
 
 extension ThreadConfig {
     private enum CodingKeys: String, CodingKey {
-        case model, effort, contextSize, fast, thinking, workflows, mode, approvalPolicy
+        case model, runtimeVariant, effort, contextSize, fast, thinking, workflows, mode, approvalPolicy
         case approvalsReviewer, sandboxMode, browserMcp, crossagentMcp, computerUse, chromeMcp
         case mcpServerOverrides, pluginOverrides, executionEnvironment, crew, importedFrom, selectionBinding
     }
@@ -186,6 +188,7 @@ extension ThreadConfig {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         model = try values.decode(String.self, forKey: .model)
+        runtimeVariant = try values.decodeIfPresent(String.self, forKey: .runtimeVariant)
         effort = try values.decodeIfPresent(String.self, forKey: .effort)
         contextSize = try values.decodeIfPresent(String.self, forKey: .contextSize)
         fast = try values.decodeIfPresent(Bool.self, forKey: .fast)
@@ -218,6 +221,7 @@ extension ThreadConfig {
     func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(model, forKey: .model)
+        try values.encodeIfPresent(runtimeVariant, forKey: .runtimeVariant)
         try values.encodeIfPresent(effort, forKey: .effort)
         try values.encodeIfPresent(contextSize, forKey: .contextSize)
         try values.encodeIfPresent(fast, forKey: .fast)

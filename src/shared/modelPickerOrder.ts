@@ -4,11 +4,12 @@ export interface ModelPickerRef {
   agentKind: string;
   modelId: string;
   presentationMode?: ThreadPresentationMode;
+  runtimeVariant?: string | undefined;
   lastUsedAt?: number | undefined;
 }
 
 function refKey(ref: ModelPickerRef): string {
-  return JSON.stringify([ref.agentKind, ref.modelId, ref.presentationMode]);
+  return JSON.stringify([ref.agentKind, ref.modelId, ref.presentationMode, ref.runtimeVariant]);
 }
 
 /** Reorder only the supplied favorites in their existing slots. Hidden models,

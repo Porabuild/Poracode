@@ -65,9 +65,10 @@ struct HomeQuickComposeView: View {
 
   var selectedAgent: AgentStatusRecord? {
     guard ownsCurrentConnection else { return nil }
-    if let kind = draft.selectedAgentKind {
+    if let selectedKind = draft.selectedAgentKind {
+      let kind = HomeComposerCatalog.canonicalKind(selectedKind)
       guard kind != launchSeed?.excludedAgentKind else { return nil }
-      return ComposerProviderCatalog.selected(kind, pinnedKind: launchSeed?.initialAgentKind,
+      return ComposerProviderCatalog.selected(kind, pinnedKind: launchSeed?.initialAgentKind.map(HomeComposerCatalog.canonicalKind),
         agents: environmentAgents, presentation: draft.presentationMode,
         settings: draft.visibilityDocument.document)
     }
@@ -81,7 +82,7 @@ struct HomeQuickComposeView: View {
       return ThreadLaunchConfiguration(ModelSelectionBindings.validated(ThreadConfig(configuration), owner: composerSelectionOwner))
     }
     let capabilities = selectedAgent.map {
-      HomeComposerCatalog.capabilities(for: $0, presentationMode: draft.presentationMode)
+      HomeComposerCatalog.capabilities(for: $0, presentationMode: draft.presentationMode, runtimeVariant: configuration.runtimeVariant)
     } ?? [:]
     let saved = draft.restoredSelection != nil
       || selectedProject?.lastDraftConfig?.objectValue?["agentKind"]?.stringValue == selectedAgent?.kind
@@ -147,6 +148,10 @@ struct HomeQuickComposeView: View {
       .onChange(of: draft.projectID) { synchronizeFileMentions(); reconcileProjectPreferences() }
       .onChange(of: session.state.catalogMutationsSupported) { reconcileProjectPreferences() }
       .onChange(of: draft.presentationMode) {
+        if draft.preserveRuntimeSelectionOnModeChange {
+          draft.preserveRuntimeSelectionOnModeChange = false
+          return
+        }
         guard isCurrentPresentation, ownsCurrentConnection else { return }
         let agent = availableAgents.first { $0.kind == draft.selectedAgentKind } ?? availableAgents.first
         draft.selectAgent(agent?.kind)

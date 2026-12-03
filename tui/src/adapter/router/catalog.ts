@@ -3,16 +3,19 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   TUI_LAST_MODEL_FILE_NAME,
+  TUI_LAST_MODEL_LEGACY_VERSION,
   TUI_LAST_MODEL_VERSION,
-  tuiLastModelSchema,
+  tuiRuntimeLastModelSchema,
 } from "@/shared/tuiBootstrap";
-import { agentStatusSchema, type AgentStatus } from "@/shared/contracts";
+import { getProjectAgentStatuses } from "@/shared/agentStatus";
+import { agentStatusSchema, type AgentStatus, type ProjectLocation } from "@/shared/contracts";
 import { deriveLocationFromPath } from "@/shared/createProject";
 import { projectIdentityKey } from "@/shared/projectIdentity";
 import type { RemoteAgentStatuses } from "@/shared/remote";
 import { openCodeEvent } from "../events";
 import { logAdapterDebug } from "../diagnostics";
 import { guiModelEfforts, guiModels, record, supportsGui, summarizeAgentStatus } from "./helpers";
+import { parseTuiModel, tuiGuiChoices, tuiGuiStatus, tuiModelKey } from "./modelRuntime";
 import type { RouterContext } from "./context";
 
 /**
@@ -21,40 +24,59 @@ import type { RouterContext } from "./context";
  */
 export function createCatalog(ctx: RouterContext) {
   const LAST_MODEL_VERSION = TUI_LAST_MODEL_VERSION;
+  const launchLocation = deriveLocationFromPath(ctx.input.bootstrap.directory, process.platform);
+  const statusesInProject = (snapshot: RemoteAgentStatuses, location: ProjectLocation) =>
+    getProjectAgentStatuses(location, snapshot.windows, snapshot.wsl).filter(
+      (status) => status.installed,
+    );
   const usableStatus = (status: AgentStatus) =>
     status.installed &&
     supportsGui(status) &&
     hasGuiAuthentication(status) &&
-    guiModels(status).length > 0;
+    tuiGuiChoices(status).some((choice) => guiModels(choice.status).length > 0);
 
   // The vendored TUI resolves its default from the location config documents
   // (/api/config): the last-used model wins, else the first usable provider in
   // host order (its configured agentSettings model, else its first GUI model).
-  const resolveDefaultSelection = async (): Promise<
-    { providerID: string; model: string; variant?: string } | undefined
-  > => {
-    const usable = (await agentStatuses()).filter(usableStatus);
+  const resolveDefaultSelection = async (
+    location?: ProjectLocation,
+  ): Promise<{ providerID: string; model: string; variant?: string } | undefined> => {
+    const usable = (await agentStatuses(location)).filter(usableStatus);
     const home = process.env.PORACODE_TUI_HOME;
     if (home) {
-      const preference = tuiLastModelSchema.safeParse(
+      const preference = tuiRuntimeLastModelSchema.safeParse(
         await Bun.file(join(home, TUI_LAST_MODEL_FILE_NAME))
           .json()
           .catch(() => undefined),
       );
       if (preference.success) {
         const last = preference.data;
-        const status = usable.find((value) => value.kind === last.provider);
-        if (status && guiModels(status).some((option) => option.id === last.model)) {
+        const choice = parseTuiModel(
+          last.provider,
+          last.model,
+          last.version === TUI_LAST_MODEL_VERSION ? last.runtimeVariant : undefined,
+        );
+        const root = usable.find((value) => value.kind === choice.providerID);
+        const status = root && tuiGuiStatus(root, choice.runtimeVariant);
+        if (root && status && guiModels(status).some((option) => option.id === last.model)) {
           const variant =
             last.effort && guiModelEfforts(status, last.model).includes(last.effort)
               ? last.effort
               : undefined;
-          ctx.defaultModel = { providerID: last.provider, model: last.model };
+          const runtimeVariant =
+            choice.runtimeVariant ??
+            tuiGuiChoices(root).find((entry) => entry.status.capabilities === status.capabilities)
+              ?.runtimeVariant;
+          ctx.defaultModel = { providerID: choice.providerID, model: last.model, runtimeVariant };
           return {
-            providerID: last.provider,
-            model: last.model,
+            providerID: choice.providerID,
+            model: tuiModelKey(last.model, runtimeVariant),
             ...(variant ? { variant } : {}),
           };
+        }
+        if (choice.runtimeVariant) {
+          ctx.defaultModel = undefined;
+          return undefined;
         }
       }
     }
@@ -65,18 +87,31 @@ export function createCatalog(ctx: RouterContext) {
     }
     const settings = await ctx.input.client.settings();
     const preferred = String(record(settings.agentSettings[first.kind]).model ?? "");
+    const choices = tuiGuiChoices(first);
+    const defaultStatus = tuiGuiStatus(first);
+    const selected =
+      choices.find(
+        (entry) =>
+          entry.status.capabilities === defaultStatus?.capabilities &&
+          guiModels(entry.status).length > 0,
+      ) ?? choices.find((entry) => guiModels(entry.status).length > 0)!;
     const chosen =
-      guiModels(first).find((option) => option.id === preferred)?.id ?? guiModels(first)[0]!.id;
-    ctx.defaultModel = { providerID: first.kind, model: chosen };
-    return { providerID: first.kind, model: chosen };
+      guiModels(selected.status).find((option) => option.id === preferred)?.id ??
+      guiModels(selected.status)[0]!.id;
+    ctx.defaultModel = {
+      providerID: first.kind,
+      model: chosen,
+      runtimeVariant: selected.runtimeVariant,
+    };
+    return { providerID: first.kind, model: tuiModelKey(chosen, selected.runtimeVariant) };
   };
 
   // The vendored client picks the default on first prompt; resolve it lazily
   // here so a fresh profile's first send binds a provider without needing a
   // /api/model/default round-trip first. Recomputed on every call - statuses
   // arrive progressively, so a permanent cache would freeze stale results.
-  const resolveDefaultModel = async () => {
-    const selection = await resolveDefaultSelection();
+  const resolveDefaultModel = async (location?: ProjectLocation) => {
+    const selection = await resolveDefaultSelection(location);
     return selection ? { providerID: selection.providerID, model: selection.model } : undefined;
   };
 
@@ -136,7 +171,11 @@ export function createCatalog(ctx: RouterContext) {
           .json()
           .catch(() => undefined),
       );
-      if (previous.version !== undefined && previous.version !== LAST_MODEL_VERSION) {
+      if (
+        previous.version !== undefined &&
+        previous.version !== TUI_LAST_MODEL_LEGACY_VERSION &&
+        previous.version !== LAST_MODEL_VERSION
+      ) {
         if (ctx.debug)
           await logAdapterDebug(home, {
             source: "last-model.write-skipped",
@@ -144,9 +183,10 @@ export function createCatalog(ctx: RouterContext) {
           });
         return;
       }
-      const next = tuiLastModelSchema.parse({
+      const next = tuiRuntimeLastModelSchema.parse({
         ...previous,
-        version: LAST_MODEL_VERSION,
+        version: patch.runtimeVariant ? LAST_MODEL_VERSION : TUI_LAST_MODEL_LEGACY_VERSION,
+        runtimeVariant: undefined,
         ...patch,
         updatedAt: new Date().toISOString(),
       });
@@ -168,7 +208,7 @@ export function createCatalog(ctx: RouterContext) {
     const current = ctx.statuses ?? emptyStatuses();
     const changed =
       statusSignature(fetched.windows) !== statusSignature(current.windows) ||
-      (ctx.wslLocation && statusSignature(fetched.wsl) !== statusSignature(current.wsl));
+      statusSignature(fetched.wsl) !== statusSignature(current.wsl);
     if (!changed) return false;
     ctx.statuses = {
       windows: fetched.windows,
@@ -216,7 +256,7 @@ export function createCatalog(ctx: RouterContext) {
     })();
   };
 
-  const agentStatuses = async () => {
+  const agentStatuses = async (location = ctx.project?.location ?? launchLocation) => {
     if (!ctx.statuses) {
       const fetched = await ctx.input.client.agentStatuses({ omitSlashCommands: true });
       ctx.statuses ??= fetched;
@@ -226,19 +266,15 @@ export function createCatalog(ctx: RouterContext) {
           windows: fetched.windows.map(summarizeAgentStatus),
           wsl: fetched.wsl.map(summarizeAgentStatus),
         });
-      const snapshot = ctx.statuses;
-      const usable = [...snapshot.windows, ...(ctx.wslLocation ? snapshot.wsl : [])].some(
-        usableStatus,
-      );
+      const usable = statusesInProject(ctx.statuses, location).some(usableStatus);
       if (!ctx.statusesSettled && !usable) startStatusPoll();
     }
-    const current = ctx.statuses;
-    return [...current.windows, ...(ctx.wslLocation ? current.wsl : [])].filter(
-      (status) => status.installed,
-    );
+    return statusesInProject(ctx.statuses, location);
   };
   const hasGuiAuthentication = (status: AgentStatus) =>
-    (status.presentationAuthStates?.gui ?? status.authState) === "authenticated";
+    status.runtimeVariants
+      ? tuiGuiChoices(status).length > 0
+      : (status.presentationAuthStates?.gui ?? status.authState) === "authenticated";
   ctx.agentStatuses = agentStatuses;
   ctx.hasGuiAuthentication = hasGuiAuthentication;
 
@@ -268,7 +304,6 @@ export function createCatalog(ctx: RouterContext) {
   const statusSignature = (list: AgentStatus[]) => JSON.stringify(list);
   const handleAgentStatusEvent = (value: Record<string, unknown>) => {
     if (value.type === "windows-agent-statuses" || value.type === "wsl-agent-statuses") {
-      if (value.type === "wsl-agent-statuses" && !ctx.wslLocation) return false;
       const parsed = z.array(agentStatusSchema).safeParse(value.statuses);
       if (!parsed.success) return false;
       const current = ctx.statuses ?? emptyStatuses();
@@ -295,11 +330,12 @@ export function createCatalog(ctx: RouterContext) {
     if (!parsed.success) return false;
     const status = parsed.data;
     const isWsl = status.envKind === "wsl";
-    if (isWsl && !ctx.wslLocation) return false;
     const current = ctx.statuses ?? emptyStatuses();
     const field = isWsl ? "wsl" : "windows";
     const previous = current[field];
-    const index = previous.findIndex((entry) => entry.kind === status.kind);
+    const index = previous.findIndex(
+      (entry) => entry.kind === status.kind && (!isWsl || entry.envDistro === status.envDistro),
+    );
     const updated =
       index < 0
         ? [...previous, status]

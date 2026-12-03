@@ -327,8 +327,8 @@ msgstr "{0} anı · {1} bekliyor · {2} beceri önerisi"
 
 #. placeholder {0}: capabilities.models.length
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "{0} models"
-msgstr "{0} model"
+#~ msgid "{0} models"
+#~ msgstr "{0} model"
 
 #. placeholder {0}: agent.name
 #. placeholder {0}: props.agentLabel
@@ -693,6 +693,10 @@ msgstr "{minutes} dk önce"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{missingAuthLabel} needs authentication."
 msgstr "{missingAuthLabel} kimlik doğrulaması gerektiriyor."
+
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "{models} models"
+msgstr "{models} model"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1069,8 +1073,8 @@ msgid "A candidate is no longer on its experiment branch."
 msgstr "Bir aday artık deney şubesinde değil."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "A Cursor profile with this name already exists."
-msgstr "Bu ada sahip bir Cursor profili zaten var."
+#~ msgid "A Cursor profile with this name already exists."
+#~ msgstr "Bu ada sahip bir Cursor profili zaten var."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -1117,6 +1121,7 @@ msgstr "Bir profil en fazla 100 depo içerebilir."
 msgid "A profile with this name already exists for this harness."
 msgstr "Bu harness için bu ada sahip bir profil zaten var."
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "A profile with this name already exists."
 msgstr "Bu ada sahip bir profil zaten var."
@@ -1282,7 +1287,6 @@ msgstr "Hesaplar"
 msgid "Accounts belong to this plugin and service. Account labels are yours; the service may not report a verified identity. Provider logins are separate."
 msgstr "Hesaplar bu eklentiye ve hizmete aittir. Hesap etiketlerini siz belirlersiniz; hizmet doğrulanmış bir kimlik bildirmeyebilir. Sağlayıcı oturumları ayrıdır."
 
-#: src/renderer/components/providers/cursor/index.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "ACP"
@@ -1293,12 +1297,12 @@ msgid "ACP Agents"
 msgstr "ACP Temsilcileri"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "ACP installed"
-msgstr "ACP yüklü"
+#~ msgid "ACP installed"
+#~ msgstr "ACP yüklü"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "ACP not installed"
-msgstr "ACP yüklü değil"
+#~ msgid "ACP not installed"
+#~ msgstr "ACP yüklü değil"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ActionsSection.tsx
 msgid "Action command"
@@ -1758,7 +1762,7 @@ msgstr "Temsilci şu anda devre dışı"
 msgid "Agent not found"
 msgstr "Temsilci bulunamadı"
 
-#: src/renderer/components/providers/settings/AgentSettingsHostContext.tsx
+#: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
 msgstr "Aracı profili bulunamadı."
 
@@ -2086,6 +2090,7 @@ msgid "An investigator finds the root cause, and a fixer lands the fix with a re
 msgstr "Bir araştırmacı kök nedeni bulur, bir düzeltici de düzeltmeyi bir regresyon testiyle uygular."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "Bu ada sahip bir MCP sunucusu zaten var."
 
@@ -2159,6 +2164,7 @@ msgstr "API anahtarı"
 msgid "API key configured"
 msgstr "API anahtarı yapılandırıldı"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "API key required"
 msgstr "API anahtarı gerekli"
@@ -2450,6 +2456,7 @@ msgstr "Ses ayarları"
 msgid "Authenticate"
 msgstr "Kimlik doğrula"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "Authenticated"
 msgstr "Kimlik doğrulandı"
@@ -2471,6 +2478,7 @@ msgstr "Kimlik doğrulama gerekli"
 msgid "Authentication setup cannot be imported"
 msgstr "Kimlik doğrulama ayarları içe aktarılamaz"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "Authentication unavailable"
 msgstr "Kimlik doğrulama kullanılamıyor"
@@ -2534,7 +2542,7 @@ msgid "Auto-refresh interval in minutes, 0 to turn off"
 msgstr "Dakika cinsinden otomatik yenileme aralığı, kapatmak için 0"
 
 #: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/cursor/index.tsx
+#: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Auto-review"
 msgstr "Otomatik inceleme"
 
@@ -3929,6 +3937,19 @@ msgstr "Transkripti temizle"
 msgid "CLI"
 msgstr "CLI"
 
+#: src/renderer/components/providers/grok/index.tsx
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "CLI / ACP"
+msgstr "CLI / ACP"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "CLI and ACP"
+msgstr "CLI ve ACP"
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "CLI and ACP share this profile’s sign-in. The SDK uses its own API key."
+msgstr "CLI ve ACP bu profilin oturumunu paylaşır. SDK kendi API anahtarını kullanır."
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "CLI hooks"
 msgstr "CLI kancaları"
@@ -3936,6 +3957,10 @@ msgstr "CLI kancaları"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "CLI MCP setup"
 msgstr "CLI MCP kurulumu"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "CLI, ACP and SDK"
+msgstr "CLI, ACP ve SDK"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Click"
@@ -4838,6 +4863,7 @@ msgstr "Bağlantı ayrıntıları"
 msgid "Connection error"
 msgstr "Bağlantı hatası"
 
+#: src/renderer/actions/projectActions.ts
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -5443,6 +5469,10 @@ msgstr "Çökme raporları"
 msgid "Create"
 msgstr "Oluştur"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Create a Grok Build profile with its own sign-in and an optional SDK API key."
+msgstr "Kendi oturumu ve isteğe bağlı SDK API anahtarı olan bir Grok Build profili oluşturun."
+
 #. placeholder {0}: props.candidateNumber
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Create a pull request for candidate {0} ({label})"
@@ -5453,8 +5483,8 @@ msgid "Create a schedule"
 msgstr "Zamanlama oluştur"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-msgstr "Kendi Kullanıcı API anahtarıyla ikinci bir Cursor hesabı oluşturun. Cursor CLI ve ACP makinede tek bir oturumu paylaşır, bu yüzden ana Cursor kartında kalırlar."
+#~ msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
+#~ msgstr "Kendi Kullanıcı API anahtarıyla ikinci bir Cursor hesabı oluşturun. Cursor CLI ve ACP makinede tek bir oturumu paylaşır, bu yüzden ana Cursor kartında kalırlar."
 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
@@ -5467,6 +5497,10 @@ msgstr "Tek tıklamayla yararlı bir rutin oluşturun ve istediğiniz zaman ayar
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
 msgstr "Çalışma alanı oluştur"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
+#~ msgid "Create another Grok Build SDK profile with its own User API key."
+#~ msgstr "Kendi Kullanıcı API anahtarıyla başka bir Grok Build SDK profili oluşturun."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Create custom theme"
@@ -5781,7 +5815,6 @@ msgid "Currency"
 msgstr "Para birimi"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorRuntimeCard.tsx
 msgid "Current"
 msgstr "Güncel"
 
@@ -5798,71 +5831,71 @@ msgid "Current streak"
 msgstr "Güncel seri"
 
 #: src/renderer/components/providers/cursor/manifest.ts
-msgid "Cursor"
-msgstr "Cursor"
+#~ msgid "Cursor"
+#~ msgstr "Cursor"
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
-msgstr "Cursor, bir tur çalışırken konuşmayı özetleyemez. Tur bittiğinde /summarize komutunu yeniden gönderin."
+#~ msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
+#~ msgstr "Cursor, bir tur çalışırken konuşmayı özetleyemez. Tur bittiğinde /summarize komutunu yeniden gönderin."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Cursor CLI (ACP)"
-msgstr "Cursor CLI (ACP)"
+#~ msgid "Cursor CLI (ACP)"
+#~ msgstr "Cursor CLI (ACP)"
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
-msgstr "Cursor konuşmayı özetleyemedi, bu nedenle konuşma değiştirilmeden bırakıldı."
+#~ msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
+#~ msgstr "Cursor konuşmayı özetleyemedi, bu nedenle konuşma değiştirilmeden bırakıldı."
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
-msgstr "Cursor bir özet yazamadı, bunun yerine konuşmanın kırpılmış bir kopyasını kaydetti."
+#~ msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
+#~ msgstr "Cursor bir özet yazamadı, bunun yerine konuşmanın kırpılmış bir kopyasını kaydetti."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor profile API key"
-msgstr "Cursor profili API anahtarı"
+#~ msgid "Cursor profile API key"
+#~ msgstr "Cursor profili API anahtarı"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor profile API key saved."
-msgstr "Cursor profili API anahtarı kaydedildi."
+#~ msgid "Cursor profile API key saved."
+#~ msgstr "Cursor profili API anahtarı kaydedildi."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Cursor profile name"
-msgstr "Cursor profili adı"
+#~ msgid "Cursor profile name"
+#~ msgstr "Cursor profili adı"
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Cursor profile renamed."
-msgstr "Cursor profili yeniden adlandırıldı."
+#~ msgid "Cursor profile renamed."
+#~ msgstr "Cursor profili yeniden adlandırıldı."
 
 #: src/renderer/components/providers/cursor/index.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Cursor SDK"
-msgstr "Cursor SDK"
+#~ msgid "Cursor SDK"
+#~ msgstr "Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key"
-msgstr "Cursor SDK API anahtarı"
+#~ msgid "Cursor SDK API key"
+#~ msgstr "Cursor SDK API anahtarı"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key removed."
-msgstr "Cursor SDK API anahtarı kaldırıldı."
+#~ msgid "Cursor SDK API key removed."
+#~ msgstr "Cursor SDK API anahtarı kaldırıldı."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key saved."
-msgstr "Cursor SDK API anahtarı kaydedildi."
+#~ msgid "Cursor SDK API key saved."
+#~ msgstr "Cursor SDK API anahtarı kaydedildi."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Cursor SDK is up to date."
-msgstr "Cursor SDK güncel."
+#~ msgid "Cursor SDK is up to date."
+#~ msgstr "Cursor SDK güncel."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Cursor SDK update targets"
-msgstr "Cursor SDK güncelleme hedefleri"
+#~ msgid "Cursor SDK update targets"
+#~ msgstr "Cursor SDK güncelleme hedefleri"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK updated to v{nextVersion}."
-msgstr "Cursor SDK v{nextVersion} sürümüne güncellendi."
+#~ msgid "Cursor SDK updated to v{nextVersion}."
+#~ msgstr "Cursor SDK v{nextVersion} sürümüne güncellendi."
 
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
@@ -6781,6 +6814,10 @@ msgstr "Panolar"
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Docs"
 msgstr "Dokümanlar"
+
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "Documentation"
+msgstr "Belgeler"
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
 msgid "Documentation and licenses"
@@ -8270,8 +8307,8 @@ msgid "First-class Command Code CLI integration using Poracode's native runtime.
 msgstr "Poracode'un yerel çalışma zamanını kullanan birinci sınıf Command Code CLI entegrasyonu."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Cursor integration using ACP or the public SDK runtime."
-msgstr "ACP veya genel SDK çalışma zamanını kullanan birinci sınıf Cursor entegrasyonu."
+#~ msgid "First-class Cursor integration using ACP or the public SDK runtime."
+#~ msgstr "ACP veya genel SDK çalışma zamanını kullanan birinci sınıf Cursor entegrasyonu."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Factory Droid integration using Poracode's ACP runtime."
@@ -8286,8 +8323,8 @@ msgid "First-class GitHub Copilot CLI integration using Poracode's native runtim
 msgstr "Poracode'un yerel çalışma zamanını kullanan birinci sınıf GitHub Copilot CLI entegrasyonu."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Grok Build CLI integration using Poracode's native runtime."
-msgstr "Poracode'un yerel çalışma zamanını kullanan birinci sınıf Grok Build CLI entegrasyonu."
+#~ msgid "First-class Grok Build CLI integration using Poracode's native runtime."
+#~ msgstr "Poracode'un yerel çalışma zamanını kullanan birinci sınıf Grok Build CLI entegrasyonu."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Kimi Code CLI integration using Poracode's native runtime."
@@ -8874,6 +8911,63 @@ msgstr "Yeşil"
 msgid "Grok Build"
 msgstr "Grok Build"
 
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {instanceId}"
+msgstr "Grok Build {instanceId}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {profile}"
+msgstr "Grok Build {profile}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {profile} SDK"
+msgstr "Grok Build {profile} SDK"
+
+#: src/renderer/components/providers/cursor/sdkRenderer.tsx
+msgid "Grok Build SDK"
+msgstr "Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key"
+msgstr "Grok Build SDK API anahtarı"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key removed."
+msgstr "Grok Build SDK API anahtarı kaldırıldı."
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key saved."
+msgstr "Grok Build SDK API anahtarı kaydedildi."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
+msgstr "Grok Build SDK, bir tur çalışırken konuşmayı özetleyemez. Tur bittiğinde /summarize komutunu yeniden gönderin."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK couldn't summarize the conversation, so it was left unchanged."
+msgstr "Grok Build SDK konuşmayı özetleyemedi, bu nedenle konuşma değiştirilmeden bırakıldı."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK couldn't write a summary, so it saved a trimmed copy of the conversation instead."
+msgstr "Grok Build SDK bir özet yazamadı, bunun yerine konuşmanın kırpılmış bir kopyasını kaydetti."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Grok Build SDK is up to date."
+msgstr "Grok Build SDK güncel."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK only supports Chat. Use Grok Build CLI for new terminal threads."
+msgstr "Grok Build SDK yalnızca sohbeti destekler. Yeni terminal konuşmaları için Grok Build CLI kullanın."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Grok Build SDK update targets"
+msgstr "Grok Build SDK güncelleme hedefleri"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK updated to v{nextVersion}."
+msgstr "Grok Build SDK v{nextVersion} sürümüne güncellendi."
+
 #: src/renderer/views/MainView/parts/AppContent/AppContent.tsx
 msgid "Group"
 msgstr "Grup"
@@ -8904,8 +8998,8 @@ msgid "GUI chat font size"
 msgstr "GUI sohbet yazı tipi boyutu"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "GUI runtime"
-msgstr "GUI çalışma zamanı"
+#~ msgid "GUI runtime"
+#~ msgstr "GUI çalışma zamanı"
 
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 msgid "Guide"
@@ -9730,7 +9824,7 @@ msgstr "Yükle"
 msgid "Install · {engineSize} MB"
 msgstr "Kur · {engineSize} MB"
 
-#. placeholder {0}: formatAgentList(props.agentStatuses.map((s) => s.label))
+#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
 #: src/renderer/components/thread/ThreadDraftView.tsx
 msgid "Install {0} to create a thread."
 msgstr "Bir konu oluşturmak için {0} yükleyin."
@@ -9750,12 +9844,12 @@ msgstr "{badge} yükle"
 #~ msgstr "ACP'yi yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install ACP + SDK"
-msgstr "ACP + SDK'yı yükle"
+#~ msgid "Install ACP + SDK"
+#~ msgstr "ACP + SDK'yı yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install ACP + SDK in {environment}"
-msgstr "ACP + SDK'yı {environment} ortamına yükle"
+#~ msgid "Install ACP + SDK in {environment}"
+#~ msgstr "ACP + SDK'yı {environment} ortamına yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #~ msgid "Install ACP in {environment}"
@@ -9798,30 +9892,47 @@ msgstr "Agent Plugins şartnamesine göre hazırlanmış beceri ve MCP sunucusu 
 msgid "Install Chrome extension"
 msgstr "Chrome uzantısını yükle"
 
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Install CLI / ACP"
+msgstr "CLI / ACP yükle"
+
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Install CLI / ACP in {environment}"
+msgstr "CLI / ACP bileşenini {environment} ortamına yükle"
+
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
 msgid "Install CLI hooks"
 msgstr "CLI kancalarını yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor Agent (ACP)"
-msgstr "Cursor Agent'ı (ACP) yükle"
+#~ msgid "Install Cursor Agent (ACP)"
+#~ msgstr "Cursor Agent'ı (ACP) yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor Agent (ACP) in {environment}"
-msgstr "Cursor Agent'ı (ACP) {environment} ortamına yükle"
+#~ msgid "Install Cursor Agent (ACP) in {environment}"
+#~ msgstr "Cursor Agent'ı (ACP) {environment} ortamına yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Install Cursor SDK"
-msgstr "Cursor SDK'yı yükle"
+#~ msgid "Install Cursor SDK"
+#~ msgstr "Cursor SDK'yı yükle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor SDK in {environment}"
-msgstr "Cursor SDK'yı {environment} ortamına yükle"
+#~ msgid "Install Cursor SDK in {environment}"
+#~ msgstr "Cursor SDK'yı {environment} ortamına yükle"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "Install GitHub CLI (gh) on {executionHost}, then retry."
 msgstr "{executionHost} üzerine GitHub CLI (gh) yükleyip yeniden deneyin."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Install Grok Build SDK"
+msgstr "Grok Build SDK'yı yükle"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Install Grok Build SDK in {environment}"
+msgstr "Grok Build SDK'yı {environment} ortamına yükle"
 
 #. placeholder {0}: props.targetLabel
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
@@ -9913,6 +10024,7 @@ msgstr "Yükleme doğrulanamadığı için geri alındı. Hiçbir şey değişme
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -11925,8 +12037,8 @@ msgstr "my-mcp-server"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 #: src/renderer/components/providers/devin/profileSettings.tsx
 #: src/renderer/components/providers/gemini/profileSettings.tsx
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/components/workspace/WorkspaceNameDialog.tsx
@@ -12069,8 +12181,8 @@ msgid "New crew"
 msgstr "Yeni Crew"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "New Cursor profile API key"
-msgstr "Yeni Cursor profili API anahtarı"
+#~ msgid "New Cursor profile API key"
+#~ msgstr "Yeni Cursor profili API anahtarı"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "New environment"
@@ -12117,6 +12229,10 @@ msgstr "Yeni telefonlar, tabletler ve tarayıcılar eşleştirmeden sonra burada
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "New profile name"
 msgstr "Yeni profil adı"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "New profile SDK API key"
+msgstr "Yeni profil için SDK API anahtarı"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
@@ -12895,6 +13011,7 @@ msgstr "kurulu değil"
 #: src/renderer/components/providers/CombinedRuntimeVersionList.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
@@ -13658,6 +13775,10 @@ msgstr "İsteğe bağlı"
 msgid "Optional comments on the plan as a whole"
 msgstr "Planın bütünü hakkında isteğe bağlı yorumlar"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Optional SDK API key"
+msgstr "İsteğe bağlı SDK API anahtarı"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Optional status hooks. Installed hooks update automatically; missing hooks are never installed automatically."
 msgstr "İsteğe bağlı durum kancaları. Kurulu kancalar otomatik olarak güncellenir; eksik kancalar hiçbir zaman otomatik olarak kurulmaz."
@@ -14000,14 +14121,18 @@ msgstr "{label} API anahtarını yapıştır"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "<0>{0}</0> öğesini buraya yapıştırın. Kopyalamak için tıklayın."
 
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Paste API key"
+msgstr "API anahtarını yapıştır"
+
 #: src/renderer/components/common/EditContextMenuHost.tsx
 msgid "Paste as plain text"
 msgstr "Düz metin olarak yapıştır"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Paste Cursor API key"
-msgstr "Cursor API anahtarını yapıştırın"
+#~ msgid "Paste Cursor API key"
+#~ msgstr "Cursor API anahtarını yapıştırın"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Paste either a named server object or an object wrapped in an mcpServers key."
@@ -14167,8 +14292,8 @@ msgid "Pick the profile whose login to share"
 msgstr "Girişi paylaşılacak profili seçin"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
-msgstr "Yeni Cursor GUI sohbetlerinde kullanılacak çalışma zamanını seçin. Her çalışma zamanı ayrı ayrı yüklenir ve kimlik doğrulaması yapar; açık sohbetler başladıkları çalışma zamanını korur."
+#~ msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
+#~ msgstr "Yeni Cursor GUI sohbetlerinde kullanılacak çalışma zamanını seçin. Her çalışma zamanı ayrı ayrı yüklenir ve kimlik doğrulaması yapar; açık sohbetler başladıkları çalışma zamanını korur."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Picker failed"
@@ -14716,8 +14841,8 @@ msgstr "Ürün analitiği"
 msgid "Productivity"
 msgstr "Üretkenlik"
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
@@ -14746,6 +14871,7 @@ msgstr "{trimmedName} profili oluşturuldu ancak ayarları kaydedilemedi. Kullan
 msgid "Profile home"
 msgstr "Profil dizini"
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Profile name"
 msgstr "Profil adı"
@@ -14757,6 +14883,10 @@ msgstr "Profil kaldırıldı, ancak durumlar yenilenemedi."
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "Profile removed."
 msgstr "Profil kaldırıldı."
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "Profile renamed."
+msgstr "Profilin adı değiştirildi."
 
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Profile stats range"
@@ -14968,6 +15098,10 @@ msgstr "Sağlayıcı bildirimi"
 msgid "Provider saved, but its API key could not be stored. Reload and try again."
 msgstr "Sağlayıcı kaydedildi ancak API anahtarı saklanamadı. Yenileyip tekrar deneyin."
 
+#: src/renderer/actions/projectActions.ts
+#: src/renderer/components/mcp/McpServersManager.tsx
+#: src/renderer/components/mcp/mcpServersMutation.ts
+#: src/renderer/components/providers/settings/localAgentProfiles.ts
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
 msgid "Provider settings changed. Reload before saving."
 msgstr "Sağlayıcı ayarları değişti. Kaydetmeden önce yenileyin."
@@ -15706,8 +15840,8 @@ msgid "Remove connection and environments"
 msgstr "Bağlantıyı ve ortamları kaldır"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Remove Cursor SDK API key"
-msgstr "Cursor SDK API anahtarını kaldır"
+#~ msgid "Remove Cursor SDK API key"
+#~ msgstr "Cursor SDK API anahtarını kaldır"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove engine"
@@ -15742,6 +15876,10 @@ msgstr "Panelden kaldır"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "Son kullanılanlardan kaldır"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Remove Grok Build SDK API key"
+msgstr "Grok Build SDK API anahtarını kaldır"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove Hex engine?"
@@ -15843,8 +15981,8 @@ msgid "Removes this device's saved connection and credentials. It does not stop 
 msgstr "Bu cihazda kayıtlı bağlantıyı ve kimlik bilgilerini kaldırır. Ana makineyi durdurmaz veya diğer cihazların erişimini iptal etmez."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
-msgstr "{profileName} kaldırıldığında kayıtlı API anahtarı da silinir. Bu profili kullanan konular artık aracılarını bulamaz."
+#~ msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
+#~ msgstr "{profileName} kaldırıldığında kayıtlı API anahtarı da silinir. Bu profili kullanan konular artık aracılarını bulamaz."
 
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Removing {profileName} drops it from Poracode. Its home directory and the Codex credentials inside it stay on disk."
@@ -16770,6 +16908,14 @@ msgstr "Deneyi çalıştır"
 msgid "Run gh auth login in a terminal on {executionHost}, then retry. If GH_TOKEN or GITHUB_TOKEN is set, update or remove the invalid token there."
 msgstr "{executionHost} üzerindeki bir terminalde gh auth login komutunu çalıştırıp yeniden deneyin. GH_TOKEN veya GITHUB_TOKEN ayarlıysa geçersiz belirteci o makinede güncelleyin ya da kaldırın."
 
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#~ msgid "Run Grok Build chats using the public SDK."
+#~ msgstr "Grok Build sohbetlerini herkese açık SDK ile çalıştırın."
+
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Run Grok Build in a terminal or use ACP for chat."
+msgstr "Grok Build’i terminalde çalıştırın veya sohbet için ACP kullanın."
+
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
 msgid "Run in a separate worktree"
 msgstr "Ayrı bir çalışma ağacında çalıştır"
@@ -16983,16 +17129,16 @@ msgid "Save Codex profile"
 msgstr "Codex profilini kaydet"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Save Cursor profile API key"
-msgstr "Cursor profili API anahtarını kaydet"
+#~ msgid "Save Cursor profile API key"
+#~ msgstr "Cursor profili API anahtarını kaydet"
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Save Cursor profile name"
-msgstr "Cursor profili adını kaydet"
+#~ msgid "Save Cursor profile name"
+#~ msgstr "Cursor profili adını kaydet"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Save Cursor SDK API key"
-msgstr "Cursor SDK API anahtarını kaydet"
+#~ msgid "Save Cursor SDK API key"
+#~ msgstr "Cursor SDK API anahtarını kaydet"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Save Devin profile"
@@ -17005,6 +17151,10 @@ msgstr "Dosyayı Kaydet"
 #: src/renderer/components/providers/gemini/profileSettings.tsx
 msgid "Save Gemini profile"
 msgstr "Gemini profilini kaydet"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Save Grok Build SDK API key"
+msgstr "Grok Build SDK API anahtarını kaydet"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Save image"
@@ -17021,6 +17171,10 @@ msgstr "MCP sunucularını kaydet"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Save preferences, workflows, or project conventions to share across threads."
 msgstr "Konular arasında paylaşmak için tercihleri, iş akışlarını veya proje kurallarını kaydedin."
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "Save profile name"
+msgstr "Profil adını kaydet"
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Save shortcut"
@@ -17206,6 +17360,11 @@ msgstr "Aşağıya doğru kaydır"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "İsteme kaydır: {preview}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "SDK"
+msgstr "SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "SDK installed"
@@ -17802,6 +17961,7 @@ msgstr "Ayarlar"
 msgid "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 msgstr "Ayarlar henüz kullanılamadığı için değişiklikleriniz kaydedilemedi. Lütfen tekrar deneyin."
 
+#: src/renderer/components/mcp/mcpServersMutation.ts
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -18148,7 +18308,7 @@ msgstr "En son oturumlar gösteriliyor — daha fazlasını görmek için filtre
 msgid "Showing tokens (model is unpriced)"
 msgstr "Tokenler gösteriliyor (model fiyatlandırılmamış)"
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 msgid "Shown in the sidebar and the model picker."
 msgstr "Kenar çubuğunda ve model seçicisinde gösterilir."
 
@@ -18219,7 +18379,6 @@ msgid "Sign in on the paired desktop, then refresh."
 msgstr "Eşleştirilmiş masaüstünde oturum açın, ardından yenileyin."
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Sign in required"
@@ -18994,8 +19153,8 @@ msgid "Stored on this device; the desktop keeps its own values."
 msgstr "Bu cihazda saklanır; masaüstü kendi değerlerini korur."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Structured runtime"
-msgstr "Yapılandırılmış çalışma zamanı"
+#~ msgid "Structured runtime"
+#~ msgstr "Yapılandırılmış çalışma zamanı"
 
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Sub-agent and planning defaults. They override config.toml and apply when a Codex session starts; running sessions keep their current values."
@@ -20049,6 +20208,10 @@ msgstr "Kaydedilmiş uzak bağlantı kimlik bilgileri doğrulanamadı."
 msgid "The scheduled automation failed."
 msgstr "Planlanan otomasyon başarısız oldu."
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The selected Grok Build runtime is unavailable."
+msgstr "Seçilen Grok Build çalışma zamanı kullanılamıyor."
+
 #: src/renderer/views/SettingsOverlay/parts/ollamaModelContext.ts
 msgid "The selected host does not allow terminal access, so its Ollama context model cannot be prepared."
 msgstr "Seçilen ana bilgisayar terminal erişimine izin vermediğinden Ollama bağlam modeli hazırlanamıyor."
@@ -20351,8 +20514,12 @@ msgid "This agent is not installed."
 msgstr "Bu aracı yüklü değil."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
-msgstr "Bu API anahtarı, bu profilin SDK sohbetlerini ve kullanım kartını kimlik doğrular. Ana Cursor CLI oturumunu değiştirmez."
+#~ msgid "This API key authenticates this profile's SDK chats and its usage card."
+#~ msgstr "Bu API anahtarı, bu profilin SDK sohbetlerini ve kullanım kartını kimlik doğrular."
+
+#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
+#~ msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
+#~ msgstr "Bu API anahtarı, bu profilin SDK sohbetlerini ve kullanım kartını kimlik doğrular. Ana Cursor CLI oturumunu değiştirmez."
 
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This branch is already checked out in a worktree"
@@ -20433,6 +20600,10 @@ msgstr "Bu bağlantı salt okunur."
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "Bu bağlantı, bu cihazdaki ana makineye ait ortam kayıtlarının sahibidir. Kaldırılması bu yerel kayıtları ve cihaz izinlerini de kaldırır. Ana makine ortamlarını korur."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available."
+msgstr "Bu sohbet, kullanımdan kaldırılan Cursor CLI veya ACP çalışma zamanını kullandığı için sürdürülemez. Sohbet geçmişi hâlâ erişilebilir."
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "This desktop"
@@ -20604,8 +20775,8 @@ msgid "This profile launches its own OpenCode server on the selected host. The m
 msgstr "Bu profil seçilen ana bilgisayarda kendi OpenCode sunucusunu başlatır. Model endpoint'i temel OpenCode aracısıyla paylaşılmaz."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-msgstr "Bu profil Cursor SDK üzerinde çalışır. Cursor CLI ve ACP makinede tek bir oturumu paylaşır, bu yüzden ana Cursor kartında kalırlar."
+#~ msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
+#~ msgstr "Bu profil Cursor SDK üzerinde çalışır. Cursor CLI ve ACP makinede tek bir oturumu paylaşır, bu yüzden ana Cursor kartında kalırlar."
 
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/devin/profileSettings.tsx
@@ -20965,6 +21136,10 @@ msgstr "WSL projelerindeki ileti dizileri henüz başka bir makineye taşınamı
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
 msgstr "Bu kadar gün boyunca dokunulmayan ve tamamlandı olarak işaretlenen konular, uygulama başlatıldığında otomatik olarak arşivlenir. Devre dışı bırakmak için 0'a ayarlayın."
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Threads that use {profileName} will no longer find their agent."
+msgstr "{profileName} profilini kullanan konuşmalar artık aracısını bulamayacak."
 
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Thumbs down"
@@ -21635,8 +21810,13 @@ msgid "Unable to update {updateLabel}."
 msgstr "{updateLabel} güncellenemiyor."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Unable to update Cursor SDK."
-msgstr "Cursor SDK güncellenemiyor."
+#~ msgid "Unable to update Cursor SDK."
+#~ msgstr "Cursor SDK güncellenemiyor."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Unable to update Grok Build SDK."
+msgstr "Grok Build SDK güncellenemiyor."
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
@@ -21979,20 +22159,33 @@ msgstr "Geliştirme modunda güncelleme denetimi kullanılamaz."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Update Cursor SDK"
-msgstr "Cursor SDK'yı güncelle"
+#~ msgid "Update Cursor SDK"
+#~ msgstr "Cursor SDK'yı güncelle"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Update Cursor SDK in {environment}"
-msgstr "{environment} ortamındaki Cursor SDK'yı güncelle"
+#~ msgid "Update Cursor SDK in {environment}"
+#~ msgstr "{environment} ortamındaki Cursor SDK'yı güncelle"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Update Cursor SDK to v{availableVersion}"
-msgstr "Cursor SDK'yı v{availableVersion} sürümüne güncelle"
+#~ msgid "Update Cursor SDK to v{availableVersion}"
+#~ msgstr "Cursor SDK'yı v{availableVersion} sürümüne güncelle"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update error: {detail}"
 msgstr "Güncelleme hatası: {detail}"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Update Grok Build SDK"
+msgstr "Grok Build SDK'yı güncelle"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Update Grok Build SDK in {environment}"
+msgstr "{environment} ortamındaki Grok Build SDK'yı güncelle"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Update Grok Build SDK to v{availableVersion}"
+msgstr "Grok Build SDK'yı v{availableVersion} sürümüne güncelle"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Update method"

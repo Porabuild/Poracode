@@ -15,6 +15,7 @@ export function AddCrewRoleMenu(props: {
     agentKind: string,
     model: string,
     selectionIntent?: "family" | "exact",
+    runtimeVariant?: string,
   ) => CrewMemberSelection | undefined;
   onAdd: (selection: CrewMemberSelection) => void;
 }) {
@@ -31,7 +32,12 @@ export function AddCrewRoleMenu(props: {
         currentModel=""
         isDisabled={props.isDisabled || !hasModels}
         onChange={(next) => {
-          const selection = props.selectionFor(next.agentKind, next.model, next.selectionIntent);
+          const selection = props.selectionFor(
+            next.agentKind,
+            next.model,
+            next.selectionIntent,
+            next.runtimeVariant,
+          );
           if (!selection) return;
           props.onAdd(selection);
         }}

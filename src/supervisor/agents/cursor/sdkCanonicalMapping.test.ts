@@ -592,6 +592,63 @@ describe("Cursor SDK canonical mapping — tool lifecycle and payloads", () => {
     ]);
   });
 
+  it("routes 1.5.0 shell chunks to the matching parallel call and reconciles each stream", () => {
+    const state = createCursorSdkMapperState("thread-1");
+    const startShell = (callId: string) => {
+      const events = mapCursorSdkInteractionUpdate(
+        {
+          type: "tool-call-started",
+          callId,
+          modelCallId: "model-1",
+          toolCall: { type: "shell", args: { command: callId } },
+        },
+        state,
+      );
+      return started(events)[0]?.itemId;
+    };
+    const first = startShell("first");
+    const second = startShell("second");
+    const emit = (callId: string, stream: "stdout" | "stderr", content: string) =>
+      mapCursorSdkInteractionUpdate(
+        { type: "shell-tool-call-delta", callId, modelCallId: "model-1", stream, content },
+        state,
+      );
+
+    expect(
+      deltas(
+        [
+          ...emit("first", "stdout", "a"),
+          ...emit("second", "stdout", "other"),
+          ...emit("first", "stderr", "warn"),
+          ...emit("first", "stdout", "a"),
+          ...emit("missing", "stdout", "unmatched"),
+        ],
+        "command_output",
+      ),
+    ).toEqual([
+      expect.objectContaining({ itemId: first, delta: "a" }),
+      expect.objectContaining({ itemId: second, delta: "other" }),
+      expect.objectContaining({ itemId: first, delta: "warn" }),
+      expect.objectContaining({ itemId: first, delta: "a" }),
+    ]);
+
+    const completion = mapCursorSdkInteractionUpdate(
+      {
+        type: "tool-call-completed",
+        callId: "first",
+        modelCallId: "model-1",
+        toolCall: {
+          type: "shell",
+          result: { status: "success", value: { stdout: "aab", stderr: "warn" } },
+        },
+      },
+      state,
+    );
+    expect(deltas(completion, "command_output")).toEqual([
+      expect.objectContaining({ itemId: first, delta: "b" }),
+    ]);
+  });
+
   it("reconciles a large rewritten command snapshot without a quadratic scan", () => {
     const state = createCursorSdkMapperState("thread-1");
     mapCursorSdkInteractionUpdate(
@@ -701,7 +758,7 @@ describe("Cursor SDK canonical mapping — tool lifecycle and payloads", () => {
     );
   });
 
-  it("extracts diffSummary for Cursor SDK edit without diffString, multi-edit, write, and omits on error", () => {
+  it("extracts diffSummary for Grok Build SDK edit without diffString, multi-edit, write, and omits on error", () => {
     const state = createCursorSdkMapperState("thread-1");
     const linesOnly = mapCursorSdkInteractionUpdate(
       {
@@ -1384,7 +1441,7 @@ describe("Cursor SDK canonical mapping — auxiliary updates and usage", () => {
       {
         type: "warning",
         threadId: "thread-1",
-        message: "Cursor couldn't summarize the conversation, so it was left unchanged.",
+        message: "Grok Build SDK couldn't summarize the conversation, so it was left unchanged.",
       },
     ]);
   });
@@ -1406,7 +1463,7 @@ describe("Cursor SDK canonical mapping — auxiliary updates and usage", () => {
         type: "warning",
         threadId: "thread-1",
         message:
-          "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead.",
+          "Grok Build SDK couldn't write a summary, so it saved a trimmed copy of the conversation instead.",
       },
     ]);
   });

@@ -1,3 +1,4 @@
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { startTransition, useDeferredValue, useId, useRef, useState, type ReactNode } from "react";
 import type { SavedCrew } from "@/shared/crew";
 import { withCrewPickerItems } from "./parts/crewPickerItems";
@@ -86,6 +87,7 @@ export interface ProviderModelMenuProps {
   menuLabel?: string;
   currentAgentKind: string;
   currentModel: string;
+  currentRuntimeVariant?: string;
   /** When set, only this provider's rows are rendered. */
   lockedAgentKind?: string;
   presentationMode?: ThreadPresentationMode;
@@ -143,6 +145,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     triggerAppearance = "composer",
     currentAgentKind,
     currentModel,
+    currentRuntimeVariant,
     lockedAgentKind,
     presentationMode,
     isDisabled,
@@ -187,9 +190,13 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     providers.find(
       (p) =>
         p.kind === currentAgentKind &&
-        (presentationMode === undefined || p.presentationMode === presentationMode),
-    ) ?? providers.find((p) => p.kind === currentAgentKind);
+        (presentationMode === undefined || p.presentationMode === presentationMode) &&
+        (!currentRuntimeVariant || p.runtimeVariant === currentRuntimeVariant),
+    ) ?? (currentRuntimeVariant ? undefined : providers.find((p) => p.kind === currentAgentKind));
   const currentProviderKey = currentProvider ? providerMenuKey(currentProvider) : currentAgentKind;
+  const shortcutRuntime = currentProvider?.groupedRuntimeLabel
+    ? currentProvider.runtimeVariant
+    : undefined;
   const effectiveCurrentModel = optionScope
     ? currentModel
     : normalizeCurrentModelForProvider(currentProvider, currentModel);
@@ -215,13 +222,16 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
       : undefined;
   // The pairing control already shows the tuple. Keep the model trigger on
   // the family name so it does not repeat those controls or consume their width.
-  const currentSubLabel =
+  const modelSubLabel =
     (triggerAppearance === "field" ? undefined : optionScope?.label) ??
     (currentFamilyDisplay
       ? showFamilySelectionSummary
         ? currentFamilyDisplay.selectorSummary
         : undefined
       : currentSubProviderLabel);
+  const currentSubLabel = [modelSubLabel, currentProvider?.groupedRuntimeLabel]
+    .filter(Boolean)
+    .join(" · ");
   const currentName =
     crewSection?.current?.name ?? (optionScope ? currentLabel : currentLabelParts.name);
   const currentDisplayLabel =
@@ -287,6 +297,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           search: searchValue,
           ...(lockedAgentKind ? { lockedAgentKind } : {}),
           currentAgentKind: deferredAgentKind,
+          currentProviderKey,
           currentModel: deferredModel,
           favorites: sectionFavorites,
           favoriteStateRefs: activeFavorites,
@@ -344,8 +355,8 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           ]
         : []
       : [
-          `fav:${currentAgentKind}:${effectiveCurrentModel}`,
-          `recent:${currentAgentKind}:${effectiveCurrentModel}`,
+          `fav:${currentAgentKind}:${effectiveCurrentModel}${shortcutRuntime ? `:${shortcutRuntime}` : ""}`,
+          `recent:${currentAgentKind}:${effectiveCurrentModel}${shortcutRuntime ? `:${shortcutRuntime}` : ""}`,
           `model:${currentProviderKey}:${effectiveCurrentModel}`,
           ...(currentFamilyDisplay && currentProvider
             ? [`model:${currentProviderKey}:${currentFamilyDisplay.representativeModel}`]
@@ -379,21 +390,37 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     providerKind: string,
     modelId: string,
     rowPresentationMode?: ThreadPresentationMode,
+    runtimeVariant?: string,
   ) {
     const mode = rowPresentationMode ?? presentationMode ?? "terminal";
     const models =
-      providers.find((provider) => provider.kind === providerKind)?.capabilities.models ?? [];
+      providers.find(
+        (provider) =>
+          provider.kind === providerKind &&
+          (!runtimeVariant || runtimeVariant === provider.runtimeVariant),
+      )?.capabilities.models ?? [];
     const canonicalModel = canonicalProviderModelId(providerKind, modelId, models);
     const matches = favorites.filter(
       (ref) =>
         ref.agentKind === providerKind &&
         ref.presentationMode === mode &&
+        (ref.runtimeVariant ??
+          (runtimeVariant
+            ? mode === "terminal"
+              ? "cli"
+              : getProviderManifest(providerKind)?.legacyGuiRuntimeVariant
+            : undefined)) === runtimeVariant &&
         canonicalProviderModelId(providerKind, ref.modelId, models) === canonicalModel,
     );
     if (matches.length > 0) {
-      for (const ref of matches) toggleFavoriteModel(providerKind, ref.modelId, mode);
+      for (const ref of matches) {
+        if (ref.runtimeVariant)
+          toggleFavoriteModel(providerKind, ref.modelId, mode, ref.runtimeVariant);
+        else toggleFavoriteModel(providerKind, ref.modelId, mode);
+      }
     } else {
-      toggleFavoriteModel(providerKind, modelId, mode);
+      if (runtimeVariant) toggleFavoriteModel(providerKind, modelId, mode, runtimeVariant);
+      else toggleFavoriteModel(providerKind, modelId, mode);
     }
   }
 
@@ -408,6 +435,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     const matches = (entry: ModelRef) =>
       entry.agentKind === ref.agentKind &&
       (!presentationMode || entry.presentationMode === ref.presentationMode) &&
+      entry.runtimeVariant === ref.runtimeVariant &&
       canonicalProviderModelId(entry.agentKind, entry.modelId, models) === canonicalModel;
     const settings = useSharedSettings.getState();
     settings.removeRecentModels(settings.recentModels.filter(matches));
@@ -456,6 +484,9 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
         agentKind: selected.providerKind,
         model: selected.modelId,
         ...(selected.presentationMode ? { presentationMode: selected.presentationMode } : {}),
+        ...(selected.presentationMode === "gui" && selected.runtimeVariant
+          ? { runtimeVariant: selected.runtimeVariant }
+          : {}),
         // Named ephemeral intent: the collapsed family row retains the
         // family's current member, every exact row (favorites and recents
         // included, an exact representative row included) selects its UID.

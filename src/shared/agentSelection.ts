@@ -162,12 +162,18 @@ export function agentStatusForPresentation(
   status: AgentStatus,
   presentationMode: ThreadPresentationMode,
   sessionRef?: SessionRef,
+  runtimeVariantId?: string,
 ): AgentStatus {
   const presentationStatus = {
     ...authStatusForPresentation(status, presentationMode),
     capabilities: capabilitiesForPresentation(status.capabilities, presentationMode),
   };
-  const runtimeVariant = runtimeVariantForSession(status, presentationMode, sessionRef);
+  const runtimeVariant = runtimeVariantForSession(
+    status,
+    presentationMode,
+    sessionRef,
+    runtimeVariantId,
+  );
   if (!runtimeVariant) {
     return presentationStatus;
   }
@@ -209,6 +215,7 @@ export function runtimeVariantForSession(
   status: AgentStatus,
   presentationMode: ThreadPresentationMode,
   sessionRef: SessionRef | undefined,
+  runtimeVariantId?: string,
 ): AgentRuntimeVariant | undefined {
   const providerSessionId = sessionRef?.providerSessionId;
   const variants = status.runtimeVariants;
@@ -217,8 +224,18 @@ export function runtimeVariantForSession(
     return undefined;
   }
   if (!providerSessionId || !routing) {
+    const preferred = runtimeVariantId ?? routing?.fallbackRuntime;
+    const variant = preferred ? variants[preferred] : undefined;
+    if (variant?.presentationMode === presentationMode) {
+      if (runtimeVariantId || variant.installed) return variant;
+      const available = Object.values(variants).filter(
+        (candidate) => candidate.presentationMode === presentationMode && candidate.installed,
+      );
+      return available.length === 1 ? available[0] : variant;
+    }
+    if (runtimeVariantId) return undefined;
     const candidates = Object.values(variants).filter(
-      (variant) => variant.presentationMode === presentationMode,
+      (candidate) => candidate.presentationMode === presentationMode,
     );
     return candidates.length === 1 ? candidates[0] : undefined;
   }
@@ -237,7 +254,8 @@ export function runtimeVariantForSession(
     }
   }
 
-  const runtime = matchedRuntime ?? routing.fallbackRuntime;
+  if (matchedRuntime && runtimeVariantId && matchedRuntime !== runtimeVariantId) return undefined;
+  const runtime = matchedRuntime ?? runtimeVariantId ?? routing.fallbackRuntime;
   const variant = runtime ? variants[runtime] : undefined;
   return variant?.presentationMode === presentationMode ? variant : undefined;
 }

@@ -24,6 +24,7 @@ import {
   REMOTE_RUNTIME_HISTORY_NOTICES_VERSION,
   REMOTE_SSH_ENVIRONMENTS_VERSION,
   REMOTE_THREAD_LAUNCH_METADATA_VERSION,
+  REMOTE_THREAD_RUNTIME_SELECTION_VERSION,
   REMOTE_CONVERSATION_SNAPSHOTS_VERSION,
   REMOTE_PROJECT_COMMAND_RESULTS_VERSION,
   REMOTE_EXPERIMENTS_VERSION,
@@ -193,6 +194,7 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       threadLaunchMetadata: {
         versions: [REMOTE_THREAD_LAUNCH_METADATA_VERSION],
       },
+      threadRuntimeSelection: { versions: [REMOTE_THREAD_RUNTIME_SELECTION_VERSION] },
       conversationSnapshots: { versions: [REMOTE_CONVERSATION_SNAPSHOTS_VERSION] },
       threadForks: { versions: [1] },
       sessionImport: { versions: [1] },

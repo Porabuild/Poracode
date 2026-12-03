@@ -11,7 +11,7 @@ Delegate only after an explicit user request in this thread; that authorization 
 
 Use the skill path or ID already in context; avoid rediscovering it. Resolve server-qualified tool names and only the schemas needed next in one pass. Reuse loaded instructions, tool bindings and results. When supported, batch independent setup calls in one code execution and print only decision-relevant fields, errors and requested evidence.
 
-Known provider/model IDs can go straight to `spawn_agent`; the host validates them. For an unfamiliar selection, call `get_agent` directly when the provider ID is known (`model` narrows its response on supported hosts). Use `list_agents` only to choose or identify a provider. Omit unspecified selection fields to use configured routing; persist preferences only when the user asks. Never print the entire tool catalog or reload descriptions between stages.
+Known selections can go directly to `spawn_agent`. Use `get_agent` for model details and `list_agents` to find providers. Pass `runtimeVariant` for a named runtime from `get_agent`. Omit unspecified fields for configured routing. Persist preferences only when asked. Reuse tool descriptions between stages.
 
 ## Coordinate complete assignments
 

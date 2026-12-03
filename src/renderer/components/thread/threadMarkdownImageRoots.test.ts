@@ -26,4 +26,24 @@ describe("thread markdown image roots", () => {
       }),
     ).toBeUndefined();
   });
+  it("uses the managed profile root and never looks up scoped images in the base account", () => {
+    const input = {
+      agentKind: "grok:work",
+      projectLocation: { kind: "posix", path: "/project" } as const,
+      sessionId: "session-1",
+      homeDir: "/home/me",
+    };
+    expect(resolveThreadMarkdownImageRoots(input)).toBeUndefined();
+    const managedProfileNamespace = "1234567890abcdef";
+    expect(resolveThreadMarkdownImageRoots({ ...input, managedProfileNamespace })).toEqual([
+      "/home/me/.poracode/grok-profiles/1234567890abcdef/work/sessions/%2Fproject/session-1",
+    ]);
+    expect(
+      resolveThreadMarkdownImageRoots({
+        ...input,
+        managedProfileNamespace,
+        sessionId: "sdk:session-1",
+      }),
+    ).toBeUndefined();
+  });
 });

@@ -29,6 +29,7 @@ function familyConfig(selection: CrewMemberSelection) {
 function compactSelection(input: {
   agentKind: string;
   model: string;
+  runtimeVariant?: string;
   effort?: string;
   fast?: boolean;
   contextSize?: string;
@@ -36,6 +37,7 @@ function compactSelection(input: {
   return {
     agentKind: input.agentKind,
     model: input.model,
+    ...(input.runtimeVariant ? { runtimeVariant: input.runtimeVariant } : {}),
     ...(input.effort ? { effort: input.effort } : {}),
     ...(input.fast === true ? { fast: true } : {}),
     ...(input.contextSize ? { contextSize: input.contextSize } : {}),
@@ -91,6 +93,7 @@ function mergeResolvedPatch(
   return compactSelection({
     agentKind: current.agentKind,
     model: targetModel,
+    ...(current.runtimeVariant ? { runtimeVariant: current.runtimeVariant } : {}),
     ...(effort !== undefined ? { effort } : {}),
     ...(fast !== undefined ? { fast } : {}),
     ...(contextSize !== undefined ? { contextSize } : {}),

@@ -1,3 +1,4 @@
+import { localProfileTransactionFixture } from "../settings/localAgentProfiles.testFixtures";
 import { fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +75,7 @@ vi.mock("@/renderer/bridge", () => ({
   readBridge: () => ({
     refreshAgentStatuses: refreshAgentStatusesMock,
     createProfile: createProfileMock,
+    ...localTransactions,
   }),
 }));
 
@@ -86,6 +88,9 @@ const settingsState = {
   setAgentInstance: vi.fn<(instance: AgentInstanceConfig) => void>(),
   removeAgentInstance: vi.fn<(id: string) => void>(),
 };
+const localTransactions = localProfileTransactionFixture(() => ({
+  agentInstances: settingsState.agentInstances,
+}));
 const statusState = {
   agentStatuses: [] as AgentStatus[],
   wslAgentStatuses: [] as AgentStatus[],
@@ -103,7 +108,11 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => {
   useSharedSettings.setState = (patch) => {
     Object.assign(settingsState, patch);
   };
-  return { useSharedSettings, flushSharedSettings: flushSharedSettingsMock };
+  return {
+    useSharedSettings,
+    flushSharedSettings: flushSharedSettingsMock,
+    waitForPendingSharedSettings: async () => {},
+  };
 });
 
 const appState = {
@@ -150,6 +159,9 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async ({ id, displayName }) => ({ id, driver: "gemini", displayName }));
   flushSharedSettingsMock.mockReset().mockResolvedValue();
+  localTransactions.settingsTransactionMutate
+    .mockReset()
+    .mockImplementation(localTransactions.committed);
   toastMock.success.mockReset();
   toastMock.danger.mockReset();
 });
@@ -204,7 +216,7 @@ describe("GeminiProfileSettings", () => {
     expect(settingsState.removeAgentInstance).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(settingsState.removeAgentInstance).toHaveBeenCalledWith("work");
+    await vi.waitFor(() => expect(settingsState.removeAgentInstance).toHaveBeenCalledWith("work"));
     await vi.waitFor(() =>
       expect(statusState.removeAgentStatus).toHaveBeenCalledWith("gemini:work"),
     );
@@ -230,9 +242,7 @@ describe("GeminiProfileProviderSettings", () => {
     expect(saveButton).toBeEnabled();
     fireEvent.click(saveButton);
 
-    await vi.waitFor(() =>
-      expect(flushSharedSettingsMock).toHaveBeenCalledWith({ requireSuccess: true }),
-    );
+    await vi.waitFor(() => expect(localTransactions.settingsTransactionMutate).toHaveBeenCalled());
     expect(settingsState.setAgentInstance).toHaveBeenCalledWith(geminiProfile());
   });
 
@@ -249,13 +259,13 @@ describe("GeminiProfileProviderSettings", () => {
     expect(saveButton).toBeEnabled();
     fireEvent.click(saveButton);
 
-    expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
-      ...geminiProfile(),
-      config: { homeDir: "~/.gemini-work" },
-    });
     await vi.waitFor(() =>
-      expect(flushSharedSettingsMock).toHaveBeenCalledWith({ requireSuccess: true }),
+      expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
+        ...geminiProfile(),
+        config: { homeDir: "~/.gemini-work" },
+      }),
     );
+    await vi.waitFor(() => expect(localTransactions.settingsTransactionMutate).toHaveBeenCalled());
     await vi.waitFor(() =>
       expect(refreshAgentStatusesMock).toHaveBeenCalledWith([], { agentKinds: ["gemini:work"] }),
     );
@@ -264,10 +274,10 @@ describe("GeminiProfileProviderSettings", () => {
     );
   });
 
-  it("rolls back and shows an error toast if persisting settings fails", async () => {
+  it("keeps the previous projection and shows an error if persisting settings fails", async () => {
     const initial = geminiProfile();
     settingsState.agentInstances = { work: initial };
-    flushSharedSettingsMock.mockRejectedValueOnce(new Error("Disk full"));
+    localTransactions.settingsTransactionMutate.mockRejectedValueOnce(new Error("Disk full"));
     render(<GeminiProfileProviderSettings instanceId="work" />);
 
     fireEvent.change(screen.getByLabelText("Gemini profile home directory"), {
@@ -276,11 +286,8 @@ describe("GeminiProfileProviderSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Gemini profile" }));
 
     await vi.waitFor(() => expect(toastMock.danger).toHaveBeenCalledWith("Disk full"));
-    expect(settingsState.setAgentInstance).toHaveBeenNthCalledWith(1, {
-      ...initial,
-      config: { homeDir: "~/.gemini-work" },
-    });
-    expect(settingsState.setAgentInstance).toHaveBeenNthCalledWith(2, initial);
+    expect(settingsState.setAgentInstance).not.toHaveBeenCalled();
+    expect(settingsState.agentInstances.work).toBe(initial);
     expect(toastMock.success).not.toHaveBeenCalled();
     expect(refreshAgentStatusesMock).not.toHaveBeenCalled();
   });
@@ -297,13 +304,13 @@ describe("GeminiProfileProviderSettings", () => {
     expect(settingsState.setAgentInstance).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Change home" }));
-    expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
-      ...geminiProfile(),
-      config: { homeDir: "~/.gemini-work" },
-    });
     await vi.waitFor(() =>
-      expect(flushSharedSettingsMock).toHaveBeenCalledWith({ requireSuccess: true }),
+      expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
+        ...geminiProfile(),
+        config: { homeDir: "~/.gemini-work" },
+      }),
     );
+    await vi.waitFor(() => expect(localTransactions.settingsTransactionMutate).toHaveBeenCalled());
   });
 });
 

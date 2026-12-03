@@ -47,11 +47,12 @@ final class SettingsContractTests: XCTestCase {
     )
   }
 
-  func testSettingsPatchPreservesOmissionRejectsNullAndStripsCursorSecret() throws {
+  func testSettingsPatchPreservesOmissionRejectsNullAndStripsSdkSecrets() throws {
     let source: [String: Any] = [
       "titleGenFast": true,
       "agentSettings": [
-        "cursor": ["structuredRuntime": "sdk", "sdkApiKey": "plaintext-secret"]
+        "cursor": ["structuredRuntime": "sdk", "sdkApiKey": "fixture-cursor-secret"],
+        "grok": ["sdkApiKey": "fixture-grok-secret"]
       ],
     ]
     let canonical = try SettingsRemoteV3Contract.settingsWriteRequest(
@@ -63,7 +64,11 @@ final class SettingsContractTests: XCTestCase {
     let agents = try XCTUnwrap(object["agentSettings"] as? [String: Any])
     let cursor = try XCTUnwrap(agents["cursor"] as? [String: Any])
     XCTAssertNil(cursor["sdkApiKey"])
-    XCTAssertFalse(String(data: canonical, encoding: .utf8)!.contains("plaintext-secret"))
+    let grok = try XCTUnwrap(agents["grok"] as? [String: Any])
+    XCTAssertNil(grok["sdkApiKey"])
+    let encoded = String(decoding: canonical, as: UTF8.self)
+    XCTAssertFalse(encoded.contains("fixture-cursor-secret"))
+    XCTAssertFalse(encoded.contains("fixture-grok-secret"))
 
     XCTAssertThrowsError(
       try SettingsRemoteV3Contract.settingsWriteRequest(
@@ -73,9 +78,17 @@ final class SettingsContractTests: XCTestCase {
   }
 
   func testSettingsReadRetainsSearchDefaultsAndAcceptsOlderHostOmission() throws {
+    var settings = SettingsFixtures.settings
+    settings["agentSettings"] = [
+      "grok": ["sdkApiKey": "fixture-grok-read-secret"],
+      "cursor": ["sdkApiKey": "fixture-cursor-read-secret"],
+    ]
     let canonical = try SettingsRemoteV3Contract.settingsReadResponse(
-      SettingsFixtures.data(SettingsFixtures.settingsResponse)
+      SettingsFixtures.data(["settings": settings])
     )
+    let encoded = String(decoding: canonical, as: UTF8.self)
+    XCTAssertFalse(encoded.contains("fixture-grok-read-secret"))
+    XCTAssertFalse(encoded.contains("fixture-cursor-read-secret"))
     let decoded = try JSONDecoding.decode(SettingsReadResponse.self, from: canonical)
     XCTAssertEqual(decoded.settings.searchUseIgnoreFiles, false)
     XCTAssertEqual(decoded.settings.searchExclude?["**/generated"], true)

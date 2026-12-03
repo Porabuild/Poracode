@@ -39,6 +39,7 @@ export class CursorSdkWorkerDiagnostics {
   constructor() {
     // The worker's environment is fixed at spawn time.
     this.rememberSecret(process.env.CURSOR_API_KEY);
+    this.rememberSecret(process.env.GROK_BUILD_API_KEY);
   }
 
   rememberSecret(value: string | undefined): void {

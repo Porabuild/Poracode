@@ -709,8 +709,31 @@ export class AgentRegistryService {
     }
     const adapter = this.deps.adapters.get(payload.agentKind);
     if (!adapter) return { source: "unknown" };
+    const { agentKind, wslDistro } = payload;
+    const cached = wslDistro
+      ? this.agentStatusService.getCachedWslStatus(agentKind, wslDistro)
+      : this.agentStatusService.getCachedNativeStatus?.(agentKind);
+    let status = cached;
+    if (
+      !status &&
+      (adapter.resolveLatestVersionUpdateInfo || (wslDistro && adapter.update?.brew))
+    ) {
+      const refreshed = await this.agentStatusService.refreshAgentStatuses({
+        wslDistros: wslDistro ? [wslDistro] : [],
+        scope: {
+          agentKinds: [agentKind],
+          envs: [wslDistro ? { kind: "wsl", distro: wslDistro } : { kind: "native" }],
+        },
+      });
+      status = (wslDistro ? refreshed.wsl : refreshed.windows).find(
+        (entry) =>
+          entry.kind === agentKind &&
+          (!wslDistro || entry.envDistro?.toLowerCase() === wslDistro.toLowerCase()),
+      );
+    }
     return getLatestVersionForAdapter(adapter, {
-      getNativeStatus: () => this.agentStatusService.getCachedNativeStatus?.(payload.agentKind),
+      getStatus: () => status,
+      ...(wslDistro ? { wslDistro } : {}),
       baseDir: this.deps.baseDir,
     });
   }

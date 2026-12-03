@@ -474,6 +474,8 @@ enum RichChatStrings {
         "rich_chat_raw_transport_unavailable", "This media transfer is not available."
       )
     case .ambiguousOutcome: requestUncertain
+    case .rejected(_, let code) where code == threadRuntimeSelectionUnsupportedCode:
+      ThreadLifecycleStrings.runtimeSelectionUnsupported
     case .rejected, .transport: requestFailed
     }
   }

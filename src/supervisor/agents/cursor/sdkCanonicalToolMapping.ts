@@ -20,6 +20,7 @@ import {
   descriptorFromNormalizedTool,
   descriptorFromRawTool,
   readCursorSdkShellOutput,
+  readCursorSdkShellOutputStreams,
   safeCursorSdkFingerprint,
   unwrapCursorSdkRawToolResult,
   type CursorSdkToolDescriptor,
@@ -27,6 +28,7 @@ import {
 import type {
   CursorSdkNestedTaskUpdate,
   CursorSdkRawToolCall,
+  CursorSdkShellToolCallDeltaUpdate,
   CursorSdkToolCallMessage,
 } from "./sdkProtocol";
 
@@ -191,7 +193,30 @@ export function mapCursorSdkShellOutputDelta(
   if (!tool || tool.itemType !== "command_execution") return events;
   const output = readCursorSdkShellOutput(rawEvent);
   if (!output) return events;
+  // The legacy event has no reliable stream identity.
+  delete tool.shellOutputByStream;
   appendToolOutputDelta(state, tool, output, events);
+  return events;
+}
+
+export function mapCursorSdkShellToolCallDelta(
+  state: CursorSdkMapperState,
+  { callId, stream, content }: CursorSdkShellToolCallDeltaUpdate,
+): RuntimeEvent[] {
+  const tool = state.toolItems.get(cursorSdkToolKey(callId));
+  if (
+    tool?.itemType !== "command_execution" ||
+    (stream !== "stdout" && stream !== "stderr") ||
+    typeof content !== "string" ||
+    !content
+  )
+    return [];
+  const events: RuntimeEvent[] = [];
+  if (!tool.shellOutputByStream && !tool.outputText) {
+    tool.shellOutputByStream = { stdout: "", stderr: "" };
+  }
+  if (tool.shellOutputByStream) tool.shellOutputByStream[stream] += content;
+  appendToolOutputDelta(state, tool, content, events);
   return events;
 }
 
@@ -413,8 +438,23 @@ function appendCompletionOutput(
   events: RuntimeEvent[],
 ): void {
   if (tool.itemType === "command_execution") {
-    const output = readCursorSdkShellOutput(result);
-    if (output) appendToolOutputSnapshot(state, tool, output, events);
+    if (tool.shellOutputByStream) {
+      // The completion snapshot groups streams, while the live events can
+      // interleave them. Reconcile each stream before appending missing bytes.
+      const snapshot = readCursorSdkShellOutputStreams(result);
+      for (const stream of ["stdout", "stderr"] as const) {
+        appendToolOutputSnapshot(
+          state,
+          tool,
+          snapshot[stream],
+          events,
+          tool.shellOutputByStream[stream],
+        );
+      }
+    } else {
+      const output = readCursorSdkShellOutput(result);
+      if (output) appendToolOutputSnapshot(state, tool, output, events);
+    }
     return;
   }
   if (tool.itemType === "file_change") {
@@ -436,20 +476,13 @@ function appendToolOutputSnapshot(
   tool: CursorSdkToolItem,
   output: string,
   events: RuntimeEvent[],
+  emitted = tool.outputText,
 ): void {
-  if (output === tool.outputText) return;
-  const tail = output.startsWith(tool.outputText)
-    ? output.slice(tool.outputText.length)
-    : output.slice(suffixPrefixOverlap(tool.outputText, output));
-  if (!tail) return;
-  tool.outputText += tail;
-  events.push({
-    type: "content.delta",
-    threadId: state.threadId,
-    itemId: tool.itemId,
-    stream: "command_output",
-    delta: tail,
-  });
+  if (output === emitted) return;
+  const tail = output.startsWith(emitted)
+    ? output.slice(emitted.length)
+    : output.slice(suffixPrefixOverlap(emitted, output));
+  appendToolOutputDelta(state, tool, tail, events);
 }
 
 function appendToolOutputDelta(

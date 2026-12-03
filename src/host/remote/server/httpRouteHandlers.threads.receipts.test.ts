@@ -327,6 +327,146 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(JSON.stringify(dbGetThread("ctx-chat"))).not.toContain("mail.test");
   });
 
+  it("keeps v15 starts working while fencing explicit runtime launches before receipts", async () => {
+    const projectLocation = { kind: "posix", path: "/tmp/v15-runtime-fixture" } as const;
+    dbUpsertProject(
+      { id: "p1", name: "V15", location: projectLocation, createdAt: "2026-01-01" },
+      0,
+    );
+    dbUpsertThread({ ...testThread(), id: "existing", projectId: "p1", agentKind: "grok" }, 0);
+    callSupervisor.mockImplementation(
+      async (name, payload) =>
+        (name === "startThread"
+          ? { threadId: (payload as { threadId?: string }).threadId }
+          : []) as never,
+    );
+    const descriptor = await (
+      await fetch(new URL("/.well-known/poracode/environment", info.httpBaseUrl))
+    ).json();
+    expect(descriptor).toMatchObject({
+      protocolVersion: 15,
+      capabilities: { threadRuntimeSelection: { versions: [1] } },
+    });
+    const base = {
+      agentKind: "grok",
+      config: { model: "fixture" },
+      prompt: "fixture",
+      presentationMode: "gui",
+    };
+    const existing = {
+      ...base,
+      threadId: "existing",
+      projectLocation,
+      initialSize: { cols: 80, rows: 24 },
+    };
+    const explicit = { ...existing, config: { ...base.config, runtimeVariant: "sdk" } };
+    const body = { ...explicit, kind: "start", projectId: "p1", title: "Runtime QA" };
+    const post = (path: string, commandId: string, value: unknown) =>
+      fetch(new URL(path, info.httpBaseUrl), {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+          "x-poracode-protocol-version": "15",
+          "x-poracode-command-id": commandId,
+        },
+        body: JSON.stringify(value),
+      });
+    const attempts = [
+      {
+        old: "/api/threads/new/command",
+        current: "/api/v1/thread-runtime/new/command",
+        explicit: body,
+      },
+      { old: "/api/threads/start", current: "/api/v1/thread-runtime/start", explicit },
+      {
+        old: "/api/git/call",
+        current: "/api/v1/thread-runtime/procedure",
+        explicit: { procedure: "startThread", payload: explicit },
+      },
+    ];
+    for (const [index, attempt] of attempts.entries()) {
+      const id = `unsupported-${index}`;
+      const response = await post(attempt.old, id, attempt.explicit);
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: "thread_runtime_selection_unsupported" },
+      });
+      expect(receiptRow(id)).toBeUndefined();
+    }
+    expect(callSupervisor).not.toHaveBeenCalled();
+    expect(dbGetThread("new")).toBeFalsy();
+
+    const ordinary = await post("/api/threads/start", "v15-ordinary", existing);
+    expect(ordinary.status).toBe(200);
+    expect(callSupervisor).toHaveBeenLastCalledWith(
+      "startThread",
+      expect.objectContaining({ config: { model: "fixture" } }),
+    );
+    for (const [index, attempt] of attempts.entries()) {
+      const response = await post(attempt.current, `explicit-${index}`, attempt.explicit);
+      expect(response.status).toBe(200);
+      expect(callSupervisor).toHaveBeenLastCalledWith(
+        "startThread",
+        expect.objectContaining({ config: expect.objectContaining({ runtimeVariant: "sdk" }) }),
+      );
+    }
+    expect(dbGetThread("new")?.config.runtimeVariant).toBe("sdk");
+
+    for (const variant of ["retired", "history-without-session"]) {
+      // Install an already migrated row, then simulate an earlier writer which
+      // does not round-trip the runtime field when saving thread metadata.
+      getSqlite()
+        .prepare("UPDATE threads SET config = ? WHERE id = 'existing'")
+        .run(JSON.stringify({ model: "fixture", runtimeVariant: variant }));
+      dbUpsertThread(
+        {
+          ...testThread(),
+          id: "existing",
+          projectId: "p1",
+          agentKind: "grok",
+          title: "Renamed by a v15 client",
+          config: { model: "fixture" },
+        },
+        0,
+      );
+      expect(dbGetThread("existing")).toMatchObject({
+        title: "Renamed by a v15 client",
+        config: { runtimeVariant: variant },
+      });
+      callSupervisor.mockClear();
+      for (const [index, attempt] of attempts.slice(1).entries()) {
+        const id = `${variant}-${index}`;
+        const response = await post(attempt.current, id, attempt.explicit);
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: "unsupported_runtime_selection" },
+        });
+        expect(receiptRow(id)).toBeUndefined();
+      }
+      expect(callSupervisor).not.toHaveBeenCalled();
+    }
+
+    getSqlite()
+      .prepare("UPDATE threads SET config = ?, session_ref = ? WHERE id = 'existing'")
+      .run(
+        JSON.stringify({ model: "fixture", runtimeVariant: "sdk" }),
+        JSON.stringify({
+          providerSessionId: "original-grok-acp",
+          discoveredAt: "2026-01-01T00:00:00.000Z",
+        }),
+      );
+    const acp = await post("/api/v1/thread-runtime/start", "original-acp", explicit);
+    expect(acp.status).toBe(200);
+    expect(callSupervisor).toHaveBeenLastCalledWith(
+      "startThread",
+      expect.objectContaining({
+        config: expect.objectContaining({ runtimeVariant: "acp" }),
+        sessionRef: expect.objectContaining({ providerSessionId: "original-grok-acp" }),
+      }),
+    );
+  });
+
   it("persists complete creation metadata and launches at the client initial size", async () => {
     const project: Project = {
       id: "p1",

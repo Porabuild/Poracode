@@ -76,6 +76,7 @@ export function prepareWorkerTurn(
     selectionUpdate ?? {
       agent: attempt.provider,
       model: attempt.model,
+      ...(attempt.config.runtimeVariant ? { runtimeVariant: attempt.config.runtimeVariant } : {}),
       ...(attempt.config.effort ? { effort: attempt.config.effort } : {}),
       ...(attempt.config.fast === true ? { fast: true } : {}),
       ...(attempt.config.contextSize ? { contextSize: attempt.config.contextSize } : {}),
@@ -127,6 +128,7 @@ export function prepareWorkerTurn(
     } else if (
       attempt.provider !== next.provider ||
       attempt.model !== next.model ||
+      attempt.config.runtimeVariant !== next.config.runtimeVariant ||
       (attempt.config.contextSize || undefined) !== (next.config.contextSize || undefined)
     ) {
       // Internal callers/manually constructed plans have no configured

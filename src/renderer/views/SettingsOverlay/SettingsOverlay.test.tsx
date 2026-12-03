@@ -1206,6 +1206,22 @@ describe("SettingsOverlay", () => {
     expect(screen.getByText("Agent Registry Settings")).toBeInTheDocument();
   });
 
+  it.each([
+    ["cursor", "grok"],
+    ["cursor:work", "grok:work"],
+    ["claude:work", "claude:work"],
+    ["acp-generic:example", "acp-generic:example"],
+  ] as const)("opens a linked Settings page for %s as %s", (linkedKind, canonicalKind) => {
+    usePanelStore.setState({ settingsSection: `agents:${linkedKind}` });
+
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    expect(
+      within(screen.getByRole("main")).getByText(`Agent ${canonicalKind}`),
+    ).toBeInTheDocument();
+    expect(usePanelStore.getState().activeSettingsSection).toBe(`agents:${canonicalKind}`);
+  });
+
   it("groups Claude profile providers under Claude Code in the agents sidebar", () => {
     statusesState.agentStatuses = [
       makeStatus("claude", {

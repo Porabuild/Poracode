@@ -327,8 +327,8 @@ msgstr "메모리 {0} · 대기 {1} · 스킬 제안 {2}"
 
 #. placeholder {0}: capabilities.models.length
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "{0} models"
-msgstr "모델 {0}개"
+#~ msgid "{0} models"
+#~ msgstr "모델 {0}개"
 
 #. placeholder {0}: agent.name
 #. placeholder {0}: props.agentLabel
@@ -693,6 +693,10 @@ msgstr "{minutes}분 전"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "{missingAuthLabel} needs authentication."
 msgstr "{missingAuthLabel}에는 인증이 필요합니다."
+
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "{models} models"
+msgstr "모델 {models}개"
 
 #: src/renderer/components/thread/ThreadForkControls.tsx
 msgid "{moved} · continued with {agentLabel}"
@@ -1069,8 +1073,8 @@ msgid "A candidate is no longer on its experiment branch."
 msgstr "후보가 더 이상 실험 브랜치에 있지 않습니다."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "A Cursor profile with this name already exists."
-msgstr "같은 이름의 Cursor 프로필이 이미 있습니다."
+#~ msgid "A Cursor profile with this name already exists."
+#~ msgstr "같은 이름의 Cursor 프로필이 이미 있습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -1117,6 +1121,7 @@ msgstr "프로필 하나에는 최대 100개의 저장소를 담을 수 있습�
 msgid "A profile with this name already exists for this harness."
 msgstr "이 하네스에 같은 이름의 프로필이 이미 있습니다."
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "A profile with this name already exists."
 msgstr "같은 이름의 프로필이 이미 있습니다."
@@ -1282,7 +1287,6 @@ msgstr "계정"
 msgid "Accounts belong to this plugin and service. Account labels are yours; the service may not report a verified identity. Provider logins are separate."
 msgstr "계정은 이 플러그인과 서비스에 속합니다. 계정 이름은 직접 지정하며 서비스가 확인된 신원 정보를 제공하지 않을 수 있습니다. 공급자 로그인과는 별개입니다."
 
-#: src/renderer/components/providers/cursor/index.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "ACP"
@@ -1293,12 +1297,12 @@ msgid "ACP Agents"
 msgstr "ACP 에이전트"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "ACP installed"
-msgstr "ACP 설치됨"
+#~ msgid "ACP installed"
+#~ msgstr "ACP 설치됨"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "ACP not installed"
-msgstr "ACP 설치되지 않음"
+#~ msgid "ACP not installed"
+#~ msgstr "ACP 설치되지 않음"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ActionsSection.tsx
 msgid "Action command"
@@ -1758,7 +1762,7 @@ msgstr "에이전트가 현재 비활성화되어 있습니다"
 msgid "Agent not found"
 msgstr "에이전트를 찾을 수 없습니다."
 
-#: src/renderer/components/providers/settings/AgentSettingsHostContext.tsx
+#: src/renderer/components/providers/settings/localAgentProfiles.ts
 msgid "Agent profile not found."
 msgstr "에이전트 프로필을 찾을 수 없습니다."
 
@@ -2086,6 +2090,7 @@ msgid "An investigator finds the root cause, and a fixer lands the fix with a re
 msgstr "조사 담당이 근본 원인을 찾고, 수정 담당이 회귀 테스트와 함께 수정을 반영합니다."
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
+#: src/renderer/components/mcp/McpServersManager.tsx
 msgid "An MCP server with this name already exists."
 msgstr "이 이름의 MCP 서버가 이미 있습니다."
 
@@ -2159,6 +2164,7 @@ msgstr "API 키"
 msgid "API key configured"
 msgstr "API 키 설정됨"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "API key required"
 msgstr "API 키 필요"
@@ -2450,6 +2456,7 @@ msgstr "오디오 설정"
 msgid "Authenticate"
 msgstr "인증"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "Authenticated"
 msgstr "인증됨"
@@ -2471,6 +2478,7 @@ msgstr "인증 필요"
 msgid "Authentication setup cannot be imported"
 msgstr "인증 설정은 가져올 수 없습니다"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 msgid "Authentication unavailable"
 msgstr "인증을 사용할 수 없음"
@@ -2534,7 +2542,7 @@ msgid "Auto-refresh interval in minutes, 0 to turn off"
 msgstr "자동 새로고침 간격(분), 0이면 끄기"
 
 #: src/renderer/components/providers/codex/index.tsx
-#: src/renderer/components/providers/cursor/index.tsx
+#: src/renderer/components/providers/cursor/sdkRenderer.tsx
 msgid "Auto-review"
 msgstr "자동 검토"
 
@@ -3929,6 +3937,19 @@ msgstr "기록 지우기"
 msgid "CLI"
 msgstr "CLI"
 
+#: src/renderer/components/providers/grok/index.tsx
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "CLI / ACP"
+msgstr "CLI / ACP"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "CLI and ACP"
+msgstr "CLI 및 ACP"
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "CLI and ACP share this profile’s sign-in. The SDK uses its own API key."
+msgstr "CLI와 ACP는 이 프로필의 로그인을 공유합니다. SDK는 별도의 API 키를 사용합니다."
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "CLI hooks"
 msgstr "CLI 후크"
@@ -3936,6 +3957,10 @@ msgstr "CLI 후크"
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
 msgid "CLI MCP setup"
 msgstr "CLI MCP 설정"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "CLI, ACP and SDK"
+msgstr "CLI, ACP 및 SDK"
 
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Click"
@@ -4838,6 +4863,7 @@ msgstr "연결 세부 정보"
 msgid "Connection error"
 msgstr "연결 오류"
 
+#: src/renderer/actions/projectActions.ts
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
@@ -5443,6 +5469,10 @@ msgstr "충돌 보고서"
 msgid "Create"
 msgstr "생성"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Create a Grok Build profile with its own sign-in and an optional SDK API key."
+msgstr "별도의 로그인과 선택적 SDK API 키를 사용하는 Grok Build 프로필을 만드세요."
+
 #. placeholder {0}: props.candidateNumber
 #: src/renderer/views/ExperimentView/parts/ExperimentCandidateCard.tsx
 msgid "Create a pull request for candidate {0} ({label})"
@@ -5453,8 +5483,8 @@ msgid "Create a schedule"
 msgstr "일정 만들기"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-msgstr "고유한 사용자 API 키로 두 번째 Cursor 계정을 만듭니다. Cursor CLI와 ACP는 기기에서 로그인을 하나 공유하므로 기본 Cursor 타일에 남습니다."
+#~ msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
+#~ msgstr "고유한 사용자 API 키로 두 번째 Cursor 계정을 만듭니다. Cursor CLI와 ACP는 기기에서 로그인을 하나 공유하므로 기본 Cursor 타일에 남습니다."
 
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
@@ -5467,6 +5497,10 @@ msgstr "한 번의 클릭으로 유용한 루틴을 만들고 언제든지 조�
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
 msgstr "작업 영역 만들기"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
+#~ msgid "Create another Grok Build SDK profile with its own User API key."
+#~ msgstr "별도의 사용자 API 키로 Grok Build SDK 프로필을 하나 더 만듭니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Create custom theme"
@@ -5781,7 +5815,6 @@ msgid "Currency"
 msgstr "통화"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/UsagePanel.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorRuntimeCard.tsx
 msgid "Current"
 msgstr "최근"
 
@@ -5798,71 +5831,71 @@ msgid "Current streak"
 msgstr "현재 연속 기록"
 
 #: src/renderer/components/providers/cursor/manifest.ts
-msgid "Cursor"
-msgstr "Cursor"
+#~ msgid "Cursor"
+#~ msgstr "Cursor"
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
-msgstr "턴이 실행되는 동안에는 Cursor가 대화를 요약할 수 없습니다. 턴이 끝나면 /summarize를 다시 보내세요."
+#~ msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
+#~ msgstr "턴이 실행되는 동안에는 Cursor가 대화를 요약할 수 없습니다. 턴이 끝나면 /summarize를 다시 보내세요."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Cursor CLI (ACP)"
-msgstr "Cursor CLI (ACP)"
+#~ msgid "Cursor CLI (ACP)"
+#~ msgstr "Cursor CLI (ACP)"
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
-msgstr "Cursor가 대화를 요약하지 못해 대화는 변경되지 않았습니다."
+#~ msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
+#~ msgstr "Cursor가 대화를 요약하지 못해 대화는 변경되지 않았습니다."
 
 #: src/renderer/i18n/sharedMessages.ts
-msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
-msgstr "Cursor가 요약을 작성하지 못해 대신 대화의 잘린 사본을 저장했습니다."
+#~ msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
+#~ msgstr "Cursor가 요약을 작성하지 못해 대신 대화의 잘린 사본을 저장했습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor profile API key"
-msgstr "Cursor 프로필 API 키"
+#~ msgid "Cursor profile API key"
+#~ msgstr "Cursor 프로필 API 키"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor profile API key saved."
-msgstr "Cursor 프로필 API 키를 저장했습니다."
+#~ msgid "Cursor profile API key saved."
+#~ msgstr "Cursor 프로필 API 키를 저장했습니다."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Cursor profile name"
-msgstr "Cursor 프로필 이름"
+#~ msgid "Cursor profile name"
+#~ msgstr "Cursor 프로필 이름"
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Cursor profile renamed."
-msgstr "Cursor 프로필 이름을 변경했습니다."
+#~ msgid "Cursor profile renamed."
+#~ msgstr "Cursor 프로필 이름을 변경했습니다."
 
 #: src/renderer/components/providers/cursor/index.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Cursor SDK"
-msgstr "Cursor SDK"
+#~ msgid "Cursor SDK"
+#~ msgstr "Cursor SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key"
-msgstr "Cursor SDK API 키"
+#~ msgid "Cursor SDK API key"
+#~ msgstr "Cursor SDK API 키"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key removed."
-msgstr "Cursor SDK API 키를 제거했습니다."
+#~ msgid "Cursor SDK API key removed."
+#~ msgstr "Cursor SDK API 키를 제거했습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK API key saved."
-msgstr "Cursor SDK API 키를 저장했습니다."
+#~ msgid "Cursor SDK API key saved."
+#~ msgstr "Cursor SDK API 키를 저장했습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Cursor SDK is up to date."
-msgstr "Cursor SDK가 최신 상태입니다."
+#~ msgid "Cursor SDK is up to date."
+#~ msgstr "Cursor SDK가 최신 상태입니다."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Cursor SDK update targets"
-msgstr "Cursor SDK 업데이트 대상"
+#~ msgid "Cursor SDK update targets"
+#~ msgstr "Cursor SDK 업데이트 대상"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Cursor SDK updated to v{nextVersion}."
-msgstr "Cursor SDK를 v{nextVersion}(으)로 업데이트했습니다."
+#~ msgid "Cursor SDK updated to v{nextVersion}."
+#~ msgstr "Cursor SDK를 v{nextVersion}(으)로 업데이트했습니다."
 
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
@@ -6780,6 +6813,10 @@ msgstr "도크"
 
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Docs"
+msgstr "문서"
+
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "Documentation"
 msgstr "문서"
 
 #: src/renderer/views/SettingsOverlay/parts/HexSetupDialog.tsx
@@ -8270,8 +8307,8 @@ msgid "First-class Command Code CLI integration using Poracode's native runtime.
 msgstr "Poracode의 네이티브 런타임을 사용한 최고 수준의 Command Code CLI 통합."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Cursor integration using ACP or the public SDK runtime."
-msgstr "ACP 또는 공개 SDK 런타임을 사용하는 완전한 Cursor 통합입니다."
+#~ msgid "First-class Cursor integration using ACP or the public SDK runtime."
+#~ msgstr "ACP 또는 공개 SDK 런타임을 사용하는 완전한 Cursor 통합입니다."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Factory Droid integration using Poracode's ACP runtime."
@@ -8286,8 +8323,8 @@ msgid "First-class GitHub Copilot CLI integration using Poracode's native runtim
 msgstr "Poracode의 네이티브 런타임을 사용하는 일급 GitHub Copilot CLI 통합."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-msgid "First-class Grok Build CLI integration using Poracode's native runtime."
-msgstr "Poracode의 기본 런타임을 사용하는 최고 수준의 Grok Build CLI 통합."
+#~ msgid "First-class Grok Build CLI integration using Poracode's native runtime."
+#~ msgstr "Poracode의 기본 런타임을 사용하는 최고 수준의 Grok Build CLI 통합."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Kimi Code CLI integration using Poracode's native runtime."
@@ -8874,6 +8911,63 @@ msgstr "초록"
 msgid "Grok Build"
 msgstr "Grok Build"
 
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {instanceId}"
+msgstr "Grok Build {instanceId}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {profile}"
+msgstr "Grok Build {profile}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+msgid "Grok Build {profile} SDK"
+msgstr "Grok Build {profile} SDK"
+
+#: src/renderer/components/providers/cursor/sdkRenderer.tsx
+msgid "Grok Build SDK"
+msgstr "Grok Build SDK"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key"
+msgstr "Grok Build SDK API 키"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key removed."
+msgstr "Grok Build SDK API 키를 제거했습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK API key saved."
+msgstr "Grok Build SDK API 키를 저장했습니다."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
+msgstr "턴이 실행되는 동안에는 Grok Build SDK가 대화를 요약할 수 없습니다. 턴이 끝나면 /summarize를 다시 보내세요."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK couldn't summarize the conversation, so it was left unchanged."
+msgstr "Grok Build SDK가 대화를 요약하지 못해 대화는 변경되지 않았습니다."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK couldn't write a summary, so it saved a trimmed copy of the conversation instead."
+msgstr "Grok Build SDK가 요약을 작성하지 못해 대신 대화의 잘린 사본을 저장했습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Grok Build SDK is up to date."
+msgstr "Grok Build SDK가 최신 상태입니다."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "Grok Build SDK only supports Chat. Use Grok Build CLI for new terminal threads."
+msgstr "Grok Build SDK는 채팅만 지원합니다. 새 터미널 스레드에는 Grok Build CLI를 사용하세요."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Grok Build SDK update targets"
+msgstr "Grok Build SDK 업데이트 대상"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Grok Build SDK updated to v{nextVersion}."
+msgstr "Grok Build SDK를 v{nextVersion}(으)로 업데이트했습니다."
+
 #: src/renderer/views/MainView/parts/AppContent/AppContent.tsx
 msgid "Group"
 msgstr "그룹"
@@ -8904,8 +8998,8 @@ msgid "GUI chat font size"
 msgstr "GUI 채팅 글꼴 크기"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "GUI runtime"
-msgstr "GUI 런타임"
+#~ msgid "GUI runtime"
+#~ msgstr "GUI 런타임"
 
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 msgid "Guide"
@@ -9730,7 +9824,7 @@ msgstr "설치"
 msgid "Install · {engineSize} MB"
 msgstr "설치 · {engineSize} MB"
 
-#. placeholder {0}: formatAgentList(props.agentStatuses.map((s) => s.label))
+#. placeholder {0}: formatAgentList( props.agentStatuses .filter((status) => !isRetiredPickerKind(status.kind)) .map((s) => s.label), )
 #: src/renderer/components/thread/ThreadDraftView.tsx
 msgid "Install {0} to create a thread."
 msgstr "스레드를 생성하려면 {0}을(를) 설치하세요."
@@ -9750,12 +9844,12 @@ msgstr "{badge} 설치"
 #~ msgstr "ACP 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install ACP + SDK"
-msgstr "ACP + SDK 설치"
+#~ msgid "Install ACP + SDK"
+#~ msgstr "ACP + SDK 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install ACP + SDK in {environment}"
-msgstr "{environment}에 ACP + SDK 설치"
+#~ msgid "Install ACP + SDK in {environment}"
+#~ msgstr "{environment}에 ACP + SDK 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #~ msgid "Install ACP in {environment}"
@@ -9798,30 +9892,47 @@ msgstr "Agent Plugins 사양으로 만든 스킬과 MCP 서버 번들을 설치�
 msgid "Install Chrome extension"
 msgstr "Chrome 확장 프로그램 설치"
 
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Install CLI / ACP"
+msgstr "CLI / ACP 설치"
+
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Install CLI / ACP in {environment}"
+msgstr "{environment}에 CLI / ACP 설치"
+
 #: src/renderer/components/thread/DraftHookInstallProposal.tsx
 msgid "Install CLI hooks"
 msgstr "CLI 후크 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor Agent (ACP)"
-msgstr "Cursor Agent(ACP) 설치"
+#~ msgid "Install Cursor Agent (ACP)"
+#~ msgstr "Cursor Agent(ACP) 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor Agent (ACP) in {environment}"
-msgstr "{environment}에 Cursor Agent(ACP) 설치"
+#~ msgid "Install Cursor Agent (ACP) in {environment}"
+#~ msgstr "{environment}에 Cursor Agent(ACP) 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Install Cursor SDK"
-msgstr "Cursor SDK 설치"
+#~ msgid "Install Cursor SDK"
+#~ msgstr "Cursor SDK 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Install Cursor SDK in {environment}"
-msgstr "{environment}에 Cursor SDK 설치"
+#~ msgid "Install Cursor SDK in {environment}"
+#~ msgstr "{environment}에 Cursor SDK 설치"
 
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "Install GitHub CLI (gh) on {executionHost}, then retry."
 msgstr "{executionHost}에 GitHub CLI (gh)를 설치한 후 다시 시도하세요."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Install Grok Build SDK"
+msgstr "Grok Build SDK 설치"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Install Grok Build SDK in {environment}"
+msgstr "{environment}에 Grok Build SDK 설치"
 
 #. placeholder {0}: props.targetLabel
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
@@ -9913,6 +10024,7 @@ msgstr "설치를 확인할 수 없어 되돌렸습니다. 변경된 내용은 �
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/NativeMcpSettings.tsx
@@ -11925,8 +12037,8 @@ msgstr "my-mcp-server"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 #: src/renderer/components/providers/devin/profileSettings.tsx
 #: src/renderer/components/providers/gemini/profileSettings.tsx
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
 #: src/renderer/components/skills/MemorySkillSuggestions.tsx
 #: src/renderer/components/skills/SkillMarketplaceModal.tsx
 #: src/renderer/components/workspace/WorkspaceNameDialog.tsx
@@ -12069,8 +12181,8 @@ msgid "New crew"
 msgstr "새 크루"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "New Cursor profile API key"
-msgstr "새 Cursor 프로필 API 키"
+#~ msgid "New Cursor profile API key"
+#~ msgstr "새 Cursor 프로필 API 키"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "New environment"
@@ -12117,6 +12229,10 @@ msgstr "새 휴대폰, 태블릿, 브라우저는 페어링 후 여기에 표시
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "New profile name"
 msgstr "새 프로필 이름"
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "New profile SDK API key"
+msgstr "새 프로필의 SDK API 키"
 
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectMenu.tsx
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
@@ -12895,6 +13011,7 @@ msgstr "설치되지 않음"
 #: src/renderer/components/providers/CombinedRuntimeVersionList.tsx
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadRuntimeInstallDock.tsx
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 #: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/AgentEnvironmentRow.tsx
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
@@ -13658,6 +13775,10 @@ msgstr "선택 사항"
 msgid "Optional comments on the plan as a whole"
 msgstr "계획 전체에 대한 선택 의견"
 
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Optional SDK API key"
+msgstr "선택적 SDK API 키"
+
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/parts/HookPluginSettings.tsx
 msgid "Optional status hooks. Installed hooks update automatically; missing hooks are never installed automatically."
 msgstr "선택적 상태 후크. 설치된 후크는 자동으로 업데이트됩니다. 누락된 후크는 자동으로 설치되지 않습니다."
@@ -14000,14 +14121,18 @@ msgstr "{label} API 키 붙여넣기"
 msgid "Paste <0>{0}</0> here. Click to copy."
 msgstr "여기에 <0>{0}</0>을 붙여넣으세요. 복사하려면 클릭하세요."
 
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Paste API key"
+msgstr "API 키 붙여넣기"
+
 #: src/renderer/components/common/EditContextMenuHost.tsx
 msgid "Paste as plain text"
 msgstr "일반 텍스트로 붙여넣기"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Paste Cursor API key"
-msgstr "Cursor API 키 붙여넣기"
+#~ msgid "Paste Cursor API key"
+#~ msgstr "Cursor API 키 붙여넣기"
 
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Paste either a named server object or an object wrapped in an mcpServers key."
@@ -14167,8 +14292,8 @@ msgid "Pick the profile whose login to share"
 msgstr "공유할 로그인의 프로필 선택"
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
-msgstr "새 Cursor GUI 채팅에 사용할 런타임을 선택하세요. 각 런타임은 개별적으로 설치되고 인증됩니다. 열려 있는 채팅은 시작할 때의 런타임을 유지합니다."
+#~ msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
+#~ msgstr "새 Cursor GUI 채팅에 사용할 런타임을 선택하세요. 각 런타임은 개별적으로 설치되고 인증됩니다. 열려 있는 채팅은 시작할 때의 런타임을 유지합니다."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Picker failed"
@@ -14716,8 +14841,8 @@ msgstr "제품 분석"
 msgid "Productivity"
 msgstr "생산성"
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/components/providers/settings/ClaudeProfileSettings.tsx
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/MobileHomeActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
@@ -14746,6 +14871,7 @@ msgstr "프로필 {trimmedName}이(가) 생성되었지만 설정을 저장하�
 msgid "Profile home"
 msgstr "프로필 홈"
 
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Profile name"
 msgstr "프로필 이름"
@@ -14757,6 +14883,10 @@ msgstr "프로필을 제거했지만 상태를 새로 고칠 수 없었습니다
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 msgid "Profile removed."
 msgstr "프로필을 제거했습니다."
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "Profile renamed."
+msgstr "프로필 이름을 변경했습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Profile stats range"
@@ -14968,6 +15098,10 @@ msgstr "공급자 보고"
 msgid "Provider saved, but its API key could not be stored. Reload and try again."
 msgstr "공급자는 저장되었지만 API 키를 저장하지 못했습니다. 새로고침하고 다시 시도하세요."
 
+#: src/renderer/actions/projectActions.ts
+#: src/renderer/components/mcp/McpServersManager.tsx
+#: src/renderer/components/mcp/mcpServersMutation.ts
+#: src/renderer/components/providers/settings/localAgentProfiles.ts
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
 msgid "Provider settings changed. Reload before saving."
 msgstr "공급자 설정이 변경되었습니다. 저장하기 전에 새로고침하세요."
@@ -15706,8 +15840,8 @@ msgid "Remove connection and environments"
 msgstr "연결 및 환경 제거"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Remove Cursor SDK API key"
-msgstr "Cursor SDK API 키 제거"
+#~ msgid "Remove Cursor SDK API key"
+#~ msgstr "Cursor SDK API 키 제거"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove engine"
@@ -15742,6 +15876,10 @@ msgstr "패널에서 제거"
 #: src/renderer/components/common/ProviderModelMenu/parts/ModelShortcutActions.tsx
 msgid "Remove from recent"
 msgstr "최근 모델에서 제거"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Remove Grok Build SDK API key"
+msgstr "Grok Build SDK API 키 제거"
 
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove Hex engine?"
@@ -15843,8 +15981,8 @@ msgid "Removes this device's saved connection and credentials. It does not stop 
 msgstr "이 기기에 저장된 연결과 인증 정보를 삭제합니다. 호스트를 중지하거나 다른 기기의 접근 권한을 취소하지 않습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
-msgstr "{profileName}을(를) 제거하면 저장된 API 키도 삭제됩니다. 이 프로필을 사용하는 스레드는 더 이상 에이전트를 찾을 수 없습니다."
+#~ msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
+#~ msgstr "{profileName}을(를) 제거하면 저장된 API 키도 삭제됩니다. 이 프로필을 사용하는 스레드는 더 이상 에이전트를 찾을 수 없습니다."
 
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Removing {profileName} drops it from Poracode. Its home directory and the Codex credentials inside it stay on disk."
@@ -16770,6 +16908,14 @@ msgstr "실험 실행"
 msgid "Run gh auth login in a terminal on {executionHost}, then retry. If GH_TOKEN or GITHUB_TOKEN is set, update or remove the invalid token there."
 msgstr "{executionHost}의 터미널에서 gh auth login을 실행한 후 다시 시도하세요. GH_TOKEN 또는 GITHUB_TOKEN이 설정되어 있다면 해당 호스트에서 유효하지 않은 토큰을 업데이트하거나 제거하세요."
 
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+#~ msgid "Run Grok Build chats using the public SDK."
+#~ msgstr "공개 SDK를 사용해 Grok Build 채팅을 실행합니다."
+
+#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
+msgid "Run Grok Build in a terminal or use ACP for chat."
+msgstr "터미널에서 Grok Build를 실행하거나 ACP로 채팅합니다."
+
 #: src/renderer/components/thread/WorktreeModeSelect.tsx
 msgid "Run in a separate worktree"
 msgstr "별도의 작업 트리에서 실행"
@@ -16983,16 +17129,16 @@ msgid "Save Codex profile"
 msgstr "Codex 프로필 저장"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Save Cursor profile API key"
-msgstr "Cursor 프로필 API 키 저장"
+#~ msgid "Save Cursor profile API key"
+#~ msgstr "Cursor 프로필 API 키 저장"
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "Save Cursor profile name"
-msgstr "Cursor 프로필 이름 저장"
+#~ msgid "Save Cursor profile name"
+#~ msgstr "Cursor 프로필 이름 저장"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Save Cursor SDK API key"
-msgstr "Cursor SDK API 키 저장"
+#~ msgid "Save Cursor SDK API key"
+#~ msgstr "Cursor SDK API 키 저장"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Save Devin profile"
@@ -17005,6 +17151,10 @@ msgstr "파일 저장"
 #: src/renderer/components/providers/gemini/profileSettings.tsx
 msgid "Save Gemini profile"
 msgstr "Gemini 프로필 저장"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Save Grok Build SDK API key"
+msgstr "Grok Build SDK API 키 저장"
 
 #: src/renderer/components/composer/ImageLightboxActions.tsx
 msgid "Save image"
@@ -17021,6 +17171,10 @@ msgstr "MCP 서버 저장"
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Save preferences, workflows, or project conventions to share across threads."
 msgstr "환경설정, 워크플로우 또는 프로젝트 규칙을 저장해 스레드 간에 공유하세요."
+
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
+msgid "Save profile name"
+msgstr "프로필 이름 저장"
 
 #: src/renderer/views/SettingsOverlay/parts/ShortcutsSettings.tsx
 msgid "Save shortcut"
@@ -17206,6 +17360,11 @@ msgstr "맨 아래로 스크롤"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "프롬프트로 스크롤: {preview}"
+
+#: src/renderer/components/providers/grok/usageProfileSupport.ts
+#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
+msgid "SDK"
+msgstr "SDK"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 msgid "SDK installed"
@@ -17802,6 +17961,7 @@ msgstr "설정"
 msgid "Settings aren't available yet, so your changes couldn't be saved. Please try again."
 msgstr "설정을 아직 사용할 수 없어 변경 사항을 저장하지 못했습니다. 다시 시도해 주세요."
 
+#: src/renderer/components/mcp/mcpServersMutation.ts
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileList.tsx
 #: src/renderer/views/SettingsOverlay/parts/AISettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
@@ -18148,7 +18308,7 @@ msgstr "최근 세션을 표시하고 있습니다 — 더 보려면 필터를 �
 msgid "Showing tokens (model is unpriced)"
 msgstr "토큰 표시 중 (모델 가격 정보 없음)"
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
+#: src/renderer/components/providers/grok/GrokProfileIdentity.tsx
 msgid "Shown in the sidebar and the model picker."
 msgstr "사이드바와 모델 선택기에 표시됩니다."
 
@@ -18219,7 +18379,6 @@ msgid "Sign in on the paired desktop, then refresh."
 msgstr "페어링된 데스크톱에서 로그인한 후 새로고침하세요."
 
 #: src/renderer/components/mobileComposer/ComposerInfoChips.tsx
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/components/thread/ThreadAuthRequiredDock.tsx
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Sign in required"
@@ -18994,8 +19153,8 @@ msgid "Stored on this device; the desktop keeps its own values."
 msgstr "이 기기에 저장되며 데스크톱은 자체 값을 유지합니다."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "Structured runtime"
-msgstr "구조화 런타임"
+#~ msgid "Structured runtime"
+#~ msgstr "구조화 런타임"
 
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Sub-agent and planning defaults. They override config.toml and apply when a Codex session starts; running sessions keep their current values."
@@ -20049,6 +20208,10 @@ msgstr "저장된 원격 연결 인증 정보를 확인할 수 없습니다."
 msgid "The scheduled automation failed."
 msgstr "예약된 자동화에 실패했습니다."
 
+#: src/renderer/i18n/sharedMessages.ts
+msgid "The selected Grok Build runtime is unavailable."
+msgstr "선택한 Grok Build 런타임을 사용할 수 없습니다."
+
 #: src/renderer/views/SettingsOverlay/parts/ollamaModelContext.ts
 msgid "The selected host does not allow terminal access, so its Ollama context model cannot be prepared."
 msgstr "선택한 호스트에서 터미널 액세스를 허용하지 않아 해당 Ollama 컨텍스트 모델을 준비할 수 없습니다."
@@ -20351,8 +20514,12 @@ msgid "This agent is not installed."
 msgstr "이 에이전트는 설치되지 않았습니다."
 
 #: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
-msgstr "이 API 키는 이 프로필의 SDK 채팅과 사용량 카드를 인증합니다. 기본 Cursor CLI 로그인은 바꾸지 않습니다."
+#~ msgid "This API key authenticates this profile's SDK chats and its usage card."
+#~ msgstr "이 API 키는 이 프로필의 SDK 채팅과 사용량 카드를 인증합니다."
+
+#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
+#~ msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
+#~ msgstr "이 API 키는 이 프로필의 SDK 채팅과 사용량 카드를 인증합니다. 기본 Cursor CLI 로그인은 바꾸지 않습니다."
 
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This branch is already checked out in a worktree"
@@ -20433,6 +20600,10 @@ msgstr "이 연결은 읽기 전용입니다."
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "This connection owns host-owned environment records on this device. Removing it also removes those local records and their device grants. The host keeps its environments."
 msgstr "이 연결은 이 장치의 호스트 소유 환경 레코드를 소유합니다. 제거하면 해당 로컬 레코드와 장치 권한도 제거됩니다. 호스트는 환경을 유지합니다."
+
+#: src/renderer/i18n/sharedMessages.ts
+msgid "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available."
+msgstr "이 대화는 지원이 종료된 Cursor CLI 또는 ACP 런타임을 사용하므로 재개할 수 없습니다. 대화 기록은 계속 확인할 수 있습니다."
 
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "This desktop"
@@ -20604,8 +20775,8 @@ msgid "This profile launches its own OpenCode server on the selected host. The m
 msgstr "이 프로필은 선택한 호스트에서 자체 OpenCode 서버를 시작합니다. 모델 엔드포인트는 기본 OpenCode 에이전트와 공유되지 않습니다."
 
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-msgstr "이 프로필은 Cursor SDK에서 실행됩니다. Cursor CLI와 ACP는 기기에서 로그인을 하나 공유하므로 기본 Cursor 타일에 남습니다."
+#~ msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
+#~ msgstr "이 프로필은 Cursor SDK에서 실행됩니다. Cursor CLI와 ACP는 기기에서 로그인을 하나 공유하므로 기본 Cursor 타일에 남습니다."
 
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/devin/profileSettings.tsx
@@ -20965,6 +21136,10 @@ msgstr "WSL 프로젝트의 스레드는 아직 다른 기기로 이동할 수 �
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Threads marked done that have not been touched for this many days are archived automatically on app launch. Set to 0 to disable."
 msgstr "완료로 표시된 스레드 중 며칠 동안 건드리지 않은 스레드는 앱 실행 시 자동으로 보관됩니다. 비활성화하려면 0으로 설정합니다."
+
+#: src/renderer/components/providers/grok/profileSettings.tsx
+msgid "Threads that use {profileName} will no longer find their agent."
+msgstr "{profileName}을 사용하는 스레드는 더 이상 에이전트를 찾을 수 없습니다."
 
 #: src/renderer/views/PullRequestsOverlay/parts/PrReactions.tsx
 msgid "Thumbs down"
@@ -21635,8 +21810,13 @@ msgid "Unable to update {updateLabel}."
 msgstr "{updateLabel}을(를) 업데이트할 수 없습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Unable to update Cursor SDK."
-msgstr "Cursor SDK를 업데이트할 수 없습니다."
+#~ msgid "Unable to update Cursor SDK."
+#~ msgstr "Cursor SDK를 업데이트할 수 없습니다."
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Unable to update Grok Build SDK."
+msgstr "Grok Build SDK를 업데이트할 수 없습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/crossagent/CrossagentMemorySection.tsx
 msgid "Unable to update learned tags."
@@ -21979,20 +22159,33 @@ msgstr "개발 모드에서는 업데이트를 확인할 수 없습니다."
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Update Cursor SDK"
-msgstr "Cursor SDK 업데이트"
+#~ msgid "Update Cursor SDK"
+#~ msgstr "Cursor SDK 업데이트"
 
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-msgid "Update Cursor SDK in {environment}"
-msgstr "{environment}에서 Cursor SDK 업데이트"
+#~ msgid "Update Cursor SDK in {environment}"
+#~ msgstr "{environment}에서 Cursor SDK 업데이트"
 
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-msgid "Update Cursor SDK to v{availableVersion}"
-msgstr "Cursor SDK를 v{availableVersion}(으)로 업데이트"
+#~ msgid "Update Cursor SDK to v{availableVersion}"
+#~ msgstr "Cursor SDK를 v{availableVersion}(으)로 업데이트"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update error: {detail}"
 msgstr "업데이트 오류:{detail}"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Update Grok Build SDK"
+msgstr "Grok Build SDK 업데이트"
+
+#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
+msgid "Update Grok Build SDK in {environment}"
+msgstr "{environment}에서 Grok Build SDK 업데이트"
+
+#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
+msgid "Update Grok Build SDK to v{availableVersion}"
+msgstr "Grok Build SDK를 v{availableVersion}(으)로 업데이트"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/PrSection.tsx
 msgid "Update method"
