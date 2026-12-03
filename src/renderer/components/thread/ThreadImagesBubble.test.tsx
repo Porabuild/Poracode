@@ -18,6 +18,11 @@ import { ThreadImagesBubble } from "./ThreadImagesBubble";
 import { ThreadDockBubbles } from "./ThreadDockBubbles";
 import { ThreadImagesDock } from "./ThreadImagesDock";
 import { getThreadGalleryImages } from "./useThreadGalleryImages";
+import {
+  forgetRuntimeHistoryBoundary,
+  runtimeHistoryBoundary,
+} from "@/renderer/state/runtimeHistoryBoundary";
+import { useThreadHistoryIndexStore } from "@/renderer/state/threadHistoryIndexStore";
 import { collectThreadVideos } from "./threadVideos";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
 import {
@@ -851,5 +856,59 @@ describe("ThreadArtifactsBubble, ThreadFilesDock, and ThreadArtifactsDock", () =
       threadDocksPanelOpen: true,
       threadDocksFocus: "files",
     });
+  });
+});
+
+describe("getThreadGalleryImages history index merge", () => {
+  const galleryThreadId = "gallery-merge-1";
+
+  beforeEach(() => {
+    closeImageLightbox();
+    useAppStore.setState({
+      threads: [],
+      projects: [],
+      runtimeItemIdsByThread: {},
+      runtimeItemsByIdByThread: {},
+      runtimeStructuralVersionByThread: {},
+    });
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
+  });
+
+  afterEach(() => {
+    closeImageLightbox();
+    cleanup();
+    forgetRuntimeHistoryBoundary(galleryThreadId);
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
+  });
+
+  it("includes older index images alongside loaded tail", () => {
+    seedThreadWithImages(galleryThreadId);
+    const boundary = runtimeHistoryBoundary(galleryThreadId);
+    const olderUserImage = {
+      id: "older-user",
+      type: "user_message" as const,
+      state: "completed" as const,
+      payload: {
+        content: [
+          {
+            kind: "image" as const,
+            source: "attachment" as const,
+            path: "/tmp/older.png",
+            name: "older.png",
+            mimeType: "image/png",
+            dataUrl: "",
+          },
+        ],
+      },
+      streams: {},
+    };
+    useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(galleryThreadId, {
+      status: "complete",
+      items: [olderUserImage],
+      boundary,
+      generation: boundary.generation,
+    });
+    const images = getThreadGalleryImages(galleryThreadId);
+    expect(images.some((image) => image.src.includes("older.png"))).toBe(true);
   });
 });

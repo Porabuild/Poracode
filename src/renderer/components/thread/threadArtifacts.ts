@@ -18,6 +18,11 @@ import {
 } from "./ChatPane/parts/items/markdownPathRefs";
 import { parseProjectPathRef } from "./ChatPane/parts/items/parseProjectPathRef";
 import { resolveThreadTranscriptMarkdownFormatter } from "./threadTranscriptMarkdown";
+import {
+  mergedRuntimeItemsView,
+  useThreadHistoryIndexEntry,
+} from "@/renderer/state/threadHistoryIndex";
+import type { ThreadHistoryIndexEntry } from "@/renderer/state/threadHistoryIndexStore";
 
 type MarkdownFormatter = ((text: string) => string) | undefined;
 
@@ -234,36 +239,46 @@ export function collectThreadFilesAndArtifacts(
 function selectCachedArtifacts(
   state: ReturnType<typeof useAppStore.getState>,
   threadId: string | undefined,
+  entry?: ThreadHistoryIndexEntry,
 ): { all: readonly ThreadArtifact[]; split: ThreadFilesAndArtifacts } | undefined {
   if (!threadId) return undefined;
   const ids = state.runtimeItemIdsByThread[threadId];
   const byId = state.runtimeItemsByIdByThread[threadId];
   if (!ids || !byId) return undefined;
+  const merged = mergedRuntimeItemsView(threadId, ids, byId, entry);
+  const mergedIds = merged.itemIds;
+  const mergedById = merged.itemsById;
   // Like the image gallery, only completed message structure can add outputs;
   // streaming text must not rescan the loaded history for every subscriber.
   const revision = state.runtimeStructuralVersionByThread[threadId] ?? 0;
   const agentKind = getThreadMap(state.threads).get(threadId)?.agentKind;
   const formatter = agentKind ? resolveThreadTranscriptMarkdownFormatter(agentKind) : undefined;
-  const cached = collectionCache.get(ids);
+  const cached = collectionCache.get(mergedIds);
   if (cached?.revision === revision && cached.formatter === formatter) {
     return cached;
   }
   const resolvedItems: RuntimeChatItem[] = [];
-  for (const id of ids) {
-    const item = byId[id];
+  for (const id of mergedIds) {
+    const item = mergedById[id];
     if (item) resolvedItems.push(item);
   }
   const all = collectThreadArtifacts(resolvedItems, formatter);
   const split = splitThreadArtifacts(all);
-  const entry = { revision, formatter, all, split };
-  collectionCache.set(ids, entry);
-  return entry;
+  const cachedEntry = { revision, formatter, all, split };
+  collectionCache.set(mergedIds, cachedEntry);
+  return cachedEntry;
 }
 
 export function useThreadArtifacts(threadId: string | undefined): readonly ThreadArtifact[] {
-  return useAppStore((state) => selectCachedArtifacts(state, threadId)?.all ?? EMPTY_ARTIFACTS);
+  const entry = useThreadHistoryIndexEntry(threadId);
+  return useAppStore(
+    (state) => selectCachedArtifacts(state, threadId, entry)?.all ?? EMPTY_ARTIFACTS,
+  );
 }
 
 export function useThreadFilesAndArtifacts(threadId: string | undefined): ThreadFilesAndArtifacts {
-  return useAppStore((state) => selectCachedArtifacts(state, threadId)?.split ?? EMPTY_SPLIT);
+  const entry = useThreadHistoryIndexEntry(threadId);
+  return useAppStore(
+    (state) => selectCachedArtifacts(state, threadId, entry)?.split ?? EMPTY_SPLIT,
+  );
 }

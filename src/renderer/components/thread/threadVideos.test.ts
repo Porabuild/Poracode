@@ -1,6 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { useAppStore } from "@/renderer/state/appStore";
+import {
+  forgetRuntimeHistoryBoundary,
+  runtimeHistoryBoundary,
+} from "@/renderer/state/runtimeHistoryBoundary";
+import { useThreadHistoryIndexStore } from "@/renderer/state/threadHistoryIndexStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
-import { collectThreadVideos } from "./threadVideos";
+import { collectThreadVideos, selectThreadVideos } from "./threadVideos";
 
 function message(id: string, text: string): RuntimeChatItem {
   return {
@@ -152,5 +158,51 @@ describe("collectThreadVideos", () => {
       ),
     ];
     expect(collectThreadVideos(items).map((video) => video.name)).toEqual(["recording.webm"]);
+  });
+});
+
+describe("selectThreadVideos with history index", () => {
+  let counter = 0;
+  const threadIds: string[] = [];
+
+  afterEach(() => {
+    for (const id of threadIds) forgetRuntimeHistoryBoundary(id);
+    threadIds.length = 0;
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
+    useAppStore.setState({
+      threads: [],
+      projects: [],
+      runtimeItemIdsByThread: {},
+      runtimeItemsByIdByThread: {},
+      runtimeStructuralVersionByThread: {},
+    });
+  });
+
+  it("merges index items newest-first and excludes stale generations", () => {
+    counter += 1;
+    const threadId = `videos-merge-${counter}`;
+    threadIds.push(threadId);
+    const newer = message("newer", "[Newer](newer.mp4)");
+    const older = message("older", "[Older](older.mp4)");
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [newer.id] },
+      runtimeItemsByIdByThread: { [threadId]: { [newer.id]: newer } },
+      runtimeStructuralVersionByThread: { [threadId]: 1 },
+    });
+    const boundary = runtimeHistoryBoundary(threadId);
+    const entry = {
+      status: "complete" as const,
+      items: [older],
+      boundary,
+      generation: boundary.generation,
+    };
+    expect(selectThreadVideos(useAppStore.getState(), threadId, entry).map((v) => v.name)).toEqual([
+      "Newer",
+      "Older",
+    ]);
+    const stale = { ...entry, generation: {} };
+    expect(selectThreadVideos(useAppStore.getState(), threadId, stale).map((v) => v.name)).toEqual([
+      "Newer",
+    ]);
   });
 });

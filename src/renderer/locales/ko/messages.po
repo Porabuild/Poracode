@@ -7953,6 +7953,10 @@ msgstr "풀 요청 생성 실패: {detail}"
 msgid "Failed to load"
 msgstr "불러오기 실패"
 
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
+msgid "Failed to load earlier messages."
+msgstr "이전 메시지를 불러오지 못했습니다."
+
 #: src/renderer/views/ProfileOverlay/useProfileData.ts
 msgid "Failed to load profile stats."
 msgstr "프로필 통계를 불러오지 못했습니다."
@@ -10652,6 +10656,7 @@ msgid "Loading diff..."
 msgstr "차이점 로드 중..."
 
 #: src/renderer/components/thread/ChatPane/ChatScrollControls.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Loading earlier messages…"
 msgstr "이전 메시지를 불러오는 중…"
 
@@ -16458,6 +16463,7 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/components/thread/MoveThreadDialog.tsx
 #: src/renderer/components/thread/SideChat/SideChatThreadView.tsx
 #: src/renderer/components/thread/ThreadBackgroundTaskRow.tsx
+#: src/renderer/components/thread/ThreadDocksPanel.tsx
 #: src/renderer/components/thread/ThreadHistoryLoadFailureDock.tsx
 #: src/renderer/i18n/sharedMessages.ts
 #: src/renderer/state/managedRootCatalog/ManagedRootCatalogStatusNotice.tsx

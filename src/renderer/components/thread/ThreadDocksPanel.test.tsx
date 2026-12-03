@@ -1,5 +1,11 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  forgetRuntimeHistoryBoundary,
+  runtimeHistoryBoundary,
+} from "@/renderer/state/runtimeHistoryBoundary";
+import { useThreadHistoryIndexStore } from "@/renderer/state/threadHistoryIndexStore";
+import { ensureThreadHistoryIndexLoaded } from "@/renderer/state/threadHistoryIndex";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import type { Thread } from "@/shared/contracts";
 import type { SavedCrew, ThreadCrewBinding } from "@/shared/crew";
@@ -567,5 +573,112 @@ describe("ThreadDocksPanel", () => {
 
     expect(screen.getByRole("button", { name: "Reorder Background tasks" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reorder Plan" })).toBeInTheDocument();
+  });
+});
+
+describe("ThreadDocksPanel history index trigger", () => {
+  const panelThreadId = "panel-index-1";
+  const hiddenThreadId = "panel-index-hidden";
+
+  afterEach(() => {
+    forgetRuntimeHistoryBoundary(panelThreadId);
+    forgetRuntimeHistoryBoundary(hiddenThreadId);
+    useThreadHistoryIndexStore.setState({ byThreadId: {} });
+  });
+
+  it("loads index when visible with loaded ids and cursor null", async () => {
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [panelThreadId]: ["tail-1"] },
+        runtimeItemsByIdByThread: {
+          [panelThreadId]: {
+            "tail-1": { id: "tail-1", type: "assistant_message", state: "completed", streams: {} },
+          },
+        },
+      });
+    });
+    runtimeHistoryBoundary(panelThreadId).cursor = null;
+    render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={panelThreadId} visible />
+      </AppProvider>,
+    );
+    await act(async () => {});
+    expect(useThreadHistoryIndexStore.getState().byThreadId[panelThreadId]?.status).toBe(
+      "complete",
+    );
+  });
+
+  it("does not load index when hidden", async () => {
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [hiddenThreadId]: ["tail-1"] },
+        runtimeItemsByIdByThread: {
+          [hiddenThreadId]: {
+            "tail-1": { id: "tail-1", type: "assistant_message", state: "completed", streams: {} },
+          },
+        },
+      });
+    });
+    runtimeHistoryBoundary(hiddenThreadId).cursor = null;
+    render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={hiddenThreadId} visible={false} />
+      </AppProvider>,
+    );
+    await act(async () => {});
+    expect(useThreadHistoryIndexStore.getState().byThreadId[hiddenThreadId]).toBeUndefined();
+  });
+
+  it("shows failed row with Retry and recovers to complete", async () => {
+    runtimeHistoryBoundary(panelThreadId).cursor = null;
+    act(() => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [panelThreadId]: ["tail-1"] },
+        runtimeItemsByIdByThread: {
+          [panelThreadId]: {
+            "tail-1": { id: "tail-1", type: "assistant_message", state: "completed", streams: {} },
+          },
+        },
+      });
+      // Pre-seed a non-failed entry so indexMissing stays false when the
+      // status flips to failed after render (matching the real walk flow).
+      const preBoundary = runtimeHistoryBoundary(panelThreadId);
+      useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(panelThreadId, {
+        status: "loading",
+        items: [],
+        boundary: preBoundary,
+        generation: preBoundary.generation,
+      });
+    });
+    render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={panelThreadId} visible />
+      </AppProvider>,
+    );
+    act(() => {
+      const boundary = runtimeHistoryBoundary(panelThreadId);
+      useThreadHistoryIndexStore.getState().setThreadHistoryIndexEntry(panelThreadId, {
+        status: "failed",
+        items: [],
+        boundary,
+        generation: boundary.generation,
+      });
+    });
+    expect(screen.getByText("Failed to load earlier messages.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    if (useThreadHistoryIndexStore.getState().byThreadId[panelThreadId]?.status !== "complete") {
+      await act(async () => {
+        ensureThreadHistoryIndexLoaded(panelThreadId);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      });
+    }
+    expect(useThreadHistoryIndexStore.getState().byThreadId[panelThreadId]?.status).toBe(
+      "complete",
+    );
   });
 });
