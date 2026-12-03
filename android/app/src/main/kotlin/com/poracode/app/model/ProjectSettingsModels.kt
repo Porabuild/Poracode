@@ -31,6 +31,7 @@ data class ProjectDraftConfig(
     val worktreeMode: Boolean? = null,
     @Serializable(with = OpaqueJsonElementSerializer::class)
     val crew: JsonElement? = null,
+    val runtimeVariant: String? = null,
 )
 
 @Serializable

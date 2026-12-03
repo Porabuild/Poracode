@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AGENT_INSTANCE_REMOVAL_FIELDS,
+  removeAgentInstanceSettings,
+} from "@/shared/agentInstanceSettings";
+import {
   defaultSharedSettings,
   type SharedSettings,
   type SharedSettingsInput,
@@ -352,6 +356,156 @@ describe("settings compat and trusted writes", () => {
     expect(authority.readSettings().hostResourceAdmission).toEqual(admission);
     expect(authority.snapshot().sequence).toBe(sequence);
   });
+
+  it("preserves omitted top-level profile, MCP, machine secret, and optional settings", async () => {
+    const sealed = "lc-safe:v1:fixture-only";
+    const { authority, writes } = await open({
+      agentInstances: {
+        work: {
+          id: "work",
+          driver: "grok",
+          environment: { CURSOR_API_KEY: { value: sealed, sensitive: true } },
+        },
+      },
+      mcpServers: [
+        {
+          id: "fixture",
+          name: "Fixture",
+          description: "",
+          enabled: true,
+          timeoutMs: 30_000,
+          transport: { type: "stdio", command: "fixture", args: [], env: {} },
+        },
+      ],
+      machineSettings: { local: { agentSettings: { grok: { sdkApiKey: sealed } } } },
+      titleGenSelection: selection,
+      themeMode: "dark",
+    });
+    const before = authority.readSettings();
+    await writes.commitCompatSnapshot({ themeMode: "light" } as SharedSettingsInput);
+    expect(authority.readSettings()).toEqual({ ...before, themeMode: "light" });
+    const stored = JSON.parse(await readFile(settingsPath, "utf8")) as SharedSettings;
+    expect(stored.agentInstances.work?.environment?.CURSOR_API_KEY?.value).toBe(sealed);
+    expect(stored.machineSettings.local?.agentSettings?.grok?.sdkApiKey).toBe(sealed);
+  });
+
+  it("preserves authoritative visibility and absence for profiles missing from a stale instance map", async () => {
+    const work = { id: "work", driver: "grok" };
+    const sibling = { id: "sibling", driver: "grok" };
+    const sdk = { id: "work-sdk", driver: "grok" };
+    const acp = { id: "work-acp", driver: "grok" };
+    const oldMachineKey = "local/wsl:Ubuntu";
+    const newMachineKey = "local/wsl:Debian";
+    const staleVisibility = {
+      "grok:work": ["removed"],
+      "grok:work-sdk": ["removed-sdk"],
+      "grok:work-acp": ["removed-acp"],
+      "grok:sibling-sdk": ["sibling"],
+      "grok-acp": ["base"],
+    };
+    const { authority, writes } = await open({
+      agentInstances: { work, sibling },
+      hiddenModels: staleVisibility,
+      machineSettings: {
+        local: { hiddenModels: staleVisibility },
+        [oldMachineKey]: { hiddenModels: { "grok:work-sdk": ["removed-old-machine"] } },
+      },
+    });
+    const stale = authority.readSettings();
+    await writes.editSettingsFields(AGENT_INSTANCE_REMOVAL_FIELDS, (current) =>
+      removeAgentInstanceSettings(current, work),
+    );
+    const expectedGlobal = {
+      "grok:work-sdk": ["current-global"],
+      "grok:work-sdk-sdk": ["current-sdk-runtime"],
+      "grok:sibling-sdk": ["sibling"],
+      "grok-acp": ["base"],
+    };
+    const expectedLocal = {
+      "grok:work-sdk": ["current-local"],
+      "grok:work-acp": [],
+      "grok:sibling-sdk": ["sibling"],
+      "grok-acp": ["base"],
+    };
+    const newMachine = { hiddenModels: { "grok:work-sdk-acp": ["current-new-machine"] } };
+    await writes.editSettingsFields(["agentInstances", "hiddenModels", "machineSettings"], () => ({
+      agentInstances: { sibling, [sdk.id]: sdk, [acp.id]: acp },
+      hiddenModels: expectedGlobal,
+      machineSettings: { local: { hiddenModels: expectedLocal }, [newMachineKey]: newMachine },
+    }));
+
+    await writes.commitCompatSnapshot(stale);
+    const stored = JSON.parse(await readFile(settingsPath, "utf8")) as SharedSettings;
+    expect(stored.agentInstances).toEqual({ sibling, [sdk.id]: sdk, [acp.id]: acp });
+    expect(stored.hiddenModels).toEqual(expectedGlobal);
+    expect(stored.machineSettings.local?.hiddenModels).toEqual(expectedLocal);
+    expect(stored.machineSettings[newMachineKey]).toEqual(newMachine);
+    expect(stored.machineSettings[oldMachineKey]?.hiddenModels).toEqual({});
+  });
+
+  it("accepts explicit visibility edits in patches that omit the instance map", async () => {
+    const sdk = { id: "work-sdk", driver: "grok" };
+    const { writes } = await open({
+      agentInstances: { [sdk.id]: sdk },
+      hiddenModels: { "grok:work-sdk": ["old-global"] },
+      machineSettings: { local: { hiddenModels: { "grok:work-sdk": ["old-local"] } } },
+    });
+    const hiddenModels = { "grok:work-sdk": ["new-global"] };
+    const machineSettings = { local: { hiddenModels: { "grok:work-sdk": ["new-local"] } } };
+    const committed = await writes.commitCompatPatch({ hiddenModels, machineSettings });
+    expect(committed.hiddenModels).toEqual(hiddenModels);
+    expect(committed.machineSettings).toEqual(machineSettings);
+    expect((await writes.commitCompatPatch({ themeMode: "light" })).machineSettings).toEqual(
+      machineSettings,
+    );
+  });
+
+  it.each(["grok", "cursor"])(
+    "keeps a saved machine-scoped %s key when a stale snapshot or patch supplies machine settings",
+    async (kind) => {
+      const sealed = "lc-safe:v1:local-fixture";
+      const wsl = "local/wsl:Ubuntu";
+      const { authority, writes } = await open({
+        themeMode: "dark",
+        machineSettings: { local: { agentSettings: { [kind]: { sdkApiKey: sealed } } } },
+      });
+
+      await expect(
+        writes.commitCompatSnapshot({
+          ...authority.readSettings(),
+          machineSettings: {},
+          themeMode: "light",
+        }),
+      ).resolves.toMatchObject({
+        themeMode: "light",
+        machineSettings: { local: { agentSettings: { grok: { sdkApiKey: sealed } } } },
+      });
+
+      const next = await writes.commitCompatPatch({
+        guiChatFontSize: 14,
+        machineSettings: {
+          local: {
+            disabledAgents: ["fixture-agent"],
+            agentSettings: { [kind]: { sdkApiKey: "lc-safe:v1:stale-fixture", ordinary: true } },
+          },
+          [wsl]: { agentSettings: { [kind]: { sdkApiKey: sealed, ordinary: false } } },
+        },
+      });
+
+      const expected = {
+        local: {
+          disabledAgents: ["fixture-agent"],
+          agentSettings: { grok: { sdkApiKey: sealed, ordinary: true } },
+        },
+        [wsl]: { agentSettings: { grok: { ordinary: false } } },
+      };
+      expect(next.guiChatFontSize).toBe(14);
+      expect(next.machineSettings).toEqual(expected);
+      expect(next.agentSettings.grok?.sdkApiKey).toBeUndefined();
+      const stored = JSON.parse(await readFile(settingsPath, "utf8")) as SharedSettings;
+      expect(stored.machineSettings).toEqual(expected);
+    },
+  );
 
   it("lets a present stale admission value win field-wise as documented", async () => {
     const { authority, writes } = await open({

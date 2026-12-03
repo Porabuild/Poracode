@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { settingsSubjectId, type SettingsMutation } from "@/shared/settingsTransactions";
 import type { McpServer } from "@/shared/contracts";
 import {
   readCurrentServers,
@@ -49,10 +50,10 @@ describe("mcpServersMutation", () => {
       saveServers,
     });
     await updateServerRow(sink, server.id, (item) => ({ ...item, enabled: false }));
-    expect(saveServers).toHaveBeenCalledExactlyOnceWith([
-      { ...server, timeoutMs: 99, enabled: false },
-      teammate,
-    ]);
+    expect(saveServers).toHaveBeenCalledExactlyOnceWith(
+      [{ ...server, timeoutMs: 99, enabled: false }, teammate],
+      [{ ...server, timeoutMs: 99 }, teammate],
+    );
   });
 
   it("updateServerRow writes nothing when the row is already gone", async () => {
@@ -74,7 +75,7 @@ describe("mcpServersMutation", () => {
     await expect(
       updateServerRow(sink, server.id, (item) => ({ ...item, enabled: false })),
     ).rejects.toThrow("refused");
-    expect(saveServers).toHaveBeenCalledExactlyOnceWith([{ ...server, enabled: false }]);
+    expect(saveServers).toHaveBeenCalledExactlyOnceWith([{ ...server, enabled: false }], [server]);
   });
 
   it("removeServerRow removes only the targeted id from the fresh list", async () => {
@@ -85,7 +86,7 @@ describe("mcpServersMutation", () => {
       saveServers,
     });
     await removeServerRow(sink, server.id);
-    expect(saveServers).toHaveBeenCalledExactlyOnceWith([teammate]);
+    expect(saveServers).toHaveBeenCalledExactlyOnceWith([teammate], [teammate, server]);
   });
 
   it("removeServerRow writes nothing when the row is already gone", async () => {
@@ -98,6 +99,7 @@ describe("mcpServersMutation", () => {
 
 describe("sharedSettingsServerPersistence", () => {
   afterEach(() => {
+    vi.unstubAllGlobals();
     useSharedSettings.setState({ mcpServers: [], sharedSettingsHydrated: true });
   });
 
@@ -118,7 +120,7 @@ describe("sharedSettingsServerPersistence", () => {
 
   it("saveServers waits for hydration before committing to the store", async () => {
     useSharedSettings.setState({ sharedSettingsHydrated: false, mcpServers: [] });
-    const pending = sharedSettingsServerPersistence().saveServers([server]);
+    const pending = sharedSettingsServerPersistence().saveServers([server], []);
     const states: string[] = [];
     void pending.then(() => states.push("resolved"));
     await Promise.resolve();
@@ -133,8 +135,45 @@ describe("sharedSettingsServerPersistence", () => {
     expect(useSharedSettings.getState().mcpServers).toEqual([server]);
   });
 
+  it("uses the managed host list and fences an intentional edit against its revision", async () => {
+    const current = [server, teammate];
+    const subject = { kind: "field", field: "mcpServers" } as const;
+    const revision = "s1:" + "1".repeat(64);
+    const authorityId = "bd2bbab3-e3d0-41fb-834c-dead8db3aa00";
+    const snapshot = {
+      authorityId,
+      settings: { mcpServers: current },
+      revisions: { [settingsSubjectId(subject)]: revision },
+    };
+    const mutate = vi
+      .fn<(input: SettingsMutation) => Promise<{ status: "conflict" | "committed" }>>()
+      .mockResolvedValueOnce({ status: "conflict" })
+      .mockResolvedValueOnce({ status: "committed" });
+    vi.stubGlobal("poracode", {
+      getSharedSettings: async () => snapshot.settings,
+      settingsTransactionSnapshot: async () => snapshot,
+      settingsTransactionMutate: mutate,
+    });
+    useSharedSettings.setState({ sharedSettingsHydrated: true, mcpServers: [server] });
+    const sink = sharedSettingsServerPersistence();
+    expect(await sink.loadServers()).toEqual(current);
+    // This older window never saw the teammate's server.
+    await expect(sink.saveServers([], [server])).rejects.toThrow("Reload");
+    expect(mutate).not.toHaveBeenCalled();
+    // An intervening host commit after the snapshot refuses the write too.
+    await expect(sink.saveServers([teammate], current)).rejects.toThrow("Reload");
+    expect(useSharedSettings.getState().mcpServers).toEqual([server]);
+    await sink.saveServers([teammate], current);
+    expect(mutate).toHaveBeenLastCalledWith({
+      version: 1,
+      authorityId,
+      edits: [{ subject, expectedRevision: revision, operation: "set", value: [teammate] }],
+    });
+    expect(useSharedSettings.getState().mcpServers).toEqual([teammate]);
+  });
+
   it("saveServers commits the store list once hydrated", async () => {
-    await sharedSettingsServerPersistence().saveServers([teammate]);
+    await sharedSettingsServerPersistence().saveServers([teammate], []);
     expect(useSharedSettings.getState().mcpServers).toEqual([teammate]);
   });
 });

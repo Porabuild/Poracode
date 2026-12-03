@@ -3,6 +3,8 @@ import type { HostPort, UsageSnapshot } from "@poracode/agents-usage";
 /** A provider-owned collector may also replace its base account's collector. */
 export interface UsageProfileCollector {
   providerId: string;
+  /** Inherit the profile's polling policy when an environment has its own usage ID. */
+  policyProviderId?: string;
   /** `signal` aborts vendor-local CLI reads when the service stops. */
   collect(host: HostPort, options?: { signal?: AbortSignal }): Promise<UsageSnapshot>;
   /** Opaque source fingerprint, re-read before cached display and after collection.

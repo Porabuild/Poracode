@@ -30,7 +30,29 @@ internal data class SettingsUsagePace(
  */
 internal object SettingsUsagePresentation {
 
+    fun providerGroupId(providerId: String): String =
+        when (providerId.substringBefore(':')) {
+            "cursor" -> "grok" + providerId.removePrefix("cursor")
+            "grok" -> providerId.substringBefore('@')
+            else -> providerId
+        }
+
     fun providerLabel(providerId: String): String {
+        val kind = providerId.substringBefore(':')
+        if (kind == "grok" && '@' in providerId) {
+            val label = providerLabel(providerId.substringBefore('@'))
+            val scope = providerId.substringAfter('@')
+            if (scope == "native") return "$label (Windows)"
+            if (scope.startsWith("wsl:")) {
+                val encoded = scope.removePrefix("wsl:")
+                val distro = runCatching { java.net.URLDecoder.decode(encoded, Charsets.UTF_8.name()) }.getOrDefault(encoded)
+                return "$label (WSL: $distro)"
+            }
+        }
+        val profile = providerId.substringAfter(':', "")
+        if (profile.isNotEmpty() && (kind.equals("cursor", ignoreCase = true) || kind.equals("grok", ignoreCase = true))) {
+            return "${providerLabel(kind)} - $profile"
+        }
         return when (providerId.lowercase()) {
             "antigravity" -> "Antigravity"
             "claude" -> "Claude"
@@ -39,10 +61,10 @@ internal object SettingsUsagePresentation {
             "copilot" -> "GitHub Copilot"
             "factory" -> "Droid"
             "gemini" -> "Gemini"
-            "grok" -> "Grok"
+            "grok" -> "Grok Build CLI"
             "qwen" -> "Qwen"
             "opencode" -> "OpenCode"
-            "cursor" -> "Cursor"
+            "cursor" -> "Grok Build SDK"
             "kimi" -> "Kimi"
             "zai" -> "z.ai"
             else -> providerId.split('-', '_', ':')

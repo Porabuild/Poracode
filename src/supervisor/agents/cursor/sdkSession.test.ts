@@ -100,7 +100,11 @@ describe("CursorSdkSession", () => {
 
   it("passes a scoped SDK key over worker RPC instead of relying on target argv", async () => {
     const { session, worker } = await createSession(new FakeWorker(), {
-      env: { PROJECT_VALUE: "yes", CURSOR_API_KEY: "scoped-secret" },
+      env: {
+        PROJECT_VALUE: "yes",
+        CURSOR_API_KEY: "legacy-key",
+        GROK_BUILD_API_KEY: "scoped-secret",
+      },
     });
     await session.activate();
     await session.openThread(baseConfig);
@@ -112,8 +116,8 @@ describe("CursorSdkSession", () => {
   });
 
   it("passes the supervisor SDK key explicitly when the GUI session has no env override", async () => {
-    const previous = process.env.CURSOR_API_KEY;
-    process.env.CURSOR_API_KEY = "supervisor-secret";
+    vi.stubEnv("GROK_BUILD_API_KEY", undefined);
+    vi.stubEnv("CURSOR_API_KEY", "supervisor-secret");
     try {
       const { session, worker } = await createSession(new FakeWorker(), {
         env: {},
@@ -126,10 +130,57 @@ describe("CursorSdkSession", () => {
         expect.objectContaining({ apiKey: "supervisor-secret" }),
       );
     } finally {
-      if (previous === undefined) delete process.env.CURSOR_API_KEY;
-      else process.env.CURSOR_API_KEY = previous;
+      vi.unstubAllEnvs();
     }
   });
+
+  it.each<{ env: Record<string, string>; profileKey?: string; apiKey: string | undefined }>([
+    { env: {}, apiKey: undefined },
+    { env: { CURSOR_API_KEY: "scoped-cursor-key" }, apiKey: "scoped-cursor-key" },
+    { env: { GROK_BUILD_API_KEY: "scoped-grok-key" }, apiKey: "scoped-grok-key" },
+    {
+      env: { GROK_BUILD_API_KEY: "scoped-grok-key" },
+      profileKey: "profile-key",
+      apiKey: "profile-key",
+    },
+  ])(
+    "keeps WSL catalog and session credential selection in the target scope",
+    async ({ env, profileKey, apiKey }) => {
+      vi.stubEnv("CURSOR_API_KEY", "windows-cursor-key");
+      vi.stubEnv("GROK_BUILD_API_KEY", "windows-grok-key");
+      try {
+        const location: ProjectLocation = {
+          kind: "wsl",
+          distro: "Ubuntu",
+          linuxPath: "/work/repo",
+          uncPath: "\\\\wsl.localhost\\Ubuntu\\work\\repo",
+        };
+        for (const resumeAgentId of [undefined, "existing-agent"]) {
+          const { session, worker } = await createSession(new FakeWorker(), {
+            projectLocation: location,
+            env,
+            agentSettings: profileKey ? { sdkApiKey: profileKey } : {},
+          });
+          await session.activate();
+          await session.openThread(
+            baseConfig,
+            resumeAgentId
+              ? {
+                  providerSessionId: `sdk:${resumeAgentId}`,
+                  discoveredAt: "2026-01-01T00:00:00.000Z",
+                }
+              : undefined,
+          );
+          expect(worker.listModels).toHaveBeenCalledWith(...(apiKey ? [apiKey] : []));
+          expect(worker.initialize.mock.calls[0]?.[0].apiKey).toBe(apiKey);
+          expect(worker.initialize.mock.calls[0]?.[0].resumeAgentId).toBe(resumeAgentId);
+          await session.dispose();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("strips the runtime prefix on resume and forwards explicit false safety settings", async () => {
     const config: ThreadConfig = {
@@ -1080,7 +1131,7 @@ describe("CursorSdkSession", () => {
     expect(session.dispose()).toBe(first);
     expect(recorded.closes).toBe(0);
     cleanup.reject(new Error("Still alive"));
-    await expect(first).rejects.toThrow("Cursor SDK session shutdown failed");
+    await expect(first).rejects.toThrow("Grok Build SDK session shutdown failed");
     expect(recorded.closes).toBe(0);
     await session.dispose();
     expect(worker.dispose).toHaveBeenCalledTimes(2);
@@ -1098,7 +1149,7 @@ describe("CursorSdkSession", () => {
     await session.activate();
     await session.openThread(baseConfig);
     await session.startTurn("change safety", { ...baseConfig, sandboxMode: "danger-full-access" });
-    await expect(session.dispose()).rejects.toThrow("Cursor SDK session shutdown failed");
+    await expect(session.dispose()).rejects.toThrow("Grok Build SDK session shutdown failed");
     expect(recorded.closes).toBe(0);
     candidate.dispose.mockResolvedValue(undefined);
     await session.dispose();
@@ -1135,7 +1186,7 @@ describe("CursorSdkSession", () => {
             });
       const outcome = await startup.catch((error: unknown) => error);
       expect(outcome).toBe(phase === "initial" ? startupError : undefined);
-      await expect(session.dispose()).rejects.toThrow("Cursor SDK session shutdown failed");
+      await expect(session.dispose()).rejects.toThrow("Grok Build SDK session shutdown failed");
       expect(recorded.closes).toBe(0);
       failedWorker.dispose.mockResolvedValue(undefined);
       await session.dispose();
@@ -1328,7 +1379,7 @@ describe("Cursor SDK summarize command", () => {
       type: "error",
       threadId: "thread-123456789",
       message:
-        "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes.",
+        "Grok Build SDK can't summarize the conversation while a turn is running. Send /summarize again once it finishes.",
     });
     worker.emit(resultEvent());
     await completion;

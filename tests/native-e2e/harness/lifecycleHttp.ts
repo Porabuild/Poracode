@@ -3,7 +3,10 @@ import { writeValidatedRoute, recordRouteFollowUps } from "./contractResponse.ts
 import { LabHttpError } from "./labAuth.ts";
 import type { LabRuntime } from "./labRuntime.ts";
 import { validateRouteRequest } from "./requestValidation.ts";
-import { REMOTE_COMMAND_ID_HEADER } from "../../../src/shared/remote/protocol.ts";
+import {
+  hasExplicitThreadRuntimeSelection,
+  REMOTE_COMMAND_ID_HEADER,
+} from "../../../src/shared/remote/protocol.ts";
 import { headerValue } from "./httpIo.ts";
 import {
   presentRuntimeCommand,
@@ -31,6 +34,8 @@ const LIFECYCLE_ROUTE_IDS = new Set([
   "thread-item-presentations",
   "thread-history-items",
   "thread-start-existing",
+  "thread-runtime-start",
+  "thread-runtime-command",
   "thread-runtime-truncate",
   "thread-checkpoint-revert",
   "thread-command",
@@ -59,26 +64,31 @@ export async function handleLifecycleHttp(
   const input = await validateRouteRequest(req, url, routeId, params);
   const body = input.body as Record<string, unknown>;
   const threadId = String(input.params.threadId ?? "");
+  const startRoute = routeId === "thread-start-existing" || routeId === "thread-runtime-start";
+  const commandRoute = routeId === "thread-command" || routeId === "thread-runtime-command";
+  const versioned = routeId === "thread-runtime-start" || routeId === "thread-runtime-command";
+  if (
+    (startRoute || commandRoute) &&
+    versioned !== ((startRoute || body.kind === "start") && hasExplicitThreadRuntimeSelection(body))
+  ) {
+    throw new LabHttpError(
+      "thread_runtime_selection_unsupported",
+      "Wrong runtime launch route.",
+      400,
+    );
+  }
   const startsProviderHandoff =
-    routeId === "thread-command" &&
+    commandRoute &&
     body.kind === "start" &&
     body.parentThreadId === undefined &&
     runtime.lifecycle.providerHandoffEnabled;
   if (
     routeId.startsWith("thread-") &&
-    routeId !== "thread-start-existing" &&
-    !(routeId === "thread-command" && body.kind === "import-session") &&
+    !startRoute &&
+    !(commandRoute && body.kind === "import-session") &&
     !startsProviderHandoff &&
-    !(
-      routeId === "thread-command" &&
-      body.kind === "fork" &&
-      runtime.lifecycle.threadForks.enabled
-    ) &&
-    !(
-      routeId === "thread-command" &&
-      body.kind === "start" &&
-      runtime.lifecycle.sideChats.enabled
-    ) &&
+    !(commandRoute && body.kind === "fork" && runtime.lifecycle.threadForks.enabled) &&
+    !(commandRoute && body.kind === "start" && runtime.lifecycle.sideChats.enabled) &&
     !runtime.lifecycle.hasThread(threadId)
   ) {
     throw new LabHttpError("not_found", "Thread not found.", 404);
@@ -295,6 +305,7 @@ export async function handleLifecycleHttp(
       return true;
     }
     case "thread-start-existing":
+    case "thread-runtime-start":
       markMutation(runtime, routeId);
       writeValidatedRoute(runtime, res, routeId, runtime.lifecycle.start(body));
       if (body.providerSwitch) {
@@ -317,6 +328,7 @@ export async function handleLifecycleHttp(
       );
       return true;
     case "thread-command":
+    case "thread-runtime-command":
       if (startsProviderHandoff) {
         runtime.lifecycle.startProviderHandoff(threadId, body);
         runtime.publishEvent({ type: "remote-threads-changed", threadIds: [threadId] });

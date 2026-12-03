@@ -1,5 +1,5 @@
 import { sensitiveAgentSettingKeys } from "@/shared/agentSecrets";
-import { agentProfileDriver } from "@/shared/contracts/agentProfiles";
+import { isAgentProfileCredential } from "@/shared/contracts/agentProfiles";
 import { isEncryptedSecret } from "@/shared/secretFormat";
 import type { SharedSettings } from "@/shared/settings";
 
@@ -28,19 +28,21 @@ export function assertSettingsCredentialPersistence(
           throw new Error("Sensitive settings cannot be stored as machine overrides.");
       }
   for (const [id, instance] of Object.entries(next.agentInstances)) {
-    const credential = agentProfileDriver(instance.driver)?.credentialEnvVar;
     const previousInstance = previous.agentInstances[id];
-    const previousCredential =
-      previousInstance && agentProfileDriver(previousInstance.driver)?.credentialEnvVar;
     for (const [name, variable] of Object.entries(instance.environment ?? {}))
-      if (variable.sensitive || name === credential || isEncryptedSecret(variable.value)) {
+      if (
+        variable.sensitive ||
+        isAgentProfileCredential(instance.driver, name) ||
+        isEncryptedSecret(variable.value)
+      ) {
         const oldVariable = previousInstance?.environment?.[name];
         check(
           oldVariable?.value,
           variable.value,
           oldVariable !== undefined &&
             (oldVariable.sensitive === true ||
-              name === previousCredential ||
+              (previousInstance !== undefined &&
+                isAgentProfileCredential(previousInstance.driver, name)) ||
               isEncryptedSecret(oldVariable.value)),
         );
       }

@@ -104,7 +104,7 @@ internal fun HomeScreen(
     notificationBanner: RemoteUserNotificationBanner?,
     onOpenNotification: (Long) -> Unit,
     onDismissNotification: (Long) -> Unit,
-    providerUsageControl: @Composable (RemoteThread?, com.poracode.app.model.AgentStatusEntry?) -> Unit = { _, _ -> },
+    providerUsageControl: @Composable (RemoteThread?, com.poracode.app.model.AgentStatusEntry?, com.poracode.app.model.ProjectLocation?) -> Unit = { _, _, _ -> },
 ) {
     val deviceState by deviceSettings.state.collectAsStateWithLifecycle()
     val workspaceState by workspaces.state.collectAsStateWithLifecycle()

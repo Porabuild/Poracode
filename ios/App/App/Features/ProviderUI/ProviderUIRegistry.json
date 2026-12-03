@@ -22,12 +22,6 @@
       "order": 90,
       "defaultFastEnabled": true
     },
-    "cursor": {
-      "order": 80,
-      "defaultFastEnabled": true,
-      "legacyTerminalRuntimeLabel": "CLI",
-      "legacyGuiRuntimeVariant": "acp"
-    },
     "deepseek": {
       "order": 49,
       "defaultFastEnabled": true
@@ -50,7 +44,8 @@
     },
     "grok": {
       "order": 40,
-      "defaultFastEnabled": false
+      "defaultFastEnabled": false,
+      "legacyGuiRuntimeVariant": "acp"
     },
     "kimi": {
       "order": 45,

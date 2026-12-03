@@ -102,7 +102,7 @@ internal fun RichChatThreadScreen(
     onCommitInspectorWidthDp: (Int) -> Unit = {},
     onResetInspectorWidth: () -> Unit = {},
     modifier: Modifier = Modifier,
-    providerUsageControl: @Composable (RemoteThread?, AgentStatusEntry?) -> Unit = { _, _ -> },
+    providerUsageControl: @Composable (RemoteThread?, AgentStatusEntry?, com.poracode.app.model.ProjectLocation?) -> Unit = { _, _, _ -> },
 ) {
     val backModifier = rememberPredictiveBackModifier(enabled = showBack, onBack = onBack)
     val state by runtime.chat.state.collectAsStateWithLifecycle()
@@ -235,7 +235,7 @@ internal fun RichChatThreadScreen(
         hasComposer = !ThreadPresentationPolicy.isTerminal(thread?.presentationMode),
         gitSummary = gitSummary, contextUsage = state.transcript?.contextUsage,
         onOpenWorkspaceGit = onOpenWorkspaceGit,
-        providerUsageControl = { providerUsageControl(thread, agentStatus) },
+        providerUsageControl = { providerUsageControl(thread, agentStatus, projectLocation) },
         auxiliaryControls = {
             RichChatCompactRuntimeDock(runtime, agentStatus, projectLocation, canOperate, onOpenAgentSettings)
         },
@@ -313,7 +313,7 @@ internal fun RichChatThreadScreen(
                 },
                 onContinueInProvider = if (
                     canMutate && thread != null &&
-                    handoffAgents.any { it.installed && it.kind != thread.agentKind }
+                    handoffAgents.any { isHandoffCandidate(thread, it) }
                 ) {
                     { showHandoff = true }
                 } else {

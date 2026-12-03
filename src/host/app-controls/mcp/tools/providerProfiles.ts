@@ -8,10 +8,14 @@ import {
 } from "@/shared/agentInstanceSettings";
 import {
   AGENT_PROFILE_DRIVERS,
+  agentProfileCredentialName,
   agentProfileDriver,
   agentProfileKind,
   createProfilePayloadSchema,
   isAgentProfileDriver,
+  isAgentProfileCredential,
+  normalizeAgentProfileEnvironment,
+  normalizeAgentProfileInstance,
   setProfileEnvironmentPayloadSchema,
   type AgentInstanceConfig,
 } from "@/shared/contracts";
@@ -51,6 +55,7 @@ function readProfile(settings: SharedSettings, id: string, revision?: string): A
 }
 
 function publicProfile(profile: AgentInstanceConfig) {
+  profile = normalizeAgentProfileInstance(profile);
   return {
     instanceId: profile.id,
     driver: profile.driver,
@@ -70,14 +75,14 @@ function authorizeEnvironment(
   driver: string,
   environment: z.output<typeof environmentSchema>,
 ): void {
-  const credential = agentProfileDriver(driver)?.credentialEnvVar;
   const entries = Object.entries(environment);
   if (entries.some(([, { value }]) => isEncryptedSecret(value))) {
     throw new Error("Supply new environment values, or omit keys that should be preserved.");
   }
   if (
     entries.some(
-      ([name, { value, sensitive }]) => value && (sensitive || name.trim() === credential),
+      ([name, { value, sensitive }]) =>
+        value && (sensitive || isAgentProfileCredential(driver, name.trim())),
     )
   ) {
     ctx.assertCanPersistSecrets();
@@ -160,7 +165,9 @@ const manageProfiles = defineAppControlTool({
         if (input.action === "set_environment") {
           const updates = input.environment ?? {};
           authorizeEnvironment(ctx, profile.driver, updates);
-          const removals = new Set(input.remove);
+          const removals = new Set(
+            input.remove?.map((name) => agentProfileCredentialName(profile.driver, name) ?? name),
+          );
           const environment = Object.fromEntries(
             Object.entries(profile.environment ?? {}).filter(([name]) => !removals.has(name)),
           );
@@ -168,7 +175,10 @@ const manageProfiles = defineAppControlTool({
             current,
             {
               instanceId: profile.id,
-              environment: { ...environment, ...updates },
+              environment: {
+                ...environment,
+                ...normalizeAgentProfileEnvironment(profile.driver, updates),
+              },
             },
             "",
           ).settings.agentInstances;

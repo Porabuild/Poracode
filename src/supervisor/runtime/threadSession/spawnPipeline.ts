@@ -1,3 +1,7 @@
+import {
+  assertProviderRuntimeSelection,
+  normalizeProviderRuntimeSelection,
+} from "@/shared/providerRuntimeSelection";
 import { CROSSAGENT_MCP_TIMEOUT_MS } from "@/supervisor/crossagentMcp/waitTiming";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node-pty";
@@ -64,6 +68,7 @@ import {
   type StructuredSessionHandle,
   type StructuredTurnResult,
   type StartTurnOptions,
+  adapterForLaunch,
   isCompletedWithoutTurn,
   createKnownSessionRef,
   defaultFormatPromptSegments,
@@ -72,6 +77,7 @@ import {
   resolveAgentProjectLocation,
   resolveLaunchSpec,
   mergeSpawnEnv,
+  StructuredSessionUnavailableError,
 } from "../../agents/base";
 import { captureSupervisorException } from "../../diagnostics/sentry";
 import { ensureNodePtySpawnHelperExecutable } from "../../nodePty";
@@ -447,8 +453,12 @@ export class SpawnPipeline {
     let pendingCrewBriefDelivered: string | undefined;
     let pendingInitialInstructions = payload.initialInstructions;
     payload = { ...payload, ...snapshotWorkspaceStart(payload), threadId: payload.threadId };
-    const adapter = this.requireAdapter(payload.agentKind);
-    assertWorkspaceLaunchSupported(payload.workspaceScope, adapter, payload.presentationMode);
+    const registeredAdapter = this.requireAdapter(payload.agentKind);
+    assertWorkspaceLaunchSupported(
+      payload.workspaceScope,
+      registeredAdapter,
+      payload.presentationMode,
+    );
     const current = ctx.sessions.get(payload.threadId);
     if (current) assertWorkspaceScopeUnchanged(current.workspaceScope, payload.workspaceScope);
     const executionWorkspaceScope = payload.workspaceScope
@@ -482,6 +492,12 @@ export class SpawnPipeline {
       ? { location: executionWorkspaceScope.primaryLocation, config: payload.config }
       : await resolveThreadExecution(payload.projectLocation, payload.config);
 
+    const adapter = adapterForLaunch(registeredAdapter, {
+      location: executionLocation,
+      config: runtimeConfig,
+      ...(payload.presentationMode ? { presentationMode: payload.presentationMode } : {}),
+      ...(payload.sessionRef ? { sessionRef: payload.sessionRef } : {}),
+    });
     const isServerControlled = adapter.capabilities.liveInputMode === "server";
     // Per-thread mode wins over the adapter default. Chat-mode threads route
     // input/output through the structured session even for adapters whose
@@ -1271,9 +1287,15 @@ export class SpawnPipeline {
     if (!ctx.isCurrentSession(session)) return;
     const mcpLaunchSnapshot = session.mcpLaunchSnapshot;
 
-    const isServerControlled = session.adapter.capabilities.liveInputMode === "server";
+    const adapter = adapterForLaunch(session.adapter, {
+      location: executionLocation,
+      config,
+      ...(session.presentationMode ? { presentationMode: session.presentationMode } : {}),
+      sessionRef: session.sessionRef,
+    });
+    const isServerControlled = adapter.capabilities.liveInputMode === "server";
     const usesTerminalPresentation =
-      (session.presentationMode ?? session.adapter.capabilities.presentationMode) === "terminal";
+      (session.presentationMode ?? adapter.capabilities.presentationMode) === "terminal";
     const useStructuredFlow = isServerControlled || !usesTerminalPresentation;
     // A retained failed cleanup for this thread is joined/retried before the
     // successor reservation, so a restart retry can free the slot instead of
@@ -1337,16 +1359,16 @@ export class SpawnPipeline {
       workspaceLaunchConfig(
         executionLocation,
         config,
-        session.adapter,
+        adapter,
         mcpLaunchSnapshot.disabledBuiltInMcpServerIds,
         mcpLaunchSnapshot.pluginBuiltInMcpServerIds,
         effectiveProjectLocation(session),
       ),
       mcpLaunchSnapshot,
-      session.adapter,
+      adapter,
       session.threadId,
       executionLocation,
-      session.presentationMode ?? session.adapter.capabilities.presentationMode,
+      session.presentationMode ?? adapter.capabilities.presentationMode,
     );
     ctx.pendingLaunchConfigs?.set(session.threadId, launchConfig);
     try {
@@ -1356,11 +1378,11 @@ export class SpawnPipeline {
         mcpLaunchSnapshot,
         identity: mcpIdentity,
         crossagentThreadId: session.threadId,
-        adapter: session.adapter,
+        adapter,
         ...(session.presentationMode ? { presentationMode: session.presentationMode } : {}),
       });
       const structuredSession = await this.createStructuredSession(
-        session.adapter,
+        adapter,
         session.threadId,
         session.agentKind,
         executionLocation,
@@ -1427,7 +1449,7 @@ export class SpawnPipeline {
           replacement = this.spawnThread({
             threadId: session.threadId,
             agentKind: session.agentKind,
-            adapter: session.adapter,
+            adapter,
             ...withLogicalProjectLocation(session),
             ...(session.workspaceScope
               ? {
@@ -1457,8 +1479,7 @@ export class SpawnPipeline {
             crossagentsMcpAttached: hasCrossagentsMcp(resolvedMcpServers),
             crossagentsMcpAvailable: ctx.options.crossagentMcp !== undefined,
             ...(session.nativePlugins ? { nativePlugins: session.nativePlugins } : {}),
-            presentationMode:
-              session.presentationMode ?? session.adapter.capabilities.presentationMode,
+            presentationMode: session.presentationMode ?? adapter.capabilities.presentationMode,
           });
         } catch (error) {
           await unpublishedAttempt.abandon();
@@ -1542,7 +1563,8 @@ export class SpawnPipeline {
         return;
       }
 
-      const launchPrompt = useStructuredFlow ? "" : prompt;
+      const deferToTerminal = !useStructuredFlow && adapter.shouldDeferPromptToTerminal?.(config);
+      const launchPrompt = useStructuredFlow || deferToTerminal ? "" : prompt;
       const cliHookExtras = await ctx.cliHookPlugin.resolveCliHookPluginExtras(
         session.threadId,
         session.agentKind,
@@ -1553,13 +1575,13 @@ export class SpawnPipeline {
         await unpublishedAttempt.abandon();
         return;
       }
-      const argv = await session.adapter.buildResumeArgv(
+      const argv = await adapter.buildResumeArgv(
         executionLocation,
         launchConfig,
         launchPrompt,
         session.sessionRef,
         this.composeLaunchOptions(
-          session.adapter,
+          adapter,
           structuredSession?.launchOptions,
           resolvedMcpServers,
           executionLocation,
@@ -1568,7 +1590,7 @@ export class SpawnPipeline {
       );
       if (cliHookExtras.extraArgs.length > 0) {
         argv.args = mergeCliHookExtraArgs(
-          session.adapter,
+          adapter,
           argv.args,
           cliHookExtras.extraArgs,
           launchPrompt,
@@ -1577,7 +1599,7 @@ export class SpawnPipeline {
       }
       try {
         argv.args = await applyLaunchArgsConfigRewrite(
-          session.adapter,
+          adapter,
           argv.args,
           config,
           executionLocation,
@@ -1614,7 +1636,7 @@ export class SpawnPipeline {
         this.spawnThread({
           threadId: session.threadId,
           agentKind: session.agentKind,
-          adapter: session.adapter,
+          adapter,
           ...withLogicalProjectLocation(session),
           ...(session.workspaceScope
             ? {
@@ -1627,6 +1649,12 @@ export class SpawnPipeline {
           config,
           initialSize: session.terminalSize,
           launchPrompt,
+          ...(deferToTerminal
+            ? {
+                pendingTerminalPrompt: prompt,
+                ...(turn.segments ? { pendingTerminalSegments: turn.segments } : {}),
+              }
+            : {}),
           command,
           ...(Object.keys(cliHookExtras.env).length > 0 ? { extraEnv: cliHookExtras.env } : {}),
           ...(keepStructuredSession ? { structuredSession } : {}),
@@ -2189,6 +2217,14 @@ export class SpawnPipeline {
     presentationMode?: ThreadPresentationMode,
     workspaceScope?: ApprovedThreadWorkspaceScope,
   ): Promise<StructuredSessionHandle | undefined> {
+    const selection = normalizeProviderRuntimeSelection({
+      agentKind,
+      config,
+      sessionRef,
+      presentationMode,
+    });
+    assertProviderRuntimeSelection(selection);
+    config = selection.config;
     assertWorkspaceLaunchSupported(workspaceScope, adapter, presentationMode);
     if (!adapter.createStructuredSession) {
       return undefined;
@@ -2277,13 +2313,14 @@ export class SpawnPipeline {
         throw new Error("Qualified workspace factory returned no structured session.");
       return handle;
     } catch (error) {
-      console.error("[supervisor] structured session creation failed:", error);
-      // A mock-mode refusal is itself the actionable message (it names the
-      // guard and the escape hatch) — surface it verbatim instead of the
-      // generic structured-runtime diagnostic.
-      if (error instanceof MockAgentLaunchBlockedError) {
+      // These refusals carry an actionable message authored for the caller.
+      if (
+        error instanceof MockAgentLaunchBlockedError ||
+        error instanceof StructuredSessionUnavailableError
+      ) {
         throw error;
       }
+      console.error("[supervisor] structured session creation failed:", error);
       const diagnosticError = new StructuredRuntimeDiagnosticError(
         "session-creation",
         agentKind,

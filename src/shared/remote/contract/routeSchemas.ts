@@ -162,9 +162,14 @@ export const settingsWriteResultSchema = z.object({
   settings: remoteSettingsSchema,
 });
 
+const remoteMcpProjectScopeSchema = z.object({
+  kind: z.literal("project"),
+  projectId: z.string().min(1),
+});
+
 export const remoteMcpSettingsScopeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("global") }),
-  z.object({ kind: z.literal("project"), projectId: z.string().min(1) }),
+  remoteMcpProjectScopeSchema,
 ]);
 
 export const remoteMcpSettingsReadResultSchema = z.object({
@@ -187,6 +192,14 @@ export const remoteMcpSettingsCommandSchema = z.discriminatedUnion("kind", [
     source: remoteMcpSettingsScopeSchema,
     destination: remoteMcpSettingsScopeSchema,
     serverId: z.string().min(1),
+  }),
+  // A separate discriminator lets older hosts refuse before applying any write.
+  z.object({
+    kind: z.literal("compare-and-set-project"),
+    scope: remoteMcpProjectScopeSchema,
+    serverId: z.string().min(1),
+    expected: mcpServerSchema.nullable(),
+    desired: mcpServerSchema.nullable(),
   }),
 ]);
 

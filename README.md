@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>One window for all your AI coding agents.</strong><br />
-  Run Claude, Codex, OpenCode, Gemini, Grok, Kimi Code, Qwen Code, Pi, Qoder, Factory Droid, Antigravity, Cursor, Command Code, Copilot, and fx side-by-side. Terminal and chat, any layout — with built-in MCP so agents can orchestrate each other and the app itself.
+  Run Claude, Codex, OpenCode, Gemini, Grok Build, Kimi Code, Qwen Code, Pi, Qoder, Factory Droid, Antigravity, Command Code, Copilot, and fx side-by-side. Terminal and chat, any layout — with built-in MCP so agents can orchestrate each other and the app itself.
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 
 ## Supported Agents
 
-**Claude** · **Codex** · **OpenCode** · **Gemini** · **Grok** · **Kimi Code** · **Qwen Code** · **Pi** · **Qoder** · **Factory Droid** · **Antigravity** · **Cursor** · **Command Code** · **Copilot** · **fx** and any agent from the [ACP registry](https://agentclientprotocol.com).
+**Claude** · **Codex** · **OpenCode** · **Gemini** · **Grok Build** · **Kimi Code** · **Qwen Code** · **Pi** · **Qoder** · **Factory Droid** · **Antigravity** · **Command Code** · **Copilot** · **fx** and any agent from the [ACP registry](https://agentclientprotocol.com).
 
 ## Why Poracode?
 
@@ -37,7 +37,7 @@ Mix TUI and GUI agents in any configuration. Arrange threads in horizontal and v
 
 ### Unified Protocol GUI
 
-A consistent chat interface for ACP and SDK agents — markdown, syntax highlighting, and tool call displays. Where a provider offers more than one runtime (for example Cursor ships CLI, ACP, and SDK), you pick which one a thread runs on.
+A consistent chat interface for ACP and SDK agents — markdown, syntax highlighting, and tool call displays. Choose Grok Build, then CLI for terminal threads or ACP for chat threads. Both use the `grok` installation and share its sign-in (`grok login`). Choose its SDK runtime for chat threads using a Cursor SDK API key (the saved SDK key, `GROK_BUILD_API_KEY`, or `CURSOR_API_KEY`).
 
 ### Crossagents
 

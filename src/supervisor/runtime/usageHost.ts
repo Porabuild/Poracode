@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { HostPort, Logger } from "@poracode/agents-usage";
 import { createNativeCredentialStore } from "./usageCredentials";
@@ -32,6 +33,8 @@ export function createNodeUsageHost(cacheDir?: string, settingsPath?: string): H
   return {
     http: createNodeHttpClient(),
     credentials: createNativeCredentialStore(cacheDir, settingsPath),
+    env: process.env,
+    homeDirectory: homedir,
     now: () => Date.now(),
     ...(devLog ? { log: devLog } : {}),
   };

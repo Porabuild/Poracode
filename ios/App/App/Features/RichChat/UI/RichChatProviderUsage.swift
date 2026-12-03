@@ -34,16 +34,38 @@ struct RichChatProviderUsagePresentation: Equatable {
     agentKind: String,
     agentInstanceID: String?,
     label: String?,
-    usage: SettingsProviderUsage?
+    usage: SettingsProviderUsage?,
+    runtimeVariant: String? = nil,
+    providerSessionID: String? = nil,
+    environment: RemoteExecutionEnvironment? = nil,
+    location: ProjectLocation? = nil
   ) -> RichChatProviderUsagePresentation {
     let snapshots = usage?.snapshots ?? []
     let baseKind = agentKind.split(separator: ":", maxSplits: 1).first.map(String.init) ?? agentKind
-    let providerID = agentInstanceID.flatMap { $0.isEmpty ? nil : "\(baseKind):\($0)" } ?? agentKind
-    let resolvedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+    var providerID = agentInstanceID.flatMap { $0.isEmpty ? nil : "\(baseKind):\($0)" } ?? agentKind
+    if baseKind == "grok" {
+      if providerSessionID?.hasPrefix("sdk:") == true || runtimeVariant == "sdk" {
+        providerID = "cursor" + providerID.dropFirst("grok".count)
+      } else if providerID.hasPrefix("grok:") {
+        let distro = (environment?.kind == "wsl" ? environment?.distro : nil) ?? location?.distro
+        if let distro, !distro.isEmpty {
+          let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+          if let encoded = distro.addingPercentEncoding(withAllowedCharacters: allowed) {
+            providerID += "@wsl:\(encoded)"
+          }
+        } else if location?.kind == .windows {
+          providerID += "@native"
+        }
+      }
+    }
+    let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedLabel: String? = trimmedLabel.flatMap { $0.isEmpty ? nil : $0 }
     return RichChatProviderUsagePresentation(
       providerID: providerID,
-      label: resolvedLabel.flatMap { $0.isEmpty ? nil : $0 } ?? baseKind.capitalized,
-      snapshot: snapshots.first { $0.providerId == providerID },
+      label: providerID.hasPrefix("cursor") && baseKind == "grok"
+        ? SettingsUsagePresentation.providerLabel(providerID)
+        : resolvedLabel ?? SettingsUsagePresentation.providerLabel(providerID),
+      snapshot: snapshots.first { $0.providerId == providerID && $0.status != .unsupported },
       ringLayout: usage?.ringLayouts?[providerID]
     )
   }

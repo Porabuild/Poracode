@@ -1,3 +1,4 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { startTransition, useDeferredValue, useEffect, useState, type ReactNode } from "react";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
@@ -10,7 +11,10 @@ import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { refreshAndMergeProviderUsage } from "@/renderer/components/providers/refreshProviderUsageSnapshot";
 import {
   resolveDisplayedProviders,
+  usageProviderTrackingIds,
   usageProvidersForAgentInstances,
+  groupUsageProviders,
+  usageRuntimeLabel,
 } from "@/renderer/components/providers/usageProviders";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
@@ -110,14 +114,19 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
   const setUsageSetting = useSharedSettings((s) => s.setUsageSetting);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const allProviders = usageProvidersForAgentInstances(agentInstances);
+  const usageInventory = useLocalUsageAccountInventory();
+  const allProviders = usageProvidersForAgentInstances(agentInstances, usageInventory);
   const disabledSet = new Set(disabledProviders);
   const trackedProviders = resolveDisplayedProviders(
     providerOrder,
     disabledProviders,
     agentInstances,
+    usageInventory,
   );
-  const untrackedProviders = allProviders.filter((p) => disabledSet.has(p.id));
+  const trackedGroups = groupUsageProviders(trackedProviders);
+  const untrackedProviders = allProviders.filter((p) =>
+    usageProviderTrackingIds(p.id).some((id) => disabledSet.has(id)),
+  );
   const [moreExpanded, setMoreExpanded] = useState(() => trackedProviders.length === 0);
   const [untrackedSearch, setUntrackedSearch] = useState("");
   const deferredSearch = useDeferredValue(untrackedSearch);
@@ -262,7 +271,7 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
                 <Trans>Tracked providers</Trans>
               </h3>
               <span className="rounded-full bg-foreground/10 px-1.5 py-0.5 text-[11px] leading-none tabular-nums text-muted">
-                {trackedProviders.length}
+                {trackedGroups.length}
               </span>
             </div>
             <p className="text-xs text-muted">
@@ -281,9 +290,22 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
             </ContentSurface>
           ) : (
             <div className="space-y-2">
-              {trackedProviders.map((p) => (
-                <UsageProviderRow key={p.id} id={p.id} label={p.label} />
-              ))}
+              {trackedGroups.map((group) =>
+                group.runtimes.length === 1 && group.runtimes[0]?.id === group.id ? (
+                  <UsageProviderRow key={group.id} id={group.id} label={group.label} />
+                ) : (
+                  <section key={group.id} aria-label={group.label} className="space-y-1.5">
+                    <h4 className="px-1 text-xs font-medium text-foreground">{group.label}</h4>
+                    {group.runtimes.map((runtime) => (
+                      <UsageProviderRow
+                        key={runtime.id}
+                        id={runtime.id}
+                        label={usageRuntimeLabel(runtime.id)}
+                      />
+                    ))}
+                  </section>
+                ),
+              )}
             </div>
           )}
 
@@ -363,7 +385,10 @@ function CurrentHostUsageSettings(props: { selector: ReactNode; hostLabel?: stri
                               isSelected={false}
                               onChange={(selected) => {
                                 if (!selected) return;
-                                const next = disabledProviders.filter((x) => x !== p.id);
+                                const trackingIds = usageProviderTrackingIds(p.id);
+                                const next = disabledProviders.filter(
+                                  (id) => !trackingIds.includes(id),
+                                );
                                 startTransition(() => {
                                   setUsageSetting("disabledProviders", next);
                                 });

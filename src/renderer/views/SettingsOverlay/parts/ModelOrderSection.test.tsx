@@ -243,7 +243,7 @@ vi.mock("@/renderer/components/providers/ProviderIcon", () => ({
 }));
 
 import { registerCombinedRuntimeUpdates } from "@/renderer/components/providers/providerComposer";
-import "@/renderer/components/providers/cursor";
+import "@/renderer/components/providers/grok";
 import { reserveCursorSdkPackage } from "@/renderer/components/providers/cursor/sdkPackageOperation";
 import { resetAcpRegistryListingCache } from "@/renderer/components/providers/useCombinedProviderRuntimeUpdates";
 import { ModelOrderSection as ModelOrderSectionView } from "./ModelOrderSection";
@@ -270,8 +270,8 @@ function makeStatus(overrides: Partial<AgentStatus> & { kind: string }): AgentSt
 function cursorWorkStatus(version = "1.4.0", installationSource = "global-inferred"): AgentStatus {
   const capabilities = agentCapabilitySchema.parse({});
   return makeStatus({
-    kind: "cursor:work",
-    label: "Cursor work",
+    kind: "grok:work",
+    label: "Grok Build Work",
     version,
     envKind: "windows",
     authState: "authenticated",
@@ -361,15 +361,15 @@ describe("ModelOrderSection provider updates", () => {
     const onOpenAgentSettings = vi.fn<(kind: string) => void>();
     render(<ModelOrderSectionView onOpenAgentSettings={onOpenAgentSettings} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Reorder Cursor work" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reorder Grok Build Work" }));
     expect(onOpenAgentSettings).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cursor work" }));
-    expect(onOpenAgentSettings).toHaveBeenCalledExactlyOnceWith("cursor:work");
+    fireEvent.click(screen.getByRole("button", { name: "Grok Build Work" }));
+    expect(onOpenAgentSettings).toHaveBeenCalledExactlyOnceWith("grok:work");
     expect(useMachineSelectionStore.getState().selectedMachineId).toBe(REMOTE_MACHINE_ID);
   });
 
-  it("offers and verifies the Cursor Work SDK update on Windows without a project", async () => {
+  it("offers and verifies the Grok Build Work SDK update on Windows without a project", async () => {
     statusesState.agentStatuses = [cursorWorkStatus()];
     bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.4.1" });
     bridge.refreshAgentStatuses.mockResolvedValue({
@@ -379,18 +379,18 @@ describe("ModelOrderSection provider updates", () => {
     });
     render(<ModelOrderSection />);
 
-    expect(await screen.findByText("Cursor SDK v1.4.0 → v1.4.1")).toBeVisible();
+    expect(await screen.findByText("Grok Build SDK v1.4.0 → v1.4.1")).toBeVisible();
     expect(bridge.getLatestAgentVersion.mock.calls).toEqual([
       [
         {
-          agentKind: "cursor:work",
+          agentKind: "grok:work",
           npmPackage: { name: "@cursor/sdk", minVersion: "1.0.38", maxExclusiveMajor: 2 },
         },
       ],
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "Update Cursor work" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build Work" }));
 
-    await screen.findByText("Cursor SDK v1.4.1");
+    await screen.findByText("Grok Build SDK v1.4.1");
     expect(runAgentInstallCommand).toHaveBeenCalledWith(
       expect.objectContaining({
         command: expect.stringContaining("npm install -g '@cursor/sdk@1.4.1'"),
@@ -398,11 +398,11 @@ describe("ModelOrderSection provider updates", () => {
       }),
     );
     expect(bridge.refreshAgentStatuses).toHaveBeenCalledWith([], {
-      agentKinds: ["cursor:work"],
+      agentKinds: ["grok:work"],
       envs: [{ kind: "native" }],
     });
     expect(bridge.updateAgentBinary).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Update Cursor work" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update Grok Build Work" })).toBeNull();
   });
 
   it("keeps offering the SDK update if the package remains on the old version", async () => {
@@ -412,12 +412,12 @@ describe("ModelOrderSection provider updates", () => {
     bridge.refreshAgentStatuses.mockResolvedValue({ windows: [status], wsl: [], fromCache: false });
     render(<ModelOrderSection />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Cursor work" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
 
     await waitFor(() =>
-      expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Cursor SDK."),
+      expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK."),
     );
-    expect(screen.getByRole("button", { name: "Update Cursor work" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Update Grok Build Work" })).toBeEnabled();
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 
@@ -429,9 +429,9 @@ describe("ModelOrderSection provider updates", () => {
     expect(release).toBeDefined();
     try {
       render(<ModelOrderSection />);
-      fireEvent.click(await screen.findByRole("button", { name: "Update Cursor work" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
       await waitFor(() =>
-        expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Cursor SDK."),
+        expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK."),
       );
       expect(runAgentInstallCommand).not.toHaveBeenCalled();
       expect(reserveCursorSdkPackage(status, "local")).toBeUndefined();
@@ -440,29 +440,25 @@ describe("ModelOrderSection provider updates", () => {
     }
   });
 
-  it("still offers the CLI update for older Cursor inventory without runtime variants", async () => {
+  it("does not offer an update to retired Cursor CLI inventory", () => {
     statusesState.agentStatuses = [
       makeStatus({ kind: "cursor", label: "Cursor", version: "2026.11.10-abcdef" }),
       cursorWorkStatus("1.4.0", "project"),
     ];
-    bridge.getLatestAgentVersion.mockResolvedValue({
-      source: "unknown",
-      version: "2026.11.13-eacade1",
-    });
     render(<ModelOrderSection />);
 
-    expect(await screen.findByText("ACP v2026.11.10-abcdef → v2026.11.13-eacade1")).toBeVisible();
-    expect(screen.getByText("Cursor SDK v1.4.0")).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Update Cursor work" })).toBeNull();
-    expect(bridge.getLatestAgentVersion.mock.calls).toEqual([[{ agentKind: "cursor" }]]);
+    expect(screen.getByText("Grok Build SDK v1.4.0")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Reorder Cursor" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Update /u })).toBeNull();
+    expect(bridge.getLatestAgentVersion).not.toHaveBeenCalled();
   });
 
-  it("updates the package shared by Cursor and Cursor Work only once during Update all", async () => {
+  it("updates the package shared by Grok Build and its Work profile only once during Update all", async () => {
     const sdk = cursorWorkStatus();
     const cursor = makeStatus({
       ...sdk,
-      kind: "cursor",
-      label: "Cursor",
+      kind: "grok",
+      label: "Grok Build",
       version: "2026.11.13-eacade1",
       runtimeVariants: {
         ...sdk.runtimeVariants,
@@ -500,11 +496,11 @@ describe("ModelOrderSection provider updates", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Update all (2)" }));
 
-    await screen.findByText("Cursor SDK v1.4.1");
+    expect(await screen.findAllByText("Grok Build SDK v1.4.1")).toHaveLength(2);
     expect(runAgentInstallCommand).toHaveBeenCalledOnce();
     expect(bridge.updateAgentBinary).not.toHaveBeenCalled();
     expect(bridge.refreshAgentStatuses).toHaveBeenCalledExactlyOnceWith([], {
-      agentKinds: expect.arrayContaining(["cursor", "cursor:work"]),
+      agentKinds: expect.arrayContaining(["grok", "grok:work"]),
       envs: [{ kind: "native" }],
     });
     expect(toastMock.danger).not.toHaveBeenCalled();
@@ -529,9 +525,9 @@ describe("ModelOrderSection provider updates", () => {
     remoteCalls.agentStatuses.mockResolvedValue({ ...statuses, wsl: [inWsl("1.4.1")] });
     render(<ModelOrderSection />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Cursor work" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
 
-    await screen.findByText("Cursor SDK v1.4.1");
+    await screen.findByText("Grok Build SDK v1.4.1");
     expect(runAgentInstallCommand).toHaveBeenCalledWith(
       expect.objectContaining({
         command: expect.stringContaining("pnpm add -g '@cursor/sdk@1.4.1'"),
@@ -547,7 +543,7 @@ describe("ModelOrderSection provider updates", () => {
     );
     expect(remoteCalls.callRemoteProcedure).toHaveBeenCalledWith("refreshAgentStatuses", {
       wslDistros: ["Ubuntu"],
-      scope: { agentKinds: ["cursor:work"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
+      scope: { agentKinds: ["grok:work"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
     });
     expect(bridge.getLatestAgentVersion).not.toHaveBeenCalled();
     expect(bridge.refreshAgentStatuses).not.toHaveBeenCalled();
@@ -951,8 +947,8 @@ describe("ModelOrderSection provider updates", () => {
     const initialWork = cursorWorkStatus();
     const initialCursor = makeStatus({
       ...initialWork,
-      kind: "cursor",
-      label: "Cursor",
+      kind: "grok",
+      label: "Grok Build",
       version: "2026.11.13-eacade1",
       runtimeVariants: {
         ...initialWork.runtimeVariants,
@@ -993,13 +989,13 @@ describe("ModelOrderSection provider updates", () => {
     });
 
     const view = render(<ModelOrderSection />);
-    fireEvent.click(await screen.findByRole("button", { name: "Update Cursor work" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build Work" }));
     await waitFor(() => expect(runAgentInstallCommand).toHaveBeenCalledOnce());
 
     // A status refresh replaces the Cursor object reference while the SDK update is in flight.
     statusesState.agentStatuses = [{ ...initialCursor }, initialWork];
     view.rerender(<ModelOrderSection />);
-    fireEvent.click(screen.getByRole("button", { name: "Update Cursor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update Grok Build" }));
     await Promise.resolve();
 
     await act(async () => completeCommand(0));

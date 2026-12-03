@@ -25,7 +25,6 @@ import { sendTerminalInput } from "../terminal/terminalInputQueue";
 import type { FollowUpBehavior } from "@/shared/settings";
 import { useThreadFollowUpQueue } from "@/renderer/state/threadFollowUpQueueStore";
 import {
-  agentStatusForPresentation,
   filterHiddenModels,
   hasSelectableReasoning,
   withModelVisible,
@@ -100,7 +99,7 @@ import { ThreadComposer, type ComposerControl } from "./ThreadComposer";
 import { isPlanModeControl } from "../providers/composerControlBuilders";
 import { ProviderSessionControls } from "../providers/providerSessionControls";
 import { useThreadInterrupt } from "./useThreadInterrupt";
-import { supportsUsableFastMode } from "./threadDraftViewHelpers";
+import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
 import { applyCrewComposerControls } from "@/renderer/components/crew/applyCrewComposerControls";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
@@ -370,7 +369,12 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
       )
     : suppliedErrorDockStates;
   const presentationAgentStatus = agentStatus
-    ? agentStatusForPresentation(agentStatus, presentationMode, thread.sessionRef)
+    ? agentWithCapabilities(
+        agentStatus,
+        presentationMode,
+        thread.config.runtimeVariant,
+        thread.sessionRef,
+      )
     : undefined;
   const effectiveAgentStatus =
     presentationAgentStatus && presentationMode === "gui"

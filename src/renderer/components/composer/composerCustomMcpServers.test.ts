@@ -5,9 +5,9 @@ import { composerCustomMcpItems } from "./composerCustomMcpServers";
 
 const mocks = vi.hoisted(() => ({
   loadAuthoritative: vi.fn<(projectId: string) => Promise<McpServer[]>>(),
-  saveProject: vi.fn<(projectId: string, servers: McpServer[]) => Promise<void>>(
-    async () => undefined,
-  ),
+  saveProject: vi.fn<
+    (projectId: string, servers: McpServer[], previous: McpServer[]) => Promise<void>
+  >(async () => undefined),
   loadUser: vi.fn<() => Promise<McpServer[]>>(),
   saveUser: vi.fn<(servers: McpServer[]) => Promise<void>>(async () => undefined),
   toastDanger: vi.fn<(message: string) => void>(),
@@ -66,10 +66,11 @@ describe("composerCustomMcpItems", () => {
     item!.onToggle!(true);
 
     await waitFor(() =>
-      expect(mocks.saveProject).toHaveBeenCalledExactlyOnceWith("p1", [
-        { ...vercel, enabled: true },
-        addedElsewhere,
-      ]),
+      expect(mocks.saveProject).toHaveBeenCalledExactlyOnceWith(
+        "p1",
+        [{ ...vercel, enabled: true }, addedElsewhere],
+        [vercel, addedElsewhere],
+      ),
     );
     expect(mocks.saveUser).not.toHaveBeenCalled();
   });
@@ -115,7 +116,7 @@ describe("composerCustomMcpItems", () => {
     item!.onToggle!(false);
 
     await waitFor(() => expect(mocks.toastDanger).toHaveBeenCalledOnce());
-    expect(mocks.saveUser).toHaveBeenCalledWith([{ ...context7, enabled: false }]);
+    expect(mocks.saveUser).toHaveBeenCalledWith([{ ...context7, enabled: false }], [context7]);
     expect(mocks.saveProject).not.toHaveBeenCalled();
   });
 

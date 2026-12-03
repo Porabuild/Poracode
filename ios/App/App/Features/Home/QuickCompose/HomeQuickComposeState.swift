@@ -53,6 +53,7 @@ final class HomeQuickComposeState {
   /// avoids reconstructing explicit false, empty or absent choices from defaults.
   var configuredConfiguration: ThreadLaunchConfiguration?
   var presentationMode = ThreadPresentationMode.gui
+  var preserveRuntimeSelectionOnModeChange = false
   var worktreeSelection = HomeComposerWorktree.branch
   var worktreeBranchName =
     "poracode/mobile-\(String(UUID().uuidString.lowercased().prefix(6)))"
@@ -136,12 +137,23 @@ final class HomeQuickComposeState {
     configuredConfiguration = launchSeed?.initialConfiguration
     restoreClientSelection()
     if launchSeed == nil, restoredSelection == nil {
-      let kind = session.projects.first(where: { $0.id == projectID })?.lastDraftConfig?.objectValue?["agentKind"]?.stringValue
-      let agent = statuses.first(where: { $0.kind == kind })
+      let saved = session.projects.first(where: { $0.id == projectID })?.lastDraftConfig?.objectValue
+      let kind = saved?["agentKind"]?.stringValue
+      let canonical = kind.map(HomeComposerCatalog.canonicalKind)
+      let agent = statuses.first(where: { $0.kind == canonical })
         ?? HomeComposerCatalog.availableAgents(from: statuses, presentationMode: .gui).first
         ?? HomeComposerCatalog.availableAgents(from: statuses, presentationMode: .terminal).first
-      if let agent, let mode = preferences.preferredPresentation(for: .init(agentKind: agent.kind, presentationMode: .gui)),
-        HomeComposerCatalog.supportsPresentation(agent, mode: mode) { presentationMode = mode }
+      let variant = saved?["runtimeVariant"]?.stringValue ?? (kind != canonical ? "sdk" : nil)
+      if let agent, agent.kind == canonical,
+        let runtime = HomeComposerCatalog.runtimes(for: agent).first(where: {
+          $0.variant == variant && variant != nil || $0.presentationMode == .terminal && variant == "cli"
+        }) {
+        presentationMode = runtime.presentationMode
+      } else if let agent,
+        let mode = preferences.preferredPresentation(for: .init(agentKind: agent.kind, presentationMode: .gui)),
+        HomeComposerCatalog.supportsPresentation(agent, mode: mode) {
+        presentationMode = mode
+      }
     }
   }
 
@@ -196,7 +208,9 @@ final class HomeQuickComposeState {
     selectedAgentKind = saved.owner.agentKind
     selectedAgentInstanceID = saved.owner.agentInstanceID
     if projectID != RemoteProject.homeScopeID, saved.worktreeMode { worktreeSelection = .worktree }
-    presentationMode = preferences.preferredPresentation(for: saved.owner) ?? saved.owner.presentationMode
+    presentationMode = saved.configuration.runtimeVariant == nil
+      ? preferences.preferredPresentation(for: saved.owner) ?? saved.owner.presentationMode
+      : saved.owner.presentationMode
   }
 
   func reconcileProjectPreferenceAuthority(worktreeMode: Bool) {
@@ -234,7 +248,9 @@ final class HomeQuickComposeState {
   }
 
   var providerSwitch: HomeProviderSwitchSource? {
-    presentationMode == .gui ? launchSeed?.providerSwitchSource : nil
+    guard presentationMode == .gui, let source = launchSeed?.providerSwitchSource,
+      selectedAgentKind != source.agentKind else { return nil }
+    return source
   }
 
   var launchThreadID: String { providerSwitch?.target.threadID ?? threadID }

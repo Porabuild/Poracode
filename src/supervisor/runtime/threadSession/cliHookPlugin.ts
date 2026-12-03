@@ -6,7 +6,7 @@ import type {
   ThreadStatus,
   ResolvedMcpServer,
 } from "@/shared/contracts";
-import { createKnownSessionRef } from "../../agents/base";
+import { adapterForLaunch, createKnownSessionRef } from "../../agents/base";
 import { hookDebugSpawn } from "../hookDebug";
 import type { ThreadOutputPipeline } from "../threadOutputPipeline";
 import type { SessionRuntime } from "../sessionTypes";
@@ -96,7 +96,10 @@ export class CliHookSessionCoordinator {
     mcpServers: readonly ResolvedMcpServer[],
   ): Promise<{ env: Record<string, string>; extraArgs: string[] }> {
     const adapter = this.ctx.options.adapters.get(agentKind);
-    const liveInputMode = adapter?.capabilities.liveInputMode ?? "terminal";
+    const liveInputMode = adapter
+      ? adapterForLaunch(adapter, { location: projectLocation, presentationMode: "terminal" })
+          .capabilities.liveInputMode
+      : "terminal";
 
     if (!this.ctx.options.resolvePluginEnvForSpawn) {
       hookDebugSpawn({

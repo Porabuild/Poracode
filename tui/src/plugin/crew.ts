@@ -13,6 +13,7 @@ import {
 } from "@/shared/crew";
 import type { Adapter } from "../adapter";
 import type { CrewState } from "../adapter/router/crewFacade";
+import { tuiModelKey } from "../adapter/router/modelRuntime";
 import { CrewSidebar } from "./crewSidebar";
 import { SlotText } from "./slotText";
 import {
@@ -20,6 +21,7 @@ import {
   NEW_CREW_MODEL_ID,
   SIDEKICK_ROLE,
   crewModelLabel,
+  matchesCrewModel,
   defaultHelperSelection,
   type CrewModelChoice,
 } from "../adapter/router/crews";
@@ -69,6 +71,7 @@ export function withModel(
   return {
     agentKind: choice.agentKind,
     model: choice.model,
+    ...(choice.runtimeVariant ? { runtimeVariant: choice.runtimeVariant } : {}),
     ...(selection.effort && choice.efforts.includes(selection.effort)
       ? { effort: selection.effort }
       : {}),
@@ -155,15 +158,19 @@ export function registerCrewUi(context: Plugin.Context, adapter: Adapter) {
     const value = await context.ui.dialog.select<string>({
       title,
       placeholder: "Search models",
-      current: `${current.agentKind}${SEPARATOR}${current.model}`,
+      current: `${current.agentKind}${SEPARATOR}${tuiModelKey(current.model, current.runtimeVariant)}`,
       options: choices.map((choice) => ({
         title: choice.label,
-        value: `${choice.agentKind}${SEPARATOR}${choice.model}`,
+        value: `${choice.agentKind}${SEPARATOR}${tuiModelKey(choice.model, choice.runtimeVariant)}`,
         category: choice.providerLabel,
       })),
     });
     if (!value) return undefined;
-    return choices.find((choice) => `${choice.agentKind}${SEPARATOR}${choice.model}` === value);
+    return choices.find(
+      (choice) =>
+        `${choice.agentKind}${SEPARATOR}${tuiModelKey(choice.model, choice.runtimeVariant)}` ===
+        value,
+    );
   };
 
   const pickEffort = async (efforts: readonly string[], current: string | undefined) => {
@@ -192,9 +199,7 @@ export function registerCrewUi(context: Plugin.Context, adapter: Adapter) {
     });
 
   const choiceFor = (choices: readonly CrewModelChoice[], selection: CrewMemberSelection) =>
-    choices.find(
-      (choice) => choice.agentKind === selection.agentKind && choice.model === selection.model,
-    );
+    choices.find((choice) => matchesCrewModel(choice, selection));
 
   const leadMenu = async (sessionID: string, state: CrewState, lead: CrewMemberSelection) => {
     const current = choiceFor(state.leadChoices, lead);
@@ -459,7 +464,7 @@ export function registerCrewUi(context: Plugin.Context, adapter: Adapter) {
         if (await done(await adapter.updateCrew(sessionID, null))) {
           const removed = context.ui.model.set({
             providerID: lead.agentKind,
-            modelID: lead.model,
+            modelID: tuiModelKey(lead.model, lead.runtimeVariant),
             ...(lead.effort ? { variant: lead.effort } : {}),
           });
           if (!removed) {

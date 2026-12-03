@@ -27,6 +27,37 @@ import {
 import type { CrewMemberSelection } from "@/shared/crew";
 import type { ProviderModelSelectionIntent } from "@/renderer/components/common/ProviderModelMenu/parts/types";
 
+function crewRuntimeProviders(
+  status: AgentStatus,
+  settings: HelperVisibilitySettings,
+): ProviderModelMenuProvider[] {
+  return Object.entries(status.runtimeVariants ?? {}).flatMap(([runtimeVariant, variant]) => {
+    if (
+      variant.presentationMode !== "gui" ||
+      !variant.installed ||
+      variant.authState !== "authenticated"
+    )
+      return [];
+    const capabilities = filterCrossagentCapabilities(
+      status.kind,
+      "structured",
+      projectProviderComposerCapabilities(status.kind, variant.capabilities),
+      settings,
+    );
+    return capabilities.models.length
+      ? [
+          {
+            ...statusToMenuProvider(status),
+            presentationMode: "gui" as const,
+            runtimeVariant,
+            groupedRuntimeLabel: runtimeVariant.toUpperCase(),
+            capabilities,
+          },
+        ]
+      : [];
+  });
+}
+
 type HelperVisibilitySettings = Pick<
   SharedSettings,
   "disabledAgents" | "hiddenModels" | "crossagentPausedProviders" | "crossagentHiddenModels"
@@ -49,6 +80,7 @@ export interface CrewHelperOptions {
     agentKind: string,
     model: string,
     selectionIntent?: ProviderModelSelectionIntent,
+    runtimeVariant?: string,
   ) => CrewMemberSelection | undefined;
   /**
    * A new helper's model: the cheapest tier available, never the lead's exact
@@ -79,12 +111,16 @@ export function buildCrewHelperOptions(input: {
       if (
         !status ||
         !status.installed ||
-        status.authState !== "authenticated" ||
+        (!status.runtimeVariants && status.authState !== "authenticated") ||
         !isCrossagentProviderEnabled(entry.kind, input.settings)
       ) {
         continue;
       }
       const execution: CrossagentExecution = entry.execution;
+      if (execution === "structured" && status.runtimeVariants) {
+        providers.push(...crewRuntimeProviders(status, input.settings));
+        continue;
+      }
       const presented = presentedCrossagentCapabilities(execution, status.capabilities);
       const projected = projectProviderComposerCapabilities(entry.kind, presented);
       const filtered = filterCrossagentCapabilities(
@@ -107,7 +143,7 @@ export function buildCrewHelperOptions(input: {
     for (const status of input.statuses) {
       if (
         !status.installed ||
-        status.authState !== "authenticated" ||
+        (!status.runtimeVariants && status.authState !== "authenticated") ||
         !isCrossagentProviderEnabled(status.kind, input.settings)
       ) {
         continue;
@@ -117,6 +153,10 @@ export function buildCrewHelperOptions(input: {
       // different model catalog on their structured runtime than on the CLI
       // surface (`Nemotron` versus encoded `Ultrafast` ids for Devin).
       const execution = helperExecutionForCapabilities(status.capabilities);
+      if (execution === "structured" && status.runtimeVariants) {
+        providers.push(...crewRuntimeProviders(status, input.settings));
+        continue;
+      }
       const presented = presentedCrossagentCapabilities(execution, status.capabilities);
       const projected = projectProviderComposerCapabilities(status.kind, presented);
       const filtered = filterCrossagentCapabilities(
@@ -146,16 +186,37 @@ export function buildCrewHelperOptions(input: {
     agentKind: string,
     model: string,
     selectionIntent: ProviderModelSelectionIntent = "exact",
+    runtimeVariant?: string,
   ): CrewMemberSelection | undefined => {
-    const provider = providers.find((candidate) => candidate.kind === agentKind);
+    const provider = providers.find(
+      (candidate) =>
+        candidate.kind === agentKind &&
+        (!runtimeVariant || candidate.runtimeVariant === runtimeVariant),
+    );
     if (!provider) return undefined;
-    return initialCrewMemberSelection(provider.capabilities, agentKind, model, selectionIntent);
+    const selection = initialCrewMemberSelection(
+      provider.capabilities,
+      agentKind,
+      model,
+      selectionIntent,
+    );
+    return (
+      selection && {
+        ...selection,
+        ...(provider.runtimeVariant ? { runtimeVariant: provider.runtimeVariant } : {}),
+      }
+    );
   };
   const modelLabelOf = (selection: CrewMemberSelection) =>
     crewModelLabelOf(input.labelStatuses ?? input.statuses, selection);
   const defaultSelectionFor = (lead: HelperModelLead): CrewMemberSelection | undefined => {
     const preferRanked = localRouting !== undefined;
-    const candidates =
+    const candidates: Array<{
+      agentKind: string;
+      model: string;
+      label: string;
+      runtimeVariant?: string | undefined;
+    }> =
       preferRanked && ranked.length > 0
         ? ranked.map((entry) => ({
             agentKind: entry.provider,
@@ -167,10 +228,13 @@ export function buildCrewHelperOptions(input: {
               agentKind: provider.kind,
               model: model.id,
               label: model.label,
+              runtimeVariant: provider.runtimeVariant,
             })),
           );
     const pick = pickCheaperHelperModel(candidates, lead);
-    return pick ? selectionFor(pick.agentKind, pick.model) : undefined;
+    return pick
+      ? selectionFor(pick.agentKind, pick.model, undefined, pick.runtimeVariant)
+      : undefined;
   };
 
   return { providers, ranked, modelLabelOf, selectionFor, defaultSelectionFor };

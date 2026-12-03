@@ -176,7 +176,7 @@ describe("persisted agent status cache", () => {
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
-        version: 83,
+        version: 84,
         state: {
           agentStatuses: [status],
           wslAgentStatuses: [],
@@ -515,7 +515,7 @@ describe("persisted agent status cache", () => {
   });
 
   it("loads a pre-upgrade snapshot with catalogs and rewrites it without them", async () => {
-    // v80 snapshots written before catalogs were stripped must still load.
+    // A previous writer can still have persisted its full slash command catalog.
     const catalog = [{ id: "review", label: "Review", description: "x".repeat(2000) }];
     const legacy = makeStatus({
       kind: "claude",
@@ -536,15 +536,15 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [legacy],
-      windowsLoaded: true,
-      wslLoaded: true,
+      windowsLoaded: false,
+      wslLoaded: false,
       hasCompletedDiscovery: true,
     });
     useAgentStatusesStore.getState().setAgentStatuses([legacy]);
     const stored = localStorage.getItem("poracode-agent-statuses-v1")!;
     expect(stored.length).toBeLessThan(legacySnapshot.length);
     expect(stored).not.toContain("slashCommands");
-    expect(JSON.parse(stored).version).toBe(83);
+    expect(JSON.parse(stored).version).toBe(84);
     expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("Claude Code");
   });
 
@@ -613,7 +613,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(83);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -648,7 +648,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(83);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
     expect(useAgentStatusesStore.getState().agentStatuses.map((status) => status.kind)).toEqual([
       "opencode",
     ]);
@@ -702,7 +702,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(83);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -753,7 +753,7 @@ describe("persisted agent status cache", () => {
         version,
       );
 
-      expect(options.version).toBe(83);
+      expect(options.version).toBe(84);
       expect(migrated).toMatchObject({
         agentStatuses: [],
         wslAgentStatuses: [],
@@ -827,7 +827,7 @@ describe("persisted agent status cache", () => {
       },
       30,
     );
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -848,7 +848,7 @@ describe("persisted agent status cache", () => {
       },
       29,
     );
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -880,7 +880,7 @@ describe("persisted agent status cache", () => {
       },
       30,
     );
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -905,7 +905,7 @@ describe("persisted agent status cache", () => {
       },
       21,
     );
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -949,7 +949,7 @@ describe("persisted agent status cache", () => {
       19,
     );
 
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -989,7 +989,7 @@ describe("persisted agent status cache", () => {
       32,
     );
 
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1009,7 +1009,7 @@ describe("persisted agent status cache", () => {
       },
       34,
     );
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1024,7 +1024,7 @@ describe("persisted agent status cache", () => {
     // flat composite rows and the legacy composite Fast declaration must not
     // hydrate as current.
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     const stale = makeStatus({
       kind: "example",
       label: "Example",
@@ -1128,7 +1128,7 @@ describe("persisted agent status cache", () => {
       33,
     );
 
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1158,7 +1158,7 @@ describe("persisted agent status cache", () => {
       17,
     );
 
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(migrated).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1169,7 +1169,7 @@ describe("persisted agent status cache", () => {
 
   it("invalidates v15 statuses cached before Command Code's live-only model discovery", async () => {
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     const staleCommandCode = makeStatus({
       kind: "commandcode",
       label: "Command Code",
@@ -1201,7 +1201,7 @@ describe("persisted agent status cache", () => {
 
   it("invalidates v10 statuses whose terminal auth methods lack baseSpawnEnv-derived env", async () => {
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     const staleLogin = makeStatus({
       kind: "antigravity",
       label: "Antigravity",
@@ -1228,7 +1228,7 @@ describe("persisted agent status cache", () => {
 
   it("invalidates v14 statuses that grouped Cursor Grok under Other models", async () => {
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     const staleCursor = makeStatus({
       kind: "cursor",
       label: "Cursor",
@@ -1261,7 +1261,7 @@ describe("persisted agent status cache", () => {
 
   it("invalidates v8 statuses cached before successful ACP sessions established auth", async () => {
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     const staleAcp = makeStatus({
       kind: "acp-generic:example",
       label: "Example ACP",
@@ -1288,7 +1288,7 @@ describe("persisted agent status cache", () => {
 
   it("invalidates v6 statuses produced without the Grok login-shell environment", async () => {
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(options.migrate).toBeTypeOf("function");
 
     const grok = makeStatus({
@@ -1333,7 +1333,7 @@ it("invalidates v20 ACP labels in both persisted environments", async () => {
     },
     20,
   );
-  expect(options.version).toBe(83);
+  expect(options.version).toBe(84);
   expect(migrated).toMatchObject({
     agentStatuses: [],
     wslAgentStatuses: [],
@@ -1921,7 +1921,7 @@ it("invalidates v25 model catalogs in both persisted environments", async () => 
     },
     25,
   );
-  expect(options.version).toBe(83);
+  expect(options.version).toBe(84);
   expect(migrated).toMatchObject({
     agentStatuses: [],
     wslAgentStatuses: [],
@@ -1960,7 +1960,7 @@ it.each([29, 32, 33, 44, 51, 52, 53, 54, 55, 60, 61, 62])(
       wslLoaded: true,
       unrelatedPersistedField: { savedChoice: "preserved" },
     };
-    expect(options.version).toBe(83);
+    expect(options.version).toBe(84);
     expect(await options.migrate!(previous, version)).toEqual({
       ...previous,
       hasCompletedDiscovery: true,
@@ -2166,7 +2166,7 @@ it("refreshes v80 antigravity statuses in native and WSL caches while keeping ot
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(83);
+  expect(options.version).toBe(84);
   expect(await options.migrate!(previous, 80)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -2201,7 +2201,7 @@ it("refreshes v81 antigravity statuses and drops retired acp-generic:antigravity
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(83);
+  expect(options.version).toBe(84);
   expect(await options.migrate!(previous, 81)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
@@ -2236,12 +2236,29 @@ it("refreshes v82 antigravity statuses on v83 migration while keeping other prov
     windowsLoaded: true,
     wslLoaded: true,
   };
-  expect(options.version).toBe(83);
+  expect(options.version).toBe(84);
   expect(await options.migrate!(previous, 82)).toMatchObject({
     hasCompletedDiscovery: true,
     agentStatuses: [unaffected],
     wslAgentStatuses: [{ ...unaffected, envKind: "wsl", envDistro: "Ubuntu" }],
     windowsLoaded: false,
     wslLoaded: false,
+  });
+});
+
+it("re-probes both Grok Build integrations and SDK profiles when upgrading from v83", async () => {
+  const unrelated = makeStatus({ kind: "unchanged", label: "Unchanged" });
+  const legacy = [
+    makeStatus({ kind: "grok", label: "Grok Build" }),
+    makeStatus({ kind: "cursor", label: "Cursor" }),
+    makeStatus({ kind: "cursor:work", label: "Cursor Work" }),
+  ];
+  const migrate = useAgentStatusesStore.persist.getOptions().migrate!;
+  expect(
+    await migrate({ agentStatuses: [...legacy, unrelated], wslAgentStatuses: legacy }, 83),
+  ).toMatchObject({
+    agentStatuses: [unrelated],
+    wslAgentStatuses: [],
+    hasCompletedDiscovery: true,
   });
 });

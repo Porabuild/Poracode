@@ -8,6 +8,7 @@ import {
   REMOTE_VIEWER_SCOPES,
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+  REMOTE_RUNTIME_PROCEDURE_PATH,
 } from "@/shared/remote";
 import {
   RemoteAccessServer,
@@ -214,7 +215,8 @@ function splitBearerRoutes() {
 // Duo creation adds one more operator-only route; viewers must not create devices.
 // Memory catalog management and sync both require operator scope.
 // Agent profile commands are operator-only; the profiles read is session:read.
-const EXPECTED_MUTATING_ROUTE_COUNT = 65;
+// Runtime-specific thread starts and commands both require session:operate.
+const EXPECTED_MUTATING_ROUTE_COUNT = 67;
 // 21 pre-B4 + the three additive B4 read routes (project-list,
 // catalog-membership, thread-turns) + B1 thread-runtime-gap + the experiment
 // state read, plus file-media mint/release/renew (owned read grants only), all
@@ -251,8 +253,7 @@ describe("RemoteAccessServer scope presets (Gate 6 item 4.3)", () => {
     expectExactBearerPartition();
 
     // Enumerated from the live registry the server dispatches on, so a route
-    // that later gains a mutating scope joins this matrix automatically — the
-    // count is derived, not pinned.
+    // that later gains a mutating scope joins this matrix automatically.
     const { mutatingRoutes, viewerReadableRoutes, procedureDefinedRoutes } = splitBearerRoutes();
     expect(mutatingRoutes.length).toBe(EXPECTED_MUTATING_ROUTE_COUNT);
 
@@ -337,6 +338,21 @@ describe("RemoteAccessServer scope presets (Gate 6 item 4.3)", () => {
     const denied = await call("gitStage", { projectId: "project-1", path: "a", content: "x" });
     expect(denied.status).toBe(403);
     expect(await errorCode(denied)).toBe("missing_scope");
+
+    const runtimeStart = await fetch(new URL(REMOTE_RUNTIME_PROCEDURE_PATH, info.httpBaseUrl), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${viewer}`,
+        "content-type": "application/json",
+        [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+      },
+      body: JSON.stringify({
+        procedure: "startThread",
+        payload: { config: { runtimeVariant: "sdk" } },
+      }),
+    });
+    expect(runtimeStart.status).toBe(403);
+    expect(await errorCode(runtimeStart)).toBe("missing_scope");
 
     // …while a read procedure passes the scope gate (its payload validation
     // may still reject the placeholder — that is not a scope denial).

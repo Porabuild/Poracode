@@ -60,7 +60,11 @@ export async function prepareHandoffContext(
   const sourceMode =
     source.presentationMode ?? sourceAgent?.capabilities.presentationMode ?? "terminal";
   const inPlace = input.intent === "switch" && continuesInPlace(sourceMode, presentationMode);
-  const config = inPlace ? retainThreadToolOverrides(input.config, source.config) : input.config;
+  const previousConfig =
+    agentKind === source.agentKind
+      ? source.config
+      : { ...source.config, runtimeVariant: undefined };
+  const config = inPlace ? retainThreadToolOverrides(input.config, previousConfig) : input.config;
   const snapshot =
     ctx.options.resolveMcpLaunchSnapshot?.(project.id, config.mcpServerOverrides) ??
     emptyMcpLaunchSnapshot();

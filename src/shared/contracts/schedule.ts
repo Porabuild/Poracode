@@ -2,6 +2,7 @@ import { SCHEDULE_TIME_ZONES, SCHEDULE_TIME_ZONE_OFFSET } from "../scheduleTimeZ
 import { z } from "zod";
 import { modelSelectionSchema } from "../selectionBinding.schemas.ts";
 import { agentKindSchema, projectLocationSchema } from "./common";
+import { threadConfigSchema } from "./config";
 
 const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u);
 const NUMERIC_CRON_FIELD = /^[\d*,/-]+$/u;
@@ -121,6 +122,8 @@ export type ScheduledTaskRunStatus = z.infer<typeof scheduledTaskRunStatusSchema
  */
 export const scheduledTaskConfigSchema = modelSelectionSchema.extend({
   model: z.string().min(1),
+  // Schema 81 writes this into legacy automation selections. Older rows may omit it.
+  runtimeVariant: threadConfigSchema.shape.runtimeVariant,
 });
 export type ScheduledTaskConfig = z.infer<typeof scheduledTaskConfigSchema>;
 

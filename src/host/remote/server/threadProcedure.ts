@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import {
   REMOTE_PROCEDURE_SPECS,
   isRemoteProcedure,
+  isThreadRuntimeLaunchProcedure,
   remoteGitCallPayloadSchema,
 } from "@/shared/remote";
 import type { IpcProcedurePayload, SupervisorProcedureName } from "@/shared/ipc";
@@ -10,9 +11,11 @@ import type { GitProjectSnapshotResult, GitWorktreeListResult } from "@/shared/c
 import {
   dbBeginWorktreeObservation,
   dbFindProjectByLocation,
+  dbGetThread,
   dbReconcileProjectWorktrees,
 } from "@/host/db";
 import { ipcProcedureMap, parseRemoteProcedureResultValue } from "@/shared/ipc";
+import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
 import { FILE_SAVE_CONFLICT_MESSAGE } from "@/shared/fileSaveErrors";
 import { RemoteHttpError } from "../auth";
 import { assertRemoteGitMutationExperimentSafe } from "../experimentOwnership";
@@ -23,6 +26,10 @@ import { runRemoteCommand } from "./remoteCommandIdempotency";
 import { authorizeProjectProcedurePayload } from "./projectProcedureAuthorization";
 import { isProjectWatchProcedure, runProjectWatchProcedure } from "./projectWatchProcedure";
 import { requireCurrentRemoteProtocolVersion } from "./writerProtocolAdmission";
+import {
+  assertOwnedThreadReopenRuntime,
+  requireThreadRuntimeSelectionRoute,
+} from "./threadRuntimeSelectionAdmission";
 import { beginHostThreadActivityTouch } from "./touchThreadActivity";
 import {
   applyRemoteThreadSwitch,
@@ -40,6 +47,7 @@ import {
 export async function runRemoteProcedure(
   ctx: RemoteServerContext,
   req: IncomingMessage,
+  versionedRoute = false,
 ): Promise<unknown> {
   // Reject unauthenticated callers BEFORE reading/parsing the body or revealing
   // whether a procedure is allowlisted. Otherwise an unauthenticated request can
@@ -66,6 +74,10 @@ export async function runRemoteProcedure(
   // (old) clients.
   if (REMOTE_PROCEDURE_SPECS[procedure].scope !== "session:read") {
     requireCurrentRemoteProtocolVersion(req);
+  }
+  const isRuntimeLaunch = isThreadRuntimeLaunchProcedure(procedure);
+  if (isRuntimeLaunch || versionedRoute) {
+    requireThreadRuntimeSelectionRoute(isRuntimeLaunch ? payload : undefined, versionedRoute);
   }
   // Deep-review fix (S7 coverage): the procedure passthrough is the remote
   // surface's most powerful route (pushes, PR merges, project/file writes,
@@ -99,6 +111,13 @@ export async function runRemoteProcedure(
     name,
     ipcProcedureMap[name].payloadSchema.parse(payload) as IpcProcedurePayload<typeof name>,
   );
+  if (versionedRoute && name === "ensureThreadRunning") {
+    const requested = parsedPayload as IpcProcedurePayload<"ensureThreadRunning">;
+    assertOwnedThreadReopenRuntime(
+      requested,
+      requested.threadId ? dbGetThread(requested.threadId) : undefined,
+    );
+  }
   assertRemoteGitMutationExperimentSafe(procedure, parsedPayload);
   authorizeProjectProcedurePayload(procedure, parsedPayload, () =>
     ctx.security.requireBearerSession(req, []).session.scopes.includes("projects:manage"),
@@ -137,14 +156,31 @@ export async function runRemoteProcedure(
     if (name === "startThread") {
       // `name === "startThread"` already selected the start payload schema, so
       // the validated union narrows to the start payload here.
-      const startPayload = parsedPayload as IpcProcedurePayload<"startThread">;
+      const requested = parsedPayload as IpcProcedurePayload<"startThread">;
+      const saved = requested.threadId ? dbGetThread(requested.threadId) : undefined;
+      const {
+        selection: startPayload,
+        refusal,
+        ownerChanged,
+      } = resolveProviderRuntimeStart(
+        requested,
+        saved ?? undefined,
+        requested.providerSwitch !== undefined,
+      );
+      if (refusal) {
+        throw new RemoteHttpError(
+          "unsupported_runtime_selection",
+          refusal,
+          ownerChanged ? 409 : 400,
+        );
+      }
       const principalId = ctx.security.requireBearerSession(req, []).session.sessionId;
       try {
         raw = await runRemoteCommand({
           commandId: remoteCommandId(req),
           route: `procedure:${name}`,
           principalId,
-          requestPayload: startPayload,
+          requestPayload: requested,
           // A plain start has no effect before supervisor admission. A switch
           // retargets the durable row first, so a later refusal is uncertain.
           ...(startPayload.providerSwitch

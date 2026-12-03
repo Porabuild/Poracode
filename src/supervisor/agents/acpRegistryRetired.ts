@@ -1,5 +1,6 @@
 // Explicit registration only. Provider-owned retired ACP registry declarations
 // stay in provider folders; shared registry code queries this module generically.
+import { cursorRetiredAcpRegistryEntry } from "./cursor/retiredAcpRegistry";
 import { antigravityRetiredAcpRegistryEntry } from "./antigravity/retiredAcpRegistry";
 
 export interface RetiredAcpRegistryEntry {
@@ -7,7 +8,10 @@ export interface RetiredAcpRegistryEntry {
   readonly reason: string;
 }
 
-const retiredEntries: readonly RetiredAcpRegistryEntry[] = [antigravityRetiredAcpRegistryEntry];
+const retiredEntries: readonly RetiredAcpRegistryEntry[] = [
+  antigravityRetiredAcpRegistryEntry,
+  cursorRetiredAcpRegistryEntry,
+];
 
 export const RETIRED_ACP_REGISTRY_IDS: ReadonlySet<string> = new Set(
   retiredEntries.map((entry) => entry.id),

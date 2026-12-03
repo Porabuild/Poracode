@@ -1,5 +1,6 @@
 package com.poracode.app.ui.thread
 
+import com.poracode.app.transport.threads.THREAD_RUNTIME_SELECTION_UNSUPPORTED
 import androidx.annotation.StringRes
 import com.poracode.app.R
 import com.poracode.app.model.ProjectLocation
@@ -27,7 +28,9 @@ internal object ThreadLifecycleUiLogic {
         threadId = thread.id,
         projectLocation = projectLocation,
         agentKind = thread.agentKind,
-        config = thread.config,
+        config = if (thread.config.runtimeVariant == null && thread.agentKind.substringBefore(':') == "grok" &&
+            thread.sessionRef?.providerSessionId?.startsWith("sdk:") == true
+        ) thread.config.copy(runtimeVariant = "sdk") else thread.config,
         initialSize = initialSize,
         commandId = commandId,
         prompt = prompt,
@@ -36,12 +39,15 @@ internal object ThreadLifecycleUiLogic {
     )
 
     @StringRes
-    fun failureMessage(failure: ThreadOperationFailure): Int =
-        if (failure is ThreadOperationFailure.Remote && failure.requestMayHaveCommitted) {
+    fun failureMessage(failure: ThreadOperationFailure): Int = when {
+        runtimeSelectionUnsupported(failure) -> R.string.thread_lifecycle_runtime_unsupported
+        failure is ThreadOperationFailure.Remote && failure.requestMayHaveCommitted ->
             R.string.thread_lifecycle_failure_ambiguous
-        } else {
-            R.string.thread_lifecycle_failure_generic
-        }
+        else -> R.string.thread_lifecycle_failure_generic
+    }
+
+    fun runtimeSelectionUnsupported(failure: ThreadOperationFailure?): Boolean =
+        failure is ThreadOperationFailure.Remote && failure.code == THREAD_RUNTIME_SELECTION_UNSUPPORTED
 
     private fun String?.toPresentationMode(): ThreadPresentationMode? = when (this) {
         "terminal" -> ThreadPresentationMode.Terminal

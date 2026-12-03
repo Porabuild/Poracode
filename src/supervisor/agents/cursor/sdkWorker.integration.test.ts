@@ -6,6 +6,72 @@ import type { CursorSdkWorkerEvent } from "./sdkWorkerProtocol";
 import { createCursorSdkWorkerHarness } from "./sdkWorkerTestHarness";
 
 describe("Cursor SDK worker integration", () => {
+  it("verifies the package without calling account or model APIs even with an ambient key", async () => {
+    const harness = await createCursorSdkWorkerHarness(`
+      if (process.env.CURSOR_API_KEY || process.env.GROK_BUILD_API_KEY) {
+        throw new Error("ambient account inherited");
+      }
+      export const Cursor = {
+        models: { async list() { throw new Error("account API invoked"); } },
+        async me() { throw new Error("account API invoked"); },
+      };
+      export const Agent = {
+        create() {}, resume() {}, messages: { list() {} },
+      };
+    `);
+    try {
+      await expect(harness.client.probe(undefined, true)).resolves.toMatchObject({
+        models: [],
+        source: "explicit-entry",
+      });
+      await expect(harness.client.probe()).rejects.toThrow("account API invoked");
+    } finally {
+      await harness.client.dispose();
+    }
+  });
+
+  it.each([
+    { alias: "CURSOR_API_KEY", resume: false },
+    { alias: "GROK_BUILD_API_KEY", resume: true },
+  ])(
+    "uses the worker's $alias for the catalog and session when no key crosses RPC",
+    async ({ alias, resume }) => {
+      const targetKey = "fixture-wsl-sdk-key";
+      const harness = await createCursorSdkWorkerHarness(
+        `
+      function check({ apiKey } = {}) {
+        if (apiKey !== ${JSON.stringify(targetKey)}) throw new Error("worker credential mismatch");
+      }
+      export const Cursor = { models: {
+        async list(options) { check(options); return [{ id: "worker-model", displayName: "Worker Model" }]; },
+      } };
+      export const Agent = {
+        async create(options) { check(options); return { agentId: "created-agent" }; },
+        async resume(agentId, options) { check(options); return { agentId }; },
+        messages: { async list() { return []; } },
+      };
+    `,
+        {
+          workerEnv: {
+            CURSOR_API_KEY: undefined,
+            GROK_BUILD_API_KEY: undefined,
+            [alias]: targetKey,
+          },
+        },
+      );
+      const catalog = await harness.client.probe();
+      const initialized = await harness.client.initialize({
+        ...(resume ? { resumeAgentId: "saved-agent" } : {}),
+        createOptions: { local: { cwd: harness.directory } },
+      });
+
+      expect(catalog.models).toEqual([{ id: "worker-model", displayName: "Worker Model" }]);
+      expect(initialized.agentId).toBe(resume ? "saved-agent" : "created-agent");
+      expect(JSON.stringify({ catalog, initialized })).not.toContain(targetKey);
+      await harness.client.dispose();
+    },
+  );
+
   it("probes, creates, streams deltas/messages/results, and exposes stored messages", async () => {
     const harness = await createHarness();
     const probe = await harness.client.probe("probe-key");
@@ -470,7 +536,7 @@ describe("Cursor SDK worker integration", () => {
         result: expect.objectContaining({
           status: "error",
           error: {
-            message: "Cursor rejected the configured SDK API key.",
+            message: "Grok Build rejected the configured SDK API key.",
             code: "auth_invalid",
           },
         }),
@@ -507,7 +573,7 @@ describe("Cursor SDK worker integration", () => {
       .catch((reason: unknown) => reason);
     expect(authError).toMatchObject({
       code: "auth_invalid",
-      message: "Cursor rejected the configured SDK API key.",
+      message: "Grok Build rejected the configured SDK API key.",
     });
     await authHarness.client.dispose();
   });
@@ -519,7 +585,7 @@ describe("Cursor SDK worker integration", () => {
     expect(error).toBeInstanceOf(CursorSdkWorkerRpcError);
     expect(error).toMatchObject({
       code: "auth_invalid",
-      message: "Cursor rejected the configured SDK API key.",
+      message: "Grok Build rejected the configured SDK API key.",
     });
     await harness.client.dispose();
   });

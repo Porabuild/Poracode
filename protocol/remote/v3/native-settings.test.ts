@@ -92,6 +92,7 @@ describe("native settings fixture", () => {
       collapsedProviders: ["claude"],
     });
     expect(JSON.stringify(response)).not.toContain("fixture-secret-never-surface");
+    expect(JSON.stringify(response)).not.toContain("fixture-grok-secret-never-surface");
   });
 
   it("keeps settings reads from older remote-v3 hosts valid without additive preferences", () => {

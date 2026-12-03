@@ -217,7 +217,7 @@ export async function runUpdateCommandWithFallback(
   if (!command) return buildUnsupportedResult();
 
   let fallback =
-    command.strategy === "built-in"
+    command.strategy === "built-in" && !adapter.disableBuiltInUpdateFallback
       ? resolveUpdateCommand(adapter, status, envContext, { skipBuiltIn: true, installPath })
       : undefined;
   if (
@@ -225,7 +225,12 @@ export async function runUpdateCommandWithFallback(
     [command, fallback].some((entry) => entry?.strategy === "pnpm-global")
   ) {
     const npm = getNpmPackageNameForUpdate(status.update ?? adapter.update);
-    const { version } = await getLatestVersionForAdapter(adapter);
+    const { version } = await getLatestVersionForAdapter(
+      adapter,
+      adapter.resolveLatestVersionUpdateInfo
+        ? { getStatus: () => status, ...envContext }
+        : undefined,
+    );
     if (npm && version && isVersionInWindow(version, {})) {
       // pnpm can reuse a stale latest-tag resolution even after a successful
       // install. Use the exact published version already advertised by the app.
@@ -491,8 +496,9 @@ async function fetchLatestVersionFromUrls(urls: readonly string[]): Promise<stri
 export interface LatestVersionAdapterOptions {
   /** Explicitly force or skip the Homebrew formula channel probe. */
   preferHomebrewFormula?: boolean;
-  /** Lazily read the cached native status so Homebrew installs match their bottle channel. */
-  getNativeStatus?: () => AgentStatus | undefined;
+  /** Read the selected installation so its update metadata matches its channel. */
+  getStatus?: () => AgentStatus | undefined;
+  wslDistro?: string;
   /** Supervisor base dir for resolving symlinked native install paths. */
   baseDir?: string;
 }
@@ -503,28 +509,31 @@ async function shouldUseHomebrewFormulaChannel(
 ): Promise<boolean> {
   if (!adapter.update?.brew) return false;
   if (options?.preferHomebrewFormula !== undefined) return options.preferHomebrewFormula;
-  if (!options?.getNativeStatus) return false;
+  if (!options?.getStatus) return false;
   // Built-in updaters always outrank Homebrew unless an adapter supplies a custom builder.
   if (adapter.update.builtIn && !adapter.buildUpdateCommand) return false;
 
-  const nativeStatus = options.getNativeStatus();
-  const envKind = nativeStatus?.envKind ?? (process.platform === "win32" ? "windows" : "posix");
+  const status = options.getStatus();
+  const envKind = options.wslDistro
+    ? "wsl"
+    : (status?.envKind ?? (process.platform === "win32" ? "windows" : "posix"));
   if (envKind === "windows") return false;
 
   // Fall back to resolving the binary on PATH / well-known POSIX dirs when the
   // disk status cache is cold or invalidated while the renderer shows persisted statuses.
   const executablePath =
-    nativeStatus?.executablePath ??
-    (adapter.binary
+    status?.executablePath ??
+    (!options.wslDistro && adapter.binary
       ? resolveAgentBinaryPath({ kind: "posix", path: "." }, adapter.binary)
       : undefined);
   if (!executablePath) return false;
 
   const envContext: AgentEnvContext = {
     envKind,
+    ...(options.wslDistro ? { wslDistro: options.wslDistro } : {}),
     ...(options?.baseDir ? { baseDir: options.baseDir } : {}),
   };
-  const statusForResolve: AgentStatus = nativeStatus ?? {
+  const statusForResolve: AgentStatus = status ?? {
     kind: adapter.kind,
     label: adapter.label,
     installed: true,
@@ -555,13 +564,29 @@ export async function getLatestVersionForAdapter(
   const brewFormula = (await shouldUseHomebrewFormulaChannel(adapter, options))
     ? adapter.update?.brew
     : undefined;
-  const cacheKey = brewFormula ? `${agentKind}:brew` : agentKind;
+  let update = adapter.update;
+  if (adapter.resolveLatestVersionUpdateInfo) {
+    const status = options?.getStatus?.();
+    const installPath = await resolveUpdateInstallPath(status?.executablePath, {
+      envKind: status?.envKind ?? (process.platform === "win32" ? "windows" : "posix"),
+      ...(status?.envDistro ? { wslDistro: status.envDistro } : {}),
+      ...(options?.baseDir ? { baseDir: options.baseDir } : {}),
+    });
+    update = adapter.resolveLatestVersionUpdateInfo(status, installPath) ?? update;
+  }
+  const npmName = getNpmPackageNameForUpdate(update);
+  const cacheKey = JSON.stringify([
+    agentKind,
+    brewFormula,
+    update?.latestVersionUrls,
+    update?.homebrewCask,
+    npmName,
+  ]);
   const cached = latestVersionCache.get(cacheKey);
   if (cached && Date.now() - cached.ts < LATEST_VERSION_TTL_MS) {
     return cached.result;
   }
 
-  const npmName = getNpmPackageNameForUpdate(adapter.update);
   let result: GetLatestAgentVersionResult = { source: "unknown" };
   if (brewFormula) {
     // Homebrew bottles can trail npm by hours/days. When the native install is
@@ -574,13 +599,13 @@ export async function getLatestVersionForAdapter(
       // with strict `GetLatestAgentVersionResult` schemas accept the payload.
       result = { version, source: "version-url" };
     }
-  } else if (adapter.update?.latestVersionUrls?.length) {
-    const version = await fetchLatestVersionFromUrls(adapter.update.latestVersionUrls);
+  } else if (update?.latestVersionUrls?.length) {
+    const version = await fetchLatestVersionFromUrls(update.latestVersionUrls);
     if (version) {
       result = { version, source: "version-url" };
     }
-  } else if (adapter.update?.homebrewCask) {
-    const version = await fetchHomebrewCaskLatestVersion(adapter.update.homebrewCask);
+  } else if (update?.homebrewCask) {
+    const version = await fetchHomebrewCaskLatestVersion(update.homebrewCask);
     if (version) {
       result = { version, source: "homebrew-cask" };
     }

@@ -44,6 +44,7 @@ import {
   type McpServersSink,
 } from "./mcpServersMutation";
 import { friendlyError } from "@/shared/messages";
+import { REDACTED_SECRET_VALUE } from "@/shared/secretFormat";
 import { type McpServerProbeState, useMcpServerProbes } from "./useMcpServerProbes";
 import { useMcpServerOauth } from "./useMcpServerOauth";
 
@@ -117,6 +118,18 @@ function listSink(source: McpServerSource): McpServersSink {
   return { ...source, saveServers: source.saveServers };
 }
 
+function serverDefinition(server: McpServer): string {
+  return JSON.stringify(server, (_key, value: unknown) =>
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((key) => [key, (value as Record<string, unknown>)[key]]),
+        )
+      : value,
+  );
+}
+
 export function McpServersManager(props: {
   sources: {
     user: McpServerSource;
@@ -131,6 +144,10 @@ export function McpServersManager(props: {
   builtInSettings?: Partial<Record<BuiltInMcpServerId, BuiltInSettings>>;
   managedBuiltIns?: Partial<Record<BuiltInMcpServerId, string>>;
   remoteActions?: RemoteMcpActions;
+  resolveOwnerMove?: (
+    from: string | undefined,
+    to: string | undefined,
+  ) => ((serverId: string) => Promise<void>) | undefined;
 }) {
   const { t } = useLingui();
   const [query, setQuery] = useState("");
@@ -305,26 +322,41 @@ export function McpServersManager(props: {
       ? editorDestinations.find((candidate) => candidate.id === editor.sourceDestinationId)?.source
       : undefined;
     if (moving && !source) return;
-    if (remote) {
+    if (source && editor.server) {
+      const ownerMove = remote
+        ? (serverId: string) => remote.move(source.projectId, targetSource.projectId, serverId)
+        : props.resolveOwnerMove?.(source.projectId, targetSource.projectId);
       // The move command copies the stored definition and its secrets on-host;
       // it does not take an edited definition. Keep an unsaved draft intact.
-      if (source && editor.server) {
+      if (ownerMove) {
         if (serializeMcpServersJson([server]) !== serializeMcpServersJson([editor.server])) {
           toast.danger(t`Save your edits before moving this MCP server.`);
           return;
         }
-        void remote
-          .move(source.projectId, targetSource.projectId, server.id)
-          .then(closeEditor, reportMutationError);
-      } else {
-        const disabledTools = editor.server?.disabledTools;
-        void remote
-          .upsert(targetSource.projectId, {
-            ...server,
-            ...(disabledTools ? { disabledTools } : {}),
-          })
-          .then(closeEditor, reportMutationError);
+        void ownerMove(server.id).then(closeEditor, reportMutationError);
+        return;
       }
+      if (
+        [server, editor.server].some(({ transport }) => {
+          const serialized = JSON.stringify(transport);
+          return (
+            serialized.includes(REDACTED_SECRET_VALUE) ||
+            serialized.includes(encodeURIComponent(REDACTED_SECRET_VALUE))
+          );
+        })
+      ) {
+        toast.danger(t`Provider settings changed. Reload before saving.`);
+        return;
+      }
+    }
+    if (remote) {
+      const disabledTools = editor.server?.disabledTools;
+      void remote
+        .upsert(targetSource.projectId, {
+          ...server,
+          ...(disabledTools ? { disabledTools } : {}),
+        })
+        .then(closeEditor, reportMutationError);
       return;
     }
     // Project destinations commit against their authoritative list: a source
@@ -343,23 +375,58 @@ export function McpServersManager(props: {
       const target = listSink(targetSource);
       const sourceSink = source ? listSink(source) : undefined;
       const targetServers = await readCurrentServers(target);
-      if (sourceSink) await readCurrentServers(sourceSink);
-      const sourceServerId = editor.server?.id;
-      const existingIndex = targetServers.findIndex((item) => item.id === server.id);
-      const nextTarget =
-        existingIndex === -1
-          ? [...targetServers, server]
-          : targetServers.map((item) => (item.id === server.id ? server : item));
-      await target.saveServers(nextTarget);
-      try {
-        if (sourceSink && sourceServerId !== undefined) {
-          // Re-read the source now that the destination confirmed: the
-          // preflight snapshot goes stale while a slow destination save gives
-          // other clients a window to modify the source. Remove only the moved
-          // id from the fresh read; if that read or save still fails, the
-          // source keeps its copy — a safe duplicate, never a loss.
-          await removeServerRow(sourceSink, sourceServerId);
+      const sourceServers = sourceSink ? await readCurrentServers(sourceSink) : targetServers;
+      const conflict = () => new Error(t`Provider settings changed. Reload before saving.`);
+      const name = server.name.trim().toLowerCase();
+      if (
+        targetServers.some(
+          (item) => item.id !== server.id && item.name.trim().toLowerCase() === name,
+        )
+      ) {
+        throw new Error(t`An MCP server with this name already exists.`);
+      }
+
+      const original = editor.server;
+      const sourceRow = sourceServers.find((item) => item.id === server.id);
+      const targetRow = targetServers.find((item) => item.id === server.id);
+      const disabledTools = original?.disabledTools;
+      const incoming = disabledTools ? { ...server, disabledTools } : server;
+      const moveTarget = moving ? targetRow : undefined;
+      if (moveTarget) {
+        // A redacted credential cannot establish that the copies are identical.
+        if (
+          serverDefinition(moveTarget) !== serverDefinition(incoming) ||
+          JSON.stringify(moveTarget.transport).includes(REDACTED_SECRET_VALUE)
+        ) {
+          throw conflict();
         }
+      }
+
+      // Check the row the editor opened against the current source, allowing
+      // an already completed move to be retried if the destination still matches.
+      if (original && (sourceRow || !moveTarget)) {
+        if (!sourceRow || serverDefinition(sourceRow) !== serverDefinition(original)) {
+          throw conflict();
+        }
+      }
+
+      if (!moveTarget) {
+        const nextTarget = targetRow
+          ? targetServers.map((item) => (item.id === server.id ? incoming : item))
+          : [...targetServers, incoming];
+        await target.saveServers(nextTarget, targetServers);
+      }
+      try {
+        if (!sourceSink || !sourceRow) return;
+        const current = await readCurrentServers(sourceSink);
+        const currentRow = current.find((item) => item.id === sourceRow.id);
+        if (!currentRow) return;
+        // The destination save can yield to another edit of the source row.
+        if (serverDefinition(currentRow) !== serverDefinition(sourceRow)) throw conflict();
+        await sourceSink.saveServers(
+          current.filter((item) => item.id !== sourceRow.id),
+          current,
+        );
       } finally {
         // The destination holds the server from here on: close the editor even
         // when the source removal failed (the duplicate is surfaced below).
@@ -403,7 +470,7 @@ export function McpServersManager(props: {
         names.add(name);
         return true;
       });
-      if (imported.length > 0) await sink.saveServers([...current, ...imported]);
+      if (imported.length > 0) await sink.saveServers([...current, ...imported], current);
     })().catch((error) => reportMutationError(error));
   };
 
@@ -459,14 +526,12 @@ export function McpServersManager(props: {
         <McpServerEditor
           key={editor.key}
           {...(editor.server ? { server: editor.server } : {})}
-          {...(editor.sourceDestinationId === editor.selectedDestinationId && editor.server
-            ? { previousName: editor.server.name }
-            : {})}
           existingNames={
             new Set(
               editorDestinations
                 .find((destination) => destination.id === editor.selectedDestinationId)
-                ?.source.servers.map((server) => server.name.toLowerCase()) ?? [],
+                ?.source.servers.filter((server) => server.id !== editor.server?.id)
+                .map((server) => server.name.trim().toLowerCase()) ?? [],
             )
           }
           scopeId={editor.selectedDestinationId}

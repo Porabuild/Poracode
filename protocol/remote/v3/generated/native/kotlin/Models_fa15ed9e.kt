@@ -73,7 +73,7 @@ data class WebSocketServerMessageU2DOptionU2D9U2DCursorSync_f12b1f516a(
     @SerialName("generation") val generation: String,
     @SerialName("terminalColumns") val terminalColumns: RemoteField<Long> = RemoteField.Missing,
     @SerialName("toCursor") val toCursor: Long,
-    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DVersion_7f9f5a0d72,
+    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72,
     @SerialName("watchId") val watchId: String,
 ) {
     companion object {
@@ -82,7 +82,7 @@ data class WebSocketServerMessageU2DOptionU2D9U2DCursorSync_f12b1f516a(
             RemoteFieldDescriptor("generation", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("terminalColumns", "Long", false, false, 20.0, 400.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("toCursor", "Long", true, false, 0.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("watchId", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf("terminal.cursor.output-range"))
     }

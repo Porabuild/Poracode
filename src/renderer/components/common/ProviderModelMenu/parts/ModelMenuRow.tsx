@@ -174,6 +174,7 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
       id={domId}
       role="option"
       aria-selected={isSelected}
+      aria-label={item.runtimeLabel ? `${item.label} · ${item.runtimeLabel}` : undefined}
       data-active={isActive ? "true" : undefined}
       className={`poracode-menu-item group mx-1.5 flex cursor-default items-center text-foreground ${isDragging ? "opacity-40" : ""}`}
       style={{ height: rowHeight }}

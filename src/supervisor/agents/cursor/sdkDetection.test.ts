@@ -6,8 +6,8 @@ import { MOCK_AGENTS_ENV } from "@/supervisor/agentLaunchGuard";
 import { CursorSdkWorkerRpcError } from "./sdkWorkerClient";
 import type { CursorSdkWorkerProbeResult } from "./sdkWorkerProtocol";
 import type { AgentStatus } from "@/shared/contracts";
-import { agentStatusForPresentation } from "@/shared/agentSelection";
-import { probeCursorSdkRuntime, applyCursorSdkProbe } from "./sdkDetection";
+import { agentStatusForPresentation, runtimeVariantForSession } from "@/shared/agentSelection";
+import { probeCursorSdkRuntime, probeGrokSdkRuntime, applyGrokSdkProbe } from "./sdkDetection";
 import { readCursorSdkInstallPin, recordCursorSdkInstallPin } from "./sdkInstallPin";
 
 function worker(input: {
@@ -139,7 +139,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "No external Cursor SDK package was found.",
+          message: "No external Grok Build SDK package was found.",
           code: "package_missing",
         });
       },
@@ -367,7 +367,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "The Cursor SDK requires an API key.",
+          message: "The Grok Build SDK requires an API key.",
           code: "auth_missing",
         });
       },
@@ -393,7 +393,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "No external Cursor SDK package was found.",
+          message: "No external Grok Build SDK package was found.",
           code: "package_missing",
         });
       },
@@ -484,7 +484,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "The Cursor SDK requires an API key.",
+          message: "The Grok Build SDK requires an API key.",
           code: "auth_missing",
         });
       },
@@ -502,7 +502,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "Cursor rejected the configured SDK API key.",
+          message: "Grok Build rejected the configured SDK API key.",
           code: "auth_invalid",
         });
       },
@@ -520,7 +520,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "No external Cursor SDK package was found.",
+          message: "No external Grok Build SDK package was found.",
           code: "package_missing",
         });
       },
@@ -540,7 +540,7 @@ describe("probeCursorSdkRuntime", () => {
       probe: async () => {
         throw new CursorSdkWorkerRpcError({
           name: "CursorSdkWorkerError",
-          message: "No external Cursor SDK package was found.",
+          message: "No external Grok Build SDK package was found.",
           code: "package_missing",
         });
       },
@@ -713,12 +713,14 @@ describe("probeCursorSdkRuntime", () => {
 });
 
 const cliStatus: AgentStatus = {
-  kind: "cursor",
-  label: "Cursor",
+  kind: "grok",
+  label: "Grok Build",
   installed: true,
   authState: "authenticated",
-  loginCommand: "cursor-agent login",
-  executablePath: "/usr/bin/cursor-agent",
+  loginCommand: "grok login",
+  executablePath: "/usr/bin/grok",
+  providerMetadata: { authenticatedAs: "cli@example.com" },
+  presentationAuthStates: { gui: "missing" },
   version: "2026.07.23",
   capabilities: {
     models: [{ id: "cli-model", label: "CLI Model" }],
@@ -737,254 +739,112 @@ const cliStatus: AgentStatus = {
   },
 };
 
-describe("applyCursorSdkProbe", () => {
-  it("falls back to ACP capabilities while retaining separate SDK install and auth state", () => {
-    const merged = applyCursorSdkProbe(cliStatus, {
-      installed: true,
-      authState: "missing",
-      version: "1.0.24",
-      source: "global-npm",
-      models: [{ id: "sdk-model", displayName: "SDK Model" }],
-    });
+const installedSdkProbe: Awaited<ReturnType<typeof probeGrokSdkRuntime>> = {
+  installed: true,
+  authState: "authenticated",
+  version: "1.5.3",
+  source: "global-npm",
+  authenticatedAs: "sdk@example.com",
+  models: [{ id: "sdk-model", displayName: "SDK Model" }],
+};
 
-    expect(merged.authState).toBe("authenticated");
-    expect(merged.presentationAuthStates).toBeUndefined();
-    expect(merged.presentationAuthUsesProviderLogin).toBeUndefined();
-    expect(merged.capabilities.models).toEqual([{ id: "cli-model", label: "CLI Model" }]);
-    expect(merged.capabilities.presentationCapabilities?.gui?.models).toEqual([
-      { id: "cli-model", label: "CLI Model" },
-    ]);
-    expect(merged.capabilities.mcpScope?.gui).toBe("launch");
-    expect(merged.runtimeVariants).toMatchObject({
-      acp: {
-        presentationMode: "gui",
-        installed: true,
-        authState: "authenticated",
-        authUsesProviderLogin: true,
-        capabilities: {
-          models: [{ id: "cli-model", label: "CLI Model" }],
-          liveInputMode: "server",
-          presentationMode: "gui",
-        },
-      },
-      sdk: {
-        presentationMode: "gui",
-        installed: true,
-        authState: "missing",
-        authUsesProviderLogin: false,
-        capabilities: {
-          models: [{ id: "sdk-model", label: "SDK Model" }],
-          liveInputMode: "server",
-          presentationMode: "gui",
-        },
-      },
-    });
-    expect(merged.sessionRuntimeRouting).toEqual({
-      prefixes: { "sdk:": "sdk" },
-      fallbackRuntime: "acp",
-    });
-  });
+describe("applyGrokSdkProbe", () => {
+  it("keeps the existing Grok provider identity and publishes independent runtime lanes", () => {
+    const status = applyGrokSdkProbe(cliStatus, installedSdkProbe);
+    const discoveredAt = "2026-07-27T00:00:00.000Z";
+    const sdkRef = { providerSessionId: "sdk:agent-1", discoveredAt };
+    const acpRef = { providerSessionId: "grok-acp-1", discoveredAt };
 
-  it("keeps an existing SDK thread on SDK after the selected default switches to ACP", () => {
-    const selectedAcp = applyCursorSdkProbe(
-      cliStatus,
-      {
-        installed: true,
-        authState: "missing",
-        models: [{ id: "sdk-model", displayName: "SDK Model" }],
-      },
-      "acp",
-    );
-
-    expect(selectedAcp.capabilities.models).toEqual([{ id: "cli-model", label: "CLI Model" }]);
-    const freshAcp = agentStatusForPresentation(selectedAcp, "gui");
-    expect(freshAcp.capabilities.models).toEqual([{ id: "cli-model", label: "CLI Model" }]);
-    expect(freshAcp.capabilities.liveInputMode).toBe("server");
-    expect(freshAcp.capabilities.presentationMode).toBe("gui");
-    const existingSdk = agentStatusForPresentation(selectedAcp, "gui", {
-      providerSessionId: "sdk:agent-1",
-      discoveredAt: "2026-07-27T00:00:00.000Z",
-    });
-    expect(existingSdk.installed).toBe(true);
-    expect(existingSdk.authState).toBe("missing");
-    expect(existingSdk.loginCommand).toBeUndefined();
-    expect(existingSdk.capabilities.models).toEqual([{ id: "sdk-model", label: "SDK Model" }]);
-  });
-
-  it("keeps an existing ACP thread on ACP after the selected default switches to SDK", () => {
-    const selectedSdk = applyCursorSdkProbe(
-      {
-        ...cliStatus,
-        authMethods: [
-          { type: "terminal", id: "cursor-login", name: "Cursor login", args: ["login"] },
-        ],
-      },
-      {
-        installed: true,
-        authState: "authenticated",
-        models: [{ id: "sdk-model", displayName: "SDK Model" }],
-      },
-      "sdk",
-    );
-
-    const freshGui = agentStatusForPresentation(selectedSdk, "gui");
-    expect(freshGui.capabilities.models).toEqual([{ id: "sdk-model", label: "SDK Model" }]);
-
-    const existingAcp = agentStatusForPresentation(selectedSdk, "gui", {
-      providerSessionId: "legacy-acp-session",
-      discoveredAt: "2026-07-27T00:00:00.000Z",
-    });
-    expect(existingAcp.authState).toBe("authenticated");
-    expect(existingAcp.loginCommand).toBe("cursor-agent login");
-    expect(existingAcp.authMethods).toHaveLength(1);
-    expect(existingAcp.capabilities.models).toEqual([{ id: "cli-model", label: "CLI Model" }]);
-  });
-
-  it("advertises an SDK-only installation without CLI login/update affordances", () => {
-    const sdkOnly = applyCursorSdkProbe(
-      {
-        ...cliStatus,
-        installed: false,
-        authState: "missing",
-        update: { builtIn: { binary: "cursor-agent", args: ["update"] } },
-      },
-      {
-        installed: true,
-        authState: "authenticated",
-        version: "1.0.24",
-        models: [{ id: "sdk-model", displayName: "SDK Model" }],
-      },
-    );
-
-    expect(sdkOnly).toMatchObject({
-      installed: true,
+    expect(status).toMatchObject({
+      kind: "grok",
+      label: "Grok Build",
+      version: cliStatus.version,
+      loginCommand: "grok login",
       authState: "authenticated",
-      version: "1.0.24",
-      presentationAuthStates: { gui: "authenticated" },
+      capabilities: { presentationModes: ["terminal", "gui"] },
+    });
+    expect(agentStatusForPresentation(status, "gui", acpRef)).toMatchObject({
+      authState: "missing",
+      providerMetadata: { authenticatedAs: "cli@example.com" },
+      capabilities: { runtimeLabel: "ACP", models: [{ id: "cli-model" }] },
+    });
+    expect(runtimeVariantForSession(status, "gui", sdkRef)).toMatchObject({
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+      version: "1.5.3",
+      installationSource: "global-npm",
+      providerMetadata: { authenticatedAs: "sdk@example.com" },
       capabilities: {
-        presentationMode: "gui",
+        runtimeLabel: "SDK",
         presentationModes: ["gui"],
         liveInputMode: "server",
         supportsOneShot: false,
+        supportsDirectInput: false,
+        mcpScope: { gui: "always" },
         models: [{ id: "sdk-model", label: "SDK Model" }],
       },
     });
-    expect(sdkOnly.loginCommand).toBeUndefined();
-    expect(sdkOnly.executablePath).toBeUndefined();
-    expect(sdkOnly.update).toBeUndefined();
-    expect(sdkOnly.runtimeVariants).toMatchObject({
-      acp: { installed: false },
-      sdk: {
-        installed: true,
-        capabilities: {
-          models: [{ id: "sdk-model", label: "SDK Model" }],
-          supportsOneShot: false,
-        },
-      },
-    });
+    expect(agentStatusForPresentation(status, "gui", sdkRef).loginCommand).toBeUndefined();
   });
 
-  it("attaches the SDK account email to the SDK runtime, not the CLI login", () => {
-    const merged = applyCursorSdkProbe(
-      { ...cliStatus, providerMetadata: { authenticatedAs: "cli@example.com" } },
-      {
-        installed: true,
-        authState: "authenticated",
-        authenticatedAs: "sdk@example.com",
-        models: [{ id: "sdk-model", displayName: "SDK Model" }],
-      },
-      "sdk",
-    );
-
-    expect(merged.providerMetadata?.authenticatedAs).toBe("cli@example.com");
-    expect(merged.runtimeVariants?.sdk?.providerMetadata?.authenticatedAs).toBe("sdk@example.com");
-    expect(merged.runtimeVariants?.acp?.providerMetadata).toBeUndefined();
-  });
-
-  it("hides SDK GUI when the external package is unavailable", () => {
-    const merged = applyCursorSdkProbe(cliStatus, {
-      installed: false,
-      authState: "unknown",
-      models: [],
-      diagnosticCode: "package_missing",
-    });
-    expect(merged.installed).toBe(true);
-    expect(merged.capabilities.presentationModes).toEqual(["terminal", "gui"]);
-    expect(merged.presentationAuthStates).toBeUndefined();
-    expect(merged.presentationAuthUsesProviderLogin).toBeUndefined();
-    expect(merged.runtimeVariants?.sdk).toMatchObject({
-      installed: false,
-      authState: "unknown",
-      capabilities: { models: [] },
-    });
-  });
-
-  it("does not select SDK when its package is unavailable", () => {
-    const merged = applyCursorSdkProbe(cliStatus, {
-      installed: false,
-      authState: "unknown",
-      models: [],
-      diagnosticCode: "package_missing",
-    });
-
-    expect(merged.installed).toBe(true);
-    expect(merged.capabilities.presentationModes).toEqual(["terminal", "gui"]);
-    expect(merged.presentationAuthStates).toBeUndefined();
-  });
-
-  it("falls back to ACP when the detected SDK is not authenticated", () => {
-    const merged = applyCursorSdkProbe(cliStatus, {
-      installed: true,
-      authState: "missing",
-      models: [],
-      diagnosticCode: "auth_missing",
-    });
-
-    expect(agentStatusForPresentation(merged, "gui")).toMatchObject({
-      installed: true,
-      authState: "authenticated",
-      capabilities: {
-        models: [{ id: "cli-model", label: "CLI Model" }],
-        presentationMode: "gui",
-      },
-    });
-    expect(merged.runtimeVariants?.sdk).toMatchObject({
-      installed: true,
-      authState: "missing",
-    });
-  });
-
-  it("keeps an unauthenticated SDK-only install visible without exposing a composer surface", () => {
-    const sdkOnly = applyCursorSdkProbe(
-      {
-        ...cliStatus,
-        installed: false,
-        authState: "unknown",
-        capabilities: {
-          ...cliStatus.capabilities,
-          models: [],
-        },
-      },
+  it("keeps a named provider's ACP lane available when the SDK key is missing", () => {
+    const status = applyGrokSdkProbe(
+      { ...cliStatus, kind: "grok:work", label: "Grok Build Work" },
       {
         installed: true,
         authState: "missing",
         models: [],
-        diagnosticCode: "auth_missing",
       },
     );
+    expect(status).toMatchObject({
+      kind: "grok:work",
+      label: "Grok Build Work",
+      installed: true,
+      runtimeVariants: { acp: { installed: true }, sdk: { authState: "missing" } },
+      capabilities: { presentationModes: ["terminal", "gui"] },
+    });
+  });
 
-    expect(sdkOnly).toMatchObject({
+  it("offers only Chat when SDK is ready and the CLI is absent", () => {
+    const status = applyGrokSdkProbe({ ...cliStatus, installed: false }, installedSdkProbe);
+    expect(status).toMatchObject({
+      installed: true,
+      authState: "authenticated",
+      runtimeVariants: { acp: { installed: false }, sdk: { installed: true } },
+      capabilities: { presentationMode: "gui", presentationModes: ["gui"] },
+    });
+    expect(agentStatusForPresentation(status, "gui").capabilities.models).toEqual([
+      { id: "sdk-model", label: "SDK Model" },
+    ]);
+  });
+});
+
+describe("probeGrokSdkRuntime", () => {
+  it("uses the supplied Grok settings for base probes and named credentials for profile probes", async () => {
+    const handle = worker({
+      probe: async () => ({
+        models: [],
+        sdkVersion: "1.5.3",
+        source: "explicit-entry",
+      }),
+    });
+    const spawnWorker = vi.fn<() => Promise<typeof handle>>(async () => handle);
+    const ctx = { envKind: "posix" as const, agentSettings: { sdkApiKey: "base-grok-key" } };
+
+    await probeGrokSdkRuntime(ctx, { kind: "base" }, { spawnWorker });
+    await probeGrokSdkRuntime(ctx, { kind: "profile", apiKey: "profile-key" }, { spawnWorker });
+    await expect(
+      probeGrokSdkRuntime(ctx, { kind: "profile" }, { spawnWorker }),
+    ).resolves.toMatchObject({
       installed: true,
       authState: "missing",
-      presentationAuthStates: { gui: "missing" },
-      presentationAuthUsesProviderLogin: { gui: false },
-      capabilities: {
-        presentationMode: "gui",
-        presentationModes: [],
-        models: [],
-      },
+      diagnosticCode: "auth_missing",
     });
-    expect(sdkOnly.loginCommand).toBeUndefined();
-    expect(sdkOnly.executablePath).toBeUndefined();
+
+    expect(handle.probe.mock.calls).toEqual([
+      ["base-grok-key"],
+      ["profile-key"],
+      [undefined, true],
+    ]);
   });
 });

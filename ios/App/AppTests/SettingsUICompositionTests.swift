@@ -133,6 +133,9 @@ final class SettingsUICompositionTests: XCTestCase {
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("codex"), "Codex")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("commandcode"), "Command Code")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("copilot"), "GitHub Copilot")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("cursor"), "Grok Build SDK")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("cursor:work"), "Grok Build SDK - work")
+    XCTAssertEqual(SettingsUsagePresentation.providerLabel("grok"), "Grok Build CLI")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("factory"), "Droid")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("opencode"), "OpenCode")
     XCTAssertEqual(SettingsUsagePresentation.providerLabel("zai"), "z.ai")
@@ -206,6 +209,9 @@ final class SettingsUICompositionTests: XCTestCase {
       XCTAssertEqual(image.size, CGSize(width: 24, height: 24), providerID)
       XCTAssertEqual(image.renderingMode, .alwaysTemplate, providerID)
     }
+    XCTAssertEqual(ProviderIconPresentation.assetName(for: "cursor"), "ProviderGrok")
+    XCTAssertEqual(ProviderIconPresentation.assetName(for: "cursor:work"), "ProviderGrok")
+    XCTAssertEqual(ProviderIconPresentation.assetName(for: "grok"), "ProviderGrok")
     XCTAssertEqual(
       ProviderIconPresentation.assetName(for: "claude-profile:work"),
       "ProviderClaude"

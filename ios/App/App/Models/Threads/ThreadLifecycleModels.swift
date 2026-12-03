@@ -14,6 +14,7 @@ struct ThreadTerminalSize: Codable, Hashable, Sendable {
 
 struct ThreadLaunchConfiguration: Codable, Hashable, Sendable {
   var model: String
+  var runtimeVariant: String?
   var effort: String?
   var contextSize: String?
   var fast: Bool?
@@ -35,6 +36,7 @@ struct ThreadLaunchConfiguration: Codable, Hashable, Sendable {
 
   init(
     model: String,
+    runtimeVariant: String? = nil,
     effort: String? = nil,
     contextSize: String? = nil,
     fast: Bool? = nil,
@@ -55,6 +57,7 @@ struct ThreadLaunchConfiguration: Codable, Hashable, Sendable {
     selectionBinding: ModelSelectionBinding? = nil
   ) {
     self.model = model
+    self.runtimeVariant = runtimeVariant
     self.effort = effort
     self.contextSize = contextSize
     self.fast = fast

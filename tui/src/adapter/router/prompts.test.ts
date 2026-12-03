@@ -1615,3 +1615,102 @@ test("preserves remote thread effort on follow-up prompts unless switching model
   expect((await post("prompt", { text: "switched model" })).status).toBe(200);
   expect(sends.at(-1)?.config).toMatchObject({ model: "m2", effort: "low" });
 });
+
+test("uses the checkout's exact WSL status instead of native or a neighboring distro", async () => {
+  const wslProject = (distro: string, id: string) =>
+    remoteProjectSchema.parse({
+      ...S.forkProject(),
+      id,
+      location: {
+        kind: "wsl",
+        distro,
+        linuxPath: "/home/repo",
+        uncPath: `//wsl.localhost/${distro}/home/repo`,
+      },
+    });
+  const ubuntu = wslProject("Ubuntu", "project-1");
+  const debian = wslProject("Debian", "project-2");
+  const makeStatus = (name: string, distro?: string) => {
+    const capabilities = {
+      ...S.promptFixture.status.capabilities,
+      models: [{ id: name, label: name }],
+    };
+    return agentStatusSchema.parse({
+      ...S.promptFixture.status,
+      kind: "grok:work",
+      label: "Work",
+      ...(distro ? { envKind: "wsl", envDistro: distro } : { envKind: "windows" }),
+      runtimeVariants: {
+        sdk: {
+          presentationMode: "gui",
+          installed: true,
+          authState: "authenticated",
+          authUsesProviderLogin: false,
+          capabilities,
+        },
+        acp: {
+          presentationMode: "gui",
+          installed: true,
+          authState: "missing",
+          authUsesProviderLogin: true,
+          capabilities,
+        },
+      },
+    });
+  };
+  const starts: Parameters<RemoteDesktopClient["startNewThread"]>[0][] = [];
+  const client = {
+    boundedProjectListPage: async () => ({ projects: [ubuntu, debian] }),
+    boundedThreadListPage: async () => ({ page: { threads: [] } }),
+    agentStatuses: async () => ({
+      windows: [makeStatus("native")],
+      wsl: [makeStatus("ubuntu", "Ubuntu"), makeStatus("old-debian", "Debian")],
+    }),
+    callRemoteProcedure: async () => ({ directoryPath: "", entries: [] }),
+    startNewThread: async (start: Parameters<RemoteDesktopClient["startNewThread"]>[0]) => {
+      starts.push(start);
+      return { threadId: start.threadId };
+    },
+  } as unknown as RemoteDesktopClient;
+  if (ubuntu.location.kind !== "wsl" || debian.location.kind !== "wsl")
+    throw new Error("Expected WSL fixtures");
+  const { value } = S.router(client, S.bootstrap.home, undefined, ubuntu.location.uncPath);
+  const post = (path: string, data: unknown) =>
+    value.handle(
+      new Request(`http://poracode.invalid${path}`, {
+        method: "POST",
+        body: JSON.stringify(data),
+      }),
+    );
+  // Load both distros, then update just one through the real event path.
+  await value.offeredProviders();
+  value.handleRemoteEvent({ type: "agent-status-updated", status: makeStatus("debian", "Debian") });
+  for (const [directory, model] of [
+    [ubuntu.location.uncPath, "ubuntu"],
+    [debian.location.uncPath, "debian"],
+  ] as const) {
+    const id = `ses_${model}`;
+    expect(
+      (
+        await post("/api/session", {
+          id,
+          location: { directory },
+          model: { providerID: "grok:work", id: `poracode-runtime:sdk:${model}` },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await post(`/api/session/${id}/prompt`, { text: "Use my distro model" })).status).toBe(
+      200,
+    );
+  }
+  expect(
+    starts.map(({ projectId, config }) => ({
+      projectId,
+      model: config.model,
+      runtimeVariant: config.runtimeVariant,
+    })),
+  ).toEqual([
+    { projectId: ubuntu.id, model: "ubuntu", runtimeVariant: "sdk" },
+    { projectId: debian.id, model: "debian", runtimeVariant: "sdk" },
+  ]);
+});

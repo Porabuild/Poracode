@@ -8,6 +8,9 @@ import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFi
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+  REMOTE_RUNTIME_COMMAND_PATH,
+  REMOTE_RUNTIME_PROCEDURE_PATH,
+  REMOTE_RUNTIME_START_PATH,
 } from "@/shared/remote";
 import { REMOTE_HTTP_ROUTES } from "@/shared/remote/contract";
 import {
@@ -383,13 +386,41 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
     expect(procedureAuditLines()).toHaveLength(1);
   });
 
+  it.each([
+    { path: REMOTE_RUNTIME_START_PATH, body: { config: { runtimeVariant: "sdk" } } },
+    {
+      path: REMOTE_RUNTIME_COMMAND_PATH.replace("{threadId}", "t1"),
+      body: { kind: "start", config: { runtimeVariant: "sdk" } },
+    },
+    {
+      path: REMOTE_RUNTIME_PROCEDURE_PATH,
+      body: { procedure: "startThread", payload: { config: { runtimeVariant: "sdk" } } },
+    },
+  ])("fences $path before parsing launch arguments or dispatch", async ({ path, body }) => {
+    for (const version of [undefined, "14"]) {
+      const headers = version ? { [REMOTE_PROTOCOL_VERSION_HEADER]: version } : {};
+      const response = await post(path, body, headers);
+      expect(response.status).toBe(409);
+      await expect(response.json()).resolves.toMatchObject({
+        error: { code: "protocol_version_mismatch" },
+      });
+    }
+    expect(procedureAuditLines()).toHaveLength(0);
+    const current = await post(path, body, {
+      [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+    });
+    expect(current.status).toBe(400);
+    await expect(current.json()).resolves.toMatchObject({ error: { code: "invalid_request" } });
+    expect(callSupervisor).not.toHaveBeenCalled();
+  });
+
   it("declares the generation flag only on bearer-gated non-procedure routes", () => {
     const declared = REMOTE_HTTP_ROUTES.filter((route) => route.requiresCurrentProtocol === true);
-    // Registry-classification completeness guard: the contract pins 57 direct
+    // Registry-classification completeness guard: the contract pins 59 direct
     // writer routes and four schedule reads with extended closed enums. All are bearer-gated with
     // dispatcher-owned scope resolution, so the dispatcher's post-auth check
     // ordering holds for every declared route.
-    expect(declared).toHaveLength(61);
+    expect(declared).toHaveLength(63);
     expect(declared.filter((route) => route.method === "GET")).toHaveLength(4);
     expect(declared.filter((route) => route.method === "DELETE")).toHaveLength(1);
     for (const route of declared) {

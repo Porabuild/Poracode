@@ -4,9 +4,8 @@ import type { SideChatSelection } from "@/shared/ipc/sideChat";
 import { useDraftEnvironment } from "@/renderer/hooks/uiSelectors";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { machineKeyForLocation } from "@/shared/machines";
-import { agentStatusForPresentation } from "@/shared/agentSelection";
 import { buildControls, buildProviderModelMenuProviders } from "../buildModelPickerControls";
-import { resolveProviderDraftConfig } from "../threadDraftViewHelpers";
+import { agentWithCapabilities, resolveProviderDraftConfig } from "../threadDraftViewHelpers";
 import type { ComposerControl } from "../ThreadComposer";
 
 /** Use the ordinary chat controls, including provider-owned family selection semantics. */
@@ -22,6 +21,7 @@ export function useSideChatDraftControls(
   const disabledAgents = useSharedSettings((s) => s.disabledAgents);
   const providers = buildProviderModelMenuProviders(agentStatuses, {
     presentationMode: "gui",
+    includeRuntimeVariants: true,
     hiddenModelsByAgent: hiddenModels,
     filterAgent: (agent) =>
       agent.installed &&
@@ -56,14 +56,23 @@ export function useSideChatDraftControls(
       ...unlocked,
       providers,
       isDisabled: disabled,
+      ...(selection.config.runtimeVariant
+        ? { currentRuntimeVariant: selection.config.runtimeVariant }
+        : {}),
       onChange: (next: ProviderModelSelection) => {
-        if (next.agentKind === selection.agentKind) {
+        if (
+          next.agentKind === selection.agentKind &&
+          (!next.runtimeVariant || next.runtimeVariant === selection.config.runtimeVariant)
+        ) {
           control.onChange(next);
           return;
         }
         const agent = agentStatuses.find((candidate) => candidate.kind === next.agentKind);
         if (!agent) return;
-        const config = resolveProviderDraftConfig(agentStatusForPresentation(agent, "gui"), {});
+        const config = resolveProviderDraftConfig(
+          agentWithCapabilities(agent, "gui", next.runtimeVariant),
+          { runtimeVariant: next.runtimeVariant },
+        );
         const target: Thread = {
           ...base,
           agentKind: agent.kind,

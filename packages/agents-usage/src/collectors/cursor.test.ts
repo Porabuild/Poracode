@@ -103,7 +103,7 @@ describe("collectCursor cookie", () => {
         ? await collectCursorFromApiKey(host, "crsr_work", "cursor:work")
         : await collectCursor(host);
       expect(snap.providerId).toBe(apiKey ? "cursor:work" : "cursor");
-      expect(snap.plan).toBe("Cursor Premium");
+      expect(snap.plan).toBe("Grok Build Premium");
       expect(snap.windows.map((w) => w.id)).toEqual(["weekly", "extra-usage"]);
       const sharedRequest = requests.find((req) => req.url === CURSOR_SHARED_USAGE_ENDPOINT);
       expect(sharedRequest?.method).toBe("POST");
@@ -134,7 +134,7 @@ describe("collectCursor cookie", () => {
   });
 
   it.each([false, true])(
-    "splits Cursor Models and API spend via aggregated usage events for legacy plans (API key: %s)",
+    "splits Grok Build Models and API spend via aggregated usage events for legacy plans (API key: %s)",
     async (apiKey) => {
       const token = `header.${Buffer.from(JSON.stringify({ sub: "github|fixture-user", email: "work@example.com" })).toString("base64url")}.sig`;
       const requests: Array<{
@@ -290,6 +290,20 @@ describe("parseCursorUsage", () => {
     },
   );
 
+  it.each(["Cursor Premium", "Grok Build Premium", "unified_premium"])(
+    "preserves unified usage for the account plan %s",
+    (plan) => {
+      const snap = parseCursorUsage(
+        { individualUsage: { plan: { autoPercentUsed: 25 } } },
+        { plan, email: "work@example.com" },
+        NOW,
+      );
+      expect(snap.plan).toBe("Grok Build Premium");
+      expect(snap.authenticatedAs).toBe("work@example.com");
+      expect(snap.windows).toEqual([]);
+    },
+  );
+
   it("omits unused paid usage without a spending cap", () => {
     const snap = parseCursorUsage({ membershipType: "premium" }, {}, NOW, {
       shared: SHARED_USAGE,
@@ -298,7 +312,7 @@ describe("parseCursorUsage", () => {
         monthlyUsage: { ...BILLING_USAGE.monthlyUsage, usedCents: 0, limitCents: null },
       },
     });
-    expect(snap.plan).toBe("Cursor Premium");
+    expect(snap.plan).toBe("Grok Build Premium");
     expect(snap.windows.map((w) => w.id)).toEqual(["weekly"]);
   });
 
@@ -389,12 +403,12 @@ describe("parseCursorUsage", () => {
 
     expect(snap.providerId).toBe("cursor");
     expect(snap.status).toBe("ok");
-    expect(snap.plan).toBe("Cursor Pro");
+    expect(snap.plan).toBe("Grok Build Pro");
     expect(snap.authenticatedAs).toBe("dev@example.com");
     expect(snap.windows).toHaveLength(2); // on-demand disabled → no extra window
 
     const auto = snap.windows.find((w) => w.id === "cursor-auto")!;
-    expect(auto.label).toBe("Cursor Models");
+    expect(auto.label).toBe("Grok Build Models");
     expect(auto.usedPercent).toBe(34);
     expect(auto.resetsAt).toBe(1_719_600_000_000);
     const api = snap.windows.find((w) => w.id === "cursor-api")!;
@@ -406,7 +420,7 @@ describe("parseCursorUsage", () => {
 
   it("does not attribute combined breakdown.total spend to API", () => {
     // Live payload: used/limit clamp at included $20 while breakdown.total is
-    // combined Cursor Models + API spend ($20 included + $8.75 bonus = $28.75).
+    // combined Grok Build Models + API spend ($20 included + $8.75 bonus = $28.75).
     // Without aggregated per-model rows there is no honest API dollar split.
     const body = {
       membershipType: "pro",
@@ -475,7 +489,7 @@ describe("parseCursorUsage", () => {
     expect(api.limit).toBeUndefined();
   });
 
-  it("separates Cursor Models and API spend using aggregated event tiers", () => {
+  it("separates Grok Build Models and API spend using aggregated event tiers", () => {
     const body = {
       membershipType: "enterprise",
       individualUsage: {
@@ -537,7 +551,7 @@ describe("parseCursorUsage", () => {
     });
   });
 
-  it("reports $0 API spend when aggregated events only contain Cursor Models", () => {
+  it("reports $0 API spend when aggregated events only contain Grok Build Models", () => {
     const snap = parseCursorUsage(
       {
         individualUsage: {
@@ -568,7 +582,7 @@ describe("parseCursorUsage", () => {
     });
   });
 
-  it("omits Cursor Models spend when only API models were used, and omits dollars when aggregated is unusable", () => {
+  it("omits Grok Build Models spend when only API models were used, and omits dollars when aggregated is unusable", () => {
     const apiOnly = parseCursorUsage(
       {
         individualUsage: {
@@ -802,7 +816,7 @@ describe("parseCursorPeriodUsage", () => {
     );
 
     expect(snap.providerId).toBe("cursor:work");
-    expect(snap.plan).toBe("Cursor Pro+");
+    expect(snap.plan).toBe("Grok Build Pro+");
     expect(snap.authenticatedAs).toBe("work@example.com");
     const auto = snap.windows.find((w) => w.id === "cursor-auto")!;
     expect(auto.usedPercent).toBeCloseTo(2.65);
@@ -991,7 +1005,7 @@ describe("collectCursorFromApiKey", () => {
     expect(JSON.parse(bodies[1] ?? "{}")).toEqual({ includePooledUsage: true });
     expect(snap.providerId).toBe("cursor:work");
     expect(snap.status).toBe("ok");
-    expect(snap.plan).toBe("Cursor Enterprise");
+    expect(snap.plan).toBe("Grok Build Enterprise");
     expect(snap.authenticatedAs).toBe("work@example.com");
     expect(snap.windows.find((w) => w.id === "cursor-auto")?.usedPercent).toBe(34);
     expect(snap.windows.find((w) => w.id === "cursor-api")?.used).toBeUndefined();

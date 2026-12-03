@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeAgentRuntimeStart } from "../agents/registry";
 import {
   WORKSPACE_TERMINAL_READ_LIMIT,
   type ControlWorkspaceTerminalPayload,
@@ -1310,6 +1311,7 @@ export class ThreadSessionManager {
     let isSessionReplacement = false;
     let threadId: string | undefined;
     try {
+      payload = normalizeAgentRuntimeStart(payload);
       if (!controlled && payload.threadId) this.executionControl.assertUnowned(payload.threadId);
       if (this.disposed) {
         throw new Error("ThreadSessionManager is disposed.");

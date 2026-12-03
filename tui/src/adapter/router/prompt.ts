@@ -1,3 +1,9 @@
+import { threadCrewBinding } from "@/shared/crew";
+import {
+  normalizeProviderRuntimeSelection,
+  pinnedProviderRuntimeSelection,
+} from "@/shared/providerRuntimeSelection";
+import { parseTuiModel, tuiGuiRuntimeId, tuiGuiStatus, tuiModelKey } from "./modelRuntime";
 import { Buffer } from "node:buffer";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +24,7 @@ import { resolveProjectLocation } from "@/shared/worktree";
 import { logAdapterError } from "../diagnostics";
 import { itemId, messageId, threadId } from "../ids";
 import { selectPermissionOption } from "../permissions";
-import { guiModelReasoning, record } from "./helpers";
+import { guiModelReasoning, guiModels, record } from "./helpers";
 import type { RouterContext } from "./context";
 import { CREW_PROVIDER_ID, resolveCrewPick, type CrewPick } from "./crews";
 
@@ -59,15 +65,26 @@ export function createPrompt(ctx: RouterContext) {
     if (revertError) return revertError;
     const model = record(body.model);
     const agentID = String(body.agent ?? raw?.agentID ?? "build");
-    const pickedProviderID = String(
-      model.providerID ?? raw?.providerID ?? (await resolveDefaultModel())?.providerID ?? "",
+    // Resolve the saved session before using an unrelated last-model preference.
+    if (!threadCache.has(id) && raw?.remoteStarted !== false) await ctx.visibleThread(id);
+    const saved = pinnedProviderRuntimeSelection(threadCache.get(id));
+    const defaultModel =
+      !saved && (!raw?.providerID || !raw.model) && (!model.providerID || !model.id)
+        ? await resolveDefaultModel(currentProject.location)
+        : undefined;
+    const choice = parseTuiModel(
+      String(
+        model.providerID ?? raw?.providerID ?? saved?.agentKind ?? defaultModel?.providerID ?? "",
+      ),
+      String(
+        model.id ?? raw?.model ?? body.modelID ?? saved?.config.model ?? defaultModel?.model ?? "",
+      ),
+      model.id === undefined ? raw?.runtimeVariant : undefined,
     );
-    const pickedModel = String(
-      model.id ?? raw?.model ?? body.modelID ?? (await resolveDefaultModel())?.model ?? "",
-    );
+    const pickedProviderID = choice.providerID;
+    const pickedModel = choice.model;
     // Crew state comes from the session record or the remote thread config —
     // a cold cache would make a crew thread look crew-less.
-    if (!threadCache.has(id) && raw?.remoteStarted !== false) await ctx.visibleThread(id);
     const sessionCrew = ctx.sessionCrew(session);
     let pick: CrewPick | undefined;
     if (pickedProviderID === CREW_PROVIDER_ID) {
@@ -85,7 +102,24 @@ export function createPrompt(ctx: RouterContext) {
       pick = resolved;
       ctx.applyCrewPick(session, pick);
     }
-    const providerID = pick ? pick.lead.agentKind : pickedProviderID;
+    const pinned = saved;
+    const providerID = pick ? pick.lead.agentKind : pickedProviderID || pinned?.agentKind || "";
+    const requestedVariant = pick ? pick.lead.runtimeVariant : choice.runtimeVariant;
+    if (
+      pinned?.agentKind === providerID &&
+      requestedVariant &&
+      requestedVariant !== pinned.config.runtimeVariant
+    )
+      return {
+        status: 400,
+        error: {
+          code: "invalid_request",
+          message:
+            "This conversation is pinned to its original runtime. Start a new thread to change runtimes.",
+        },
+      };
+    const variantForSelection =
+      pinned?.agentKind === providerID ? pinned.config.runtimeVariant : requestedVariant;
     const selectedModel = pick ? pick.lead.model : pickedModel;
     const savedEffort =
       raw?.providerID === pickedProviderID && raw.model === pickedModel ? raw.effort : undefined;
@@ -123,8 +157,17 @@ export function createPrompt(ctx: RouterContext) {
     const userMessageItemId = itemId(
       String(message.id ?? body.messageID ?? body.id ?? crypto.randomUUID()),
     );
-    const selectedStatus = (await agentStatuses()).find((status) => status.kind === providerID);
-    if (!selectedStatus || !selectedModel)
+    const sourceStatus = (await agentStatuses(currentProject.location)).find(
+      (status) => status.kind === providerID,
+    );
+    const selectedStatus = sourceStatus && tuiGuiStatus(sourceStatus, variantForSelection);
+    const runtimeVariant = sourceStatus && (variantForSelection ?? tuiGuiRuntimeId(sourceStatus));
+    if (
+      !selectedStatus ||
+      !selectedModel ||
+      (runtimeVariant &&
+        !guiModels(selectedStatus).some((candidate) => candidate.id === selectedModel))
+    )
       return {
         status: 400,
         error: { code: "invalid_request", message: "Choose an installed provider and model" },
@@ -367,7 +410,7 @@ export function createPrompt(ctx: RouterContext) {
     input.registerThreadContext(id, {
       agent: agentID,
       providerID,
-      model: selectedModel,
+      model: tuiModelKey(selectedModel, runtimeVariant),
       location: { directory: directoryOf(currentProject.location) },
     });
     await input.setThreadInterests([id]);
@@ -377,7 +420,9 @@ export function createPrompt(ctx: RouterContext) {
       threadCache.get(id) ?? (await listThreads()).find((value) => value.id === id);
     const savedConfigMatches = raw?.providerID === providerID && raw.model === selectedModel;
     const remoteConfigMatches =
-      remoteThread?.agentKind === providerID && remoteThread.config.model === selectedModel;
+      (pinned?.agentKind ?? remoteThread?.agentKind) === providerID &&
+      remoteThread?.config.model === selectedModel &&
+      (pinned?.config.runtimeVariant ?? remoteThread.config.runtimeVariant) === runtimeVariant;
     const effort =
       requestedEffort ||
       (!pick && remoteConfigMatches ? remoteThread?.config.effort : undefined) ||
@@ -386,13 +431,15 @@ export function createPrompt(ctx: RouterContext) {
     // MCP/tool overrides, reviewer, importedFrom) — only the fields the TUI
     // owns are overlaid. A model change drops the stale selectionBinding; a
     // different provider starts from an empty base.
-    const sameProvider = remoteThread?.agentKind === providerID;
+    const sameProvider = (pinned?.agentKind ?? remoteThread?.agentKind) === providerID;
     const base: ThreadConfig | Record<string, never> =
       remoteThread && sameProvider ? remoteThread.config : {};
-    const modelChanged = "model" in base && base.model !== selectedModel;
+    const modelChanged =
+      "model" in base && (base.model !== selectedModel || base.runtimeVariant !== runtimeVariant);
     const {
       selectionBinding: _droppedBinding,
       effort: _droppedEffort,
+      runtimeVariant: _droppedRuntime,
       workflows: baseWorkflows,
       ...baseRest
     } = base as ThreadConfig;
@@ -404,6 +451,7 @@ export function createPrompt(ctx: RouterContext) {
         ? { ...baseRest, ...(keepsWorkflows ? { workflows: baseWorkflows } : {}) }
         : base),
       model: selectedModel,
+      ...(runtimeVariant ? { runtimeVariant } : {}),
       ...(crewForConfig !== undefined ? { crew: crewForConfig } : {}),
       ...(effort ? { effort } : {}),
       ...(savedConfigMatches && raw?.fast !== undefined ? { fast: raw.fast } : {}),
@@ -449,20 +497,17 @@ export function createPrompt(ctx: RouterContext) {
     if (pendingSwitch && remoteThread) {
       // In-place provider switch: relaunch this thread under the target
       // provider — no sessionRef, no ensureRunning.
-      const targetStatus = (await agentStatuses()).find(
-        (value) => value.kind === pendingSwitch.providerID,
-      );
-      if (!targetStatus)
+      if (pendingSwitch.providerID !== providerID)
         return {
           error: {
             code: "unsupported",
-            message: `Provider ${pendingSwitch.providerID} is not installed.`,
+            message: "The selected provider does not match the pending switch.",
           },
           status: 400,
         };
       const switchConfig: ThreadConfig = { ...config };
       const remoteConfig = record(remoteThread.config);
-      if (resolveComposerMcpScope(targetStatus.capabilities.mcpScope, "gui") !== "none") {
+      if (resolveComposerMcpScope(selectedStatus.capabilities.mcpScope, "gui") !== "none") {
         for (const key of [
           "crossagentMcp",
           "browserMcp",
@@ -504,7 +549,7 @@ export function createPrompt(ctx: RouterContext) {
         }),
         threadResolvedReadThreadTool: threadMentionTools.get(id) === true,
         targetReadThreadToolGuaranteed: targetGuaranteesReadThreadTool(
-          targetStatus.capabilities,
+          selectedStatus.capabilities,
           "gui",
         ),
       });
@@ -609,7 +654,7 @@ export function createPrompt(ctx: RouterContext) {
       input.registerThreadContext(id, {
         agent: config.mode === "plan" ? "plan" : "build",
         providerID: pendingSwitch.providerID,
-        model: pendingSwitch.modelID,
+        model: tuiModelKey(pendingSwitch.modelID, runtimeVariant),
         location: {
           directory: directoryOf(
             resolveProjectLocation(currentProject.location, remoteThread.worktreePath),
@@ -732,20 +777,24 @@ export function createPrompt(ctx: RouterContext) {
           resumeProject.location,
           latestThread.worktreePath,
         );
+        const resumeSelection = normalizeProviderRuntimeSelection(latestThread);
+        const resumeCrew = threadCrewBinding(resumeSelection.config);
         input.registerThreadContext(id, {
           agent: latestThread.config.mode === "plan" ? "plan" : "build",
-          providerID: latestThread.agentKind,
-          model: latestThread.config.model,
+          providerID: resumeSelection.agentKind,
+          model: tuiModelKey(resumeSelection.config.model, resumeSelection.config.runtimeVariant),
           location: { directory: directoryOf(resumeLocation) },
         });
         const resumeRequest = {
           threadId: id,
           projectLocation: resumeLocation,
-          agentKind: latestThread.agentKind,
+          agentKind: resumeSelection.agentKind,
           ...(latestThread.agentInstanceId
             ? { agentInstanceId: latestThread.agentInstanceId }
             : {}),
-          config: latestThread.config,
+          config: resumeCrew
+            ? { ...resumeSelection.config, crew: resumeCrew }
+            : resumeSelection.config,
           prompt: promptText,
           ...(userMessageItemId ? { userMessageItemId } : {}),
           initialSize: DEFAULT_TERMINAL_SIZE,
@@ -836,6 +885,9 @@ export function createPrompt(ctx: RouterContext) {
       projectId: currentProject.id,
       createdAt: raw?.createdAt ?? Date.now(),
       remoteStarted: true,
+      providerID,
+      model: selectedModel,
+      runtimeVariant,
       ...(config.approvalPolicy ? { approvalPolicy: config.approvalPolicy } : {}),
       ...(config.sandboxMode ? { sandboxMode: config.sandboxMode } : {}),
       ...(crewForConfig !== undefined ? { crew: crewForConfig } : {}),
@@ -843,6 +895,7 @@ export function createPrompt(ctx: RouterContext) {
     await persistLastModel({
       provider: providerID,
       model: selectedModel,
+      ...(runtimeVariant ? { runtimeVariant } : {}),
       ...(config.effort ? { effort: config.effort } : {}),
       ...(config.approvalPolicy ? { approvalPolicy: config.approvalPolicy } : {}),
       ...(config.sandboxMode ? { sandboxMode: config.sandboxMode } : {}),

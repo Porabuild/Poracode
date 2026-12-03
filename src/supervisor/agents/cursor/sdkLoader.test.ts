@@ -537,7 +537,7 @@ describe("loadCursorSdk compatibility checks", () => {
       ok: false,
       diagnostic: {
         code: "version_incompatible",
-        message: `Cursor SDK ${version} is not compatible with this integration; install version 1.0.38 or later in the stable 1.x series.`,
+        message: `Grok Build SDK ${version} (@cursor/sdk) is not compatible with this integration. Install version 1.0.38 or later in the stable 1.x series.`,
         recoverable: true,
         details: {
           detectedVersion: version,
@@ -651,19 +651,22 @@ describe("loadCursorSdk authentication", () => {
     });
   });
 
-  it("recognizes CURSOR_API_KEY without returning its value", async () => {
-    const fake = await makeFakePackage();
-    const options = baseOptions({
-      configuredPath: fake.packageRoot,
-      env: { CURSOR_API_KEY: "environment-secret" },
-    });
-    delete options.apiKey;
+  it.each(["CURSOR_API_KEY", "GROK_BUILD_API_KEY"])(
+    "recognizes %s without returning its value",
+    async (variable) => {
+      const fake = await makeFakePackage();
+      const options = baseOptions({
+        configuredPath: fake.packageRoot,
+        env: { [variable]: "environment-secret" },
+      });
+      delete options.apiKey;
 
-    const loaded = expectSuccess(await loadCursorSdk(options));
+      const loaded = expectSuccess(await loadCursorSdk(options));
 
-    expect(loaded.authSource).toBe("environment");
-    expect(JSON.stringify(loaded)).not.toContain("environment-secret");
-  });
+      expect(loaded.authSource).toBe("environment");
+      expect(JSON.stringify(loaded)).not.toContain("environment-secret");
+    },
+  );
 });
 
 describe("Cursor SDK version and runtime diagnostics", () => {

@@ -135,7 +135,10 @@ function runComposerAction(
       // family Fast and emits the canonical family-resolved edit.
       if (crew.model.leadFastControl) return toggleControl(crew.model.leadFastControl);
       const leadProvider = crew.model.leadProviders.find(
-        (provider) => provider.kind === crew.model.lead.agentKind,
+        (provider) =>
+          provider.kind === crew.model.lead.agentKind &&
+          (!crew.model.lead.runtimeVariant ||
+            provider.runtimeVariant === crew.model.lead.runtimeVariant),
       );
       if (!leadProvider) return false;
       if (

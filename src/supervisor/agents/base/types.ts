@@ -1138,6 +1138,13 @@ export interface AgentUpdater {
     /** Resolved installation target, when the launcher is a symlink. */
     installPath?: string,
   ): AgentUpdaterCommand | undefined;
+  /** Keep self-updater failures on their own install channel. */
+  readonly disableBuiltInUpdateFallback?: boolean;
+  /** Select the version feed for the detected installation's release channel. */
+  resolveLatestVersionUpdateInfo?(
+    status: AgentStatus | undefined,
+    installPath: string | undefined,
+  ): AgentUpdateInfo | undefined;
   /**
    * Arguments that start the installed binary and exit 0 only when the install
    * is usable (typically `["--version"]`). After a package-manager update that
@@ -1223,6 +1230,14 @@ export interface AgentSkillSupport {
   };
 }
 
+/** Execution context used to pin capabilities to a launch or reconnect. */
+export interface AgentLaunchCapabilityContext {
+  location: ProjectLocation;
+  presentationMode?: ThreadPresentationMode;
+  config?: ThreadConfig;
+  sessionRef?: SessionRef;
+}
+
 export interface AgentAdapter
   extends
     AgentMetadata,
@@ -1236,6 +1251,9 @@ export interface AgentAdapter
     Partial<AgentAcpAuth>,
     Partial<AgentCliHookPluginSupport>,
     Partial<AgentNativePluginSupport> {
+  /** Resolve the negotiated surface for this environment and runtime. */
+  resolveLaunchCapabilities?(input: AgentLaunchCapabilityContext): AgentCapability;
+
   /** Stable normalized payload format of this actual producer, independent of thread/profile routing. */
   readonly runtimePayloadFormatOwnerKey?: string;
 

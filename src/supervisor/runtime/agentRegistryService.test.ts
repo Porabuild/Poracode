@@ -1,3 +1,4 @@
+import { createGrokAdapter } from "../agents/grok";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentKind,
@@ -484,6 +485,8 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
   function makeService(overrides?: {
     adapters?: Map<string, AgentAdapter>;
     cachedNativeStatus?: AgentStatus;
+    cachedWslStatuses?: Record<string, AgentStatus>;
+    refreshAgentStatuses?: AgentStatusService["refreshAgentStatuses"];
   }): AgentRegistryService {
     return new AgentRegistryService({
       adapters: overrides?.adapters ?? new Map([["cursor", adapter]]),
@@ -498,6 +501,9 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
         ({
           reconcileAgentRegistry: vi.fn<(kinds: readonly string[]) => void>(),
           getCachedNativeStatus: () => overrides?.cachedNativeStatus,
+          getCachedWslStatus: (_kind: string, distro: string) =>
+            overrides?.cachedWslStatuses?.[distro],
+          refreshAgentStatuses: overrides?.refreshAgentStatuses,
         }) as unknown as AgentStatusService,
       getActiveWslProjectDistros: () => [],
       closeThreadsForAgentKind: vi.fn<(agentKind: AgentKind) => Promise<void>>(async () => {}),
@@ -513,6 +519,7 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
 
     const result = await makeService().getLatestAgentVersion({
       agentKind: "cursor",
+      wslDistro: "Ubuntu",
       npmPackage: { name: "@cursor/sdk", minVersion: "1.0.24", maxExclusiveMajor: 2 },
     });
 
@@ -547,13 +554,71 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
 
     expect(result).toEqual({ version: "2026.07.23", source: "homebrew-cask" });
     expect(getLatestVersionForAdapterMock).toHaveBeenCalledWith(adapter, {
-      getNativeStatus: expect.any(Function),
+      getStatus: expect.any(Function),
       baseDir: "/data",
     });
     const options = getLatestVersionForAdapterMock.mock.calls[0]?.[1];
-    expect(options?.getNativeStatus?.()).toEqual(cachedNativeStatus);
+    expect(options?.getStatus?.()).toEqual(cachedNativeStatus);
     expect(getLatestSupportedNpmPackageVersionMock).not.toHaveBeenCalled();
   });
+  it.each([
+    ["2.0.8", "1.0.98", "2.0.9", "1.0.100"],
+    ["1.0.98", "2.0.8", "1.0.100", "2.0.9"],
+  ])(
+    "keeps native %s and WSL %s on their own version feeds",
+    async (native, wsl, nativeLatest, wslLatest) => {
+      const actual =
+        await vi.importActual<typeof import("../agents/updateAgent")>("../agents/updateAgent");
+      actual.clearLatestVersionCache();
+      getLatestVersionForAdapterMock.mockImplementation(actual.getLatestVersionForAdapter);
+      const fetch = vi.fn<typeof globalThis.fetch>(
+        async (url) => new Response(String(url).includes("/unified/") ? "2.0.9" : "1.0.100"),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const grok = createGrokAdapter();
+      const status = (version: string, distro?: string): AgentStatus => ({
+        kind: "grok",
+        label: grok.label,
+        installed: true,
+        version,
+        envKind: distro ? "wsl" : "windows",
+        ...(distro ? { envDistro: distro } : {}),
+        authState: "unknown",
+        capabilities: grok.capabilities,
+      });
+      const refresh = vi.fn<AgentStatusService["refreshAgentStatuses"]>().mockResolvedValue({
+        windows: [status(native)],
+        wsl: [status(native, "Debian"), status(wsl, "UBUNTU")],
+        fromCache: false,
+      });
+      const service = makeService({
+        adapters: new Map([["grok", grok]]),
+        cachedNativeStatus: status(native),
+        cachedWslStatuses: { Debian: status(native, "Debian") },
+        refreshAgentStatuses: refresh,
+      });
+      try {
+        await expect(service.getLatestAgentVersion({ agentKind: "grok" })).resolves.toMatchObject({
+          version: nativeLatest,
+        });
+        await expect(
+          service.getLatestAgentVersion({ agentKind: "grok", wslDistro: "Ubuntu" }),
+        ).resolves.toMatchObject({ version: wslLatest });
+        await expect(
+          service.getLatestAgentVersion({ agentKind: "grok", wslDistro: "Alpine" }),
+        ).resolves.toEqual({ source: "unknown" });
+        expect(refresh).toHaveBeenNthCalledWith(1, {
+          wslDistros: ["Ubuntu"],
+          scope: { agentKinds: ["grok"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
+        });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.unstubAllGlobals();
+        actual.clearLatestVersionCache();
+        getLatestVersionForAdapterMock.mockReset();
+      }
+    },
+  );
 });
 
 describe("AgentRegistryService.getAgentConfigDefaults", () => {

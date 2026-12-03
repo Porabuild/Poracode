@@ -1,3 +1,4 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { useState } from "react";
 import { Tooltip } from "@heroui/react";
 import { Info } from "lucide-react";
@@ -19,6 +20,7 @@ import {
 import {
   resolveHostUsageProviders,
   usageProviderIdForAgent,
+  usageProviderMatchesAccount,
   usageProvidersForAgentInstances,
 } from "@/renderer/components/providers/usageProviders";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
@@ -218,6 +220,7 @@ export function ProfileAccountBillingCycles(props: {
     false,
     Boolean(remoteConnectionKey),
   );
+  const usageInventory = useLocalUsageAccountInventory();
   const localUsageSnapshots = useProviderUsageStore((s) => s.snapshots);
   const agentInstances = useSharedSettings((s) => s.agentInstances);
 
@@ -238,13 +241,15 @@ export function ProfileAccountBillingCycles(props: {
       )
     : undefined;
   const filteredSnapshots = targetProviderId
-    ? allSnapshots.filter((snapshot) => snapshot.providerId === targetProviderId)
+    ? allSnapshots.filter((snapshot) =>
+        usageProviderMatchesAccount(snapshot.providerId, targetProviderId),
+      )
     : allSnapshots;
 
   const providerLabels: Record<string, string> = {};
   const providers = remoteConnectionKey
     ? resolveHostUsageProviders(allSnapshots, [], hostView.agents)
-    : usageProvidersForAgentInstances(agentInstances);
+    : usageProvidersForAgentInstances(agentInstances, usageInventory);
   for (const provider of providers) {
     providerLabels[provider.id] = provider.label;
   }

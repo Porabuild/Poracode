@@ -1,3 +1,4 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { startTransition, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
 import { PointerActivationConstraints } from "@dnd-kit/dom";
@@ -36,6 +37,8 @@ import {
   hasRailUsage,
   isClaudeUsageProvider,
   resolveDisplayedProviders,
+  groupUsageProviders,
+  isScopedUsageProvider,
   resolveHostUsageProviders,
   usageRingGroups,
   usesSharedWindowReset,
@@ -385,13 +388,14 @@ export function ProviderUsageRail(props: { orientation?: "row" | "column" }) {
   // user hasn't individually hidden and that have usage worth a ring — a
   // signed-out provider belongs in Settings, not in the rail. Skipped providers
   // still hold their slot in `providerOrder` (the docked panel can reorder them).
+  const usageInventory = useLocalUsageAccountInventory();
   const allProviders = scope.remote
     ? resolveHostUsageProviders(
         view.canRead ? view.usage.snapshots : [],
         providerOrder,
         view.agents,
       )
-    : resolveDisplayedProviders(providerOrder, disabledProviders, agentInstances);
+    : resolveDisplayedProviders(providerOrder, disabledProviders, agentInstances, usageInventory);
   // Subscribe to rail *eligibility* only. The snapshot map gets a new identity on
   // every refresh tick, so selecting it whole would re-render the rail (and every
   // circle) whenever any provider's percentages moved; each circle already reads
@@ -399,13 +403,18 @@ export function ProviderUsageRail(props: { orientation?: "row" | "column" }) {
   const eligible = useProviderUsageStore(
     useShallow((s) => allProviders.map((p) => hasRailUsage(s.snapshots[p.id]))),
   );
-  const providers = allProviders.filter(
+  const eligibleProviders = allProviders.filter(
     (p, i) =>
       !sidebarHiddenProviders.includes(p.id) &&
       (scope.remote
         ? hasRailUsage(view.usage.snapshots.find((snapshot) => snapshot.providerId === p.id))
         : eligible[i]),
   );
+
+  const providers = groupUsageProviders(eligibleProviders).flatMap(({ id, label, runtimes }) => {
+    if (runtimes.some((provider) => isScopedUsageProvider(provider.id))) return runtimes;
+    return [{ ...(runtimes.find((provider) => provider.id === id) ?? runtimes[0]!), label }];
+  });
 
   if (!showInSidebar || (providers.length === 0 && !showEnvironment)) return null;
   const environmentSelector = showEnvironment ? (

@@ -422,12 +422,15 @@ export class AgentStatusService {
   /** Return the last detected installed version for one native or WSL provider. */
   getCachedVersion(kind: AgentKind, wslDistro?: string): string | undefined {
     if (!wslDistro) return this.getCachedNativeStatus(kind)?.version;
+    const status = this.getCachedWslStatus(kind, wslDistro);
+    return status?.installed ? status.version : undefined;
+  }
+
+  getCachedWslStatus(kind: AgentKind, wslDistro: string): AgentStatus | undefined {
     return this.readAcceptedStatuses().wsl.find(
       (status) =>
-        status.kind === kind &&
-        status.installed &&
-        status.envDistro?.toLowerCase() === wslDistro.toLowerCase(),
-    )?.version;
+        status.kind === kind && status.envDistro?.toLowerCase() === wslDistro.toLowerCase(),
+    );
   }
 
   /** Return the last detected installed native status for one provider, if known. */

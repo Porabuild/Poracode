@@ -58,7 +58,11 @@ export function CrewMemberRow(props: {
   const { t } = useLingui();
   const { model, selection, role, isLead } = props;
   const providers = isLead ? model.leadProviders : model.helperOptions.providers;
-  const provider = providers.find((candidate) => candidate.kind === selection.agentKind);
+  const provider = providers.find(
+    (candidate) =>
+      candidate.kind === selection.agentKind &&
+      (!selection.runtimeVariant || candidate.runtimeVariant === selection.runtimeVariant),
+  );
   const selectedModel = provider?.capabilities.models.find(
     (candidate) => candidate.id === selection.model,
   );
@@ -110,7 +114,11 @@ export function CrewMemberRow(props: {
   // composer: encoded effort/Fast become exact member UIDs, while independent
   // carriers are kept only when the target model still accepts them.
   function changeModel(next: ProviderModelSelection) {
-    const nextProvider = providers.find((candidate) => candidate.kind === next.agentKind);
+    const nextProvider = providers.find(
+      (candidate) =>
+        candidate.kind === next.agentKind &&
+        (!next.runtimeVariant || candidate.runtimeVariant === next.runtimeVariant),
+    );
     if (!nextProvider?.capabilities.models.some((candidate) => candidate.id === next.model)) return;
     const resolved = resolveCrewMemberSelectionEdit(
       nextProvider.capabilities,
@@ -122,7 +130,13 @@ export function CrewMemberRow(props: {
       },
       next.agentKind,
     );
-    if (resolved) props.onSelectionChange(resolved);
+    if (resolved) {
+      const { runtimeVariant: _previous, ...rest } = resolved;
+      props.onSelectionChange({
+        ...rest,
+        ...(nextProvider.runtimeVariant ? { runtimeVariant: nextProvider.runtimeVariant } : {}),
+      });
+    }
   }
 
   function changeEffort(effort: string) {
@@ -151,6 +165,7 @@ export function CrewMemberRow(props: {
       providers={providers}
       currentAgentKind={selection.agentKind}
       currentModel={selection.model}
+      {...(selection.runtimeVariant ? { currentRuntimeVariant: selection.runtimeVariant } : {})}
       {...(!model.isDraft && isLead ? { lockedAgentKind: model.lead.agentKind } : {})}
       isDisabled={model.isDisabled}
       onChange={changeModel}

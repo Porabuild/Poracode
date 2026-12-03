@@ -1,4 +1,8 @@
 import type { RemoteThreadCommand, Thread } from "@/shared/contracts";
+import {
+  normalizeProviderRuntimeSelection,
+  providerRuntimeSelectionRefusal,
+} from "@/shared/providerRuntimeSelection";
 import { msg } from "@/shared/messages";
 import {
   dbGetProject,
@@ -14,6 +18,9 @@ export function createRemoteThread(
   command: Extract<RemoteThreadCommand, { kind: "create" }>,
   onCatalogCommitted?: CatalogIntentCommittedSignal,
 ): void {
+  command = normalizeProviderRuntimeSelection(command);
+  const refusal = providerRuntimeSelectionRefusal(command);
+  if (refusal) throw new RemoteHttpError("unsupported_runtime_selection", refusal, 400);
   if (!dbGetProject(command.projectId)) {
     throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
   }

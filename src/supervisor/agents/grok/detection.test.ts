@@ -1,7 +1,13 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectLocation } from "@/shared/contracts";
+import { capabilitiesForPresentation } from "@/shared/agentSelection";
+import { agentCapabilitySchema, type ProjectLocation } from "@/shared/contracts";
+import type { readAgentCommandOutput } from "../base";
 
 const authFileMock = vi.hoisted(() => ({ exists: false }));
+const readAgentCommandOutputMock = vi.hoisted(() => vi.fn<typeof readAgentCommandOutput>());
 const buildAgentCommandMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -29,7 +35,11 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.mock("../base", async () => {
   const actual = await vi.importActual<typeof import("../base")>("../base");
-  return { ...actual, buildAgentCommand: buildAgentCommandMock };
+  return {
+    ...actual,
+    buildAgentCommand: buildAgentCommandMock,
+    readAgentCommandOutput: readAgentCommandOutputMock,
+  };
 });
 
 vi.mock("../acp", async () => {
@@ -127,6 +137,25 @@ describe("Grok capability detection", () => {
       "grok-4.7": ["500K"],
       "grok-4.6": ["500K"],
     });
+    const capabilities = agentCapabilitySchema.parse({
+      ...grokDetectionSpec.capabilities,
+      ...result,
+    });
+    for (const [mode, label] of [
+      ["terminal", "CLI"],
+      ["gui", "ACP"],
+    ] as const) {
+      const surface = capabilitiesForPresentation(capabilities, mode);
+      expect(surface.runtimeLabel).toBe(label);
+      expect(surface.models.map(({ id }) => id)).toEqual(["grok-4.7", "grok-4.6"]);
+      expect(surface.efforts).toEqual(["low", "medium", "high", "xhigh"]);
+      expect(surface.modelEfforts["grok-4.7"]).toEqual(["low", "medium", "high", "xhigh"]);
+      expect(surface.modelContextSizes?.["grok-4.7"]).toEqual(["500K"]);
+      expect(surface.fastModels).toEqual(["grok-4.7"]);
+      expect(capabilities.presentationCapabilities?.[mode]).not.toHaveProperty(
+        "presentationCapabilities",
+      );
+    }
   });
 
   it("preserves ACP thinking model capabilities", async () => {
@@ -293,5 +322,71 @@ describe("Grok auth file detection", () => {
     await expect(
       probe?.({ location: { kind: "posix", path: "/repo" }, executablePath: "grok" }),
     ).resolves.toBe("authenticated");
+  });
+
+  it("checks only the legacy profile's managed file, without trusting a cached token", async () => {
+    const home = await mkdtemp(join(tmpdir(), "grok-legacy-auth-"));
+    const ctx = {
+      location: { kind: "posix" as const, path: home },
+      version: "1.0.98",
+      executablePath: "grok",
+      probeEnv: { GROK_HOME: home },
+    };
+    try {
+      authFileMock.exists = true;
+      await expect(probe?.(ctx)).resolves.toBe("missing");
+      await writeFile(join(home, "auth.json"), "{bad");
+      await expect(probe?.(ctx)).resolves.toBe("missing");
+      await writeFile(
+        join(home, "auth.json"),
+        JSON.stringify({ access_token: "fixture", expires_at: 1 }),
+      );
+      await expect(probe?.(ctx)).resolves.toBe("missing");
+      await writeFile(join(home, "auth.json"), JSON.stringify({ access_token: "fixture" }));
+      await expect(probe?.(ctx)).resolves.toBe("unknown");
+      expect(readAgentCommandOutputMock).not.toHaveBeenCalled();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("recognizes unified whoami account output using the profile socket and environment", async () => {
+    readAgentCommandOutputMock.mockResolvedValue({
+      ok: true,
+      stdout: "Logged in as fixture@example.test",
+      stderr: "",
+    });
+    const location = { kind: "posix", path: "/repo" } as const;
+    const env = { GROK_HOME: "/tmp/managed/grok-profiles/root/profile" };
+    await expect(
+      probe?.({ location, version: "2.0.9", executablePath: "grok", probeEnv: env }),
+    ).resolves.toBe("authenticated");
+    expect(readAgentCommandOutputMock).toHaveBeenCalledWith(
+      location,
+      "grok",
+      ["--leader-socket", expect.any(String), "whoami"],
+      expect.objectContaining({ env }),
+    );
+  });
+
+  it("uses the unified CLI's signed-out status despite a generated auth file", async () => {
+    authFileMock.exists = true;
+    readAgentCommandOutputMock.mockResolvedValue({ ok: true, stdout: "Not logged in", stderr: "" });
+    const location = {
+      kind: "wsl",
+      distro: "Ubuntu",
+      linuxPath: "/home/demo/project",
+      uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\demo\\project",
+    } as const;
+
+    await expect(
+      probe?.({ location, version: "2.0.9", executablePath: "/home/demo/.grok/bin/grok" }),
+    ).resolves.toBe("missing");
+    expect(readAgentCommandOutputMock).toHaveBeenCalledExactlyOnceWith(
+      location,
+      "/home/demo/.grok/bin/grok",
+      ["whoami"],
+      expect.objectContaining({ wslLinuxCwd: "/tmp" }),
+    );
   });
 });

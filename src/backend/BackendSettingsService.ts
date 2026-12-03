@@ -1,3 +1,4 @@
+import { legacyGrokSdkTarget } from "@/shared/agents/grok/runtimeSelection";
 import { join, resolve } from "node:path";
 import type { CreateProfilePayload, SetProfileEnvironmentPayload } from "@/shared/contracts";
 import type {
@@ -92,10 +93,11 @@ export function createBackendSettingsAccess(
         return commands.getSnapshot() as BackendServiceResult<Name>;
       case "setAgentSecretSetting": {
         const { agentKind, key } = payload as { agentKind: string; key: string };
+        const ownerKind = legacyGrokSdkTarget(agentKind) ?? agentKind;
         const result = await withSettingsRebase(() =>
           commands.setAgentSecretSetting(
             payload,
-            expectationFor(authority, { kind: "agent-setting", agentKind, key }),
+            expectationFor(authority, { kind: "agent-setting", agentKind: ownerKind, key }),
           ),
         );
         // The legacy handler returned the stored ciphertext for the renderer

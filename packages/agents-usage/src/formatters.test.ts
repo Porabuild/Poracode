@@ -22,7 +22,7 @@ describe("usageWindowDisplayLabel", () => {
       "Weekly · Fable",
     );
     expect(usageWindowDisplayLabel({ id: "cursor-auto", label: "x", usedPercent: 0 })).toBe(
-      "Cursor Models",
+      "Grok Build Models",
     );
     expect(usageWindowDisplayLabel({ id: "cursor-api", label: "x", usedPercent: 0 })).toBe("API");
   });

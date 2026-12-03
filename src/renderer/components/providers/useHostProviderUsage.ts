@@ -1,8 +1,29 @@
-import { baseAgentKind } from "@/shared/contracts";
+import { baseAgentKind, type ProjectLocation, type Thread } from "@/shared/contracts";
 import { useProviderUsage } from "@/renderer/state/providerUsageStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useHostUsageView } from "./HostUsageView";
-import { resolveDisplayedProviders, usageProviderIdForAgent } from "./usageProviders";
+import {
+  resolveDisplayedProviders,
+  resolveHostUsageProviders,
+  usageProviderIdForAgent,
+  USAGE_PROVIDERS,
+} from "./usageProviders";
+
+import type { UsageAccountTarget } from "./usageProfileTypes";
+import { useLocalUsageAccountInventory } from "./useLocalUsageAccountInventory";
+
+export function threadUsageAgent(
+  thread: Pick<Thread, "agentKind" | "agentInstanceId" | "config" | "sessionRef">,
+  location?: ProjectLocation,
+) {
+  return {
+    kind: thread.agentKind,
+    instanceId: thread.agentInstanceId,
+    runtimeVariant: thread.config.runtimeVariant,
+    providerSessionId: thread.sessionRef?.providerSessionId,
+    environment: thread.config.executionEnvironment ?? location,
+  };
+}
 
 /**
  * One agent's usage snapshot on its owning host, whichever host that is.
@@ -18,12 +39,27 @@ import { resolveDisplayedProviders, usageProviderIdForAgent } from "./usageProvi
  */
 export function useHostProviderUsage(
   connectionKey: string | undefined,
-  agent: { readonly kind: string; readonly instanceId: string | undefined } | undefined,
+  agent:
+    | {
+        readonly kind: string;
+        readonly instanceId: string | undefined;
+        readonly runtimeVariant?: string | undefined;
+        readonly environment?: UsageAccountTarget["environment"];
+        readonly providerSessionId?: string | undefined;
+      }
+    | undefined,
 ) {
   const configuredInstances = useSharedSettings((state) => state.agentInstances);
   const agentInstances = connectionKey === undefined ? configuredInstances : undefined;
   const providerId = agent
-    ? usageProviderIdForAgent(agent.kind, agent.instanceId, agentInstances)
+    ? usageProviderIdForAgent(
+        agent.kind,
+        agent.instanceId,
+        agentInstances,
+        agent.runtimeVariant,
+        agent.environment,
+        agent.providerSessionId,
+      )
     : "";
   const managedSnapshot = useProviderUsage(connectionKey === undefined ? providerId : "");
   const view = useHostUsageView(connectionKey ?? "");
@@ -33,8 +69,20 @@ export function useHostProviderUsage(
       : view.canRead
         ? view.usage.snapshots.find((entry) => entry.providerId === providerId)
         : undefined;
+  const inventory = useLocalUsageAccountInventory();
+  const providers =
+    connectionKey === undefined
+      ? resolveDisplayedProviders([], [], agentInstances, inventory)
+      : resolveHostUsageProviders(view.canRead ? view.usage.snapshots : [], [], view.agents);
+  const driver = baseAgentKind(providerId);
   const label =
-    resolveDisplayedProviders([], [], agentInstances).find((provider) => provider.id === providerId)
-      ?.label ?? baseAgentKind(providerId);
-  return { providerId, snapshot, label, view };
+    providers.find((provider) => provider.id === providerId)?.label ??
+    USAGE_PROVIDERS.find((provider) => provider.id === driver)?.label ??
+    driver;
+  return {
+    providerId,
+    snapshot: snapshot?.status === "unsupported" ? undefined : snapshot,
+    label,
+    view,
+  };
 }

@@ -11,10 +11,10 @@ import type { UsageSnapshot, UsageTokens, UsageWindow, UsageWindowBreakdownItem 
  * Schema (per codexbar) of GET /api/usage-summary → individualUsage.plan:
  *   { used (cents), limit (cents), breakdown { included, bonus, total },
  *     totalPercentUsed, autoPercentUsed, apiPercentUsed } + billingCycleEnd +
- *   membershipType. Surfaced as Cursor Models (`autoPercentUsed`) and API
+ *   membershipType. Surfaced as Grok Build Models (`autoPercentUsed`) and API
  *   windows. When `DashboardService/GetAggregatedUsageEvents` is available for
  *   the active billing cycle, included API-equivalent spend, per-model
- *   breakdowns, and cycle token counts are split across Cursor Models (tier 2 /
+ *   breakdowns, and cycle token counts are split across Grok Build Models (tier 2 /
  *   `autoBucketModels`) and API (tier 1). Without those rows the plan's combined
  *   dollars are not attributed to API alone.
  */
@@ -79,23 +79,32 @@ interface CursorUsageSummary {
 }
 
 const MEMBERSHIP_LABELS: Record<string, string> = {
-  free: "Cursor Free",
-  free_trial: "Cursor Free Trial",
-  pro: "Cursor Pro",
-  pro_plus: "Cursor Pro+",
-  "pro+": "Cursor Pro+",
-  ultra: "Cursor Ultra",
-  business: "Cursor Business",
-  team: "Cursor Team",
-  enterprise: "Cursor Enterprise",
-  plus: "Cursor Plus",
-  premium: "Cursor Premium",
-  super: "Cursor Super",
-  unified_plus: "Cursor Plus",
-  unified_premium: "Cursor Premium",
-  unified_super: "Cursor Super",
-  unified_ultra: "Cursor Ultra",
+  free: "Grok Build Free",
+  free_trial: "Grok Build Free Trial",
+  pro: "Grok Build Pro",
+  pro_plus: "Grok Build Pro+",
+  "pro+": "Grok Build Pro+",
+  ultra: "Grok Build Ultra",
+  business: "Grok Build Business",
+  team: "Grok Build Team",
+  enterprise: "Grok Build Enterprise",
+  plus: "Grok Build Plus",
+  premium: "Grok Build Premium",
+  super: "Grok Build Super",
+  unified_plus: "Grok Build Plus",
+  unified_premium: "Grok Build Premium",
+  unified_super: "Grok Build Super",
+  unified_ultra: "Grok Build Ultra",
 };
+
+const PLAN_BRAND = /^(?:Cursor|Grok Build) /i;
+
+function planDisplayName(plan: string): string {
+  const tier = plan.replace(PLAN_BRAND, "").toLowerCase();
+  return Object.hasOwn(MEMBERSHIP_LABELS, tier)
+    ? MEMBERSHIP_LABELS[tier]!
+    : plan.replace(PLAN_BRAND, "Grok Build ");
+}
 
 interface CursorSharedUsage {
   isUnified?: boolean;
@@ -117,7 +126,7 @@ interface CursorBillingUsage {
 
 interface CursorAggregatedUsageEvent {
   modelIntent?: string;
-  /** Cursor usage tier: `2` = Cursor Models (Auto/Composer/Grok), `1` = API / Other Models. */
+  /** Cursor usage tier: `2` = Grok Build Models (Auto/Composer/Grok), `1` = API / Other Models. */
   tier?: number;
   totalCents?: NumericValue;
   inputTokens?: NumericValue;
@@ -187,7 +196,7 @@ interface ParsedAggregatedUsage {
 }
 
 /**
- * Split aggregated included-usage events into Cursor Models (`tier === 2` or in
+ * Split aggregated included-usage events into Grok Build Models (`tier === 2` or in
  * `autoBucketModels`) and API / Other Models (`tier === 1` or outside
  * `autoBucketModels`), capturing per-model breakdowns and cycle token totals.
  * Returns undefined when the payload is absent, empty, or has no classifiable
@@ -466,9 +475,8 @@ export function parseCursorUsage(
   const resetsAt = toResetMs(summary.billingCycleEnd);
   const withReset = resetsAt !== undefined ? { resetsAt } : {};
   const membership = summary.membershipType?.trim();
-  const planName =
-    (membership ? (MEMBERSHIP_LABELS[membership.toLowerCase()] ?? membership) : undefined) ??
-    account.plan;
+  const accountPlan = membership || account.plan;
+  const planName = accountPlan === undefined ? undefined : planDisplayName(accountPlan);
 
   const windows: UsageWindow[] = [];
   const shared = additional?.shared as CursorSharedUsage | undefined;
@@ -476,7 +484,7 @@ export function parseCursorUsage(
   const unified =
     shared?.isUnified === true ||
     /^(?:unified_|plus$|premium$|super$)/i.test(
-      membership ?? account.plan?.replace(/^Cursor /, "") ?? "",
+      (membership ?? account.plan)?.replace(PLAN_BRAND, "") ?? "",
     );
 
   if (unified) {
@@ -552,7 +560,7 @@ export function parseCursorUsage(
   if (autoPercent !== undefined) {
     windows.push({
       id: "cursor-auto",
-      label: "Cursor Models",
+      label: "Grok Build Models",
       usedPercent: autoPercent,
       unit: "percent",
       ...(aggregated && aggregated.autoUsd > 0
@@ -565,7 +573,7 @@ export function parseCursorUsage(
     });
   }
 
-  // Cursor plan dollars are combined Cursor Models + API spend, while
+  // Cursor plan dollars are combined Grok Build Models + API spend, while
   // `apiPercentUsed` is a separate utilization meter. The nominal plan price is
   // not an API cap, so unsplit plan dollars must not be presented as API spend.
   const apiPercent = clampPercent(plan.apiPercentUsed);
@@ -971,7 +979,7 @@ async function collectCursorFromApiKeyUnchecked(
     try {
       const planBody = JSON.parse(planRes.body) as CursorPlanInfo;
       const name = planBody.planInfo?.planName?.trim();
-      planName = name ? (MEMBERSHIP_LABELS[name.toLowerCase()] ?? name) : undefined;
+      planName = name ? planDisplayName(name) : undefined;
       const included = planBody.planInfo?.includedAmountCents;
       includedAmountCents =
         typeof included === "number" && Number.isFinite(included) ? included : undefined;

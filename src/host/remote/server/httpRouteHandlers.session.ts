@@ -115,10 +115,12 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
     }
   },
   environment: ({ ctx, res }) => {
+    res.setHeader("Cache-Control", "no-store");
     writeJson(res, 200, descriptor(ctx));
   },
 
   "environment-legacy": ({ ctx, res }) => {
+    res.setHeader("Cache-Control", "no-store");
     writeJson(res, 200, descriptor(ctx));
   },
 

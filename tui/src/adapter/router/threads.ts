@@ -1,3 +1,4 @@
+import { tuiThreadModel } from "./modelRuntime";
 import type { Thread, ProjectLocation, AgentStatus } from "@/shared/contracts";
 import type { RemoteProject } from "@/shared/remote";
 import type { SessionInfo } from "@opencode/client";
@@ -20,10 +21,7 @@ export function createThreads(ctx: RouterContext) {
       id: sessionId(value.id),
       projectID: currentProject.id,
       agent: value.config.mode === "plan" ? "plan" : "build",
-      model: ctx.crewSessionModel(sessionId(value.id)) ?? {
-        id: value.config.model,
-        providerID: value.agentKind,
-      },
+      model: ctx.crewSessionModel(sessionId(value.id)) ?? tuiThreadModel(value),
       cost: 0,
       tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       time: { created: Date.parse(value.createdAt), updated: Date.parse(value.updatedAt) },
@@ -134,7 +132,7 @@ export function createThreads(ctx: RouterContext) {
       id: subSessionId(parent.id, item.id),
       projectID: currentProject.id,
       agent: parent.config.mode === "plan" ? "plan" : "build",
-      model: { id: parent.config.model, providerID: parent.agentKind },
+      model: tuiThreadModel(parent),
       cost: 0,
       tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
       time: { created: Date.parse(parent.createdAt), updated: Date.parse(parent.updatedAt) },
@@ -149,10 +147,11 @@ export function createThreads(ctx: RouterContext) {
   const collectThreads = (page: { threads: Thread[] }) => {
     for (const value of page.threads) {
       ctx.threadCache.set(value.id, value);
+      const model = tuiThreadModel(value);
       ctx.input.registerThreadContext(value.id, {
         agent: value.config.mode === "plan" ? "plan" : "build",
-        providerID: value.agentKind,
-        model: value.config.model,
+        providerID: model.providerID,
+        model: model.id,
         location: { directory: ctx.input.bootstrap.directory },
       });
     }

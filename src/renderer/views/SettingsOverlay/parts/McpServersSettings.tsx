@@ -7,7 +7,10 @@ import { sharedSettingsServerPersistence } from "@/renderer/components/mcp/mcpSe
 import { useLocalizedPluginCatalog } from "@/renderer/components/plugins/pluginCopy";
 import { resolveProjectIdForView } from "@/renderer/actions/currentProject";
 import { openProjectSettings } from "@/renderer/actions/panelActions";
-import { saveProjectMcpServers } from "@/renderer/actions/projectActions";
+import {
+  resolveMcpServerOwnerMove,
+  saveProjectMcpServers,
+} from "@/renderer/actions/projectActions";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useReachableProjectFilter } from "@/renderer/state/remoteServers/reachability";
 import { loadAuthoritativeProjectMcpServers } from "@/renderer/state/projectSettings/projectSettingsLoader";
@@ -110,7 +113,8 @@ function LocalMcpServersSettings() {
       // move) an awaitable save so a destination refusal can stop before the
       // source copy is deleted.
       loadServers: () => loadAuthoritativeProjectMcpServers(project.id),
-      saveServers: (next: McpServer[]) => saveProjectMcpServers(project.id, next),
+      saveServers: (next: McpServer[], previous: McpServer[]) =>
+        saveProjectMcpServers(project.id, next, previous),
     }));
   const plugins = useLocalizedPluginCatalog(workspaceProject?.location);
   const managedBuiltIns = plugins.reduce<Partial<Record<BuiltInMcpServerId, string>>>(
@@ -147,13 +151,14 @@ function LocalMcpServersSettings() {
                     projectName: workspaceProject.name,
                     ...(workspaceProject.icon ? { projectIcon: workspaceProject.icon } : {}),
                     loadServers: () => loadAuthoritativeProjectMcpServers(workspaceProject.id),
-                    saveServers: (nextServers) =>
-                      saveProjectMcpServers(workspaceProject.id, nextServers),
+                    saveServers: (nextServers, previous) =>
+                      saveProjectMcpServers(workspaceProject.id, nextServers, previous),
                   },
                 }
               : {}),
           }}
           importProjects={importProjects}
+          resolveOwnerMove={resolveMcpServerOwnerMove}
           defaultScope="user"
           disabledBuiltIns={disabledBuiltIns}
           disabledBuiltInTools={disabledBuiltInTools}

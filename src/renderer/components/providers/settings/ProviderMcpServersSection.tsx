@@ -5,7 +5,8 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import { ToggleSwitch } from "@/renderer/components/common";
 import type { ComposerMcpConfigKey } from "@/renderer/components/composer/composerMcpServers";
 import { mcpTransportSummary } from "@/renderer/components/mcp/mcpFormUtils";
-import { flushSharedSettings, useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+import { sharedSettingsServerPersistence } from "@/renderer/components/mcp/mcpServersMutation";
+import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { friendlyError } from "@/shared/messages";
 import { SettingRow } from "@/renderer/views/SettingsOverlay/parts/SettingsForm";
 import {
@@ -62,7 +63,6 @@ export function ProviderMcpServersSection(props: { agentKind: string; descriptio
   const savedCustomMcp = useSharedSettings((state) =>
     settingsHost.isRemote ? EMPTY_CUSTOM_MCP : (state.mcpServers ?? EMPTY_CUSTOM_MCP),
   );
-  const setMcpServers = useSharedSettings((state) => state.setMcpServers);
   const [mcpBaseline, setMcpBaseline] = useState(savedMcp);
   const [draftMcp, setDraftMcp] = useState(savedMcp);
   const [customMcpBaseline, setCustomMcpBaseline] = useState(savedCustomMcp);
@@ -81,7 +81,13 @@ export function ProviderMcpServersSection(props: { agentKind: string; descriptio
   const savedSyncKey = `${settingsHost.key}:${ready ? "ready" : "loading"}:${JSON.stringify(savedMcp)}`;
   const [prevHostKey, setPrevHostKey] = useState(settingsHost.key);
   const [prevSyncKey, setPrevSyncKey] = useState(savedSyncKey);
-  if (prevHostKey !== settingsHost.key || prevSyncKey !== savedSyncKey) {
+  const [prevCustomMcp, setPrevCustomMcp] = useState(savedCustomMcp);
+  if (
+    prevHostKey !== settingsHost.key ||
+    prevSyncKey !== savedSyncKey ||
+    prevCustomMcp !== savedCustomMcp
+  ) {
+    setPrevCustomMcp(savedCustomMcp);
     const switchedHost = prevHostKey !== settingsHost.key;
     setPrevHostKey(settingsHost.key);
     setPrevSyncKey(savedSyncKey);
@@ -107,17 +113,15 @@ export function ProviderMcpServersSection(props: { agentKind: string; descriptio
         }
       }
       if (!settingsHost.isRemote && customMcpDirty) {
-        setMcpServers(draftCustomMcp);
+        await sharedSettingsServerPersistence().saveServers(draftCustomMcp, customMcpBaseline);
+        setCustomMcpBaseline(draftCustomMcp);
       }
       if (Object.keys(builtInUpdates).length > 0) {
         // Persist settings before reloading so the host supervisor reads the updated flags.
         await settingsHost.saveAgentSettings(agentKind, builtInUpdates);
-      } else if (!settingsHost.isRemote && customMcpDirty) {
-        await flushSharedSettings();
       }
       await settingsHost.callProcedure("reloadAgentMcpServers", { agentKind });
       setMcpBaseline(draftMcp);
-      setCustomMcpBaseline(draftCustomMcp);
       toast.success(t`MCP servers updated.`);
     } catch (error) {
       toast.danger(friendlyError(error));

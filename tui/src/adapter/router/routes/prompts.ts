@@ -1,3 +1,5 @@
+import { pinnedProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
+import { parseTuiModel, tuiModelKey } from "../modelRuntime";
 import { logAdapterDebug } from "../../diagnostics";
 import { openCodeEvent } from "../../events";
 import { threadId } from "../../ids";
@@ -189,15 +191,20 @@ export async function handlePromptRoutes({
         input.registerThreadContext(rawThreadID, {
           agent: agentID,
           providerID: current.providerID,
-          model: current.model,
+          model: tuiModelKey(current.model, current.runtimeVariant),
           location: { directory: directoryOf(currentProject.location) },
         });
       }
       return new Response(null, { status: 204 });
     }
     const model = record(body.model);
-    const providerID = String(model.providerID ?? current.providerID ?? "");
-    const modelID = String(model.id ?? current.model ?? "");
+    const selected = parseTuiModel(
+      String(model.providerID ?? current.providerID ?? ""),
+      String(model.id ?? current.model ?? ""),
+      model.id === undefined ? current.runtimeVariant : undefined,
+    );
+    const providerID = selected.providerID;
+    const modelID = selected.model;
     const effort = typeof model.variant === "string" ? model.variant : undefined;
     if (!providerID || !modelID) throw new Error("Choose an installed provider and model");
     // Warm the cache before resolving crew state so the remote thread's
@@ -221,9 +228,26 @@ export async function handlePromptRoutes({
     }
     const leadProviderID = pick ? pick.lead.agentKind : providerID;
     const leadModelID = pick ? pick.lead.model : modelID;
+    const runtimeVariant = pick ? pick.lead.runtimeVariant : selected.runtimeVariant;
+    const pinned = pinnedProviderRuntimeSelection(remoteThread ?? undefined);
+    if (
+      pinned?.agentKind === leadProviderID &&
+      runtimeVariant &&
+      runtimeVariant !== pinned.config.runtimeVariant
+    )
+      return json(
+        {
+          error: {
+            code: "invalid_request",
+            message:
+              "This conversation is pinned to its original runtime. Start a new thread to change runtimes.",
+          },
+        },
+        400,
+      );
     // A model from another provider on an existing thread stages an
     // in-place provider switch; the next prompt carries it.
-    if (remoteThread && remoteThread.agentKind !== leadProviderID) {
+    if (remoteThread && (pinned?.agentKind ?? remoteThread.agentKind) !== leadProviderID) {
       const switchStatus = states.get(rawThreadID) ?? remoteThread.status;
       if (switchStatus === "launching" || switchStatus === "working")
         return json(
@@ -255,16 +279,25 @@ export async function handlePromptRoutes({
       ...current,
       providerID: leadProviderID,
       model: leadModelID,
+      runtimeVariant:
+        pinned?.agentKind === leadProviderID ? pinned.config.runtimeVariant : runtimeVariant,
       ...(pick?.lead.effort ? { effort: pick.lead.effort } : !pick && effort ? { effort } : {}),
       ...(pick?.lead.fast !== undefined ? { fast: pick.lead.fast } : {}),
       ...(pick ? { crew: pick.binding } : hadCrew ? { crew: null } : {}),
     };
     if (
       (pick && !pick.lead.effort) ||
-      (!pick && !effort && (current.providerID !== leadProviderID || current.model !== leadModelID))
+      (!pick &&
+        !effort &&
+        (current.providerID !== leadProviderID ||
+          current.model !== leadModelID ||
+          current.runtimeVariant !== runtimeVariant))
     )
       delete updated.effort;
-    if (current.providerID !== leadProviderID) {
+    if (
+      current.providerID !== leadProviderID ||
+      current.runtimeVariant !== updated.runtimeVariant
+    ) {
       delete updated.approvalPolicy;
       delete updated.sandboxMode;
     }
@@ -274,7 +307,7 @@ export async function handlePromptRoutes({
     input.registerThreadContext(rawThreadID, {
       agent: current.agentID ?? "build",
       providerID: leadProviderID,
-      model: leadModelID,
+      model: tuiModelKey(leadModelID, updated.runtimeVariant),
       location: { directory: directoryOf(currentProject.location) },
     });
     return new Response(null, { status: 204 });

@@ -1,3 +1,4 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { startTransition } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -15,7 +16,8 @@ import { SidebarUsageVisibilityPopover } from "./SidebarUsageVisibilityPopover";
 export function UsageDisplaySettings(props: { showHostNote?: boolean }) {
   const { t } = useLingui();
   const agentInstances = useSharedSettings((s) => s.agentInstances);
-  const providers = usageProvidersForAgentInstances(agentInstances);
+  const usageInventory = useLocalUsageAccountInventory();
+  const providers = usageProvidersForAgentInstances(agentInstances, usageInventory);
   const showInSidebar = useSharedSettings((s) => s.usage.showInSidebar);
   const sidebarHiddenProviders = useSharedSettings((s) => s.usage.sidebarHiddenProviders);
   const showEstimatedCost = useSharedSettings((s) => s.usage.showEstimatedCost);

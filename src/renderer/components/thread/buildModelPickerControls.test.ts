@@ -15,6 +15,10 @@ import {
   type ModelPickerConfigPatch,
 } from "./buildModelPickerControls";
 
+import {
+  modelVisibilityKey,
+  providerVisibilityKey,
+} from "../common/ProviderModelMenu/parts/providerIdentity";
 import { registerComposerControls } from "../providers/providerComposer";
 import { modelFamilySelectorControls } from "../providers/modelFamilyControls";
 import type { ComposerControl } from "./ThreadComposer";
@@ -443,144 +447,103 @@ describe("buildModelPickerControls fast toggle", () => {
 });
 
 describe("buildProviderModelMenuProviders", () => {
-  const cursorStatus: AgentStatus = {
-    kind: "cursor",
-    label: "Cursor",
+  const sdkStatus: AgentStatus = {
+    kind: "grok",
+    label: "Grok Build",
     installed: true,
     authState: "authenticated",
     capabilities: {
+      ...capabilities,
       models: [
         { id: "composer-2.5", label: "Composer 2.5" },
         { id: "gpt-5", label: "GPT-5" },
       ],
-      efforts: [],
-      modelEfforts: {},
-      modes: ["agent"],
-      approvalPolicies: [],
-      sandboxModes: [],
-      supportsResume: true,
-      supportsDirectInput: true,
-      liveInputMode: "terminal",
-      presentationMode: "terminal",
-      presentationModes: ["terminal", "gui"],
-      settingDefs: [],
-      presentationCapabilities: {
-        gui: {
-          models: [
-            {
-              id: "gpt-5[context=272k,reasoning=medium,fast=false]",
-              label: "GPT-5 · 272K · Medium",
-            },
-            {
-              id: "composer-2.5[context=default,reasoning=medium,fast=false]",
-              label: "Composer 2.5 · Medium",
-            },
-          ],
-          efforts: [],
-          modelEfforts: {
-            "gpt-5[context=272k,reasoning=medium,fast=false]": [],
-            "composer-2.5[context=default,reasoning=medium,fast=false]": [],
-          },
-        },
-      },
+      liveInputMode: "server",
+      presentationMode: "gui",
+      presentationModes: ["gui"],
+      runtimeLabel: "SDK",
+      showRuntimeLabelInPicker: false,
+    },
+    runtimeVariants: {},
+  };
+  sdkStatus.runtimeVariants = {
+    sdk: {
+      presentationMode: "gui",
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+      capabilities: sdkStatus.capabilities,
     },
   };
 
-  it("uses separate Cursor CLI and Cursor ACP hidden-model keys", () => {
-    const terminalProviders = buildProviderModelMenuProviders([cursorStatus], {
-      presentationMode: "terminal",
-      hiddenModelsByAgent: { cursor: ["gpt-5"] },
-    });
-
-    expect(terminalProviders[0]).toMatchObject({
-      kind: "cursor",
-      label: "Cursor CLI",
-      hiddenModelsKey: "cursor",
-    });
-    expect(terminalProviders[0]?.capabilities.models.map((model) => model.id)).toEqual([
-      "composer-2.5",
-    ]);
-
-    const guiProviders = buildProviderModelMenuProviders([cursorStatus], {
-      presentationMode: "gui",
+  it("uses the SDK visibility key independently from other Grok runtime keys", () => {
+    const providers = buildProviderModelMenuProviders([sdkStatus], {
+      includeAlternatePresentations: true,
       hiddenModelsByAgent: {
-        "cursor-acp": ["gpt-5[context=272k,reasoning=medium,fast=false]"],
+        cursor: ["composer-2.5"],
+        "grok-acp": ["composer-2.5"],
+        "grok-sdk": ["gpt-5"],
       },
     });
 
-    expect(guiProviders[0]).toMatchObject({
-      kind: "cursor",
-      label: "Cursor",
-      hiddenModelsKey: "cursor-acp",
-    });
-    expect(guiProviders[0]?.capabilities.models.map((model) => model.id)).toEqual([
-      "composer-2.5[context=default,reasoning=medium,fast=false]",
+    expect(providers).toMatchObject([
+      {
+        kind: "grok",
+        label: "Grok Build",
+        presentationMode: "gui",
+        hiddenModelsKey: "grok-sdk",
+        capabilities: { models: [{ id: "composer-2.5" }] },
+      },
     ]);
+    const [settingsSurface] = expandAgentToVisibilityProviders(sdkStatus);
+    expect(providerVisibilityKey(settingsSurface!)).toBe("grok-sdk");
+    expect(modelVisibilityKey("grok", "gui", "ACP")).toBe("grok-acp");
+    expect(modelVisibilityKey("grok:work", "gui")).toBe("grok:work-acp");
   });
 
-  it("uses Cursor defaults until a visibility surface is explicitly configured", () => {
-    const withDefaults: AgentStatus = {
-      ...cursorStatus,
-      capabilities: {
-        ...cursorStatus.capabilities,
-        defaultHiddenModels: ["gpt-5"],
-      },
+  it("omits the SDK when the requested picker is terminal-only", () => {
+    expect(buildProviderModelMenuProviders([sdkStatus], { presentationMode: "terminal" })).toEqual(
+      [],
+    );
+  });
+
+  it("uses SDK visibility defaults until an explicit list overrides them", () => {
+    const status: AgentStatus = {
+      ...sdkStatus,
+      capabilities: { ...sdkStatus.capabilities, defaultHiddenModels: ["gpt-5"] },
+      runtimeVariants: {},
     };
-
-    const defaultProviders = buildProviderModelMenuProviders([withDefaults], {
-      presentationMode: "terminal",
+    const [defaultProvider] = buildProviderModelMenuProviders([status]);
+    const [explicitProvider] = buildProviderModelMenuProviders([status], {
+      hiddenModelsByAgent: { "grok-acp": [] },
     });
-    expect(defaultProviders[0]?.capabilities.models.map(({ id }) => id)).toEqual(["composer-2.5"]);
-
-    const explicitlyVisibleProviders = buildProviderModelMenuProviders([withDefaults], {
-      presentationMode: "terminal",
-      hiddenModelsByAgent: { cursor: [] },
-    });
-    expect(explicitlyVisibleProviders[0]?.capabilities.models.map(({ id }) => id)).toEqual([
+    expect(defaultProvider?.capabilities.models.map(({ id }) => id)).toEqual(["composer-2.5"]);
+    expect(explicitProvider?.capabilities.models.map(({ id }) => id)).toEqual([
       "composer-2.5",
       "gpt-5",
     ]);
   });
 
-  it("exposes independently installed Cursor ACP and SDK model surfaces", () => {
-    const guiCapabilities = {
-      ...cursorStatus.capabilities,
-      presentationMode: "gui" as const,
-      presentationModes: ["gui" as const],
-      liveInputMode: "server" as const,
-    };
+  it("shows a single SDK Settings surface when the SDK variant is present", () => {
     const providers = expandAgentToVisibilityProviders({
-      ...cursorStatus,
+      ...sdkStatus,
       runtimeVariants: {
-        acp: {
-          presentationMode: "gui",
-          installed: true,
-          authState: "authenticated",
-          authUsesProviderLogin: true,
-          capabilities: {
-            ...guiCapabilities,
-            runtimeLabel: "ACP",
-            models: [{ id: "acp-model", label: "ACP Model" }],
-          },
-        },
         sdk: {
           presentationMode: "gui",
           installed: true,
           authState: "authenticated",
           authUsesProviderLogin: false,
-          capabilities: {
-            ...guiCapabilities,
-            runtimeLabel: "SDK",
-            models: [{ id: "sdk-model", label: "SDK Model" }],
-          },
+          capabilities: sdkStatus.capabilities,
         },
       },
     });
 
-    expect(providers.map(({ label, hiddenModelsKey }) => ({ label, hiddenModelsKey }))).toEqual([
-      { label: "Cursor CLI", hiddenModelsKey: "cursor" },
-      { label: "Cursor ACP", hiddenModelsKey: "cursor-acp" },
-      { label: "Cursor SDK", hiddenModelsKey: "cursor-sdk" },
+    expect(providers).toMatchObject([
+      {
+        label: "Grok Build",
+        modelPickerKey: "grok:gui:sdk",
+        hiddenModelsKey: "grok-sdk",
+      },
     ]);
   });
 
@@ -619,42 +582,23 @@ describe("buildProviderModelMenuProviders", () => {
     ]);
   });
 
-  it("omits an installed Cursor SDK surface until its API key is authenticated", () => {
-    const guiCapabilities = {
-      ...cursorStatus.capabilities,
-      presentationMode: "gui" as const,
-      presentationModes: ["gui" as const],
-      liveInputMode: "server" as const,
-    };
+  it("omits an installed SDK Settings surface before it is authenticated", () => {
     const providers = expandAgentToVisibilityProviders({
-      ...cursorStatus,
+      ...sdkStatus,
+      authState: "missing",
+      capabilities: { ...sdkStatus.capabilities, presentationModes: [] },
       runtimeVariants: {
-        acp: {
-          presentationMode: "gui",
-          installed: true,
-          authState: "authenticated",
-          authUsesProviderLogin: true,
-          capabilities: {
-            ...guiCapabilities,
-            runtimeLabel: "ACP",
-            models: [{ id: "acp-model", label: "ACP Model" }],
-          },
-        },
         sdk: {
           presentationMode: "gui",
           installed: true,
           authState: "missing",
           authUsesProviderLogin: false,
-          capabilities: {
-            ...guiCapabilities,
-            runtimeLabel: "SDK",
-            models: [{ id: "sdk-model", label: "SDK Model" }],
-          },
+          capabilities: sdkStatus.capabilities,
         },
       },
     });
 
-    expect(providers.map(({ label }) => label)).toEqual(["Cursor CLI", "Cursor ACP"]);
+    expect(providers).toEqual([]);
   });
 });
 

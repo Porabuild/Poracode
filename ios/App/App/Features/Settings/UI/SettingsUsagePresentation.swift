@@ -88,8 +88,31 @@ enum SettingsUsagePresentation {
     }, providerOrder: providerOrder)
   }
 
+  static func providerGroupID(_ providerID: String) -> String {
+    if providerID.hasPrefix("grok:"), let scope = providerID.firstIndex(of: "@") {
+      return String(providerID[..<scope])
+    }
+    guard providerID == "cursor" || providerID.hasPrefix("cursor:") else { return providerID }
+    return "grok" + providerID.dropFirst("cursor".count)
+  }
+
   static func providerLabel(_ providerID: String) -> String {
-    switch providerID.lowercased() {
+    if providerID.hasPrefix("grok:") {
+      let scoped = providerID.split(separator: "@", maxSplits: 1)
+      if scoped.count == 2 {
+        let label = providerLabel(String(scoped[0]))
+        if scoped[1] == "native" { return "\(label) (Windows)" }
+        if scoped[1].hasPrefix("wsl:") {
+          let distro = String(scoped[1].dropFirst(4))
+          return "\(label) (WSL: \(distro.removingPercentEncoding ?? distro))"
+        }
+      }
+    }
+    let parts = providerID.split(separator: ":", maxSplits: 1)
+    if parts.count == 2, ["cursor", "grok"].contains(parts[0].lowercased()) {
+      return "\(providerLabel(String(parts[0]))) - \(parts[1])"
+    }
+    return switch providerID.lowercased() {
     case "antigravity": "Antigravity"
     case "claude": "Claude"
     case "codex": "Codex"
@@ -97,10 +120,10 @@ enum SettingsUsagePresentation {
     case "copilot": "GitHub Copilot"
     case "factory": "Droid"
     case "gemini": "Gemini"
-    case "grok": "Grok"
+    case "grok": "Grok Build CLI"
     case "qwen": "Qwen"
     case "opencode": "OpenCode"
-    case "cursor": "Cursor"
+    case "cursor": "Grok Build SDK"
     case "kimi": "Kimi"
     case "zai": "z.ai"
     default: ProfilePresentation.providerLabel(providerID)
@@ -111,19 +134,22 @@ enum SettingsUsagePresentation {
     _ snapshots: [SettingsUsageSnapshot],
     providerOrder: [String]
   ) -> [SettingsUsageSnapshot] {
-    let ranks = Dictionary(providerOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-    let original = Dictionary(
-      uniqueKeysWithValues: snapshots.enumerated().map { ($1.providerId, $0) }
-    )
-    return snapshots.sorted { left, right in
-      let leftRank = ranks[left.providerId]
-      let rightRank = ranks[right.providerId]
+    let ranks = Dictionary(providerOrder.enumerated().map { (providerGroupID($1), $0) }, uniquingKeysWith: min)
+    let original = Dictionary(snapshots.enumerated().map { (providerGroupID($1.providerId), $0) }, uniquingKeysWith: min)
+    return snapshots.filter { snapshot in
+      !snapshot.providerId.hasPrefix("grok:") || snapshot.status != .unsupported
+    }.sorted { left, right in
+      let leftGroup = providerGroupID(left.providerId)
+      let rightGroup = providerGroupID(right.providerId)
+      if leftGroup == rightGroup { return left.providerId == leftGroup && right.providerId != rightGroup }
+      let leftRank = ranks[leftGroup]
+      let rightRank = ranks[rightGroup]
       switch (leftRank, rightRank) {
       case (.some(let left), .some(let right)): return left < right
       case (.some, .none): return true
       case (.none, .some): return false
       case (.none, .none):
-        return original[left.providerId, default: 0] < original[right.providerId, default: 0]
+        return original[leftGroup, default: 0] < original[rightGroup, default: 0]
       }
     }
   }

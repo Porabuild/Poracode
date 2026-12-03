@@ -347,7 +347,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
           wsl: [],
         }),
       );
-      expect(STATUS_CACHE_VERSION).toBe(87);
+      expect(STATUS_CACHE_VERSION).toBe(88);
       expect(service.getCachedCapabilities("codex")).toBeUndefined();
     },
   );
@@ -533,10 +533,9 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
 
   it("passes provider settings to native, WSL, and scoped detection", async () => {
     const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(makeStatus());
-    const adapter = makeAdapter("cursor", "Cursor", detectInstall);
+    const adapter = makeAdapter("grok", "Grok Build", detectInstall);
     const { service, settingsPath } = makeMultiAdapterService([adapter]);
     const initialSettings = {
-      structuredRuntime: "sdk",
       sdkApiKey: "sdk-key",
     };
     const storedInitialSettings = {
@@ -545,7 +544,9 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     };
     writeFileSync(
       settingsPath,
-      JSON.stringify({ agentSettings: { cursor: storedInitialSettings } }),
+      JSON.stringify({
+        agentSettings: { cursor: { ...storedInitialSettings, structuredRuntime: "sdk" } },
+      }),
       "utf8",
     );
 
@@ -566,7 +567,6 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     );
 
     const updatedSettings = {
-      structuredRuntime: "acp",
       sdkApiKey: "updated-sdk-key",
     };
     const storedUpdatedSettings = {
@@ -575,14 +575,14 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     };
     writeFileSync(
       settingsPath,
-      JSON.stringify({ agentSettings: { cursor: storedUpdatedSettings } }),
+      JSON.stringify({ agentSettings: { grok: storedUpdatedSettings } }),
       "utf8",
     );
     detectInstall.mockClear();
 
     await service.refreshAgentStatuses({
       wslDistros: ["Ubuntu"],
-      scope: { agentKinds: ["cursor"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
+      scope: { agentKinds: ["grok"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
     });
 
     expect(detectInstall).toHaveBeenCalledExactlyOnceWith({

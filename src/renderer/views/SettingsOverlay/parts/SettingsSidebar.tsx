@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { baseAgentKind, stripAgentProfileBasePrefix, type AgentStatus } from "@/shared/contracts";
+import { baseAgentKind, type AgentStatus } from "@/shared/contracts";
 import { useFindFocusStore } from "@/renderer/state/findFocusStore";
 import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
 import { useSelectedMachine } from "@/renderer/state/machines";
@@ -23,6 +23,7 @@ import {
   sidebarFooterNavClass,
   sidebarIconRailFooterClass,
 } from "@/renderer/components/layout/sidebarChrome";
+import { providerProfileDisplayName } from "@/renderer/components/providers/providerManifest";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import { SidebarButton } from "@/renderer/components/common";
 import { useSidebar } from "@/renderer/views/MainView/parts/AppShell/AppShell";
@@ -32,7 +33,7 @@ import { searchSettings } from "./settingsSearchIndex";
 import type { SettingsSection } from "./types";
 
 function profileSidebarLabel(agent: AgentStatus): string {
-  return stripAgentProfileBasePrefix(agent.label, agent.kind);
+  return providerProfileDisplayName(agent.label, agent.kind);
 }
 
 function renderAgentIcon(

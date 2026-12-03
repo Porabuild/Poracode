@@ -136,7 +136,7 @@ export async function discoverCursorSdkPackage(
     return {
       diagnostic: {
         code: "configured_path_invalid",
-        message: "The configured Cursor SDK path is not a valid @cursor/sdk installation.",
+        message: "The configured Grok Build SDK path is not a valid @cursor/sdk installation.",
         recoverable: true,
         details: { configuredPath: options.configuredPath },
       },
@@ -218,7 +218,7 @@ export async function discoverCursorSdkPackage(
     diagnostic: {
       code: "package_missing",
       message:
-        "The Cursor SDK is not installed. Install @cursor/sdk in the project or globally, or configure its package path.",
+        "The Grok Build SDK is not installed. Install @cursor/sdk in the project or globally, or configure its package path.",
       recoverable: true,
       details: { checkedPaths },
     },
@@ -246,7 +246,7 @@ export async function resolveCursorSdkPackageEntry(
     return {
       diagnostic: {
         code: "package_invalid",
-        message: "The Cursor SDK package entry points outside its package directory.",
+        message: "The Grok Build SDK package entry points outside its package directory.",
         recoverable: true,
         details: { packageRoot: pkg.packageRoot },
       },
@@ -257,7 +257,7 @@ export async function resolveCursorSdkPackageEntry(
     return {
       diagnostic: {
         code: "package_invalid",
-        message: "The Cursor SDK package entry file is missing.",
+        message: "The Grok Build SDK package entry file is missing.",
         recoverable: true,
         details: { entryPath },
       },
@@ -275,7 +275,7 @@ export async function resolveCursorSdkPlatformHelper(
     return {
       diagnostic: {
         code: "platform_helper_missing",
-        message: `The Cursor SDK platform helper ${helperName} is not installed.`,
+        message: `The Grok Build SDK platform helper ${helperName} is not installed.`,
         recoverable: true,
         details: { platformHelper: helperName, sdkVersion: pkg.version },
       },
@@ -290,7 +290,7 @@ export async function resolveCursorSdkPlatformHelper(
     return {
       diagnostic: {
         code: "platform_helper_incompatible",
-        message: `The Cursor SDK platform helper ${helperName} has invalid metadata.`,
+        message: `The Grok Build SDK platform helper ${helperName} has invalid metadata.`,
         recoverable: true,
         details: { platformHelper: helperName },
       },
@@ -300,7 +300,7 @@ export async function resolveCursorSdkPlatformHelper(
     return {
       diagnostic: {
         code: "platform_helper_incompatible",
-        message: `The Cursor SDK platform helper ${helperName} has invalid metadata.`,
+        message: `The Grok Build SDK platform helper ${helperName} has invalid metadata.`,
         recoverable: true,
         details: { platformHelper: helperName },
       },
@@ -318,7 +318,7 @@ export async function resolveCursorSdkPlatformHelper(
     return {
       diagnostic: {
         code: "platform_helper_incompatible",
-        message: `The Cursor SDK platform helper ${helperName} does not match the SDK version.`,
+        message: `The Grok Build SDK platform helper ${helperName} does not match the SDK version.`,
         recoverable: true,
         details: {
           platformHelper: helperName,
@@ -469,7 +469,7 @@ async function inspectCandidates(
       return {
         diagnostic: {
           code: "package_invalid",
-          message: "A Cursor SDK package was found, but its package metadata is invalid.",
+          message: "A Grok Build SDK package was found, but its package metadata is invalid.",
           recoverable: true,
           details: { packageRoot: candidate.path, reason: inspected.reason },
         },

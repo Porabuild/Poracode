@@ -38,7 +38,6 @@ const NEW_MCP_SERVER_JSON = JSON.stringify(
 
 export function McpServerEditor(props: {
   server?: McpServer;
-  previousName?: string;
   existingNames: ReadonlySet<string>;
   scopeId: string;
   projects: readonly McpProjectDestination[];
@@ -66,7 +65,7 @@ export function McpServerEditor(props: {
     setForm((current) => ({ ...current, [key]: value }));
   };
 
-  const validation = validateMcpServerForm(form, props.existingNames, props.previousName);
+  const validation = validateMcpServerForm(form, props.existingNames);
 
   const errorMessage = (code: McpFormErrorCode | undefined): string | undefined => {
     if (!code) return undefined;
@@ -102,11 +101,7 @@ export function McpServerEditor(props: {
     }
     const parsedServer = parsed.servers[0]!;
     const next = { ...parsedServer, id: props.server?.id ?? form.id };
-    const nextValidation = validateMcpServerForm(
-      mcpServerToFormState(next),
-      props.existingNames,
-      props.previousName,
-    );
+    const nextValidation = validateMcpServerForm(mcpServerToFormState(next), props.existingNames);
     if (!nextValidation.valid) {
       setJsonError(errorMessage(nextValidation.errors.name) ?? t`The MCP server is invalid.`);
       return undefined;

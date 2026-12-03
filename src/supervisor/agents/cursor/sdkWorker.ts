@@ -43,6 +43,7 @@ import {
   type RuntimeAgent,
   type RuntimeRun,
 } from "./sdkWorkerRuntime";
+import { readCursorSdkEnvironmentKey } from "./sdkLoaderSupport";
 import { probeCursorSdkAccountEmail } from "./sdkAccount";
 import { installCursorSdkCancellationHandler } from "./sdkCancellation";
 
@@ -121,7 +122,7 @@ async function handleLine(line: string): Promise<void> {
 
 async function dispatch(request: CursorSdkWorkerRequest): Promise<unknown> {
   if (disposed && request.method !== "dispose") {
-    throw new WorkerDiagnosticError("worker_disposed", "The Cursor SDK worker is disposed.");
+    throw new WorkerDiagnosticError("worker_disposed", "The Grok Build SDK worker is disposed.");
   }
 
   switch (request.method) {
@@ -154,15 +155,16 @@ async function initialize(
   if (agent) {
     throw new WorkerDiagnosticError(
       "already_initialized",
-      "The Cursor SDK worker already owns an agent.",
+      "The Grok Build SDK worker already owns an agent.",
     );
   }
-  diagnostics.rememberSecret(params.apiKey);
+  const apiKey = params.apiKey?.trim() || readCursorSdkEnvironmentKey(process.env);
+  diagnostics.rememberSecret(apiKey);
   diagnostics.rememberMcpSecrets(params.createOptions.mcpServers);
   const cwd = firstCwd(params.createOptions.local.cwd);
-  const loaded = await sdkRuntime.load(params.sdk, cwd, params.apiKey);
+  const loaded = await sdkRuntime.load(params.sdk, cwd, apiKey);
   if (!params.resumeAgentId) {
-    await sdkRuntime.prepareModelSelection(params.createOptions.model, params.apiKey);
+    await sdkRuntime.prepareModelSelection(params.createOptions.model, apiKey);
   }
   await sdkRuntime.prepareLocalStore(cwd);
   const options = {
@@ -173,7 +175,7 @@ async function initialize(
     ...(params.createOptions.model
       ? { model: sdkRuntime.qualifyModelSelection(params.createOptions.model) }
       : {}),
-    ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+    ...(apiKey ? { apiKey } : {}),
   };
   let opened: Awaited<ReturnType<typeof openCursorSdkAgent>>;
   try {
@@ -181,7 +183,7 @@ async function initialize(
     if (!opened.agent || typeof opened.agent.agentId !== "string" || !opened.agent.agentId) {
       throw new WorkerDiagnosticError(
         "module_api_incompatible",
-        "The installed Cursor SDK returned an invalid agent handle.",
+        "The installed Grok Build SDK returned an invalid agent handle.",
       );
     }
   } catch (error) {
@@ -190,7 +192,7 @@ async function initialize(
   }
   agent = opened.agent;
   agentCwd = cwd;
-  agentApiKey = params.apiKey;
+  agentApiKey = apiKey;
   agentModel = agent.model ?? params.createOptions.model;
   const loadedVersion = sdkRuntime.metadata.sdkVersion;
   return {
@@ -219,7 +221,7 @@ async function launchRun(
   if (activeRun || startInFlight) {
     throw new WorkerDiagnosticError(
       "agent_busy",
-      "The Cursor SDK agent already has an active run.",
+      "The Grok Build SDK agent already has an active run.",
     );
   }
   startInFlight = true;
@@ -228,7 +230,7 @@ async function launchRun(
     if (!run || typeof run.id !== "string" || !run.id) {
       throw new WorkerDiagnosticError(
         "module_api_incompatible",
-        "The installed Cursor SDK returned an invalid run handle.",
+        "The installed Grok Build SDK returned an invalid run handle.",
       );
     }
     const runId = run.id;
@@ -304,7 +306,7 @@ async function summarizeRun(requestId: string): Promise<CursorSdkWorkerStartResu
   if (typeof currentAgent.summarize !== "function") {
     throw new WorkerDiagnosticError(
       "summarize_unsupported",
-      "Summarizing a Cursor SDK conversation requires @cursor/sdk 1.2.0 or later.",
+      "Summarizing a Grok Build SDK conversation requires @cursor/sdk 1.2.0 or later.",
     );
   }
   return launchRun(requestId, () => currentAgent.summarize!());
@@ -369,7 +371,7 @@ async function steerRun(runId: string, text: string): Promise<CursorSdkWorkerSte
   if (result !== "complete_delivered" && result !== "revert_to_followup") {
     throw new WorkerDiagnosticError(
       "module_api_incompatible",
-      "The Cursor SDK returned an invalid steering acknowledgement.",
+      "The Grok Build SDK returned an invalid steering acknowledgement.",
     );
   }
   return result;
@@ -381,7 +383,7 @@ async function cancelRun(requestedRunId?: string): Promise<{ cancelled: boolean 
   if (requestedRunId && requestedRunId !== active.run.id) {
     throw new WorkerDiagnosticError(
       "run_not_active",
-      `Run ${requestedRunId} is not the active Cursor SDK run.`,
+      `Run ${requestedRunId} is not the active Grok Build SDK run.`,
     );
   }
   await active.run.cancel();
@@ -405,14 +407,21 @@ async function listMessages(input: {
 async function listModels(
   input: CursorSdkWorkerModelsListParams,
 ): Promise<CursorSdkWorkerProbeResult> {
-  diagnostics.rememberSecret(input.apiKey);
-  const loaded =
-    sdkRuntime.module ?? (await sdkRuntime.load(input.sdk, input.projectCwd, input.apiKey));
-  const models = await loaded.Cursor.models.list(
-    input.apiKey ? { apiKey: input.apiKey } : undefined,
-  );
+  if (input.installOnly) {
+    // The host gives package detection a dedicated worker. Strip keys before
+    // importing the module, including keys supplied by a WSL login shell.
+    for (const name of Object.keys(process.env)) {
+      if (/^(?:CURSOR|GROK_BUILD)_API_KEY$/i.test(name)) delete process.env[name];
+    }
+    await sdkRuntime.load(input.sdk, input.projectCwd);
+    return { models: [], ...sdkRuntime.metadata };
+  }
+  const apiKey = input.apiKey?.trim() || readCursorSdkEnvironmentKey(process.env);
+  diagnostics.rememberSecret(apiKey);
+  const loaded = sdkRuntime.module ?? (await sdkRuntime.load(input.sdk, input.projectCwd, apiKey));
+  const models = await loaded.Cursor.models.list(apiKey ? { apiKey } : undefined);
   sdkRuntime.setModelCatalog(models);
-  const authenticatedAs = await probeCursorSdkAccountEmail(loaded.Cursor, input.apiKey);
+  const authenticatedAs = await probeCursorSdkAccountEmail(loaded.Cursor, apiKey);
   return {
     models,
     ...sdkRuntime.metadata,
@@ -447,7 +456,7 @@ function requireAgent(): RuntimeAgent {
   if (!agent) {
     throw new WorkerDiagnosticError(
       "not_initialized",
-      "Initialize the Cursor SDK worker before using an agent operation.",
+      "Initialize the Grok Build SDK worker before using an agent operation.",
     );
   }
   return agent;
@@ -471,7 +480,7 @@ function parseRequest(line: string): CursorSdkWorkerRequest {
     !workerMethods.has(record.method) ||
     !asWorkerRecord(record.params)
   ) {
-    throw new WorkerDiagnosticError("protocol_error", "Invalid Cursor SDK worker request.");
+    throw new WorkerDiagnosticError("protocol_error", "Invalid Grok Build SDK worker request.");
   }
   return parsed as CursorSdkWorkerRequest;
 }

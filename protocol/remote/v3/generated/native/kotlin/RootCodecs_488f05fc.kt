@@ -38,8 +38,8 @@ val RemoteRootCodecs.procedureU2ECloneRepoU2ERequest: RemoteRootCodec<Procedurec
 val RemoteRootCodecs.procedureU2ECloneRepoU2EResult: RemoteRootCodec<ProcedurecloneRepoResult_6a0c18e639>
     get() = RemoteRootCodec("procedure.cloneRepo.result", serializer<ProcedurecloneRepoResult_6a0c18e639>(), schema_6a0c18e639dbb000)
 
-val RemoteRootCodecs.procedureU2EConnectThreadVoiceU2ERequest: RemoteRootCodec<ProcedureconnectThreadVoiceRequest_763e82793f>
-    get() = RemoteRootCodec("procedure.connectThreadVoice.request", serializer<ProcedureconnectThreadVoiceRequest_763e82793f>(), schema_763e82793f2a210a)
+val RemoteRootCodecs.procedureU2EConnectThreadVoiceU2ERequest: RemoteRootCodec<ProcedureconnectThreadVoiceRequest_37075b09ca>
+    get() = RemoteRootCodec("procedure.connectThreadVoice.request", serializer<ProcedureconnectThreadVoiceRequest_37075b09ca>(), schema_37075b09ca99616a)
 
 val RemoteRootCodecs.procedureU2EConnectThreadVoiceU2EResult: RemoteRootCodec<ProcedureconnectThreadVoiceResult_871fe12f7d>
     get() = RemoteRootCodec("procedure.connectThreadVoice.result", serializer<ProcedureconnectThreadVoiceResult_871fe12f7d>(), schema_871fe12f7dc5ccf6)
@@ -59,8 +59,8 @@ val RemoteRootCodecs.procedureU2ECreateFileCheckpointU2EResult: RemoteRootCodec<
 val RemoteRootCodecs.procedureU2ECreateProjectEntryU2ERequest: RemoteRootCodec<ProcedurecreateProjectEntryRequest_5027b509e8>
     get() = RemoteRootCodec("procedure.createProjectEntry.request", serializer<ProcedurecreateProjectEntryRequest_5027b509e8>(), schema_5027b509e87ee5fb)
 
-val RemoteRootCodecs.procedureU2ECreateRevertAnchorU2ERequest: RemoteRootCodec<ProcedurecreateRevertAnchorRequest_d762e3c1cd>
-    get() = RemoteRootCodec("procedure.createRevertAnchor.request", serializer<ProcedurecreateRevertAnchorRequest_d762e3c1cd>(), schema_d762e3c1cdffa8f0)
+val RemoteRootCodecs.procedureU2ECreateRevertAnchorU2ERequest: RemoteRootCodec<ProcedurecreateRevertAnchorRequest_9cb3c6f6e7>
+    get() = RemoteRootCodec("procedure.createRevertAnchor.request", serializer<ProcedurecreateRevertAnchorRequest_9cb3c6f6e7>(), schema_9cb3c6f6e7c0bb1e)
 
 val RemoteRootCodecs.procedureU2ECreateRevertAnchorU2EResult: RemoteRootCodec<ProcedurecreateRevertAnchorResult_8d15f7f900>
     get() = RemoteRootCodec("procedure.createRevertAnchor.result", serializer<ProcedurecreateRevertAnchorResult_8d15f7f900>(), schema_8d15f7f900e19f14)
@@ -89,8 +89,8 @@ val RemoteRootCodecs.procedureU2EDiscoverExternalMcpServersU2EResult: RemoteRoot
 val RemoteRootCodecs.procedureU2EEditQueuedThreadFollowUpU2ERequest: RemoteRootCodec<ProcedureeditQueuedThreadFollowUpRequest_50d5adf9e9>
     get() = RemoteRootCodec("procedure.editQueuedThreadFollowUp.request", serializer<ProcedureeditQueuedThreadFollowUpRequest_50d5adf9e9>(), schema_50d5adf9e97ef8bd)
 
-val RemoteRootCodecs.procedureU2EEnsureThreadRunningU2ERequest: RemoteRootCodec<ProcedureensureThreadRunningRequest_f948b00041>
-    get() = RemoteRootCodec("procedure.ensureThreadRunning.request", serializer<ProcedureensureThreadRunningRequest_f948b00041>(), schema_f948b0004158f5ef)
+val RemoteRootCodecs.procedureU2EEnsureThreadRunningU2ERequest: RemoteRootCodec<ProcedureensureThreadRunningRequest_a9bd483c7c>
+    get() = RemoteRootCodec("procedure.ensureThreadRunning.request", serializer<ProcedureensureThreadRunningRequest_a9bd483c7c>(), schema_a9bd483c7cb39e72)
 
 val RemoteRootCodecs.procedureU2EEnsureThreadRunningU2EResult: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
     get() = RemoteRootCodec("procedure.ensureThreadRunning.result", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
@@ -323,8 +323,8 @@ val RemoteRootCodecs.procedureU2EGetGitStatusU2ERequest: RemoteRootCodec<Procedu
 val RemoteRootCodecs.procedureU2EGetGitStatusU2EResult: RemoteRootCodec<ProceduregetGitStatusResult_c1d4a9f752>
     get() = RemoteRootCodec("procedure.getGitStatus.result", serializer<ProceduregetGitStatusResult_c1d4a9f752>(), schema_c1d4a9f752e166b1)
 
-val RemoteRootCodecs.procedureU2EGetLatestAgentVersionU2ERequest: RemoteRootCodec<ProceduregetLatestAgentVersionRequest_50280a13d2>
-    get() = RemoteRootCodec("procedure.getLatestAgentVersion.request", serializer<ProceduregetLatestAgentVersionRequest_50280a13d2>(), schema_50280a13d2b97f83)
+val RemoteRootCodecs.procedureU2EGetLatestAgentVersionU2ERequest: RemoteRootCodec<ProceduregetLatestAgentVersionRequest_6b8e8b4962>
+    get() = RemoteRootCodec("procedure.getLatestAgentVersion.request", serializer<ProceduregetLatestAgentVersionRequest_6b8e8b4962>(), schema_6b8e8b49620792bb)
 
 val RemoteRootCodecs.procedureU2EGetLatestAgentVersionU2EResult: RemoteRootCodec<ProceduregetLatestAgentVersionResult_bfe4502f31>
     get() = RemoteRootCodec("procedure.getLatestAgentVersion.result", serializer<ProceduregetLatestAgentVersionResult_bfe4502f31>(), schema_bfe4502f319fd2d1)

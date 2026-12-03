@@ -116,6 +116,7 @@ class GeneratedRemoteV3SettingsContractTest {
             fixture.getValue("settingsPatch").toString(),
         )
         assertFalse(patch.contains("sdkApiKey"))
+        assertFalse(patch.contains("fixture-grok-secret-never-surface"))
         assertFalse(Json.parseToJsonElement(patch).jsonObject.containsKey("titleGenModel"))
 
         val settings = GeneratedRemoteV3SettingsContract.settingsReadResponse(
@@ -123,6 +124,7 @@ class GeneratedRemoteV3SettingsContractTest {
         )
         assertFalse(settings.toString().contains("sdkApiKey"))
         assertFalse(settings.toString().contains("fixture-secret-never-surface"))
+        assertFalse(settings.toString().contains("fixture-grok-secret-never-surface"))
     }
 
     @Test

@@ -57,7 +57,7 @@ internal class HomeQuickComposeCatalog(
     /** Shared settings override from the active host settings document. */
     private val userHiddenModels: JsonObject? = null,
 ) {
-    private val capabilities = resolveCapabilities(status, presentationMode)
+    private val capabilities = resolveCapabilities(status, presentationMode, configuration.runtimeVariant)
 
     /**
      * Surface-scoped family relations intersected with the raw accepted
@@ -69,7 +69,8 @@ internal class HomeQuickComposeCatalog(
         options(capabilities["models"]).map(HomeQuickComposeOption::id),
     )
 
-    val agentLabel: String = status.label.ifBlank { humanized(status.kind) }
+    val agentLabel: String = if (status.label.isBlank()) humanized(status.kind)
+    else homeQuickComposeAgentLabel(status, presentationMode)
 
     /**
      * Raw choices with the hidden ids removed (user override, then provider
@@ -84,7 +85,7 @@ internal class HomeQuickComposeCatalog(
             userHiddenModels,
             status.kind,
             runtimeVariant = if (presentationMode == ThreadPresentationMode.Gui)
-                ModelVisibility.declaredGuiVariant(status) else null,
+                (configuration.runtimeVariant ?: ModelVisibility.declaredGuiVariant(status)) else null,
         )
         val visibleIds = ModelVisibility.visiblePickerIds(
             raw.map(HomeQuickComposeOption::id),
@@ -357,7 +358,14 @@ internal class HomeQuickComposeCatalog(
         fun resolveCapabilities(
             status: AgentStatusEntry,
             presentationMode: ThreadPresentationMode,
+            selectedVariant: String?,
         ): JsonObject {
+            if (presentationMode == ThreadPresentationMode.Gui && selectedVariant != null) {
+                val variants = status.raw["runtimeVariants"] as? JsonObject
+                val variant = variants?.get(selectedVariant) as? JsonObject
+                return variant?.takeIf { it["presentationMode"]?.stringOrNull() == "gui" }
+                    ?.get("capabilities") as? JsonObject ?: JsonObject(emptyMap())
+            }
             val resolved = status.capabilities.toMutableMap()
             val presentation = resolved["presentationCapabilities"] as? JsonObject
             val scoped = presentation?.get(presentationMode.wireValue) as? JsonObject

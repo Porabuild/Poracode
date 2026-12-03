@@ -1,5 +1,6 @@
 package com.poracode.app.ui.home
 
+import com.poracode.app.ui.thread.ThreadLifecycleUiLogic
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -112,6 +113,7 @@ internal fun HomeQuickComposeOverlay(
     var editorValue by remember { mutableStateOf(TextFieldValue()) }
     val inputValue = if (editorValue.text == prompt) editorValue else TextFieldValue(prompt, TextRange(prompt.length))
     var selectedAgentKind by rememberSaveable { mutableStateOf("") }
+    var selectedRuntimeId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedPresentationWireValue by rememberSaveable {
         mutableStateOf(ThreadPresentationMode.Gui.wireValue)
     }
@@ -164,14 +166,27 @@ internal fun HomeQuickComposeOverlay(
         ?: availableModes.firstOrNull()
         ?: selectedMode
     val agents = project?.let {
-        homeQuickComposeAgents(it.location, state.hostReplay, normalizedMode)
+        homeQuickComposeStatuses(it.location, state.hostReplay)
+            .filter { status -> status.installed && (supportsPresentation(status, normalizedMode) || homeQuickComposeRuntimes(status).isNotEmpty()) }
+            .distinctBy { status -> status.kind }
+            .sortedBy { status -> status.label.lowercase() }
     }.orEmpty()
-    val selectedAgent = agents.firstOrNull { it.kind == selectedAgentKind }
+    val selectedAgent = agents.firstOrNull { it.kind == canonicalHomeQuickComposeKind(selectedAgentKind) }
         ?: agents.firstOrNull { it.kind == defaults?.agentKind }
         ?: agents.firstOrNull()
+    val runtimeOptions = selectedAgent?.let(::homeQuickComposeRuntimes).orEmpty()
+    val preferredRuntime = selectedRuntimeId
+        ?: "sdk".takeIf { canonicalHomeQuickComposeKind(selectedAgentKind) != selectedAgentKind }
+        ?: defaults?.takeIf { it.agentKind == selectedAgent?.kind }?.config?.runtimeVariant
+    val selectedRuntime = runtimeOptions.firstOrNull { it.id == preferredRuntime }
+        ?: runtimeOptions.firstOrNull { it.mode == normalizedMode }
+        ?: runtimeOptions.firstOrNull()
+    val effectiveMode = selectedRuntime?.mode ?: normalizedMode
+    val runtimeVariant = if (runtimeOptions.isNotEmpty()) selectedRuntime?.variant
+        else defaults?.takeIf { it.agentKind == selectedAgent?.kind }?.config?.runtimeVariant
     val selectedCatalog = selectedAgent?.let { status ->
-        remember(status, normalizedMode, configuration.model, userHiddenModels) {
-            HomeQuickComposeCatalog(status, normalizedMode, configuration, userHiddenModels)
+        remember(status, effectiveMode, configuration.model, runtimeVariant, userHiddenModels) {
+            HomeQuickComposeCatalog(status, effectiveMode, configuration.copy(runtimeVariant = runtimeVariant), userHiddenModels)
         }
     }
     val worktrees = project?.let { homeQuickComposeWorktrees(it.id, currentItems) }.orEmpty()
@@ -185,7 +200,9 @@ internal fun HomeQuickComposeOverlay(
         ?.worktreeBranch
     val slashCommands = selectedCatalog?.slashCommands.orEmpty()
     val busy = controllerState.active != null
-    val hasLaunchTarget = project != null && (defaults != null || selectedAgent != null)
+    val unresolvedGrokRuntime = selectedRuntimeId != null && runtimeOptions.none { it.id == selectedRuntimeId }
+    val hasLaunchTarget = project != null &&
+        (selectedAgent != null || defaults?.agentKind?.substringBefore(':')?.let { it != "grok" } == true)
     val mentionThreadsForSuggestions = remember(currentItems) { currentItems.map { it.thread } }
     val mentionSuggestions = rememberHomeQuickComposeMentionSuggestions(
         prompt = prompt,
@@ -204,17 +221,18 @@ internal fun HomeQuickComposeOverlay(
     }
     LaunchedEffect(project?.id) {
         selectedAgentKind = defaults?.agentKind.orEmpty()
+        selectedRuntimeId = null
         selectedWorktreePath = ""
         createdWorktree = null
         selectedSkill = null
         queuedMentionSegments = queuedMentionSegments.filterNot { it is RichPromptSegment.Skill }
     }
-    LaunchedEffect(project?.id, selectedAgent?.kind, normalizedMode) {
-        val key = listOf(project?.id, selectedAgent?.kind ?: defaults?.agentKind, normalizedMode)
+    LaunchedEffect(project?.id, selectedAgent?.kind, effectiveMode, runtimeVariant) {
+        val key = listOf(project?.id, selectedAgent?.kind ?: defaults?.agentKind, effectiveMode, runtimeVariant)
             .joinToString("|")
         if (configurationSelectionKey == key) return@LaunchedEffect
         val modelSeed = configuration.model
-        val base = if (selectedAgent?.kind == defaults?.agentKind && defaults != null) {
+        val base = if (selectedAgent?.kind == defaults?.agentKind && defaults != null && defaults.config.runtimeVariant == runtimeVariant) {
             defaults.config
         } else {
                 ThreadConfig(
@@ -226,7 +244,8 @@ internal fun HomeQuickComposeOverlay(
                 )
         }
         configuration = selectedAgent?.let {
-            HomeQuickComposeCatalog(it, normalizedMode, base, userHiddenModels).normalize(base)
+            val runtimeConfig = base.copy(runtimeVariant = runtimeVariant)
+            HomeQuickComposeCatalog(it, effectiveMode, runtimeConfig, userHiddenModels).normalize(runtimeConfig)
         } ?: base
         configurationSelectionKey = key
     }
@@ -289,8 +308,8 @@ internal fun HomeQuickComposeOverlay(
                         HomeQuickComposeChipRow(
                             project = project,
                             projects = projects,
-                            agents = agents,
-                            selectedAgent = selectedAgent,
+                            agentOptions = homeQuickComposeAgentOptions(agents, normalizedMode),
+                            selectedAgentKind = selectedAgent?.kind,
                             defaultAgentKind = defaults?.agentKind.orEmpty(),
                             onProjectSelected = {
                                 projectId = it
@@ -300,11 +319,18 @@ internal fun HomeQuickComposeOverlay(
                             },
                             onAgentSelected = {
                                 selectedAgentKind = it
+                                selectedRuntimeId = null
                                 configurationSelectionKey = null
                                 selectedSkill = null
                                 queuedMentionSegments = queuedMentionSegments.filterNot { it is RichPromptSegment.Skill }
                             },
                             onDismiss = onDismiss,
+                            runtimes = runtimeOptions,
+                            selectedRuntime = selectedRuntime,
+                            onRuntimeSelected = {
+                                selectedRuntimeId = it.id
+                                selectedPresentationWireValue = it.mode.wireValue
+                            },
                         )
 
                         val skillReference = RichChatSkillReference.atCaret(
@@ -366,7 +392,7 @@ internal fun HomeQuickComposeOverlay(
                             onRemoveAttachment = { attachments -= it },
                             selectedSkill = selectedSkill,
                             modelSummary = modelSummary,
-                            providerLabel = selectedAgent?.let { it.label.ifBlank { it.kind } }
+                            providerLabel = selectedAgent?.let { homeQuickComposeAgentLabel(it, normalizedMode) }
                                 ?: defaults?.agentKind.orEmpty(),
                             controlsEnabled = selectedCatalog != null && state.canSessionOperate,
                             onOpenControls = { showingControls = true },
@@ -375,7 +401,7 @@ internal fun HomeQuickComposeOverlay(
                             uploading = uploading,
                             canStart = (prompt.isNotBlank() || queuedMentionSegments.isNotEmpty() ||
                                 attachments.isNotEmpty()) && !busy && !uploading &&
-                                state.canSessionOperate,
+                                state.canSessionOperate && !unresolvedGrokRuntime,
                             onOpenAddMenu = { showingAddMenu = true },
                             onStart = {
                                 launchHomeQuickCompose(
@@ -386,9 +412,9 @@ internal fun HomeQuickComposeOverlay(
                                     defaults = defaults,
                                     selectedAgent = selectedAgent,
                                     catalog = selectedCatalog,
-                                    configuration = configuration,
+                                    configuration = configuration.copy(runtimeVariant = runtimeVariant),
                                     prompt = prompt,
-                                    presentationMode = normalizedMode,
+                                    presentationMode = effectiveMode,
                                     worktree = selectedWorktree,
                                     skill = selectedSkill,
                                     mentionSegments = queuedMentionSegments,
@@ -407,7 +433,11 @@ internal fun HomeQuickComposeOverlay(
                             onPickWorktree = { showingWorktrees = true },
                             onOpenCommands = { showingCommands = true },
                         )
-                        HomeQuickComposeErrors(failed, attachmentError)
+                        HomeQuickComposeErrors(
+                            failed, attachmentError,
+                            if (ThreadLifecycleUiLogic.runtimeSelectionUnsupported(controllerState.failure))
+                                R.string.thread_lifecycle_runtime_unsupported else R.string.home_new_thread_failed,
+                        )
                     } else {
                         Box(Modifier.padding(18.dp)) { HomeQuickComposeUnavailable(onDismiss) }
                     }
@@ -438,8 +468,9 @@ internal fun HomeQuickComposeOverlay(
         catalog = selectedCatalog,
         configuration = configuration,
         availableModes = availableModes,
-        selectedMode = normalizedMode,
+        selectedMode = effectiveMode,
         onModeSelected = {
+            selectedRuntimeId = runtimeOptions.firstOrNull { option -> option.mode.wireValue == it }?.id
             selectedPresentationWireValue = it
             configurationSelectionKey = null
             selectedSkill = null

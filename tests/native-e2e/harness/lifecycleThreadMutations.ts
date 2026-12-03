@@ -332,7 +332,7 @@ export function collectFollowUpRoutes(
 ): string[] {
   const eligible = new Set(
     evidenceRouteId === "shell-snapshot"
-      ? ["project-command", "thread-start-existing"]
+      ? ["project-command", "thread-start-existing", "thread-runtime-start"]
       : evidenceRouteId === "project-notes-read"
         ? ["project-notes-write"]
         : evidenceRouteId === "thread-history" || evidenceRouteId === "thread-history-items"
@@ -341,6 +341,7 @@ export function collectFollowUpRoutes(
               "thread-runtime-truncate",
               "thread-checkpoint-revert",
               "thread-command",
+              "thread-runtime-command",
               "thread-send",
               "thread-interrupt",
               "thread-goal",

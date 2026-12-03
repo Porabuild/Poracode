@@ -99,6 +99,19 @@ describe("resolveWatchAgent", () => {
     await expect(deps.resolveWatchAgent(watch, project)).resolves.toBeNull();
   });
 
+  it("refuses an unavailable named runtime even when the provider default is ready", async () => {
+    const { deps } = setup({
+      getAgentStatuses: () => ({ windows: [agentStatus()], wsl: [], fromCache: true }),
+    });
+
+    await expect(
+      deps.resolveWatchAgent(
+        { ...watch, config: { model: "gpt-5.6", runtimeVariant: "sdk" } },
+        project,
+      ),
+    ).resolves.toBeNull();
+  });
+
   it("refuses an agent whose GUI surface is not authenticated", async () => {
     const { deps } = setup({
       getAgentStatuses: () => ({

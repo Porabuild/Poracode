@@ -18,6 +18,7 @@ const COMPACT_COMPOSER_CONFIG: Json = {
   description: "Composer config (also accepts selectionBinding and crew from get_project).",
   properties: {
     model: { type: "string", minLength: 1 },
+    runtimeVariant: { type: "string", minLength: 1 },
     effort: { type: "string" },
     contextSize: { type: "string" },
     fast: { type: "boolean" },

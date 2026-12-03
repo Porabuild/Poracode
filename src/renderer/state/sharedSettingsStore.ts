@@ -267,6 +267,7 @@ interface SharedSettingsState extends SharedSettings {
     agentKind: string,
     modelId: string,
     presentationMode: ThreadPresentationMode,
+    runtimeVariant?: string,
   ) => void;
   /** Reorder the supplied subset without replacing favorites outside the menu. */
   reorderFavoriteModels: (ordered: readonly ModelPickerRef[]) => void;
@@ -292,6 +293,7 @@ interface SharedSettingsState extends SharedSettings {
     effort?: string,
     fast?: boolean,
     crewId?: string,
+    runtimeVariant?: string,
   ) => void;
 }
 
@@ -1221,14 +1223,14 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
   setAgentInstance: (instance) => {
     const current = get().agentInstances;
     set({ agentInstances: { ...current, [instance.id]: instance } });
-    persistSettings(selectSharedSettings(get()));
+    cacheSettingsSnapshot(selectSharedSettings(get()));
   },
   removeAgentInstance: (instanceId) => {
     const current = get();
     const instance = current.agentInstances[instanceId];
     if (!instance) return;
     set(removeAgentInstanceSettings(current, instance));
-    persistSettings(selectSharedSettings(get()));
+    cacheSettingsSnapshot(selectSharedSettings(get()));
   },
   setNotificationStatuses: (partial) => {
     const current = get().notificationStatuses;
@@ -1278,18 +1280,22 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
     set({ workspaces });
     persistSettings(selectSharedSettings(get()));
   },
-  toggleFavoriteModel: (agentKind, modelId, presentationMode) => {
+  toggleFavoriteModel: (agentKind, modelId, presentationMode, runtimeVariant) => {
     const current = get().favoriteModels;
     const idx = current.findIndex(
       (m) =>
         m.agentKind === agentKind &&
         m.modelId === modelId &&
-        m.presentationMode === presentationMode,
+        m.presentationMode === presentationMode &&
+        m.runtimeVariant === runtimeVariant,
     );
     const next =
       idx >= 0
         ? [...current.slice(0, idx), ...current.slice(idx + 1)]
-        : [...current, { agentKind, modelId, presentationMode }];
+        : [
+            ...current,
+            { agentKind, modelId, presentationMode, ...(runtimeVariant ? { runtimeVariant } : {}) },
+          ];
     set({ favoriteModels: next });
     persistSettings(selectSharedSettings(get()));
   },
@@ -1325,24 +1331,36 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
           (ref) =>
             entry.agentKind === ref.agentKind &&
             entry.modelId === ref.modelId &&
-            entry.presentationMode === ref.presentationMode,
+            entry.presentationMode === ref.presentationMode &&
+            entry.runtimeVariant === ref.runtimeVariant,
         ),
     );
     if (next.length === current.length) return;
     set({ recentModels: next });
     persistSettings(selectSharedSettings(get()));
   },
-  pushRecentModel: (agentKind, modelId, presentationMode, effort, fast, crewId) => {
+  pushRecentModel: (agentKind, modelId, presentationMode, effort, fast, crewId, runtimeVariant) => {
     const crew = get().crews.find((entry) => entry.id === crewId);
     const lastUsedAt = Date.now();
     const current = get().recentModels;
     const samePresentation = current.filter((m) => m.presentationMode === presentationMode);
     const otherPresentations = current.filter((m) => m.presentationMode !== presentationMode);
     const filtered = samePresentation.filter(
-      (m) => !(m.agentKind === agentKind && m.modelId === modelId),
+      (m) =>
+        !(
+          m.agentKind === agentKind &&
+          m.modelId === modelId &&
+          m.runtimeVariant === runtimeVariant
+        ),
     );
     const nextForPresentation = [
-      { agentKind, modelId, presentationMode, lastUsedAt },
+      {
+        agentKind,
+        modelId,
+        presentationMode,
+        lastUsedAt,
+        ...(runtimeVariant ? { runtimeVariant } : {}),
+      },
       ...filtered,
     ].slice(0, RECENT_MODELS_LIMIT);
     // A crew launch contributes one shortcut, while its lead still contributes
@@ -1365,6 +1383,7 @@ export const useSharedSettings = create<SharedSettingsState>()((set, get) => ({
           m.agentKind === next[i]!.agentKind &&
           m.modelId === next[i]!.modelId &&
           m.presentationMode === next[i]!.presentationMode &&
+          m.runtimeVariant === next[i]!.runtimeVariant &&
           m.lastUsedAt === next[i]!.lastUsedAt,
       );
     set({

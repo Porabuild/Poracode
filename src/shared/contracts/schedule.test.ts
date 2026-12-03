@@ -17,6 +17,7 @@ const stamp: SelectionBinding = {
 
 const fullTuple = {
   model: "member-a",
+  runtimeVariant: "sdk",
   effort: "",
   fast: false,
   thinking: false,
@@ -40,6 +41,7 @@ describe("scheduled task config canonical selection", () => {
   it("distinguishes omitted carriers from empty/false ones", () => {
     const omitted = scheduledTaskConfigSchema.parse({ model: "m" });
     expect(Object.hasOwn(omitted, "effort")).toBe(false);
+    expect(Object.hasOwn(omitted, "runtimeVariant")).toBe(false);
     expect(Object.hasOwn(omitted, "fast")).toBe(false);
     expect(Object.hasOwn(omitted, "thinking")).toBe(false);
     expect(Object.hasOwn(omitted, "contextSize")).toBe(false);
@@ -84,6 +86,10 @@ describe("scheduled task config canonical selection", () => {
     );
     expect(scheduledTaskConfigSchema.safeParse({ model: "m", effort: 3 }).success).toBe(false);
     expect(scheduledTaskConfigSchema.safeParse({ model: "m", fast: "false" }).success).toBe(false);
+  });
+
+  it.each(["", null, 3])("rejects invalid runtime names (%j)", (runtimeVariant) => {
+    expect(scheduledTaskConfigSchema.safeParse({ model: "m", runtimeVariant }).success).toBe(false);
   });
 
   it("round-trips the full tuple through the task input and stored task shapes", () => {

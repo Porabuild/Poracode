@@ -81,6 +81,16 @@ import {
   type RemoteBoundedTurnsInput,
   type RemoteBoundedTurnsPage,
 } from "./clientBoundedReads";
+import {
+  REMOTE_RUNTIME_COMMAND_PATH,
+  REMOTE_RUNTIME_PROCEDURE_PATH,
+  REMOTE_RUNTIME_START_PATH,
+  THREAD_RUNTIME_SELECTION_UNSUPPORTED_CODE,
+  THREAD_RUNTIME_SELECTION_UNSUPPORTED_MESSAGE,
+  hasExplicitThreadRuntimeSelection,
+  hostSupportsThreadRuntimeSelection,
+  isThreadRuntimeLaunchProcedure,
+} from "./protocol/threadRuntimeSelection";
 import { RemoteClientHostApi } from "./clientApiHost";
 import { RemoteClientError } from "./clientErrors";
 import { parseResponse } from "./clientParse";
@@ -108,6 +118,22 @@ const COMPLETED_TURNS_WALK_PAGE_LIMIT = HISTORY_COMPLETED_TURNS_MAX_LIMIT;
 const COMPLETED_TURNS_WALK_MAX_PAGES = 4;
 
 export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
+  private async requireThreadRuntimeSelection(): Promise<void> {
+    const unsupported = (cause?: unknown) =>
+      new RemoteClientError(
+        THREAD_RUNTIME_SELECTION_UNSUPPORTED_MESSAGE,
+        501,
+        THREAD_RUNTIME_SELECTION_UNSUPPORTED_CODE,
+        { cause },
+      );
+    const descriptor = await this.environment({ timeoutMs: 5_000 }).catch((error: unknown) => {
+      throw unsupported(error);
+    });
+    if (!hostSupportsThreadRuntimeSelection(descriptor.capabilities?.threadRuntimeSelection)) {
+      throw unsupported();
+    }
+  }
+
   async threadHistory(
     threadId: string,
     options: ThreadHistoryOptions = {},
@@ -502,43 +528,48 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
     input: StartRemoteThreadInput,
     options: { readonly commandId?: string } = {},
   ): Promise<StartThreadResult> {
-    const result = await this.requestJson("/api/threads/start", {
-      method: "POST",
-      mutation: true,
-      timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS,
-      headers: {
-        // Never reuse a send-path userMessageItemId: receipts reject the same
-        // command id across routes, and a failed /send must still be able to
-        // fall back to /start for unknown-session resume. Without an optimistic
-        // item id the start is a fresh attempt and mints a fresh command id —
-        // a per-thread stable id would replay a stale completion (or conflict)
-        // when the same thread is resumed or switched again later.
-        [REMOTE_COMMAND_ID_HEADER]:
-          options.commandId ??
-          (input.userMessageItemId
-            ? `thread-start-item:${input.userMessageItemId}`
-            : crypto.randomUUID()),
+    const explicit = hasExplicitThreadRuntimeSelection(input);
+    if (explicit) await this.requireThreadRuntimeSelection();
+    const result = await this.requestJson(
+      explicit ? REMOTE_RUNTIME_START_PATH : "/api/threads/start",
+      {
+        method: "POST",
+        mutation: true,
+        timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS,
+        headers: {
+          // Never reuse a send-path userMessageItemId: receipts reject the same
+          // command id across routes, and a failed /send must still be able to
+          // fall back to /start for unknown-session resume. Without an optimistic
+          // item id the start is a fresh attempt and mints a fresh command id —
+          // a per-thread stable id would replay a stale completion (or conflict)
+          // when the same thread is resumed or switched again later.
+          [REMOTE_COMMAND_ID_HEADER]:
+            options.commandId ??
+            (input.userMessageItemId
+              ? `thread-start-item:${input.userMessageItemId}`
+              : crypto.randomUUID()),
+        },
+        body: {
+          ...(input.threadId ? { threadId: input.threadId } : {}),
+          projectLocation: input.projectLocation,
+          agentKind: input.agentKind,
+          ...(input.agentInstanceId ? { agentInstanceId: input.agentInstanceId } : {}),
+          config: input.config,
+          prompt: input.prompt,
+          ...(input.segments && input.segments.length > 0 ? { segments: input.segments } : {}),
+          initialSize: input.initialSize ?? DEFAULT_TERMINAL_SIZE,
+          ...(input.sessionRef ? { sessionRef: input.sessionRef } : {}),
+          ...(input.presentationMode ? { presentationMode: input.presentationMode } : {}),
+          ...(input.userMessageItemId ? { userMessageItemId: input.userMessageItemId } : {}),
+          ...(input.previousTurnModel ? { previousTurnModel: input.previousTurnModel } : {}),
+          ...(input.modelSwitchItemId ? { modelSwitchItemId: input.modelSwitchItemId } : {}),
+          ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
+          ...(input.providerSwitch ? { providerSwitch: input.providerSwitch } : {}),
+          ...(input.clientContext ? { clientContext: input.clientContext } : {}),
+          ...(input.ensureRunning ? { ensureRunning: true } : {}),
+        },
       },
-      body: {
-        ...(input.threadId ? { threadId: input.threadId } : {}),
-        projectLocation: input.projectLocation,
-        agentKind: input.agentKind,
-        ...(input.agentInstanceId ? { agentInstanceId: input.agentInstanceId } : {}),
-        config: input.config,
-        prompt: input.prompt,
-        ...(input.segments && input.segments.length > 0 ? { segments: input.segments } : {}),
-        initialSize: input.initialSize ?? DEFAULT_TERMINAL_SIZE,
-        ...(input.sessionRef ? { sessionRef: input.sessionRef } : {}),
-        ...(input.presentationMode ? { presentationMode: input.presentationMode } : {}),
-        ...(input.userMessageItemId ? { userMessageItemId: input.userMessageItemId } : {}),
-        ...(input.previousTurnModel ? { previousTurnModel: input.previousTurnModel } : {}),
-        ...(input.modelSwitchItemId ? { modelSwitchItemId: input.modelSwitchItemId } : {}),
-        ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
-        ...(input.providerSwitch ? { providerSwitch: input.providerSwitch } : {}),
-        ...(input.clientContext ? { clientContext: input.clientContext } : {}),
-        ...(input.ensureRunning ? { ensureRunning: true } : {}),
-      },
-    });
+    );
     return parseResponse(z.object({ threadId: z.string() }), result, "thread");
   }
 
@@ -723,7 +754,12 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
     }
     const commandId =
       options.commandId ?? (command.kind === "start" ? `thread-start:${threadId}` : undefined);
-    await this.requestJson(`/api/threads/${encodeURIComponent(threadId)}/command`, {
+    const explicit = command.kind === "start" && hasExplicitThreadRuntimeSelection(command);
+    if (explicit) await this.requireThreadRuntimeSelection();
+    const path = explicit
+      ? REMOTE_RUNTIME_COMMAND_PATH.replace("{threadId}", encodeURIComponent(threadId))
+      : `/api/threads/${encodeURIComponent(threadId)}/command`;
+    await this.requestJson(path, {
       method: "POST",
       ...(command.kind === "start"
         ? { timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS }
@@ -808,22 +844,32 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
       // uncertain outcome instead of a blind repeat.
       const receiptGuardedStart = procedure === "startThread";
       const commandId = receiptGuardedStart ? remoteStartThreadCommandId(payload) : undefined;
-      const envelope = await this.requestJson("/api/git/call", {
-        method: "POST",
-        ...("retryableRead" in spec ? { retryableRead: spec.retryableRead } : {}),
-        ...(receiptGuardedStart || ("mutation" in spec && spec.mutation) ? { mutation: true } : {}),
-        ...(commandId !== undefined ? { headers: { [REMOTE_COMMAND_ID_HEADER]: commandId } } : {}),
-        body: { procedure, payload },
-        ...(receiptGuardedStart || procedure === "ensureThreadRunning"
-          ? { timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS }
-          : procedure === "gitAddWorktree"
-            ? { timeoutMs: WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS }
-            : isRemoteAgentUpdateProcedure(procedure)
-              ? { timeoutMs: AGENT_UPDATE_REQUEST_TIMEOUT_MS }
-              : "timeout" in spec && spec.timeout === "long"
-                ? { timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS }
-                : {}),
-      });
+      const explicit =
+        isThreadRuntimeLaunchProcedure(procedure) && hasExplicitThreadRuntimeSelection(payload);
+      if (explicit) await this.requireThreadRuntimeSelection();
+      const envelope = await this.requestJson(
+        explicit ? REMOTE_RUNTIME_PROCEDURE_PATH : "/api/git/call",
+        {
+          method: "POST",
+          ...("retryableRead" in spec ? { retryableRead: spec.retryableRead } : {}),
+          ...(receiptGuardedStart || ("mutation" in spec && spec.mutation)
+            ? { mutation: true }
+            : {}),
+          ...(commandId !== undefined
+            ? { headers: { [REMOTE_COMMAND_ID_HEADER]: commandId } }
+            : {}),
+          body: { procedure, payload },
+          ...(receiptGuardedStart || procedure === "ensureThreadRunning"
+            ? { timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS }
+            : procedure === "gitAddWorktree"
+              ? { timeoutMs: WORKTREE_ADD_REMOTE_REQUEST_TIMEOUT_MS }
+              : isRemoteAgentUpdateProcedure(procedure)
+                ? { timeoutMs: AGENT_UPDATE_REQUEST_TIMEOUT_MS }
+                : "timeout" in spec && spec.timeout === "long"
+                  ? { timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS }
+                  : {}),
+        },
+      );
       const resultSchema = ipcProcedureMap[procedure].resultSchema;
       if (!resultSchema) {
         throw new RemoteClientError(

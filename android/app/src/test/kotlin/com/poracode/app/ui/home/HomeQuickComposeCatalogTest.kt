@@ -1,5 +1,8 @@
 package com.poracode.app.ui.home
 
+import com.poracode.app.model.RemoteThread
+import com.poracode.app.ui.richchat.handoffRuntimes
+import com.poracode.app.ui.richchat.isHandoffCandidate
 import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.GitMutationOutcome
 import com.poracode.app.model.GitStateJsonAdapter
@@ -20,6 +23,49 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeQuickComposeCatalogTest {
+    @Test
+    fun newThreadChoicesKeepAllThreeGrokBuildRuntimeIdentities() {
+        val raw = """{
+          "kind":"grok:work","label":"Grok Build Work","installed":true,"authState":"authenticated",
+          "capabilities":{
+            "presentationModes":["terminal","gui"],
+            "presentationCapabilities":{"terminal":{"runtimeLabel":"CLI","models":[{"id":"shared","label":"CLI model"}]}}
+          },
+          "runtimeVariants":{
+            "acp":{"installed":true,"authState":"authenticated","presentationMode":"gui","capabilities":{"models":[{"id":"shared","label":"ACP model"}]}},
+            "sdk":{"installed":true,"authState":"authenticated","presentationMode":"gui","capabilities":{"models":[{"id":"shared","label":"SDK model"}]}}
+          }
+        }"""
+        val grok = status(raw)
+        assertEquals(listOf(HomeQuickComposeOption("grok:work", "Grok Build Work")),
+            homeQuickComposeAgentOptions(listOf(grok), ThreadPresentationMode.Gui))
+        val choices = homeQuickComposeRuntimes(grok)
+        assertEquals(listOf("cli", "acp", "sdk"), choices.map { it.id })
+        for (runtime in choices) {
+            val seed = ThreadConfig(model = "shared", runtimeVariant = runtime.variant)
+            val catalog = HomeQuickComposeCatalog(grok, runtime.mode, seed)
+            assertEquals("${runtime.id.uppercase()} model", catalog.models.single().label)
+            assertEquals(runtime.variant, catalog.applyModel(seed, "shared").runtimeVariant)
+            assertEquals(runtime.variant, seed.toJsonObject()["runtimeVariant"]?.jsonPrimitive?.content)
+        }
+        for (source in choices) {
+            val thread = RemoteThread(
+                id = "source", projectId = "project", title = "Source", agentKind = grok.kind,
+                config = ThreadConfig(runtimeVariant = source.variant), status = "idle", attention = "none",
+                presentationMode = source.mode.wireValue, createdAt = "2026-01-01", updatedAt = "2026-01-01",
+            )
+            assertTrue(isHandoffCandidate(thread, grok))
+            assertEquals(choices.filter { it != source }, handoffRuntimes(thread, grok))
+        }
+        val personal = status(raw.replace("grok:work", "grok:personal")
+            .replace(
+                """"sdk":{"installed":true,"authState":"authenticated"""",
+                """"sdk":{"installed":true,"authState":"missing"""",
+            ))
+        assertEquals(listOf("cli", "acp"), homeQuickComposeRuntimes(personal).map { it.id })
+        assertEquals("grok:work", canonicalHomeQuickComposeKind("cursor:work"))
+    }
+
     @Test
     fun declaredPermissionDefaultAppliesOnlyWhenNoPolicyIsSaved() {
         val agent = status("""{

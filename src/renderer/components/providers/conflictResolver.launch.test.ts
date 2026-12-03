@@ -9,7 +9,7 @@ import {
 } from "./conflictResolver";
 import "./claude";
 import "./codex";
-import "./cursor";
+import "./grok";
 import "./gemini";
 
 const cursorStatus = {
@@ -169,9 +169,21 @@ describe("resolveConflictResolverLaunchConfig", () => {
     );
   });
 
-  it("uses resolved Auto model in Auto provider mode", () => {
-    expect(resolveConflictResolverLaunchConfig("auto", cursorStatus, "", "")).toEqual({
-      model: "composer-2.5-fast",
+  it("uses the registered Grok Build model in Auto mode for a canonical profile", () => {
+    const grokStatus: AgentStatus = {
+      ...cursorStatus,
+      kind: "grok:work",
+      label: "Grok Build Work",
+      capabilities: {
+        ...cursorStatus.capabilities,
+        models: [
+          { id: "auto", label: "Auto" },
+          { id: "grok-4.5", label: "Grok 4.5" },
+        ],
+      },
+    };
+    expect(resolveConflictResolverLaunchConfig("auto", grokStatus, "", "")).toEqual({
+      model: "grok-4.5",
       effort: "",
     });
   });

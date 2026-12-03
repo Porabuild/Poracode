@@ -279,12 +279,13 @@ fun PoracodeApp(
                                         ?.get("hiddenModels") as? kotlinx.serialization.json.JsonObject
                                 },
                                 onRefreshModelVisibility = settings.controller::refreshModelVisibility,
-                                providerUsageControl = { thread, agent ->
+                                providerUsageControl = { thread, agent, location ->
                                     com.poracode.app.ui.richchat.RichChatProviderUsageControl(
                                         composition = settings,
                                         expectedConnectionId = state.hostCatalog.selectedConnectionId?.value,
                                         thread = thread,
                                         agentLabel = agent?.label,
+                                        projectLocation = location,
                                         onOpenUsage = {
                                             navigation.settingsConnectionId = state.hostCatalog.selectedConnectionId?.value
                                             navigation.settingsPane = com.poracode.app.ui.settings.SettingsPane.Usage.name

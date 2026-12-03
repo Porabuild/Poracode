@@ -110,6 +110,7 @@ struct ThreadProviderHandoffTarget: Equatable {
   let agentKind: String
   let modelID: String
   let presentationMode: ThreadPresentationMode
+  var runtimeVariant: String? = nil
 }
 
 enum ThreadProviderHandoffPresentation {
@@ -118,22 +119,37 @@ enum ThreadProviderHandoffPresentation {
   static func initialTarget(
     agents: [AgentStatusRecord],
     sourceAgentKind: String,
-    sourceMode: ThreadPresentationMode
+    sourceMode: ThreadPresentationMode,
+    sourceRuntime: String? = nil
   ) -> ThreadProviderHandoffTarget? {
-    let candidates = agents.filter { $0.installed && $0.kind != sourceAgentKind }
+    let candidates = agents.filter { $0.installed && ($0.kind != sourceAgentKind || sourceRuntime != nil) }
     for mode in [sourceMode, .gui, .terminal] {
       for agent in candidates {
         guard HomeComposerCatalog.supportsPresentation(agent, mode: mode) else { continue }
-        if let model = HomeComposerCatalog.models(for: agent, presentationMode: mode).first {
+        let runtime = HomeComposerCatalog.runtimes(for: agent).first {
+          $0.presentationMode == mode &&
+            (agent.kind != sourceAgentKind || ($0.variant ?? "cli") != sourceRuntime)
+        }
+        if agent.kind == sourceAgentKind, runtime == nil { continue }
+        if HomeComposerCatalog.isGrok(agent.kind), agent.raw["runtimeVariants"]?.objectValue != nil, runtime == nil { continue }
+        if let model = HomeComposerCatalog.models(for: agent, presentationMode: mode, runtimeVariant: runtime?.variant).first {
           return ThreadProviderHandoffTarget(
             agentKind: agent.kind,
             modelID: model.modelID,
-            presentationMode: mode
+            presentationMode: mode,
+            runtimeVariant: runtime?.variant
           )
         }
       }
     }
     return nil
+  }
+
+  static func runtime(of thread: RemoteThread) -> String? {
+    guard HomeComposerCatalog.isGrok(thread.agentKind) else { return nil }
+    if ThreadPresentationFilter.isTerminalPresentation(thread.presentationMode) { return "cli" }
+    if thread.sessionRef?.providerSessionID.hasPrefix("sdk:") == true { return "sdk" }
+    return thread.config.runtimeVariant ?? "acp"
   }
 
   static func transcriptSummary(
@@ -304,7 +320,10 @@ struct ThreadProviderHandoffSheet: View {
       groupID: intent.groupID,
       groupName: intent.groupName,
       title: thread.title,
-      excludedAgentKind: thread.agentKind,
+      excludedAgentKind: ThreadProviderHandoffPresentation.runtime(of: thread) == nil ? thread.agentKind : nil,
+      handoffSourceKind: thread.agentKind,
+      handoffSourceRuntime: ThreadProviderHandoffPresentation.runtime(of: thread),
+      initialConfiguration: target.runtimeVariant.map { .init(model: target.modelID, runtimeVariant: $0) },
       providerSwitchSource: intent.mode == .move && thread.presentationMode == "gui"
         ? HomeProviderSwitchSource(target: intent.source, agentKind: thread.agentKind)
         : nil

@@ -1,10 +1,21 @@
-import { type McpServer, type Project, type ProjectLocation } from "@/shared/contracts";
+import { isDeepStrictEqual } from "node:util";
+import {
+  mcpServerSchema,
+  type McpServer,
+  type Project,
+  type ProjectLocation,
+} from "@/shared/contracts";
 import type {
   RemoteMcpSettingsCommand,
   RemoteMcpSettingsScope,
 } from "@/shared/remote/contract/routeSchemas";
 import type { SharedSettings } from "@/shared/settings";
-import { redactMcpServer, sameMcpServerName, upsertMcpServerDefinition } from "@/host/mcpSettings";
+import {
+  containsMcpRedaction,
+  redactMcpServer,
+  sameMcpServerName,
+  upsertMcpServerDefinition,
+} from "@/host/mcpSettings";
 import { RemoteHttpError } from "./auth";
 
 export interface RemoteMcpSettingsGateway {
@@ -83,6 +94,11 @@ export function createRemoteMcpSettingsGateway(
           case "move":
             await move(command.source, command.destination, command.serverId, dependencies);
             break;
+          case "compare-and-set-project":
+            await editScope(command.scope, dependencies, (servers) =>
+              applyConditionalProjectEdit(servers, command),
+            );
+            break;
         }
         return read();
       });
@@ -93,6 +109,35 @@ export function createRemoteMcpSettingsGateway(
       return result;
     },
   };
+}
+
+function applyConditionalProjectEdit(
+  servers: McpServer[],
+  {
+    serverId,
+    expected,
+    desired,
+  }: Extract<RemoteMcpSettingsCommand, { kind: "compare-and-set-project" }>,
+): McpServer[] {
+  if (
+    (!expected && !desired) ||
+    (expected && expected.id !== serverId) ||
+    (desired && desired.id !== serverId)
+  ) {
+    throw badRequest("mcp_invalid_conditional_edit");
+  }
+  const current = servers.find((server) => server.id === serverId);
+  const publicCurrent = current ? mcpServerSchema.parse(redactMcpServer(current)) : null;
+  if (!isDeepStrictEqual(publicCurrent, expected)) {
+    throw new RemoteHttpError(
+      "mcp_project_edit_conflict",
+      "The project MCP server changed. Reload before saving.",
+      409,
+    );
+  }
+  return desired
+    ? upsertMcpServerDefinition(servers, desired, badRequest)
+    : remove(servers, serverId);
 }
 
 function remove(servers: McpServer[], serverId: string): McpServer[] {
@@ -111,6 +156,9 @@ async function move(
   const sourceServers = readScope(source, dependencies);
   const server = sourceServers.find((candidate) => candidate.id === serverId);
   if (!server) throw notFound();
+  if (containsMcpRedaction(server.transport)) {
+    throw badRequest("mcp_redaction_without_existing_secret");
+  }
 
   // Destination first: an interrupted cross-store operation can duplicate a
   // server, but never lose its credential-bearing configuration. A retry sees

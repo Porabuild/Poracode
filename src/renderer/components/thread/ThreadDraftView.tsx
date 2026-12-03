@@ -1,3 +1,4 @@
+import { isRetiredPickerKind } from "@/renderer/components/providers/providerManifest";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@heroui/react";
@@ -22,7 +23,7 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { openCrewsSettings } from "@/renderer/actions/panelActions";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { modelVisibilityKey } from "@/renderer/components/common/ProviderModelMenu/parts/providerIdentity";
-import type { ProviderModelSelectionIntent } from "@/renderer/components/common/ProviderModelMenu/parts/types";
+import type { ProviderModelSelection } from "@/renderer/components/common/ProviderModelMenu/parts/types";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { usePairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
@@ -55,6 +56,7 @@ import { i18n } from "@/renderer/i18n/i18n";
 import { machineKeyForLocation } from "@/shared/machines";
 import {
   agentWithCapabilities,
+  runtimeVariantForDraft,
   formatAgentList,
   resolveContextSizeValue,
   resolveEffortValue,
@@ -267,6 +269,8 @@ export function ThreadDraftView(props: {
       agentStatuses.filter(
         (status) =>
           status.installed &&
+          !isRetiredPickerKind(status.kind) &&
+          status.capabilities.presentationModes?.length !== 0 &&
           !disabledAgents.includes(status.kind) &&
           (!props.chatOnly ||
             (
@@ -303,6 +307,9 @@ export function ThreadDraftView(props: {
         approvalPolicy: initialProviderConfig.approvalPolicy ?? "",
         approvalsReviewer: initialProviderConfig.approvalsReviewer ?? "",
         sandboxMode: initialProviderConfig.sandboxMode ?? "",
+        ...(initialProviderConfig.runtimeVariant
+          ? { runtimeVariant: initialProviderConfig.runtimeVariant }
+          : {}),
         ...(initialProviderConfig.selectionBinding
           ? { selectionBinding: initialProviderConfig.selectionBinding }
           : {}),
@@ -316,9 +323,16 @@ export function ThreadDraftView(props: {
         : !preferredAgentKind || isHomeScope
           ? undefined
           : useSharedSettings.getState().providerConfigs[preferredAgentKind]?.contextSize;
+    const initialRuntime =
+      lastDraftConfig?.agentKind === preferredAgentKind
+        ? lastDraftConfig?.runtimeVariant
+        : preferredAgentKind && !isHomeScope
+          ? useSharedSettings.getState().providerConfigs[preferredAgentKind]?.runtimeVariant
+          : undefined;
     return {
       model: "",
       effort: "",
+      ...(initialRuntime ? { runtimeVariant: initialRuntime } : {}),
       ...(initialContext !== undefined ? { contextSize: initialContext } : {}),
       mode: "agent",
       approvalPolicy: "",
@@ -396,9 +410,16 @@ export function ThreadDraftView(props: {
       ? "gui"
       : resolveComposerPresentationMode(selectedAgent, lastPresentationModeByAgent),
   );
+  const selectedRuntimeVariant =
+    presentationMode === "gui" && selectedAgent
+      ? runtimeVariantForDraft(selectedAgent, draftConfig.runtimeVariant)
+      : undefined;
   const selectedAgentForConfig = useMemo(
-    () => (selectedAgent ? agentWithCapabilities(selectedAgent, presentationMode) : undefined),
-    [selectedAgent, presentationMode],
+    () =>
+      selectedAgent
+        ? agentWithCapabilities(selectedAgent, presentationMode, selectedRuntimeVariant)
+        : undefined,
+    [selectedAgent, presentationMode, selectedRuntimeVariant],
   );
   const hiddenModelIds = selectedAgentForConfig
     ? hiddenModels[
@@ -1117,6 +1138,8 @@ export function ThreadDraftView(props: {
   const providerModelProviders = useMemo(
     () =>
       buildProviderModelMenuProviders(installedAgents, {
+        includeAlternatePresentations: true,
+        lockPresentation: props.chatOnly === true,
         resolvePresentationMode: (agent) => {
           const supported = agent.capabilities.presentationModes ?? [
             agent.capabilities.presentationMode,
@@ -1127,7 +1150,13 @@ export function ThreadDraftView(props: {
         },
         hiddenModelsByAgent: allHiddenModels,
       }),
-    [installedAgents, presentationMode, lastPresentationModeByAgent, allHiddenModels],
+    [
+      installedAgents,
+      presentationMode,
+      lastPresentationModeByAgent,
+      allHiddenModels,
+      props.chatOnly,
+    ],
   );
   // Deliberate family surface switches (presentation button, or picker rows
   // that carry a different presentation mode) must prove an exact mapping onto
@@ -1225,12 +1254,7 @@ export function ThreadDraftView(props: {
   // Returns false when nothing was committed: a missing provider or a refused family edit.
   const latestProviderModelChangeRef = useRef<
     (
-      next: {
-        agentKind: string;
-        model: string;
-        presentationMode?: ThreadPresentationMode;
-        selectionIntent?: ProviderModelSelectionIntent;
-      },
+      next: ProviderModelSelection,
       overrides?: {
         crew?: ThreadCrewBinding | null;
         effort?: string;
@@ -1322,6 +1346,7 @@ export function ThreadDraftView(props: {
       agentKind: nextKind,
       model: nextModel,
       presentationMode: nextPresentationMode,
+      runtimeVariant: pickedRuntimeVariant,
       selectionIntent,
     },
     overrides,
@@ -1333,10 +1358,26 @@ export function ThreadDraftView(props: {
     const targetPresentationMode = props.chatOnly
       ? "gui"
       : (nextPresentationMode ?? presentationMode);
-    if (nextKind !== selectedAgent.kind) {
+    const nextRuntimeVariant =
+      targetPresentationMode === "gui"
+        ? pickedRuntimeVariant === "sdk" || pickedRuntimeVariant === "acp"
+          ? pickedRuntimeVariant
+          : nextKind === selectedAgent.kind
+            ? selectedRuntimeVariant
+            : undefined
+        : undefined;
+    const pickedRuntime = pickedRuntimeVariant !== undefined;
+    const runtimeSwitch =
+      (pickedRuntime && nextRuntimeVariant !== draftConfig.runtimeVariant) ||
+      (targetPresentationMode === "terminal" && selectedRuntimeVariant !== undefined);
+    if (nextKind !== selectedAgent.kind || runtimeSwitch) {
       const targetAgent = installedAgents.find((agent) => agent.kind === nextKind);
       if (!targetAgent) return false;
-      const targetAgentForConfig = agentWithCapabilities(targetAgent, targetPresentationMode);
+      const targetAgentForConfig = agentWithCapabilities(
+        targetAgent,
+        targetPresentationMode,
+        nextRuntimeVariant,
+      );
 
       // An explicit cross-provider row is honored atomically at the TARGET
       // surface: the clicked model and the row's intent resolve there on their
@@ -1349,7 +1390,7 @@ export function ThreadDraftView(props: {
       const targetSaved = isHomeScope
         ? undefined
         : resolveSavedProviderDraftConfig(targetAgent.kind, undefined, providerConfigsRef.current);
-      const targetBase = { ...targetSaved };
+      const targetBase = { ...targetSaved, runtimeVariant: nextRuntimeVariant };
       delete targetBase.effort;
       delete targetBase.fast;
       let resolved: ProviderDraftConfig;
@@ -1533,14 +1574,16 @@ export function ThreadDraftView(props: {
   }));
   const leadProviders = buildProviderModelMenuProviders(installedAgents, {
     presentationMode,
+    includeRuntimeVariants: true,
     hiddenModelsByAgent: allHiddenModels,
-    filterAgent: (agent) =>
-      canLeadCrew(
-        capabilitiesForPresentation(agent.capabilities, presentationMode),
-        presentationMode,
-      ),
-  });
-  const draftLead = selectedAgent ? leadSelectionOf(selectedAgent.kind, draftConfig) : undefined;
+  }).filter((provider) => canLeadCrew(provider.capabilities, presentationMode));
+  const leadRuntimeVariant =
+    presentationMode === "gui"
+      ? selectedRuntimeVariant
+      : leadProviders.find((provider) => provider.kind === selectedAgent?.kind)?.runtimeVariant;
+  const draftLead = selectedAgent
+    ? leadSelectionOf(selectedAgent.kind, { ...draftConfig, runtimeVariant: leadRuntimeVariant })
+    : undefined;
   const draftLeadCanLead = Boolean(
     selectedAgentForConfig && canLeadCrew(selectedAgentForConfig.capabilities, presentationMode),
   );
@@ -1629,10 +1672,16 @@ export function ThreadDraftView(props: {
           onLeadChange: (selection: CrewMemberSelection) => {
             if (
               selection.agentKind !== draftLead.agentKind ||
-              selection.model !== draftLead.model
+              selection.model !== draftLead.model ||
+              selection.runtimeVariant !== draftLead.runtimeVariant
             ) {
               latestProviderModelChangeRef.current(
-                { agentKind: selection.agentKind, model: selection.model, presentationMode },
+                {
+                  agentKind: selection.agentKind,
+                  model: selection.model,
+                  presentationMode,
+                  ...(selection.runtimeVariant ? { runtimeVariant: selection.runtimeVariant } : {}),
+                },
                 {
                   effort: selection.effort ?? "",
                   fast: selection.fast ?? false,
@@ -1673,6 +1722,7 @@ export function ThreadDraftView(props: {
       includeWorkflowsToggle: true,
       capabilities: filteredCaps,
       presentationMode,
+      ...(selectedRuntimeVariant ? { currentRuntimeVariant: selectedRuntimeVariant } : {}),
       machineKey: crewMachineKey,
       onProviderModelChange: (next) =>
         latestProviderModelChangeRef.current(next, draftCrew ? { crew: null } : undefined),
@@ -1683,6 +1733,7 @@ export function ThreadDraftView(props: {
     selectedAgentForConfig,
     selectedAgentFilteredCapabilities,
     providerModelProviders,
+    selectedRuntimeVariant,
     model,
     effort,
     contextSize,
@@ -1786,7 +1837,13 @@ export function ThreadDraftView(props: {
         </h1>
         <p className="text-muted">
           <Trans>
-            Install {formatAgentList(props.agentStatuses.map((s) => s.label))} to create a thread.
+            Install{" "}
+            {formatAgentList(
+              props.agentStatuses
+                .filter((status) => !isRetiredPickerKind(status.kind))
+                .map((s) => s.label),
+            )}{" "}
+            to create a thread.
           </Trans>
         </p>
       </div>
@@ -1978,6 +2035,7 @@ export function ThreadDraftView(props: {
             controls={draftControls}
             config={{
               ...launchSelectionFields(draftConfig, selectedAgentForConfig?.capabilities),
+              ...(selectedRuntimeVariant ? { runtimeVariant: selectedRuntimeVariant } : {}),
               ...(workflows &&
               selectedAgentForConfig &&
               supportsWorkflowMode(selectedAgentForConfig.capabilities, model)

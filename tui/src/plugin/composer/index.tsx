@@ -151,10 +151,11 @@ export function ComposerMetadata(props: {
     (current) => props.adapter.modelReasoning(current.providerID, current.modelID),
   );
   const [draftApproval, draftApprovalActions] = createResource(
-    () => !props.input.sessionID && model()?.providerID,
-    async (providerID) => ({
+    () => !props.input.sessionID && model(),
+    async ({ providerID, modelID }) => ({
       providerID,
-      approval: await props.adapter.draftApprovalState(providerID),
+      modelID,
+      approval: await props.adapter.draftApprovalState(providerID, modelID),
     }),
   );
   const [state, stateActions] = createResource(
@@ -186,7 +187,10 @@ export function ComposerMetadata(props: {
   const approval = () => {
     if (props.input.sessionID) return state()?.approval;
     const draft = draftApproval();
-    return draft && draft.providerID === model()?.providerID ? draft.approval : undefined;
+    const current = model();
+    return draft && draft.providerID === current?.providerID && draft.modelID === current.modelID
+      ? draft.approval
+      : undefined;
   };
   const chips = () =>
     composerChips({
@@ -287,7 +291,7 @@ export function ComposerMetadata(props: {
       }
       case "approval": {
         const policy = approval();
-        const providerID = model()?.providerID;
+        const target = model();
         if (!policy) return;
         void context.ui.dialog
           .select<string>({
@@ -301,10 +305,18 @@ export function ComposerMetadata(props: {
           .then((choice) => {
             if (!choice) return;
             if (!sessionID) {
-              if (providerID && model()?.providerID === providerID && !props.input.sessionID)
-                return props.adapter.setDraftApproval(providerID, choice).then(() => {
-                  void draftApprovalActions.refetch();
-                });
+              const current = model();
+              if (
+                target &&
+                current?.providerID === target.providerID &&
+                current.modelID === target.modelID &&
+                !props.input.sessionID
+              )
+                return props.adapter
+                  .setDraftApproval(target.providerID, choice, target.modelID)
+                  .then(() => {
+                    void draftApprovalActions.refetch();
+                  });
               return;
             }
             void props.adapter

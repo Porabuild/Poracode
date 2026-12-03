@@ -1,14 +1,18 @@
 import {
-  CREW_BINDING_VERSION,
+  LEGACY_CREW_BINDING_VERSION,
+  pinCrewRuntimeVersion,
   canLeadCrew,
   crewBindingFromSavedCrew,
   savedCrewSchema,
+  normalizeCrewRoles,
+  normalizeCrewSelection,
   type CrewMemberSelection,
   type SavedCrew,
   type ThreadCrewBinding,
 } from "@/shared/crew";
 import type { AgentStatus } from "@/shared/contracts";
 import { pickCheaperHelperModel } from "@/shared/modelTier";
+import { tuiGuiChoices, tuiGuiStatus } from "./modelRuntime";
 import { guiModelEfforts, guiModels } from "./helpers";
 
 export const CREW_PROVIDER_ID = "poracode";
@@ -18,6 +22,7 @@ export type CrewModelChoice = {
   readonly agentKind: string;
   readonly providerLabel: string;
   readonly model: string;
+  readonly runtimeVariant?: string;
   readonly label: string;
   readonly efforts: readonly string[];
   readonly supportsFast: boolean;
@@ -36,9 +41,12 @@ export function usableCrews(
   return crews.flatMap((value) => {
     const parsed = savedCrewSchema.safeParse(value);
     if (!parsed.success) return [];
-    const lead = statuses.find((status) => status.kind === parsed.data.lead.agentKind);
+    const selection = normalizeCrewSelection(parsed.data.lead);
+    const status = statuses.find((entry) => entry.kind === selection.agentKind);
+    const lead = status && tuiGuiStatus(status, selection.runtimeVariant);
     if (!lead || !isUsable(lead) || !canLeadCrew(lead.capabilities, "gui")) return [];
-    return [parsed.data];
+    if (!guiModels(lead).some((model) => model.id === selection.model)) return [];
+    return [{ ...parsed.data, lead: selection, roles: normalizeCrewRoles(parsed.data.roles) }];
   });
 }
 
@@ -48,9 +56,10 @@ export function crewModelChoices(
   options: { readonly leadsOnly?: boolean } = {},
 ): CrewModelChoice[] {
   return statuses
-    .filter((status) => isUsable(status))
-    .filter((status) => !options.leadsOnly || canLeadCrew(status.capabilities, "gui"))
-    .flatMap((status) => {
+    .flatMap(tuiGuiChoices)
+    .filter(({ status }) => isUsable(status))
+    .filter(({ status }) => !options.leadsOnly || canLeadCrew(status.capabilities, "gui"))
+    .flatMap(({ status, runtimeVariant }) => {
       const fastModels =
         status.capabilities.presentationCapabilities?.gui?.fastModels ??
         status.capabilities.fastModels ??
@@ -59,7 +68,8 @@ export function crewModelChoices(
         agentKind: status.kind,
         providerLabel: status.label,
         model: option.id,
-        label: option.label,
+        label: runtimeVariant ? `${option.label} · ${runtimeVariant.toUpperCase()}` : option.label,
+        ...(runtimeVariant ? { runtimeVariant } : {}),
         efforts: guiModelEfforts(status, option.id),
         supportsFast: fastModels.includes(option.id),
         contextSizes: modelContextSizes(status, option.id),
@@ -76,15 +86,19 @@ function modelContextSizes(
   return sizes.length > 1 ? sizes : [];
 }
 
+export function matchesCrewModel(choice: CrewModelChoice, selection: CrewMemberSelection): boolean {
+  return (
+    choice.agentKind === selection.agentKind &&
+    choice.model === selection.model &&
+    (selection.runtimeVariant === undefined || choice.runtimeVariant === selection.runtimeVariant)
+  );
+}
+
 export function crewModelLabel(
   choices: readonly CrewModelChoice[],
   selection: CrewMemberSelection,
 ): string {
-  return (
-    choices.find(
-      (choice) => choice.agentKind === selection.agentKind && choice.model === selection.model,
-    )?.label ?? selection.model
-  );
+  return choices.find((choice) => matchesCrewModel(choice, selection))?.label ?? selection.model;
 }
 
 /** The cheapest available model that is not the lead's own, preferring the lead's provider. */
@@ -93,7 +107,13 @@ export function defaultHelperSelection(
   lead: Pick<CrewMemberSelection, "agentKind" | "model">,
 ): CrewMemberSelection | undefined {
   const choice = pickCheaperHelperModel(choices, lead);
-  return choice ? { agentKind: choice.agentKind, model: choice.model } : undefined;
+  return choice
+    ? {
+        agentKind: choice.agentKind,
+        model: choice.model,
+        ...(choice.runtimeVariant ? { runtimeVariant: choice.runtimeVariant } : {}),
+      }
+    : undefined;
 }
 
 export const SIDEKICK_ROLE = {
@@ -104,11 +124,11 @@ export const SIDEKICK_ROLE = {
 } as const;
 
 export function newCrewBinding(helper: CrewMemberSelection): ThreadCrewBinding {
-  return {
-    version: CREW_BINDING_VERSION,
+  return pinCrewRuntimeVersion({
+    version: LEGACY_CREW_BINDING_VERSION,
     policy: "crew-only",
     roles: [{ ...SIDEKICK_ROLE, selection: helper }],
-  };
+  });
 }
 
 export function resolveCrewPick(input: {
@@ -126,13 +146,7 @@ export function resolveCrewPick(input: {
     (pickedModel === NEW_CREW_MODEL_ID || sessionCrew.crewId === pickedModel);
   if (keepsSession) return { binding: sessionCrew, lead: sessionLead };
   if (pickedModel === NEW_CREW_MODEL_ID) {
-    if (
-      !sessionLead ||
-      !input.leadChoices.some(
-        (choice) =>
-          choice.agentKind === sessionLead.agentKind && choice.model === sessionLead.model,
-      )
-    )
+    if (!sessionLead || !input.leadChoices.some((choice) => matchesCrewModel(choice, sessionLead)))
       return { error: "Pick a model that can lead a crew first, then choose New crew." };
     const helper = defaultHelperSelection(input.helperChoices, sessionLead);
     if (!helper) return { error: "No helper models are available for a crew." };

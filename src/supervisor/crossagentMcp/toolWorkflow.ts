@@ -79,6 +79,7 @@ export async function dispatchWorkflow(
     [
       "provider",
       "model",
+      "runtimeVariant",
       "reasoning",
       "fast",
       "permissions",

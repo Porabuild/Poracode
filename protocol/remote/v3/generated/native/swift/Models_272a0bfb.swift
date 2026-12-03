@@ -18,18 +18,21 @@ public struct ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73: Cod
   }
 }
 
-public struct ProceduregetLatestAgentVersionRequest_50280a13d2: Codable, Sendable, RemoteModelMetadata {
+public struct ProceduregetLatestAgentVersionRequest_6b8e8b4962: Codable, Sendable, RemoteModelMetadata {
   public var agentKind: String
   public var npmPackage: RemoteField<ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73> = .missing
+  public var wslDistro: RemoteField<String> = .missing
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
     .init(wireName: "agentKind", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "npmPackage", typeName: "ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "wslDistro", typeName: "String", required: false, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
   private enum CodingKeys: String, CodingKey {
     case agentKind = "agentKind"
     case npmPackage = "npmPackage"
+    case wslDistro = "wslDistro"
   }
 }
 

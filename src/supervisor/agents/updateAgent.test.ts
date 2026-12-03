@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentStatus } from "@/shared/contracts";
 import type { AgentAdapter, AgentEnvContext } from "./base";
+import { createGrokAdapter } from "./grok";
 const readAgentCommandOutputMock = vi.hoisted(() =>
   vi.fn<typeof import("./base").readAgentCommandOutput>(),
 );
@@ -522,6 +523,31 @@ describe("runUpdateCommandWithFallback", () => {
     ]);
   });
 
+  it.each(["1.0.98", "2.0.9"])(
+    "keeps a failed Grok %s self-update on its own channel",
+    async (version) => {
+      readAgentCommandOutputMock.mockClear().mockResolvedValueOnce({
+        ok: false,
+        stdout: "",
+        stderr: "native update failed",
+      });
+
+      await expect(
+        runUpdateCommandWithFallback(
+          createGrokAdapter(),
+          makeStatus({ kind: "grok", version, executablePath: "/home/demo/.grok/bin/grok" }),
+          { envKind: "posix" },
+        ),
+      ).resolves.toEqual({ ok: false, strategy: "built-in", output: "native update failed" });
+      expect(readAgentCommandOutputMock).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        "grok",
+        ["update"],
+        expect.anything(),
+      );
+    },
+  );
+
   it("uses the package-manager fallback when a successful built-in update is not verified", async () => {
     readAgentCommandOutputMock
       .mockResolvedValueOnce({ ok: true, stdout: "Run npm install -g", stderr: "" })
@@ -963,7 +989,7 @@ describe("getLatestVersionForAdapter", () => {
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
     const brewResult = await getLatestVersionForAdapter(makeAdapter("gemini"), {
-      getNativeStatus: () =>
+      getStatus: () =>
         makeStatus({
           kind: "gemini",
           executablePath: "/opt/homebrew/Cellar/gemini-cli/0.69.0/bin/gemini",
@@ -976,7 +1002,7 @@ describe("getLatestVersionForAdapter", () => {
     );
 
     const npmResult = await getLatestVersionForAdapter(makeAdapter("gemini"), {
-      getNativeStatus: () =>
+      getStatus: () =>
         makeStatus({
           kind: "gemini",
           executablePath: "/opt/homebrew/lib/node_modules/@google/gemini-cli/bundle/gemini.js",
@@ -1001,7 +1027,7 @@ describe("getLatestVersionForAdapter", () => {
 
     const geminiWithBinary = { ...makeAdapter("gemini"), binary: "gemini" };
     const result = await getLatestVersionForAdapter(geminiWithBinary, {
-      getNativeStatus: () => undefined,
+      getStatus: () => undefined,
     });
 
     expect(result).toEqual({ version: "0.69.0", source: "version-url" });
@@ -1011,17 +1037,17 @@ describe("getLatestVersionForAdapter", () => {
   });
 
   it("skips native status lookup when a built-in updater outranks Homebrew", async () => {
-    const getNativeStatus = vi.fn<() => AgentStatus | undefined>();
+    const getStatus = vi.fn<() => AgentStatus | undefined>();
     const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue({
       ok: true,
       json: async () => ({ version: "2.1.0" }),
     } as Response);
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
-    const result = await getLatestVersionForAdapter(makeAdapter("claude"), { getNativeStatus });
+    const result = await getLatestVersionForAdapter(makeAdapter("claude"), { getStatus });
 
     expect(result).toEqual({ version: "2.1.0", source: "npm" });
-    expect(getNativeStatus).not.toHaveBeenCalled();
+    expect(getStatus).not.toHaveBeenCalled();
   });
 
   it("fetches the latest version from provider version URLs", async () => {

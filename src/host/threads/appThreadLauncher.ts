@@ -95,6 +95,7 @@ export interface CreateAppThreadRequest {
   initialSize?: TerminalSize;
   segments?: PromptSegment[];
   model: string;
+  runtimeVariant?: string;
   effort?: string;
   fast?: boolean;
   /** Remaining actual selection controls; presence is exact — `false` is a value. */
@@ -296,19 +297,11 @@ export async function createAppThread(
           ? { presentationMode: request.presentationMode }
           : {}),
         unattended: !request.config,
+        ...(selection.runtimeVariant ? { runtimeVariant: selection.runtimeVariant } : {}),
       },
     );
     const config: ThreadConfig = {
-      model: selection.model,
-      // Presence is exact: an empty effort, a false flag, and a recognized
-      // binding are real selection values, not equivalent absences.
-      ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
-      ...(selection.fast !== undefined ? { fast: selection.fast } : {}),
-      ...(selection.thinking !== undefined ? { thinking: selection.thinking } : {}),
-      ...(selection.contextSize !== undefined ? { contextSize: selection.contextSize } : {}),
-      ...(selection.selectionBinding !== undefined
-        ? { selectionBinding: selection.selectionBinding }
-        : {}),
+      ...selection,
       ...launchDefaults,
       ...request.config,
       ...(request.mcpServers !== undefined ? { mcpServerOverrides: request.mcpServers } : {}),
@@ -488,6 +481,7 @@ function resolveProject(deps: AppThreadLauncherDeps, projectId: string): Project
 function parseLaunchSelection(request: ScheduledTaskConfig): ScheduledTaskConfig {
   const parsed = scheduledTaskConfigSchema.safeParse({
     model: request.model,
+    ...(request.runtimeVariant !== undefined ? { runtimeVariant: request.runtimeVariant } : {}),
     ...(request.effort !== undefined ? { effort: request.effort } : {}),
     ...(request.fast !== undefined ? { fast: request.fast } : {}),
     ...(request.thinking !== undefined ? { thinking: request.thinking } : {}),

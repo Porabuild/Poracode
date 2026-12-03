@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentStatus, Project } from "@/shared/contracts";
 import {
   canUpdateCursorSdk,
-  cursorRuntimeInstallCommand,
+  cursorSdkInstallCommand,
   cursorRuntimeInstallState,
   cursorRuntimeSlots,
   cursorSdkUpdateCommand,
@@ -14,7 +14,6 @@ function offeredRuntimes(agentStatus: AgentStatus | undefined): string[] {
 }
 
 function status(
-  acp: boolean,
   sdk: boolean,
   sdkOptions?: { version?: string; installationSource?: string },
 ): AgentStatus {
@@ -33,18 +32,11 @@ function status(
   };
   return {
     kind: "cursor",
-    label: "Cursor",
-    installed: acp || sdk,
+    label: "Grok Build SDK",
+    installed: sdk,
     authState: "authenticated",
     capabilities,
     runtimeVariants: {
-      acp: {
-        presentationMode: "gui",
-        installed: acp,
-        authState: "authenticated",
-        authUsesProviderLogin: true,
-        capabilities,
-      },
       sdk: {
         presentationMode: "gui",
         installed: sdk,
@@ -67,80 +59,53 @@ const posixProject: Project = {
   createdAt: "2026-07-27T00:00:00.000Z",
 };
 
-describe("Cursor runtime installation", () => {
-  it("offers ACP, SDK, or both when neither runtime is installed", () => {
-    expect(offeredRuntimes(undefined)).toEqual(["acp", "sdk", "both"]);
+describe("Grok Build SDK installation", () => {
+  it("offers only the SDK until installed", () => {
+    expect(offeredRuntimes(undefined)).toEqual(["sdk"]);
+    expect(offeredRuntimes(status(false))).toEqual(["sdk"]);
+    expect(offeredRuntimes(status(true))).toEqual([]);
   });
 
-  it("offers only the missing runtime when one is already installed", () => {
-    expect(offeredRuntimes(status(true, false))).toEqual(["sdk"]);
-    expect(offeredRuntimes(status(false, true))).toEqual(["acp"]);
-    expect(offeredRuntimes(status(true, true))).toEqual([]);
-  });
-
-  it("treats a legacy installed Cursor status as an ACP install", () => {
-    const legacy = { ...status(true, false), runtimeVariants: undefined };
-    expect(cursorRuntimeInstallState(legacy)).toMatchObject({
-      acpInstalled: true,
-      sdkInstalled: false,
-    });
+  it("does not mistake an older installed CLI for an SDK package", () => {
+    const legacy = { ...status(true), runtimeVariants: undefined };
+    expect(cursorRuntimeInstallState(legacy)).toEqual({ sdkInstalled: false });
+    expect(offeredRuntimes(legacy)).toEqual(["sdk"]);
   });
 
   it("installs the public SDK in the global package root discovered by the worker", () => {
-    expect(cursorRuntimeInstallCommand("sdk", posixProject)).toContain(
-      "npm install -g '@cursor/sdk@^1.0.38'",
-    );
-    const both = cursorRuntimeInstallCommand("both", posixProject);
-    expect(both).toContain("https://cursor.com/install");
-    expect(both).toContain("@cursor/sdk@^1.0.38");
+    expect(cursorSdkInstallCommand(posixProject)).toContain("npm install -g '@cursor/sdk@^1.5.3'");
   });
 
-  it("reports independent ACP and SDK versions", () => {
-    const installed = {
-      ...status(true, true, { version: "1.0.31", installationSource: "global-npm" }),
-      version: "2026.07.23",
-      runtimeVariants: {
-        ...status(true, true).runtimeVariants,
-        acp: {
-          ...status(true, true).runtimeVariants?.acp,
-          version: "2026.07.23",
-        },
-        sdk: {
-          ...status(true, true).runtimeVariants?.sdk,
-          version: "1.0.31",
-          installationSource: "global-npm",
-        },
-      },
-    } as AgentStatus;
-
-    expect(cursorRuntimeInstallState(installed)).toMatchObject({
-      acpVersion: "2026.07.23",
+  it("reports the detected SDK version and source", () => {
+    const installed = status(true, { version: "1.0.31", installationSource: "global-npm" });
+    expect(cursorRuntimeInstallState(installed)).toEqual({
+      sdkInstalled: true,
       sdkVersion: "1.0.31",
       sdkInstallationSource: "global-npm",
     });
   });
 
   it("updates managed npm and pnpm SDK installs within the supported 1.x range", () => {
-    const npmStatus = status(true, true, { installationSource: "global-npm" });
-    const pnpmStatus = status(true, true, { installationSource: "global-pnpm" });
-    const projectStatus = status(true, true, { installationSource: "project" });
+    const npmStatus = status(true, { installationSource: "global-npm" });
+    const pnpmStatus = status(true, { installationSource: "global-pnpm" });
+    const projectStatus = status(true, { installationSource: "project" });
 
     expect(canUpdateCursorSdk(npmStatus)).toBe(true);
-    expect(cursorSdkUpdateCommand(npmStatus, posixProject, "1.0.40")).toContain(
-      "npm install -g '@cursor/sdk@1.0.40'",
+    expect(cursorSdkUpdateCommand(npmStatus, posixProject, "1.5.3")).toContain(
+      "npm install -g '@cursor/sdk@1.5.3'",
     );
     expect(canUpdateCursorSdk(pnpmStatus)).toBe(true);
-    expect(cursorSdkUpdateCommand(pnpmStatus, posixProject, "v1.0.40")).toContain(
-      "pnpm add -g '@cursor/sdk@1.0.40'",
+    expect(cursorSdkUpdateCommand(pnpmStatus, posixProject, "v1.5.3")).toContain(
+      "pnpm add -g '@cursor/sdk@1.5.3'",
     );
     expect(canUpdateCursorSdk(projectStatus)).toBe(false);
-    expect(cursorSdkUpdateCommand(projectStatus, posixProject, "1.0.40")).toBeUndefined();
+    expect(cursorSdkUpdateCommand(projectStatus, posixProject, "1.5.3")).toBeUndefined();
     // A range that the installed release already satisfies is not an update, and
     // a version outside the supported window must not be interpolated into a shell.
     expect(cursorSdkUpdateCommand(npmStatus, posixProject, "^1.0.38")).toBeUndefined();
     expect(cursorSdkUpdateCommand(npmStatus, posixProject, "1.0.37")).toBeUndefined();
     expect(cursorSdkUpdateCommand(npmStatus, posixProject, "2.0.0")).toBeUndefined();
-    expect(cursorSdkUpdateCommand(npmStatus, posixProject, "1.0.40; rm -rf /")).toBeUndefined();
+    expect(cursorSdkUpdateCommand(npmStatus, posixProject, "1.5.3; rm -rf /")).toBeUndefined();
   });
 
   it("updates global installs the discovery reports as inferred or explicit", () => {
@@ -149,17 +114,17 @@ describe("Cursor runtime installation", () => {
     // never "global-npm". Requiring the probe sources left the update action
     // dead and the agent updater refreshed the CLI instead of the SDK.
     for (const installationSource of ["global-inferred", "global-explicit"]) {
-      const globalStatus = status(true, true, { installationSource });
+      const globalStatus = status(true, { installationSource });
       expect(canUpdateCursorSdk(globalStatus)).toBe(true);
-      expect(cursorSdkUpdateCommand(globalStatus, posixProject, "1.0.40")).toContain(
-        "npm install -g '@cursor/sdk@1.0.40'",
+      expect(cursorSdkUpdateCommand(globalStatus, posixProject, "1.5.3")).toContain(
+        "npm install -g '@cursor/sdk@1.5.3'",
       );
     }
 
     for (const installationSource of ["configured", "node-path"]) {
-      const scopedStatus = status(true, true, { installationSource });
+      const scopedStatus = status(true, { installationSource });
       expect(canUpdateCursorSdk(scopedStatus)).toBe(false);
-      expect(cursorSdkUpdateCommand(scopedStatus, posixProject, "1.0.40")).toBeUndefined();
+      expect(cursorSdkUpdateCommand(scopedStatus, posixProject, "1.5.3")).toBeUndefined();
     }
   });
 });

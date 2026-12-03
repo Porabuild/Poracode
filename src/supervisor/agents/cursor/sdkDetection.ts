@@ -1,5 +1,10 @@
 import { authStateForPresentation, capabilitiesForPresentation } from "@/shared/agentSelection";
-import type { AgentCapability, AgentStatus, AuthState } from "@/shared/contracts";
+import {
+  agentCapabilitySchema,
+  type AgentRuntimeVariant,
+  type AgentStatus,
+  type AuthState,
+} from "@/shared/contracts";
 import { assertAgentLaunchAllowed } from "@/supervisor/agentLaunchGuard";
 import { detectProbeLocation, type AgentEnvContext } from "../base";
 import {
@@ -8,8 +13,9 @@ import {
   recordCursorSdkInstallPin,
   shouldRecordCursorSdkInstall,
 } from "./sdkInstallPin";
+import type { GrokSdkCredentials } from "./sdkCredentials";
 import { cursorSdkGuiCapabilities, type CursorSdkModel } from "./sdkModels";
-import { CURSOR_SDK_SESSION_PREFIX, type CursorStructuredRuntime } from "./structuredRuntime";
+import { CURSOR_SDK_SESSION_PREFIX } from "./structuredRuntime";
 import {
   CursorSdkWorkerRpcError,
   spawnCursorSdkWorker,
@@ -60,177 +66,108 @@ export interface CursorSdkDetectionDependencies {
   >;
 }
 
-/**
- * Merge independently detected CLI and SDK availability into one provider
- * tile without conflating their credentials or model catalogs.
- */
-export function applyCursorSdkProbe(
+/** Publish both structured lanes using the CLI/ACP provider's public identity. */
+export function applyGrokSdkProbe(
   cliStatus: AgentStatus,
-  probe: CursorSdkRuntimeProbe,
-  selectedRuntime: CursorStructuredRuntime = "sdk",
+  sdkProbe: CursorSdkRuntimeProbe,
 ): AgentStatus {
-  const cliInstalled = cliStatus.installed;
-  const sdkReady = probe.installed && probe.authState === "authenticated";
-  const sdkModels = probe.models;
-  const sdkGui = cursorSdkGuiCapabilities(sdkModels);
-  const acpCapabilities = cursorAcpRuntimeCapabilities(cliStatus.capabilities);
-  const sdkCapabilities = cursorSdkRuntimeCapabilities(
-    cliStatus.capabilities,
-    sdkGui,
-    cliInstalled,
-  );
-  const runtimeVariants: NonNullable<AgentStatus["runtimeVariants"]> = {
-    acp: {
-      presentationMode: "gui",
-      installed: cliInstalled,
-      ...(cliStatus.version ? { version: cliStatus.version } : {}),
-      authState: authStateForPresentation(cliStatus, "gui"),
-      authUsesProviderLogin: true,
-      capabilities: acpCapabilities,
-    },
-    sdk: {
-      presentationMode: "gui",
-      installed: probe.installed,
-      ...(probe.version ? { version: probe.version } : {}),
-      ...(probe.source ? { installationSource: probe.source } : {}),
-      authState: probe.authState,
-      authUsesProviderLogin: false,
-      capabilities: sdkCapabilities,
-      ...(probe.authenticatedAs
-        ? { providerMetadata: { authenticatedAs: probe.authenticatedAs } }
-        : {}),
-    },
-  };
-  const runtimeRouting: NonNullable<AgentStatus["sessionRuntimeRouting"]> = {
-    prefixes: { [CURSOR_SDK_SESSION_PREFIX]: "sdk" },
-    fallbackRuntime: "acp",
-  };
-
-  if ((selectedRuntime === "acp" && cliInstalled) || (!sdkReady && cliInstalled)) {
-    const { presentationCapabilities: _presentationCapabilities, ...acpRootCapabilities } =
-      cliStatus.capabilities;
-    return {
-      ...cliStatus,
-      capabilities: {
-        ...acpRootCapabilities,
-        mcpScope: {
-          ...acpRootCapabilities.mcpScope,
-          gui: "launch",
-        },
-        presentationCapabilities: {
-          gui: acpCapabilities,
-        },
-      },
-      runtimeVariants,
-      sessionRuntimeRouting: runtimeRouting,
-    };
-  }
-
-  const { presentationCapabilities: _cliPresentationCapabilities, ...cliCapabilities } =
-    cliStatus.capabilities;
-  const capabilities: AgentStatus["capabilities"] = cliInstalled
-    ? {
-        ...cliCapabilities,
-        presentationModes: sdkReady ? ["terminal", "gui"] : ["terminal"],
-        mcpScope: {
-          ...cliStatus.capabilities.mcpScope,
-          ...(sdkReady ? { gui: "always" as const } : {}),
-        },
-        ...(sdkReady
-          ? {
-              presentationCapabilities: {
-                gui: sdkGui,
-              },
-            }
-          : {}),
-      }
-    : {
-        ...cliCapabilities,
-        ...sdkGui,
-        presentationMode: "gui",
-        presentationModes: sdkReady ? ["gui"] : [],
-        supportsOneShot: false,
-        mcpScope: sdkReady ? ({ gui: "always" } as const) : {},
-        ...(sdkReady ? { presentationCapabilities: { gui: sdkGui } } : {}),
-      };
-
-  const presentationAuthStates = {
-    ...(cliInstalled ? { terminal: cliStatus.authState } : {}),
-    ...(probe.installed ? { gui: probe.authState } : {}),
-  };
-  const merged: AgentStatus = {
-    ...cliStatus,
-    installed: cliInstalled || probe.installed,
-    authState: cliInstalled ? cliStatus.authState : probe.authState,
-    capabilities,
-    ...(cliInstalled
-      ? {}
-      : {
-          ...(probe.version ? { version: probe.version } : {}),
-        }),
-    ...(Object.keys(presentationAuthStates).length > 0 ? { presentationAuthStates } : {}),
-    ...(probe.installed ? { presentationAuthUsesProviderLogin: { gui: false } } : {}),
-    runtimeVariants,
-    sessionRuntimeRouting: runtimeRouting,
-  };
-
-  if (cliInstalled) return merged;
   const {
-    loginCommand: _loginCommand,
-    authMethods: _authMethods,
-    authLogoutSupported: _authLogoutSupported,
-    preferTerminalLogin: _preferTerminalLogin,
-    update: _update,
-    executablePath: _executablePath,
-    ...sdkOnly
-  } = merged;
-  return sdkOnly;
-}
-
-function withoutPresentationCapabilities(capabilities: AgentCapability): AgentCapability {
-  const { presentationCapabilities: _presentationCapabilities, ...effective } = capabilities;
-  return effective;
-}
-
-function cursorAcpRuntimeCapabilities(capabilities: AgentCapability): AgentCapability {
-  const effective = withoutPresentationCapabilities(
-    capabilitiesForPresentation(capabilities, "gui"),
+    loginCommand,
+    loginCommandDisplay,
+    authMethods,
+    preferTerminalLogin,
+    authLogoutSupported,
+  } = cliStatus;
+  const { presentationCapabilities: _nested, ...acpSurface } = capabilitiesForPresentation(
+    cliStatus.capabilities,
+    "gui",
   );
-  return {
-    ...effective,
-    runtimeLabel: "ACP",
-    liveInputMode: "server",
+  const cliModes = cliStatus.capabilities.presentationModes ?? [
+    cliStatus.capabilities.presentationMode,
+  ];
+  const acpInstalled = cliStatus.installed && cliModes.includes("gui");
+  const acp: AgentRuntimeVariant = {
+    installed: acpInstalled,
+    authState: authStateForPresentation(cliStatus, "gui"),
     presentationMode: "gui",
-    mcpScope: {
-      ...effective.mcpScope,
-      gui: "launch",
+    authUsesProviderLogin: cliStatus.presentationAuthUsesProviderLogin?.gui !== false,
+    capabilities: {
+      ...acpSurface,
+      runtimeLabel: "ACP",
+      presentationMode: "gui",
+      presentationModes: ["gui"],
+    },
+    ...(cliStatus.version ? { version: cliStatus.version } : {}),
+    ...(cliStatus.providerMetadata ? { providerMetadata: cliStatus.providerMetadata } : {}),
+    ...(loginCommand !== undefined ? { loginCommand } : {}),
+    ...(loginCommandDisplay !== undefined ? { loginCommandDisplay } : {}),
+    ...(authMethods !== undefined ? { authMethods } : {}),
+    ...(preferTerminalLogin !== undefined ? { preferTerminalLogin } : {}),
+    ...(authLogoutSupported !== undefined ? { authLogoutSupported } : {}),
+  };
+  const sdk: AgentRuntimeVariant = {
+    installed: sdkProbe.installed,
+    authState: sdkProbe.authState,
+    presentationMode: "gui",
+    authUsesProviderLogin: false,
+    capabilities: agentCapabilitySchema.parse({
+      ...cursorSdkGuiCapabilities(sdkProbe.models),
+      presentationModes: ["gui"],
+      supportsOneShot: false,
+      mcpScope: { gui: "always" },
+    }),
+    ...(sdkProbe.version ? { version: sdkProbe.version } : {}),
+    ...(sdkProbe.source ? { installationSource: sdkProbe.source } : {}),
+    ...(sdkProbe.authenticatedAs
+      ? { providerMetadata: { authenticatedAs: sdkProbe.authenticatedAs } }
+      : {}),
+  };
+  const defaultGui = acpInstalled ? acp : sdk;
+  const presentationModes = new Set(cliStatus.installed ? cliModes : []);
+  if (sdk.installed && sdk.authState === "authenticated") presentationModes.add("gui");
+  const rootCapabilities = cliStatus.installed ? cliStatus.capabilities : defaultGui.capabilities;
+  return {
+    ...cliStatus,
+    installed: cliStatus.installed || sdk.installed,
+    authState: cliStatus.installed ? cliStatus.authState : sdk.authState,
+    capabilities: {
+      ...rootCapabilities,
+      presentationModes: [...presentationModes],
+      presentationCapabilities: {
+        ...cliStatus.capabilities.presentationCapabilities,
+        gui: defaultGui.capabilities,
+      },
+    },
+    presentationAuthStates: {
+      ...cliStatus.presentationAuthStates,
+      ...(cliStatus.installed && cliModes.includes("terminal")
+        ? { terminal: authStateForPresentation(cliStatus, "terminal") }
+        : {}),
+      gui: defaultGui.authState,
+    },
+    presentationAuthUsesProviderLogin: {
+      ...cliStatus.presentationAuthUsesProviderLogin,
+      gui: defaultGui.authUsesProviderLogin,
+    },
+    runtimeVariants: { acp, sdk },
+    sessionRuntimeRouting: {
+      prefixes: { [CURSOR_SDK_SESSION_PREFIX]: "sdk" },
+      fallbackRuntime: "acp",
     },
   };
 }
 
-function cursorSdkRuntimeCapabilities(
-  capabilities: AgentCapability,
-  sdkGui: Partial<AgentCapability>,
-  cliInstalled: boolean,
-): AgentCapability {
-  const { presentationCapabilities: _presentationCapabilities, ...base } = capabilities;
-  const effective = withoutPresentationCapabilities(
-    capabilitiesForPresentation(
-      {
-        ...base,
-        mcpScope: {
-          ...base.mcpScope,
-          gui: "always",
-        },
-        presentationCapabilities: { gui: sdkGui },
-      },
-      "gui",
-    ),
-  );
-  return {
-    ...effective,
-    supportsOneShot: cliInstalled ? effective.supportsOneShot : false,
-  };
+/** Probe a Grok SDK lane without lending the base credential to a profile. */
+export async function probeGrokSdkRuntime(
+  ctx: AgentEnvContext | undefined,
+  credentials: GrokSdkCredentials = { kind: "base" },
+  dependencies: CursorSdkDetectionDependencies = {},
+): Promise<CursorSdkRuntimeProbe> {
+  if (credentials.kind === "base") return probeCursorSdkRuntime(ctx, dependencies);
+  const apiKey = credentials.apiKey?.trim();
+  return apiKey
+    ? probeCursorSdkRuntime(ctx, dependencies, apiKey)
+    : probeCursorSdkRuntime(ctx, dependencies, undefined, true);
 }
 
 /**
@@ -244,6 +181,7 @@ export async function probeCursorSdkRuntime(
   ctx: AgentEnvContext | undefined,
   dependencies: CursorSdkDetectionDependencies = {},
   explicitApiKey?: string,
+  installOnly?: true,
 ): Promise<CursorSdkRuntimeProbe> {
   const projectLocation = detectProbeLocation(ctx);
   // Read once, before the probe: the same record both steers discovery inside
@@ -274,7 +212,9 @@ export async function probeCursorSdkRuntime(
       ...(recordedInstall ? { pinnedRoot: recordedInstall, pinFallbackOnly: true } : {}),
     });
     ctx?.signal?.throwIfAborted();
-    const result = await worker.probe(configuredApiKey || undefined);
+    const result = installOnly
+      ? await worker.probe(undefined, true)
+      : await worker.probe(configuredApiKey || undefined);
     // Recording where this resolved to lets session launches skip subprocess
     // package-manager probes and gives later detection passes a fallback if
     // `npm`/`pnpm` disappear from PATH. Only PATH-dependent sources are
@@ -290,11 +230,14 @@ export async function probeCursorSdkRuntime(
     }
     return {
       installed: true,
-      authState: "authenticated",
-      models: result.models,
+      authState: installOnly ? "missing" : "authenticated",
+      models: installOnly ? [] : result.models,
+      ...(installOnly ? { diagnosticCode: "auth_missing" } : {}),
       version: result.sdkVersion,
       source: result.source,
-      ...(result.authenticatedAs ? { authenticatedAs: result.authenticatedAs } : {}),
+      ...(!installOnly && result.authenticatedAs
+        ? { authenticatedAs: result.authenticatedAs }
+        : {}),
     };
   } catch (error) {
     const code = cursorSdkProbeErrorCode(error);
@@ -375,5 +318,5 @@ function cursorSdkProbeErrorCode(error: unknown): string | undefined {
 
 function cursorSdkProbeErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return "The Cursor SDK runtime probe failed.";
+  return "The Grok Build SDK runtime probe failed.";
 }

@@ -3,6 +3,7 @@ import {
   AGENT_PROFILE_DRIVERS,
   agentProfileDriver,
   agentProfileKind,
+  agentProfileOwnedKinds,
   createProfilePayloadSchema,
   extractAgentProfileInstanceId,
   isAgentProfileDriver,
@@ -38,6 +39,17 @@ describe("agent profile drivers", () => {
     // registry agent, not a profile of a built-in provider.
     expect(isAgentProfileDriver("acp-generic")).toBe(false);
     expect(agentProfileDriver("acp-generic")).toBeUndefined();
+  });
+
+  it("advertises Grok once and resolves both profile kinds to its saved owner", () => {
+    expect(AGENT_PROFILE_DRIVERS.map(({ driver }) => driver)).not.toContain("cursor");
+    expect(agentProfileDriver("cursor")).toBe(agentProfileDriver("grok"));
+    expect(agentProfileOwnedKinds({ id: "work", driver: "grok" })).toEqual([
+      "grok:work",
+      "cursor:work",
+    ]);
+    expect(extractAgentProfileInstanceId("grok:work")).toBe("work");
+    expect(extractAgentProfileInstanceId("cursor:work")).toBe("work");
   });
 
   it("parses profile kinds and rejects look-alikes", () => {

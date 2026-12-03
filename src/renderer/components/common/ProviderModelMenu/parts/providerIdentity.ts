@@ -10,6 +10,7 @@ type ProviderIdentityInput = {
   hiddenModelsKey?: string;
   /** Adapter-declared runtime badge for the surface (`AgentCapability.runtimeLabel`). */
   capabilities?: {
+    presentationMode?: ThreadPresentationMode | undefined;
     runtimeLabel?: string | undefined;
     showRuntimeLabelInPicker?: boolean | undefined;
   };
@@ -24,12 +25,16 @@ export function providerMenuKey(provider: ProviderIdentityInput): string {
 
 export function providerVisibilityKey(provider: ProviderIdentityInput): string {
   if (provider.hiddenModelsKey) return provider.hiddenModelsKey;
-  return modelVisibilityKey(provider.kind, provider.presentationMode);
+  return modelVisibilityKey(
+    provider.kind,
+    provider.presentationMode ?? provider.capabilities?.presentationMode,
+    provider.runtimeVariant,
+  );
 }
 
 /**
  * Runtime-variant id that owns a surface: the caller-supplied variant, else the
- * provider's legacy default for its structured surface. Terminal surfaces are
+ * provider's default for its structured surface. Terminal surfaces are
  * never runtime-scoped.
  */
 function resolveRuntimeVariantId(
@@ -54,10 +59,11 @@ export function modelVisibilityKey(
 export function providerLabelForPresentation(provider: ProviderIdentityInput): string {
   const label = provider.label ?? provider.kind;
   if (provider.capabilities?.showRuntimeLabelInPicker === false) return label;
-  const runtimeLabel =
+  const legacyTerminal =
     provider.presentationMode === "terminal"
       ? getProviderManifest(provider.kind)?.legacyTerminalRuntimeLabel
-      : provider.capabilities?.runtimeLabel;
+      : undefined;
+  const runtimeLabel = legacyTerminal ?? provider.capabilities?.runtimeLabel;
   if (!runtimeLabel) return label;
   // Callers may pass a provider whose label was already qualified by this
   // function (menu providers are built once and re-rendered); stay idempotent.

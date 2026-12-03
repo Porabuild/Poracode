@@ -87,6 +87,7 @@ export interface CreateMainWindowOptions {
   posthogHost: string;
   posthogKey: string;
   sentryEnabled: boolean;
+  managedProfileNamespace?: string;
   hostCapabilities?: import("@/shared/hostControlProtocol").HostServiceCapabilities;
   windowChromeHeight: number;
   browserUserAgent: string;
@@ -174,6 +175,9 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
         posthogHost: options.posthogHost,
         posthogKey: options.posthogKey,
         sentryEnabled: options.sentryEnabled,
+        ...(options.managedProfileNamespace
+          ? { managedProfileNamespace: options.managedProfileNamespace }
+          : {}),
         ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
       }),
     },

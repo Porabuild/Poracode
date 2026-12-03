@@ -38,6 +38,9 @@ const createSchedule = defineAppControlTool({
           : scheduleProject(ctx, projectId),
       config: config ?? {
         model: resolvedModel!,
+        ...(source?.agentKind === resolvedAgent && source?.config.runtimeVariant
+          ? { runtimeVariant: source.config.runtimeVariant }
+          : {}),
         ...(source?.config.effort !== undefined ? { effort: source.config.effort } : {}),
         ...(source?.config.fast !== undefined ? { fast: source.config.fast } : {}),
       },

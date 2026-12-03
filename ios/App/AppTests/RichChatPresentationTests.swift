@@ -924,6 +924,24 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertNil(fallback.snapshot)
   }
 
+  func testGrokThreadUsesSdkBillingOrExactWslProfile() throws {
+    let native = providerUsageSnapshot("grok:work@native", percent: 18)
+    let wsl = providerUsageSnapshot("grok:work@wsl:Team%20Linux", percent: 42)
+    let sdk = providerUsageSnapshot("cursor:work", percent: 76)
+    let usage = SettingsProviderUsage(snapshots: [native, wsl, sdk], fromCache: false)
+    let environment = try JSONDecoder().decode(RemoteExecutionEnvironment.self, from: Data(#"{"kind":"wsl","distro":"Team Linux"}"#.utf8))
+    let cli = RichChatProviderUsagePresentation.resolve(
+      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: usage,
+      runtimeVariant: "acp", environment: environment)
+    XCTAssertEqual(cli.snapshot?.providerId, wsl.providerId)
+    let fromHistory = RichChatProviderUsagePresentation.resolve(
+      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: usage,
+      runtimeVariant: "acp", providerSessionID: "sdk:old", environment: environment)
+    XCTAssertEqual(fromHistory.snapshot?.providerId, sdk.providerId)
+    XCTAssertNil(RichChatProviderUsagePresentation.resolve(
+      agentKind: "grok:work", agentInstanceID: nil, label: nil, usage: usage).snapshot)
+  }
+
   func testPreviousProviderUsageResponseKeepsUnknownRingsAndDetailedWindows() throws {
     let value = try JSONDecoder().decode(SettingsProviderUsage.self, from: Data("{\"snapshots\":[],\"fromCache\":true}".utf8))
     XCTAssertNil(value.ringLayouts)

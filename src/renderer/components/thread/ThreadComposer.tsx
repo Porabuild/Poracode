@@ -98,6 +98,7 @@ export type ComposerControl =
       kind: "provider-model";
       providers: ProviderModelMenuProvider[];
       currentAgentKind: string;
+      currentRuntimeVariant?: string;
       currentModel: string;
       crewSection?: ProviderModelCrewSection;
       lockedAgentKind?: string;
@@ -215,6 +216,8 @@ function resolveControlProbeLabel(control: ComposerControl, thinkingLabel: strin
       control.providers.find(
         (candidate) =>
           candidate.kind === control.currentAgentKind &&
+          (!control.currentRuntimeVariant ||
+            candidate.runtimeVariant === control.currentRuntimeVariant) &&
           (control.presentationMode === undefined ||
             candidate.presentationMode === control.presentationMode),
       ) ??
@@ -379,7 +382,7 @@ export function ThreadComposer(props: {
               `${provider.modelPickerKey ?? provider.kind}:${provider.capabilities.models.map((model) => `${model.id}:${model.label}`).join(",")}`,
           )
           .join(";");
-        return `provider-model:${control.currentAgentKind}:${control.currentModel}:${control.presentationMode ?? ""}:${control.hideLabelOnWrap ? "hide" : "show"}:${providersKey}`;
+        return `provider-model:${control.currentAgentKind}:${control.currentModel}:${control.presentationMode ?? ""}:${control.currentRuntimeVariant ?? ""}:${control.hideLabelOnWrap ? "hide" : "show"}:${providersKey}`;
       }
       if (control.kind === "effort-context") {
         return `effort-context:${control.effortValue ?? ""}:${control.contextValue ?? ""}:${control.thinkingValue ?? ""}:${control.familySelection ? modelFamilyMenuSummary(control.familySelection) : ""}:${control.hideLabelOnWrap ? "hide" : "show"}`;
@@ -534,6 +537,9 @@ export function ThreadComposer(props: {
           key={`provider-model-${index}`}
           providers={control.providers}
           currentAgentKind={control.currentAgentKind}
+          {...(control.currentRuntimeVariant
+            ? { currentRuntimeVariant: control.currentRuntimeVariant }
+            : {})}
           currentModel={control.currentModel}
           {...(control.crewSection ? { crewSection: control.crewSection } : {})}
           showFamilySelectionSummary={false}

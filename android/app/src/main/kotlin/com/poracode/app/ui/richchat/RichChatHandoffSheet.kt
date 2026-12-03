@@ -1,5 +1,6 @@
 package com.poracode.app.ui.richchat
 
+import com.poracode.app.ui.thread.ThreadLifecycleUiLogic
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,11 +40,31 @@ import com.poracode.app.ui.components.PoracodeSectionLabel
 import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeTextField
+import com.poracode.app.ui.home.HomeQuickComposeCatalog
+import com.poracode.app.ui.home.homeQuickComposeRuntimes
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTextStyles
 import com.poracode.app.ui.theme.PoracodeTheme
 import java.util.UUID
 import kotlinx.coroutines.launch
+
+internal fun handoffRuntimes(thread: RemoteThread, agent: AgentStatusEntry) =
+    homeQuickComposeRuntimes(agent).filter {
+        it.id != handoffSourceRuntime(thread) || agent.kind != thread.agentKind
+    }
+
+private fun handoffSourceRuntime(thread: RemoteThread): String = when {
+    thread.presentationMode == "terminal" -> "cli"
+    thread.sessionRef?.providerSessionId?.startsWith("sdk:") == true -> "sdk"
+    else -> thread.config.runtimeVariant ?: "acp"
+}
+
+internal fun isHandoffCandidate(thread: RemoteThread, agent: AgentStatusEntry): Boolean =
+    agent.installed && when {
+        agent.kind == thread.agentKind || agent.kind.substringBefore(':') == "grok" &&
+            agent.raw["runtimeVariants"] != null -> handoffRuntimes(thread, agent).isNotEmpty()
+        else -> true
+    }
 
 /**
  * "Continue in another provider" sheet, mirroring iOS: pick Fork (both
@@ -62,17 +83,26 @@ internal fun RichChatHandoffSheet(
 ) {
     val colors = PoracodeTheme.colors
     val scope = rememberCoroutineScope()
-    val candidates = agents.filter { it.installed && it.kind != thread.agentKind }
+    val candidates = agents.filter { isHandoffCandidate(thread, it) }
         .distinctBy { it.kind }
     var forkMode by rememberSaveable(thread.id) { mutableStateOf(true) }
     var selectedKind by rememberSaveable(thread.id) {
         mutableStateOf(candidates.firstOrNull()?.kind.orEmpty())
     }
+    var runtimeId by rememberSaveable(thread.id, selectedKind) { mutableStateOf<String?>(null) }
+    val sourceMode = if (thread.presentationMode == "terminal") ThreadPresentationMode.Terminal
+        else ThreadPresentationMode.Gui
+    val target = candidates.firstOrNull { it.kind == selectedKind }
+    val runtimes = target?.let { handoffRuntimes(thread, it) }.orEmpty()
+    val runtime = runtimes.firstOrNull { it.id == runtimeId }
+        ?: runtimes.firstOrNull { it.mode == sourceMode }
+        ?: runtimes.firstOrNull()
+    val mode = runtime?.mode ?: sourceMode
     var instruction by rememberSaveable(thread.id) {
         mutableStateOf("Continue from the transferred context and pick up where the previous provider left off.")
     }
     var busy by rememberSaveable(thread.id) { mutableStateOf(false) }
-    var failed by rememberSaveable(thread.id) { mutableStateOf(false) }
+    var failureMessage by rememberSaveable(thread.id) { mutableStateOf<Int?>(null) }
 
     PoracodeSheet(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -115,6 +145,13 @@ internal fun RichChatHandoffSheet(
                     }
                 }
             }
+            if (runtimes.size > 1 && runtime != null) {
+                PoracodeSegmentedControl(
+                    options = runtimes.map { it.id.uppercase() },
+                    selectedIndex = runtimes.indexOf(runtime),
+                    onSelect = { runtimeId = runtimes[it].id },
+                )
+            }
             PoracodeSectionLabel(stringResource(R.string.rich_chat_handoff_prompt))
             PoracodeTextField(
                 value = instruction,
@@ -125,9 +162,9 @@ internal fun RichChatHandoffSheet(
                     .padding(horizontal = 4.dp)
                     .height(96.dp),
             )
-            if (failed) {
+            failureMessage?.let { message ->
                 Text(
-                    stringResource(R.string.thread_lifecycle_failure_generic),
+                    stringResource(message),
                     style = PoracodeTextStyles.rowDescription,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -144,10 +181,11 @@ internal fun RichChatHandoffSheet(
                     Text(stringResource(R.string.rich_chat_cancel))
                 }
                 FilledTonalButton(
-                    enabled = !busy && selectedKind.isNotEmpty() && instruction.isNotBlank(),
+                    enabled = !busy && target != null && instruction.isNotBlank() &&
+                        (runtimeId == null || runtime?.id == runtimeId),
                     onClick = {
                         busy = true
-                        failed = false
+                        failureMessage = null
                         scope.launch {
                             val newThreadId = UUID.randomUUID().toString()
                             val groupId = if (forkMode) {
@@ -159,19 +197,20 @@ internal fun RichChatHandoffSheet(
                                 RichHandoffSummary.promptPrefix(thread.agentKind, summary)
                                     ?: ""
                                 ) + instruction.trim()
+                            val seed = ThreadConfig(runtimeVariant = runtime?.id)
+                            val config = if (runtime != null && target != null) {
+                                HomeQuickComposeCatalog(target, mode, seed).normalize(seed)
+                            } else seed
                             val started = controller.execute(
                                 ThreadLifecycleCommand.Start(
                                     threadId = newThreadId,
                                     projectId = thread.projectId,
                                     agentKind = selectedKind,
-                                    config = ThreadConfig(),
+                                    config = config,
                                     prompt = prompt,
                                     commandId = ThreadCommandId(UUID.randomUUID().toString()),
                                     title = thread.title,
-                                    presentationMode = when (thread.presentationMode) {
-                                        "terminal" -> ThreadPresentationMode.Terminal
-                                        else -> ThreadPresentationMode.Gui
-                                    },
+                                    presentationMode = mode,
                                     worktreePath = thread.worktreePath,
                                     worktreeBranch = thread.worktreeBranch,
                                     focus = true,
@@ -181,7 +220,9 @@ internal fun RichChatHandoffSheet(
                             )
                             if (started !is ThreadOperationResult.Success) {
                                 busy = false
-                                failed = true
+                                failureMessage = (started as? ThreadOperationResult.Failed)?.failure
+                                    ?.let(ThreadLifecycleUiLogic::failureMessage)
+                                    ?: R.string.thread_lifecycle_failure_generic
                                 return@launch
                             }
                             if (forkMode) {

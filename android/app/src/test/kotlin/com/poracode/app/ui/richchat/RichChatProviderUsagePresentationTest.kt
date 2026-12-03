@@ -26,6 +26,19 @@ class RichChatProviderUsagePresentationTest {
     }
 
     @Test
+    fun grokUsesTheSdkBillingSourceOrTheExactWslAccount() {
+        val native = row("grok:work@native")
+        val wsl = row("grok:work@wsl:Team%20Linux")
+        val sdk = row("cursor:work")
+        val rows = listOf(row("grok:work", status = "unsupported"), native, wsl, sdk)
+        assertEquals(wsl, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, wslDistro = "Team Linux"))
+        assertEquals(sdk, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, runtimeVariant = "sdk", wslDistro = "Team Linux"))
+        assertEquals(sdk, RichChatProviderUsagePresentation.resolve("grok:work", null, rows, runtimeVariant = "acp", providerSessionId = "sdk:old"))
+        assertNull(RichChatProviderUsagePresentation.resolve("grok:work", null, rows))
+        assertNull(RichChatProviderUsagePresentation.resolve("grok:work", null, rows, wslDistro = "Missing"))
+    }
+
+    @Test
     fun sessionAndLongPeriodAreDistinctConcentricRings() {
         val rings = RichChatProviderUsagePresentation.rings(row("agent", meter("weekly", 68.0), meter("session-5h", 21.0), layout = SettingsUsageRingLayout("session-5h", "weekly")))
         assertEquals(RichChatUsageRings(21.0, 68.0), rings)

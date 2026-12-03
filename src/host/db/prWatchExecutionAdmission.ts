@@ -17,7 +17,7 @@ import { getSqlite } from "./connection";
  * when any execution-defining field changed since capture: the branch,
  * worktree path, automation mode flags, the full opaque `agent_kind` (profile
  * kinds are one string, never decomposed), and the own-presence-sensitive
- * `model`/`effort`/`fast`/`thinking`/`contextSize`/`selectionBinding`
+ * `model`/`runtimeVariant`/`effort`/`fast`/`thinking`/`contextSize`/`selectionBinding`
  * carriers. Presence is exact — `""`/`false` values are real values, and a
  * carrier or a recognized binding present on only one side is a change.
  *
@@ -196,7 +196,14 @@ function executionFieldsChanged(
   const held = isJsonObject(captured.config) ? captured.config : undefined;
   if (!raw || !held) return (raw === undefined) !== (held === undefined);
 
-  for (const key of ["model", "effort", "fast", "thinking", "contextSize"] as const) {
+  for (const key of [
+    "model",
+    "runtimeVariant",
+    "effort",
+    "fast",
+    "thinking",
+    "contextSize",
+  ] as const) {
     if (ownDefined(raw, key) !== ownDefined(held, key)) return true;
     if (ownDefined(raw, key) && raw[key] !== held[key]) return true;
   }

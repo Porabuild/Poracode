@@ -129,7 +129,10 @@ export class CursorSdkWorkerStartupError extends Error {
     readonly worker: Pick<CursorSdkWorkerClient, "dispose">,
   ) {
     super(startupError instanceof Error ? startupError.message : String(startupError), {
-      cause: new AggregateError([startupError, cleanupError], "Cursor SDK worker startup failed."),
+      cause: new AggregateError(
+        [startupError, cleanupError],
+        "Grok Build SDK worker startup failed.",
+      ),
     });
     this.name = "CursorSdkWorkerStartupError";
   }
@@ -153,7 +156,7 @@ function formatTimeoutBudget(timeoutMs: number): string {
 }
 
 function cursorSdkWorkerTimeoutMessage(method: string, timeoutMs: number): string {
-  const base = `Cursor SDK worker request ${method} timed out after ${formatTimeoutBudget(timeoutMs)}.`;
+  const base = `Grok Build SDK worker request ${method} timed out after ${formatTimeoutBudget(timeoutMs)}.`;
   // A timed-out `start`/`summarize` may still materialize server-side after
   // the host has torn the worker down, leaving a run the user can neither
   // see nor stop from Poracode. Say so: the next step is the dashboard, not
@@ -273,11 +276,11 @@ export class CursorSdkWorkerClient {
    * Loads/authenticates the installed SDK and fetches its account-specific
    * model catalog without creating an agent. Suitable for install detection.
    */
-  async probe(apiKey?: string): Promise<CursorSdkWorkerProbeResult> {
+  async probe(apiKey?: string, installOnly?: true): Promise<CursorSdkWorkerProbeResult> {
     return this.request<CursorSdkWorkerProbeResult>("models.list", {
       sdk: this.discovery,
       projectCwd: this.projectCwd,
-      ...(apiKey ? { apiKey } : {}),
+      ...(installOnly ? { installOnly } : apiKey ? { apiKey } : {}),
     });
   }
 
@@ -325,7 +328,7 @@ export class CursorSdkWorkerClient {
   terminate(): void {
     if (this.terminated) return;
     this.terminated = true;
-    this.rejectAll(new Error("Cursor SDK worker terminated."));
+    this.rejectAll(new Error("Grok Build SDK worker terminated."));
     try {
       terminateCursorSdkWorkerTree(this.child, this.useProcessGroup);
     } catch {
@@ -340,7 +343,7 @@ export class CursorSdkWorkerClient {
         this.ready,
         new Promise<never>((_, reject) => {
           timeout = setTimeout(
-            () => reject(new Error("Cursor SDK worker boot timed out.")),
+            () => reject(new Error("Grok Build SDK worker boot timed out.")),
             timeoutMs,
           );
           timeout.unref?.();
@@ -360,7 +363,7 @@ export class CursorSdkWorkerClient {
       }
     }
     this.terminated = true;
-    this.rejectAll(new Error("Cursor SDK worker terminated."));
+    this.rejectAll(new Error("Grok Build SDK worker terminated."));
     this.child.stdin?.end();
     await awaitProcessTermination(this.child, { ownedProcessGroup: this.useProcessGroup });
   }
@@ -371,10 +374,10 @@ export class CursorSdkWorkerClient {
     timeoutMs = this.requestTimeoutMs,
   ): Promise<Result> {
     if (this.terminated) {
-      return Promise.reject(new Error("Cursor SDK worker is not running."));
+      return Promise.reject(new Error("Grok Build SDK worker is not running."));
     }
     if (!this.child.stdin?.writable) {
-      return Promise.reject(new Error("Cursor SDK worker stdin is unavailable."));
+      return Promise.reject(new Error("Grok Build SDK worker stdin is unavailable."));
     }
     const id = randomUUID();
     return new Promise<Result>((resolve, reject) => {
@@ -431,7 +434,7 @@ export class CursorSdkWorkerClient {
     this.child.once("exit", (code, signal) => {
       if (this.terminated) return;
       const suffix = signal ? ` (${signal})` : code === null ? "" : ` (code ${code})`;
-      this.fail(new Error(`Cursor SDK worker exited${suffix}.`));
+      this.fail(new Error(`Grok Build SDK worker exited${suffix}.`));
     });
   }
 
@@ -444,7 +447,7 @@ export class CursorSdkWorkerClient {
       this.stdoutBuffer.length > MAX_LINE_BYTES / 3 &&
       Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES
     ) {
-      this.fail(new Error("Cursor SDK worker emitted an oversized protocol line."));
+      this.fail(new Error("Grok Build SDK worker emitted an oversized protocol line."));
       return;
     }
     let newline = this.stdoutBuffer.indexOf("\n");
@@ -471,7 +474,7 @@ export class CursorSdkWorkerClient {
       if (message.protocolVersion !== CURSOR_SDK_WORKER_PROTOCOL_VERSION) {
         this.fail(
           new Error(
-            `Cursor SDK worker protocol ${message.protocolVersion} is not supported by host protocol ${CURSOR_SDK_WORKER_PROTOCOL_VERSION}.`,
+            `Grok Build SDK worker protocol ${message.protocolVersion} is not supported by host protocol ${CURSOR_SDK_WORKER_PROTOCOL_VERSION}.`,
           ),
         );
         return;
@@ -572,7 +575,7 @@ async function spawnWorkerProcess(
 
   const workerPath = options.workerPath ?? defaultNativeWorkerPath();
   if (!existsSync(workerPath)) {
-    throw new Error(`Cursor SDK worker helper is missing: ${workerPath}`);
+    throw new Error(`Grok Build SDK worker helper is missing: ${workerPath}`);
   }
   const command = buildAgentCommand(
     options.projectLocation,
@@ -612,7 +615,7 @@ async function spawnWslWorker(
   const workerSource =
     options.workerPath ?? (helpersDir ? join(helpersDir, "cursor-sdk-worker.mjs") : "");
   if (!workerSource || !existsSync(workerSource)) {
-    throw new Error("Cursor SDK worker helper is unavailable for WSL.");
+    throw new Error("Grok Build SDK worker helper is unavailable for WSL.");
   }
   const resolveNode = dependencies.resolveNode ?? resolveNodeForDistro;
   const node = await resolveNode(location.distro, { minimumVersion: "22.13.0" });
@@ -623,15 +626,15 @@ async function spawnWslWorker(
     { src: workerSource, relDest: "cursor-sdk/cursor-sdk-worker.mjs" },
   ]);
   if (!deployed) {
-    throw new Error("Cursor SDK worker could not be deployed to WSL.");
+    throw new Error("Grok Build SDK worker could not be deployed to WSL.");
   }
   const workerPath = `${deployed.linuxBaseDir}/cursor-sdk/cursor-sdk-worker.mjs`;
-  const safeEnv = stripApiKey(options.env);
+  const safeEnv = options.env ? withoutSdkApiKeys(options.env) : undefined;
   await prepareAgentLocationEnvironment(location);
   const command = buildAgentCommand(location, node.nodePath, [workerPath], node.nodePath, safeEnv);
   const useProcessGroup = process.platform !== "win32";
   const child = spawnProcess(command.command, command.args, {
-    env: { ...process.env, ...command.env },
+    env: wslWorkerHostEnv({ ...process.env, ...command.env }),
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     detached: useProcessGroup,
@@ -665,10 +668,27 @@ export function terminateCursorSdkWorkerTree(
   terminateChildProcessTree(child);
 }
 
-function stripApiKey(env: Record<string, string> | undefined): Record<string, string> | undefined {
-  if (!env || !("CURSOR_API_KEY" in env)) return env;
-  const { CURSOR_API_KEY: _discarded, ...safe } = env;
-  return Object.keys(safe).length > 0 ? safe : undefined;
+function isSdkApiKeyName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return upper === "CURSOR_API_KEY" || upper === "GROK_BUILD_API_KEY";
+}
+
+function withoutSdkApiKeys<Value>(env: Record<string, Value>): Record<string, Value> {
+  return Object.fromEntries(Object.entries(env).filter(([name]) => !isSdkApiKeyName(name)));
+}
+
+function wslWorkerHostEnv(inherited: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = withoutSdkApiKeys(inherited);
+  // WSLENV can explicitly carry Windows variables into the login shell.
+  // Leave the distro's own credential in charge, including for probes.
+  for (const [name, value] of Object.entries(env)) {
+    if (name.toUpperCase() !== "WSLENV" || !value) continue;
+    env[name] = value
+      .split(":")
+      .filter((entry) => !isSdkApiKeyName(entry.split("/")[0] ?? ""))
+      .join(":");
+  }
+  return env;
 }
 
 function moduleDirectory(): string {

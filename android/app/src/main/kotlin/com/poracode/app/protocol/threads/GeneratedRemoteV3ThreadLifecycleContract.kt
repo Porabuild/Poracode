@@ -1,5 +1,10 @@
 package com.poracode.app.protocol.threads
 
+import com.poracode.remote.v3.generated.routeU2EThreadU2DRuntimeU2DStartU2ERequest
+import com.poracode.remote.v3.generated.routeU2EThreadU2DRuntimeU2DStartU2EResponse
+import com.poracode.remote.v3.generated.routeU2EThreadU2DRuntimeU2DCommandU2EPath
+import com.poracode.remote.v3.generated.routeU2EThreadU2DRuntimeU2DCommandU2ERequest
+import com.poracode.remote.v3.generated.routeU2EThreadU2DRuntimeU2DCommandU2EResponse
 import com.poracode.app.model.RemoteClientException
 import com.poracode.app.model.threads.ExistingThreadStartRequest
 import com.poracode.app.model.threads.ThreadLifecycleCommand
@@ -18,28 +23,28 @@ import kotlinx.serialization.json.put
 
 /** Stable, hash-free boundary over the generated remote-v3 thread lifecycle codecs. */
 object GeneratedRemoteV3ThreadLifecycleContract {
-    fun startExistingRequest(request: ExistingThreadStartRequest): String = requestCanonical(
-        RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2ERequest,
+    fun startExistingRequest(request: ExistingThreadStartRequest, selectsRuntime: Boolean = false): String = requestCanonical(
+        if (selectsRuntime) RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DStartU2ERequest else RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2ERequest,
         request.wireObject().toString(),
     )
 
-    fun startExistingResponse(raw: String): String = responseObject(
-        RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2EResponse,
+    fun startExistingResponse(raw: String, selectsRuntime: Boolean = false): String = responseObject(
+        if (selectsRuntime) RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DStartU2EResponse else RemoteRootCodecs.routeU2EThreadU2DStartU2DExistingU2EResponse,
         raw,
     ).requiredString("threadId")
 
-    fun commandPath(threadId: String): String = requestObject(
-        RemoteRootCodecs.routeU2EThreadU2DCommandU2EPath,
+    fun commandPath(threadId: String, selectsRuntime: Boolean = false): String = requestObject(
+        if (selectsRuntime) RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DCommandU2EPath else RemoteRootCodecs.routeU2EThreadU2DCommandU2EPath,
         buildJsonObject { put("threadId", threadId) }.toString(),
     ).requiredString("threadId")
 
-    fun commandRequest(command: ThreadLifecycleCommand): String = requestCanonical(
-        RemoteRootCodecs.routeU2EThreadU2DCommandU2ERequest,
+    fun commandRequest(command: ThreadLifecycleCommand, selectsRuntime: Boolean = false): String = requestCanonical(
+        if (selectsRuntime) RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DCommandU2ERequest else RemoteRootCodecs.routeU2EThreadU2DCommandU2ERequest,
         command.wireBody().toString(),
     )
 
-    fun commandResponse(raw: String) {
-        responseCanonical(RemoteRootCodecs.routeU2EThreadU2DCommandU2EResponse, raw)
+    fun commandResponse(raw: String, selectsRuntime: Boolean = false) {
+        responseCanonical(if (selectsRuntime) RemoteRootCodecs.routeU2EThreadU2DRuntimeU2DCommandU2EResponse else RemoteRootCodecs.routeU2EThreadU2DCommandU2EResponse, raw)
     }
 
     private fun requestObject(codec: RemoteRootCodec<*>, raw: String): JsonObject =

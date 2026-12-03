@@ -194,6 +194,12 @@ export class ScheduleService {
     const task: ScheduledTask = {
       ...current,
       ...parsed,
+      config:
+        parsed.agentKind === current.agentKind &&
+        parsed.config.runtimeVariant === undefined &&
+        current.config.runtimeVariant !== undefined
+          ? { ...parsed.config, runtimeVariant: current.config.runtimeVariant }
+          : parsed.config,
       automation,
       enabled: schedule.enabled,
       nextRunAt: schedule.nextRunAt,

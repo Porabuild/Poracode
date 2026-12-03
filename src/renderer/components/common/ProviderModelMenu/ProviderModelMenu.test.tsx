@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/components/providers/opencode";
-import "@/renderer/components/providers/cursor";
+import "@/renderer/components/providers/grok";
+import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import { registerModelDescriptionFormatter } from "@/renderer/components/providers/modelDescription";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ProviderModelMenu, type ProviderModelMenuProvider } from "./ProviderModelMenu";
@@ -140,6 +141,147 @@ describe("ProviderModelMenu", () => {
       providerConfigs: {},
       providerModelPreferences: {},
     });
+  });
+
+  it.each([
+    { kind: "grok", cliAuth: "authenticated", sdkAuth: "authenticated" },
+    { kind: "grok:work", cliAuth: "missing", sdkAuth: "authenticated" },
+    { kind: "grok:work", cliAuth: "authenticated", sdkAuth: "missing" },
+  ] as const)(
+    "groups explicit runtime picks for $kind with CLI $cliAuth and SDK $sdkAuth",
+    async ({ kind, cliAuth, sdkAuth }) => {
+      const label = kind === "grok" ? "Grok Build" : "Grok Build Work";
+      const grok = makeNamedProvider(kind, label, 0);
+      const model = { id: "shared-model", label: "Shared model" };
+      const capabilities = {
+        ...grok.capabilities,
+        models: [model],
+        presentationModes: ["terminal", "gui"] as const,
+      };
+      const status = {
+        ...grok,
+        installed: true,
+        authState: cliAuth,
+        capabilities: {
+          ...capabilities,
+          presentationModes: [...capabilities.presentationModes],
+          presentationCapabilities: { terminal: { runtimeLabel: "CLI", models: [model] } },
+        },
+        runtimeVariants: Object.fromEntries(
+          ["acp", "sdk"].map((runtime) => [
+            runtime,
+            {
+              installed: true,
+              presentationMode: "gui" as const,
+              authState: runtime === "acp" ? cliAuth : sdkAuth,
+              authUsesProviderLogin: runtime === "acp",
+              capabilities: {
+                ...capabilities,
+                presentationModes: ["gui" as const],
+                runtimeLabel: runtime.toUpperCase(),
+              },
+            },
+          ]),
+        ),
+      };
+      const olderHostStatus = { ...status, kind: "cursor:work", label: "Cursor Work" };
+      const providers = buildProviderModelMenuProviders([status, olderHostStatus], {
+        includeAlternatePresentations: true,
+      });
+      const onChange = vi.fn<(next: { agentKind: string; model: string }) => void>();
+      render(
+        <ProviderModelMenu
+          providers={providers}
+          currentAgentKind={kind}
+          currentModel={model.id}
+          presentationMode="gui"
+          currentRuntimeVariant="acp"
+          onChange={onChange}
+        />,
+      );
+
+      for (const [mode, variant] of [
+        ["terminal", "cli"],
+        ["gui", "acp"],
+        ["gui", "sdk"],
+      ] as const) {
+        if (variant === "sdk" && sdkAuth === "missing") continue;
+        fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+        const listbox = await screen.findByRole("listbox", { name: "Models" });
+        expect(within(listbox).getAllByText(label)).toHaveLength(1);
+        expect(within(listbox).getAllByRole("option")).toHaveLength(sdkAuth === "missing" ? 2 : 3);
+        expect(within(listbox).queryAllByRole("option", { name: /SDK/u })).toHaveLength(
+          sdkAuth === "missing" ? 0 : 1,
+        );
+        expect(within(listbox).queryByText(/Cursor|Grok Build .*SDK/u)).toBeNull();
+        const option = within(listbox).getByRole("option", {
+          name: `Shared model · ${variant.toUpperCase()}`,
+        });
+        expect(option).toHaveAttribute("aria-selected", String(variant === "acp"));
+        fireEvent.click(option);
+        expect(onChange).toHaveBeenLastCalledWith({
+          agentKind: kind,
+          model: model.id,
+          presentationMode: mode,
+          ...(mode === "gui" ? { runtimeVariant: variant } : {}),
+          selectionIntent: "exact",
+        });
+        await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+      }
+    },
+  );
+
+  it.each(["grok", "grok:work"])("omits saved SDK shortcuts while %s needs a key", async (kind) => {
+    const favorite = {
+      agentKind: kind,
+      modelId: "sdk-favorite",
+      presentationMode: "gui" as const,
+      runtimeVariant: "sdk",
+    };
+    const recent = { ...favorite, modelId: "sdk-recent" };
+    useSharedSettings.setState({ favoriteModels: [favorite], recentModels: [recent] });
+
+    const grok = makeNamedProvider(kind, "Grok Build", 1);
+    const providers = buildProviderModelMenuProviders(
+      [
+        { ...makeProvider(1), installed: true, authState: "authenticated" },
+        {
+          ...grok,
+          installed: true,
+          authState: "authenticated",
+          capabilities: { ...grok.capabilities, presentationMode: "gui" },
+          runtimeVariants: {
+            acp: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "authenticated",
+              authUsesProviderLogin: true,
+              capabilities: grok.capabilities,
+            },
+            sdk: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "missing",
+              authUsesProviderLogin: false,
+              capabilities: grok.capabilities,
+            },
+          },
+        },
+      ],
+      { includeRuntimeVariants: true },
+    );
+    render(
+      <ProviderModelMenu
+        providers={providers}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        onChange={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    expect(within(listbox).queryByText(/SDK|Favorites|Recent/u)).toBeNull();
   });
 
   it.each([false, true])("navigates past duplicate model IDs (compact: %s)", async (compact) => {

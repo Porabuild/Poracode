@@ -10,7 +10,7 @@ export const alt = SOCIAL_IMAGE_ALT;
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
-const AGENTS = ["Claude", "Codex", "Gemini", "Cursor", "OpenCode", "Copilot"];
+const AGENTS = ["Claude", "Codex", "Gemini", "Grok Build", "OpenCode", "Copilot"];
 
 export default function OpengraphImage() {
   return new ImageResponse(

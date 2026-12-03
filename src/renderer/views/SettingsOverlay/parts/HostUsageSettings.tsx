@@ -6,7 +6,12 @@ import { UsageProviderCardView } from "@/renderer/components/providers/UsageProv
 import { HostUsageStatus, useHostUsageView } from "@/renderer/components/providers/HostUsageView";
 import { HostUsageInfo } from "@/renderer/components/providers/HostUsageInfo";
 import { fetchHostUsage } from "@/renderer/components/providers/hostUsage";
-import { resolveHostUsageProviders } from "@/renderer/components/providers/usageProviders";
+import {
+  groupUsageProviders,
+  usageRuntimeLabel,
+  resolveHostUsageProviders,
+  type UsageProvider,
+} from "@/renderer/components/providers/usageProviders";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { SettingsPage, SettingsScopeSection } from "./SettingsForm";
 import { UsageDisplaySettings } from "./UsageDisplaySettings";
@@ -40,6 +45,45 @@ export function HostUsageSettings(props: {
       : [...new Set([...collapsed, ...visibleIds])];
     startTransition(() => setUsageSetting("collapsedProviders", next));
   };
+
+  function renderProvider(provider: UsageProvider, index: number) {
+    const snapshot = snapshotById.get(provider.id);
+    if (!snapshot) return null;
+    const fetchedAt = i18n.date(snapshot.fetchedAt, {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+    return (
+      <UsageProviderCardView
+        key={provider.id}
+        id={provider.id}
+        label={provider.label}
+        snapshot={snapshot}
+        showAccount
+        index={index}
+        compact={false}
+        collapsed={collapsed.includes(provider.id)}
+        draggable={false}
+        onToggleCollapse={(id) =>
+          startTransition(() =>
+            setUsageSetting(
+              "collapsedProviders",
+              collapsed.includes(id) ? collapsed.filter((p) => p !== id) : [...collapsed, id],
+            ),
+          )
+        }
+        refreshing={view.usage.refreshing}
+        refreshDisabled={!view.canRefresh}
+        onRefresh={() =>
+          void fetchHostUsage(connectionId, true, {
+            providerIds: [provider.id],
+            force: true,
+          })
+        }
+        footer={<Trans>Last updated: {fetchedAt}</Trans>}
+      />
+    );
+  }
 
   return (
     <SettingsPage
@@ -111,46 +155,24 @@ export function HostUsageSettings(props: {
 
           {view.canRead && orderedProviders.length > 0 ? (
             <div className="space-y-2.5">
-              {orderedProviders.map((provider, index) => {
-                const snapshot = snapshotById.get(provider.id);
-                if (!snapshot) return null;
-                const fetchedAt = i18n.date(snapshot.fetchedAt, {
-                  dateStyle: "short",
-                  timeStyle: "short",
-                });
-                return (
-                  <UsageProviderCardView
-                    key={provider.id}
-                    id={provider.id}
-                    label={provider.label}
-                    snapshot={snapshot}
-                    showAccount
-                    index={index}
-                    compact={false}
-                    collapsed={collapsed.includes(provider.id)}
-                    draggable={false}
-                    onToggleCollapse={(id) =>
-                      startTransition(() =>
-                        setUsageSetting(
-                          "collapsedProviders",
-                          collapsed.includes(id)
-                            ? collapsed.filter((p) => p !== id)
-                            : [...collapsed, id],
-                        ),
-                      )
-                    }
-                    refreshing={view.usage.refreshing}
-                    refreshDisabled={!view.canRefresh}
-                    onRefresh={() =>
-                      void fetchHostUsage(connectionId, true, {
-                        providerIds: [provider.id],
-                        force: true,
-                      })
-                    }
-                    footer={<Trans>Last updated: {fetchedAt}</Trans>}
-                  />
-                );
-              })}
+              {groupUsageProviders(orderedProviders).map((group, index) =>
+                group.runtimes.length === 1 && group.runtimes[0]?.id === group.id ? (
+                  renderProvider(group.runtimes[0], index)
+                ) : (
+                  <section key={group.id} aria-label={group.label} className="space-y-1.5">
+                    <h4 className="px-1 text-xs font-medium text-foreground">{group.label}</h4>
+                    {group.runtimes.map((runtime) =>
+                      renderProvider(
+                        {
+                          ...runtime,
+                          label: usageRuntimeLabel(runtime.id),
+                        },
+                        index,
+                      ),
+                    )}
+                  </section>
+                ),
+              )}
             </div>
           ) : null}
         </section>

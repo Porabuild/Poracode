@@ -1,5 +1,7 @@
 import {
   MAX_SAVED_CREWS,
+  normalizeCrewSelection,
+  pinCrewRuntimeVersion,
   savedCrewSchema,
   threadCrewBinding,
   type CrewMemberSelection,
@@ -8,6 +10,10 @@ import {
 } from "@/shared/crew";
 import type { AgentStatus } from "@/shared/contracts";
 import { threadId } from "../ids";
+import {
+  normalizeProviderRuntimeSelection,
+  pinnedProviderRuntimeSelection,
+} from "@/shared/providerRuntimeSelection";
 import { guiModels, record, supportsGui } from "./helpers";
 import type { RouterContext, SessionRecord } from "./context";
 import {
@@ -15,6 +21,7 @@ import {
   NEW_CREW_MODEL_ID,
   crewModelChoices,
   crewModelLabel,
+  matchesCrewModel,
   resolveCrewPick,
   usableCrews,
   type CrewModelChoice,
@@ -91,15 +98,22 @@ export function createCrews(ctx: RouterContext) {
       (isCrewPick ? undefined : current?.model) ?? remote?.config.model ?? ctx.defaultModel?.model;
     if (!agentKind || !model) return undefined;
     const effort = current?.effort ?? remote?.config.effort;
+    const runtimeVariant =
+      current?.providerID && !isCrewPick
+        ? current.runtimeVariant
+        : remote
+          ? normalizeProviderRuntimeSelection(remote).config.runtimeVariant
+          : ctx.defaultModel?.runtimeVariant;
     const fast = current?.fast ?? remote?.config.fast;
     const contextSize = current?.contextSize ?? remote?.config.contextSize;
-    return {
+    return normalizeCrewSelection({
       agentKind,
       model,
+      ...(runtimeVariant ? { runtimeVariant } : {}),
       ...(effort ? { effort } : {}),
       ...(fast !== undefined ? { fast } : {}),
       ...(contextSize ? { contextSize } : {}),
-    };
+    });
   };
 
   const sessionCrew = (session: string): ThreadCrewBinding | undefined => {
@@ -151,6 +165,7 @@ export function createCrews(ctx: RouterContext) {
       ...current,
       providerID: pick.lead.agentKind,
       model: pick.lead.model,
+      runtimeVariant: pick.lead.runtimeVariant,
       ...(pick.lead.effort ? { effort: pick.lead.effort } : {}),
       ...(pick.lead.fast !== undefined ? { fast: pick.lead.fast } : {}),
       ...(pick.lead.contextSize ? { contextSize: pick.lead.contextSize } : {}),
@@ -165,7 +180,7 @@ export function createCrews(ctx: RouterContext) {
   ): Promise<CrewResult> => {
     const current = await ensureRecord(session);
     if (!current) return { error: "Open a thread first." };
-    ctx.sessions.set(session, { ...current, crew: binding });
+    ctx.sessions.set(session, { ...current, crew: binding && pinCrewRuntimeVersion(binding) });
     notify();
     return { ok: true };
   };
@@ -190,14 +205,20 @@ export function createCrews(ctx: RouterContext) {
     const current = await ensureRecord(session);
     if (!current) return { error: "Open a thread first." };
     const { leadChoices } = await crewChoices();
-    if (
-      !leadChoices.some(
-        (choice) => choice.agentKind === lead.agentKind && choice.model === lead.model,
-      )
-    )
+    if (!leadChoices.some((choice) => matchesCrewModel(choice, lead)))
       return { error: "That model can't lead a crew." };
     const remote = ctx.threadCache.get(threadId(session));
-    if (remote && remote.agentKind !== lead.agentKind) {
+    const pinned = pinnedProviderRuntimeSelection(remote);
+    if (
+      pinned?.agentKind === lead.agentKind &&
+      lead.runtimeVariant &&
+      lead.runtimeVariant !== pinned.config.runtimeVariant
+    )
+      return {
+        error:
+          "This conversation is pinned to its original runtime. Start a new thread to change runtimes.",
+      };
+    if (remote && (pinned?.agentKind ?? remote.agentKind) !== lead.agentKind) {
       const status = ctx.states.get(remote.id) ?? remote.status;
       if (status === "launching" || status === "working")
         return { error: "Wait for the current turn to finish before switching the lead." };
@@ -209,6 +230,7 @@ export function createCrews(ctx: RouterContext) {
       ...current,
       providerID: lead.agentKind,
       model: lead.model,
+      runtimeVariant: lead.runtimeVariant,
       ...(lead.effort ? { effort: lead.effort } : {}),
       ...(lead.fast !== undefined ? { fast: lead.fast } : {}),
       ...(lead.contextSize ? { contextSize: lead.contextSize } : {}),
@@ -235,7 +257,9 @@ export function createCrews(ctx: RouterContext) {
     const settings = record(await freshSettings());
     const existing = (Array.isArray(settings.crews) ? settings.crews : []).flatMap((value) => {
       const parsed = savedCrewSchema.safeParse(value);
-      return parsed.success ? [parsed.data] : [];
+      return parsed.success
+        ? [{ ...parsed.data, lead: normalizeCrewSelection(parsed.data.lead) }]
+        : [];
     });
     const updating = input.mode === "update" && binding.crewId !== undefined;
     if (!updating && existing.length >= MAX_SAVED_CREWS)

@@ -45,7 +45,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.chat.RichPromptSegment
-import com.poracode.app.model.AgentStatusEntry
 import com.poracode.app.model.RemoteProject
 import com.poracode.app.ui.components.PoracodeChip
 import com.poracode.app.ui.components.PoracodeIconButton
@@ -71,14 +70,17 @@ import com.poracode.app.ui.theme.PoracodeTheme
 internal fun HomeQuickComposeChipRow(
     project: RemoteProject,
     projects: List<RemoteProject>,
-    agents: List<AgentStatusEntry>,
-    selectedAgent: AgentStatusEntry?,
+    agentOptions: List<HomeQuickComposeOption>,
+    selectedAgentKind: String?,
     defaultAgentKind: String,
     onProjectSelected: (String) -> Unit,
     onAgentSelected: (String) -> Unit,
     onDismiss: () -> Unit,
+    runtimes: List<HomeQuickComposeRuntime> = emptyList(),
+    selectedRuntime: HomeQuickComposeRuntime? = null,
+    onRuntimeSelected: (HomeQuickComposeRuntime) -> Unit = {},
 ) {
-    val agentLabel = selectedAgent?.let { it.label.ifBlank { it.kind } }
+    val agentLabel = agentOptions.firstOrNull { it.id == selectedAgentKind }?.label
         ?: defaultAgentKind
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -104,17 +106,24 @@ internal fun HomeQuickComposeChipRow(
                     )
                 },
             )
-            if (agents.isNotEmpty() || defaultAgentKind.isNotBlank()) {
+            if (agentOptions.isNotEmpty() || defaultAgentKind.isNotBlank()) {
                 HomeQuickComposeChipMenu(
                     label = stringResource(R.string.home_quick_compose_agent),
                     value = agentLabel,
-                    options = agents.map {
-                        HomeQuickComposeOption(it.kind, it.label.ifBlank { it.kind })
-                    },
-                    selection = selectedAgent?.kind.orEmpty(),
+                    options = agentOptions,
+                    selection = selectedAgentKind.orEmpty(),
                     onSelect = onAgentSelected,
-                    enabled = agents.isNotEmpty(),
+                    enabled = agentOptions.isNotEmpty(),
                     leading = { ProviderInitialTile(agentLabel) },
+                )
+            }
+            if (runtimes.isNotEmpty()) {
+                HomeQuickComposeChipMenu(
+                    label = stringResource(R.string.home_quick_compose_agent),
+                    value = selectedRuntime?.id?.uppercase().orEmpty(),
+                    options = runtimes.map { HomeQuickComposeOption(it.id, it.id.uppercase()) },
+                    selection = selectedRuntime?.id.orEmpty(),
+                    onSelect = { id -> runtimes.firstOrNull { it.id == id }?.let(onRuntimeSelected) },
                 )
             }
         }

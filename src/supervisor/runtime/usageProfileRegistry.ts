@@ -1,9 +1,11 @@
+import type { HostPort } from "@poracode/agents-usage";
 import { createDevinUsageProfileSource } from "../agents/devin/usageProfiles";
 import type { SharedSettings } from "@/shared/settings";
 import { createClaudeUsageProfileSource } from "../agents/claude/claudeUsageProfiles";
 import { createCodexUsageProfileSource } from "../agents/codex/codexUsageProfiles";
 import { createCursorUsageProfileSource } from "../agents/cursor/cursorUsageProfiles";
 import { createGeminiUsageProfileSource } from "../agents/gemini/geminiUsageProfiles";
+import { createGrokUsageProfileSource } from "../agents/grok/usageProfiles";
 import { createMuseUsageProfileSource } from "../agents/muse/usageProfiles";
 import type { UsageProfileSource } from "./usageProfileTypes";
 
@@ -14,12 +16,18 @@ export interface UsageProfileHostFacts {
 }
 
 /** Declarative provider registrations; the usage service never parses profile config. */
-const profileSources: readonly ((settings: SharedSettings) => UsageProfileSource)[] = [
+const profileSources: readonly ((
+  settings: SharedSettings,
+  host: HostPort,
+  activeWslDistros: () => readonly string[],
+) => UsageProfileSource)[] = [
   createClaudeUsageProfileSource,
   createCodexUsageProfileSource,
   createCursorUsageProfileSource,
-  createDevinUsageProfileSource,
+  (settings) => createDevinUsageProfileSource(settings),
   createGeminiUsageProfileSource,
+  (settings, host, activeWslDistros) =>
+    createGrokUsageProfileSource(settings, host, { activeWslDistros }),
 ];
 
 /**
@@ -29,9 +37,11 @@ const profileSources: readonly ((settings: SharedSettings) => UsageProfileSource
  */
 export function createUsageProfileSourceReader(
   hostFacts?: UsageProfileHostFacts,
-): (settings: SharedSettings) => readonly UsageProfileSource[] {
-  const muse = createMuseUsageProfileSource({
-    activeWslDistros: hostFacts?.activeWslDistros ?? (() => []),
-  });
-  return (settings) => [...profileSources.map((read) => read(settings)), muse];
+): (settings: SharedSettings, host: HostPort) => readonly UsageProfileSource[] {
+  const activeWslDistros = hostFacts?.activeWslDistros ?? (() => []);
+  const muse = createMuseUsageProfileSource({ activeWslDistros });
+  return (settings, host) => [
+    ...profileSources.map((read) => read(settings, host, activeWslDistros)),
+    muse,
+  ];
 }

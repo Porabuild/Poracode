@@ -246,11 +246,13 @@ export class HostRuns {
     if (this.closed) throw new Error("CLI runs are shutting down.");
     this.prune();
     if (command.action === "run-options") {
-      const { status } = await readHostRunTarget(
+      const { status, runtimeVariant } = await readHostRunTarget(
         command,
         context,
         this.options.call,
         this.options.readSettings,
+        undefined,
+        command.runtimeVariant,
       );
       context.assertActive();
       const choice = ({ id, label }: { id: string; label: string }) => ({ id, label });
@@ -259,6 +261,7 @@ export class HostRuns {
         scope: "controlled-run-options",
         projectId: command.projectId,
         agentKind: command.agentKind,
+        ...(command.runtimeVariant ? { runtimeVariant } : {}),
         models: status.capabilities.models.map((model) => ({
           ...choice(model),
           efforts: modelSelectionFor(status.capabilities, model.id).reasoning.values,
@@ -941,8 +944,8 @@ export class HostRuns {
           projectLocation: saved.worktreePath
             ? buildWorktreeLocation(project.location, saved.worktreePath)
             : project.location,
-          agentKind: saved.agentKind,
-          ...(saved.agentInstanceId ? { agentInstanceId: saved.agentInstanceId } : {}),
+          agentKind: job.selection.agentKind,
+          ...(job.selection.instanceId ? { agentInstanceId: job.selection.instanceId } : {}),
           config: job.selection.config,
           prompt: job.input.prompt,
           ...(attached ? { segments: attached } : {}),
@@ -956,7 +959,7 @@ export class HostRuns {
           kind: "start",
           projectId: job.input.projectId,
           threadId: job.threadId,
-          agentKind: job.input.agentKind,
+          agentKind: job.selection.agentKind,
           ...(job.selection.instanceId ? { agentInstanceId: job.selection.instanceId } : {}),
           config: job.selection.config,
           prompt: job.input.prompt,

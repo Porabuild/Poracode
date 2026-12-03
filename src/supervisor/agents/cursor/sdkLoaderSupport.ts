@@ -144,7 +144,7 @@ export function classifyCursorSdkRuntimeError(error: unknown): CursorSdkDiagnost
   ) {
     return {
       code: "auth_invalid",
-      message: "Cursor rejected the configured SDK API key.",
+      message: "Grok Build rejected the configured SDK API key.",
       recoverable: true,
     };
   }
@@ -158,7 +158,7 @@ export function classifyCursorSdkRuntimeError(error: unknown): CursorSdkDiagnost
   ) {
     return {
       code: "platform_helper_missing",
-      message: `The Cursor SDK platform helper ${helper} is missing.`,
+      message: `The Grok Build SDK platform helper ${helper} is missing.`,
       recoverable: true,
       details: { platformHelper: helper },
     };
@@ -211,12 +211,19 @@ export function validateCursorSdkModule(
     : { ok: false, missing };
 }
 
+/** Resolve the environment aliases to one explicit key for every SDK version. */
+export function readCursorSdkEnvironmentKey(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string | undefined {
+  return env?.GROK_BUILD_API_KEY?.trim() || env?.CURSOR_API_KEY?.trim() || undefined;
+}
+
 export function resolveCursorSdkAuthSource(
   apiKey: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): CursorSdkAuthSource | undefined {
   if (apiKey?.trim()) return "option";
-  if (env.CURSOR_API_KEY?.trim()) return "environment";
+  if (readCursorSdkEnvironmentKey(env)) return "environment";
   return undefined;
 }
 

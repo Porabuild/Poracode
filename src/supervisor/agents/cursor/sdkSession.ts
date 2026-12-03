@@ -14,6 +14,7 @@ import type {
 import { toWslUncPath } from "@/shared/wsl";
 import {
   createKnownSessionRef,
+  mergeSpawnEnv,
   type AgentLaunchOptions,
   type CreateStructuredSessionInput,
   type StartTurnOptions,
@@ -71,7 +72,7 @@ import {
 export { cursorSdkAgentId } from "./sdkSessionOptions";
 
 import { readCursorSdkInstallPin } from "./sdkInstallPin";
-import type { CursorSdkPinHint } from "./sdkLoaderSupport";
+import { readCursorSdkEnvironmentKey, type CursorSdkPinHint } from "./sdkLoaderSupport";
 import { CURSOR_SDK_SESSION_PREFIX, cursorSdkSessionId } from "./structuredRuntime";
 
 interface CursorSdkWorkerHandle {
@@ -188,7 +189,7 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
   return typeof error === "string" && error.trim()
     ? error
-    : "Cursor SDK run failed without an error message.";
+    : "Grok Build SDK run failed without an error message.";
 }
 
 function canResumeWithoutModelCatalog(error: unknown): boolean {
@@ -250,20 +251,19 @@ export class CursorSdkSession implements StructuredSessionHandle {
   private readonly steering: CursorSdkSteering;
 
   private get apiKey(): string | undefined {
-    // The shared GUI session factory normally leaves `input.env` absent and
-    // structured runtimes inherit the supervisor process environment. Keep an
-    // explicit scoped override authoritative (notably for WSL/SSH and tests),
-    // but also honor the ordinary CURSOR_API_KEY used to launch Poracode.
-    // Passing it over worker RPC is required: SDK 1.0.24 can list models from
-    // its ambient env while its local agent child later rejects the same key
-    // unless Agent.create()/resume() receives it explicitly.
+    // Forward scoped keys over RPC. For WSL, the worker resolves ambient
+    // credentials after the distro login shell has loaded its environment.
     const saved =
       typeof this.input.agentSettings?.sdkApiKey === "string"
         ? this.input.agentSettings.sdkApiKey.trim()
         : "";
-    const value =
-      saved || this.input.env?.CURSOR_API_KEY?.trim() || process.env.CURSOR_API_KEY?.trim();
-    return value ? value : undefined;
+    return (
+      saved ||
+      readCursorSdkEnvironmentKey(this.input.env) ||
+      (this.input.projectLocation.kind === "wsl"
+        ? undefined
+        : readCursorSdkEnvironmentKey(process.env))
+    );
   }
 
   private constructor(
@@ -352,10 +352,10 @@ export class CursorSdkSession implements StructuredSessionHandle {
 
   async activate(): Promise<void> {
     if (this.disposed) {
-      throw new Error("Cursor SDK session was disposed before activation.");
+      throw new Error("Grok Build SDK session was disposed before activation.");
     }
     if (this.activated) {
-      throw new Error("Cursor SDK session is already active.");
+      throw new Error("Grok Build SDK session is already active.");
     }
     this.activated = true;
     let worker: CursorSdkWorkerHandle | undefined;
@@ -511,7 +511,7 @@ export class CursorSdkSession implements StructuredSessionHandle {
   ): Promise<void> {
     this.assertSessionOpened();
     if (this.activeTurn && !this.activeTurn.settled) {
-      throw new Error("Cursor SDK cannot start a second turn while one is running.");
+      throw new Error("Grok Build SDK cannot start a second turn while one is running.");
     }
 
     this.clearIdleTimer();
@@ -737,7 +737,7 @@ export class CursorSdkSession implements StructuredSessionHandle {
     if (failures.length) {
       throw new AggregateError(
         failures.map((result) => result.reason),
-        "Cursor SDK session shutdown failed.",
+        "Grok Build SDK session shutdown failed.",
       );
     }
     this.reportClose();
@@ -774,10 +774,11 @@ export class CursorSdkSession implements StructuredSessionHandle {
     // recorded root travels with the spawn. Whether a record applies to this
     // target is the worker client's single applicability gate.
     const pinnedRoot = readCursorSdkInstallPin();
+    const env = mergeSpawnEnv(this.input.baseSpawnEnv, this.input.env);
     return {
       projectLocation: this.input.projectLocation,
       ...(pinnedRoot ? { pinnedRoot } : {}),
-      ...(this.input.env ? { env: this.input.env } : {}),
+      ...(env ? { env } : {}),
     };
   }
 
@@ -824,8 +825,8 @@ export class CursorSdkSession implements StructuredSessionHandle {
     this.assertSessionOpened();
     const previousSessionId = this.sessionId!;
     const disposedMessage = this.worker
-      ? "Cursor SDK session was disposed while applying safety settings."
-      : "Cursor SDK session was disposed while waking worker.";
+      ? "Grok Build SDK session was disposed while applying safety settings."
+      : "Grok Build SDK session was disposed while waking worker.";
 
     if (this.idleReapPromise) {
       await Promise.race([
@@ -855,7 +856,7 @@ export class CursorSdkSession implements StructuredSessionHandle {
         throw new Error(disposedMessage);
       }
       if (this.worker !== previousWorker || this.sessionId !== previousSessionId) {
-        throw new Error("Cursor SDK worker changed while applying safety settings.");
+        throw new Error("Grok Build SDK worker changed while applying safety settings.");
       }
       const initialized = await Promise.race([
         replacementWorker.initialize({
@@ -868,13 +869,13 @@ export class CursorSdkSession implements StructuredSessionHandle {
         }),
       ]);
       if (initialized.agentId !== previousSessionId) {
-        throw new Error("Cursor SDK replacement returned a different agent identity.");
+        throw new Error("Grok Build SDK replacement returned a different agent identity.");
       }
       if (operation.cancelled || this.disposed) {
         throw new Error(disposedMessage);
       }
       if (this.worker !== previousWorker || this.sessionId !== previousSessionId) {
-        throw new Error("Cursor SDK worker changed while applying safety settings.");
+        throw new Error("Grok Build SDK worker changed while applying safety settings.");
       }
       replacementListeners = this.attachWorkerListeners(replacementWorker);
       if (replacementListeners.pendingTransportError) {
@@ -1150,7 +1151,7 @@ export class CursorSdkSession implements StructuredSessionHandle {
           id: runId,
           status: state === "cancelled" ? "cancelled" : "error",
           ...(state === "failed"
-            ? { error: { message: "Cursor SDK turn was force-completed." } }
+            ? { error: { message: "Grok Build SDK turn was force-completed." } }
             : {}),
         },
         this.mapperState,
@@ -1267,21 +1268,21 @@ export class CursorSdkSession implements StructuredSessionHandle {
       throw new Error(this.pendingTransportError);
     }
     if (this.disposed || this.closeReported || !this.activated) {
-      throw new Error("Cursor SDK session is not active.");
+      throw new Error("Grok Build SDK session is not active.");
     }
   }
 
   private assertSessionOpened(): void {
     this.assertSessionActive();
     if (!this.sessionId) {
-      throw new Error("Cursor SDK session has not opened an agent.");
+      throw new Error("Grok Build SDK session has not opened an agent.");
     }
   }
 
   private requireWorker(): CursorSdkWorkerHandle {
     this.assertSessionActive();
     if (!this.worker) {
-      throw new Error("Cursor SDK session is not active.");
+      throw new Error("Grok Build SDK session is not active.");
     }
     return this.worker;
   }

@@ -124,7 +124,7 @@ describe("Cursor SDK subagent cancellation isolation", () => {
     client.onTransportError((error) => errors.push(error));
     await client.start({ message: "fatal" });
     await expect.poll(() => errors.length).toBe(1);
-    expect(errors[0]?.message).toBe("Cursor SDK worker exited (code 1).");
+    expect(errors[0]?.message).toBe("Grok Build SDK worker exited (code 1).");
     await client.dispose();
   });
 });

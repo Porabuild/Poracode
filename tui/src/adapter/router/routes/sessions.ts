@@ -1,3 +1,4 @@
+import { parseTuiModel, tuiModelKey } from "../modelRuntime";
 import { logAdapterDebug, logAdapterError } from "../../diagnostics";
 import { openCodeEvent } from "../../events";
 import { historyMessagePage, historyMessages } from "../../history";
@@ -18,7 +19,7 @@ import type {
   SessionListOutput,
 } from "@opencode/client";
 import type { RouteArgs } from "../context";
-import { CREW_PROVIDER_ID, resolveCrewPick, type CrewPick } from "../crews";
+import { CREW_PROVIDER_ID, matchesCrewModel, resolveCrewPick, type CrewPick } from "../crews";
 
 /** Session lifecycle routes: list, create, selection, messages, wait, move. */
 export async function handleSessionRoutes({
@@ -120,8 +121,9 @@ export async function handleSessionRoutes({
     const id = String(body.id ?? sessionId(crypto.randomUUID()));
     const model = record(body.model);
     const agentID = typeof body.agent === "string" ? body.agent : "build";
-    const providerID = String(model.providerID ?? "");
-    const modelID = String(model.id ?? "");
+    const selected = parseTuiModel(String(model.providerID ?? ""), String(model.id ?? ""));
+    const providerID = selected.providerID;
+    const modelID = selected.model;
     const effort = typeof model.variant === "string" ? model.variant : undefined;
     const requestedApproval =
       typeof body.approvalPolicy === "string" ? body.approvalPolicy : undefined;
@@ -134,14 +136,16 @@ export async function handleSessionRoutes({
       const { statuses, helperChoices, leadChoices } = await ctx.crewChoices();
       const sessionLead = ctx.sessionLead(id);
       const lead =
-        sessionLead &&
-        leadChoices.some(
-          (choice) =>
-            choice.agentKind === sessionLead.agentKind && choice.model === sessionLead.model,
-        )
+        sessionLead && leadChoices.some((choice) => matchesCrewModel(choice, sessionLead))
           ? sessionLead
           : leadChoices[0]
-            ? { agentKind: leadChoices[0].agentKind, model: leadChoices[0].model }
+            ? {
+                agentKind: leadChoices[0].agentKind,
+                model: leadChoices[0].model,
+                ...(leadChoices[0].runtimeVariant
+                  ? { runtimeVariant: leadChoices[0].runtimeVariant }
+                  : {}),
+              }
             : undefined;
       const resolved = resolveCrewPick({
         pickedModel: modelID,
@@ -158,6 +162,7 @@ export async function handleSessionRoutes({
     const effectiveProviderID = pick ? pick.lead.agentKind : providerID;
     const effectiveModelID = pick ? pick.lead.model : modelID;
     const effectiveEffort = pick ? pick.lead.effort : effort;
+    const runtimeVariant = pick ? pick.lead.runtimeVariant : selected.runtimeVariant;
     if (effectiveProviderID) ctx.activeProviderID = effectiveProviderID;
     // A session created inside a listed worktree starts its thread there —
     // the host runs prepare-worktree setup via the worktree fields.
@@ -197,7 +202,7 @@ export async function handleSessionRoutes({
         worktreeBranch = String(match.branch ?? "") || undefined;
       }
     }
-    const draftApproval = ctx.takeDraftApproval(providerID);
+    const draftApproval = ctx.takeDraftApproval(effectiveProviderID, runtimeVariant);
     const approvalPolicy = requestedApproval ?? draftApproval;
     const createdAt = Date.now();
     sessions.set(id, {
@@ -206,6 +211,7 @@ export async function handleSessionRoutes({
       agentID,
       ...(effectiveProviderID ? { providerID: effectiveProviderID } : {}),
       ...(effectiveModelID ? { model: effectiveModelID } : {}),
+      ...(runtimeVariant ? { runtimeVariant } : {}),
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
       ...(pick?.lead.fast !== undefined ? { fast: pick.lead.fast } : {}),
       ...(approvalPolicy ? { approvalPolicy } : {}),
@@ -220,7 +226,7 @@ export async function handleSessionRoutes({
       input.registerThreadContext(remoteThreadID, {
         agent: agentID,
         providerID: effectiveProviderID,
-        model: effectiveModelID,
+        model: tuiModelKey(effectiveModelID, runtimeVariant),
         location: { directory: worktreePath ?? directoryOf(current.location) },
       });
     }
@@ -231,7 +237,7 @@ export async function handleSessionRoutes({
       ...(effectiveProviderID && effectiveModelID
         ? {
             model: ctx.crewSessionModel(id) ?? {
-              id: effectiveModelID,
+              id: tuiModelKey(effectiveModelID, runtimeVariant),
               providerID: effectiveProviderID,
               ...(effectiveEffort ? { variant: effectiveEffort } : {}),
             },
@@ -603,7 +609,7 @@ export async function handleSessionRoutes({
         ...(localSession.providerID && localSession.model
           ? {
               model: ctx.crewSessionModel(sessionID) ?? {
-                id: localSession.model,
+                id: tuiModelKey(localSession.model, localSession.runtimeVariant),
                 providerID: localSession.providerID,
                 ...(localSession.effort ? { variant: localSession.effort } : {}),
               },

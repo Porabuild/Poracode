@@ -206,7 +206,7 @@ describe("Kimi latest-version probe", () => {
     const adapter = createKimiAdapter();
 
     const result = await getLatestVersionForAdapter(adapter, {
-      getNativeStatus: () => cachedByPreviousRelease,
+      getStatus: () => cachedByPreviousRelease,
     });
     expect(result).toEqual({ version: "2.7.2", source: "version-url" });
 

@@ -609,11 +609,11 @@
     },
     {
       "id": "cursor",
-      "label": "Cursor"
+      "label": "Grok Build SDK"
     },
     {
       "id": "grok",
-      "label": "Grok"
+      "label": "Grok Build"
     },
     {
       "id": "gemini",

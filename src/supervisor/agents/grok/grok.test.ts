@@ -1,17 +1,27 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { capabilitiesForPresentation } from "@/shared/agentSelection";
 import type { McpServer, ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import type { OscNotification, OscTitle } from "@/shared/osc";
 import { createKnownSessionRef } from "../base";
 import { GROK_AUTOMATION_RULES } from "./argv";
 import { grokDetectionSpec } from "./detection";
 import { createGrokAdapter } from "./index";
-import { resolveUpdateCommand } from "../updateAgent";
+import {
+  clearLatestVersionCache,
+  getLatestVersionForAdapter,
+  resolveUpdateCommand,
+} from "../updateAgent";
 
 describe("createGrokAdapter updates", () => {
   const adapter = createGrokAdapter();
+  it("names the CLI and ACP presentations of the existing Grok adapter", () => {
+    expect(adapter.label).toBe("Grok Build");
+    expect(capabilitiesForPresentation(adapter.capabilities, "terminal").runtimeLabel).toBe("CLI");
+    expect(capabilitiesForPresentation(adapter.capabilities, "gui").runtimeLabel).toBe("ACP");
+  });
   it("defers shared OAuth until MCP connection", () => {
     expect(adapter.supportsDeferredMcpAuthorization).toBe(true);
   });
@@ -37,7 +47,7 @@ describe("createGrokAdapter updates", () => {
     expect(
       resolveUpdateCommand(
         adapter,
-        { ...status, executablePath: "E:\\pnpm\\grok.cmd" },
+        { ...status, executablePath: "E:\\grok-install\\grok.exe" },
         { envKind: "windows" },
       ),
     ).toEqual({
@@ -47,13 +57,114 @@ describe("createGrokAdapter updates", () => {
     });
   });
 
-  it.each(["posix", "wsl"] as const)("keeps the built-in updater on %s", (envKind) => {
-    expect(resolveUpdateCommand(adapter, status, { envKind })).toEqual({
-      binary: "grok",
-      args: ["update"],
-      strategy: "built-in",
-    });
+  it("uses the owner of the actual npm symlink target or Homebrew cask", () => {
+    const executablePath = "/opt/homebrew/bin/grok";
+    expect(
+      resolveUpdateCommand(
+        adapter,
+        { ...status, executablePath },
+        { envKind: "posix" },
+        {
+          installPath: "/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok",
+        },
+      ),
+    ).toMatchObject({ strategy: "npm-global", binary: "npm" });
+    expect(
+      resolveUpdateCommand(
+        adapter,
+        { ...status, executablePath },
+        { envKind: "posix" },
+        {
+          installPath: "/opt/homebrew/Caskroom/grok-build/1.0.98/grok-1.0.98-macos-aarch64",
+        },
+      ),
+    ).toEqual({ strategy: "brew", binary: "brew", args: ["upgrade", "--cask", "grok-build"] });
   });
+
+  it("keeps live version checks and their cache separate by installation channel", async () => {
+    clearLatestVersionCache();
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response("2.0.9\n"))
+      .mockResolvedValueOnce(new Response("1.0.100\n"))
+      .mockResolvedValueOnce(Response.json({ version: "1.0.100" }))
+      .mockResolvedValueOnce(new Response('cask "grok-build" do\n  version "1.0.98"\nend'));
+    vi.stubGlobal("fetch", fetch);
+    const latest = (version: string, executablePath: string) =>
+      getLatestVersionForAdapter(adapter, {
+        getStatus: () => ({ ...status, version, executablePath }),
+      });
+    const unifiedPath = "/home/demo/.grok/bin/agent-host-2.0.9";
+    const legacyPath = "/home/demo/.grok/bin/grok-1.0.98";
+    try {
+      await expect(latest("2.0.9", unifiedPath)).resolves.toEqual({
+        version: "2.0.9",
+        source: "version-url",
+      });
+      await expect(latest("1.0.98", legacyPath)).resolves.toEqual({
+        version: "1.0.100",
+        source: "version-url",
+      });
+      await expect(
+        latest("1.0.98", "/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok"),
+      ).resolves.toEqual({ version: "1.0.100", source: "npm" });
+      await expect(
+        latest("1.0.98", "/opt/homebrew/Caskroom/grok-build/1.0.98/grok"),
+      ).resolves.toEqual({ version: "1.0.98", source: "homebrew-cask" });
+      await expect(latest("2.0.9", unifiedPath)).resolves.toMatchObject({ version: "2.0.9" });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        "https://x.ai/cli/unified/latest",
+        "https://x.ai/cli/stable",
+        "https://registry.npmjs.org/%40xai-official%2Fgrok/latest",
+        "https://raw.githubusercontent.com/Homebrew/homebrew-cask/HEAD/Casks/g/grok-build.rb",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+      clearLatestVersionCache();
+    }
+  });
+
+  it("uses the unified CLI feed for an SDK-only status without reading the SDK version", () => {
+    const { executablePath: _path, ...sdkOnly } = status;
+    expect(
+      adapter.resolveLatestVersionUpdateInfo?.(
+        {
+          ...sdkOnly,
+          runtimeVariants: {
+            acp: {
+              presentationMode: "gui",
+              installed: false,
+              authState: "unknown",
+              authUsesProviderLogin: true,
+              capabilities: status.capabilities,
+            },
+            sdk: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "authenticated",
+              authUsesProviderLogin: false,
+              version: "1.5.3",
+              capabilities: status.capabilities,
+            },
+          },
+        },
+        undefined,
+      )?.latestVersionUrls?.[0],
+    ).toBe("https://x.ai/cli/unified/latest");
+  });
+
+  it.each(["posix", "wsl"] as const)(
+    "keeps the built-in updater for native Grok installs on %s",
+    (envKind) => {
+      expect(
+        resolveUpdateCommand(
+          adapter,
+          { ...status, executablePath: "/home/demo/.grok/bin/grok" },
+          { envKind },
+        ),
+      ).toEqual({ binary: "grok", args: ["update"], strategy: "built-in" });
+    },
+  );
 });
 
 function oscTitle(text: string, code: 0 | 1 | 2 = 0): OscTitle {
@@ -382,6 +493,7 @@ describe("createGrokAdapter one-shot", () => {
         "--always-approve",
       ],
       stdin: "",
+      env: { CURSOR_API_KEY: "", GROK_BUILD_API_KEY: "", CURSOR_AUTH_TOKEN: "" },
     });
   });
 

@@ -243,7 +243,8 @@ struct ThreadDetailActionMenu<InformationControls: View>: View {
       agents: session.state.replay.agentStatuses.ordered,
       sourceAgentKind: thread.agentKind,
       sourceMode: ThreadPresentationFilter.isTerminalPresentation(thread.presentationMode)
-        ? .terminal : .gui
+        ? .terminal : .gui,
+      sourceRuntime: ThreadProviderHandoffPresentation.runtime(of: thread)
     )
   }
 

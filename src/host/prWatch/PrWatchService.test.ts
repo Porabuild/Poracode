@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  agentStatusesResponseSchema,
   areSelectionBindingsEqual,
   type PrData,
   type PrDetails,
@@ -25,11 +26,18 @@ import {
   dbPatchPrWatchRuntime,
   dbUpsertPrWatch,
 } from "@/host/db/prWatches";
-import { dbGetProject, dbUpdateProject, dbUpsertProject } from "@/host/db/projectsThreads";
+import {
+  dbGetProject,
+  dbGetThread,
+  dbUpdateProject,
+  dbUpsertProject,
+} from "@/host/db/projectsThreads";
+import { buildSharedAppControlsIngressDeps } from "@/host/app-controls/ingressDeps";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { hasUnsupportedSelectionBinding } from "@/shared/persistedSelectionBinding";
 import { reviewScopeFromSource, sameReviewScope } from "@/shared/forgeRemote";
+import { defaultSharedSettings } from "@/shared/settings";
 import { buildPrWatchExecutionDeps } from "./watchExecution";
 import {
   PrWatchService,
@@ -253,7 +261,7 @@ function memoryStore(initial: PrWatch): PrWatchStore & {
   };
 }
 
-/** Presence-exact selection equality over the six recorded axes. */
+/** Presence-exact equality over the recorded selection. */
 function isSameSelectionValue(
   before: ScheduledTaskConfig | undefined,
   after: ScheduledTaskConfig | undefined,
@@ -261,6 +269,7 @@ function isSameSelectionValue(
   if (before === undefined || after === undefined) return before === after;
   return (
     before.model === after.model &&
+    before.runtimeVariant === after.runtimeVariant &&
     before.effort === after.effort &&
     before.fast === after.fast &&
     before.thinking === after.thinking &&
@@ -1424,6 +1433,23 @@ describe("PrWatchService", () => {
     });
   });
 
+  it("keeps the saved runtime on same-provider edits and implicit syncs", () => {
+    const config = { model: "shared", runtimeVariant: "sdk" };
+    const { service, store } = setup(watch({ agentKind: "grok", config }));
+    const save = vi.spyOn(store, "upsert");
+    const helper = { projectId: project.id, agentKind: "grok", config: { model: "shared" } };
+
+    service.syncAgent(helper);
+    expect(save).not.toHaveBeenCalled();
+    expect(service.upsert({ ...watch(), ...helper, autoMerge: true }).config).toEqual(config);
+
+    service.syncAgent({ ...helper, config: { ...config, runtimeVariant: "acp" } });
+    expect(store.get(project.id, pr.number)?.config).toEqual({ ...config, runtimeVariant: "acp" });
+
+    service.syncAgent({ ...helper, agentKind: "codex" });
+    expect(store.get(project.id, pr.number)?.config).toEqual(helper.config);
+  });
+
   it("re-arms a blocked watch when the synced helper agent changes", async () => {
     const { service, store, createThread } = setup(
       watch({
@@ -1563,15 +1589,16 @@ describe("PrWatchService", () => {
     const binding = {
       version: 1 as const,
       kind: "family-member" as const,
-      owner: { agentKind: "vendor:profile", presentationMode: "gui" as const },
+      owner: { agentKind: "grok:work", presentationMode: "gui" as const },
       model: "member-1",
       inertValues: { effort: "" },
     };
     const { service, createThread } = setup(
       watch({
-        agentKind: "vendor:profile",
+        agentKind: "grok:work",
         config: {
           model: "member-1",
+          runtimeVariant: "sdk",
           effort: "",
           fast: false,
           thinking: false,
@@ -1589,8 +1616,9 @@ describe("PrWatchService", () => {
     expect(createThread.mock.calls[0]?.[0]).toEqual({
       projectId: project.id,
       prompt: expect.any(String),
-      agentKind: "vendor:profile",
+      agentKind: "grok:work",
       model: "member-1",
+      runtimeVariant: "sdk",
       effort: "",
       fast: false,
       thinking: false,
@@ -2395,6 +2423,81 @@ describe.skipIf(!sqliteAvailable)("PrWatchService (real sqlite)", () => {
       )?.config ?? null
     );
   }
+
+  it("launches a saved Grok SDK watch through the shared host thread launcher", async () => {
+    const config = { model: "shared", runtimeVariant: "sdk" };
+    dbUpsertPrWatch(watch({ projectId: REAL_PROJECT_ID, agentKind: "grok", config }));
+    closeDatabase();
+    initDatabase(join(root, "state.sqlite"));
+    const statuses = agentStatusesResponseSchema.parse({
+      fromCache: true,
+      wsl: [],
+      windows: [
+        {
+          kind: "grok",
+          label: "Grok",
+          installed: true,
+          authState: "missing",
+          capabilities: { presentationMode: "gui" },
+          sessionRuntimeRouting: { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" },
+          runtimeVariants: {
+            acp: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "missing",
+              authUsesProviderLogin: true,
+              capabilities: { presentationMode: "gui" },
+            },
+            sdk: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "authenticated",
+              authUsesProviderLogin: false,
+              capabilities: {
+                presentationMode: "gui",
+                bypassPermissions: { approvalPolicy: "sdk-bypass" },
+              },
+            },
+          },
+        },
+      ],
+    });
+    const call = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(async (name) => {
+      if (name === "getAgentStatuses") return statuses;
+      if (name === "gitListWorktrees")
+        return { worktrees: [{ path: "/repo-real", branch: details.headBranch, isMain: true }] };
+      if (name === "startThread") return undefined;
+      throw new Error(`Unexpected supervisor call: ${name}`);
+    });
+    const getSharedSettings = () => defaultSharedSettings;
+    const { createThread } = buildSharedAppControlsIngressDeps({
+      call: call as never,
+      getSharedSettings,
+      sendThreadCommand: () => false,
+      publishProjectsChanged: () => {},
+    });
+    const service = realService({
+      createThread,
+      ...buildPrWatchExecutionDeps({ call: call as never, getSharedSettings }),
+    });
+
+    await service.tick();
+
+    const activeThreadId = dbGetPrWatch(REAL_PROJECT_ID, pr.number)?.activeThreadId;
+    const expected = { ...config, approvalPolicy: "sdk-bypass" };
+    expect(activeThreadId).toBeTruthy();
+    expect(call).toHaveBeenCalledWith(
+      "startThread",
+      expect.objectContaining({
+        threadId: activeThreadId,
+        agentKind: "grok",
+        presentationMode: "gui",
+        config: expect.objectContaining(expected),
+      }),
+    );
+    expect(dbGetThread(activeThreadId!)?.config).toMatchObject(expected);
+    await service.dispose();
+  });
 
   it("records held-launch custody through the real store while protected raw bytes stay exact and a sibling progresses", async () => {
     const entered = Promise.withResolvers<void>();

@@ -14,6 +14,7 @@ import type {
   ResolvedMcpServer,
 } from "@/shared/contracts";
 import {
+  adapterForLaunch,
   type AgentAdapter,
   type AgentEnvContext,
   type AgentCliHookPluginSupport,
@@ -206,7 +207,10 @@ export class CliHookPluginCoordinator {
     // injecting a second signal would double-count turns and confuse the
     // dispatcher. A server-controlled adapter short-circuits here before we
     // pay the install/transport cost.
-    if (!isTerminalLiveInput(adapter)) {
+    const launchAdapter = input.projectLocation
+      ? adapterForLaunch(adapter, { location: input.projectLocation, presentationMode: "terminal" })
+      : adapter;
+    if (!isTerminalLiveInput(launchAdapter)) {
       return undefined;
     }
 

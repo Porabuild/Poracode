@@ -322,28 +322,35 @@ describe("buildProviderModelItems shortcut labels", () => {
     ]);
   });
 
-  it("keeps Cursor profile identity and legacy runtime labels scoped to the profile", () => {
+  it("keeps Grok Build SDK profile visibility scoped to the profile", () => {
     const items = buildProviderModelItems({
       providers: [
         codexProvider,
         {
           ...cursorProvider,
-          kind: "cursor:work",
-          label: "Cursor Day job",
-          presentationMode: "terminal",
+          kind: "grok:work",
+          label: "Grok Build Day job",
+          presentationMode: "gui",
+          runtimeVariant: "sdk",
+          groupedRuntimeLabel: "SDK",
+          capabilities: {
+            ...cursorProvider.capabilities,
+            runtimeLabel: "SDK",
+            showRuntimeLabelInPicker: false,
+          },
         },
       ],
       search: "",
     });
     const header = items.find(
-      (item) => item.type === "header-provider" && item.providerKind === "cursor:work",
+      (item) => item.type === "header-provider" && item.providerKind === "grok:work",
     );
-    const row = items.find((item) => item.type === "model" && item.providerKind === "cursor:work");
+    const row = items.find((item) => item.type === "model" && item.providerKind === "grok:work");
 
     expect(header?.type === "header-provider" ? header.label : undefined).toBe(
-      "Cursor Day job CLI",
+      "Grok Build Day job",
     );
-    expect(row?.type === "model" ? row.providerLabel : undefined).toBe("Cursor Day job");
-    expect(row?.type === "model" ? row.hiddenModelsKey : undefined).toBe("cursor:work");
+    expect(row?.type === "model" ? row.providerLabel : undefined).toBe("Grok Build Day job");
+    expect(row?.type === "model" ? row.hiddenModelsKey : undefined).toBe("grok:work-sdk");
   });
 });

@@ -115,45 +115,89 @@ from a later response, and rejects at turn end, Stop, restart or close, because
 Claude Code drops hook context when a tool result ends the turn. The attachment
 stays off the SDK stream and out of the session import.
 
-## Cursor
+## Grok Build
 
-Structured Chat supports both ACP (`cursor-agent acp`) and the user-installed
-`@cursor/sdk` local runtime (`>=1.0.38 <2.0.0`, audited across `1.2.0`,
-`1.3.0`, `1.3.1`, and `1.4.0`; live model/network calls require explicit
-approval).
+Grok Build exposes terminal, ACP, and SDK lanes under one provider. Its SDK
+lane runs Structured Chat through the user-installed `@cursor/sdk` local
+runtime. Fresh installs use `@cursor/sdk@^1.5.3`. Existing packages remain
+supported from `1.0.38` through stable 1.x. Stored `sdk:` references select the
+SDK lane. Unprefixed Grok Build chat references select ACP. Retired Cursor
+CLI/ACP references cannot resume and their saved history remains available.
 
-- **Token accounting & `model-call-completed` (`sdkProtocol.ts`, `sdkCanonicalMapping.ts`, `sdkCanonicalToolPayload.ts`):**
-  `@cursor/sdk` `1.1.0`–`1.4.0` reports `inputTokens` inclusively of
-  `cacheReadTokens` and `cacheWriteTokens` (`totalTokens = inputTokens +
-  outputTokens`), whereas `1.0.38`–`1.0.40` counted uncached `inputTokens`.
-  Worker protocol v7 returns `InitializeResult.sdkVersion` from both
-  discovered and explicit-entry manifests so `CursorSdkSession` sets
-  `inclusiveInputTokens`, computes `turn-ended` totals and disjoint
-  `usage.spent.tokens` categories accurately, and fingerprints usage without
-  `totalTokens` so raw `turn-ended` and normalized `usage` echoes deduplicate
-  across all supported versions. `1.4.0` also enables `emitModelCallUsage: true`
-  and streams `model-call-completed` deltas per model step; `sdkCanonicalMapping.ts`
-  treats it as a no-op so it never double-counts spend, overwrites SQLite
-  `ConversationTokenDetails` context occupancy, or closes `thinking` before
-  `thinking-completed`.
-- **Local steering (`sdkSteering.ts`, `sdkWorker.ts`):** `1.4.0` widened
-  `SteerAckOutcome` with `{ outcome: "queued", run? }` for cloud runs, while
-  local `LocalRun.steer` still resolves only `"complete_delivered"` or
-  `"revert_to_followup"`. The worker continues rejecting unexpected non-string
-  outcomes as `module_api_incompatible` instead of resending a server-queued
-  run.
-- **SQLite & platform binary lookup (`sdkWorkerRuntime.ts`, `sdkContextUsage.ts`):**
-  `1.4.0` `sqlite.js` adds `model_max_mode` and `result_json` columns to `runs`,
-  keeping `agents.latest_checkpoint_ref_json`, `blobs.data`, and
-  `ConversationState.token_details` compatible. `1.4.0`
-  `platform-package-locator` walks `sdkModuleDir` after `process.argv[1]`,
-  preserving `anchorProcessArgvAtSdk`.
-- **Unsupported/internal `1.3.0`–`1.4.0` surfaces:** `hostMcpBridgeUrls` is
-  `@internal` for Cursor's own hosts relaying Cursor team MCP servers under a
-  Cloud Agent Allowlist and is omitted; `sdk_local_mcp_admin_tool_limits` and
-  `1.4.0` plan-mode non-markdown edit refusals surface as ordinary tool error
-  results, and `FeatureUnavailableError` / proxy error codes map through
-  `CursorSdkWorkerDiagnostics`.
+- **Unified CLI qualification.** The stable installer selected unified CLI
+  `2.0.9` (build `a43f92cc35ed`, reported public version `1.0.100`). The
+  macOS arm64 artifact matched the published SHA-256. Native macOS and Windows
+  x64 probes confirmed the unified version and ACP protocol 1 initialization via
+  `grok --no-auto-update agent stdio`. The ACP handshake advertises auth method
+  `grok.com`. It can still carry legacy branding in its display payload.
+- **Profile authentication.** Two isolated profile homes on macOS each reported
+  signed out from `grok whoami` with exit code 0, advertised device login, and
+  accepted logout. Their ACP handshakes initialized independently. The signed-out
+  ACP probe rejected session creation with authentication required. These
+  checks covered profile routing and the signed-out state. No interactive
+  account sign-in or authenticated ACP prompt was performed with those homes.
+  [Official Grok Build downloads and documentation](https://grok.com/product/build).
+- **Release evidence.** The previous inspected release was 1.4.0. The official
+  notes cover 1.4.1 (MCP diagnostics and child inheritance) and 1.5.0 (streaming,
+  usage, model validation, shell cwd, MCP, and store changes). For 1.4.2 and
+  1.5.1–1.5.3, the qualification inspected published declarations and relevant
+  bundled JavaScript. No patch-specific notes were available in the reviewed
+  changelogs. [TypeScript API](https://docs.grok.com/build/agents-window/sdk/typescript),
+  [SDK release notes](https://prod.cursor.com/docs/release-notes/sdk).
+- **Local goals.** The 1.4.2 SDK can receive a goal prompt, but its local run
+  did not continue an active goal when the first turn ended. From 1.5.0
+  through 1.5.3, the SDK owns continuation behind the
+  `agent_goal_continuation` account gate. Its local code stops on cancellation,
+  missing or inactive goal state, or an unchanged continuation count after a
+  continuation. The 1.5.3 local converter discards `createGoalToolCall` and
+  `updateGoalToolCall`. Neither public stream provides an authoritative goal
+  update. Poracode passes prompts through and adds no goal dock, controls,
+  checkpoint-dependent projection, or retry loop.
+  [Upstream reproduction and fix confirmation](https://forum.cursor.com/t/cursor-sdk-local-runtime-goal-creates-an-active-goal-but-the-run-ends-instead-of-continuing-cli-continues/178961).
+- **Live qualification.** On macOS arm64 with Node 26.14.0, installed
+  `@cursor/sdk` 1.5.3 ran through the Poracode worker using the configured
+  Nightly base provider credential. The public `Cursor.me()` identity
+  matched the worker catalog probe. One `composer-2.5` goal send emitted
+  three SDK turn ends, with further tool activity after the first two.
+  No public goal lifecycle event appeared. The 55-second run limit
+  cancelled the still-open run, so final checkpoint status, exact
+  continuation count, and goal completion remain unverified.
+- **SDK custody.** Explicit profile/Poracode keys take precedence. SDK
+  1.5.1 added `GROK_BUILD_API_KEY` ahead of `CURSOR_API_KEY` in ambient
+  resolution. Poracode resolves either alias to the same explicit credential
+  for probe and launch, including supported older SDKs, redacts both aliases
+  in diagnostics, and keeps scoped keys off WSL argv. The Windows worker
+  launcher removes both aliases from the child environment and WSLENV, so
+  an unscoped host credential cannot override the target login shell. SDK readiness, model
+  catalog and authentication come from the SDK worker alone. The worker
+  calls `Cursor.me()` on the class namespace with its static receiver and
+  uses the catalog probe's credential.
+- **Tools, steps and usage.** The 1.5.0 public `shell-tool-call-delta`
+  includes a call ID and stream. Poracode routes it to the matching command
+  and reconciles stdout and stderr separately against the final snapshot.
+  Legacy shell deltas still route only when a call can be identified.
+  `step-started`/`step-completed` delimit model output. Raw and normalized
+  per-turn usage are deduplicated, including repeated identical samples from
+  distinct turns. `model-call-completed` stays informational. With no per-turn
+  sample, the mapper can use 1.5.0's partial terminal usage on cancellation or
+  error. SDK 1.1.0+ counts cache reads/writes inside `inputTokens`; older
+  supported releases count uncached inputs separately. Context occupancy
+  comes from the SDK SQLite checkpoint.
+- **Local steering and Stop.** The public local `Run.steer` outcomes remain
+  `complete_delivered` and `revert_to_followup` through 1.5.3. The worker
+  rejects the cloud-only queued object to prevent duplicate delivery.
+  In the live 1.5.3 run, a steer sent during the child's tool call left the
+  same child emitting updates for 49 seconds. The acknowledgement
+  `revert_to_followup` arrived during timeout cancellation, so native steer
+  delivery remains unverified. In a separate live run, explicit Stop sent
+  on the first stdout chunk returned `cancelled: true` in 22 ms and the run
+  returned `cancelled` in 24 ms, before the shell's final output.
+- **Platform and internal surfaces.** The SDK package still selects the
+  native helper using the installed package tree and platform, and the worker
+  retains its existing Windows long-path handling. This pass did not qualify
+  Linux, Windows, WSL, cloud execution, reconnect callbacks, or live MCP,
+  skills, approvals, and client-service requests. Poracode leaves
+  `hostMcpBridgeUrls` to the SDK's own hosts.
 
 ## Devin
 

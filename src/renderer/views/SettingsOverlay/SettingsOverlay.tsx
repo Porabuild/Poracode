@@ -20,6 +20,10 @@ import { FloatingScopeBar } from "@/renderer/components/machineScope/FloatingSco
 import { MachineSelect } from "@/renderer/components/machineScope/MachineSelect";
 import { LOCAL_NATIVE_MACHINE_KEY, machineKey } from "@/shared/machines";
 import { agentStatusNeedsAuthAttention } from "@/shared/agentSelection";
+import {
+  canonicalSettingsAgentKind,
+  isRetiredPickerKind,
+} from "@/renderer/components/providers/providerManifest";
 import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import { normalizeAnalyticsProvider } from "@/shared/analytics/posthogPrivacy";
 import { ProfileSettings } from "./parts/ProfileSettings";
@@ -268,6 +272,12 @@ function renderSection(
   );
 }
 
+function primarySettingsSection(section: SettingsSection): SettingsSection {
+  return section.startsWith("agents:")
+    ? `agents:${canonicalSettingsAgentKind(section.slice(7))}`
+    : section;
+}
+
 export function settingsSectionProductProperties(activeSection: SettingsSection) {
   if (activeSection.startsWith("agents:")) {
     const provider = normalizeAnalyticsProvider(activeSection.slice(7));
@@ -296,7 +306,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   const clearSettingsSection = usePanelStore((s) => s.clearSettingsSection);
   const setActiveSettingsSection = usePanelStore((s) => s.setActiveSettingsSection);
   const [activeSection, setActiveSection] = useState<SettingsSection>(
-    (requestedSection as SettingsSection | null) ?? "general",
+    primarySettingsSection((requestedSection as SettingsSection | null) ?? "general"),
   );
   const settingsSectionLabel = useSettingsSectionLabel(activeSection);
   // The token re-fires scrolling when the same setting is picked twice, after
@@ -362,7 +372,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       setScrollTarget((prev) =>
         requestedAnchor ? { anchor: requestedAnchor, token: (prev?.token ?? 0) + 1 } : null,
       );
-      setActiveSection(requestedSection as SettingsSection);
+      setActiveSection(primarySettingsSection(requestedSection as SettingsSection));
       setMobileDetailParent(
         hadInitialRequest
           ? "main"
@@ -391,7 +401,7 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
   ]);
   const navigateToSection = useCallback(
     (section: SettingsSection, anchor?: string, parent: MobileSettingsParent = "root") => {
-      setActiveSection(section);
+      setActiveSection(primarySettingsSection(section));
       setMobileDetailParent(parent);
       setMobileScreen("detail");
       if (anchor) {
@@ -444,7 +454,9 @@ export function SettingsOverlay(props: { onClose: () => void; onBack?: () => voi
       : undefined;
   const { windows: agentStatuses, wsl: wslAgentStatuses } =
     useHostAgentStatusPools(agentsConnectionKey);
-  const installedAgents = getSettingsInstalledAgents(agentStatuses, wslAgentStatuses);
+  const installedAgents = getSettingsInstalledAgents(agentStatuses, wslAgentStatuses).filter(
+    (agent) => !isRetiredPickerKind(agent.kind),
+  );
   const attentionAgentKinds = new Set(
     [...agentStatuses, ...wslAgentStatuses]
       .filter(agentStatusNeedsAuthAttention)

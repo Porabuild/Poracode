@@ -1,3 +1,4 @@
+import { spawnableRuntime } from "./types";
 import type { ThreadCrewBinding, CrewMemberSelection, CrewRole } from "@/shared/crew";
 import { crewRoleMatches } from "@/shared/crew";
 import { CREW_ONLY_POLICY_TEXT } from "./crewBrief";
@@ -19,6 +20,7 @@ export function crewListDescription(
     ...(role.brief !== undefined ? { brief: role.brief } : {}),
     provider: role.selection.agentKind,
     model: role.selection.model,
+    ...(role.selection.runtimeVariant ? { runtimeVariant: role.selection.runtimeVariant } : {}),
     ...(role.selection.effort ? { reasoning: role.selection.effort } : {}),
     fast: role.selection.fast === true,
     ...(role.selection.contextSize ? { context_size: role.selection.contextSize } : {}),
@@ -101,6 +103,7 @@ export function resolveCrewRoleSpawn(
     ...requestArgs,
     provider: primary.agentKind,
     model: primary.model,
+    ...runtimeArgument(primary, agents),
     ...(primary.effort !== undefined ? { reasoning: primary.effort } : {}),
     ...(primary.fast !== undefined ? { fast: primary.fast } : {}),
     ...(primary.contextSize ? { context_size: primary.contextSize } : {}),
@@ -109,6 +112,7 @@ export function resolveCrewRoleSpawn(
           fallbacks: fallbacks.map((selection) => ({
             provider: selection.agentKind,
             model: selection.model,
+            ...runtimeArgument(selection, agents),
             ...(selection.effort !== undefined ? { reasoning: selection.effort } : {}),
             ...(selection.fast !== undefined ? { fast: selection.fast } : {}),
             ...(selection.contextSize ? { context_size: selection.contextSize } : {}),
@@ -141,6 +145,7 @@ function snapshotCrewOption(selection: CrewMemberSelection): CrewRoleOptionSnaps
   return {
     provider: selection.agentKind,
     model: selection.model,
+    ...(selection.runtimeVariant ? { runtimeVariant: selection.runtimeVariant } : {}),
     ...(selection.contextSize !== undefined ? { contextSize: selection.contextSize } : {}),
     ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
     ...(selection.fast !== undefined ? { fast: selection.fast } : {}),
@@ -157,7 +162,9 @@ function selectionUnavailableReason(
 ): string | undefined {
   const agent = agents.find((candidate) => candidate.provider.value === selection.agentKind);
   if (!agent) return "provider unavailable";
-  const model = agent.models.find((candidate) => candidate.value === selection.model);
+  const surface = spawnableRuntime(agent, selection.runtimeVariant);
+  if (!surface) return "runtime unavailable";
+  const model = surface.models.find((candidate) => candidate.value === selection.model);
   if (!model) return "model unavailable";
   if (selection.effort !== undefined && !model.reasoning.values.includes(selection.effort)) {
     const supported = boundedReasoningValues(model.reasoning.values);
@@ -169,6 +176,13 @@ function selectionUnavailableReason(
     return "Fast unavailable";
   }
   return undefined;
+}
+
+function runtimeArgument(selection: CrewMemberSelection, agents: readonly SpawnableAgent[]) {
+  const runtimeVariant =
+    selection.runtimeVariant ??
+    agents.find((agent) => agent.provider.value === selection.agentKind)?.defaultRuntimeVariant;
+  return runtimeVariant ? { runtimeVariant } : {};
 }
 
 function unavailableRoleDetails(role: CrewRole, agents: readonly SpawnableAgent[]): string {
@@ -192,6 +206,7 @@ function selectionDiffers(args: Record<string, unknown>, selection: CrewMemberSe
   return (
     (args.provider !== undefined && args.provider !== selection.agentKind) ||
     (args.model !== undefined && args.model !== selection.model) ||
+    (args.runtimeVariant !== undefined && args.runtimeVariant !== selection.runtimeVariant) ||
     (args.reasoning !== undefined && args.reasoning !== selection.effort) ||
     (args.fast !== undefined && args.fast !== (selection.fast === true)) ||
     (args.context_size !== undefined && args.context_size !== selection.contextSize)

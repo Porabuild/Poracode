@@ -240,6 +240,7 @@ interface WindowedProviderModelListProps {
     providerKind: string,
     modelId: string,
     presentationMode: ThreadPresentationMode | undefined,
+    runtimeVariant?: string,
   ) => void;
   onSelect: (item: ProviderModelItem) => void;
   onReorderFavorites: (ordered: readonly ModelRef[]) => void;
@@ -808,6 +809,7 @@ export const WindowedProviderModelList = forwardRef<
                   favorite?.agentKind ?? item.providerKind,
                   favorite?.modelId ?? item.modelId,
                   favorite?.presentationMode ?? item.presentationMode,
+                  favorite?.runtimeVariant ?? item.runtimeVariant,
                 );
               }}
             />

@@ -11,7 +11,10 @@ import {
   separateCurrentUsageProvider,
   supportsApiKeyLogin,
   supportsBrowserLogin,
+  usageAccountInventory,
+  usageRuntimeLabel,
   usageProvidersForAgentInstances,
+  groupUsageProviders,
   usageRingGroups,
   usesSharedWindowReset,
 } from "./usageProviders";
@@ -118,10 +121,74 @@ describe("usageProviders", () => {
       "cursor:yieldmo",
     ]);
     expect(providers.find((provider) => provider.id === "cursor:yieldmo")?.label).toBe(
-      "Cursor Work",
+      "Grok Build SDK Work",
     );
     expect(usesSharedWindowReset("cursor")).toBe(false);
     expect(usesSharedWindowReset("cursor:yieldmo")).toBe(false);
+  });
+
+  it("keeps the SDK usage card on the companion kind after profile normalization", () => {
+    const providers = usageProvidersForAgentInstances({
+      work: {
+        id: "work",
+        driver: "grok",
+        displayName: "Work",
+        environment: { CURSOR_API_KEY: { value: "lc-redacted", sensitive: true } },
+      },
+      noKey: { id: "noKey", driver: "grok", displayName: "No key" },
+    });
+
+    expect(providers.find((provider) => provider.id === "cursor:work")?.label).toBe(
+      "Grok Build Work SDK",
+    );
+    expect(providers.some((provider) => provider.id === "cursor:noKey")).toBe(false);
+    const groups = groupUsageProviders(providers);
+    expect(groups.find((group) => group.id === "grok:work")).toMatchObject({
+      label: "Grok Build Work",
+      runtimes: expect.arrayContaining([
+        expect.objectContaining({ id: "grok:work", label: "Grok Build Work" }),
+        expect.objectContaining({ id: "cursor:work" }),
+      ]),
+    });
+    expect(groups.some((group) => group.id === "cursor:work")).toBe(false);
+  });
+
+  it("replaces a Windows profile placeholder with scoped local and paired usage rows", () => {
+    const providerIds = ["grok:work", "grok:work@native", "grok:work@wsl:Ubuntu%20Work"];
+    const snapshots: UsageSnapshot[] = providerIds.map((providerId, index) => ({
+      providerId,
+      fetchedAt: 100,
+      status: index === 0 ? "unsupported" : "ok",
+      windows: [],
+    }));
+    const providers = usageProvidersForAgentInstances(
+      {
+        work: { driver: "grok", id: "work", displayName: "Work" },
+      },
+      usageAccountInventory(snapshots),
+    );
+    expect(providers.filter(({ id }) => id.startsWith("grok:work"))).toEqual([
+      expect.objectContaining({ id: providerIds[1], label: "Grok Build Work (Windows)" }),
+      expect.objectContaining({ id: providerIds[2], label: "Grok Build Work (WSL: Ubuntu Work)" }),
+    ]);
+    expect(resolveHostUsageProviders(snapshots, [], undefined).map(({ id }) => id)).toEqual(
+      providerIds.slice(1),
+    );
+    expect(
+      usageProvidersForAgentInstances(undefined, usageAccountInventory(snapshots))
+        .filter(({ id }) => id.startsWith("grok:work"))
+        .map(({ id }) => id),
+    ).toEqual(providerIds.slice(1));
+    const group = groupUsageProviders([
+      ...providers.filter(({ id }) => id.startsWith("grok:work")),
+      { id: "cursor:work", label: "Grok Build Work SDK" },
+    ])[0];
+    expect(group?.label).toBe("Grok Build Work");
+    expect(group?.runtimes.map(({ id }) => usageRuntimeLabel(id))).toEqual([
+      "CLI / ACP (Windows)",
+      "CLI / ACP (WSL: Ubuntu Work)",
+      "SDK",
+    ]);
   });
 
   it.each(["cursor", "cursor:yieldmo"])(

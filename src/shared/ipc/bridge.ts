@@ -86,6 +86,8 @@ export type PoracodeBridge = PoracodeInvokeBridge & {
    * remote/mobile bridge shims can omit it.
    */
   homeDir?: string;
+  /** Namespace of managed profile homes owned by the embedded host. */
+  managedProfileNamespace?: string;
   electronVersion: string;
   nodeVersion: string;
   posthogEnableDev: boolean;
