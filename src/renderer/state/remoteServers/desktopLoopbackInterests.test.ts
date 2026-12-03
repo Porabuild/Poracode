@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   boundManagedItemInterests,
@@ -15,10 +17,13 @@ function overflowingPriorityList(): string[] {
 }
 
 describe("managed item-interest wire contract", () => {
-  it("normalizes malformed and duplicate ids without reordering", () => {
-    expect(normalizeManagedItemInterests(["b", "", 7 as unknown as string, "a", "b", "c"])).toEqual(
-      ["b", "a", "c"],
-    );
+  describe("normalizeManagedItemInterests", () => {
+    // normalizes malformed and duplicate ids without reordering.
+    it("interests with duplicates and invalid ids", () => {
+      expect(
+        normalizeManagedItemInterests(["b", "", 7 as unknown as string, "a", "b", "c"]),
+      ).toEqual(["b", "a", "c"]);
+    });
   });
 
   it("bounds to the wire cap and reports the overflow", () => {
@@ -29,10 +34,20 @@ describe("managed item-interest wire contract", () => {
     });
   });
 
-  it("compares applied and next selections order-sensitively", () => {
-    expect(sameItemInterests(["a", "b"], ["a", "b"])).toBe(true);
-    expect(sameItemInterests(["a", "b"], ["b", "a"])).toBe(false);
-    expect(sameItemInterests(["a"], null)).toBe(false);
+  describe("sameItemInterests", () => {
+    describe("compares applied and next selections order-sensitively", () => {
+      it('["a", "b"] / ["a", "b"]', () => {
+        expect(sameItemInterests(["a", "b"], ["a", "b"])).toBe(true);
+      });
+
+      it('["a", "b"] / ["b", "a"]', () => {
+        expect(sameItemInterests(["a", "b"], ["b", "a"])).toBe(false);
+      });
+
+      it('["a"] / null', () => {
+        expect(sameItemInterests(["a"], null)).toBe(false);
+      });
+    });
   });
 });
 

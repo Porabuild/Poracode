@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
   dbApplyThreadRuntimeEvents,
@@ -62,10 +66,14 @@ function touchEpochs(threadId: string): number[] {
   ).map((row) => row.epoch);
 }
 
-function gapRow(threadId: string): { reason: string } | undefined {
+function gapRow(
+  threadId: string,
+): { reason: string; refused_events: number; refused_bytes: number } | undefined {
   return getSqlite()
-    .prepare("SELECT reason FROM thread_runtime_gaps WHERE thread_id = ?")
-    .get(threadId) as { reason: string } | undefined;
+    .prepare(
+      "SELECT reason, refused_events, refused_bytes FROM thread_runtime_gaps WHERE thread_id = ?",
+    )
+    .get(threadId) as { reason: string; refused_events: number; refused_bytes: number } | undefined;
 }
 
 function totalChanges(): number {
@@ -78,11 +86,18 @@ describe.skipIf(!sqliteAvailable)(
     let dir: string;
     let dbPath: string;
 
+    let template: ClosedDatabaseTemplate;
+
+    beforeAll(() => {
+      template = createClosedDatabaseTemplate(nativeBindingEnv);
+      return () => template.cleanup();
+    });
+
     beforeEach(() => {
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
       vi.useRealTimers();
       dir = mkdtempSync(join(tmpdir(), "poracode-durable-gap-integration-"));
-      dbPath = join(dir, "state.sqlite");
+      dbPath = template.copyInto(dir);
       initDatabase(dbPath);
       dbUpsertProject(
         {
@@ -172,7 +187,11 @@ describe.skipIf(!sqliteAvailable)(
       // accepts for a clean thread (the unarmed interval accepted nothing).
       runtimePersistenceController.finalizeDurableGapClose();
       expect(getRuntimeDurableGapPendingThreadIds()).toEqual([]);
-      expect(gapRow(A)).toMatchObject({ reason: "degraded" });
+      expect(gapRow(A)).toMatchObject({
+        reason: "degraded",
+        refused_events: 1,
+        refused_bytes: 104,
+      });
       const recoveredAt = Date.now() + 10_000;
       vi.useFakeTimers();
       vi.setSystemTime(recoveredAt);
@@ -193,7 +212,11 @@ describe.skipIf(!sqliteAvailable)(
       vi.setSystemTime(new Date("2026-01-01T00:00:31.000Z"));
       const refused = dbApplyThreadRuntimeEvents(A, [delta(A, "one", "aged out")]);
       expect(refused).toMatchObject({ kind: "refused", reason: "age", scope: "global" });
-      expect(gapRow(A)).toMatchObject({ reason: "age" });
+      expect(gapRow(A)).toMatchObject({
+        reason: "age",
+        refused_events: 1,
+        refused_bytes: 118,
+      });
       expect(touchEpochs(A)).toEqual([1]);
       vi.useRealTimers();
 
@@ -202,7 +225,11 @@ describe.skipIf(!sqliteAvailable)(
       expect(() => dbTruncateThreadRuntimeAfter(A, "one")).toThrow(
         RuntimePersistenceContaminatedError,
       );
-      expect(gapRow(A)).toMatchObject({ reason: "age" });
+      expect(gapRow(A)).toMatchObject({
+        reason: "age",
+        refused_events: 1,
+        refused_bytes: 118,
+      });
       expect(touchEpochs(A)).toEqual([1]);
 
       // A leftover touch from an older crash must go with the rebase.

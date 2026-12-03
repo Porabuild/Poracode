@@ -6,6 +6,7 @@ import type {
   SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
 import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
+import type { StructuredSessionListener } from "../base/types";
 import {
   AcpStructuredSession,
   rewriteLoadSessionError,
@@ -47,6 +48,26 @@ export type TestableAcpSession = {
   attachExternalSessionUpdateSource(source: AcpExternalSessionUpdateSource): void;
   setListener(listener: unknown): void;
 };
+
+function recordListener<Args extends unknown[]>() {
+  const calls: Args[] = [];
+  let observer: ((...args: Args) => void) | undefined;
+  return Object.assign(
+    (...args: Args) => {
+      calls.push(args);
+      observer?.(...args);
+    },
+    {
+      calls,
+      clear() {
+        calls.length = 0;
+      },
+      observe(next: (...args: Args) => void) {
+        observer = next;
+      },
+    },
+  );
+}
 
 export function makeConfigSyncSession(
   overrides: {
@@ -155,11 +176,12 @@ export function makeConfigSyncSession(
       }),
   };
   const listener = {
-    onClose: vi.fn<() => void>(),
-    onError: vi.fn<(message: string) => void>(),
-    onUpdate: vi.fn<(update: unknown) => void>(),
-    onRuntimeEvent: vi.fn<(event: unknown) => void>(),
-  };
+    onClose: recordListener<Parameters<StructuredSessionListener["onClose"]>>(),
+    onError: recordListener<Parameters<StructuredSessionListener["onError"]>>(),
+    onUpdate: recordListener<Parameters<StructuredSessionListener["onUpdate"]>>(),
+    onRuntimeEvent:
+      recordListener<Parameters<NonNullable<StructuredSessionListener["onRuntimeEvent"]>>>(),
+  } satisfies StructuredSessionListener;
   const session = Object.create(AcpStructuredSession.prototype) as Record<string, unknown>;
   session["child"] = { killed: true, exitCode: 0 };
   session["connection"] = connection;

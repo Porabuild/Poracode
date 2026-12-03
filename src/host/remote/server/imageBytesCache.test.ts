@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
+import { notifyRuntimeItemsCommitted } from "@/host/db/runtimeItemCommitListeners";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   clearImageBytesCache,
@@ -42,7 +43,10 @@ describe("ImageBytesCache", () => {
   it("serves put bytes and drops them when the thread revision moves (rebase)", () => {
     const { cache, bumpRevision } = harness();
     cache.put("t", "i", ["images", 0], image([1, 2, 3]));
-    expect(cache.get("t", "i", ["images", 0])?.data).toEqual(Buffer.from([1, 2, 3]));
+    expect(cache.get("t", "i", ["images", 0])).toEqual({
+      mime: "image/png",
+      data: Buffer.from([1, 2, 3]),
+    });
     bumpRevision();
     expect(cache.get("t", "i", ["images", 0])).toBeNull();
     expect(cache.size).toBe(0);
@@ -91,6 +95,28 @@ describe("ImageBytesCache", () => {
     cache.put("t", "d", ["images", 0], image([4, 4, 4, 4]));
     expect(cache.get("t", "c", ["images", 0])).toBeNull();
     expect(cache.get("t", "b", ["images", 0])).not.toBeNull();
+  });
+
+  it("evicts the least recently used entries past the entry cap", () => {
+    const connection = {};
+    const cache = new ImageBytesCache(
+      2,
+      1_024,
+      () => 0,
+      () => connection,
+      {
+        idleTtlMs: 0,
+      },
+    );
+    cache.put("t", "a", ["images", 0], image([1]));
+    cache.put("t", "b", ["images", 0], image([2]));
+    cache.put("t", "c", ["images", 0], image([3]));
+    // The byte cap cannot bind at 1 KiB; only the count bound evicts 'a'.
+    expect(cache.get("t", "a", ["images", 0])).toBeNull();
+    expect(cache.size).toBe(2);
+    expect(cache.bytes).toBe(2);
+    expect(cache.get("t", "b", ["images", 0])?.data).toEqual(Buffer.from([2]));
+    expect(cache.get("t", "c", ["images", 0])?.data).toEqual(Buffer.from([3]));
   });
 
   it("caps defaults at 64 entries / 24 MiB with a 2-minute idle TTL", () => {
@@ -173,6 +199,38 @@ describe("ImageBytesCache", () => {
       vi.useRealTimers();
     }
   });
+
+  it.skipIf(!sqliteAvailable)(
+    "drops only the committed item's cached bytes when the writer notifies a payload commit",
+    () => {
+      const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+      if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+      mkdirSync("tmp", { recursive: true });
+      const dir = mkdtempSync(join("tmp", "image-cache-commit-"));
+      try {
+        initDatabase(join(dir, "state.sqlite"));
+        putCachedImageBytes("t", "item-1", ["images", 0], image([1, 2, 3, 4]));
+        putCachedImageBytes("t", "item-2", ["images", 0], image([5, 6]));
+        expect(getCachedImageBytes("t", "item-1", ["images", 0])?.data).toEqual(
+          Buffer.from([1, 2, 3, 4]),
+        );
+        notifyRuntimeItemsCommitted("t", [
+          { type: "item.updated", threadId: "t", itemId: "item-1", payload: {} },
+        ]);
+        expect(getCachedImageBytes("t", "item-1", ["images", 0])).toBeNull();
+        expect(getCachedImageBytes("t", "item-2", ["images", 0])?.data).toEqual(
+          Buffer.from([5, 6]),
+        );
+      } finally {
+        clearImageBytesCache();
+        closeDatabase();
+        rmSync(dir, { recursive: true, force: true });
+        if (previousBinding === undefined)
+          delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+        else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
+      }
+    },
+  );
 
   it.skipIf(!sqliteAvailable)(
     "clears the shared image bytes cache immediately when closeDatabase runs",

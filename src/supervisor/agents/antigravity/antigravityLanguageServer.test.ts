@@ -30,9 +30,14 @@ describe("modelsFromBody", () => {
     ]);
   });
 
-  it("returns [] for a body with no quota-bearing objects", () => {
-    expect(modelsFromBody({ anything: [1, "two", null] })).toEqual([]);
-    expect(modelsFromBody(undefined)).toEqual([]);
+  describe("returns [] for a body with no quota-bearing objects", () => {
+    it("object with anything", () => {
+      expect(modelsFromBody({ anything: [1, "two", null] })).toEqual([]);
+    });
+
+    it("undefined", () => {
+      expect(modelsFromBody(undefined)).toEqual([]);
+    });
   });
 });
 
@@ -54,9 +59,14 @@ describe("planFromUserStatus", () => {
     ).toBe("Free");
   });
 
-  it("returns undefined when neither is present", () => {
-    expect(planFromUserStatus({ userStatus: {} })).toBeUndefined();
-    expect(planFromUserStatus(null)).toBeUndefined();
+  describe("returns undefined when neither is present", () => {
+    it("object with userStatus", () => {
+      expect(planFromUserStatus({ userStatus: {} })).toBeUndefined();
+    });
+
+    it("null", () => {
+      expect(planFromUserStatus(null)).toBeUndefined();
+    });
   });
 });
 
@@ -67,11 +77,25 @@ describe("emailFromUserStatus", () => {
     );
   });
 
-  it("returns undefined when email is missing, blank, or the body is malformed", () => {
-    expect(emailFromUserStatus({ userStatus: { email: "" } })).toBeUndefined();
-    expect(emailFromUserStatus({ userStatus: { email: 42 } })).toBeUndefined();
-    expect(emailFromUserStatus({ userStatus: {} })).toBeUndefined();
-    expect(emailFromUserStatus(undefined)).toBeUndefined();
-    expect(emailFromUserStatus(null)).toBeUndefined();
+  describe("returns undefined when email is missing, blank, or the body is malformed", () => {
+    it("blank email", () => {
+      expect(emailFromUserStatus({ userStatus: { email: "" } })).toBeUndefined();
+    });
+
+    it("non-string email", () => {
+      expect(emailFromUserStatus({ userStatus: { email: 42 } })).toBeUndefined();
+    });
+
+    it("missing email", () => {
+      expect(emailFromUserStatus({ userStatus: {} })).toBeUndefined();
+    });
+
+    it("undefined body", () => {
+      expect(emailFromUserStatus(undefined)).toBeUndefined();
+    });
+
+    it("null body", () => {
+      expect(emailFromUserStatus(null)).toBeUndefined();
+    });
   });
 });

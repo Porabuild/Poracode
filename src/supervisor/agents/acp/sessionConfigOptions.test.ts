@@ -116,53 +116,82 @@ describe("describeConfigOptions", () => {
     ]);
   });
 
-  it("skips corrupt entries and accepts only array input", () => {
-    expect(describeConfigOptions("not-an-array")).toEqual([]);
-    expect(
-      describeConfigOptions([
-        42,
-        null,
-        "option",
-        { id: "keep", type: "boolean", currentValue: false },
-      ]),
-    ).toEqual([{ type: "boolean", id: "keep", currentValue: false }]);
+  describe("skips corrupt entries and accepts only array input", () => {
+    it("string (12 chars)", () => {
+      expect(describeConfigOptions("not-an-array")).toEqual([]);
+    });
+
+    it("array with 4 elements", () => {
+      expect(
+        describeConfigOptions([
+          42,
+          null,
+          "option",
+          { id: "keep", type: "boolean", currentValue: false },
+        ]),
+      ).toEqual([{ type: "boolean", id: "keep", currentValue: false }]);
+    });
   });
 });
 
 describe("listBooleanConfigOptions", () => {
-  it("returns only the boolean descriptors", () => {
-    const configOptions = [
-      {
-        id: "model",
-        category: "model",
-        type: "select",
-        currentValue: "model-a",
-        options: [{ value: "model-a", name: "Model A" }],
-      },
-      { id: "turbo", type: "boolean", currentValue: true },
-      { id: "broken", type: "boolean", currentValue: "yes" },
-    ];
+  describe("returns only the boolean descriptors", () => {
+    it("mixed option types", () => {
+      const configOptions = [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "model-a",
+          options: [{ value: "model-a", name: "Model A" }],
+        },
+        { id: "turbo", type: "boolean", currentValue: true },
+        { id: "broken", type: "boolean", currentValue: "yes" },
+      ];
 
-    expect(listBooleanConfigOptions(configOptions)).toEqual([
-      { type: "boolean", id: "turbo", currentValue: true },
-    ]);
-    expect(listBooleanConfigOptions([])).toEqual([]);
+      expect(listBooleanConfigOptions(configOptions)).toEqual([
+        { type: "boolean", id: "turbo", currentValue: true },
+      ]);
+    });
+
+    it("empty option list", () => {
+      expect(listBooleanConfigOptions([])).toEqual([]);
+    });
   });
 });
 
 describe("findAdvertisedConfigOption", () => {
-  it("finds an option by its exact wire id and keeps the raw entry lossless", () => {
-    const entry = {
-      id: "picker",
-      type: "select",
-      currentValue: "",
-      options: [{ value: "", name: "Empty" }],
-      _meta: { "fixture/tag": { kept: true } },
-    };
-    const configOptions = [{ id: "other", type: "select", currentValue: "x", options: [] }, entry];
+  describe("finds an option by its exact wire id and keeps the raw entry lossless", () => {
+    it("matching wire ID", () => {
+      const entry = {
+        id: "picker",
+        type: "select",
+        currentValue: "",
+        options: [{ value: "", name: "Empty" }],
+        _meta: { "fixture/tag": { kept: true } },
+      };
+      const configOptions = [
+        { id: "other", type: "select", currentValue: "x", options: [] },
+        entry,
+      ];
 
-    expect(findAdvertisedConfigOption(configOptions, "picker")).toBe(entry);
-    expect(findAdvertisedConfigOption(configOptions, "missing")).toBeUndefined();
+      expect(findAdvertisedConfigOption(configOptions, "picker")).toBe(entry);
+    });
+
+    it("missing wire ID", () => {
+      const entry = {
+        id: "picker",
+        type: "select",
+        currentValue: "",
+        options: [{ value: "", name: "Empty" }],
+        _meta: { "fixture/tag": { kept: true } },
+      };
+      const configOptions = [
+        { id: "other", type: "select", currentValue: "x", options: [] },
+        entry,
+      ];
+      expect(findAdvertisedConfigOption(configOptions, "missing")).toBeUndefined();
+    });
   });
 
   it("skips corrupt entries instead of throwing", () => {
@@ -197,9 +226,14 @@ describe("listAdvertisedSelectValueIds", () => {
     ).toEqual(["a", "b"]);
   });
 
-  it("yields nothing for non-select options", () => {
-    expect(listAdvertisedSelectValueIds({ type: "boolean", currentValue: true })).toEqual([]);
-    expect(listAdvertisedSelectValueIds(undefined)).toEqual([]);
+  describe("yields nothing for non-select options", () => {
+    it("object with type, currentValue", () => {
+      expect(listAdvertisedSelectValueIds({ type: "boolean", currentValue: true })).toEqual([]);
+    });
+
+    it("undefined", () => {
+      expect(listAdvertisedSelectValueIds(undefined)).toEqual([]);
+    });
   });
 });
 
@@ -382,25 +416,28 @@ describe("describeConfigOptionsWithRoles", () => {
       ],
     });
   });
-  it("preserves legitimate empty select values and current values", () => {
-    expect(
-      describeConfigOptions([
+  describe("describeConfigOptions", () => {
+    // preserves legitimate empty select values and current values.
+    it("a select option with an empty current value", () => {
+      expect(
+        describeConfigOptions([
+          {
+            id: "choice",
+            type: "select",
+            currentValue: "",
+            options: [{ value: "", name: "Default" }, { value: "other" }],
+          },
+        ]),
+      ).toEqual([
         {
           id: "choice",
           type: "select",
           currentValue: "",
-          options: [{ value: "", name: "Default" }, { value: "other" }],
+          values: [{ value: "", name: "Default" }, { value: "other" }],
+          groups: [],
         },
-      ]),
-    ).toEqual([
-      {
-        id: "choice",
-        type: "select",
-        currentValue: "",
-        values: [{ value: "", name: "Default" }, { value: "other" }],
-        groups: [],
-      },
-    ]);
+      ]);
+    });
   });
   it("does not tag a toggle marker whose wire values cannot drive thinking", () => {
     const options = [

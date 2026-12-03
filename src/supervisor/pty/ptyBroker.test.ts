@@ -1,22 +1,52 @@
 import { fork, type ForkOptions, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { afterEach, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
 import { ptyBrokerReplySchema, type PtyBrokerReply } from "@/shared/contracts/ptyBroker";
 import { ptyBootstrapEnvironment } from "./windowsPtyJob";
 
+let buildDir = "",
+  brokerEntry = "";
+beforeAll(async () => {
+  mkdirSync(resolve("tmp"), { recursive: true });
+  buildDir = mkdtempSync(resolve("tmp/pty-broker-build-"));
+  try {
+    brokerEntry = join(buildDir, "ptyBroker.mjs");
+    await build({
+      entryPoints: [fileURLToPath(new URL("./ptyBroker.ts", import.meta.url))],
+      outfile: brokerEntry,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      alias: { "@": resolve("src") },
+    });
+  } catch (error) {
+    rmSync(buildDir, { recursive: true, force: true });
+    buildDir = "";
+    throw error;
+  }
+});
+afterAll(() => {
+  if (buildDir) rmSync(buildDir, { recursive: true, force: true });
+});
+
 const lifetimes: ChildProcessLifetime[] = [];
+const testRoots: string[] = [];
 afterEach(async () => {
   await Promise.all(lifetimes.splice(0).map((lifetime) => lifetime.stop()));
+  for (const root of testRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 async function fixture() {
   mkdirSync(resolve("tmp"), { recursive: true });
   const root = mkdtempSync(resolve("tmp/pty-broker-test-"));
+  testRoots.push(root);
   const marker = join(root, "native-loaded.json");
   const entry = createRequire(import.meta.url).resolve("node-pty");
   const preload = join(root, "pty.cjs");
@@ -42,29 +72,72 @@ Module._load = function(id, ...args) {
   const nonce = randomBytes(24).toString("hex");
   const options: ForkOptions & Pick<SpawnOptions, "windowsHide"> = {
     cwd: root,
-    execArgv: [
-      "--require",
-      preload,
-      "--disable-warning=ExperimentalWarning",
-      "--import",
-      pathToFileURL(resolve("scripts/remote-v3-ts-register.mjs")).href,
-    ],
+    execArgv: ["--require", preload, "--disable-warning=ExperimentalWarning"],
     env: ptyBootstrapEnvironment(process.env),
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     serialization: "json",
     windowsHide: true,
   };
-  const worker = fork(resolve("src/supervisor/pty/ptyBroker.ts"), [nonce], options);
+  const worker = fork(brokerEntry, [nonce], options);
   const lifetime = new ChildProcessLifetime(worker);
   lifetimes.push(lifetime);
   const frames: PtyBrokerReply[] = [];
   const output: Buffer[] = [];
   worker.stdout!.on("data", (data: Buffer) => output.push(data));
   worker.stderr!.resume();
-  worker.on("message", (frame: unknown) => frames.push(ptyBrokerReplySchema.parse(frame)));
-  const wait = async (kind: PtyBrokerReply["kind"]) => {
-    await expect.poll(() => frames.find((frame) => frame.kind === kind)).toBeDefined();
-    return frames.find((frame) => frame.kind === kind)!;
+  const recordFrame = (frame: unknown) => frames.push(ptyBrokerReplySchema.parse(frame));
+  let childError: string | undefined;
+  const recordError = (error: NodeJS.ErrnoException) => {
+    const code = error.code;
+    childError = code && /^[A-Z0-9_]{1,48}$/.test(code) ? code : "unclassified";
+  };
+  worker.on("message", recordFrame);
+  worker.on("error", recordError);
+  worker.once("close", () => {
+    worker.off("message", recordFrame);
+    worker.off("error", recordError);
+  });
+
+  const wait = async (kind: PtyBrokerReply["kind"]): Promise<PtyBrokerReply> => {
+    const findFrame = () => frames.find((frame) => frame.kind === kind);
+    const buffered = findFrame();
+    if (buffered) return buffered;
+
+    const failure = (reason: string) => {
+      const seen = [...new Set(frames.map((frame) => frame.kind))].join(", ") || "none";
+      return new Error(
+        `Broker frame ${kind}: ${reason} (seen: ${seen}, exit: ${worker.exitCode}, signal: ${worker.signalCode}, error: ${childError ?? "none"})`,
+      );
+    };
+    if (childError || worker.exitCode !== null || worker.signalCode !== null) {
+      throw failure("worker already stopped or errored");
+    }
+
+    return new Promise((resolveFrame, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        worker.off("message", onFrame);
+        worker.off("exit", onExit);
+        worker.off("error", onError);
+      };
+      const fail = (reason: string) => {
+        cleanup();
+        reject(failure(reason));
+      };
+      const onFrame = () => {
+        // The history listener was registered first and already validated this frame.
+        const frame = findFrame();
+        if (!frame) return;
+        cleanup();
+        resolveFrame(frame);
+      };
+      const onExit = () => fail("worker exited");
+      const onError = () => fail("worker emitted an error");
+      const timer = setTimeout(() => fail("timed out after 1000 ms"), 1_000);
+      worker.on("message", onFrame);
+      worker.once("exit", onExit);
+      worker.once("error", onError);
+    });
   };
   const ready = await wait("ready");
   if (ready.kind !== "ready") throw new Error("Fixture did not receive bootstrap identity.");

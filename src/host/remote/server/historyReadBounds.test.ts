@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   CATALOG_READS_CAPABILITY,
   HISTORY_ITEMS_SOFT_PACK_WIRE_BYTES,
@@ -14,6 +14,10 @@ import {
   dbReadThreadHistoryPagePhase1,
   dbReadThreadHistoryPhase2,
 } from "@/host/db/historyReads";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import {
   dbReplaceThreadCompletedTurns,
@@ -94,11 +98,17 @@ const phase2PayloadSelect = /SELECT item_id, type, state, payload, streams/u;
 
 describe.skipIf(!sqliteAvailable)("history page bound semantics", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-history-bounds-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",

@@ -123,22 +123,36 @@ describe("bounded historical reads", () => {
     expect(fetchImpl.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
-  it.each(["thread", "event-owner", "future-sequence", "reversed-sequence"])(
-    "rejects invalid replay %s",
-    async (cause) => {
-      const body = response();
-      if (cause === "thread") body.thread = { ...thread, id: "foreign" };
-      if (cause === "event-owner") body.batches[0]!.events[0]!.threadId = "foreign";
-      if (cause === "future-sequence") body.batches[0]!.seq = 11;
-      if (cause === "reversed-sequence") body.batches.push({ ...body.batches[0]!, seq: 8 });
-      const client = new RemoteDesktopClient("https://host.test", "token", async () =>
-        Response.json(body),
-      );
-      await expect(client.resumeThreadHistory("thread", "cursor")).rejects.toThrow(
-        /identity|sequence/,
-      );
+  it.each([
+    {
+      input: "thread",
+      expected: "History resume response has a different thread or sequence identity.",
     },
-  );
+    {
+      input: "event-owner",
+      expected: "History resume response has a different thread or sequence identity.",
+    },
+    {
+      input: "future-sequence",
+      expected: "History resume response has a different thread or sequence identity.",
+    },
+    {
+      input: "reversed-sequence",
+      expected: "History resume response is out of sequence.",
+    },
+  ])("rejects invalid replay $input", async ({ input, expected }) => {
+    const body = response();
+    if (input === "thread") body.thread = { ...thread, id: "foreign" };
+    if (input === "event-owner") body.batches[0]!.events[0]!.threadId = "foreign";
+    if (input === "future-sequence") body.batches[0]!.seq = 11;
+    if (input === "reversed-sequence") body.batches.push({ ...body.batches[0]!, seq: 8 });
+    const client = new RemoteDesktopClient("https://host.test", "token", async () =>
+      Response.json(body),
+    );
+    await expect(client.resumeThreadHistory("thread", "cursor")).rejects.toThrowError(
+      new Error(expected),
+    );
+  });
 
   it("preserves a typed detail refusal without retrying or loading full history", async () => {
     const fetchImpl = vi.fn<RemoteFetch>(async () =>

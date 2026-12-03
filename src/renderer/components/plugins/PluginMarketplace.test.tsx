@@ -211,14 +211,23 @@ describe("PluginMarketplace", () => {
     render(<Marketplace onOpen={vi.fn<(pluginId: string) => void>()} />);
 
     // Bundled manifests carry their own categories.
-    expect(screen.getByRole("heading", { name: "Communication" })).toBeInTheDocument();
+    const communication = screen.getByRole("heading", { name: "Communication" });
+    expect(communication).toBeInTheDocument();
     // Catalog vocabularies normalize into the shared sections.
-    expect(await screen.findByRole("heading", { name: "Data and databases" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Finance" })).toBeInTheDocument();
+    const dataAndDatabases = await screen.findByRole("heading", { name: "Data and databases" });
+    const finance = screen.getByRole("heading", { name: "Finance" });
+    expect(dataAndDatabases).toBeInTheDocument();
+    expect(finance).toBeInTheDocument();
     // A partially categorized source puts only its unlabelled entry in Other;
     // a source with no categories at all uses its name instead.
-    expect(screen.getByRole("heading", { name: "Other" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Flat source" })).toBeInTheDocument();
+    const other = screen.getByRole("heading", { name: "Other" });
+    const flatSource = screen.getByRole("heading", { name: "Flat source" });
+    expect(other).toBeInTheDocument();
+    expect(flatSource).toBeInTheDocument();
+    for (const category of [communication, dataAndDatabases, finance]) {
+      expect(category).toAppearBefore(flatSource);
+    }
+    expect(flatSource).toAppearBefore(other);
     expect(screen.getByText("alpha")).toBeInTheDocument();
     expect(screen.getByText("delta")).toBeInTheDocument();
   });

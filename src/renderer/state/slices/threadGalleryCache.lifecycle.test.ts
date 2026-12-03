@@ -4,6 +4,7 @@ import {
   getCachedThreadGallery,
   invalidateCachedThreadGallery,
 } from "@/renderer/components/thread/ChatPane/parts/items/threadGalleryImages";
+import { selectThreadResumePlan } from "@/renderer/components/thread/threadResumeState";
 import { useAppStore } from "../appStore";
 import {
   applyRootCatalogThreadRows,
@@ -232,5 +233,34 @@ describe("unread thread gallery retirement", () => {
       canonical.id,
     );
     expect(retained.read()).toBe(retained.result);
+  });
+});
+
+describe("thread runtime history eviction", () => {
+  it("forgets evicted store history and derives a fresh plan for a reloaded transcript", () => {
+    const threadId = "resume-after-eviction";
+    const typed = (id: string, text: string): RuntimeChatItem => ({
+      id,
+      type: "user_message",
+      state: "completed",
+      payload: { content: [{ kind: "text", text }] },
+      streams: {},
+    });
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: ["u1"] },
+      runtimeItemsByIdByThread: { [threadId]: { u1: typed("u1", "Before eviction") } },
+    });
+    const first = selectThreadResumePlan(useAppStore.getState(), threadId);
+    useAppStore.getState().evictThreadRuntimeItems(threadId);
+    expect(selectThreadResumePlan(useAppStore.getState(), threadId)).toBeNull();
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: ["u1"] },
+      runtimeItemsByIdByThread: { [threadId]: { u1: typed("u1", "After reload") } },
+    });
+    const reloaded = selectThreadResumePlan(useAppStore.getState(), threadId);
+    expect(reloaded).toEqual({ kind: "resend", prompt: "After reload" });
+    expect(reloaded).not.toBe(first);
+    expect(selectThreadResumePlan(useAppStore.getState(), threadId)).toBe(reloaded);
+    useAppStore.getState().evictThreadRuntimeItems(threadId);
   });
 });

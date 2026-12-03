@@ -23,7 +23,7 @@ const thread: Thread = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-function seed(payload: ToolCallPayload): void {
+function seed(payload: ToolCallPayload, parentItemId?: string): void {
   useAppStore.setState({ threads: [thread] });
   useAppStore.getState().applyRuntimeEvents(thread.id, [
     { type: "item.started", threadId: thread.id, itemId: "message", itemType: "assistant_message" },
@@ -40,6 +40,7 @@ function seed(payload: ToolCallPayload): void {
       itemId: "delegated",
       itemType: "tool_call",
       payload,
+      ...(parentItemId ? { parentItemId } : {}),
     },
     {
       type: "content.delta",
@@ -51,7 +52,7 @@ function seed(payload: ToolCallPayload): void {
   ]);
 }
 
-function snapshot(payload: ToolCallPayload, seq = 50): RemoteThreadSnapshot {
+function snapshot(payload: ToolCallPayload, seq = 50, parentItemId?: string): RemoteThreadSnapshot {
   return {
     snapshotSeq: seq,
     thread,
@@ -66,7 +67,14 @@ function snapshot(payload: ToolCallPayload, seq = 50): RemoteThreadSnapshot {
         payload: {},
         streams: { assistant_text: "older snapshot text" },
       },
-      { id: "delegated", type: "tool_call", state: "completed", payload, streams: {} },
+      {
+        id: "delegated",
+        type: "tool_call",
+        state: "completed",
+        payload,
+        streams: {},
+        ...(parentItemId ? { parentItemId } : {}),
+      },
     ],
   };
 }
@@ -127,7 +135,14 @@ describe("delegated-agent terminal snapshot reconciliation", () => {
       expect(items().message).toBe(before.message);
       expect(items().delegated).toMatchObject({
         state: "completed",
-        payload: { status: "error", args: { description: "Preserved launch details" } },
+        payload: {
+          status: "error",
+          result: { error: "Interrupted: agent session ended before completion." },
+          args: { description: "Preserved launch details" },
+          ...(kind === "crossagent"
+            ? { crossagentStatus: "failed" }
+            : { subAgentStatus: "failed" }),
+        },
       });
       expect(items().delegated!.streams).toBe(before.delegated!.streams);
       expect(items().delegated!.observedLive).toBe(true);
@@ -140,6 +155,58 @@ describe("delegated-agent terminal snapshot reconciliation", () => {
       expect(items()).toBe(settled);
     },
   );
+
+  it("settles a nested delegated row under its snapshot parent", () => {
+    seed(
+      { name: "Task", isSubAgent: true, subAgentStatus: "running", status: "running" },
+      "agent-parent",
+    );
+    const before = items().delegated;
+    apply(
+      snapshot(
+        {
+          name: "Task",
+          isSubAgent: true,
+          status: "error",
+          subAgentStatus: "failed",
+          result: { error: "Interrupted: agent session ended before completion." },
+        },
+        50,
+        "agent-parent",
+      ),
+    );
+    expect(items().delegated).toMatchObject({
+      state: "completed",
+      parentItemId: "agent-parent",
+      payload: {
+        status: "error",
+        result: { error: "Interrupted: agent session ended before completion." },
+      },
+    });
+    expect(items().delegated!.streams).toBe(before!.streams);
+  });
+
+  it("does not settle a delegated row whose snapshot parent differs", () => {
+    seed(
+      { name: "Task", isSubAgent: true, subAgentStatus: "running", status: "running" },
+      "agent-parent",
+    );
+    const before = items().delegated;
+    apply(
+      snapshot(
+        {
+          name: "Task",
+          isSubAgent: true,
+          status: "error",
+          subAgentStatus: "failed",
+          result: { error: "Interrupted: agent session ended before completion." },
+        },
+        50,
+        "other-parent",
+      ),
+    );
+    expect(items().delegated).toBe(before);
+  });
 
   it.each([
     { name: "stale sequence", options: { seen: 51 } },

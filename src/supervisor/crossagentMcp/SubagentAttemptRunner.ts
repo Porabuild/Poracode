@@ -55,6 +55,11 @@ interface AttemptCallbacks {
   onSettle(status: Exclude<SubagentRunStatus, "running">, errorMessage?: string): void;
 }
 
+export interface SubagentAttemptEnvironment {
+  resolveAgentProjectLocation: typeof resolveAgentProjectLocation;
+  primeProjectShellEnv: typeof primeProjectShellEnv;
+}
+
 /** Executes one resolved structured or one-shot attempt for a logical run. */
 export class SubagentAttemptRunner {
   private readonly attempts = new WeakMap<AttemptExecutionState, SubagentAttemptCustody>();
@@ -70,6 +75,10 @@ export class SubagentAttemptRunner {
     private readonly admission?: HostResourceAdmission,
     private readonly structuredDisposalTimeoutMs: number = STRUCTURED_DISPOSAL_TIMEOUT_MS,
     private readonly onRetired?: (parentThreadId: string) => void,
+    private readonly environment: SubagentAttemptEnvironment = {
+      resolveAgentProjectLocation,
+      primeProjectShellEnv,
+    },
   ) {}
 
   run(
@@ -175,12 +184,12 @@ export class SubagentAttemptRunner {
         resources.lease = lease;
         state.resourceLease = lease;
       }
-      const projectLocation = await resolveAgentProjectLocation(
+      const projectLocation = await this.environment.resolveAgentProjectLocation(
         state.plan.projectLocation,
         attempt.config.executionEnvironment,
       );
       if (projectLocation.kind !== "wsl") {
-        await primeProjectShellEnv(projectLocation.path);
+        await this.environment.primeProjectShellEnv(projectLocation.path);
       }
       if (!this.isActive(state, resources, callbacks)) return;
       if (attempt.execution === "one-shot") {

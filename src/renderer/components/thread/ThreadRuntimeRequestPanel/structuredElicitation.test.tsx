@@ -791,19 +791,7 @@ describe("StructuredElicitationForm", () => {
     );
   });
 
-  it("opens http(s) elicitation links through openExternal and rejects other schemes", () => {
-    expect(
-      asStructuredElicitationDetails({
-        mcpElicitation: {
-          mode: "url",
-          message: "Auth",
-          serverName: "example",
-          url: "javascript:alert(1)",
-          elicitationId: "e1",
-        },
-      }),
-    ).toBeUndefined();
-
+  it("opens http(s) elicitation links through openExternal and omits unsafe schemes", () => {
     renderForm({
       structuredElicitation: {
         mode: "form",

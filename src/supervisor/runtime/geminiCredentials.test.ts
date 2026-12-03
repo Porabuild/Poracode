@@ -27,6 +27,43 @@ function encryptFileKeychain(
   return `${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted}`;
 }
 
+function installFakeGeminiCli(rootDir: string): string {
+  const fakeBinDir = join(rootDir, "bin");
+  const coreOauthDir = join(
+    rootDir,
+    "node_modules",
+    "@google",
+    "gemini-cli-core",
+    "dist",
+    "src",
+    "code_assist",
+  );
+  mkdirSync(fakeBinDir, { recursive: true });
+  mkdirSync(coreOauthDir, { recursive: true });
+  writeFileSync(join(rootDir, "package.json"), JSON.stringify({ name: "@google/gemini-cli" }));
+  writeFileSync(join(fakeBinDir, "gemini"), "#!/bin/sh\n", { mode: 0o755 });
+  writeFileSync(
+    join(coreOauthDir, "oauth2.js"),
+    `const OAUTH_CLIENT_ID = "cli-id";\nconst OAUTH_CLIENT_SECRET = "cli-secret";\n`,
+    "utf8",
+  );
+  return fakeBinDir;
+}
+
+function writeExpiredOAuthCreds(rootDir: string): void {
+  const geminiDir = join(rootDir, ".gemini");
+  mkdirSync(geminiDir, { recursive: true });
+  writeFileSync(
+    join(geminiDir, "oauth_creds.json"),
+    JSON.stringify({
+      access_token: "expired-access",
+      refresh_token: "valid-refresh-token",
+      expiry_date: 1000,
+    }),
+    "utf8",
+  );
+}
+
 describe("geminiCredentials", () => {
   let rootDir: string;
 
@@ -213,6 +250,67 @@ describe("geminiCredentials", () => {
       expiresAt: 1000,
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refreshes an expired token through the installed OAuth client", async () => {
+    writeExpiredOAuthCreds(rootDir);
+    const fakeBinDir = installFakeGeminiCli(rootDir);
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        ({
+          ok: true,
+          json: async () => ({ access_token: "fresh-access-token", expires_in: 3600 }),
+        }) as unknown as Response,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const token = await resolveGeminiToken({
+      homeDir: rootDir,
+      env: { PATH: fakeBinDir },
+      skipWsl: true,
+      skipKeychain: true,
+    });
+
+    expect(token).toEqual({
+      accessToken: "fresh-access-token",
+      refreshToken: "valid-refresh-token",
+      expiresAt: expect.any(Number),
+    });
+    const [requestUrl, requestInit] = fetchMock.mock.calls[0] ?? [];
+    expect(requestUrl).toBe("https://oauth2.googleapis.com/token");
+    expect(Object.fromEntries(new URLSearchParams(requestInit?.body as string))).toEqual({
+      client_id: "cli-id",
+      client_secret: "cli-secret",
+      refresh_token: "valid-refresh-token",
+      grant_type: "refresh_token",
+    });
+  });
+
+  it("returns the expired token when the refresh request fails", async () => {
+    writeExpiredOAuthCreds(rootDir);
+    const fakeBinDir = installFakeGeminiCli(rootDir);
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        ({
+          ok: false,
+          json: async () => ({ error: "invalid_grant" }),
+        }) as unknown as Response,
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const token = await resolveGeminiToken({
+      homeDir: rootDir,
+      env: { PATH: fakeBinDir },
+      skipWsl: true,
+      skipKeychain: true,
+    });
+
+    expect(token).toEqual({
+      accessToken: "expired-access",
+      refreshToken: "valid-refresh-token",
+      expiresAt: 1000,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("refreshes a rejected access token without poisoning cache on an earlier missing-PATH call", async () => {

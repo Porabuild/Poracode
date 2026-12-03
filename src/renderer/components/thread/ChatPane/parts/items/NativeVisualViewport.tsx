@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ScrollShadow } from "@heroui/react";
+import { ScrollShadow } from "@heroui/react/scroll-shadow";
 
 export function NativeVisualViewport({
   children,

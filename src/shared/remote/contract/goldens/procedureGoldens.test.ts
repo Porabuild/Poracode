@@ -1,75 +1,210 @@
 import { describe, expect, it } from "vitest";
 import { ipcProcedureMap } from "../../../ipc/procedureMap";
-import {
-  omittedCallEnvelopeSchema,
-  parseRemoteProcedureSuccessEnvelope,
-  remoteProcedureCallEnvelopeSchema,
-} from "../../../ipc/resultCodec";
+import { omittedResultSchema, remoteProcedureCallEnvelopeSchema } from "../../../ipc/resultCodec";
 import { REMOTE_PROCEDURE_SPECS, type RemoteProcedureName } from "../../procedures";
 import { REMOTE_PROCEDURE_CONTRACTS } from "../procedures";
 import { REMOTE_PROCEDURE_RESULT_FIXTURES } from "./procedureFixtures";
 
 const PROCEDURE_NAMES = Object.keys(REMOTE_PROCEDURE_SPECS) as RemoteProcedureName[];
-const OMITTED_NAMES = REMOTE_PROCEDURE_CONTRACTS.filter(
-  (procedure) => procedure.resultKind === "omitted",
-).map((procedure) => procedure.name as RemoteProcedureName);
+const OMITTED_NAMES = PROCEDURE_NAMES.filter(
+  (name) => REMOTE_PROCEDURE_RESULT_FIXTURES[name] === undefined,
+);
 const JSON_NAMES = REMOTE_PROCEDURE_CONTRACTS.filter(
   (procedure) => procedure.resultKind === "json",
 ).map((procedure) => procedure.name as RemoteProcedureName);
+const CONTRACTS_BY_NAME = new Map(
+  REMOTE_PROCEDURE_CONTRACTS.map((procedure) => [procedure.name as RemoteProcedureName, procedure]),
+);
+const INVALID_RESULT_CASES = [
+  ["hexVoice", null],
+  ["getProviderUsage", null],
+  ["refreshProviderUsage", null],
+  ["resolveLinkMetadata", null],
+  ["listImportableSessions", null],
+  ["getLatestAgentVersion", null],
+  ["resolveAgentAccount", null],
+  ["getAgentConfigDefaults", null],
+  ["getNativeMcpSetup", null],
+  ["applyNativeMcpSetup", null],
+  ["getAgentHookPluginStatuses", {}],
+  ["installAgentHookPlugin", null],
+  ["uninstallAgentHookPlugin", null],
+  ["manageAgentPlugins", null],
+  ["manageAgentCredentials", null],
+  ["manageModelProviders", null],
+  ["refreshAgentStatuses", null],
+  ["listAcpRegistry", null],
+  ["installAcpRegistryAgent", null],
+  ["removeAcpRegistryAgent", null],
+  ["updateAgentBinary", null],
+  ["updateAcpRegistryAgent", null],
+  ["setAcpRegistryAgentAuth", null],
+  ["listThreadSessionActions", null],
+  ["invokeThreadSessionAction", null],
+  ["getThreadFollowUpQueue", { invalid: true }],
+  ["createFileCheckpoint", null],
+  ["finalizeFileCheckpoint", null],
+  ["listFileCheckpoints", null],
+  ["subagentSubscribe", null],
+  ["workflowGetRun", null],
+  ["workflowAgentChat", null],
+  ["controlMcpApp", null],
+  ["scanSkills", null],
+  ["listSkillMarketplace", null],
+  ["importSkills", null],
+  ["installMarketplaceSkill", null],
+  ["listPlugins", null],
+  ["refreshPlugins", null],
+  ["pluginCatalog", null],
+  ["pluginAccounts", null],
+  ["discoverExternalMcpServers", null],
+  ["probeMcpServer", null],
+  ["getMcpOauthStatus", null],
+  ["beginMcpServerOauth", null],
+  ["waitMcpServerOauth", null],
+  ["searchProjectFiles", null],
+  ["listProjectTree", null],
+  ["browseHostDirectory", null],
+  ["searchProjectTree", null],
+  ["readProjectFile", null],
+  ["readAbsoluteFile", null],
+  ["readExternalFile", null],
+  ["writeProjectFile", null],
+  ["writeExternalFile", null],
+  ["detectSetupScript", null],
+  ["getGitStatus", null],
+  ["getGitDiff", null],
+  ["getGitDiffBatch", null],
+  ["getGitFileContent", null],
+  ["gitListBranches", null],
+  ["gitListWorktrees", null],
+  ["gitProjectSnapshot", null],
+  ["gitWorktreeStatusBatch", null],
+  ["gitGetWorktreeSourceBranch", null],
+  ["gitWorktreeSourceBranchBatch", null],
+  ["gitGetWorktreeOwner", null],
+  ["ghCheckAvailable", null],
+  ["ghGetPrForBranch", { not: "nullable" }],
+  ["ghPollPullRequests", null],
+  ["ghListPrs", null],
+  ["forgeGetRepository", null],
+  ["forgeGetPrViewedFiles", null],
+  ["forgeGetPrReviewGuide", null],
+  ["forgeWritePrReviewGuide", null],
+  ["forgeSetPrFileViewed", null],
+  ["forgeGetPrForBranch", { not: "nullable" }],
+  ["forgeListPrs", null],
+  ["forgeListPullRequests", null],
+  ["forgeGetPrChecks", null],
+  ["forgeGetPrFiles", null],
+  ["forgeGetPrDiff", null],
+  ["forgeGetPrDetails", null],
+  ["forgeGetPrReviewComments", null],
+  ["forgeListPullRequestsInState", null],
+  ["forgeListPrLabelCandidates", null],
+  ["forgeListPrReviewerCandidates", null],
+  ["forgeGetPrCommitDiff", null],
+  ["ghListPullRequests", null],
+  ["ghGetPrChecks", null],
+  ["ghGetPrFiles", null],
+  ["ghGetPrDiff", null],
+  ["ghGetPrDetails", null],
+  ["ghGetPrReviewComments", null],
+  ["ghListAccounts", null],
+  ["ghListRepos", null],
+  ["ghListWorkflows", null],
+  ["ghListWorkflowRuns", null],
+  ["ghGetWorkflowRun", null],
+  ["ghGetWorkflowDefinition", null],
+  ["gitCommit", null],
+  ["generateCommitMessage", null],
+  ["generateTitle", null],
+  ["generatePrSummary", null],
+  ["gitSync", null],
+  ["gitSyncRebase", null],
+  ["gitSwitchBranch", null],
+  ["gitAddWorktree", null],
+  ["gitMergeToSource", null],
+  ["gitPullFromSource", null],
+  ["gitAbortMerge", null],
+  ["gitFinishMerge", null],
+  ["ghCreatePr", null],
+  ["forgeCreatePr", null],
+  ["forgePostPrComment", null],
+  ["ghPostPrComment", null],
+  ["startThread", null],
+  ["ensureThreadRunning", null],
+  ["createRevertAnchor", null],
+  ["relocateProject", null],
+  ["cloneRepo", null],
+  ["extractContext", null],
+  ["connectThreadVoice", null],
+  ["readTerminalScrollback", 1],
+  ["readTerminalSize", { invalid: true }],
+  ["readTerminalSnapshot", { invalid: true }],
+  ["readThreadBackgroundTasks", {}],
+] as const satisfies readonly (readonly [RemoteProcedureName, unknown])[];
 
-function negativeFor(value: unknown): unknown {
-  if (value === undefined) return null;
-  if (value === null) return { not: "nullable" };
-  if (typeof value === "boolean") return "true";
-  if (typeof value === "number") return "1";
-  if (typeof value === "string") return 1;
-  if (Array.isArray(value)) return {};
-  if (value && typeof value === "object") return null;
-  return { invalid: true };
+function resultSchemaFor(name: RemoteProcedureName) {
+  const schema = ipcProcedureMap[name].resultSchema;
+  if (!schema) {
+    throw new Error(`Missing result schema for ${name}`);
+  }
+  return schema;
 }
 
 describe("remote procedure result goldens", () => {
-  it("covers every allowlisted procedure exactly once", () => {
-    expect(PROCEDURE_NAMES).toHaveLength(194);
+  it("matches fixture names to the sorted allowlist", () => {
     expect(Object.keys(REMOTE_PROCEDURE_RESULT_FIXTURES).sort()).toEqual(
       [...PROCEDURE_NAMES].sort(),
     );
-    expect(REMOTE_PROCEDURE_CONTRACTS).toHaveLength(194);
-    expect(OMITTED_NAMES).toHaveLength(67);
-    expect(JSON_NAMES).toHaveLength(127);
+  });
+
+  it("counts 194 allowlisted procedures, contracts, and unique contracts", () => {
+    expect({
+      allowlisted: PROCEDURE_NAMES.length,
+      contracts: REMOTE_PROCEDURE_CONTRACTS.length,
+      uniqueContracts: CONTRACTS_BY_NAME.size,
+    }).toEqual({ allowlisted: 194, contracts: 194, uniqueContracts: 194 });
+  });
+
+  it("counts 67 omitted and 127 json result procedures", () => {
+    expect({ omitted: OMITTED_NAMES.length, json: JSON_NAMES.length }).toEqual({
+      omitted: 67,
+      json: 127,
+    });
+  });
+
+  it("matches rejection table names to json names in order", () => {
+    expect(INVALID_RESULT_CASES.map(([name]) => name)).toEqual(JSON_NAMES);
   });
 
   it.each(PROCEDURE_NAMES)("parses the producer fixture for %s", (name) => {
-    const contract = REMOTE_PROCEDURE_CONTRACTS.find((procedure) => procedure.name === name);
-    expect(contract).toBeDefined();
-    const schema = ipcProcedureMap[name].resultSchema;
-    expect(schema).toBe(contract?.resultSchema);
     const fixture = REMOTE_PROCEDURE_RESULT_FIXTURES[name];
-    expect(schema?.parse(fixture)).toEqual(fixture);
+    expect(resultSchemaFor(name).parse(fixture)).toEqual(fixture);
   });
 
-  it.each(OMITTED_NAMES)("rejects null and result:null for void %s", (name) => {
-    const schema = ipcProcedureMap[name].resultSchema;
-    expect(schema).toBeDefined();
-    expect(schema!.safeParse(null).success).toBe(false);
-    expect(omittedCallEnvelopeSchema.safeParse({}).success).toBe(true);
-    expect(omittedCallEnvelopeSchema.safeParse({ result: null }).success).toBe(false);
-    expect(parseRemoteProcedureSuccessEnvelope(schema!, {})).toBeUndefined();
-    expect(() => parseRemoteProcedureSuccessEnvelope(schema!, { result: null })).toThrowError(
-      /result/,
-    );
+  it.each(PROCEDURE_NAMES)("registers the producer result schema for %s", (name) => {
+    expect(CONTRACTS_BY_NAME.get(name)?.resultSchema).toBe(resultSchemaFor(name));
   });
 
-  it.each(JSON_NAMES)("requires a result envelope and rejects a mutation for %s", (name) => {
-    const schema = ipcProcedureMap[name].resultSchema;
-    expect(schema).toBeDefined();
+  it.each(OMITTED_NAMES)("uses the omitted result schema for %s", (name) => {
+    expect(ipcProcedureMap[name].resultSchema).toBe(omittedResultSchema);
+  });
+
+  it.each(JSON_NAMES)("parses a successful result envelope for %s", (name) => {
     const fixture = REMOTE_PROCEDURE_RESULT_FIXTURES[name];
-    const envelope = remoteProcedureCallEnvelopeSchema(schema!);
-    expect(envelope.parse({ result: fixture })).toMatchObject({ result: fixture });
+    const envelope = remoteProcedureCallEnvelopeSchema(resultSchemaFor(name));
+    expect(envelope.parse({ result: fixture })).toEqual({ result: fixture });
+  });
+
+  it.each(JSON_NAMES)("rejects an envelope with a missing result for %s", (name) => {
+    const envelope = remoteProcedureCallEnvelopeSchema(resultSchemaFor(name));
     expect(envelope.safeParse({}).success).toBe(false);
-    const negative = negativeFor(fixture);
-    const invalid =
-      negative === null && schema!.safeParse(null).success ? { invalid: true } : negative;
-    expect(schema!.safeParse(invalid).success).toBe(false);
+  });
+
+  it.each(INVALID_RESULT_CASES)("rejects an incompatible result shape for %s", (name, rejected) => {
+    const schema = resultSchemaFor(name);
+    expect(schema.safeParse(rejected).success).toBe(false);
   });
 });

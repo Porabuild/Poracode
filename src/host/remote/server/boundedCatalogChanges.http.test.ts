@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -11,6 +11,10 @@ import {
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
 import { closeDatabase, dbUpsertProject, initDatabase } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
@@ -200,6 +204,12 @@ describe.skipIf(!sqliteAvailable)("bounded catalog-change notifications over rea
   let info: RemoteAccessServerInfo;
   let server: RemoteAccessServer;
   let token: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   async function startServer(options: Partial<RemoteAccessServerOptions> = {}): Promise<void> {
     server = new RemoteAccessServer({
@@ -220,7 +230,7 @@ describe.skipIf(!sqliteAvailable)("bounded catalog-change notifications over rea
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-bounded-catalog-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
   });
 
   afterEach(async () => {

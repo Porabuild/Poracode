@@ -24,15 +24,29 @@ describe("projectModelConfigGroups", () => {
     ).toBeUndefined();
   });
 
-  it("returns undefined for empty, malformed, or non-array input", () => {
-    expect(projectModelConfigGroups(undefined)).toBeUndefined();
-    expect(projectModelConfigGroups("groups")).toBeUndefined();
-    expect(projectModelConfigGroups([])).toBeUndefined();
-    expect(projectModelConfigGroups([null, 42, "x"])).toBeUndefined();
-    // A group entry without an id or without an options array carries nothing.
-    expect(
-      projectModelConfigGroups([{ options: [{ value: "m-1" }] }, { group: "g" }]),
-    ).toBeUndefined();
+  describe("returns undefined for empty, malformed, or non-array input", () => {
+    it("undefined", () => {
+      expect(projectModelConfigGroups(undefined)).toBeUndefined();
+    });
+
+    it("lowercase token (6 chars)", () => {
+      expect(projectModelConfigGroups("groups")).toBeUndefined();
+    });
+
+    it("empty array", () => {
+      expect(projectModelConfigGroups([])).toBeUndefined();
+    });
+
+    it("array with 3 elements", () => {
+      expect(projectModelConfigGroups([null, 42, "x"])).toBeUndefined();
+    });
+
+    it("array with 2 elements", () => {
+      // A group entry without an id or without an options array carries nothing.
+      expect(
+        projectModelConfigGroups([{ options: [{ value: "m-1" }] }, { group: "g" }]),
+      ).toBeUndefined();
+    });
   });
 
   it("projects section order, labels, and exact per-value membership", () => {
@@ -102,7 +116,8 @@ describe("projectModelConfigGroups", () => {
     ]);
   });
 
-  it("skips malformed children without dropping the group's valid members", () => {
+  // skips malformed children without dropping the group's valid members.
+  it("a group with malformed children", () => {
     const projection = projectModelConfigGroups([
       {
         group: "g",
@@ -114,6 +129,9 @@ describe("projectModelConfigGroups", () => {
       subProviders: [{ id: "g", label: "G" }],
       modelSubProvider: { "m-ok": "g" },
     });
+  });
+
+  it("an all-malformed group", () => {
     // An all-malformed group leaves no empty section behind.
     expect(projectModelConfigGroups([{ group: "dead", options: [null, "junk"] }])).toBeUndefined();
   });

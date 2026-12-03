@@ -787,9 +787,17 @@ describe("browser metadata cache", () => {
   });
 
   it("keeps composer drafts loadable when an oversized snapshot is truncated", async () => {
-    const { composerDraftStorage } = await import("./composerDraftStorage");
+    const { composerDraftStorage, resetComposerDraftStorageForTest } =
+      await import("./composerDraftStorage");
     const drafts = composerDraftStorage();
     expect(drafts).toBeDefined();
+    onTestFinished(async () => {
+      try {
+        await drafts!.flushRequired();
+      } finally {
+        resetComposerDraftStorageForTest();
+      }
+    });
     const draft = {
       segments: [{ kind: "text" as const, content: "unsent draft" }],
       attachments: [],

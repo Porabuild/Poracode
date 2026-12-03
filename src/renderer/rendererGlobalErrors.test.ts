@@ -9,148 +9,202 @@ import {
   isViewTransitionSkippedError,
 } from "./rendererGlobalErrors";
 
+const appDocumentUrl = "https://app.poracode.com/";
+
+const shimmerError = () => {
+  const error = new Error("Cannot instrument shimmer writes");
+  error.stack =
+    "Error: Cannot instrument shimmer writes\n    at <anonymous>:4:67\n    at <anonymous>:10:7";
+  return error;
+};
+
+const shimmerEvent = (filename: string) => {
+  const error = shimmerError();
+  return new ErrorEvent("error", {
+    message: error.message,
+    error,
+    filename,
+    lineno: 4,
+    colno: 61,
+  });
+};
+
+const opaqueScriptErrorEvent = () => new ErrorEvent("error", { message: "Script error." });
+
+const detailedScriptErrorEvent = () => {
+  const error = new Error("Script error.");
+  return new ErrorEvent("error", {
+    message: "Script error.",
+    error,
+    filename: "http://localhost/app.js",
+    lineno: 42,
+    colno: 7,
+  });
+};
+
+const probeError = (stack: string | undefined) => {
+  const error = new Error("probe failed");
+  if (stack === undefined) delete error.stack;
+  else error.stack = stack;
+  return error;
+};
+
+const probeStacks = [
+  "Error: probe failed\n    at <anonymous>:4:67\n    at run (https://app.poracode.com/assets/app.js:10:7)",
+  "Error: probe failed\n    at https://app.poracode.com/:4:67",
+  "Error: probe failed\n    at eval (eval at run (https://app.poracode.com/assets/app.js:10:7), <anonymous>:4:67)",
+  "Error: probe failed",
+  undefined,
+];
+
 describe("rendererGlobalErrors", () => {
-  it("recognizes browser ResizeObserver loop diagnostics", () => {
-    expect(
-      isResizeObserverLoopError(
-        new Error("ResizeObserver loop completed with undelivered notifications."),
-      ),
-    ).toBe(true);
-    expect(isResizeObserverLoopError("ResizeObserver loop limit exceeded")).toBe(true);
-  });
-
-  it("does not ignore normal errors", () => {
-    expect(isResizeObserverLoopError(new Error("render failed"))).toBe(false);
-  });
-
-  it("ignores ResizeObserver loop window error events", () => {
-    const event = new ErrorEvent("error", {
-      message: "ResizeObserver loop completed with undelivered notifications.",
+  describe("isAnonymousEvaluationError", () => {
+    it.each<[string, string]>([
+      [
+        "file:///C:/Poracode/resources/app.asar/dist/renderer/index.html",
+        "file:///C:/Poracode/resources/app.asar/dist/renderer/index.html",
+      ],
+      ["https://app.poracode.com/", "https://app.poracode.com/"],
+      ["", "http://localhost:3100/"],
+    ])("recognizes anonymous diagnostic evaluations with source %j", (filename, documentUrl) => {
+      expect(isAnonymousEvaluationError(shimmerEvent(filename), documentUrl)).toBe(true);
     });
 
-    expect(isIgnorableWindowError(event)).toBe(true);
-  });
+    it.each(probeStacks)(
+      "keeps sourced or missing stacks fatal with event location: %s",
+      (stack) => {
+        const event = new ErrorEvent("error", {
+          error: probeError(stack),
+          filename: appDocumentUrl,
+          lineno: 4,
+          colno: 67,
+        });
 
-  it("ignores Safari's opaque script error diagnostic", () => {
-    const event = new ErrorEvent("error", { message: "Script error." });
-
-    expect(isOpaqueScriptError(event)).toBe(true);
-    expect(isIgnorableWindowError(event)).toBe(true);
-  });
-
-  it("keeps script errors with actionable exception details fatal", () => {
-    const error = new Error("Script error.");
-    const event = new ErrorEvent("error", {
-      message: "Script error.",
-      error,
-      filename: "http://localhost/app.js",
-      lineno: 42,
-      colno: 7,
-    });
-
-    expect(isOpaqueScriptError(event)).toBe(false);
-    expect(isIgnorableWindowError(event)).toBe(false);
-  });
-
-  it.each([
-    [
-      "file:///C:/Poracode/resources/app.asar/dist/renderer/index.html",
-      "file:///C:/Poracode/resources/app.asar/dist/renderer/index.html",
-    ],
-    ["https://app.poracode.com/", "https://app.poracode.com/"],
-    ["", "http://localhost:3100/"],
-  ])("recognizes anonymous diagnostic evaluations with source %j", (filename, documentUrl) => {
-    const error = new Error("Cannot instrument shimmer writes");
-    error.stack =
-      "Error: Cannot instrument shimmer writes\n    at <anonymous>:4:67\n    at <anonymous>:10:7";
-    const event = new ErrorEvent("error", {
-      message: error.message,
-      error,
-      filename,
-      lineno: 4,
-      colno: 61,
-    });
-
-    expect(isAnonymousEvaluationError(event, documentUrl)).toBe(true);
-    // Nonfatal evaluation errors must still reach the console and diagnostics.
-    expect(isIgnorableWindowError(event)).toBe(false);
-    expect(isIgnorableRejection(error)).toBe(false);
-  });
-
-  it.each([
-    "Error: probe failed\n    at <anonymous>:4:67\n    at run (https://app.poracode.com/assets/app.js:10:7)",
-    "Error: probe failed\n    at https://app.poracode.com/:4:67",
-    "Error: probe failed\n    at eval (eval at run (https://app.poracode.com/assets/app.js:10:7), <anonymous>:4:67)",
-    "Error: probe failed",
-    undefined,
-  ])("keeps sourced or missing stacks fatal: %s", (stack) => {
-    const error = new Error("probe failed");
-    if (stack === undefined) delete error.stack;
-    else error.stack = stack;
-    const documentUrl = "https://app.poracode.com/";
-    const event = new ErrorEvent("error", {
-      error,
-      filename: documentUrl,
-      lineno: 4,
-      colno: 67,
-    });
-
-    expect(isAnonymousEvaluationError(event, documentUrl)).toBe(false);
-    expect(isAnonymousEvaluationError(new ErrorEvent("error", { error }), documentUrl)).toBe(false);
-  });
-
-  it.each(["https://app.poracode.com/assets/app.js", "chrome-extension://probe/script.js"])(
-    "keeps errors attributed to a different source fatal: %s",
-    (filename) => {
-      const error = new Error("probe failed");
-      error.stack = "Error: probe failed\n    at <anonymous>:4:67";
-      const event = new ErrorEvent("error", { error, filename });
-
-      expect(isAnonymousEvaluationError(event, "https://app.poracode.com/")).toBe(false);
-    },
-  );
-
-  it("keeps window errors without an exception fatal", () => {
-    const documentUrl = "https://app.poracode.com/";
-    const event = new ErrorEvent("error", {
-      message: "probe failed",
-      filename: documentUrl,
-      lineno: 4,
-      colno: 67,
-    });
-
-    expect(isAnonymousEvaluationError(event, documentUrl)).toBe(false);
-  });
-
-  it("recognizes view-transition skipped AbortError rejections", () => {
-    const abort = new DOMException("Transition was skipped", "AbortError");
-    expect(isViewTransitionSkippedError(abort)).toBe(true);
-    expect(isIgnorableRejection(abort)).toBe(true);
-  });
-
-  it("does not ignore unrelated AbortErrors", () => {
-    const abort = new DOMException("Fetch aborted", "AbortError");
-    expect(isViewTransitionSkippedError(abort)).toBe(false);
-    expect(isIgnorableRejection(abort)).toBe(false);
-  });
-
-  it("does not ignore non-AbortError rejections with similar messages", () => {
-    expect(isIgnorableRejection(new Error("Transition was skipped"))).toBe(false);
-    expect(isIgnorableRejection("Transition was skipped")).toBe(false);
-  });
-
-  it("recognizes view-transition invalid-state InvalidStateError rejections", () => {
-    const err = new DOMException(
-      "Transition was aborted because of invalid state",
-      "InvalidStateError",
+        expect(isAnonymousEvaluationError(event, appDocumentUrl)).toBe(false);
+      },
     );
-    expect(isViewTransitionInvalidStateError(err)).toBe(true);
-    expect(isIgnorableRejection(err)).toBe(true);
+
+    it.each(probeStacks)(
+      "keeps sourced or missing stacks fatal without event location: %s",
+      (stack) => {
+        const event = new ErrorEvent("error", { error: probeError(stack) });
+
+        expect(isAnonymousEvaluationError(event, appDocumentUrl)).toBe(false);
+      },
+    );
+
+    it.each(["https://app.poracode.com/assets/app.js", "chrome-extension://probe/script.js"])(
+      "keeps errors attributed to a different source fatal: %s",
+      (filename) => {
+        const error = probeError("Error: probe failed\n    at <anonymous>:4:67");
+        const event = new ErrorEvent("error", { error, filename });
+
+        expect(isAnonymousEvaluationError(event, appDocumentUrl)).toBe(false);
+      },
+    );
+
+    it("keeps window errors without an exception fatal", () => {
+      const event = new ErrorEvent("error", {
+        message: "probe failed",
+        filename: appDocumentUrl,
+        lineno: 4,
+        colno: 67,
+      });
+
+      expect(isAnonymousEvaluationError(event, appDocumentUrl)).toBe(false);
+    });
   });
 
-  it("does not ignore unrelated InvalidStateErrors", () => {
-    const err = new DOMException("IndexedDB transaction inactive", "InvalidStateError");
-    expect(isViewTransitionInvalidStateError(err)).toBe(false);
-    expect(isIgnorableRejection(err)).toBe(false);
+  describe("isIgnorableRejection", () => {
+    it("an anonymous evaluation Error", () => {
+      // Nonfatal evaluation errors must still reach the console and diagnostics.
+      expect(isIgnorableRejection(shimmerError())).toBe(false);
+    });
+
+    it.each<[string, boolean]>([
+      ["Transition was skipped", true],
+      ["Fetch aborted", false],
+    ])("AbortError DOMException(%j) returns %s", (message, expected) => {
+      expect(isIgnorableRejection(new DOMException(message, "AbortError"))).toBe(expected);
+    });
+
+    it.each<[string, boolean]>([
+      ["Transition was aborted because of invalid state", true],
+      ["IndexedDB transaction inactive", false],
+    ])("InvalidStateError DOMException(%j) returns %s", (message, expected) => {
+      expect(isIgnorableRejection(new DOMException(message, "InvalidStateError"))).toBe(expected);
+    });
+
+    it("non-AbortError Error 'Transition was skipped' returns false", () => {
+      expect(isIgnorableRejection(new Error("Transition was skipped"))).toBe(false);
+    });
+
+    it("non-AbortError string 'Transition was skipped' returns false", () => {
+      expect(isIgnorableRejection("Transition was skipped")).toBe(false);
+    });
+  });
+
+  describe("isIgnorableWindowError", () => {
+    it.each(["ResizeObserver loop completed with undelivered notifications.", "Script error."])(
+      "ignores message-only event %j",
+      (message) => {
+        expect(isIgnorableWindowError(new ErrorEvent("error", { message }))).toBe(true);
+      },
+    );
+
+    it("keeps script errors with actionable exception details fatal", () => {
+      expect(isIgnorableWindowError(detailedScriptErrorEvent())).toBe(false);
+    });
+
+    it.each([
+      "file:///C:/Poracode/resources/app.asar/dist/renderer/index.html",
+      "https://app.poracode.com/",
+      "",
+    ])("keeps anonymous evaluation events with source %j fatal", (filename) => {
+      expect(isIgnorableWindowError(shimmerEvent(filename))).toBe(false);
+    });
+  });
+
+  describe("isOpaqueScriptError", () => {
+    it("ignores Safari's opaque 'Script error.' diagnostic", () => {
+      expect(isOpaqueScriptError(opaqueScriptErrorEvent())).toBe(true);
+    });
+
+    it("keeps script errors with actionable exception details fatal", () => {
+      expect(isOpaqueScriptError(detailedScriptErrorEvent())).toBe(false);
+    });
+  });
+
+  describe("isResizeObserverLoopError", () => {
+    it.each<[string, boolean]>([
+      ["ResizeObserver loop completed with undelivered notifications.", true],
+      ["render failed", false],
+    ])("Error(%j) returns %s", (message, expected) => {
+      expect(isResizeObserverLoopError(new Error(message))).toBe(expected);
+    });
+
+    it("recognizes the 'ResizeObserver loop limit exceeded' string diagnostic", () => {
+      expect(isResizeObserverLoopError("ResizeObserver loop limit exceeded")).toBe(true);
+    });
+  });
+
+  describe("isViewTransitionInvalidStateError", () => {
+    it.each<[string, boolean]>([
+      ["Transition was aborted because of invalid state", true],
+      ["IndexedDB transaction inactive", false],
+    ])("InvalidStateError DOMException(%j) returns %s", (message, expected) => {
+      expect(
+        isViewTransitionInvalidStateError(new DOMException(message, "InvalidStateError")),
+      ).toBe(expected);
+    });
+  });
+
+  describe("isViewTransitionSkippedError", () => {
+    it.each<[string, boolean]>([
+      ["Transition was skipped", true],
+      ["Fetch aborted", false],
+    ])("AbortError DOMException(%j) returns %s", (message, expected) => {
+      expect(isViewTransitionSkippedError(new DOMException(message, "AbortError"))).toBe(expected);
+    });
   });
 });

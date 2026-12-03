@@ -2,9 +2,13 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PrWatch, Project, Thread } from "@/shared/contracts";
 import { closeDatabase, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbDeleteProject,
   dbGetProjects,
@@ -76,12 +80,19 @@ function persistLaunchUserMessage(threadId: string): void {
 describe.skipIf(!sqliteAvailable)("dbSyncAll thread ownership", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-sync-db-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(project, 0);
   });
 
@@ -442,38 +453,47 @@ describe.skipIf(!sqliteAvailable)("dbSyncAll thread ownership", () => {
   });
 
   it("persists thread workspace tags through a full renderer sync", async () => {
-    const tagged: Thread = {
-      ...remoteStartedThread(),
-      id: "thread-tagged",
-      workspaceId: "ws-work",
-    };
+    const unfiled: Thread = { ...remoteStartedThread(), id: "thread-tagged" };
+    const tagged = { ...unfiled, workspaceId: "ws-work" };
+    const moved = { ...unfiled, workspaceId: "ws-side" };
     const untagged: Thread = { ...remoteStartedThread(), id: "thread-untagged" };
+    const readDefaults = { additionalDirectories: [], workspaceGrantRevision: 0 };
+    const expectedUntagged = { ...untagged, ...readDefaults };
+    const viewJson = JSON.stringify({ kind: "home" });
 
     // Insert path: a fresh row carries its tag through the first sync.
-    dbSyncAll([project], [tagged, untagged], JSON.stringify({ kind: "home" }));
-    expect(dbGetThread("thread-tagged")?.workspaceId).toBe("ws-work");
-    expect(dbGetThread("thread-untagged")?.workspaceId).toBeUndefined();
+    dbSyncAll([structuredClone(project)], structuredClone([tagged, untagged]), viewJson);
+    expect(dbGetThread(unfiled.id)).toStrictEqual({ ...tagged, ...readDefaults });
+    expect(dbGetThread(untagged.id)).toStrictEqual(expectedUntagged);
 
     // Conflict-update path: moving the thread files it under the new workspace…
-    dbSyncAll([project], [{ ...tagged, workspaceId: "ws-side" }, untagged], "{}");
-    expect(dbGetThread("thread-tagged")?.workspaceId).toBe("ws-side");
+    dbSyncAll([structuredClone(project)], structuredClone([moved, untagged]), "{}");
+    expect(dbGetThread(unfiled.id)).toStrictEqual({ ...moved, ...readDefaults });
+    expect(dbGetThread(untagged.id)).toStrictEqual(expectedUntagged);
 
     // …and un-filing clears the column instead of leaving the old value.
-    const { workspaceId: _dropped, ...unfiled } = tagged;
-    dbSyncAll([project], [unfiled, untagged], "{}");
-    expect(dbGetThread("thread-tagged")?.workspaceId).toBeUndefined();
+    dbSyncAll([structuredClone(project)], structuredClone([unfiled, untagged]), "{}");
+    expect(dbGetThread(unfiled.id)).toStrictEqual({ ...unfiled, ...readDefaults });
+    expect(dbGetThread(untagged.id)).toStrictEqual(expectedUntagged);
   });
 });
 
 describe.skipIf(!sqliteAvailable)("dbSyncChanges row-scoped sync", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-sync-changes-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(project, 0);
   });
 

@@ -52,7 +52,7 @@ describe("pairing machine spec", () => {
   });
 });
 
-describe("pairing failure-phase recovery", () => {
+describe("phaseAfterPairingFailure", () => {
   const expected: ReadonlyArray<{
     previous: PairingMachinePhase;
     retained: boolean;
@@ -131,25 +131,63 @@ describe("duplicate policy: consumed set", () => {
 });
 
 describe("deep-link intent", () => {
-  it("extracts one-shot pairing data and drops blank intent payloads", () => {
-    expect(extractPairingData("https://poracode.com/pair?host=https://d#token=x")).toBe(
-      "https://poracode.com/pair?host=https://d#token=x",
-    );
-    expect(extractPairingData(null)).toBeNull();
-    expect(extractPairingData("")).toBeNull();
-    expect(extractPairingData("   ")).toBeNull();
+  describe("extractPairingData", () => {
+    describe("extracts one-shot pairing data and drops blank intent payloads", () => {
+      it('"https://poracode.com/pair?host=https://d#token=x"', () => {
+        expect(extractPairingData("https://poracode.com/pair?host=https://d#token=x")).toBe(
+          "https://poracode.com/pair?host=https://d#token=x",
+        );
+      });
+
+      it("null", () => {
+        expect(extractPairingData(null)).toBeNull();
+      });
+
+      it('""', () => {
+        expect(extractPairingData("")).toBeNull();
+      });
+
+      it('"   "', () => {
+        expect(extractPairingData("   ")).toBeNull();
+      });
+    });
   });
 
-  it("requires confirmation for external links except loopback endpoints", () => {
-    expect(requiresBrowsableConfirmation(true, "https://desktop.example:49152")).toBe(true);
-    expect(requiresBrowsableConfirmation(true, "https://desktop.example")).toBe(true);
-    expect(requiresBrowsableConfirmation(true, "http://127.0.0.1:49192")).toBe(false);
-    expect(requiresBrowsableConfirmation(true, "http://localhost:49192")).toBe(false);
-    expect(requiresBrowsableConfirmation(true, "http://[::1]:49192")).toBe(false);
-    expect(requiresBrowsableConfirmation(true, "http://dev.localhost:49192")).toBe(false);
-    // Malformed endpoints are not loopback: they still ask.
-    expect(requiresBrowsableConfirmation(true, "not a url")).toBe(true);
-    expect(requiresBrowsableConfirmation(false, "https://desktop.example")).toBe(false);
+  describe("requiresBrowsableConfirmation", () => {
+    describe("requires confirmation for external links except loopback endpoints", () => {
+      it('true / "https://desktop.example:49152"', () => {
+        expect(requiresBrowsableConfirmation(true, "https://desktop.example:49152")).toBe(true);
+      });
+
+      it('true / "https://desktop.example"', () => {
+        expect(requiresBrowsableConfirmation(true, "https://desktop.example")).toBe(true);
+      });
+
+      it('true / "http://127.0.0.1:49192"', () => {
+        expect(requiresBrowsableConfirmation(true, "http://127.0.0.1:49192")).toBe(false);
+      });
+
+      it('true / "http://localhost:49192"', () => {
+        expect(requiresBrowsableConfirmation(true, "http://localhost:49192")).toBe(false);
+      });
+
+      it('true / "http://[::1]:49192"', () => {
+        expect(requiresBrowsableConfirmation(true, "http://[::1]:49192")).toBe(false);
+      });
+
+      it('true / "http://dev.localhost:49192"', () => {
+        expect(requiresBrowsableConfirmation(true, "http://dev.localhost:49192")).toBe(false);
+      });
+
+      it('true / "not a url"', () => {
+        // Malformed endpoints are not loopback: they still ask.
+        expect(requiresBrowsableConfirmation(true, "not a url")).toBe(true);
+      });
+
+      it('false / "https://desktop.example"', () => {
+        expect(requiresBrowsableConfirmation(false, "https://desktop.example")).toBe(false);
+      });
+    });
   });
 
   it("builds a sanitized pending candidate without exposing the credential", () => {
@@ -187,11 +225,18 @@ describe("deep-link intent", () => {
 });
 
 describe("host display + cleartext LAN", () => {
-  it("prefers the URL authority host and explicit port", () => {
-    expect(sanitizedHostLabel("https://desktop.example:49152/some/path")).toBe(
-      "desktop.example:49152",
-    );
-    expect(sanitizedHostLabel("https://desktop.example")).toBe("desktop.example");
+  describe("sanitizedHostLabel", () => {
+    describe("prefers the URL authority host and explicit port", () => {
+      it('"https://desktop.example:49152/some/path"', () => {
+        expect(sanitizedHostLabel("https://desktop.example:49152/some/path")).toBe(
+          "desktop.example:49152",
+        );
+      });
+
+      it('"https://desktop.example"', () => {
+        expect(sanitizedHostLabel("https://desktop.example")).toBe("desktop.example");
+      });
+    });
   });
 
   it("falls back to fragment/query stripping with a length bound", () => {
@@ -203,13 +248,32 @@ describe("host display + cleartext LAN", () => {
     expect(sanitizedHostLabel(long)).not.toContain("token");
   });
 
-  it("classifies cleartext LAN endpoints, excluding loopback", () => {
-    expect(isCleartextLanEndpoint("http://192.168.1.10:49152")).toBe(true);
-    expect(isCleartextLanEndpoint("https://192.168.1.10:49152")).toBe(false);
-    expect(isCleartextLanEndpoint("http://localhost:49152")).toBe(false);
-    expect(isCleartextLanEndpoint("http://127.0.0.1:49152")).toBe(false);
-    expect(isCleartextLanEndpoint("http://[::1]:49152")).toBe(false);
-    expect(isCleartextLanEndpoint("garbage")).toBe(false);
+  describe("isCleartextLanEndpoint", () => {
+    describe("classifies cleartext LAN endpoints, excluding loopback", () => {
+      it('"http://192.168.1.10:49152"', () => {
+        expect(isCleartextLanEndpoint("http://192.168.1.10:49152")).toBe(true);
+      });
+
+      it('"https://192.168.1.10:49152"', () => {
+        expect(isCleartextLanEndpoint("https://192.168.1.10:49152")).toBe(false);
+      });
+
+      it('"http://localhost:49152"', () => {
+        expect(isCleartextLanEndpoint("http://localhost:49152")).toBe(false);
+      });
+
+      it('"http://127.0.0.1:49152"', () => {
+        expect(isCleartextLanEndpoint("http://127.0.0.1:49152")).toBe(false);
+      });
+
+      it('"http://[::1]:49152"', () => {
+        expect(isCleartextLanEndpoint("http://[::1]:49152")).toBe(false);
+      });
+
+      it('"garbage"', () => {
+        expect(isCleartextLanEndpoint("garbage")).toBe(false);
+      });
+    });
   });
 });
 
@@ -227,18 +291,44 @@ describe("scope-request guard", () => {
     ).toEqual(["session:read", "session:operate", "projects:manage"]);
   });
 
-  it("never escalates to the full standard set when nothing known is advertised", () => {
-    expect(scopesToRequest([])).toEqual([]);
-    expect(scopesToRequest(["future:x", "other:unknown"])).toEqual([]);
-    expect(hasNoKnownAdvertisedScopes([])).toBe(true);
-    expect(hasNoKnownAdvertisedScopes(["future:x"])).toBe(true);
+  describe("scopesToRequest", () => {
+    it("[]", () => {
+      expect(scopesToRequest([])).toEqual([]);
+    });
+
+    it('["future:x", "other:unknown"]', () => {
+      expect(scopesToRequest(["future:x", "other:unknown"])).toEqual([]);
+    });
   });
 
-  it("derives capability predicates from filtered scopes", () => {
-    expect(canReadScopes(["session:read", "future:x"])).toBe(true);
-    expect(canOperateScopes(["session:read"])).toBe(false);
-    expect(canOperateScopes(["session:operate"])).toBe(true);
-    expect(canReadScopes(["session:operate"])).toBe(false);
+  describe("hasNoKnownAdvertisedScopes", () => {
+    it("[]", () => {
+      expect(hasNoKnownAdvertisedScopes([])).toBe(true);
+    });
+
+    it('["future:x"]', () => {
+      expect(hasNoKnownAdvertisedScopes(["future:x"])).toBe(true);
+    });
+  });
+
+  describe("canReadScopes", () => {
+    it('["session:read", "future:x"]', () => {
+      expect(canReadScopes(["session:read", "future:x"])).toBe(true);
+    });
+
+    it('["session:operate"]', () => {
+      expect(canReadScopes(["session:operate"])).toBe(false);
+    });
+  });
+
+  describe("canOperateScopes", () => {
+    it('["session:read"]', () => {
+      expect(canOperateScopes(["session:read"])).toBe(false);
+    });
+
+    it('["session:operate"]', () => {
+      expect(canOperateScopes(["session:operate"])).toBe(true);
+    });
   });
 
   it("declares the operator and viewer presets from batch 4.3", () => {
@@ -258,76 +348,78 @@ describe("intent-machine reducer", () => {
     ...overrides,
   });
 
-  it("routes an external candidate into pending confirmation", () => {
-    const candidate = {
-      endpoint: "https://h",
-      hostDisplay: "h",
-      credential: "tok",
-      digest: "d1",
-      isCleartextLan: false,
-      replacesExistingPair: false,
-    };
-    expect(
-      reducePairingIntent(
-        "idle",
-        { type: "candidateSeen", external: true },
-        context({ candidate }),
-      ),
-    ).toEqual({ state: "pendingConfirmation", effect: "storePending" });
-  });
+  describe("reducePairingIntent", () => {
+    it("routes an external candidate into pending confirmation", () => {
+      const candidate = {
+        endpoint: "https://h",
+        hostDisplay: "h",
+        credential: "tok",
+        digest: "d1",
+        isCleartextLan: false,
+        replacesExistingPair: false,
+      };
+      expect(
+        reducePairingIntent(
+          "idle",
+          { type: "candidateSeen", external: true },
+          context({ candidate }),
+        ),
+      ).toEqual({ state: "pendingConfirmation", effect: "storePending" });
+    });
 
-  it("pairs an external loopback candidate without a confirmation stop", () => {
-    const candidate = {
-      endpoint: "http://127.0.0.1:49152",
-      hostDisplay: "127.0.0.1:49152",
-      credential: "tok",
-      digest: "d1",
-      isCleartextLan: false,
-      replacesExistingPair: false,
-    };
-    expect(
-      reducePairingIntent(
-        "idle",
-        { type: "candidateSeen", external: true },
-        context({ candidate }),
-      ),
-    ).toEqual({ state: "pairInFlight", effect: "beginPair" });
-  });
+    it("pairs an external loopback candidate without a confirmation stop", () => {
+      const candidate = {
+        endpoint: "http://127.0.0.1:49152",
+        hostDisplay: "127.0.0.1:49152",
+        credential: "tok",
+        digest: "d1",
+        isCleartextLan: false,
+        replacesExistingPair: false,
+      };
+      expect(
+        reducePairingIntent(
+          "idle",
+          { type: "candidateSeen", external: true },
+          context({ candidate }),
+        ),
+      ).toEqual({ state: "pairInFlight", effect: "beginPair" });
+    });
 
-  it("keeps confirmation for a loopback candidate that would replace a live pair", () => {
-    const candidate = {
-      endpoint: "http://127.0.0.1:49152",
-      hostDisplay: "127.0.0.1:49152",
-      credential: "tok",
-      digest: "d1",
-      isCleartextLan: false,
-      replacesExistingPair: true,
-    };
-    expect(
-      reducePairingIntent(
-        "idle",
-        { type: "candidateSeen", external: true },
-        context({ candidate, hasExistingPair: true }),
-      ),
-    ).toEqual({ state: "pendingConfirmation", effect: "storePending" });
-  });
+    it("keeps confirmation for a loopback candidate that would replace a live pair", () => {
+      const candidate = {
+        endpoint: "http://127.0.0.1:49152",
+        hostDisplay: "127.0.0.1:49152",
+        credential: "tok",
+        digest: "d1",
+        isCleartextLan: false,
+        replacesExistingPair: true,
+      };
+      expect(
+        reducePairingIntent(
+          "idle",
+          { type: "candidateSeen", external: true },
+          context({ candidate, hasExistingPair: true }),
+        ),
+      ).toEqual({ state: "pendingConfirmation", effect: "storePending" });
+    });
 
-  it("routes a direct in-app candidate straight into the pair attempt", () => {
-    const candidate = {
-      endpoint: "https://h",
-      hostDisplay: "h",
-      credential: "tok",
-      digest: "d1",
-      isCleartextLan: false,
-      replacesExistingPair: false,
-    };
-    expect(
-      reducePairingIntent(
-        "idle",
-        { type: "candidateSeen", external: false },
-        context({ candidate }),
-      ),
-    ).toEqual({ state: "pairInFlight", effect: "beginPair" });
+    it("routes a direct in-app candidate straight into the pair attempt", () => {
+      const candidate = {
+        endpoint: "https://h",
+        hostDisplay: "h",
+        credential: "tok",
+        digest: "d1",
+        isCleartextLan: false,
+        replacesExistingPair: false,
+      };
+      expect(
+        reducePairingIntent(
+          "idle",
+          { type: "candidateSeen", external: false },
+          context({ candidate }),
+        ),
+      ).toEqual({ state: "pairInFlight", effect: "beginPair" });
+    });
   });
 
   it("ignores incomplete and duplicate candidates", () => {

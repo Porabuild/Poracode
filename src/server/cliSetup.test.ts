@@ -63,31 +63,202 @@ function output() {
 
 describe("guided setup", () => {
   it.each([
-    ["--start", "--no-start"],
-    ["--no-start", "--provider", "fixture"],
-    ["--open", "--no-open"],
-    ["--no-start", "--open"],
-    ["--skip-auth", "--wsl", "Selected Distro"],
-    ["--method", "fixture-method"],
-    ["--runtime", "fixture-runtime"],
-    ["--json"],
-    ["--config", " "],
-    ["--wsl", "x".repeat(201)],
-    ["--provider", "x".repeat(129)],
-    ["--no-start", "--profile-env"],
-    ["--skip-auth", "--profile", "work"],
-    ["--profile-env", "--provider", "fixture"],
-    ["--profile-env", "--wsl", "Selected Distro"],
-    ["--profile", " "],
-    ["--profile", "work", "--prompt-env", "BAD-NAME"],
-    ["--prompt-env", "__proto__"],
-    ["--prompt-env", "KEY", "--prompt-env", "KEY"],
-    ["--profile", "work", "--new-profile", "other"],
-    ["--driver", "fixture"],
-    ["--new-profile", "work", "--driver", "fixture"],
-    ["--new-profile", "work", "--prompt-env", "KEY"],
-  ])("refuses invalid/conflicting choices before any interaction (%j)", (...args) => {
-    expect(() => parseSetupCliOptions(args)).toThrow(Error);
+    {
+      name: "conflicting --start and --no-start",
+      args: ["--start", "--no-start"],
+      error: { name: "Error", message: "Choose --start or --no-start. Run setup --help." },
+    },
+    {
+      name: "provider login with --no-start",
+      args: ["--no-start", "--provider", "fixture"],
+      error: {
+        name: "Error",
+        message: "Authentication options cannot be combined with --no-start or --skip-auth.",
+      },
+    },
+    {
+      name: "conflicting --open and --no-open",
+      args: ["--open", "--no-open"],
+      error: { name: "Error", message: "Choose --open or --no-open. Run setup --help." },
+    },
+    {
+      name: "--open with --no-start",
+      args: ["--no-start", "--open"],
+      error: {
+        name: "Error",
+        message: "--open requires starting the server; it cannot be combined with --no-start.",
+      },
+    },
+    {
+      name: "a WSL provider target with --skip-auth",
+      args: ["--skip-auth", "--wsl", "Selected Distro"],
+      error: {
+        name: "Error",
+        message: "Authentication options cannot be combined with --no-start or --skip-auth.",
+      },
+    },
+    {
+      name: "--method without --provider",
+      args: ["--method", "fixture-method"],
+      error: {
+        name: "Error",
+        message: "--method/--runtime require --provider to select an exact provider identity.",
+      },
+    },
+    {
+      name: "--runtime without --provider",
+      args: ["--runtime", "fixture-runtime"],
+      error: {
+        name: "Error",
+        message: "--method/--runtime require --provider to select an exact provider identity.",
+      },
+    },
+    {
+      name: "unknown --json option",
+      args: ["--json"],
+      error: {
+        name: "TypeError",
+        message: expect.stringContaining("--json"),
+        code: "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+      },
+    },
+    {
+      name: "blank --config value",
+      args: ["--config", " "],
+      error: { name: "Error", message: "--config requires a nonempty value. Run setup --help." },
+    },
+    {
+      name: "overlong --wsl distro",
+      args: ["--wsl", "x".repeat(201)],
+      error: {
+        name: "ZodError",
+        issues: expect.arrayContaining([
+          expect.objectContaining({
+            origin: "string",
+            code: "too_big",
+            maximum: 200,
+            path: ["wslDistro"],
+          }),
+        ]),
+      },
+    },
+    {
+      name: "overlong --provider id",
+      args: ["--provider", "x".repeat(129)],
+      error: {
+        name: "Error",
+        message:
+          "Missing or invalid command arguments. Run poracode --help; provider profiles need --driver and a valid ID.",
+      },
+    },
+    {
+      name: "--profile-env with --no-start",
+      args: ["--no-start", "--profile-env"],
+      error: {
+        name: "Error",
+        message: "Authentication options cannot be combined with --no-start or --skip-auth.",
+      },
+    },
+    {
+      name: "a saved profile with --skip-auth",
+      args: ["--skip-auth", "--profile", "work"],
+      error: {
+        name: "Error",
+        message: "Authentication options cannot be combined with --no-start or --skip-auth.",
+      },
+    },
+    {
+      name: "--profile-env with provider login",
+      args: ["--profile-env", "--provider", "fixture"],
+      error: {
+        name: "Error",
+        message:
+          "Choose provider login options or saved-profile environment setup; these use separate credential paths.",
+      },
+    },
+    {
+      name: "--profile-env with a WSL target",
+      args: ["--profile-env", "--wsl", "Selected Distro"],
+      error: {
+        name: "Error",
+        message:
+          "Choose provider login options or saved-profile environment setup; these use separate credential paths.",
+      },
+    },
+    {
+      name: "blank --profile value",
+      args: ["--profile", " "],
+      error: { name: "Error", message: "--profile requires a nonempty value. Run setup --help." },
+    },
+    {
+      name: "an invalid --prompt-env name",
+      args: ["--profile", "work", "--prompt-env", "BAD-NAME"],
+      error: {
+        name: "Error",
+        message:
+          "Use --prompt-env NAME once per unique environment name (letters, digits and underscores).",
+      },
+    },
+    {
+      name: "--prompt-env __proto__",
+      args: ["--prompt-env", "__proto__"],
+      error: {
+        name: "Error",
+        message: "__proto__ is not a supported profile environment name; nothing was saved.",
+      },
+    },
+    {
+      name: "a duplicate --prompt-env name",
+      args: ["--prompt-env", "KEY", "--prompt-env", "KEY"],
+      error: {
+        name: "Error",
+        message:
+          "Use --prompt-env NAME once per unique environment name (letters, digits and underscores).",
+      },
+    },
+    {
+      name: "conflicting --profile and --new-profile",
+      args: ["--profile", "work", "--new-profile", "other"],
+      error: {
+        name: "Error",
+        message: "Choose --profile for an existing profile or --new-profile for explicit creation.",
+      },
+    },
+    {
+      name: "--driver without --new-profile",
+      args: ["--driver", "fixture"],
+      error: {
+        name: "Error",
+        message: "--driver requires --new-profile; an existing profile's driver is not changed.",
+      },
+    },
+    {
+      name: "--new-profile without --prompt-env",
+      args: ["--new-profile", "work", "--driver", "fixture"],
+      error: {
+        name: "Error",
+        message:
+          "New-profile key setup requires --driver and at least one --prompt-env NAME. Use providers add directly for other profile configuration.",
+      },
+    },
+    {
+      name: "--new-profile without --driver",
+      args: ["--new-profile", "work", "--prompt-env", "KEY"],
+      error: {
+        name: "Error",
+        message:
+          "New-profile key setup requires --driver and at least one --prompt-env NAME. Use providers add directly for other profile configuration.",
+      },
+    },
+  ])("refuses invalid/conflicting choices before any interaction ($name)", ({ args, error }) => {
+    let failure: unknown;
+    try {
+      parseSetupCliOptions(args);
+    } catch (caught) {
+      failure = caught;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toMatchObject(error);
     expect(mocks.prompt).not.toHaveBeenCalled();
     expect(mocks.authenticate).not.toHaveBeenCalled();
   });

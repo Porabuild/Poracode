@@ -149,7 +149,9 @@ describe("RemoteHttpBridgeService", () => {
 
     const received = Buffer.concat(port.frames("chunk").map((frame) => Buffer.from(frame.data)));
     expect(received.byteLength).toBe(payload.byteLength);
-    expect(sha256Bytes(received)).toBe(sha256Bytes(payload));
+    expect(sha256Bytes(received)).toBe(
+      "bdf23837181f5808331800c1ae2b4f7d7a839536b10d58491471c50dde23833a",
+    );
     for (const frame of port.frames("chunk")) {
       // Response chunks posted by the utility are exact-length owned copies,
       // never subarray views of a larger reader backing store.
@@ -222,7 +224,9 @@ describe("RemoteHttpBridgeService", () => {
     }
     await vi.waitFor(() => expect(port.frames("end")).toHaveLength(1));
     const received = Buffer.concat(port.frames("chunk").map((frame) => Buffer.from(frame.data)));
-    expect(sha256Bytes(received)).toBe(sha256Bytes(payload));
+    expect(sha256Bytes(received)).toBe(
+      "c126bea7f5169cf05030eb29025a1f351e177d6f1efdd4e56919ab1c170f965f",
+    );
   });
 
   it("rejects an oversized declared response before any body byte", async () => {
@@ -316,7 +320,7 @@ describe("RemoteHttpBridgeService", () => {
     port.send({ v: REMOTE_HTTP_BRIDGE_VERSION, kind: "upload-end", requestId: request.requestId });
 
     await finishWithCredit(port, request.requestId);
-    expect(receivedSha).toBe(sha256Bytes(payload));
+    expect(receivedSha).toBe("61d1d9c5745bdaa4fab39240651bc242a5186b15393fd475082fcf6e84f400ab");
     expect(service.stats()).toMatchObject({
       reservedUploadBytes: 0,
       retainedUploadBytes: 0,
@@ -805,7 +809,9 @@ describe("RemoteHttpBridgeService", () => {
       });
 
       await finishWithCredit(port, request.requestId);
-      expect(sha256Bytes(targetBody)).toBe(sha256Bytes(payload));
+      expect(sha256Bytes(targetBody)).toBe(
+        "4b640d85ab3ba30fd02c9fc9db4a8928f416322ad27022ea58a65aaee68a4df2",
+      );
       expect(redirector.requests[0]?.headers.authorization).toBe("Bearer fixture-token");
       expect(targetHeaders.authorization).toBeUndefined();
       expect(targetHeaders.origin).toBeUndefined();

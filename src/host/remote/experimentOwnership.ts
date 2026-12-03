@@ -55,10 +55,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Reads the renderer's durable Zustand store and fails closed if it is unreadable. */
-export function readPersistedExperiments(): Experiment[] {
+export function readPersistedExperiments(readState: typeof dbGetState = dbGetState): Experiment[] {
   let raw: string | null;
   try {
-    raw = dbGetState(EXPERIMENT_STORE_KEY);
+    raw = readState(EXPERIMENT_STORE_KEY);
   } catch {
     return unavailable();
   }

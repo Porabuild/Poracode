@@ -25,7 +25,6 @@ describe("keybindingStore", () => {
 
   it("rolls back an optimistic shortcut update when native registration fails", async () => {
     setKeybindings.mockRejectedValueOnce(new Error("quick-composer-shortcut-unavailable"));
-    const previous = useKeybindingStore.getState().keybindings;
 
     await expect(
       useKeybindingStore.getState().save([
@@ -34,7 +33,9 @@ describe("keybindingStore", () => {
       ]),
     ).rejects.toThrow("quick-composer-shortcut-unavailable");
 
-    expect(useKeybindingStore.getState().keybindings).toEqual(previous);
+    expect(useKeybindingStore.getState().keybindings).toEqual([
+      { command: "settings.open", key: "Ctrl+," },
+    ]);
   });
 
   it("reconciles the shortcut file returned by main", async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Surface } from "@heroui/react";
+import { Surface } from "@heroui/react/surface";
 import { useLingui } from "@lingui/react/macro";
 import { useShimmerRef } from "@/renderer/thinkingAnimator";
 import { formatElapsed } from "@/renderer/utils/formatTime";

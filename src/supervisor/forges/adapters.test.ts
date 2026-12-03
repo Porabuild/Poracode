@@ -78,7 +78,10 @@ it("refuses a GitCafe comment changed after the service preflight", async () => 
       forgeAccount: f.source.account!,
       forgeRepository: f.source.repository,
     }),
-  ).rejects.toThrow(/changed/);
+  ).rejects.toHaveProperty(
+    "message",
+    "This comment changed while you were editing it. Refresh before saving.",
+  );
   expect(f.writes()).toEqual([]);
 });
 
@@ -516,7 +519,14 @@ it("does not treat an unresolvable GitLab conversation as resolved", async () =>
   routes["GET projects/team%2Fsubgroup%2Fapp/merge_requests/7/discussions"] = [
     { id: "thread", notes: [{ id: 1, body: "question", resolvable: false }] },
   ];
-  expect((await adapter.threads(7))[0]?.isResolved).toBe(false);
+  expect(await adapter.threads(7)).toEqual([
+    {
+      id: "thread",
+      isResolved: false,
+      isOutdated: false,
+      comments: [{ id: "1", author: { login: "" }, body: "question", createdAt: "" }],
+    },
+  ]);
 });
 
 it("exposes GitCafe per-review permissions and cannot claim a queued merge completed", async () => {
@@ -573,7 +583,13 @@ it.each(["Draft: ", "WIP: ", "[Draft] ", "(Draft) "])(
     const key = "GET projects/team%2Fsubgroup%2Fapp/merge_requests/7";
     routes[key] = { ...(routes[key] as object), title: `${prefix}Review`, draft: true };
     await adapter.setState(7, "ready");
-    expect(writes()[0]?.body).toEqual({ title: "Review" });
+    expect(writes()).toEqual([
+      {
+        method: "PUT",
+        path: "/api/projects/team%2Fsubgroup%2Fapp/merge_requests/7",
+        body: { title: "Review" },
+      },
+    ]);
   },
 );
 
@@ -605,11 +621,230 @@ it("uses Azure JSON item content and the policy evaluation preview API", async (
   await expect(adapter.diff(7)).rejects.toThrow(/diff content/);
 });
 
-it.each(["gitlab", "gitea", "forgejo", "bitbucket", "azure-devops", "gitcafe"] as const)(
+it.each([
+  [
+    "gitlab",
+    {
+      forge: "gitlab",
+      host: "https://forge.example",
+      repository: "team/subgroup/app",
+      remote: "origin",
+      account: {
+        forge: "gitlab",
+        host: "https://forge.example",
+        login: "viewer",
+      },
+      capabilities: {
+        commentEditing: ["conversation", "inline"],
+        viewedFiles: "host",
+        mergeMethods: ["merge", "squash"],
+        reviewDecisions: ["approve", "comment"],
+        draft: true,
+        reopen: true,
+        updateBranch: false,
+        rebaseBranch: true,
+        edit: true,
+        checks: true,
+        reviewThreads: true,
+        expectedHeadMerge: true,
+        autoMerge: true,
+        autoFix: false,
+        adminMerge: false,
+        labels: true,
+        reviewRequests: true,
+        convertToDraft: true,
+        commitDiffs: true,
+        reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+        reviewDrafts: true,
+      },
+    },
+  ],
+  [
+    "gitea",
+    {
+      forge: "gitea",
+      host: "https://forge.example",
+      repository: "team/app",
+      remote: "origin",
+      account: {
+        forge: "gitea",
+        host: "https://forge.example",
+        login: "viewer",
+      },
+      capabilities: {
+        commentEditing: ["conversation"],
+        viewedFiles: "host",
+        mergeMethods: ["merge", "squash", "rebase"],
+        reviewDecisions: ["approve", "request-changes", "comment"],
+        draft: true,
+        reopen: true,
+        updateBranch: true,
+        rebaseBranch: true,
+        edit: true,
+        checks: true,
+        reviewThreads: true,
+        expectedHeadMerge: true,
+        autoMerge: false,
+        autoFix: false,
+        adminMerge: false,
+        labels: true,
+        reviewRequests: true,
+        convertToDraft: true,
+        commitDiffs: true,
+        reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+        reviewDrafts: true,
+      },
+    },
+  ],
+  [
+    "forgejo",
+    {
+      forge: "forgejo",
+      host: "https://forge.example",
+      repository: "team/app",
+      remote: "origin",
+      account: {
+        forge: "forgejo",
+        host: "https://forge.example",
+        login: "viewer",
+      },
+      capabilities: {
+        commentEditing: ["conversation"],
+        viewedFiles: "host",
+        mergeMethods: ["merge", "squash", "rebase"],
+        reviewDecisions: ["approve", "request-changes", "comment"],
+        draft: true,
+        reopen: true,
+        updateBranch: true,
+        rebaseBranch: true,
+        edit: true,
+        checks: true,
+        reviewThreads: true,
+        expectedHeadMerge: true,
+        autoMerge: false,
+        autoFix: false,
+        adminMerge: false,
+        labels: true,
+        reviewRequests: true,
+        convertToDraft: true,
+        commitDiffs: true,
+        reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+        reviewDrafts: true,
+      },
+    },
+  ],
+  [
+    "bitbucket",
+    {
+      forge: "bitbucket",
+      host: "https://forge.example",
+      repository: "team/app",
+      remote: "origin",
+      account: {
+        forge: "bitbucket",
+        host: "https://forge.example",
+        login: "viewer",
+      },
+      capabilities: {
+        commentEditing: ["conversation", "inline"],
+        viewedFiles: "host",
+        mergeMethods: ["merge", "squash", "rebase"],
+        reviewDecisions: ["approve", "request-changes", "comment"],
+        draft: true,
+        reopen: false,
+        updateBranch: false,
+        rebaseBranch: false,
+        edit: true,
+        checks: true,
+        reviewThreads: true,
+        expectedHeadMerge: false,
+        autoMerge: false,
+        autoFix: false,
+        adminMerge: false,
+        reviewRequests: true,
+        convertToDraft: true,
+        commitDiffs: true,
+        reviewDrafts: true,
+      },
+    },
+  ],
+  [
+    "azure-devops",
+    {
+      forge: "azure-devops",
+      host: "https://forge.example",
+      repository: "team/app",
+      remote: "origin",
+      account: {
+        forge: "azure-devops",
+        host: "https://forge.example",
+        login: "viewer",
+      },
+      capabilities: {
+        viewedFiles: "host",
+        mergeMethods: ["merge", "squash", "rebase"],
+        reviewDecisions: ["approve", "request-changes", "comment"],
+        draft: true,
+        reopen: true,
+        updateBranch: false,
+        rebaseBranch: false,
+        edit: true,
+        checks: true,
+        reviewThreads: true,
+        expectedHeadMerge: true,
+        autoMerge: true,
+        autoFix: false,
+        adminMerge: false,
+        labels: true,
+        reviewRequests: true,
+        convertToDraft: true,
+        commitDiffs: true,
+        reviewDrafts: true,
+      },
+    },
+  ],
+  [
+    "gitcafe",
+    {
+      forge: "gitcafe",
+      host: "https://forge.example",
+      repository: "team/app",
+      remote: "origin",
+      account: {
+        forge: "gitcafe",
+        host: "https://forge.example",
+        login: "viewer",
+      },
+      capabilities: {
+        commentEditing: ["conversation"],
+        viewedFiles: "host",
+        mergeMethods: ["merge", "squash", "rebase"],
+        reviewDecisions: ["approve", "request-changes", "comment"],
+        draft: true,
+        reopen: true,
+        updateBranch: false,
+        rebaseBranch: false,
+        edit: true,
+        checks: true,
+        reviewThreads: true,
+        expectedHeadMerge: true,
+        autoMerge: true,
+        autoFix: false,
+        adminMerge: false,
+        commitDiffs: true,
+        reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+        labels: true,
+        convertToDraft: true,
+        reviewRequests: true,
+        reviewDrafts: true,
+      },
+    },
+  ],
+] as const)(
   "does not re-enable %s automation for a non-origin checkout",
-  async (forge) => {
+  async (forge, expectedSource) => {
     const f = fixture(forge);
     f.source.capabilities.autoFix = false;
-    expect((await f.adapter.details(7)).pr?.source?.capabilities.autoFix).toBe(false);
+    expect((await f.adapter.details(7)).pr?.source).toEqual(expectedSource);
   },
 );

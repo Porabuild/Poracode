@@ -17,25 +17,47 @@ describe("grok fast model ids", () => {
     expect(grokFastVariantId("grok-4.7-build-fast")).toBe("grok-4.7-build-fast");
   });
 
-  it("canonicalizes a fast sibling only when the standard model is advertised", () => {
-    const models = [{ id: "grok-4.7" }, { id: "grok-4.6" }];
-    expect(canonicalGrokModelId("grok-4.7-build-fast", models)).toBe("grok-4.7");
-    expect(canonicalGrokModelId("custom-build-fast", models)).toBe("custom-build-fast");
-    expect(canonicalGrokModelId("grok-4.7", models)).toBe("grok-4.7");
+  describe("canonicalGrokModelId", () => {
+    // canonicalizes a fast sibling only when the standard model is advertised.
+    it("grok-4.7-build-fast", () => {
+      const models = [{ id: "grok-4.7" }, { id: "grok-4.6" }];
+      expect(canonicalGrokModelId("grok-4.7-build-fast", models)).toBe("grok-4.7");
+    });
+
+    it("custom-build-fast", () => {
+      const models = [{ id: "grok-4.7" }, { id: "grok-4.6" }];
+      expect(canonicalGrokModelId("custom-build-fast", models)).toBe("custom-build-fast");
+    });
+
+    it("grok-4.7", () => {
+      const models = [{ id: "grok-4.7" }, { id: "grok-4.6" }];
+      expect(canonicalGrokModelId("grok-4.7", models)).toBe("grok-4.7");
+    });
   });
 
-  it("lifts a saved fast sibling onto the Fast toggle", () => {
-    const models = [{ id: "grok-4.7" }];
-    expect(normalizeGrokModelConfig({ model: "grok-4.7-build-fast" }, models)).toEqual({
-      model: "grok-4.7",
-      fast: true,
+  describe("normalizeGrokModelConfig", () => {
+    // lifts a saved fast sibling onto the Fast toggle.
+    it("grok-4.7-build-fast", () => {
+      const models = [{ id: "grok-4.7" }];
+      expect(normalizeGrokModelConfig({ model: "grok-4.7-build-fast" }, models)).toEqual({
+        model: "grok-4.7",
+        fast: true,
+      });
     });
-    expect(normalizeGrokModelConfig({ model: "grok-4.7-build-fast", fast: false }, models)).toEqual(
-      { model: "grok-4.7", fast: false },
-    );
-    expect(normalizeGrokModelConfig({ model: "grok-4.7", fast: false }, models)).toEqual({
-      model: "grok-4.7",
-      fast: false,
+
+    it("grok-4.7-build-fast with fast off", () => {
+      const models = [{ id: "grok-4.7" }];
+      expect(
+        normalizeGrokModelConfig({ model: "grok-4.7-build-fast", fast: false }, models),
+      ).toEqual({ model: "grok-4.7", fast: false });
+    });
+
+    it("grok-4.7 with fast off", () => {
+      const models = [{ id: "grok-4.7" }];
+      expect(normalizeGrokModelConfig({ model: "grok-4.7", fast: false }, models)).toEqual({
+        model: "grok-4.7",
+        fast: false,
+      });
     });
   });
 });

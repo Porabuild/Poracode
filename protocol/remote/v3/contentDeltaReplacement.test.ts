@@ -48,6 +48,9 @@ describe("shared content stream replacement fixtures", () => {
   });
 
   it.each(fixture.invalidEvents)("rejects a malformed replacement flag: %j", (event) => {
-    expect(runtimeEventSchema.safeParse(event).success).toBe(false);
+    const result = runtimeEventSchema.safeParse(event);
+    expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual([
+      { code: "invalid_type", path: ["replace"] },
+    ]);
   });
 });

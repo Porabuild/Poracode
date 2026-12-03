@@ -1,4 +1,3 @@
-import type { AcpClientConnection } from "./clientConnection";
 import type { ThreadConfig } from "@/shared/contracts";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -17,6 +16,21 @@ type SetConfigOptionArgs = {
 };
 
 type SetConfigOptionReply = { configOptions: unknown[] } | Record<string, never> | undefined;
+
+type ConfigSyncConnection = ConstructorParameters<typeof AcpSessionConfigSync>[0];
+
+/**
+ * Port members these fixtures never exercise: a call fails loudly instead of
+ * falling through an unimplemented stub.
+ */
+const unstubbedConnectionMethods: Pick<ConfigSyncConnection, "setSessionMode" | "request"> = {
+  setSessionMode: () => {
+    throw new Error("setSessionMode is not stubbed in this fixture");
+  },
+  request: () => {
+    throw new Error("request is not stubbed in this fixture");
+  },
+};
 
 function selectOption(id: string, currentValue: string, values: string[]) {
   return {
@@ -72,6 +86,7 @@ function makeControl(
     booleanOption("toggle", false),
   ];
   const connection = {
+    ...unstubbedConnectionMethods,
     setSessionConfigOption: vi
       .fn<(args: SetConfigOptionArgs) => Promise<SetConfigOptionReply>>()
       .mockImplementation(async (args: SetConfigOptionArgs) => {
@@ -87,7 +102,7 @@ function makeControl(
       }),
   };
   const configSync = new AcpSessionConfigSync(
-    connection as unknown as AcpClientConnection,
+    connection,
     undefined,
     undefined,
     {},
@@ -100,7 +115,7 @@ function makeControl(
     reconciled: [] as Array<ThreadConfig | undefined>,
   };
   const control = new AcpLiveConfigControl({
-    connection: connection as unknown as AcpClientConnection,
+    connection,
     configSync,
     configWrites: configSync.configWrites,
     getOwner: () => ({ ...owner }),
@@ -320,7 +335,10 @@ describe("AcpLiveConfigControl — validated writes", () => {
       if (change === "transport") owner.transportClosed = true;
       if (change === "abort") controller.abort();
       configSync.rememberOptions([], [selectOption("picker", "b", ["a", "b"])]);
-      await expect(write).rejects.toMatchObject({ reason: "unavailable" });
+      await expect(write).rejects.toMatchObject({
+        reason: "unavailable",
+        message: "The configuration confirmation no longer belongs to this session.",
+      });
       expect(state.reconciled).toEqual([]);
     },
   );
@@ -332,7 +350,10 @@ describe("AcpLiveConfigControl — validated writes", () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(connection.setSessionConfigOption).toHaveBeenCalledTimes(1);
     controller.abort();
-    await expect(write).rejects.toMatchObject({ reason: "unavailable" });
+    await expect(write).rejects.toMatchObject({
+      reason: "unavailable",
+      message: "The configuration confirmation no longer belongs to this session.",
+    });
     expect(state.reconciled).toEqual([]);
   });
 
@@ -408,7 +429,10 @@ describe("AcpLiveConfigControl — fencing", () => {
 
     await expect(
       control.setConfigOption("picker", "b", { signal: controller.signal }),
-    ).rejects.toMatchObject({ reason: "unavailable" });
+    ).rejects.toMatchObject({
+      reason: "unavailable",
+      message: "Configuration change cancelled before it was sent.",
+    });
     expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
   });
 
@@ -426,7 +450,10 @@ describe("AcpLiveConfigControl — fencing", () => {
     await vi.waitFor(() => expect(connection.setSessionConfigOption).toHaveBeenCalledOnce());
     controller.abort();
 
-    await expect(settled).rejects.toMatchObject({ reason: "unavailable" });
+    await expect(settled).rejects.toMatchObject({
+      reason: "unavailable",
+      message: "Configuration change cancelled while the write was in flight.",
+    });
     // The first outcome is unknown: a second mutation must be refused.
     await expect(control.setConfigOption("picker", "b")).rejects.toMatchObject({
       reason: "conflict",
@@ -477,7 +504,11 @@ describe("AcpLiveConfigControl — fencing", () => {
     owner.disposed = true;
     releaseEcho?.({ configOptions: [selectOption("picker", "b", ["a", "b", ""])] });
 
-    await expect(settled).rejects.toMatchObject({ reason: "unavailable" });
+    await expect(settled).rejects.toMatchObject({
+      reason: "unavailable",
+      message:
+        "The session changed during the configuration write; its confirmation was discarded.",
+    });
     expect(state.reconciled).toHaveLength(0);
     expect(control.getConfigOptions()[0]).toMatchObject({ currentValue: "a" });
   });
@@ -496,7 +527,11 @@ describe("AcpLiveConfigControl — fencing", () => {
     owner.transportClosed = true;
     releaseEcho?.({ configOptions: [selectOption("picker", "b", ["a", "b", ""])] });
 
-    await expect(settled).rejects.toMatchObject({ reason: "unavailable" });
+    await expect(settled).rejects.toMatchObject({
+      reason: "unavailable",
+      message:
+        "The session changed during the configuration write; its confirmation was discarded.",
+    });
     expect(state.reconciled).toHaveLength(0);
   });
 
@@ -517,7 +552,11 @@ describe("AcpLiveConfigControl — fencing", () => {
     connection.setSessionConfigOption.mockClear();
     releaseFirst?.({ configOptions: [selectOption("picker", "b", ["a", "b", ""])] });
 
-    await expect(stale).rejects.toMatchObject({ reason: "unavailable" });
+    await expect(stale).rejects.toMatchObject({
+      reason: "unavailable",
+      message:
+        "The session changed during the configuration write; its confirmation was discarded.",
+    });
     expect(state.reconciled).toHaveLength(0);
     expect(control.getConfigOptions()[0]).toMatchObject({ currentValue: "a" });
 
@@ -580,6 +619,7 @@ describe("AcpLiveConfigControl — normalizer lanes", () => {
     // Poracode-facing id; the raw list must never reach the cache.
     const rawOption = selectOption("picker", "RAW_A", ["RAW_A", "RAW_B"]);
     const connection = {
+      ...unstubbedConnectionMethods,
       setSessionConfigOption: vi
         .fn<(args: SetConfigOptionArgs) => Promise<SetConfigOptionReply>>()
         .mockImplementation(async (args: SetConfigOptionArgs) => ({
@@ -588,19 +628,11 @@ describe("AcpLiveConfigControl — normalizer lanes", () => {
           ],
         })),
     };
-    const configSync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      {},
-      (options) =>
-        options.map((option) => {
-          const raw = (option as { currentValue?: string }).currentValue;
-          return selectOption("picker", raw === "RAW_B" ? "norm-b" : "norm-a", [
-            "norm-a",
-            "norm-b",
-          ]);
-        }),
+    const configSync = new AcpSessionConfigSync(connection, undefined, undefined, {}, (options) =>
+      options.map((option) => {
+        const raw = (option as { currentValue?: string }).currentValue;
+        return selectOption("picker", raw === "RAW_B" ? "norm-b" : "norm-a", ["norm-a", "norm-b"]);
+      }),
     );
     configSync.rememberOptions([], [structuredClone(rawOption)]);
     const state = {
@@ -608,7 +640,7 @@ describe("AcpLiveConfigControl — normalizer lanes", () => {
       reconciled: [] as Array<ThreadConfig | undefined>,
     };
     const control = new AcpLiveConfigControl({
-      connection: connection as unknown as AcpClientConnection,
+      connection,
       configSync,
       configWrites: configSync.configWrites,
       getOwner: () => ({

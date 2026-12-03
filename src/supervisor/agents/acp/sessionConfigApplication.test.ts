@@ -211,9 +211,7 @@ describe("structured session configuration application", () => {
       "rapid",
     ]);
     expect(live.currentConfig).toMatchObject({ model: "model-a", effort: "high", fast: true });
-    const updates = listener.onUpdate.mock.calls.map(
-      ([update]) => update as { config?: ThreadConfig },
-    );
+    const updates = listener.onUpdate.calls.map(([update]) => update as { config?: ThreadConfig });
     expect(updates.filter((update) => update.config).at(-1)?.config).toMatchObject({
       fast: true,
       effort: "high",

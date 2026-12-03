@@ -1,60 +1,116 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   jsonCallEnvelopeSchema,
   omittedCallEnvelopeSchema,
   omittedResultSchema,
+  parseRemoteProcedureSuccessEnvelope,
   remoteProcedureCallEnvelopeSchema,
 } from "./resultCodec";
 import { gitStatusResultSchema, prStateSchema } from "../contracts";
 
-describe("omitted result codec", () => {
-  it("accepts undefined and rejects null or a value", () => {
+describe("omittedResultSchema", () => {
+  it("undefined", () => {
     expect(omittedResultSchema.safeParse(undefined).success).toBe(true);
+  });
+
+  it("null", () => {
     expect(omittedResultSchema.safeParse(null).success).toBe(false);
+  });
+
+  it("an object value", () => {
     expect(omittedResultSchema.safeParse({}).success).toBe(false);
   });
+});
 
-  it("serializes void /api/git/call envelopes by omitting result, never null", () => {
-    const envelope = remoteProcedureCallEnvelopeSchema(omittedResultSchema);
+describe("void result serialization", () => {
+  it("an undefined result", () => {
     expect(JSON.parse(JSON.stringify({ result: undefined }))).toEqual({});
-    expect(envelope.safeParse({}).success).toBe(true);
-    expect(envelope.safeParse({ result: undefined }).success).toBe(false);
-    expect(envelope.safeParse({ result: null }).success).toBe(false);
-    expect(envelope.safeParse({ future: true }).success).toBe(false);
+  });
+
+  it("a null result", () => {
     expect(JSON.stringify({ result: null })).toBe('{"result":null}');
   });
+});
 
-  it("parses json envelopes and rejects a void result:null envelope", () => {
-    const envelope = jsonCallEnvelopeSchema(gitStatusResultSchema);
-    const parsed = envelope.parse({
-      result: {
-        isRepo: true,
-        branch: "main",
-        tracking: "",
-        hasRemote: false,
-        remoteInfo: null,
-        ahead: 0,
-        behind: 0,
-        staged: [],
-        unstaged: [],
-        totalInsertions: 0,
-        totalDeletions: 0,
-      },
-    });
-    expect(parsed.result?.branch).toBe("main");
+describe("remoteProcedureCallEnvelopeSchema", () => {
+  it("an empty void envelope", () => {
+    expect(remoteProcedureCallEnvelopeSchema(omittedResultSchema).safeParse({}).success).toBe(true);
+  });
+
+  it("an explicit undefined void result", () => {
+    expect(
+      remoteProcedureCallEnvelopeSchema(omittedResultSchema).safeParse({ result: undefined })
+        .success,
+    ).toBe(false);
+  });
+
+  it("an explicit null void result", () => {
+    expect(
+      remoteProcedureCallEnvelopeSchema(omittedResultSchema).safeParse({ result: null }).success,
+    ).toBe(false);
+  });
+
+  it("an extra field in a void envelope", () => {
+    expect(
+      remoteProcedureCallEnvelopeSchema(omittedResultSchema).safeParse({ future: true }).success,
+    ).toBe(false);
+  });
+
+  it("a JSON envelope without a result", () => {
+    expect(remoteProcedureCallEnvelopeSchema(gitStatusResultSchema).safeParse({}).success).toBe(
+      false,
+    );
+  });
+
+  it("a null result for non-nullable Git status", () => {
+    expect(
+      remoteProcedureCallEnvelopeSchema(gitStatusResultSchema).safeParse({ result: null }).success,
+    ).toBe(false);
+  });
+});
+
+describe("jsonCallEnvelopeSchema", () => {
+  it("a Git status result", () => {
+    const result = {
+      isRepo: true,
+      branch: "main",
+      tracking: "",
+      hasRemote: false,
+      remoteInfo: null,
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      totalInsertions: 0,
+      totalDeletions: 0,
+    };
+    expect(jsonCallEnvelopeSchema(gitStatusResultSchema).parse({ result })).toEqual({ result });
+  });
+});
+
+describe("omittedCallEnvelopeSchema", () => {
+  it("an explicit null result", () => {
     expect(omittedCallEnvelopeSchema.safeParse({ result: null }).success).toBe(false);
+  });
+
+  it("an omitted result", () => {
     expect(omittedCallEnvelopeSchema.safeParse({}).success).toBe(true);
   });
+});
 
-  it("requires result for a json procedure and rejects null when the schema is non-nullable", () => {
-    const envelope = remoteProcedureCallEnvelopeSchema(gitStatusResultSchema);
-    expect(envelope.safeParse({}).success).toBe(false);
-    expect(envelope.safeParse({ result: null }).success).toBe(false);
+describe("prStateSchema", () => {
+  it("lowercase open", () => {
+    expect(prStateSchema.safeParse("open").success).toBe(true);
   });
 
-  it("rejects invalid enums and non-integers", () => {
-    expect(prStateSchema.safeParse("open").success).toBe(true);
+  it("uppercase OPEN", () => {
     expect(prStateSchema.safeParse("OPEN").success).toBe(false);
+  });
+});
+
+describe("gitStatusResultSchema", () => {
+  it("a fractional ahead count", () => {
     expect(
       gitStatusResultSchema.safeParse({
         isRepo: true,
@@ -70,5 +126,27 @@ describe("omitted result codec", () => {
         totalDeletions: 0,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("parseRemoteProcedureSuccessEnvelope", () => {
+  it("a JSON string result", () => {
+    expect(parseRemoteProcedureSuccessEnvelope(z.string(), { result: "ready" })).toEqual("ready");
+  });
+});
+
+describe("omitted result codec", () => {
+  it("parses the empty void call envelope to {}", () => {
+    expect(omittedCallEnvelopeSchema.parse({})).toEqual({});
+  });
+
+  it("returns undefined for a void procedure success envelope", () => {
+    expect(parseRemoteProcedureSuccessEnvelope(omittedResultSchema, {})).toBeUndefined();
+  });
+
+  it("rejects result:null on a void procedure success envelope", () => {
+    expect(() =>
+      parseRemoteProcedureSuccessEnvelope(omittedResultSchema, { result: null }),
+    ).toThrowError(/result/);
   });
 });

@@ -31,6 +31,8 @@ describe("isDirectLoopbackPeer", () => {
     // Unix-socket peers report no remote address; local by construction.
     expect(isDirectLoopbackPeer(request(""), [])).toBe(true);
     expect(isDirectLoopbackPeer(request("192.168.1.20"), [])).toBe(false);
+    // No reported address is never admitted either.
+    expect(isDirectLoopbackPeer(request(undefined), [])).toBe(false);
   });
 
   it("still admits a direct loopback dial when only other addresses are trusted proxies", () => {
@@ -96,6 +98,13 @@ describe("resolvedTrustedProxies", () => {
     expect(resolvedTrustedProxies({ trustedProxies: ["127.0.0.1"] })).toEqual(["127.0.0.1"]);
   });
 
+  // An explicit empty list means "trust nothing" — the environment must
+  // not silently re-arm proxy trust.
+  it("an explicit empty list still wins over the environment", () => {
+    vi.stubEnv("PORACODE_REMOTE_TRUSTED_PROXIES", "10.0.0.0/8");
+    expect(resolvedTrustedProxies({ trustedProxies: [] })).toEqual([]);
+  });
+
   it("falls back to PORACODE_REMOTE_TRUSTED_PROXIES when options are unset", () => {
     vi.stubEnv("PORACODE_REMOTE_TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/8");
     expect(resolvedTrustedProxies({})).toEqual(["127.0.0.1", "10.0.0.0/8"]);
@@ -148,5 +157,24 @@ describe("resolveRateLimitClient", () => {
 
   it("ignores forwarding claims from an untrusted socket", () => {
     expect(resolveRateLimitClient(proxied("203.0.113.9"), [])).toBe("127.0.0.1");
+  });
+
+  // The in-process relay adapter dials from loopback stamped with this
+  // process's hop secret; only that marker — never a client-set copy —
+  // unlocks forwarded-identity trust (V6 A.6).
+  it("trusts forwarded hops only behind this process's relay marker", () => {
+    const relayed = (marker: string) =>
+      ({
+        headers: {
+          "x-forwarded-for": "203.0.113.9",
+          [RELAY_LOOPBACK_HOP_HEADER]: marker,
+        },
+        socket: { remoteAddress: "127.0.0.1" },
+      }) as unknown as Parameters<typeof resolveRateLimitClient>[0];
+    // A same-length client-set copy passes the cheap length check and still
+    // must not unlock forwarded identity.
+    const forged = "x".repeat(relayLoopbackHopSecret().length);
+    expect(resolveRateLimitClient(relayed(forged), [])).toBe("127.0.0.1");
+    expect(resolveRateLimitClient(relayed(relayLoopbackHopSecret()), [])).toBe("203.0.113.9");
   });
 });

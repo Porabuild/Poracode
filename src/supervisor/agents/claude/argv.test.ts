@@ -58,25 +58,51 @@ describe("applyClaudeContextSuffix", () => {
       }
     },
   );
-  it("derives the suffix from contextSize for built-in models", () => {
+  it('applyClaudeContextSuffix maps "claude-opus-5", "1m"', () => {
     expect(applyClaudeContextSuffix("claude-opus-5", "1m")).toBe("claude-opus-5[1m]");
+  });
+
+  it('applyClaudeContextSuffix maps "claude-opus-4-8", "1m"', () => {
     expect(applyClaudeContextSuffix("claude-opus-4-8", "1m")).toBe("claude-opus-4-8[1m]");
+  });
+
+  it('applyClaudeContextSuffix maps "claude-opus-4-8", "200k"', () => {
     expect(applyClaudeContextSuffix("claude-opus-4-8", "200k")).toBe("claude-opus-4-8");
+  });
+
+  it('applyClaudeContextSuffix maps "claude-opus-4-8"', () => {
     expect(applyClaudeContextSuffix("claude-opus-4-8")).toBe("claude-opus-4-8");
   });
 
-  it("strips a stale suffix on built-in models so the chosen contextSize wins", () => {
-    expect(applyClaudeContextSuffix("claude-opus-4-8[1m]", "200k")).toBe("claude-opus-4-8");
-    expect(applyClaudeContextSuffix("claude-opus-4-8[1m]", "1m")).toBe("claude-opus-4-8[1m]");
+  describe("strips a stale suffix on built-in models so the chosen contextSize wins", () => {
+    it("string (19 chars), string (4 chars)", () => {
+      expect(applyClaudeContextSuffix("claude-opus-4-8[1m]", "200k")).toBe("claude-opus-4-8");
+    });
+
+    it("string (19 chars), string (2 chars)", () => {
+      expect(applyClaudeContextSuffix("claude-opus-4-8[1m]", "1m")).toBe("claude-opus-4-8[1m]");
+    });
   });
 
-  it("passes custom / external-provider model ids through verbatim", () => {
+  it('applyClaudeContextSuffix maps "glm-5.2[1m]", "200k"', () => {
     // z.ai's real model name carries the [1m] suffix (1M context). Stripping it
     // would send "glm-5.2", which z.ai does not resolve — so it must round-trip.
     expect(applyClaudeContextSuffix("glm-5.2[1m]", "200k")).toBe("glm-5.2[1m]");
+  });
+
+  it('applyClaudeContextSuffix maps "glm-5.2[1m]", "1m"', () => {
     expect(applyClaudeContextSuffix("glm-5.2[1m]", "1m")).toBe("glm-5.2[1m]");
+  });
+
+  it('applyClaudeContextSuffix maps "glm-5.2[1m]"', () => {
     expect(applyClaudeContextSuffix("glm-5.2[1m]")).toBe("glm-5.2[1m]");
+  });
+
+  it('applyClaudeContextSuffix maps "glm-4.5-air", "200k"', () => {
     expect(applyClaudeContextSuffix("glm-4.5-air", "200k")).toBe("glm-4.5-air");
+  });
+
+  it('applyClaudeContextSuffix maps "glm-5.2[1m]", "400k"', () => {
     expect(applyClaudeContextSuffix("glm-5.2[1m]", "400k")).toBe("glm-5.2[1m]");
   });
 
@@ -89,14 +115,21 @@ describe("applyClaudeContextSuffix", () => {
     expect(workflows).not.toContain("ultracode");
   });
 
-  it("keeps an explicit workflows off on a pre-toggle ultracode config", () => {
-    expect(claudeEffortAndUltracode({ effort: "ultracode", workflows: false })).toEqual({
-      effort: "xHigh",
-      ultracode: false,
-    });
-    expect(claudeEffortAndUltracode({ effort: "ultracode" })).toEqual({
-      effort: "xHigh",
-      ultracode: true,
+  describe("claudeEffortAndUltracode", () => {
+    describe("keeps an explicit workflows off on a pre-toggle ultracode config", () => {
+      it("workflows false", () => {
+        expect(claudeEffortAndUltracode({ effort: "ultracode", workflows: false })).toEqual({
+          effort: "xHigh",
+          ultracode: false,
+        });
+      });
+
+      it("without workflows", () => {
+        expect(claudeEffortAndUltracode({ effort: "ultracode" })).toEqual({
+          effort: "xHigh",
+          ultracode: true,
+        });
+      });
     });
   });
 

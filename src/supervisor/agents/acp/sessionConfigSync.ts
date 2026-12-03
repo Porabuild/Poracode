@@ -99,6 +99,21 @@ type ConfigOptionUpdateWaiter = {
 };
 
 /**
+ * The slice of `AcpClientConnection` this sync consumes: the two typed
+ * session setters plus the raw `request` escape hatch the pre-1.0
+ * `session/set_model` compat shim needs (see unstableModelCompat.ts).
+ * Parameter shapes come from the real port; results stay `unknown` — the
+ * mode ack is unused and `configOptions` replies are re-ingested through
+ * `rememberOptions`, so nothing here trusts the declared response shape.
+ */
+type AcpConfigSyncConnection = Parameters<typeof setUnstableSessionModel>[0] & {
+  setSessionMode(params: Parameters<AcpClientConnection["setSessionMode"]>[0]): Promise<unknown>;
+  setSessionConfigOption(
+    params: Parameters<AcpClientConnection["setSessionConfigOption"]>[0],
+  ): Promise<unknown>;
+};
+
+/**
  * Synchronizes Poracode thread configuration with one live ACP session.
  *
  * This object owns only the ACP-advertised configuration metadata needed to
@@ -137,7 +152,7 @@ export class AcpSessionConfigSync {
   readonly configWrites = new ConfigWriteLock();
 
   constructor(
-    private readonly connection: AcpClientConnection,
+    private readonly connection: AcpConfigSyncConnection,
     private readonly resolveMode: typeof resolveAcpMode = resolveAcpMode,
     private readonly resolveModelConfig: typeof resolveModelConfigValue = resolveModelConfigValue,
     private readonly behavior: AcpConfigSyncBehavior = {},

@@ -69,6 +69,25 @@ describe("proved persisted Codex add payload projection", () => {
       expect(project(invalid)).toBe(invalid);
     }
   });
+  it("requires proved args and result snapshots to agree before repairing", () => {
+    const value = payload(),
+      row = source().changes[0]!;
+    for (const args of [
+      null,
+      "started",
+      { changes: [] },
+      { changes: [{ path, kind: { type: "update" }, diff }] },
+      { changes: [row, row] },
+      { changes: [{ ...row, path: path + "-other" }] },
+      { changes: [{ ...row, diff: "other\n" }] },
+      { ...source(), elided: true },
+    ]) {
+      const invalid = { ...value, args };
+      expect(project(invalid)).toBe(invalid);
+    }
+    const { args: _args, ...resultOnly } = value;
+    expect((project(resultOnly) as typeof value).diffSummary.added).toBe(3);
+  });
   it("keeps unsupported/mixed/empty/elided/malformed shapes unchanged", () => {
     for (const value of [
       null,
@@ -86,6 +105,19 @@ describe("proved persisted Codex add payload projection", () => {
     const value = payload();
     expect(project(value, { streamsElided: true })).toBe(value);
     expect(project(value, { itemType: "tool_call" })).toBe(value);
+  });
+  it("declines payloads, sources and rows marked truncated, elided or omitted", () => {
+    const row = source().changes[0]!;
+    for (const value of [
+      { ...payload(), truncated: true },
+      { ...payload(), omitted: true },
+      { ...payload(), result: { ...source(), elided: true } },
+      { ...payload(), result: { ...source(), omitted: true } },
+      { ...payload(), result: { changes: [{ ...row, truncated: true }] } },
+      { ...payload(), result: { changes: [{ ...row, elided: true }] } },
+      { ...payload(), result: { changes: [{ ...row, omitted: true }] } },
+    ])
+      expect(project(value)).toBe(value);
   });
   it("declines before oversized arrays/source/path/stored JSON work and never repairs a partial subset", () => {
     const value = payload();

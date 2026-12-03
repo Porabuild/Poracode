@@ -1,13 +1,17 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   dbReadCompletedTurnPhase1,
   dbReadCompletedTurnPhase2,
   type MaterializedCompletedTurn,
 } from "./completedTurnPages";
 import { closeDatabase, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
   dbAppendThreadCompletedTurn,
@@ -44,13 +48,19 @@ function walk(cursors: Array<number | undefined>, limit: number): MaterializedCo
 
 describe.skipIf(!sqliteAvailable)("B4 bounded completed-turn pages", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-b4-turns-db-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",
@@ -70,12 +80,10 @@ describe.skipIf(!sqliteAvailable)("B4 bounded completed-turn pages", () => {
   });
 
   it("returns the newest window in idx order and an exclusive continuation window", () => {
-    dbReplaceThreadCompletedTurns(
-      "thread-1",
-      Array.from({ length: 25 }, (_, index) =>
-        turn(index, index % 2 === 0 ? null : `item-${index}`),
-      ),
+    const turns = Array.from({ length: 25 }, (_, index) =>
+      turn(index, index % 2 === 0 ? null : `item-${index}`),
     );
+    dbReplaceThreadCompletedTurns("thread-1", turns);
 
     const phase1 = dbReadCompletedTurnPhase1("thread-1", { limit: 10 });
     expect(phase1.rows.map((row) => row.idx)).toEqual([24, 23, 22, 21, 20, 19, 18, 17, 16, 15]);
@@ -85,10 +93,14 @@ describe.skipIf(!sqliteAvailable)("B4 bounded completed-turn pages", () => {
       "thread-1",
       phase1.rows.map((row) => row.idx),
     );
-    expect(materialized.map((row) => row.idx)).toEqual([24, 23, 22, 21, 20, 19, 18, 17, 16, 15]);
-    // Anchorless turns are preserved exactly.
-    expect(materialized.find((row) => row.idx === 24)?.anchorItemId).toBeNull();
-    expect(materialized.find((row) => row.idx === 23)?.anchorItemId).toBe("item-23");
+    // The materialized page equals the written turns, newest first; anchorless
+    // turns are preserved exactly.
+    expect(materialized).toEqual(
+      turns
+        .slice(15)
+        .reverse()
+        .map((record, offset) => ({ idx: 24 - offset, ...record })),
+    );
 
     const older = dbReadCompletedTurnPhase1("thread-1", { limit: 10, beforeIdx: 15 });
     expect(older.rows.map((row) => row.idx)).toEqual([14, 13, 12, 11, 10, 9, 8, 7, 6, 5]);
@@ -137,6 +149,19 @@ describe.skipIf(!sqliteAvailable)("B4 bounded completed-turn pages", () => {
     const past = dbReadCompletedTurnPhase1("thread-1", { limit: 10, beforeIdx: 0 });
     expect(past.rows).toEqual([]);
     expect(past.moreBeyondWindow).toBe(false);
+  });
+
+  it("rejects page queries outside the bounded contract", () => {
+    for (const limit of [0, -1, 501, 1.5, Number.NaN]) {
+      expect(() => dbReadCompletedTurnPhase1("thread-1", { limit })).toThrow(
+        "Completed-turn page limit must be an integer between 1 and 500.",
+      );
+    }
+    for (const beforeIdx of [-1, 0.5, Number.NaN]) {
+      expect(() => dbReadCompletedTurnPhase1("thread-1", { limit: 10, beforeIdx })).toThrow(
+        "Completed-turn cursor index must be a nonnegative integer.",
+      );
+    }
   });
 
   it("keeps continuation exact across a snapshot replace (idx renumbering)", () => {
@@ -298,5 +323,34 @@ describe.skipIf(!sqliteAvailable)("B4 bounded completed-turn pages", () => {
     }
     const huge = phase1.rows.find((row) => row.anchorItemId?.startsWith("界"))!;
     expect(huge.lowerBoundWireBytes).toBeGreaterThan(2_000_000);
+  });
+
+  it("scopes both phases to the requested thread", () => {
+    dbUpsertThread({ ...testThread(), id: "thread-2" }, 0);
+    dbUpsertThread({ ...testThread(), id: "thread-3" }, 0);
+    const thread1Turns = [turn(0, "t1-first"), turn(1, "t1-second")];
+    const thread2Turns = [turn(0, "t2-first"), turn(1, "t2-second"), turn(2, "t2-third")];
+    dbReplaceThreadCompletedTurns("thread-1", thread1Turns);
+    dbReplaceThreadCompletedTurns("thread-2", thread2Turns);
+
+    const thread1 = dbReadCompletedTurnPhase1("thread-1", { limit: 10 });
+    expect(thread1.rows.map((row) => row.idx)).toEqual([1, 0]);
+    expect(thread1.moreBeyondWindow).toBe(false);
+    expect(dbReadCompletedTurnPhase1("thread-2", { limit: 10 }).rows.map((row) => row.idx)).toEqual(
+      [2, 1, 0],
+    );
+
+    // idx is per-thread: thread-2's idx 2 has no committed row for thread-1 and
+    // is dropped, while idx 1 and 0 materialize thread-1's own turns in the
+    // requested order.
+    expect(dbReadCompletedTurnPhase2("thread-1", [2, 1, 0])).toEqual([
+      { idx: 1, ...thread1Turns[1]! },
+      { idx: 0, ...thread1Turns[0]! },
+    ]);
+    expect(dbReadCompletedTurnPhase2("thread-1", [99])).toEqual([]);
+    expect(dbReadCompletedTurnPhase1("thread-3", { limit: 10 })).toEqual({
+      rows: [],
+      moreBeyondWindow: false,
+    });
   });
 });

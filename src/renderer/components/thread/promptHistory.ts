@@ -1,8 +1,6 @@
 import type { CanonicalContentBlock, MessageItemPayload } from "@/shared/contracts";
-import {
-  getRuntimeItemPayload,
-  type RuntimeChatItem,
-} from "@/renderer/state/slices/runtimeEventSlice";
+import { getRuntimeItemPayload } from "@/shared/runtimeItemVisibility";
+import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeChatItem";
 
 export interface PromptHistoryEntry {
   /** Transcript item id of the newest prompt the entry stands for. */
@@ -27,7 +25,14 @@ export function threadPromptHistory(
     const item = itemsById[itemIds[index]!];
     if (!item || item.parentItemId) continue;
     const payload = getRuntimeItemPayload<MessageItemPayload>(item, "user_message");
-    if (!payload || payload.turnIndependent || payload.content.length === 0) continue;
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !Array.isArray(payload.content) ||
+      payload.turnIndependent ||
+      payload.content.length === 0
+    )
+      continue;
     const key = promptKey(payload.content);
     if (key === newerKey) continue;
     newerKey = key;

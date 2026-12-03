@@ -89,7 +89,9 @@ const h = vi.hoisted(() => {
       return [];
     }
 
-    publishSupervisorEvent() {}
+    publishSupervisorEvent(event?: unknown) {
+      h.publishedSupervisorEvents.push(event);
+    }
 
     issuePairingUrl() {
       this.issuePairingUrlCalls += 1;
@@ -127,6 +129,8 @@ const h = vi.hoisted(() => {
     pairingUpdates: [] as unknown[],
     tailscaleServeDisabled: 0,
     portForwardingBinds: [] as Array<{ bindHost: string; remoteAccessPort: number }>,
+    mdnsAdvertisements: [] as unknown[],
+    publishedSupervisorEvents: [] as unknown[],
     servers: [] as Array<
       InstanceType<typeof RemoteAccessServerFixture> & { disposed: boolean; started: boolean }
     >,
@@ -192,6 +196,15 @@ vi.mock("@/host/remote/tailscale", () => ({
     return h.tailscaleStatus ?? ({ state: "not-running" } as const);
   },
 }));
+vi.mock("@/host/remote/mdnsAdvertiser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/host/remote/mdnsAdvertiser")>()),
+  // The real advertiser owns a UDP/5353 multicast socket; the loopback
+  // guarantee only needs the decision plus a record of what was advertised.
+  createMdnsAdvertiser: (advertisement: unknown) => {
+    h.mdnsAdvertisements.push(advertisement);
+    return { start() {}, stop: async () => {} };
+  },
+}));
 vi.mock("@/host/remote/server/imagePreview", () => ({
   IMAGE_PREVIEW_MAX_ENTRIES: 512,
   IMAGE_PREVIEW_MAX_BYTES: 1024 * 1024,
@@ -217,6 +230,7 @@ const fixtures: Array<{ root: string; controller: DesktopRemoteAccessController 
 beforeEach(() => {
   vi.stubEnv("PORACODE_REMOTE_ACCESS_HOST", undefined);
   vi.stubEnv("PORACODE_REMOTE_BIND_MODE", undefined);
+  vi.stubEnv("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST", undefined);
   h.settings = { ...defaultSharedSettings };
   h.tailscaleStatus = undefined;
   h.tailscaleServePromise = undefined;
@@ -226,6 +240,8 @@ beforeEach(() => {
   h.pairingUpdates.length = 0;
   h.tailscaleServeDisabled = 0;
   h.portForwardingBinds.length = 0;
+  h.mdnsAdvertisements.length = 0;
+  h.publishedSupervisorEvents.length = 0;
   h.servers.length = 0;
   h.RemoteAccessServerFixture.nextId = 0;
   vi.spyOn(console, "log").mockImplementation(() => {});
@@ -321,6 +337,8 @@ describe("managed always-on loopback server", () => {
       host: "0.0.0.0",
       plaintextLanAcknowledged: true,
     });
+    // The enabled LAN listener advertises over mDNS for native discovery.
+    expect(h.mdnsAdvertisements).toHaveLength(1);
   });
 
   it("hands every rebuilt server the same durable watch and thread mutation services", async () => {
@@ -398,6 +416,8 @@ describe("managed always-on loopback server", () => {
     expect(controller.getPairingInfo().status).toBe("disabled");
     expect(controller.isUserEnabled()).toBe(false);
     expect(server.issuePairingUrlCalls).toBe(0);
+    // Reachable but never advertised: no mDNS record either.
+    expect(h.mdnsAdvertisements).toEqual([]);
   });
 
   it("publishes the local listener and managed bootstrap before Tailscale and preview warming finish", async () => {
@@ -482,7 +502,7 @@ describe("managed always-on loopback server", () => {
     expect(info.tailscaleHttpBaseUrl).toBe("https://fixture.test");
   });
 
-  it("keeps the configured custom URL as the fallback and skips Tailscale when the environment host overrides advertisement", async () => {
+  it("keeps the configured custom URL as the fallback when Tailscale is not running", async () => {
     h.settings.remoteAccessEnabled = true;
     h.settings.remoteAccessTailscaleHttps = true;
     h.settings.remoteAccessAdvertisedUrl = "https://custom.example";
@@ -496,16 +516,21 @@ describe("managed always-on loopback server", () => {
     await vi.waitFor(() =>
       expect(h.servers[0]?.options.isAdvertisedEndpointPending?.()).toBe(false),
     );
-    await controller.dispose();
+  });
 
+  it("skips Tailscale entirely when the environment host overrides advertisement", async () => {
+    h.settings.remoteAccessEnabled = true;
+    h.settings.remoteAccessTailscaleHttps = true;
     vi.stubEnv("PORACODE_REMOTE_ACCESS_ADVERTISED_HOST", "env-custom.example");
-    h.servers.length = 0;
-    const environmentController = await fixture();
-    await environmentController.startIfEnabled();
+    const controller = await fixture();
+    await controller.startIfEnabled();
     await vi.waitFor(() =>
       expect(h.servers[0]?.options.isAdvertisedEndpointPending?.()).toBe(false),
     );
-    expect(h.tailscaleProbeCalls).toBe(1);
+    const info = controller.getPairingInfo();
+    if (info.status !== "ready") throw new Error("Listener is not ready.");
+    expect(info.httpBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/u);
+    expect(h.tailscaleProbeCalls).toBe(0);
     expect(h.tailscaleServeCalls).toBe(0);
     expect(h.servers[0]?.publishedOrigins).toEqual([]);
   });
@@ -639,5 +664,86 @@ describe("managed always-on loopback server", () => {
       Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" }),
     );
     await expect(controller.startIfEnabled()).resolves.toBeUndefined();
+  });
+
+  it("rejects a malformed advertised URL without touching settings or the listener", async () => {
+    const controller = await fixture();
+    await controller.startIfEnabled();
+
+    await expect(controller.setAdvertisedUrl("not a url")).rejects.toThrow(
+      "Enter a valid URL, for example https://code.example.com.",
+    );
+
+    expect(h.settings.remoteAccessAdvertisedUrl).toBe("");
+    expect(h.servers).toHaveLength(1);
+    expect(h.servers[0]?.disposed).toBe(false);
+    expect(h.servers[0]?.options.host).toBe("127.0.0.1");
+  });
+
+  it("stores a custom advertised URL as its origin and republishes the listener on it", async () => {
+    h.settings.remoteAccessEnabled = true;
+    const controller = await fixture();
+    await controller.startIfEnabled();
+
+    const info = await controller.setAdvertisedUrl("https://code.example.com/");
+
+    expect(h.settings.remoteAccessAdvertisedUrl).toBe("https://code.example.com");
+    const running = h.servers.filter((server) => !server.disposed);
+    expect(running).toHaveLength(1);
+    expect(running[0]?.options.advertisedBaseUrl).toBe("https://code.example.com/");
+    if (info.status !== "ready") throw new Error("Custom listener is not ready.");
+    expect(info.httpBaseUrl).toBe("https://code.example.com/");
+  });
+
+  it("setAdvertisedUrl while disabled (today: replaces the loopback listener with a LAN bind)", async () => {
+    const controller = await fixture();
+    await controller.startIfEnabled();
+
+    await controller.setAdvertisedUrl("https://code.example.com");
+
+    const running = h.servers.filter((server) => !server.disposed);
+    expect(running).toHaveLength(1);
+    expect(running[0]?.options.host).toBe("0.0.0.0");
+    expect(controller.isUserEnabled()).toBe(true);
+    expect(controller.getPairingInfo().status).toBe("ready");
+    expect(h.settings.remoteAccessEnabled).toBe(false);
+  });
+
+  it("reports the probed Tailscale daemon state through getTailscaleStatus", async () => {
+    h.tailscaleStatus = {
+      state: "running",
+      dnsName: "fixture.tailnet.ts.net",
+      httpsAvailable: true,
+    };
+    const controller = await fixture();
+
+    await expect(controller.getTailscaleStatus()).resolves.toEqual({
+      enabled: false,
+      serveActive: false,
+      daemon: "running",
+      httpsAvailable: true,
+      dnsName: "fixture.tailnet.ts.net",
+      httpsUrl: "https://fixture.test",
+    });
+  });
+
+  it("withholds git summaries while only the loopback instance runs, then publishes them once enabled", async () => {
+    const controller = await fixture();
+    await controller.startIfEnabled();
+
+    controller.updateGitSummaries({});
+    expect(h.publishedSupervisorEvents).toEqual([]);
+
+    await controller.setEnabled(true);
+    controller.updateGitSummaries({});
+    expect(h.publishedSupervisorEvents).toEqual([{ type: "remote-git-summaries", summaries: {} }]);
+  });
+
+  it("returns no managed bootstrap once the controller is disposed", async () => {
+    const controller = await fixture();
+    await controller.startIfEnabled();
+    await controller.dispose();
+
+    await expect(controller.getManagedLoopbackBootstrap()).resolves.toBeNull();
   });
 });

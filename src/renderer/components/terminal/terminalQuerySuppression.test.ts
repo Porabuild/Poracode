@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import { afterEach, describe, expect, it } from "vitest";
 import { installQueryReplySuppression } from "./terminalQuerySuppression";

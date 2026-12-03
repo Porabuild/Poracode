@@ -1,7 +1,11 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TokenVaultDatabase, TOKEN_VAULT_OPERATION_TIMEOUT_MS } from "./tokenVaultDatabase";
-import { throwFromResult, webKitKeyRestoreError } from "./webKitResultFailure.testFixtures";
+import {
+  failVaultReads,
+  throwFromResult,
+  webKitKeyRestoreError,
+} from "./webKitResultFailure.testFixtures";
 
 const DATABASE_NAME = "lightcode-mobile-vault";
 let vault: TokenVaultDatabase;
@@ -265,6 +269,24 @@ describe("bounded token-vault database", () => {
     expect(await readValue("cryptoKey")).toEqual({ key: "cryptoKey", secret: "original" });
   });
 
+  it("rejects an insert whose stored record cannot be restored instead of overwriting it", async () => {
+    const restoreFailure = webKitKeyRestoreError();
+    const escaped: unknown[] = [];
+    await vault.request("readwrite", "write", (store) =>
+      store.put({ key: "cryptoKey", secret: "original" }),
+    );
+    const get = failVaultReads("cryptoKey", restoreFailure, escaped);
+    const result = vault.insertUnlessPresent({ key: "cryptoKey", value: "candidate" }, (stored) =>
+      Boolean((stored as { cryptoKey?: unknown } | undefined)?.cryptoKey),
+    );
+    await expect(result).rejects.toBe(restoreFailure);
+    expect(escaped).toEqual([]);
+    expect(invalidated).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    get.mockRestore();
+    expect(await readValue("cryptoKey")).toEqual({ key: "cryptoKey", secret: "original" });
+  });
+
   it("rejects a readonly transaction abort rather than returning a missing key", async () => {
     const result = vault.request("readonly", "read", (store) => {
       const request = store.get("cryptoKey");
@@ -283,5 +305,28 @@ describe("bounded token-vault database", () => {
     });
     await expect(result).rejects.toThrow("Unable to write the token vault.");
     await expect(readValue()).resolves.toBeUndefined();
+  });
+
+  it("does not commit a write superseded while the vault was still opening", async () => {
+    const native = await openNative();
+    await new Promise<void>((resolve, reject) => {
+      const transaction = native.transaction("entries", "readwrite");
+      transaction.objectStore("entries").put({ key: "value", secret: "original" });
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+    const open = vi.spyOn(indexedDB, "open");
+    let current = true;
+    const pending = vault.insertUnlessPresent(
+      { key: "value", value: "stale" },
+      () => false,
+      () => current,
+    );
+    current = false;
+    await expect(pending).rejects.toThrow("Unable to write the token vault.");
+    expect(await readValue()).toEqual({ key: "value", secret: "original" });
+    expect(invalidated).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });

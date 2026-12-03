@@ -48,13 +48,25 @@ describe("supervisorIpcMessagePolicy addressing and routing", () => {
     expect(isSupervisorReply({ kind: "bulk" })).toBe(false);
   });
 
-  it("derives a message type from type, then kind, then the primitive type", () => {
-    expect(messageType({ type: "thread-state" } as never)).toBe("thread-state");
-    expect(messageType({ kind: "supervisor-flow-control-capabilities" } as never)).toBe(
-      "supervisor-flow-control-capabilities",
-    );
-    expect(messageType({ other: true } as never)).toBe("unknown");
-    expect(messageType("raw" as never)).toBe("string");
+  describe("messageType", () => {
+    // derives a message type from type, then kind, then the primitive type.
+    it("a type field", () => {
+      expect(messageType({ type: "thread-state" } as never)).toBe("thread-state");
+    });
+
+    it("a kind field", () => {
+      expect(messageType({ kind: "supervisor-flow-control-capabilities" } as never)).toBe(
+        "supervisor-flow-control-capabilities",
+      );
+    });
+
+    it("an object without type or kind", () => {
+      expect(messageType({ other: true } as never)).toBe("unknown");
+    });
+
+    it("a primitive string", () => {
+      expect(messageType("raw" as never)).toBe("string");
+    });
   });
 
   it("routes replies, lifecycle, capabilities, and stop-path errors to the control lane", () => {

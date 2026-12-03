@@ -144,6 +144,7 @@ describe("browser client Home mirror", () => {
 
     const homeRowId = remoteProjectId("d1", HOME_PROJECT_ID);
     const byId = new Map(useAppStore.getState().projects.map((project) => [project.id, project]));
+    expect(byId.get(homeRowId)).toBeDefined();
     expect(byId.get(homeRowId)?.workspaceId).toBeUndefined();
     expect(useAppStore.getState().threads.map((thread) => thread.projectId)).toEqual([homeRowId]);
     expect(gitRefresh.refreshGitProject.mock.calls.map(([project]) => project.id)).toEqual([
@@ -160,7 +161,9 @@ describe("browser client Home mirror", () => {
     syncRemoteAppRows("d1", [home, repo], [homeChat]);
 
     const byId = new Map(useAppStore.getState().projects.map((project) => [project.id, project]));
-    expect(byId.get(remoteProjectId("d1", HOME_PROJECT_ID))?.workspaceId).toBeUndefined();
+    const homeRowId = remoteProjectId("d1", HOME_PROJECT_ID);
+    expect(byId.get(homeRowId)).toBeDefined();
+    expect(byId.get(homeRowId)?.workspaceId).toBeUndefined();
     expect(byId.get(remoteProjectId("d1", "p1"))?.workspaceId).toBe("w1");
     expect(useRemoteServersStore.getState().projectWorkspaceIds.d1).toEqual({ p1: "w1" });
   });

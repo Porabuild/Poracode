@@ -63,6 +63,7 @@ import type {
   RemoteSocketLike,
 } from "./remoteServers/types";
 import { useAgentStatusesStore } from "./agentStatusesStore";
+import { makeStatus } from "./agentStatusesStore.testFixtures";
 import { useAppStore } from "./appStore";
 import { useSharedSettings } from "./sharedSettingsStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -81,6 +82,7 @@ import {
 } from "@/renderer/state/projectSettings/projectSettingsLoader";
 import {
   bumpRemoteServerGeneration,
+  getRemoteServerEventSocketEntry,
   remoteServerResumeFence,
   remoteServerSnapshotEpoch,
   remoteServerSnapshotSeq,
@@ -582,8 +584,9 @@ describe("useRemoteServersStore", () => {
     // Pairing now opens a per-server event socket; fully reset process-local
     // connection state so sockets/timers/seq cursors don't bleed across tests.
     __resetRemoteServersStoreForTest();
+    useRemoteServersStore.getState().setClientFactory(factoryFor(makeClient()));
     useRemoteServersStore.getState().setSocketFactory(() => makeSocket());
-    useRemoteServersStore.setState({
+    const resetPersistence = useRemoteServersStore.setState({
       servers: [],
       runtime: {},
       hostUpdates: {},
@@ -610,20 +613,22 @@ describe("useRemoteServersStore", () => {
     resetRemoteHttpBridgeClientForTest();
     // Mirrors the app-level wiring (app.tsx installs this at mount).
     uninstallWorkspaceSync = installRemoteProjectWorkspaceSync();
-    await vi.waitFor(() => {
-      const persistedServers = JSON.parse(localStorage.getItem("poracode-remote-servers")!).state
-        .servers;
-      if (persistedServers.length !== 0)
-        throw new Error("Remote server reset is not persisted yet");
-    });
+    // Await the queued storage write before inspecting the persisted reset.
+    await resetPersistence;
+    const persistedServers = JSON.parse(localStorage.getItem("poracode-remote-servers")!).state
+      .servers;
+    if (persistedServers.length !== 0) throw new Error("Remote server reset is not persisted yet");
   });
 
   afterEach(() => {
     uninstallWorkspaceSync?.();
     uninstallWorkspaceSync = null;
     // A loaded window must not carry into the next case.
-    for (const threadId of ["rt-1", "rt-2"])
-      invalidateThreadRuntimeHydration(remoteThreadId("d1", threadId));
+    for (const threadId of ["rt-1", "rt-2"]) {
+      const id = remoteThreadId("d1", threadId);
+      invalidateThreadRuntimeHydration(id);
+      useAppStore.getState().clearThreadRuntimeEvents(id);
+    }
     vi.useRealTimers();
     resetClientRuntimeForTest();
     window.poracode = undefined as unknown as typeof window.poracode;
@@ -2253,11 +2258,11 @@ describe("useRemoteServersStore", () => {
 
     expect(useRemoteServersStore.getState().servers[0]?.label).toBe("Mac Studio");
     expect(useRemoteServersStore.getState().servers[0]?.remoteLabel).toBe("Server One");
-    await vi.waitFor(() => {
-      expect(
-        JSON.parse(localStorage.getItem("poracode-remote-servers")!).state.servers[0].label,
-      ).toBe("Mac Studio");
-    });
+    // The storage read waits for the rename's queued write to complete.
+    await useRemoteServersStore.persist.getOptions().storage!.getItem("poracode-remote-servers");
+    expect(
+      JSON.parse(localStorage.getItem("poracode-remote-servers")!).state.servers[0].label,
+    ).toBe("Mac Studio");
   });
 
   it("hydrates persisted servers before the initial reconnect pass", async () => {
@@ -2296,12 +2301,7 @@ describe("useRemoteServersStore", () => {
     "waits for saved refresh credentials before reconnecting a restored bearer %j",
     async (accessToken) => {
       const hydration = Promise.withResolvers<void>();
-      const hydrate = vi
-        .spyOn(refreshTokens, "hydrateRefreshTokens")
-        .mockImplementation(async () => {
-          await hydration.promise;
-          rememberRefreshToken("d1", "saved-refresh");
-        });
+      const hydrationEntered = Promise.withResolvers<void>();
       const snapshot = vi.fn<RemoteDesktopClient["snapshot"]>(async () => {
         expect(__peekRefreshTokenForTest("d1")).toBe("saved-refresh");
         return makeClient().snapshot();
@@ -2309,7 +2309,6 @@ describe("useRemoteServersStore", () => {
       useRemoteServersStore.getState().setClientFactory(factoryFor(makeClient({ snapshot })));
       // Flush earlier store writes before installing the released v2 document.
       await useRemoteServersStore.persist.rehydrate();
-      hydrate.mockClear();
       localStorage.setItem(
         "poracode-remote-servers",
         JSON.stringify({
@@ -2328,10 +2327,27 @@ describe("useRemoteServersStore", () => {
           },
         }),
       );
+      const hydrate = vi
+        .spyOn(refreshTokens, "hydrateRefreshTokens")
+        .mockImplementation(async () => {
+          hydrationEntered.resolve();
+          await hydration.promise;
+          rememberRefreshToken("d1", "saved-refresh");
+        });
       const rehydrating = useRemoteServersStore.persist.rehydrate();
+      let connecting: Promise<void> | undefined;
       try {
-        await vi.waitFor(() => expect(hydrate).toHaveBeenCalledOnce());
-        const connecting = useRemoteServersStore.getState().connectAll();
+        expect(
+          await Promise.race([
+            hydrationEntered.promise.then(() => true),
+            rehydrating.then(() => false),
+          ]),
+          "refresh token hydration must start before rehydration completes",
+        ).toBe(true);
+        expect(hydrate).toHaveBeenCalledOnce();
+        connecting = useRemoteServersStore.getState().connectAll();
+        // Keep a rejection observed until the test or cleanup awaits it.
+        void connecting.catch(() => {});
         expect(useRemoteServersStore.persist.hasHydrated()).toBe(false);
         expect(snapshot).not.toHaveBeenCalled();
         hydration.resolve();
@@ -2341,7 +2357,7 @@ describe("useRemoteServersStore", () => {
         expect(useRemoteServersStore.getState().runtime.d1?.status).toBe("online");
       } finally {
         hydration.resolve();
-        await rehydrating;
+        await Promise.allSettled([rehydrating, ...(connecting ? [connecting] : [])]);
         hydrate.mockRestore();
         __forgetRefreshTokenForTest(connectionRefreshSubject("d1"));
       }
@@ -2349,7 +2365,7 @@ describe("useRemoteServersStore", () => {
   );
 
   it("restores last-known remote projects when a persisted server is offline", async () => {
-    useRemoteServersStore.setState({
+    await useRemoteServersStore.setState({
       servers: [
         {
           desktopId: "d1",
@@ -2363,11 +2379,9 @@ describe("useRemoteServersStore", () => {
       projectWorkspaceIds: { d1: { p1: "workspace-1" } },
       projectNameOverrides: { d1: { p1: "Pinned Remote App" } },
     });
-    await vi.waitFor(() => {
-      expect(
-        JSON.parse(localStorage.getItem("poracode-remote-servers")!).state.lastKnownProjects.d1,
-      ).toEqual([proj]);
-    });
+    expect(
+      JSON.parse(localStorage.getItem("poracode-remote-servers")!).state.lastKnownProjects.d1,
+    ).toEqual([proj]);
     const persisted = localStorage.getItem("poracode-remote-servers")!;
 
     __resetRemoteServersStoreForTest();
@@ -2375,12 +2389,8 @@ describe("useRemoteServersStore", () => {
       projects: state.projects.filter((project) => project.remoteServerId !== "d1"),
       threads: state.threads.filter((thread) => thread.remoteServerId !== "d1"),
     }));
-    useRemoteServersStore.setState({ servers: [], runtime: {}, lastKnownProjects: {} });
-    await vi.waitFor(() => {
-      expect(JSON.parse(localStorage.getItem("poracode-remote-servers")!).state.servers).toEqual(
-        [],
-      );
-    });
+    await useRemoteServersStore.setState({ servers: [], runtime: {}, lastKnownProjects: {} });
+    expect(JSON.parse(localStorage.getItem("poracode-remote-servers")!).state.servers).toEqual([]);
     localStorage.setItem("poracode-remote-servers", persisted);
     await useRemoteServersStore.persist.rehydrate();
     expect(useRemoteServersStore.getState().projectWorkspaceIds).toEqual({
@@ -2458,20 +2468,25 @@ describe("useRemoteServersStore", () => {
       .pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
 
     const projectedId = remoteProjectId("d1", "p1");
-    expect(
-      useAppStore.getState().projects.find((project) => project.id === projectedId)?.workspaceId,
-    ).toBeUndefined();
+    const projected = useAppStore.getState().projects.find((project) => project.id === projectedId);
+    expect(projected).toBeDefined();
+    expect(projected?.workspaceId).toBeUndefined();
 
-    useAppStore.getState().setProjectWorkspace(projectedId, "local-workspace");
+    const write = vi.spyOn(useRemoteServersStore.persist.getOptions().storage!, "setItem");
+    try {
+      useAppStore.getState().setProjectWorkspace(projectedId, "local-workspace");
+      expect(write).toHaveBeenCalled();
+      await Promise.all(write.mock.results.map((result) => result.value));
+    } finally {
+      write.mockRestore();
+    }
     expect(useRemoteServersStore.getState().projectWorkspaceIds.d1?.p1).toBe("local-workspace");
     expect(projectCommand).not.toHaveBeenCalled();
-    await vi.waitFor(() => {
-      expect(JSON.parse(localStorage.getItem("poracode-remote-servers")!).state).toEqual(
-        expect.objectContaining({
-          projectWorkspaceIds: { d1: { p1: "local-workspace" } },
-        }),
-      );
-    });
+    expect(JSON.parse(localStorage.getItem("poracode-remote-servers")!).state).toEqual(
+      expect.objectContaining({
+        projectWorkspaceIds: { d1: { p1: "local-workspace" } },
+      }),
+    );
 
     __resetRemoteServersStoreForTest();
     useRemoteServersStore.setState({ runtime: {} });
@@ -2611,11 +2626,12 @@ describe("useRemoteServersStore", () => {
         .getState()
         .pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
 
-      expect(
-        useAppStore
-          .getState()
-          .projects.find((project) => project.id === remoteProjectId("d1", "p1"))?.workspaceId,
-      ).toBeUndefined();
+      const projectedId = remoteProjectId("d1", "p1");
+      const projected = useAppStore
+        .getState()
+        .projects.find((project) => project.id === projectedId);
+      expect(projected).toBeDefined();
+      expect(projected?.workspaceId).toBeUndefined();
       expect(useRemoteServersStore.getState().projectWorkspaceIds.d1?.p1).toBeUndefined();
       expect(projectCommand).not.toHaveBeenCalled();
     } finally {
@@ -2812,22 +2828,21 @@ describe("useRemoteServersStore", () => {
 
   it("does not inherit a workspace from ambiguous duplicate local project names", async () => {
     const previousProjects = useAppStore.getState().projects;
-    useAppStore.setState({
-      projects: [
-        {
-          ...proj,
-          id: "local-1",
-          location: { kind: "windows", path: "C:\\one" },
-          workspaceId: "w1",
-        },
-        {
-          ...proj,
-          id: "local-2",
-          location: { kind: "windows", path: "C:\\two" },
-          workspaceId: "w2",
-        },
-      ],
-    });
+    const localProjects: Project[] = [
+      {
+        ...proj,
+        id: "local-1",
+        location: { kind: "windows", path: "C:\\one" },
+        workspaceId: "w1",
+      },
+      {
+        ...proj,
+        id: "local-2",
+        location: { kind: "windows", path: "C:\\two" },
+        workspaceId: "w2",
+      },
+    ];
+    useAppStore.setState({ projects: localProjects });
     try {
       useRemoteServersStore
         .getState()
@@ -2836,11 +2851,12 @@ describe("useRemoteServersStore", () => {
         .getState()
         .pairServer({ endpoint: "192.168.1.9:38987", token: "a" });
 
-      expect(
-        useAppStore
-          .getState()
-          .projects.find((project) => project.id === remoteProjectId("d1", "p1"))?.workspaceId,
-      ).toBeUndefined();
+      const projects = useAppStore.getState().projects;
+      expect(projects).toHaveLength(3);
+      expect(projects).toEqual(expect.arrayContaining(localProjects));
+      const mirrored = projects.find((project) => project.id === remoteProjectId("d1", "p1"));
+      expect(mirrored).toBeDefined();
+      expect(mirrored?.workspaceId).toBeUndefined();
     } finally {
       useAppStore.setState({ projects: previousProjects });
     }
@@ -3163,7 +3179,7 @@ describe("useRemoteServersStore", () => {
 
     await useRemoteServersStore.getState().connectAll({ forceTransportReconnect: true });
     await vi.waitFor(() => expect(socketFactory).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(threadHistory).toHaveBeenCalledWith("rt-1"));
+    await vi.waitFor(() => expect(threadHistory).toHaveBeenCalledWith("rt-1"), { interval: 5 });
 
     expect(sockets[0]?.close).toHaveBeenCalledOnce();
     expect(sockets[1]).toBeDefined();
@@ -3314,7 +3330,7 @@ describe("useRemoteServersStore", () => {
     const reconnecting = useRemoteServersStore
       .getState()
       .connectAll({ forceTransportReconnect: true });
-    await vi.waitFor(() => expect(threadHistory).toHaveBeenCalledWith("rt-1"));
+    await vi.waitFor(() => expect(threadHistory).toHaveBeenCalledWith("rt-1"), { interval: 5 });
     const runtimeEvent = (seq: number) => ({
       data: JSON.stringify({
         type: "event",
@@ -4267,12 +4283,21 @@ describe("useRemoteServersStore", () => {
     });
 
     useRemoteServersStore.getState().closeRemoteThread();
-    lease.release();
-    await vi.waitFor(() =>
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      lease.release();
+      await vi.advanceTimersByTimeAsync(249);
+      expect(send).toHaveBeenLastCalledWith(
+        JSON.stringify({ type: "thread-item-interests", threadIds: ["rt-1"] }),
+      );
+      // The grace expiry schedules publication with a nested zero-delay timer.
+      await vi.advanceTimersByTimeAsync(2);
       expect(send).toHaveBeenLastCalledWith(
         JSON.stringify({ type: "thread-item-interests", threadIds: [] }),
-      ),
-    );
+      );
+    } finally {
+      vi.useRealTimers();
+    }
     expect(sockets[0]?.close).not.toHaveBeenCalled();
     expect(useRemoteServersStore.getState().openThread).toBeNull();
   });
@@ -4287,16 +4312,27 @@ describe("useRemoteServersStore", () => {
     useRemoteServersStore.getState().setClientFactory(factoryFor(makeClient({ threadHistory })));
     await pairIsolated(() => socket);
     const visible = retainRendererEventInterest("runtime", remoteThreadId("d1", "rt-1"));
-    await visible.ready;
-    send.mockClear();
+    try {
+      await visible.ready;
+      send.mockClear();
 
-    await expect(
-      useRemoteServersStore.getState().openRemoteThread("d1", "rt-2", { quiet: true }),
-    ).resolves.toBe(false);
+      await expect(
+        useRemoteServersStore.getState().openRemoteThread("d1", "rt-2", { quiet: true }),
+      ).resolves.toBe(false);
 
-    // Opens never touch the panes' interests.
-    expect(send).not.toHaveBeenCalled();
-    visible.release();
+      // Opens never touch the panes' interests.
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        visible.release();
+        // Advance past the 250ms release grace and the deferred publish it
+        // schedules: fake timers place that nested setTimeout(0) 1ms later.
+        await vi.advanceTimersByTimeAsync(300);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
   });
 
   it("does not restore a removed thread after a pending replacement fails", async () => {
@@ -5204,19 +5240,29 @@ describe("useRemoteServersStore", () => {
     // Both visible panes hold their interests on the one connection.
     const firstPane = retainRendererEventInterest("runtime", remoteThreadId("d1", "rt-1"));
     const secondPane = retainRendererEventInterest("runtime", remoteThreadId("d1", "rt-2"));
-    await Promise.all([firstPane.ready, secondPane.ready]);
-    const latestFrame = send.mock.calls
-      .map((call) => JSON.parse(call[0] as string) as { type: string; threadIds: string[] })
-      .filter((frame) => frame.type === "thread-item-interests")
-      .pop()?.threadIds;
-    const latest = latestFrame ?? connectInterests.at(-1) ?? [];
-    expect(new Set(latest)).toEqual(new Set(["rt-1", "rt-2"]));
-    // focus:false never steals focus and never depends on one global openThread
-    // for hydration: the view stays where the user put it.
-    expect(useAppStore.getState().view).toEqual({ kind: "home" });
-    firstPane.release();
-    secondPane.release();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    try {
+      await Promise.all([firstPane.ready, secondPane.ready]);
+      const latestFrame = send.mock.calls
+        .map((call) => JSON.parse(call[0] as string) as { type: string; threadIds: string[] })
+        .filter((frame) => frame.type === "thread-item-interests")
+        .pop()?.threadIds;
+      const latest = latestFrame ?? connectInterests.at(-1) ?? [];
+      expect(new Set(latest)).toEqual(new Set(["rt-1", "rt-2"]));
+      // focus:false never steals focus and never depends on one global openThread
+      // for hydration: the view stays where the user put it.
+      expect(useAppStore.getState().view).toEqual({ kind: "home" });
+    } finally {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        firstPane.release();
+        secondPane.release();
+        // Advance past the 250ms release grace and the deferred publish it
+        // schedules: fake timers place that nested setTimeout(0) 1ms later.
+        await vi.advanceTimersByTimeAsync(300);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
   });
 
   it("does not install openRemoteThread history after the server is removed mid-fetch", async () => {
@@ -5347,24 +5393,78 @@ describe("useRemoteServersStore", () => {
   });
 
   it("does not clobber local agent statuses when a remote agent-status event arrives", async () => {
-    const socket: RemoteSocketLike = { close: vi.fn<() => void>(), onmessage: null, onclose: null };
-    useRemoteServersStore.getState().setClientFactory(factoryFor(makeClient()));
+    useFakeConnectionTimers();
+    const socket = makeSocket({ readyState: 1 });
+    const remoteStatus = makeStatus({ kind: "remote-only", label: "Remote inventory" });
+    let remoteInventory: AgentStatus[] = [];
+    const agentStatuses: RemoteDesktopClient["agentStatuses"] = async () => ({
+      windows: remoteInventory,
+      wsl: [],
+      updatedAt: "now",
+    });
+    useRemoteServersStore.getState().setClientFactory(factoryFor(makeClient({ agentStatuses })));
     await pairIsolated(() => socket);
-    await useRemoteServersStore.getState().openRemoteThread("d1", "rt-1");
+    await expect(useRemoteServersStore.getState().openRemoteThread("d1", "rt-1")).resolves.toBe(
+      true,
+    );
+    expect(getRemoteServerEventSocketEntry("d1")?.socket).toBe(socket);
+    expect(useRemoteServersStore.getState().runtime.d1?.status).toBe("online");
+    expect(useRemoteServersStore.getState().runtime.d1?.agentStatuses?.windows).toEqual([]);
+    const onMessage = socket.onmessage;
+    if (!onMessage) throw new Error("The paired socket has no message listener");
     sync.dispatchRemoteSupervisorEvent.mockClear();
 
-    const before = useAgentStatusesStore.getState().agentStatuses;
-    socket.onmessage?.({
-      data: JSON.stringify({
-        type: "event",
-        seq: 2,
-        event: { type: "windows-agent-statuses", statuses: [{ id: "remote-agent" }] },
+    const { agentStatuses: previousNative, wslAgentStatuses: previousWsl } =
+      useAgentStatusesStore.getState();
+    const localNative = [makeStatus({ kind: "local-native", label: "Local native inventory" })];
+    const localWsl = [
+      makeStatus({
+        kind: "local-wsl",
+        label: "Local WSL inventory",
+        envKind: "wsl",
+        envDistro: "Ubuntu",
       }),
-    });
+    ];
+    const expectedNative = structuredClone(localNative);
+    const expectedWsl = structuredClone(localWsl);
+    useAgentStatusesStore.setState({ agentStatuses: localNative, wslAgentStatuses: localWsl });
+    remoteInventory = [remoteStatus];
+    const expectLocalInventory = () => {
+      const { agentStatuses: native, wslAgentStatuses: wsl } = useAgentStatusesStore.getState();
+      expect(native).toBe(localNative);
+      expect(wsl).toBe(localWsl);
+      expect(native).toEqual(expectedNative);
+      expect(wsl).toEqual(expectedWsl);
+    };
+    try {
+      expectLocalInventory();
+      let seq = remoteServerSnapshotSeq("d1");
+      for (const event of [
+        { type: "windows-agent-statuses", statuses: [remoteStatus] },
+        {
+          type: "wsl-agent-statuses",
+          statuses: [{ ...remoteStatus, envKind: "wsl", envDistro: "Debian" }],
+        },
+        { type: "agent-status-updated", status: remoteStatus },
+      ]) {
+        seq += 1;
+        onMessage({ data: JSON.stringify({ type: "event", seq, event }) });
+        expect(remoteServerSnapshotSeq("d1")).toBe(seq);
+        expect(sync.dispatchRemoteSupervisorEvent).not.toHaveBeenCalled();
+        expectLocalInventory();
+      }
 
-    // The desktop-global agent-status event is filtered out entirely.
-    expect(sync.dispatchRemoteSupervisorEvent).not.toHaveBeenCalled();
-    expect(useAgentStatusesStore.getState().agentStatuses).toBe(before);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(useRemoteServersStore.getState().runtime.d1?.agentStatuses?.windows).toEqual([
+        remoteStatus,
+      ]);
+      expectLocalInventory();
+    } finally {
+      useAgentStatusesStore.setState({
+        agentStatuses: previousNative,
+        wslAgentStatuses: previousWsl,
+      });
+    }
   });
 
   it("does not hydrate an unrelated thread's runtime batch but applies the open thread's", async () => {

@@ -311,13 +311,19 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
 
   it("rejects an out-of-range target port", async () => {
     const gateway = makeGateway({ bindHost: "127.0.0.1" });
-    await expect(gateway.startForward(0)).rejects.toThrow(RemoteHttpError);
-    await expect(gateway.startForward(70000)).rejects.toThrow(RemoteHttpError);
+    const portZero = gateway.startForward(0);
+    await expect(portZero).rejects.toThrow(RemoteHttpError);
+    await expect(portZero).rejects.toMatchObject({ code: "invalid_port", status: 400 });
+    const portTooLarge = gateway.startForward(70000);
+    await expect(portTooLarge).rejects.toThrow(RemoteHttpError);
+    await expect(portTooLarge).rejects.toMatchObject({ code: "invalid_port", status: 400 });
   });
 
   it("rejects forwarding onto the remote-access server's own port", async () => {
     const gateway = makeGateway({ bindHost: "127.0.0.1", remoteAccessPort: 38987 });
-    await expect(gateway.startForward(38987)).rejects.toMatchObject({ code: "invalid_port" });
+    const ownPort = gateway.startForward(38987);
+    await expect(ownPort).rejects.toThrow(RemoteHttpError);
+    await expect(ownPort).rejects.toMatchObject({ code: "invalid_port", status: 400 });
   });
 
   it("refuses a target port outside the forward allowlist even when nothing else forbids it", async () => {
@@ -325,8 +331,11 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     // The default allowlist is the curated dev-port list; an arbitrary port
     // (59999 is on no dev-server list) must be refused — the discovery list
     // and the creation gate share one allowlist (plan item 4.5).
-    await expect(gateway.startForward(59999)).rejects.toMatchObject({
+    const notForwardable = gateway.startForward(59999);
+    await expect(notForwardable).rejects.toThrow(RemoteHttpError);
+    await expect(notForwardable).rejects.toMatchObject({
       code: "port_not_forwardable",
+      status: 403,
     });
     // An explicit allowlist re-admits the port.
     const scoped = makeGateway({ bindHost: "127.0.0.1", forwardablePorts: [59999] });
@@ -343,8 +352,11 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     });
 
     await gateway.startForward(targetA);
-    await expect(gateway.startForward(targetB)).rejects.toMatchObject({
+    const overLimit = gateway.startForward(targetB);
+    await expect(overLimit).rejects.toThrow(RemoteHttpError);
+    await expect(overLimit).rejects.toMatchObject({
       code: "forward_limit_reached",
+      status: 429,
     });
   });
 
@@ -370,7 +382,14 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     await closed;
     expect(gateway.listForwards()).toEqual([]);
     // Tickets die with the gateway: minting afterwards is refused.
-    expect(() => gateway.mintConnectTicket(forward.id, "test-session")).toThrow(RemoteHttpError);
+    let mintError: unknown;
+    try {
+      gateway.mintConnectTicket(forward.id, "test-session");
+    } catch (error) {
+      mintError = error;
+    }
+    expect(mintError).toBeInstanceOf(RemoteHttpError);
+    expect(mintError).toMatchObject({ code: "forward_not_found", status: 404 });
   });
 
   it("rejects startForward and scanPorts once disposed", async () => {
@@ -378,10 +397,15 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     const gateway = makeGateway({ bindHost: "127.0.0.1", candidatePorts: [targetPort] });
     gateway.dispose();
 
-    await expect(gateway.startForward(targetPort)).rejects.toMatchObject({
+    const disposedStart = gateway.startForward(targetPort);
+    await expect(disposedStart).rejects.toThrow(RemoteHttpError);
+    await expect(disposedStart).rejects.toMatchObject({
       code: "gateway_disposed",
+      status: 503,
     });
-    await expect(gateway.scanPorts()).rejects.toMatchObject({ code: "gateway_disposed" });
+    const disposedScan = gateway.scanPorts();
+    await expect(disposedScan).rejects.toThrow(RemoteHttpError);
+    await expect(disposedScan).rejects.toMatchObject({ code: "gateway_disposed", status: 503 });
   });
 
   it("closes the listener when dispose() races a startForward that is mid-listen", async () => {
@@ -394,7 +418,8 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     const startPromise = gateway.startForward(targetPort);
     gateway.dispose();
 
-    await expect(startPromise).rejects.toMatchObject({ code: "gateway_disposed" });
+    await expect(startPromise).rejects.toThrow(RemoteHttpError);
+    await expect(startPromise).rejects.toMatchObject({ code: "gateway_disposed", status: 503 });
     expect(gateway.listForwards()).toEqual([]);
   });
 
@@ -436,7 +461,11 @@ describe("RemotePortForwardGateway.startForward / stopForward", () => {
     );
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
-    expect(rejected[0]!.reason).toMatchObject({ code: "forward_limit_reached" });
+    expect(rejected[0]!.reason).toBeInstanceOf(RemoteHttpError);
+    expect(rejected[0]!.reason).toMatchObject({
+      code: "forward_limit_reached",
+      status: 429,
+    });
     expect(gateway.listForwards()).toHaveLength(1);
   });
 });
@@ -579,8 +608,13 @@ describe("RemotePortForwardGateway connect authentication (plan item 4.5)", () =
 
   it("refuses to mint a connect ticket for an unknown forward", async () => {
     const gateway = makeGateway({ bindHost: "127.0.0.1" });
-    expect(() => gateway.mintConnectTicket("no-such-forward", "test-session")).toThrow(
-      RemoteHttpError,
-    );
+    let mintError: unknown;
+    try {
+      gateway.mintConnectTicket("no-such-forward", "test-session");
+    } catch (error) {
+      mintError = error;
+    }
+    expect(mintError).toBeInstanceOf(RemoteHttpError);
+    expect(mintError).toMatchObject({ code: "forward_not_found", status: 404 });
   });
 });

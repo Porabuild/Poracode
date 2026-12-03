@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { buildRemoteProtocolManifest, buildRemoteV3IrDocument } from "../generate";
 import { buildRemoteV3AuthorityInput, sourceHashOf } from "../hashes";
+import { compareUnicodeCodePoints } from "../unicodeOrder";
 import {
   assertNativeSchemaKeywordCoverage,
   assertNativeSemanticValidatorCoverage,
@@ -22,7 +23,14 @@ import {
   collectNativeSchemaRoots,
   resolveLocalSchemaReferences,
 } from "./schemaGraph";
-import type { JsonSchema, NativeBindingIr, NativeBindingOutput } from "./types";
+import * as schemaGraphModule from "./schemaGraph";
+import type {
+  JsonSchema,
+  NativeBindingIr,
+  NativeBindingOutput,
+  NativeSchemaGraph,
+  NativeSchemaRoot,
+} from "./types";
 import { parseNativeBindingIr, supportedPortableSemanticValidatorIds } from "./validate";
 import { zodToJsonSchema } from "../jsonSchema";
 import { emitSwiftBindings } from "./emitSwift";
@@ -31,8 +39,13 @@ const here = dirname(fileURLToPath(import.meta.url));
 const generatedDirectory = join(here, "../../../../../protocol/remote/v3/generated/native");
 
 type AuthorityInput = { readonly ir: Record<string, unknown>; readonly manifest: unknown };
+type AuthorityArtifacts = {
+  readonly output: NativeBindingOutput;
+  readonly graph: NativeSchemaGraph;
+  readonly roots: readonly NativeSchemaRoot[];
+};
 let authorityInput: AuthorityInput | undefined;
-let authoritativeOutput: NativeBindingOutput | undefined;
+let authorityArtifacts: AuthorityArtifacts | undefined;
 
 function input(): AuthorityInput {
   return (authorityInput ??= {
@@ -41,11 +54,56 @@ function input(): AuthorityInput {
   });
 }
 
-// The determinism test still emits twice more. Assertions about the same
-// unmodified authority can inspect its first immutable output.
+// Share the generated source between assertions against the same authority.
 function outputForAuthority(): NativeBindingOutput {
+  return (authorityArtifacts ??= buildAuthorityArtifacts()).output;
+}
+
+function authoritativeGraph(): NativeSchemaGraph {
+  return (authorityArtifacts ??= buildAuthorityArtifacts()).graph;
+}
+
+function authoritativeRoots(): readonly NativeSchemaRoot[] {
+  return (authorityArtifacts ??= buildAuthorityArtifacts()).roots;
+}
+
+function buildAuthorityArtifacts(): AuthorityArtifacts {
   const { ir, manifest } = input();
-  return (authoritativeOutput ??= buildNativeBindingOutput(ir, manifest));
+  const realBuildGraph = schemaGraphModule.buildNativeSchemaGraph;
+  let interceptedCalls = 0;
+  let snapshot: NativeSchemaGraph | undefined;
+  let rootsSnapshot: readonly NativeSchemaRoot[] | undefined;
+  const spy = vi.spyOn(schemaGraphModule, "buildNativeSchemaGraph").mockImplementation((roots) => {
+    interceptedCalls += 1;
+    if (roots.length === 622) rootsSnapshot = structuredClone([...roots]);
+    const graph = realBuildGraph(roots);
+    if (roots.length === 622) snapshot = structuredClone(graph);
+    return graph;
+  });
+  try {
+    const inputsBeforeBuild = structuredClone({ ir, manifest });
+    const output = buildNativeBindingOutput(ir, manifest);
+    expect(ir, "native binding generation mutated its input IR").toStrictEqual(
+      inputsBeforeBuild.ir,
+    );
+    expect(manifest, "native binding generation mutated its input manifest").toStrictEqual(
+      inputsBeforeBuild.manifest,
+    );
+    if (interceptedCalls !== 1 || snapshot === undefined || rootsSnapshot === undefined) {
+      throw new Error(
+        `authoritative build must construct exactly one 622-root schema graph (saw ${interceptedCalls} builds)`,
+      );
+    }
+    return { output, graph: snapshot, roots: rootsSnapshot };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+let parsedIr: NativeBindingIr | undefined;
+function parsedAuthority(): NativeBindingIr {
+  const { ir, manifest } = input();
+  return (parsedIr ??= parseNativeBindingIr(ir, manifest));
 }
 
 function resign(ir: Record<string, unknown>, manifest: unknown): void {
@@ -57,91 +115,22 @@ function resign(ir: Record<string, unknown>, manifest: unknown): void {
 
 describe("remote v3 native binding generator", () => {
   it(
-    "produces byte-identical runs with authoritative hashes and counts",
+    "reproduces the committed native source tree and authority metadata",
     { timeout: 120_000 },
     () => {
-      const { ir, manifest } = input();
+      // The full-output determinism assertion (files and in-memory manifest)
+      // moved to the main generator suite, which captures both native builds
+      // from buildRemoteV3GeneratedFiles; this case keeps the first output.
       const first = outputForAuthority();
-      const second = buildNativeBindingOutput(ir, manifest);
-      expect(first).toEqual(second);
+      const { outputHash } = JSON.parse(
+        readFileSync(join(generatedDirectory, "native-bindings.json"), "utf8"),
+      ) as Pick<NativeBindingOutput["manifest"], "outputHash">;
       expect(first.manifest).toMatchObject({
         formatVersion: 5,
         protocolVersion: 15,
         bindingFormatVersion: 2,
         generatorVersion: 7,
-        // Optional readonly workspace-grant fields change generated bindings
-        // without advertising mutation support or changing wire versions.
-        // Selection-binding integration: protocol 13 adds the strict
-        // selection/binding schemas to the wire and moves the authoritative
-        // hashes with them. The canonical schedule/PR-watch selection config
-        // and the seven persisted AI-utility selections move the IR source
-        // hash again. The seven additive media routes then regenerate
-        // both authority hashes and all native mirrors from the combined source.
-        // Master adds optional profile/theme/import fields; v2 adds the capability-gated
-        // flat reorder command. Host-scoped usage adds two procedures and four roots.
-        // Regenerate native authority from all combined schemas.
-        // Optional context-reload facts also add one generated Swift chunk.
-        // Optional core PR state preserves the previous details-only result shape.
-        // Background task timing, progress and Stop add two structural types.
-        // Optional question-answer metadata adds three structural types and two Swift chunks.
-        // The additive prompt-rail history route adds one route, its response root and
-        // their native mirrors; native adoption stays planned in native-parity.json.
-        // Source-host reviews add one route, twenty-four procedures, and their native mirrors;
-        // device workspaces add fourteen routes; saved-message search and fork instructions add roots;
-        // review labels, reviewers, reactions, drafts and commit diffs add nine procedures;
-        // the optional review-thread diff side adds one field; optional async reply source IDs
-        // preserve wire versions; the optional `deferBodies` history query parameter adds one
-        // structural type (its literal).
-        // Optional response-only quota ring IDs add two structural types.
-        // Optional sessionId on the token-exchange result moves the source hash only.
-        // Optional crew favorites/usage and model recency move only the source hash.
-        // The optional `ready.epoch` and the eventEpoch/lastSeenEpoch handshake
-        // parameters move both hashes without changing counts or wire versions.
-        // The optional shell snapshotEpoch moves the source hash only.
-        // The optional open-string runtime error `reason` moves the source hash only.
-        // The optional cut-off marker adds one structural union; older peers omit it.
-        // Host-owned Hex voice transcription adds one typed procedure and schema roots.
-        // The optional mediaFileRequest `disposition` attachment literal moves the source hash.
-        // Background PR polling adds one read procedure and its typed status result.
-        // Additive background-task category/command display metadata adds one
-        // structural enum and moves the source hash without changing wire versions.
-        // Host agent management adds four desktop procedures and their request/result roots;
-        // registry listing is an operate-scoped long mutation because it can install/update agents.
-        // The additive remote-forge-activity broadcast event moves both authority
-        // hashes and grows only the replayable-event count.
-        // Link metadata adds one read procedure, two roots and structural types.
-        // Thread transfer adds two operate-scoped routes (command and raw upload)
-        // with their request, query and result roots and structural types.
-        // Optional agent-statuses `detecting` moves only the source hash.
-        // Worktree creation adds an optional checkout-pool diagnostic and a longer client deadline.
-        // Remote agent management exposes ACP install/remove/auth/logout/account resolution.
-        // Optional period activity snapshots (`recent`) on ProfileCoreStats and ProfileTokenStats
-        // add five structural types and move only the source hash while keeping older hosts valid.
-        // Hex completion waiting adds two structural types and one Swift shard.
-        // The additive device-create-duo route and optional foldable fields
-        // regenerate both authority hashes and the native mirrors.
-        // The additive device-adopt-session route (renderer adoption of an
-        // agent-opened lease) does the same.
-        // Memory sync and catalog management are additive operator routes.
-        // Optional environment settings and MCP OAuth completion add six structural types.
-        // Guarded Notes saves add revision metadata and typed save outcomes.
-        // Batched worktree source-branch reads add one read procedure and its request/result roots.
-        // Additive optional cost-history fields (`cacheSavingsUsd`, `categoryCostUsd`,
-        // `dayProviders`, `dayModels`) add three structural types while keeping older peers valid.
-        // Remote agent settings allowlists 10 additive desktop procedures (config defaults,
-        // native MCP/hook setup, agent plugins, credentials, model providers) with 4 semantic validators.
-        // Remote agent profile management adds agent-profiles-read and agent-profiles-command.
-        // Agent-plugin packages gained additive optional latestVersion/updating fields.
-        // Protocol 15 adds the model_switch item type and the optional
-        // previousTurnModel/model start+payload fields; both authority hashes
-        // move and the native mirrors re-chunk.
-        // Bulk thread removal adds the remove-threads command schema and
-        // bulkThreadRemoval capability, moving the source hash and adding three
-        // structural types while re-chunking Swift into one fewer shard.
-        // Optional UsageWindow.breakdown adds one structural type and moves the source hash.
-        // Additive optional subagent viewerId/leaseMs fields keep older peers
-        // valid but move the source hash.
-        // Read-only news line preferences add optional settings fields.
+        outputHash,
         sourceHash: "sha256:6f50d877932513398e6593729906bd53a7df341c22750484060c234612596292",
         manifestHash: "sha256:d497d2d7a7342cb2f7d21370f6abb514ec08f9024ffa152546cbb2b4da7735c2",
         counts: {
@@ -178,7 +167,6 @@ describe("remote v3 native binding generator", () => {
   });
 
   it("preserves escaped Swift enum member names, wire values and collision suffixes", () => {
-    const { ir, manifest } = input();
     const graph = buildNativeSchemaGraph([
       {
         id: "synthetic.enum-identifiers",
@@ -187,7 +175,7 @@ describe("remote v3 native binding generator", () => {
         transport: "test",
       },
     ]);
-    const output = emitSwiftBindings(parseNativeBindingIr(ir, manifest), graph);
+    const output = emitSwiftBindings(parsedAuthority(), graph);
     const models = Object.entries(output).filter(([path]) => path.startsWith("Models_"));
     expect(models).toHaveLength(1);
     expect(models[0]?.[1]).toContain(
@@ -378,27 +366,31 @@ describe("remote v3 native binding generator", () => {
 
   it("covers every transport descriptor and permits only portable semantic validators", () => {
     const { ir, manifest } = input();
-    const parsed = parseNativeBindingIr(ir, manifest);
+    const parsed = parsedAuthority();
     const output = outputForAuthority().files;
     const swiftMetadata = Object.entries(output)
       .filter(([path]) => path.startsWith("swift/Metadata"))
       .map(([, contents]) => contents)
       .join("\n");
-    for (const route of parsed.routes) {
-      expect(swiftMetadata).toContain(`id: ${JSON.stringify(route.id)}`);
-      expect(swiftMetadata).toContain(`bodyKind: ${JSON.stringify(route.request.bodyKind)}`);
-      expect(swiftMetadata).toContain(`responseKind: ${JSON.stringify(route.response.wireKind)}`);
-    }
-    for (const procedure of parsed.procedures) {
-      expect(swiftMetadata).toContain(`name: ${JSON.stringify(procedure.name)}`);
-    }
+    const routes = [
+      ...swiftMetadata.matchAll(
+        /^\s*\.init\(id: "([^"]+)", [^\n]*bodyKind: "([^"]+)", responseKind: "([^"]+)"/gm,
+      ),
+    ].map(([, id, bodyKind, responseKind]) => [id, bodyKind, responseKind]);
+    expect(routes).toEqual(
+      parsed.routes.map(({ id, request, response }) => [id, request.bodyKind, response.wireKind]),
+    );
+    const procedures = [...swiftMetadata.matchAll(/^\s*\.init\(name: "([^"]+)"/gm)].map(
+      ([, name]) => name,
+    );
+    expect(procedures).toEqual(parsed.procedures.map(({ name }) => name));
     expect(parsed.semanticValidatorIds).toEqual(supportedPortableSemanticValidatorIds());
     expect(JSON.stringify(ir)).not.toContain("zod.custom-refine");
 
     const invalid = structuredClone(ir);
-    const routes = invalid.routes as Array<{ request: { jsonSchema?: JsonSchema } }>;
+    const invalidRoutes = invalid.routes as Array<{ request: { jsonSchema?: JsonSchema } }>;
     (
-      routes.find((route) => route.request.jsonSchema)!.request.jsonSchema as Record<
+      invalidRoutes.find((route) => route.request.jsonSchema)!.request.jsonSchema as Record<
         string,
         unknown
       >
@@ -422,31 +414,47 @@ describe("remote v3 native binding generator", () => {
     "emits a stable executable codec API for every authoritative root",
     { timeout: 120_000 },
     () => {
-      const { ir, manifest } = input();
-      const parsed = parseNativeBindingIr(ir, manifest);
-      const graph = buildNativeSchemaGraph(collectNativeSchemaRoots(parsed));
+      const parsed = parsedAuthority();
+      const roots = collectNativeSchemaRoots(parsed);
+      const authoritativeIds = roots.map(({ id }) => id).sort();
+      expect(authoritativeIds).toHaveLength(622);
+      expect(
+        authoritativeIds.filter((id) =>
+          /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id),
+        ),
+      ).toEqual([
+        "procedure.getProviderUsage.request",
+        "procedure.getProviderUsage.result",
+        "procedure.refreshProviderUsage.request",
+        "procedure.refreshProviderUsage.result",
+      ]);
+      const graph = authoritativeGraph();
+      expect(authoritativeRoots()).toEqual(roots);
       const output = outputForAuthority().files;
+      const byRootId = (left: { id: string }, right: { id: string }) =>
+        compareUnicodeCodePoints(left.id, right.id);
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
         expect(adapters).toHaveLength(622);
-        expect(
-          adapters
-            .map((adapter) => adapter.id)
-            .filter((id) => /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id)),
-        ).toEqual([
-          "procedure.getProviderUsage.request",
-          "procedure.getProviderUsage.result",
-          "procedure.refreshProviderUsage.request",
-          "procedure.refreshProviderUsage.result",
-        ]);
         const source = Object.entries(output)
           .filter(([path]) => path.startsWith(`${language}/RootCodecs`))
           .map(([, contents]) => contents)
           .join("\n");
-        for (const adapter of adapters) {
-          expect(source).toContain(adapter.memberName);
-          expect(source).toContain(JSON.stringify(adapter.id));
-        }
+        const declarations =
+          language === "swift"
+            ? /^\s*static let (\w+): RemoteRootCodec[^\n]* = \.init\(id: "([^"]+)"/gm
+            : /^val RemoteRootCodecs\.(\w+): RemoteRootCodec[^\n]*\n\s*get\(\) = RemoteRootCodec\("([^"]+)"/gm;
+        const emitted = Array.from(source.matchAll(declarations), ([, memberName, id]) => ({
+          memberName: memberName!,
+          id: id!,
+        }));
+        const emittedIds = emitted.map(({ id }) => id).sort();
+        expect(emittedIds).toEqual(authoritativeIds);
+        const memberNames = emitted.map(({ memberName }) => memberName);
+        expect(new Set(memberNames).size).toBe(memberNames.length);
+        expect([...emitted].sort(byRootId)).toEqual(
+          adapters.map(({ memberName, id }) => ({ memberName, id })).sort(byRootId),
+        );
       }
     },
   );
@@ -521,13 +529,42 @@ describe("remote v3 native binding generator", () => {
     { timeout: 45_000 },
     () => {
       const { ir, manifest } = input();
-      const invalid = structuredClone(ir);
-      const route = (invalid.routes as Array<{ request: { jsonSchema?: JsonSchema } }>).find(
-        ({ request }) => request.jsonSchema,
-      )!;
-      route.request.jsonSchema = {
-        type: "object",
-        properties: { huge: { type: "string", default: "x".repeat(40_000) } },
+      const invalid = {
+        ...ir,
+        inventory: {
+          routes: 1,
+          procedures: 0,
+          voidProcedureResults: 0,
+          jsonProcedureResults: 0,
+          webSocketClientMessages: 0,
+          webSocketServerMessages: 0,
+        },
+        routes: [
+          {
+            id: "oversized",
+            method: "POST",
+            path: "/oversized",
+            auth: "bearer",
+            scopes: [],
+            request: {
+              bodyKind: "json",
+              jsonSchema: {
+                type: "object",
+                properties: { huge: { type: "string", default: "x".repeat(40_000) } },
+              },
+            },
+            response: { wireKind: "empty", status: 204 },
+          },
+        ],
+        procedures: [],
+        semanticValidatorIds: [],
+        webSocket: {
+          clientMessages: [],
+          serverMessages: [],
+          clientSchema: { type: "object" },
+          serverSchema: { type: "object" },
+          queryCodecs: [],
+        },
       };
       resign(invalid, manifest);
       expect(() => buildNativeBindingOutput(invalid, manifest)).toThrow(/character line/);

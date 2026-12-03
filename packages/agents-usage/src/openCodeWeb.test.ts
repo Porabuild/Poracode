@@ -33,8 +33,11 @@ describe("openCodeRequestCookie", () => {
     );
   });
 
-  it("returns undefined when no auth cookie is present", () => {
+  it("no auth cookie among header pairs", () => {
     expect(openCodeRequestCookie("theme=dark; ga=123")).toBeUndefined();
+  });
+
+  it("undefined header", () => {
     expect(openCodeRequestCookie(undefined)).toBeUndefined();
   });
 });
@@ -80,13 +83,19 @@ describe("isOpenCodeSessionLive", () => {
 });
 
 describe("looksLikeOpenCodeSubscription", () => {
-  it("requires rollingUsage + usagePercent and rejects signed-out pages", () => {
+  it("rollingUsage with usagePercent", () => {
     expect(
       looksLikeOpenCodeSubscription(
         `rollingUsage:$R[1]={status:"ok",usagePercent:42},weeklyUsage:{usagePercent:1}`,
       ),
     ).toBe(true);
+  });
+
+  it("signed-out login page", () => {
     expect(looksLikeOpenCodeSubscription(`please <a href="/auth/authorize">login</a>`)).toBe(false);
+  });
+
+  it("usagePercent without rollingUsage", () => {
     expect(looksLikeOpenCodeSubscription(`{monthlyUsage:{usagePercent:1}}`)).toBe(false);
   });
 });

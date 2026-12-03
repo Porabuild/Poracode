@@ -111,13 +111,59 @@ function agentStatuses(
   });
 }
 
+type ScheduleThreadPortHandlers = Partial<
+  Pick<ScheduleRunCoordinatorDeps, "startThread" | "sendThreadInput" | "interruptThread">
+>;
+
+/**
+ * Records supervisor thread transport payloads and answers with the configured
+ * reply handler, a one-shot `nextStart`/`nextInput`, or the default resolution.
+ */
+class FakeScheduleThreadPort implements Pick<
+  ScheduleRunCoordinatorDeps,
+  "startThread" | "sendThreadInput" | "interruptThread"
+> {
+  readonly starts: Parameters<ScheduleRunCoordinatorDeps["startThread"]>[0][] = [];
+  readonly inputs: Parameters<NonNullable<ScheduleRunCoordinatorDeps["sendThreadInput"]>>[0][] = [];
+  readonly interrupts: Parameters<NonNullable<ScheduleRunCoordinatorDeps["interruptThread"]>>[0][] =
+    [];
+  nextStart: ScheduleRunCoordinatorDeps["startThread"] | null = null;
+  nextInput: NonNullable<ScheduleRunCoordinatorDeps["sendThreadInput"]> | null = null;
+
+  constructor(private readonly handlers: ScheduleThreadPortHandlers) {}
+
+  readonly startThread: ScheduleRunCoordinatorDeps["startThread"] = (payload) => {
+    this.starts.push(payload);
+    const once = this.nextStart;
+    this.nextStart = null;
+    if (once) return once(payload);
+    return this.handlers.startThread?.(payload) ?? Promise.resolve(undefined);
+  };
+
+  readonly sendThreadInput: NonNullable<ScheduleRunCoordinatorDeps["sendThreadInput"]> = (
+    payload,
+  ) => {
+    this.inputs.push(payload);
+    const once = this.nextInput;
+    this.nextInput = null;
+    if (once) return once(payload);
+    return this.handlers.sendThreadInput?.(payload) ?? Promise.resolve();
+  };
+
+  readonly interruptThread: NonNullable<ScheduleRunCoordinatorDeps["interruptThread"]> = (
+    threadId,
+  ) => {
+    this.interrupts.push(threadId);
+    return this.handlers.interruptThread?.(threadId) ?? Promise.resolve();
+  };
+}
+
 interface Harness {
   coordinator: ScheduleRunCoordinator;
   threads: Map<string, Thread>;
   runs: Map<string, ScheduledTaskRun>;
   sent: RemoteThreadCommand[];
-  startThread: ReturnType<typeof vi.fn>;
-  sendThreadInput: ReturnType<typeof vi.fn>;
+  threadPort: FakeScheduleThreadPort;
   runtimeItems: Map<string, PersistedRuntimeItem[]>;
 }
 
@@ -128,13 +174,9 @@ function makeHarness(overrides: Partial<ScheduleRunCoordinatorDeps> = {}): Harne
   const runtimeItems = new Map<string, PersistedRuntimeItem[]>();
   const ids = ["thread-1", "run-1"];
   let idx = 0;
-  const startThread = vi.fn<() => Promise<unknown>>().mockResolvedValue(undefined);
-  const sendThreadInput = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const threadPort = new FakeScheduleThreadPort(overrides);
 
   const deps: ScheduleRunCoordinatorDeps = {
-    startThread,
-    sendThreadInput,
-    interruptThread: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     getAgentStatuses: async () => agentStatuses(),
     admitScheduleExecution: () => {},
     getThreadRuntimeItemCursor: (id) => (runtimeItems.get(id)?.length ?? 0) - 1,
@@ -176,6 +218,9 @@ function makeHarness(overrides: Partial<ScheduleRunCoordinatorDeps> = {}): Harne
     newId: () => ids[idx++] ?? `id-${idx}`,
     getSharedSettings: () => defaultSharedSettings,
     ...overrides,
+    startThread: threadPort.startThread,
+    sendThreadInput: threadPort.sendThreadInput,
+    interruptThread: threadPort.interruptThread,
   };
 
   return {
@@ -183,8 +228,7 @@ function makeHarness(overrides: Partial<ScheduleRunCoordinatorDeps> = {}): Harne
     threads,
     runs,
     sent,
-    startThread,
-    sendThreadInput,
+    threadPort,
     runtimeItems,
   };
 }
@@ -216,7 +260,7 @@ describe("ScheduleRunCoordinator", () => {
   it("cancels a pending capability lookup before thread creation and joins the lookup", async () => {
     const lookup = Promise.withResolvers<AgentStatusesResponse>();
     const entered = Promise.withResolvers<void>();
-    const { coordinator, threads, runs, sent, startThread } = makeHarness({
+    const { coordinator, threads, runs, sent, threadPort } = makeHarness({
       getAgentStatuses: () => {
         entered.resolve();
         return lookup.promise;
@@ -236,7 +280,7 @@ describe("ScheduleRunCoordinator", () => {
     expect(threads.size).toBe(0);
     expect(runs.size).toBe(0);
     expect(sent).toEqual([]);
-    expect(startThread).not.toHaveBeenCalled();
+    expect(threadPort.starts).toEqual([]);
   });
 
   it.each(["success", "failure"])(
@@ -244,10 +288,10 @@ describe("ScheduleRunCoordinator", () => {
     async (outcome) => {
       const launch = Promise.withResolvers<unknown>();
       const entered = Promise.withResolvers<void>();
-      const start = vi.fn<ScheduleRunCoordinatorDeps["startThread"]>(() => {
+      const start: ScheduleRunCoordinatorDeps["startThread"] = () => {
         entered.resolve();
         return launch.promise;
-      });
+      };
       const { coordinator, threads, runs, sent } = makeHarness({ startThread: start });
       const completion = coordinator.runScheduleAsThread(task);
       void completion.catch(() => undefined);
@@ -273,10 +317,10 @@ describe("ScheduleRunCoordinator", () => {
 
   it("interrupts a running task without waiting for its whole turn and rejects new launches", async () => {
     const ensureHomeProject = vi.fn<() => Project>(() => HOME_PROJECT);
-    const { coordinator, runs, startThread } = makeHarness({ ensureHomeProject });
+    const { coordinator, runs, threadPort } = makeHarness({ ensureHomeProject });
     const completion = coordinator.runScheduleAsThread(task);
     void completion.catch(() => undefined);
-    await vi.waitFor(() => expect(startThread).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(threadPort.starts).toHaveLength(1));
     await coordinator.dispose();
     await expect(completion).rejects.toThrow("shutting down");
     expect(runs.get("run-1")?.status).toBe("interrupted");
@@ -285,7 +329,7 @@ describe("ScheduleRunCoordinator", () => {
   });
 
   it("creates a real GUI thread, records a running run, then settles succeeded", async () => {
-    const { coordinator, threads, runs, sent, startThread } = makeHarness();
+    const { coordinator, threads, runs, sent, threadPort } = makeHarness();
 
     const settled = coordinator.runScheduleAsThread(task);
     await flush();
@@ -313,7 +357,7 @@ describe("ScheduleRunCoordinator", () => {
       status: "running",
       completedAt: null,
     });
-    expect(startThread).toHaveBeenCalledWith(
+    expect(threadPort.starts).toContainEqual(
       expect.objectContaining({
         threadId: "thread-1",
         presentationMode: "gui",
@@ -324,7 +368,7 @@ describe("ScheduleRunCoordinator", () => {
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
 
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
     expect(runs.get("run-1")).toMatchObject({ status: "succeeded", summary: null });
     expect(runs.get("run-1")?.completedAt).not.toBeNull();
   });
@@ -352,13 +396,13 @@ describe("ScheduleRunCoordinator", () => {
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "finished"));
 
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
     expect(runs.get("run-1")?.status).toBe("succeeded");
   });
 
   it("rolls back the fresh thread row and fails the run when startThread throws", async () => {
     const { coordinator, threads, runs, sent } = makeHarness({
-      startThread: vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error("supervisor down")),
+      startThread: () => Promise.reject(new Error("supervisor down")),
     });
 
     await expect(coordinator.runScheduleAsThread(task)).resolves.toMatchObject({
@@ -381,14 +425,14 @@ describe("ScheduleRunCoordinator", () => {
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("announces the rollback after deleting the fresh row when the launch fails", async () => {
     const publishThreadsChanged = vi.fn<(threadIds: readonly string[]) => void>();
     const { coordinator } = makeHarness({
       publishThreadsChanged,
-      startThread: vi.fn<() => Promise<unknown>>().mockRejectedValue(new Error("supervisor down")),
+      startThread: () => Promise.reject(new Error("supervisor down")),
     });
 
     await expect(coordinator.runScheduleAsThread(task)).resolves.toMatchObject({
@@ -410,24 +454,24 @@ describe("ScheduleRunCoordinator", () => {
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
     expect(runs.get("run-1")?.status).toBe("succeeded");
   });
 
   it("creates the thread in the task's project and uses its location to start", async () => {
-    const { coordinator, threads, startThread } = makeHarness();
+    const { coordinator, threads, threadPort } = makeHarness();
 
     const settled = coordinator.runScheduleAsThread({ ...task, projectId: WORK_PROJECT.id });
     await flush();
 
     expect(threads.get("thread-1")?.projectId).toBe(WORK_PROJECT.id);
-    expect(startThread).toHaveBeenCalledWith(
+    expect(threadPort.starts).toContainEqual(
       expect.objectContaining({ projectLocation: WORK_PROJECT.location }),
     );
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("resolves global and project MCP settings for scheduled launches", async () => {
@@ -447,7 +491,7 @@ describe("ScheduleRunCoordinator", () => {
       transport: { ...globalServer.transport, command: "project-memory" },
     };
     const project = { ...WORK_PROJECT, mcpServers: [projectServer] };
-    const { coordinator, startThread } = makeHarness({
+    const { coordinator, threadPort } = makeHarness({
       getProject: (projectId) => (projectId === project.id ? project : null),
       getSharedSettings: () => ({
         ...defaultSharedSettings,
@@ -459,7 +503,7 @@ describe("ScheduleRunCoordinator", () => {
     const settled = coordinator.runScheduleAsThread({ ...task, projectId: project.id });
     await flush();
 
-    expect(startThread).toHaveBeenCalledWith(
+    expect(threadPort.starts).toContainEqual(
       expect.objectContaining({
         mcpServers: [projectServer],
         disabledBuiltInMcpServerIds: ["browser"],
@@ -468,11 +512,11 @@ describe("ScheduleRunCoordinator", () => {
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("launches scheduled runs with the provider's most-permissive policy", async () => {
-    const { coordinator, threads, sent, startThread } = makeHarness();
+    const { coordinator, threads, sent, threadPort } = makeHarness();
     const settled = coordinator.runScheduleAsThread(task);
     await flush();
 
@@ -482,18 +526,18 @@ describe("ScheduleRunCoordinator", () => {
       approvalPolicy: "never",
       sandboxMode: "danger-full-access",
     };
-    expect(startThread).toHaveBeenCalledWith(expect.objectContaining({ config: expectedConfig }));
+    expect(threadPort.starts).toContainEqual(expect.objectContaining({ config: expectedConfig }));
     // The unrestricted config is also what gets persisted and mirrored.
     expect(threads.get("thread-1")?.config).toEqual(expectedConfig);
     expect(sent[0]).toMatchObject({ kind: "start", config: expectedConfig });
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("falls back to the declared bypass posture when no options are advertised", async () => {
-    const { coordinator, startThread } = makeHarness({
+    const { coordinator, threadPort } = makeHarness({
       getAgentStatuses: async () =>
         agentStatuses({
           approvalPolicies: [],
@@ -504,7 +548,7 @@ describe("ScheduleRunCoordinator", () => {
     const settled = coordinator.runScheduleAsThread(task);
     await flush();
 
-    expect(startThread).toHaveBeenCalledWith(
+    expect(threadPort.starts).toContainEqual(
       expect.objectContaining({
         config: { model: "claude-fable-5", effort: "high", approvalPolicy: "bypassPermissions" },
       }),
@@ -512,11 +556,11 @@ describe("ScheduleRunCoordinator", () => {
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("keeps provider defaults when the capability lookup fails", async () => {
-    const { coordinator, startThread } = makeHarness({
+    const { coordinator, threadPort } = makeHarness({
       getAgentStatuses: async () => {
         throw new Error("supervisor busy");
       },
@@ -524,13 +568,13 @@ describe("ScheduleRunCoordinator", () => {
     const settled = coordinator.runScheduleAsThread(task);
     await flush();
 
-    expect(startThread).toHaveBeenCalledWith(
+    expect(threadPort.starts).toContainEqual(
       expect.objectContaining({ config: { model: "claude-fable-5", effort: "high" } }),
     );
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("fails the run when the task's project no longer exists", async () => {
@@ -601,7 +645,7 @@ describe("ScheduleRunCoordinator", () => {
   });
 
   it("runs a heartbeat in an idle conversation and excludes its prior items", async () => {
-    const { coordinator, threads, runtimeItems, sendThreadInput } = makeHarness();
+    const { coordinator, threads, runtimeItems, threadPort } = makeHarness();
     threads.set("target-thread", targetThread());
     runtimeItems.set("target-thread", [
       {
@@ -613,7 +657,7 @@ describe("ScheduleRunCoordinator", () => {
     ]);
     const settled = coordinator.runScheduleAsThread(heartbeatTask());
     await flush();
-    expect(sendThreadInput).toHaveBeenCalledWith(
+    expect(threadPort.inputs).toContainEqual(
       expect.objectContaining({ threadId: "target-thread", prompt: task.prompt }),
     );
     runtimeItems.get("target-thread")!.push({
@@ -628,12 +672,13 @@ describe("ScheduleRunCoordinator", () => {
 
     await expect(settled).resolves.toMatchObject({
       status: "succeeded",
+      error: null,
       summary: "Fresh result",
     });
   });
 
   it("resumes a persisted heartbeat session before sending its turn", async () => {
-    const { coordinator, threads, sendThreadInput, startThread } = makeHarness();
+    const { coordinator, threads, threadPort } = makeHarness();
     threads.set(
       "target-thread",
       targetThread({
@@ -644,28 +689,27 @@ describe("ScheduleRunCoordinator", () => {
         },
       }),
     );
-    sendThreadInput.mockRejectedValueOnce(
-      new ThreadSessionAbsenceRefusalError("Unknown thread session: target-thread"),
-    );
+    threadPort.nextInput = () =>
+      Promise.reject(new ThreadSessionAbsenceRefusalError("Unknown thread session: target-thread"));
     const settled = coordinator.runScheduleAsThread(heartbeatTask());
     await flush();
 
-    expect(startThread).toHaveBeenCalledWith(
+    expect(threadPort.starts).toContainEqual(
       expect.objectContaining({
         threadId: "target-thread",
         prompt: "",
         sessionRef: expect.objectContaining({ providerSessionId: "provider-session" }),
       }),
     );
-    expect(sendThreadInput).toHaveBeenCalledTimes(2);
+    expect(threadPort.inputs).toHaveLength(2);
 
     coordinator.observeSupervisorEvent(threadState("target-thread", "working"));
     coordinator.observeSupervisorEvent(threadState("target-thread", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("does not resume a target archived while a missing-session request awaits", async () => {
-    const { coordinator, threads, sendThreadInput, startThread } = makeHarness();
+    const { coordinator, threads, threadPort } = makeHarness();
     threads.set(
       "target-thread",
       targetThread({
@@ -674,7 +718,7 @@ describe("ScheduleRunCoordinator", () => {
       }),
     );
     const sending = Promise.withResolvers<void>();
-    sendThreadInput.mockReturnValueOnce(sending.promise);
+    threadPort.nextInput = () => sending.promise;
     const settled = coordinator.runScheduleAsThread(heartbeatTask());
     await flush();
     threads.set("target-thread", { ...threads.get("target-thread")!, archived: true });
@@ -683,15 +727,15 @@ describe("ScheduleRunCoordinator", () => {
       status: "failed",
       error: "The heartbeat conversation is archived.",
     });
-    expect(startThread).not.toHaveBeenCalled();
-    expect(sendThreadInput).toHaveBeenCalledTimes(1);
+    expect(threadPort.starts).toEqual([]);
+    expect(threadPort.inputs).toHaveLength(1);
   });
 
   it.each(["archive", "worktree", "project"] as const)(
     "refuses heartbeat input when %s changes while resuming",
     async (change) => {
       let project = WORK_PROJECT;
-      const { coordinator, threads, sendThreadInput, startThread } = makeHarness({
+      const { coordinator, threads, threadPort } = makeHarness({
         getProject: () => project,
       });
       const heartbeat = { ...heartbeatTask(), projectId: WORK_PROJECT.id };
@@ -703,14 +747,13 @@ describe("ScheduleRunCoordinator", () => {
           sessionRef: { providerSessionId: "session", discoveredAt: "2026-07-10T00:00:00.000Z" },
         }),
       );
-      sendThreadInput.mockRejectedValueOnce(
-        new ThreadSessionAbsenceRefusalError("Missing session"),
-      );
+      threadPort.nextInput = () =>
+        Promise.reject(new ThreadSessionAbsenceRefusalError("Missing session"));
       const resuming = Promise.withResolvers<unknown>();
-      startThread.mockReturnValueOnce(resuming.promise);
+      threadPort.nextStart = () => resuming.promise;
       const settled = coordinator.runScheduleAsThread(heartbeat);
       await flush();
-      expect(startThread).toHaveBeenCalledTimes(1);
+      expect(threadPort.starts).toHaveLength(1);
       if (change === "project")
         project = { ...WORK_PROJECT, location: { kind: "windows", path: "C:/moved" } };
       else
@@ -720,30 +763,30 @@ describe("ScheduleRunCoordinator", () => {
         });
       resuming.resolve(undefined);
       await expect(settled).resolves.toMatchObject({ status: "failed" });
-      expect(sendThreadInput).toHaveBeenCalledTimes(1);
+      expect(threadPort.inputs).toHaveLength(1);
     },
   );
 
   it("rejects a heartbeat target that is already working", async () => {
-    const { coordinator, threads, sendThreadInput } = makeHarness();
+    const { coordinator, threads, threadPort } = makeHarness();
     threads.set("target-thread", targetThread({ status: "working" }));
 
     await expect(coordinator.runScheduleAsThread(heartbeatTask())).resolves.toMatchObject({
       status: "failed",
       error: "The heartbeat conversation is currently busy.",
     });
-    expect(sendThreadInput).not.toHaveBeenCalled();
+    expect(threadPort.inputs).toEqual([]);
   });
 
   it("rejects an archived heartbeat target", async () => {
-    const { coordinator, threads, sendThreadInput } = makeHarness();
+    const { coordinator, threads, threadPort } = makeHarness();
     threads.set("target-thread", targetThread({ archived: true }));
 
     await expect(coordinator.runScheduleAsThread(heartbeatTask())).resolves.toMatchObject({
       status: "failed",
       error: "The heartbeat conversation is archived.",
     });
-    expect(sendThreadInput).not.toHaveBeenCalled();
+    expect(threadPort.inputs).toEqual([]);
   });
 
   it("keeps an approval pause cancellable and records the eventual result", async () => {
@@ -769,6 +812,7 @@ describe("ScheduleRunCoordinator", () => {
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
     await expect(settled).resolves.toMatchObject({
       status: "succeeded",
+      error: null,
       summary: "Approved and completed.",
     });
   });
@@ -885,7 +929,7 @@ describe("ScheduleRunCoordinator", () => {
     const admit = vi.fn<ScheduleRunCoordinatorDeps["admitScheduleExecution"]>(() => {
       order.push("admit");
     });
-    const { coordinator, startThread } = makeHarness({
+    const { coordinator, threadPort } = makeHarness({
       ensureHomeProject,
       getAgentStatuses,
       upsertThread,
@@ -903,17 +947,17 @@ describe("ScheduleRunCoordinator", () => {
       "admit",
       "upsertThread",
     ]);
-    expect(startThread).toHaveBeenCalledOnce();
+    expect(threadPort.starts).toHaveLength(1);
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("refuses a missing authoritative task before any effect", async () => {
     const ensureHomeProject = vi.fn<() => Project>(() => HOME_PROJECT);
     const getAgentStatuses = vi.fn<ScheduleRunCoordinatorDeps["getAgentStatuses"]>();
-    const { coordinator, threads, runs, sent, startThread } = makeHarness({
+    const { coordinator, threads, runs, sent, threadPort } = makeHarness({
       ensureHomeProject,
       getAgentStatuses,
       admitScheduleExecution: () => {
@@ -928,13 +972,13 @@ describe("ScheduleRunCoordinator", () => {
     expect(threads.size).toBe(0);
     expect(runs.size).toBe(0);
     expect(sent).toEqual([]);
-    expect(startThread).not.toHaveBeenCalled();
+    expect(threadPort.starts).toEqual([]);
   });
 
   it("refuses stale authoritative data after the permission lookup, before persisting", async () => {
     const ensureHomeProject = vi.fn<() => Project>(() => HOME_PROJECT);
     let admits = 0;
-    const { coordinator, threads, runs, sent, startThread } = makeHarness({
+    const { coordinator, threads, runs, sent, threadPort } = makeHarness({
       ensureHomeProject,
       admitScheduleExecution: () => {
         admits += 1;
@@ -951,7 +995,7 @@ describe("ScheduleRunCoordinator", () => {
     expect(threads.size).toBe(0);
     expect(runs.size).toBe(0);
     expect(sent).toEqual([]);
-    expect(startThread).not.toHaveBeenCalled();
+    expect(threadPort.starts).toEqual([]);
   });
 
   it("carries empty, false, and bound controls through the thread config exactly", async () => {
@@ -995,7 +1039,7 @@ describe("ScheduleRunCoordinator", () => {
 
     coordinator.observeSupervisorEvent(threadState("thread-1", "working"));
     coordinator.observeSupervisorEvent(threadState("thread-1", "idle"));
-    await expect(settled).resolves.toMatchObject({ status: "succeeded" });
+    await expect(settled).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 });
 
@@ -1011,10 +1055,10 @@ describe("scheduled turn ownership regressions", () => {
     });
     capabilities.resolve(agentStatuses());
     await flush();
-    expect(h.sendThreadInput).toHaveBeenCalledTimes(1);
+    expect(h.threadPort.inputs).toHaveLength(1);
     h.coordinator.observeSupervisorEvent(threadState("target-thread", "working"));
     h.coordinator.observeSupervisorEvent(threadState("target-thread", "idle"));
-    await expect(first).resolves.toMatchObject({ status: "succeeded" });
+    await expect(first).resolves.toMatchObject({ status: "succeeded", error: null });
   });
 
   it("settles an already-aborted preparation without launching", async () => {
@@ -1030,15 +1074,14 @@ describe("scheduled turn ownership regressions", () => {
         iteration: 1,
       }),
     ).resolves.toMatchObject({ status: "cancelled" });
-    expect(h.startThread).not.toHaveBeenCalled();
+    expect(h.threadPort.starts).toEqual([]);
     expect(h.threads.size).toBe(0);
     await expect(h.coordinator.dispose()).resolves.toBeUndefined();
   });
 
   it("does not interrupt a newer user turn while collecting a completed result", async () => {
     const evidence = Promise.withResolvers<PersistedRuntimeItem[]>();
-    const interruptThread = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
-    const h = makeHarness({ interruptThread, getThreadRuntimeItemsAfter: () => evidence.promise });
+    const h = makeHarness({ getThreadRuntimeItemsAfter: () => evidence.promise });
     h.threads.set("target-thread", targetThread());
     const settled = h.coordinator.runScheduleAsThread(heartbeatTask());
     await flush();
@@ -1047,7 +1090,7 @@ describe("scheduled turn ownership regressions", () => {
     h.coordinator.observeSupervisorEvent(threadState("target-thread", "idle"));
     h.coordinator.observeSupervisorEvent(threadState("target-thread", "working"));
     expect(h.coordinator.cancelRun(runId)).toBe(true);
-    expect(interruptThread).not.toHaveBeenCalled();
+    expect(h.threadPort.interrupts).toEqual([]);
     evidence.resolve([]);
     await expect(settled).resolves.toMatchObject({ status: "cancelled" });
   });

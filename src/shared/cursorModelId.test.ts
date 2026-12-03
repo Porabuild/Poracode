@@ -70,7 +70,7 @@ describe("parseCursorModelId", () => {
     expect(result.baseId).toBe("gpt-4o");
   });
 
-  it("parses ACP bracket parameters into separate controls", () => {
+  it("parses gpt-5.5 with context, reasoning, and fast bracket parameters", () => {
     expect(parseCursorModelId("gpt-5.5[context=272k,reasoning=medium,fast=false]")).toEqual({
       baseId: "gpt-5.5",
       effort: "medium",
@@ -78,6 +78,9 @@ describe("parseCursorModelId", () => {
       fast: false,
       thinking: false,
     });
+  });
+
+  it("parses claude-opus-4-7 with thinking, context, effort, and fast bracket parameters", () => {
     expect(
       parseCursorModelId("claude-opus-4-7[thinking=true,context=300k,effort=xhigh,fast=false]"),
     ).toEqual({
@@ -87,6 +90,9 @@ describe("parseCursorModelId", () => {
       fast: false,
       thinking: true,
     });
+  });
+
+  it("parses grok-4.6 with effort and fast bracket parameters", () => {
     expect(parseCursorModelId("grok-4.6[effort=high,fast=true]")).toEqual({
       baseId: "grok-4.6",
       effort: "high",

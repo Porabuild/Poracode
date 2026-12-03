@@ -1,3 +1,4 @@
+// @vitest-environment node
 import type { UsageSnapshot } from "@poracode/agents-usage";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";

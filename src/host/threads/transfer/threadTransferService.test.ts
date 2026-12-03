@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { IpcProcedurePayload, SupervisorProcedureName } from "@/shared/ipc";
@@ -17,6 +17,10 @@ import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import type { ThreadTransferResultOf } from "@/shared/threadTransfer";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
@@ -28,6 +32,9 @@ const BASIS = "b".repeat(40);
 const BUNDLE_BYTES = Buffer.from("fake git bundle bytes");
 const TRANSFER_ID = "transfer-0001";
 const dirs: string[] = [];
+let databaseTemplate: ClosedDatabaseTemplate | undefined;
+
+afterAll(() => databaseTemplate?.cleanup());
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -40,7 +47,8 @@ function openHost(prefix: string): string {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
-  initDatabase(join(dir, "state.sqlite"));
+  databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
+  initDatabase(databaseTemplate.copyInto(dir), { schemaMode: "validate" });
   return dir;
 }
 
@@ -452,7 +460,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
         { offset: 5, total: bytes.length, sha256: exported.sha256 },
         bytes,
       ),
-    ).rejects.toMatchObject({ code: "thread_transfer_expired" });
+    ).rejects.toMatchObject({ code: "thread_transfer_expired", status: 410 });
     await uploadAll(target, bytes, exported);
     await expect(
       target.run({
@@ -463,7 +471,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
         byteLength: exported.byteLength,
         sha256: exported.sha256,
       }),
-    ).rejects.toMatchObject({ code: "thread_already_exists" });
+    ).rejects.toMatchObject({ code: "thread_already_exists", status: 409 });
 
     calls.length = 0;
     await expect(
@@ -475,7 +483,7 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
         byteLength: exported.byteLength,
         sha256: exported.sha256,
       }),
-    ).rejects.toMatchObject({ code: "thread_already_exists" });
+    ).rejects.toMatchObject({ code: "thread_already_exists", status: 409 });
     // The worktree and the branch the import created are removed again.
     expect(calls.map((call) => call.name)).toEqual([
       "threadTransferImportGit",

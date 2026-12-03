@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { SessionConfigOptions } from "@/shared/contracts/sessionConfigOptions";
 import type { SessionRef, Thread } from "@/shared/contracts";

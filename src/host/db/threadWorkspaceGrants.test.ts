@@ -1,5 +1,6 @@
-import { beforeEach, afterEach, describe, expect, it } from "vitest";
-import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import { ZodError } from "zod";
+import { describe, expect, it } from "vitest";
+import { getSqlite } from "./connection";
 import {
   dbDeleteProject,
   dbDeleteThread,
@@ -9,7 +10,8 @@ import {
   dbUpsertThread,
 } from "./projectsThreads";
 import { dbSyncAll, dbSyncChanges } from "./sync";
-import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
+import { testThread } from "./runtimeItems.testFixtures";
+import { installWorkspaceGrantFixture } from "./threadWorkspaceGrants.testFixtures";
 import { MAX_THREAD_WORKSPACE_GRANT_OPERATIONS } from "./threadWorkspaceGrantsSchema";
 import {
   dbBeginThreadWorkspaceGrantOperation,
@@ -43,25 +45,35 @@ function commit(operationToken = "op-1", candidate = roots, threadId = "thread-1
   return dbCommitThreadWorkspaceGrants(threadId, operationToken);
 }
 
-beforeEach(() => {
-  if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
-  dbUpsertProject(
-    {
-      id: "project-1",
-      name: "Project",
-      location: { kind: "posix", path: "/primary" },
-      createdAt: "2026-01-01",
-    },
-    0,
-  );
-  dbUpsertThread(testThread(), 0);
-  dbUpsertThread({ ...testThread(), id: "thread-2" }, 1);
-});
-afterEach(() => {
-  closeDatabase();
-  delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-});
+type ZodIssue = ZodError["issues"][number];
+
+function projectZodIssue(issue: ZodIssue): Record<string, unknown> {
+  const projected: Record<string, unknown> = { code: issue.code, path: issue.path };
+  if ("expected" in issue) projected.expected = issue.expected;
+  if ("origin" in issue) projected.origin = issue.origin;
+  if ("minimum" in issue) {
+    projected.minimum = issue.minimum;
+    projected.inclusive = issue.inclusive;
+  }
+  if ("maximum" in issue) {
+    projected.maximum = issue.maximum;
+    projected.inclusive = issue.inclusive;
+  }
+  return projected;
+}
+
+function expectZodIssues(run: () => unknown, expectedIssues: readonly Record<string, unknown>[]) {
+  let thrown: unknown;
+  try {
+    run();
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(ZodError);
+  expect((thrown as ZodError).issues.map(projectZodIssue)).toEqual(expectedIssues);
+}
+
+installWorkspaceGrantFixture();
 
 describe("host-only workspace grant store", () => {
   it("publishes only committed columns and notifies only after atomic commit", () => {
@@ -166,15 +178,21 @@ describe("host-only workspace grant store", () => {
     dbSettleThreadWorkspaceGrantFailure("thread-1", "uncertain", "ambiguous");
     expect(dbGetUnresolvedThreadWorkspaceGrantOperation("thread-1")?.state).toBe("ambiguous");
     expect(() => begin("blocked")).toThrow(Error);
-    expect(() => dbCommitThreadWorkspaceGrants("thread-1", "uncertain")).toThrow(Error);
-    expect(() => dbMarkThreadWorkspaceGrantDispatched("thread-1", "uncertain")).toThrow(Error);
+    expect(() => dbCommitThreadWorkspaceGrants("thread-1", "uncertain")).toThrow(
+      "Workspace grant operation is not dispatched",
+    );
+    expect(() => dbMarkThreadWorkspaceGrantDispatched("thread-1", "uncertain")).toThrow(
+      "Workspace grant operation is not pending",
+    );
     dbSettleThreadWorkspaceGrantFailure("thread-1", "uncertain", "failed");
     expect(dbGetUnresolvedThreadWorkspaceGrantOperation("thread-1")).toBeNull();
     expect(dbGetThread("thread-1")).toMatchObject({
       additionalDirectories: roots,
       workspaceGrantRevision: 1,
     });
-    expect(() => dbSettleThreadWorkspaceGrantFailure("thread-1", "op-1", "failed")).toThrow(Error);
+    expect(() => dbSettleThreadWorkspaceGrantFailure("thread-1", "op-1", "failed")).toThrow(
+      "Invalid workspace grant failure transition",
+    );
   });
 
   it.each(["pending", "committed"])(
@@ -182,9 +200,15 @@ describe("host-only workspace grant store", () => {
     (phase) => {
       if (phase === "pending") begin();
       else commit();
-      expect(() => dbDeleteThread("thread-1")).toThrow(Error);
-      expect(() => dbDeleteProject("project-1")).toThrow(Error);
-      expect(() => dbSyncAll([], [], "{}")).toThrow(Error);
+      expect(() => dbDeleteThread("thread-1")).toThrow(
+        "Workspace grant custody prevents thread deletion",
+      );
+      expect(() => dbDeleteProject("project-1")).toThrow(
+        "Workspace grant custody prevents project deletion",
+      );
+      expect(() => dbSyncAll([], [], "{}")).toThrow(
+        "Workspace grant custody prevents project deletion",
+      );
       expect(() =>
         dbSyncChanges({
           projects: [],
@@ -193,7 +217,7 @@ describe("host-only workspace grant store", () => {
           deletedProjectIds: [],
           viewJson: "{}",
         }),
-      ).toThrow(Error);
+      ).toThrow("Workspace grant custody prevents thread deletion");
       for (const patch of [
         { worktreePath: "/retarget" },
         {
@@ -220,7 +244,7 @@ describe("host-only workspace grant store", () => {
         getSqlite()
           .prepare("INSERT OR REPLACE INTO threads SELECT * FROM threads WHERE id = 'thread-1'")
           .run(),
-      ).toThrow(Error);
+      ).toThrow("Workspace grant metadata must be host minted");
     },
   );
 
@@ -272,19 +296,47 @@ describe("host-only workspace grant store", () => {
   });
 
   it("refuses corrupt persisted grants instead of clearing them", () => {
-    for (const value of ["{", "null", '[{"kind":"posix","path":""}]']) {
+    getSqlite()
+      .prepare("UPDATE threads SET additional_directories = ? WHERE id = 'thread-1'")
+      .run("{");
+    expect(() => dbGetThread("thread-1")).toThrow(SyntaxError);
+    expect(() => begin()).toThrow(SyntaxError);
+    for (const [value, expectedIssues] of [
+      ["null", [{ code: "invalid_type", path: [], expected: "array" }]],
+      [
+        '[{"kind":"posix","path":""}]',
+        [
+          {
+            code: "too_small",
+            path: [0, "path"],
+            origin: "string",
+            minimum: 1,
+            inclusive: true,
+          },
+        ],
+      ],
+    ] as const) {
       getSqlite()
         .prepare("UPDATE threads SET additional_directories = ? WHERE id = 'thread-1'")
         .run(value);
-      expect(() => dbGetThread("thread-1")).toThrow(Error);
-      expect(() => begin()).toThrow(Error);
+      expectZodIssues(() => dbGetThread("thread-1"), expectedIssues);
+      expectZodIssues(() => begin(), expectedIssues);
     }
   });
 
   it("bounds input and journal history without silently forgetting operation tokens", () => {
-    expect(() => begin("x".repeat(129))).toThrow(Error);
-    expect(() => begin("too-many", Array(17).fill(roots[0]))).toThrow(Error);
-    expect(() => begin("too-long", [{ kind: "posix", path: "x".repeat(4097) }])).toThrow(Error);
+    expectZodIssues(
+      () => begin("x".repeat(129)),
+      [{ code: "too_big", path: [], origin: "string", maximum: 128, inclusive: true }],
+    );
+    expectZodIssues(
+      () => begin("too-many", Array(17).fill(roots[0])),
+      [{ code: "too_big", path: [], origin: "array", maximum: 16, inclusive: true }],
+    );
+    expectZodIssues(
+      () => begin("too-long", [{ kind: "posix", path: "x".repeat(4097) }]),
+      [{ code: "too_big", path: [0, "path"], origin: "string", maximum: 4096, inclusive: true }],
+    );
     for (let i = 0; i < MAX_THREAD_WORKSPACE_GRANT_OPERATIONS; i++) {
       begin(`op-${i}`, []);
       dbSettleThreadWorkspaceGrantFailure("thread-1", `op-${i}`, "failed");

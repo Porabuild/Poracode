@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import {
   remoteWebSocketServerMessageSchema,
@@ -13,7 +13,10 @@ import {
   sliceTerminalBaselineChunks,
   terminalBaselineChunkEnvelopeOverheadBytes,
 } from "./terminalCursorSync";
-import { TerminalBaselineStreamScheduler } from "./terminalBaselineStream";
+import {
+  TerminalBaselineStreamScheduler,
+  type TerminalBaselineStreamSpec,
+} from "./terminalBaselineStream";
 
 vi.mock("@/host/db", () => ({
   dbGetThread: vi.fn<() => null>(() => null),
@@ -273,21 +276,30 @@ describe("composeTerminalBaselineStream", () => {
 });
 
 describe("TerminalBaselineStreamScheduler", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   interface Harness {
     scheduler: TerminalBaselineStreamScheduler;
     sent: string[];
+    removed: TerminalBaselineStreamSpec[];
     flush: () => Promise<void>;
     setCurrent: (current: boolean) => void;
   }
 
   function harness(): Harness {
     const sent: string[] = [];
+    const removed: TerminalBaselineStreamSpec[] = [];
     let current = true;
     const scheduler = new TerminalBaselineStreamScheduler({
       isCurrent: () => current,
       sendRaw: (_ws, data) => {
         sent.push(data);
         return true;
+      },
+      onStreamRemoved: (_ws, streamSpec) => {
+        removed.push(streamSpec);
       },
     });
     const pending: Array<() => void> = [];
@@ -305,6 +317,7 @@ describe("TerminalBaselineStreamScheduler", () => {
     return {
       scheduler,
       sent,
+      removed,
       flush,
       setCurrent: (value: boolean) => {
         current = value;
@@ -412,6 +425,64 @@ describe("TerminalBaselineStreamScheduler", () => {
     await h.flush();
     expect(h.sent).toEqual([]);
     expect(h.scheduler.counts(socket)).toEqual({ active: 0, queued: 0 });
+    vi.unstubAllGlobals();
+  });
+
+  it("releases each stream's reservation exactly once, queued streams included", async () => {
+    const h = harness();
+    const socket = fakeSocket();
+    const other = fakeSocket();
+    // Cap is 2 per connection: c and d stay queued until a slot frees.
+    h.scheduler.enqueue(socket, spec({ watchId: "a" }));
+    h.scheduler.enqueue(socket, spec({ watchId: "b" }));
+    h.scheduler.enqueue(socket, spec({ watchId: "c" }));
+    h.scheduler.enqueue(socket, spec({ watchId: "d" }));
+    h.scheduler.enqueue(other, spec({ watchId: "e" }));
+    await h.flush();
+
+    // Completion releases once and promotes a queued stream into the slot.
+    h.scheduler.acknowledge(socket, "t1", "a", 3);
+    await h.flush();
+    expect(h.removed.map((s) => s.watchId)).toEqual(["a"]);
+    expect(h.scheduler.counts(socket)).toEqual({ active: 2, queued: 1 });
+
+    // Teardown releases the remaining active AND still-queued streams once;
+    // a repeated teardown cannot double-release.
+    h.scheduler.clearConnection(socket);
+    expect(h.removed.map((s) => s.watchId).sort()).toEqual(["a", "b", "c", "d"]);
+    expect(h.scheduler.counts(socket)).toEqual({ active: 0, queued: 0 });
+    h.scheduler.clearConnection(socket);
+    expect(h.removed).toHaveLength(4);
+
+    // Server dispose releases every other connection's streams.
+    h.scheduler.clearAll();
+    expect(h.removed.map((s) => s.watchId).sort()).toEqual(["a", "b", "c", "d", "e"]);
+    vi.unstubAllGlobals();
+  });
+
+  it("holds chunks behind a queued control frame until the socket queue drops to half the window", async () => {
+    const h = harness();
+    let buffered = 250;
+    const socket = {
+      readyState: 1,
+      OPEN: 1,
+      get bufferedAmount() {
+        return buffered;
+      },
+    } as unknown as WebSocket;
+    h.scheduler.enqueue(socket, spec({ windowBytes: 400 }));
+    h.scheduler.noteControlSend(socket);
+    await h.flush();
+    // 250 > 400/2 holds the stream even though 250 + 100 < 400 would pass the
+    // plain socket-queue check — the control-frame bypass is what binds.
+    expect(h.sent).toEqual([]);
+
+    buffered = 100;
+    // ACK 0 releases nothing; it only schedules the drain that resumes sends.
+    h.scheduler.acknowledge(socket, "t1", "w1", 0);
+    await h.flush();
+    expect(h.sent).toEqual(["m0", "m1", "m2"]);
+    h.scheduler.acknowledge(socket, "t1", "w1", 3);
     vi.unstubAllGlobals();
   });
 });

@@ -28,9 +28,16 @@ describe("machineKey", () => {
     expect(machineKeySchema.safeParse(key).success).toBe(true);
   });
 
-  it("keeps the historical env-key strings", () => {
-    expect(agentEnvKey({ kind: "native" })).toBe("native");
-    expect(agentEnvKey({ kind: "wsl", distro: "Ubuntu" })).toBe("wsl:Ubuntu");
+  describe("agentEnvKey", () => {
+    describe("keeps the historical env-key strings", () => {
+      it('kind "native"', () => {
+        expect(agentEnvKey({ kind: "native" })).toBe("native");
+      });
+
+      it('kind "wsl", distro "Ubuntu"', () => {
+        expect(agentEnvKey({ kind: "wsl", distro: "Ubuntu" })).toBe("wsl:Ubuntu");
+      });
+    });
   });
 
   it("rejects malformed keys", () => {
@@ -40,33 +47,68 @@ describe("machineKey", () => {
     }
   });
 
-  it("splits on the last /wsl: marker", () => {
-    expect(parseMachineKey("remote:a/wsl:b/wsl:Ubuntu")).toEqual({
-      host: "remote",
-      desktopId: "a/wsl:b",
-      env: { kind: "wsl", distro: "Ubuntu" },
+  describe("parseMachineKey", () => {
+    // splits on the last /wsl: marker.
+    it("a remote host with two WSL markers", () => {
+      expect(parseMachineKey("remote:a/wsl:b/wsl:Ubuntu")).toEqual({
+        host: "remote",
+        desktopId: "a/wsl:b",
+        env: { kind: "wsl", distro: "Ubuntu" },
+      });
     });
   });
 });
 
 describe("env derivation", () => {
-  it("maps statuses to envs (windows and posix are host-native)", () => {
-    expect(agentEnvForStatus({ envKind: "windows" })).toEqual({ kind: "native" });
-    expect(agentEnvForStatus({ envKind: "posix" })).toEqual({ kind: "native" });
-    expect(agentEnvForStatus({ envKind: "wsl", envDistro: "Ubuntu" })).toEqual({
-      kind: "wsl",
-      distro: "Ubuntu",
+  describe("agentEnvForStatus", () => {
+    describe("maps statuses to envs (windows and posix are host-native)", () => {
+      it('envKind "windows"', () => {
+        expect(agentEnvForStatus({ envKind: "windows" })).toEqual({ kind: "native" });
+      });
+
+      it('envKind "posix"', () => {
+        expect(agentEnvForStatus({ envKind: "posix" })).toEqual({ kind: "native" });
+      });
+
+      it('envKind "wsl", envDistro "Ubuntu"', () => {
+        expect(agentEnvForStatus({ envKind: "wsl", envDistro: "Ubuntu" })).toEqual({
+          kind: "wsl",
+          distro: "Ubuntu",
+        });
+      });
+
+      it('envKind "wsl"', () => {
+        expect(agentEnvForStatus({ envKind: "wsl" })).toEqual({ kind: "native" });
+      });
     });
-    expect(agentEnvForStatus({ envKind: "wsl" })).toEqual({ kind: "native" });
   });
 
-  it("maps locations to machine keys, honoring remote hosts", () => {
-    expect(agentEnvForLocation({ kind: "windows" })).toEqual({ kind: "native" });
-    expect(machineKeyForLocation({ kind: "windows", remoteServerId: undefined })).toBe("local");
-    expect(machineKeyForLocation({ kind: "wsl", distro: "Ubuntu" })).toBe("local/wsl:Ubuntu");
-    expect(machineKeyForLocation({ kind: "posix", remoteServerId: "desk-9" })).toBe(
-      "remote:desk-9",
-    );
-    expect(localMachineKey({ kind: "wsl", distro: "Ubuntu" })).toBe("local/wsl:Ubuntu");
+  // maps locations to machine keys, honoring remote hosts.
+  describe("agentEnvForLocation", () => {
+    it('kind "windows"', () => {
+      expect(agentEnvForLocation({ kind: "windows" })).toEqual({ kind: "native" });
+    });
+  });
+
+  describe("machineKeyForLocation", () => {
+    it('kind "windows", remoteServerId undefined', () => {
+      expect(machineKeyForLocation({ kind: "windows", remoteServerId: undefined })).toBe("local");
+    });
+
+    it('kind "wsl", distro "Ubuntu"', () => {
+      expect(machineKeyForLocation({ kind: "wsl", distro: "Ubuntu" })).toBe("local/wsl:Ubuntu");
+    });
+
+    it('kind "posix", remoteServerId "desk-9"', () => {
+      expect(machineKeyForLocation({ kind: "posix", remoteServerId: "desk-9" })).toBe(
+        "remote:desk-9",
+      );
+    });
+  });
+
+  describe("localMachineKey", () => {
+    it('kind "wsl", distro "Ubuntu"', () => {
+      expect(localMachineKey({ kind: "wsl", distro: "Ubuntu" })).toBe("local/wsl:Ubuntu");
+    });
   });
 });

@@ -3,26 +3,7 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import type { ChatTimelineEntry } from "@/renderer/components/thread/ChatPane/chatPaneSelectors";
-import { countOccurrences } from "./findText";
 import { collectChatMatches, getChatItemSearchText } from "./chatFindMatches";
-
-describe("countOccurrences", () => {
-  it("counts case-insensitively by default", () => {
-    expect(countOccurrences("foo Foo FOO", "foo", false)).toBe(3);
-  });
-
-  it("respects case sensitivity", () => {
-    expect(countOccurrences("foo Foo FOO", "foo", true)).toBe(1);
-  });
-
-  it("counts non-overlapping occurrences", () => {
-    expect(countOccurrences("aaaa", "aa", false)).toBe(2);
-  });
-
-  it("returns 0 for an empty needle", () => {
-    expect(countOccurrences("anything", "", false)).toBe(0);
-  });
-});
 
 function assistant(id: string, text: string): RuntimeChatItem {
   return { id, type: "assistant_message", state: "completed", streams: { assistant_text: text } };

@@ -182,7 +182,13 @@ describe("GitLab details metadata", () => {
   });
 
   it("leaves optional fields absent when their reads fail", async () => {
-    const { adapter, routes } = fixture();
+    const { adapter, routes } = fixture({
+      [`GET ${p}/7/notes`]: [
+        { id: 1, body: "first", created_at: "2026-10-01T01:00:00Z" },
+        { id: 6, body: "second", created_at: "2026-10-01T02:00:00Z" },
+      ],
+      [`GET ${p}/7/notes/6/award_emoji`]: [],
+    });
     for (const key of [
       `GET ${p}`,
       `GET ${p}/7/resource_state_events`,
@@ -194,6 +200,10 @@ describe("GitLab details metadata", () => {
     expect(ghGetPrDetailsResultSchema.safeParse(result).success).toBe(true);
     expect(result.details.timeline).toBeUndefined();
     expect(result.details.reactions).toBeUndefined();
+    expect(result.details.comments).toEqual([
+      expect.objectContaining({ id: "1", body: "first" }),
+      expect.objectContaining({ id: "6", body: "second", reactions: [] }),
+    ]);
     expect(result.details.comments[0]?.reactions).toBeUndefined();
     // Label names from the merge request itself still show without details.
     expect(result.details.labels).toEqual([{ name: "bug" }]);
@@ -203,16 +213,33 @@ describe("GitLab details metadata", () => {
     const notes = Array.from({ length: 25 }, (_, index) => ({
       id: index + 1,
       body: `comment ${index + 1}`,
-      created_at: "2026-10-01T00:00:00Z",
+      created_at: `2026-10-01T00:00:${String(index).padStart(2, "0")}Z`,
     }));
     const extra: Record<string, unknown> = { [`GET ${p}/7/notes`]: notes };
     for (const note of notes) extra[`GET ${p}/7/notes/${note.id}/award_emoji`] = [];
     const { adapter, requests } = fixture(extra);
     const { comments } = (await adapter.details(7)).details;
+    const noteReads = requests.filter(
+      (r) => r.method === "GET" && new URL(r.url).pathname === `/api/${p}/7/notes`,
+    );
+    // GitLab orders notes by created_at by default; the adapter requests ascending order.
+    expect(
+      noteReads.map((r) => {
+        const query = new URL(r.url).searchParams;
+        return { orderBy: query.get("order_by") ?? "created_at", sort: query.get("sort") };
+      }),
+    ).toEqual([{ orderBy: "created_at", sort: "asc" }]);
     const awardReads = requests.filter((r) => /\/notes\/\d+\/award_emoji/.test(r.url));
-    expect(awardReads).toHaveLength(20);
+    expect(awardReads.map((r) => new URL(r.url).pathname).sort()).toEqual(
+      notes
+        .slice(5)
+        .map((note) => `/api/${p}/7/notes/${note.id}/award_emoji`)
+        .sort(),
+    );
+    expect(comments.map((comment) => comment.id)).toEqual(notes.map((note) => String(note.id)));
+    expect(comments[4]).toMatchObject({ id: "5", body: "comment 5" });
     expect(comments[4]?.reactions).toBeUndefined();
-    expect(comments[5]?.reactions).toEqual([]);
+    expect(comments[5]).toMatchObject({ id: "6", body: "comment 6", reactions: [] });
   });
 });
 
@@ -313,7 +340,11 @@ describe("GitLab metadata writes", () => {
       [`GET ${p}/7`]: { ...mr, reviewers: [{ username: "ghost" }] },
       [`PUT ${p}/7`]: {},
     });
-    await expect(adapter.requestReviewers!(7, [], [])).rejects.toThrow(/invalid/i);
+    await expect(adapter.requestReviewers!(7, [], [])).rejects.toThrowError(
+      new Error(
+        "The source host returned an invalid response. Update the integration or open the review on its source host.",
+      ),
+    );
     expect(writes()).toHaveLength(0);
   });
 
@@ -351,7 +382,11 @@ describe("GitLab metadata writes", () => {
     routes[`GET projects/team%2Fapp/repository/commits/${head}/diff`] = [
       { new_path: "big.bin", too_large: true, diff: "" },
     ];
-    await expect(adapter.commitDiff!(7, head)).rejects.toThrow(/diff/i);
+    await expect(adapter.commitDiff!(7, head)).rejects.toThrowError(
+      new Error(
+        "The source host omitted this file's diff content. Open the review on its source host.",
+      ),
+    );
   });
 
   it("adds a description reaction and removes the viewer's own comment reaction", async () => {

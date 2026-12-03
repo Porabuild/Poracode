@@ -1,8 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
@@ -66,12 +70,17 @@ describe.skipIf(!sqliteAvailable)("commit-safe runtime batching (real SQLite)", 
     return result;
   }
 
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
     dir = mkdtempSync(join(process.cwd(), "tmp", "runtime-atomic-test-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
     initDatabase(dbPath);
     dbUpsertProject(
       {

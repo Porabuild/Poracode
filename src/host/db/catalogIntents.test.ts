@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbReadProjectOrderRows,
   dbReadThreadOrderRowsByProject,
@@ -78,11 +82,17 @@ function projectRowSnapshot(projectId: string): string {
 
 describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-catalog-intents-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
   });
 
   afterEach(() => {
@@ -161,7 +171,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           targetProjectId: "p1",
           placement: "before",
         }),
-      ).toMatchObject({ status: "applied" });
+      ).toEqual({ status: "applied", changed: 3 });
       const rows = dbReadProjectOrderRows();
       expect(rows.map((row) => row.id)).toEqual(["p4", "p1", "p2", "p3"]);
       expect(rows.map((row) => row.sortOrder)).toEqual([0, 1, 2, 3]);
@@ -285,7 +295,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           placement: "before",
           scope: "catalog",
         }),
-      ).toMatchObject({ status: "applied" });
+      ).toEqual({ status: "applied", changed: 5 });
       expect(dbGetThreads().map((thread) => thread.id)).toEqual([
         "t4",
         "t1",
@@ -351,7 +361,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           placement: "before",
           scope: "catalog",
         }),
-      ).toMatchObject({ status: "applied" });
+      ).toEqual({ status: "applied", changed: 5 });
       expect(dbGetThreads().map((thread) => thread.id)).toEqual([
         "t4",
         "q1",
@@ -375,7 +385,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           targetThreadId: "t5",
           placement: "after",
         }),
-      ).toMatchObject({ status: "applied" });
+      ).toEqual({ status: "applied", changed: 4 });
       const values = threadSortOrders();
       expect(orderedIds(["t1", "t2", "t3", "t4", "t5"], values)).toEqual([
         "t1",
@@ -479,7 +489,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
           targetThreadId: "t1",
           placement: "before",
         }),
-      ).toMatchObject({ status: "applied" });
+      ).toEqual({ status: "applied", changed: 5 });
       const p1 = dbReadThreadOrderRowsByProject("p1");
       expect(p1.map((row) => row.id)).toEqual(["t3", "t1", "t2", "t4", "t5"]);
       expect(p1.map((row) => row.sortOrder)).toEqual([0, 1, 2, 3, 4]);
@@ -592,7 +602,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
                 { projectId: "p4", targetProjectId: "p1", placement: "before" },
                 signal,
               ),
-            ).toMatchObject({ status: "applied" }),
+            ).toEqual({ status: "applied", changed: 4 }),
         },
         {
           name: "thread reorder",
@@ -608,7 +618,7 @@ describe.skipIf(!sqliteAvailable)("catalogIntents (real sqlite)", () => {
                 },
                 signal,
               ),
-            ).toMatchObject({ status: "applied" }),
+            ).toEqual({ status: "applied", changed: 3 }),
         },
         {
           name: "project workspace",

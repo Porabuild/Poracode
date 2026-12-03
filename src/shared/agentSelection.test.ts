@@ -65,24 +65,56 @@ describe("agent selection", () => {
     expect(resolveReasoningSelection(gui, "chat-model", "missing")).toBe("high");
   });
 
-  it("defaults reasoning to the declared default, never the strongest tier", () => {
-    const tiered: AgentCapability = {
-      ...capabilities,
-      efforts: ["low", "medium", "high"],
-      defaultEffort: "medium",
-      modelEfforts: { preset: ["low", "medium", "high", "xHigh", "max", "ultracode"] },
-      modelDefaultEfforts: {},
-    };
-    expect(resolveReasoningSelection(tiered, "preset")).toBe("medium");
-    expect(resolveReasoningSelection(tiered, "preset", "ultracode")).toBe("ultracode");
-    expect(resolveReasoningSelection(tiered, "preset", "stale")).toBe("medium");
+  describe("resolveReasoningSelection", () => {
+    it("tiered, preset", () => {
+      const tiered: AgentCapability = {
+        ...capabilities,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        modelEfforts: { preset: ["low", "medium", "high", "xHigh", "max", "ultracode"] },
+        modelDefaultEfforts: {},
+      };
+      expect(resolveReasoningSelection(tiered, "preset")).toBe("medium");
+    });
+
+    it("tiered, preset, ultracode", () => {
+      const tiered: AgentCapability = {
+        ...capabilities,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        modelEfforts: { preset: ["low", "medium", "high", "xHigh", "max", "ultracode"] },
+        modelDefaultEfforts: {},
+      };
+      expect(resolveReasoningSelection(tiered, "preset", "ultracode")).toBe("ultracode");
+    });
+
+    it("tiered, preset, stale", () => {
+      const tiered: AgentCapability = {
+        ...capabilities,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        modelEfforts: { preset: ["low", "medium", "high", "xHigh", "max", "ultracode"] },
+        modelDefaultEfforts: {},
+      };
+      expect(resolveReasoningSelection(tiered, "preset", "stale")).toBe("medium");
+    });
   });
 
-  it("does not treat an empty catalog as offering the preferred model", () => {
-    const empty: AgentCapability = { ...capabilities, models: [] };
-    expect(resolveModelSelection(empty, "gpt-5.4")).toBe("");
-    expect(resolveModelSelection(empty)).toBe("");
-    expect(resolveModelSelection(empty, "")).toBe("");
+  describe("resolveModelSelection", () => {
+    it("empty, gpt-5.4", () => {
+      const empty: AgentCapability = { ...capabilities, models: [] };
+      expect(resolveModelSelection(empty, "gpt-5.4")).toBe("");
+    });
+
+    it("empty", () => {
+      const empty: AgentCapability = { ...capabilities, models: [] };
+      expect(resolveModelSelection(empty)).toBe("");
+    });
+
+    it('empty, ""', () => {
+      const empty: AgentCapability = { ...capabilities, models: [] };
+      expect(resolveModelSelection(empty, "")).toBe("");
+    });
   });
 
   it("prefers a model's own probed default effort over the provider-wide one", () => {
@@ -232,25 +264,32 @@ describe("agent selection", () => {
     );
   });
 
-  it("resolves presentation-specific authentication with a legacy fallback", () => {
-    expect(
-      authStateForPresentation(
-        {
-          authState: "authenticated",
-          presentationAuthStates: { gui: "missing" },
-        },
-        "gui",
-      ),
-    ).toBe("missing");
-    expect(
-      authStateForPresentation(
-        {
-          authState: "authenticated",
-          presentationAuthStates: { gui: "missing" },
-        },
-        "terminal",
-      ),
-    ).toBe("authenticated");
+  describe("authStateForPresentation", () => {
+    describe("resolves presentation-specific authentication with a legacy fallback", () => {
+      it('"gui"', () => {
+        expect(
+          authStateForPresentation(
+            {
+              authState: "authenticated",
+              presentationAuthStates: { gui: "missing" },
+            },
+            "gui",
+          ),
+        ).toBe("missing");
+      });
+
+      it('"terminal"', () => {
+        expect(
+          authStateForPresentation(
+            {
+              authState: "authenticated",
+              presentationAuthStates: { gui: "missing" },
+            },
+            "terminal",
+          ),
+        ).toBe("authenticated");
+      });
+    });
   });
 
   it("removes misleading provider login actions for externally authenticated runtimes", () => {

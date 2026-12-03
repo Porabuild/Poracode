@@ -19,12 +19,26 @@ vi.mock("../base", async (importOriginal) => ({
 }));
 
 describe("devinConfigOrgId", () => {
-  it("reads devin.org_id from JSONC config text and treats an explicit clear as unset", () => {
-    expect(devinConfigOrgId('{ "devin": { "org_id": " org-1 " } }')).toBe("org-1");
-    expect(devinConfigOrgId('// comment\n{ "devin": {} }')).toBeUndefined();
-    expect(devinConfigOrgId('{ "devin": { "org_id": null } }')).toBeUndefined();
-    expect(devinConfigOrgId(undefined)).toBeUndefined();
-    expect(devinConfigOrgId("   ")).toBeUndefined();
+  describe("reads devin.org_id from JSONC config text and treats an explicit clear as unset", () => {
+    it('"{ \\"devin\\": { \\"org_id\\": \\" org-1 \\" } }"', () => {
+      expect(devinConfigOrgId('{ "devin": { "org_id": " org-1 " } }')).toBe("org-1");
+    });
+
+    it('"// comment\\n{ \\"devin\\": {} }"', () => {
+      expect(devinConfigOrgId('// comment\n{ "devin": {} }')).toBeUndefined();
+    });
+
+    it('"{ \\"devin\\": { \\"org_id\\": null } }"', () => {
+      expect(devinConfigOrgId('{ "devin": { "org_id": null } }')).toBeUndefined();
+    });
+
+    it("undefined", () => {
+      expect(devinConfigOrgId(undefined)).toBeUndefined();
+    });
+
+    it('"   "', () => {
+      expect(devinConfigOrgId("   ")).toBeUndefined();
+    });
   });
 
   it("fails typed on corrupt or type-violating sources", () => {

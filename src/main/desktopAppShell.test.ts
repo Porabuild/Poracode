@@ -122,6 +122,10 @@ beforeEach(() => {
   hoisted.state.hostServices = null;
   hoisted.state.sleepInhibitor.setActive.mockClear();
   hoisted.state.screenLockInhibitor.setActive.mockClear();
+  // Every case starts from a committed settings value of its own, so a case
+  // that only triggers a power re-derivation never borrows a reader value left
+  // behind by an earlier test (and passes when run on its own).
+  hoisted.readSharedSettingsFile.mockReturnValue(settings());
 });
 
 describe("desktopAppShell committed settings cache", () => {

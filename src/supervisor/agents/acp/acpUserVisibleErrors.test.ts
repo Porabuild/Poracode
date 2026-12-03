@@ -16,9 +16,14 @@ describe("parseAcpAgentMessageApiError", () => {
     );
   });
 
-  it("returns undefined for normal assistant text", () => {
-    expect(parseAcpAgentMessageApiError("Here is the fix for your bug.")).toBeUndefined();
-    expect(parseAcpAgentMessageApiError("Error: something went wrong")).toBeUndefined();
+  describe("returns undefined for normal assistant text", () => {
+    it("string (29 chars)", () => {
+      expect(parseAcpAgentMessageApiError("Here is the fix for your bug.")).toBeUndefined();
+    });
+
+    it("string (27 chars)", () => {
+      expect(parseAcpAgentMessageApiError("Error: something went wrong")).toBeUndefined();
+    });
   });
 
   it("extracts Antigravity quota failures from tool-result blobs", () => {

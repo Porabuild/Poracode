@@ -83,6 +83,40 @@ describe("host operation journal (Gates 2-3 Batch 3)", () => {
     expect(readRunningHostOperation(lease.paths, "activation")?.operationId).toBe("first");
   });
 
+  it("runs activation and promotion windows independently on one lease", () => {
+    const lease = owner();
+    beginHostOperation(lease, { operation: "activation", operationId: "staged-at" });
+    beginHostOperation(lease, { operation: "promotion", operationId: "promoted-root" });
+
+    const activation = readRunningHostOperation(lease.paths, "activation");
+    expect(activation?.operation).toBe("activation");
+    expect(activation?.operationId).toBe("staged-at");
+    expect(activation?.ownerGeneration).toBe(lease.generation);
+    const promotion = readRunningHostOperation(lease.paths, "promotion");
+    expect(promotion?.operation).toBe("promotion");
+    expect(promotion?.operationId).toBe("promoted-root");
+    expect(promotion?.ownerGeneration).toBe(lease.generation);
+
+    // Only the same kind collides: a second promotion is refused while the
+    // first still runs, and the activation window is untouched by it.
+    expect(() =>
+      beginHostOperation(lease, { operation: "promotion", operationId: "second-promotion" }),
+    ).toThrow(/still recorded as running/u);
+    expect(readRunningHostOperation(lease.paths, "promotion")?.operationId).toBe("promoted-root");
+
+    markHostOperationPhase(lease, {
+      operation: "promotion",
+      operationId: "promoted-root",
+      phase: "completed",
+    });
+    expect(readRunningHostOperation(lease.paths, "promotion")).toBeUndefined();
+    const stillRunning = readRunningHostOperation(lease.paths, "activation");
+    expect(stillRunning?.operation).toBe("activation");
+    expect(stillRunning?.operationId).toBe("staged-at");
+    expect(stillRunning?.phase).toBe("running");
+    expect(readHostOperationJournal(lease.paths)?.operations).toHaveLength(2);
+  });
+
   it("refuses a begin whose operation ID matches a retained completion", () => {
     const lease = owner();
     beginHostOperation(lease, { operation: "activation", operationId: "staged-at", plan: plan() });
@@ -276,6 +310,28 @@ describe("host operation journal (Gates 2-3 Batch 3)", () => {
     })}\n`;
     writeFileSync(path, serialized, { encoding: "utf8", mode: 0o600 });
     expect(() => readHostOperationJournal(lease.paths)).toThrow(/journal/u);
+    expect(readFileSync(path, "utf8")).toBe(serialized);
+  });
+
+  it("refuses a journal bound to a foreign data root without rewriting it", () => {
+    const lease = owner();
+    const path = journalPath(lease);
+    const serialized = `${JSON.stringify(
+      {
+        formatVersion: HOST_OPERATION_JOURNAL_VERSION,
+        profileNamespace: lease.paths.profileNamespace,
+        dataRoot: `${lease.paths.dataRoot}.foreign`,
+        operations: [],
+      },
+      null,
+      2,
+    )}\n`;
+    writeFileSync(path, serialized, { encoding: "utf8", mode: 0o600 });
+    const mismatch = new Error("The host operation journal does not match this profile namespace.");
+    expect(() => readHostOperationJournal(lease.paths)).toThrowError(mismatch);
+    expect(() =>
+      beginHostOperation(lease, { operation: "activation", operationId: "staged-at" }),
+    ).toThrowError(mismatch);
     expect(readFileSync(path, "utf8")).toBe(serialized);
   });
 

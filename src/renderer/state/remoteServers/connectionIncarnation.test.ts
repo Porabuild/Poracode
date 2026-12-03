@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
@@ -179,11 +180,11 @@ function makeSocket(): RemoteSocketLike {
 }
 
 async function deleteVaultDatabase(): Promise<void> {
-  await new Promise<void>((resolve) => {
+  await new Promise<void>((resolve, reject) => {
     const request = indexedDB.deleteDatabase("lightcode-mobile-vault");
     request.onsuccess = () => resolve();
-    request.onerror = () => resolve();
-    request.onblocked = () => resolve();
+    request.onerror = () => reject(request.error ?? new Error("Could not delete the token vault."));
+    request.onblocked = () => reject(new Error("The token vault delete was blocked."));
   });
 }
 
@@ -235,7 +236,16 @@ beforeEach(async () => {
   __resetRemoteServersStoreForTest();
   __resetRefreshTokensForTest();
   __resetTokenVaultForTest();
-  await deleteVaultDatabase();
+  // Each case owns a fresh fake-indexeddb factory: a vault write still in
+  // flight on a retired connection can never land in the next case's vault.
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  // __resetRemoteServersStoreForTest() leaves `servers`/`runtime` in memory, so
+  // a predecessor's child record can otherwise be appended to by this case's
+  // first pairing and leak into the persisted metadata document.
+  useRemoteServersStore.setState({ servers: [], runtime: {} });
+  // Join the real persist queue (the existing storage completion barrier) so
+  // the baseline is durable before the case runs; no speculative timer sleeps.
+  await useRemoteServersStore.persist.getOptions().storage!.getItem("poracode-remote-servers");
   await setDesktopToken("vault-warmup", "warm");
   created = [];
   bridge.sshConnect.mockReset();
@@ -248,11 +258,18 @@ afterEach(async () => {
   vi.restoreAllMocks();
   __resetEnvironmentSessionsForTest();
   __resetRemoteServersStoreForTest();
-  // Rotation now also queues secure access-token writes. Join those before
-  // the next case resets the vault's process-local caches and generations.
-  await useRemoteServersStore.persist.getOptions().storage!.getItem("poracode-remote-servers");
-  __resetRefreshTokensForTest();
-  localStorage.clear();
+  try {
+    // Join the real persist queue (the existing storage completion barrier)
+    // BEFORE the refresh/vault cache resets: getItem hydrates the persisted
+    // servers and can reopen the token vault, so those resets and the stubbed
+    // factory teardown must run only after the join has settled.
+    await useRemoteServersStore.persist.getOptions().storage!.getItem("poracode-remote-servers");
+  } finally {
+    __resetRefreshTokensForTest();
+    __resetTokenVaultForTest();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("cold pairing recovery", () => {

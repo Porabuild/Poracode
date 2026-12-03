@@ -28,9 +28,14 @@ describe("formatTurnClientContext", () => {
     ).toBeUndefined();
   });
 
-  it("renders nothing without browser focus", () => {
-    expect(formatTurnClientContext(undefined)).toBeUndefined();
-    expect(formatTurnClientContext({})).toBeUndefined();
+  describe("renders nothing without browser focus", () => {
+    it("undefined", () => {
+      expect(formatTurnClientContext(undefined)).toBeUndefined();
+    });
+
+    it("empty object", () => {
+      expect(formatTurnClientContext({})).toBeUndefined();
+    });
   });
 
   it("limits browser focus to this message whether or not the active tab is known", () => {
@@ -410,12 +415,25 @@ describe("structured turn crew briefs", () => {
 });
 
 describe("invokesAdvertisedCommand", () => {
-  it("matches the exact leading token, with or without a stored slash", () => {
-    const commands: AgentSlashCommand[] = [{ id: "/agent/build", label: "agent/build" }];
-    expect(invokesAdvertisedCommand("/agent/build", commands)).toBe(true);
-    expect(invokesAdvertisedCommand("/agent/build now", commands)).toBe(true);
-    expect(invokesAdvertisedCommand("/agent", commands)).toBe(false);
-    expect(invokesAdvertisedCommand("/agent/build", undefined)).toBe(false);
+  describe("matches the exact leading token, with or without a stored slash", () => {
+    it("exact command", () => {
+      const commands: AgentSlashCommand[] = [{ id: "/agent/build", label: "agent/build" }];
+      expect(invokesAdvertisedCommand("/agent/build", commands)).toBe(true);
+    });
+
+    it("command with an argument", () => {
+      const commands: AgentSlashCommand[] = [{ id: "/agent/build", label: "agent/build" }];
+      expect(invokesAdvertisedCommand("/agent/build now", commands)).toBe(true);
+    });
+
+    it("command prefix alone", () => {
+      const commands: AgentSlashCommand[] = [{ id: "/agent/build", label: "agent/build" }];
+      expect(invokesAdvertisedCommand("/agent", commands)).toBe(false);
+    });
+
+    it("no advertised commands", () => {
+      expect(invokesAdvertisedCommand("/agent/build", undefined)).toBe(false);
+    });
   });
 });
 

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { ensureConversationSearchGeneration } from "./conversationSearchSchema";
 import {
@@ -27,7 +27,37 @@ import {
 } from "./threadWorkspaceGrants";
 
 let directory: string;
+let pristineDirectory: string;
+let pristinePath: string;
+let pristineReady = false;
 const handles: InstanceType<typeof Database>[] = [];
+
+// One real schema-53 fixture per file; each case copies the closed database
+// into its own isolated directory before applying migrations 54 and 55.
+beforeAll(() => {
+  const previousNativeBindingEnv = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  try {
+    if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+    mkdirSync("tmp", { recursive: true });
+    pristineDirectory = mkdtempSync(join("tmp", "workspace-owner-pristine-"));
+    pristinePath = join(pristineDirectory, "state.sqlite");
+    // journal_mode stays "delete" on this path, so closing checkpoints the file.
+    createSchema53PayloadOriginDatabase(pristinePath).close();
+    pristineReady = true;
+  } finally {
+    if (previousNativeBindingEnv === undefined) {
+      delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    } else {
+      process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousNativeBindingEnv;
+    }
+    if (!pristineReady && pristineDirectory) {
+      rmSync(pristineDirectory, { recursive: true, force: true });
+    }
+  }
+});
+afterAll(() => {
+  if (pristineDirectory) rmSync(pristineDirectory, { recursive: true, force: true });
+});
 beforeEach(() => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   mkdirSync("tmp", { recursive: true });
@@ -43,7 +73,11 @@ afterEach(() => {
 // Actual historical prefix, never latest schema with new columns removed.
 function schema55() {
   const path = join(directory, "state.sqlite");
-  const sqlite = createSchema53PayloadOriginDatabase(path);
+  copyFileSync(pristinePath, path, constants.COPYFILE_EXCL);
+  const sqlite = new Database(path, {
+    ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+  });
+  sqlite.pragma("foreign_keys = ON");
   handles.push(sqlite);
   for (const schemaVersion of [54, 55]) {
     DATABASE_MIGRATIONS.find((migration) => migration.version === schemaVersion)!.migrate(sqlite);
@@ -137,7 +171,7 @@ describe("workspace owner migration55 to 56", () => {
           owner: after.owner,
           candidate: [],
         }),
-      ).toThrow(/conflict/);
+      ).toThrow(new Error("Workspace grant owner or revision conflict"));
     },
   );
 
@@ -211,15 +245,29 @@ describe("workspace owner migration55 to 56", () => {
       for (const token of ["committed", "failed", "unresolved"]) {
         const saved = dbGetThreadWorkspaceGrantOperation("thread-1", token)!;
         expect(dbBeginThreadWorkspaceGrantOperation(saved)).toEqual(saved);
-        expect(() => dbMarkThreadWorkspaceGrantDispatched("thread-1", token)).toThrow(Error);
-        expect(() => dbCommitThreadWorkspaceGrants("thread-1", token)).toThrow(Error);
+        expect(() => dbMarkThreadWorkspaceGrantDispatched("thread-1", token)).toThrow(
+          new Error(
+            saved.state === "pending"
+              ? "Workspace grant owner or revision conflict"
+              : "Workspace grant operation is not pending",
+          ),
+        );
+        expect(() => dbCommitThreadWorkspaceGrants("thread-1", token)).toThrow(
+          new Error(
+            saved.state === "dispatched"
+              ? "Workspace grant owner or revision conflict"
+              : "Workspace grant operation is not dispatched",
+          ),
+        );
       }
       expect(dbGetUnresolvedThreadWorkspaceGrantOperation("thread-1")?.state).toBe(state);
       expect(journal(getSqlite())).toEqual(before);
-      expect(() => getSqlite().exec("DELETE FROM threads WHERE id = 'thread-1'")).toThrow(Error);
+      expect(() => getSqlite().exec("DELETE FROM threads WHERE id = 'thread-1'")).toThrow(
+        "Workspace grant custody prevents thread deletion",
+      );
       expect(() =>
         getSqlite().exec("UPDATE threads SET agent_kind = 'other' WHERE id = 'thread-1'"),
-      ).toThrow(/custody/);
+      ).toThrow("Workspace grant custody prevents thread retarget");
       closeDatabase();
       initDatabase(path);
       expect(dbReadThreadWorkspaceGrantOwner("thread-1")).toEqual(current);
@@ -228,13 +276,16 @@ describe("workspace owner migration55 to 56", () => {
   );
 
   it.each([
-    [0, "[]", 0],
-    [0, "[ ]", 0],
-    [3, "[]", 1],
-    [0, '[{"kind":"posix","path":"/old"}]', 1],
+    { description: "zero revision with empty dirs", args: [0, "[]", 0] },
+    { description: "zero revision with whitespace-only dirs", args: [0, "[ ]", 0] },
+    { description: "nonzero revision with empty dirs", args: [3, "[]", 1] },
+    {
+      description: "zero revision with a posix dir entry",
+      args: [0, '[{"kind":"posix","path":"/old"}]', 1],
+    },
   ])(
-    "backfills initialized only from old revision=%s or nonempty scope",
-    (revision, dirs, initialized) => {
+    "backfills initialized only from old revision or nonempty scope ($description)",
+    ({ args: [revision, dirs, initialized] }) => {
       const { sqlite } = schema55();
       sqlite
         .prepare(
@@ -267,12 +318,14 @@ describe("workspace owner migration55 to 56", () => {
   });
 
   it.each([
-    "workspace_owner_incarnation TEXT NOT NULL DEFAULT ''",
-    "workspace_grants_initialized INTEGER NOT NULL DEFAULT 0",
-  ])("refuses partial migration custody with only %s", (column) => {
+    ["workspace_owner_incarnation TEXT NOT NULL DEFAULT ''", "workspace_grants_initialized"],
+    ["workspace_grants_initialized INTEGER NOT NULL DEFAULT 0", "workspace_owner_incarnation"],
+  ])("refuses partial migration custody with only %s", (column, missing) => {
     const { sqlite } = schema55();
     sqlite.exec(`ALTER TABLE threads ADD COLUMN ${column}`);
-    expect(() => runDatabaseMigrations(sqlite, 55)).toThrow(/workspace grant column/);
+    expect(() => runDatabaseMigrations(sqlite, 55)).toThrow(
+      new Error(`Invalid workspace grant column: ${missing}`),
+    );
     expect(version(sqlite)).toEqual({ value: "55" });
   });
 
@@ -282,7 +335,7 @@ describe("workspace owner migration55 to 56", () => {
     sqlite.exec(
       `CREATE TRIGGER fail_schema56 BEFORE UPDATE OF value ON app_state WHEN NEW.key = 'schema_version' AND NEW.value = '56' BEGIN SELECT RAISE(ABORT, 'schema56 failure'); END;`,
     );
-    expect(() => runDatabaseMigrations(sqlite, 55)).toThrow(/schema56 failure/);
+    expect(() => runDatabaseMigrations(sqlite, 55)).toThrow("schema56 failure");
     expect(version(sqlite)).toEqual({ value: "55" });
     sqlite.exec("DROP TRIGGER fail_schema56");
     expect(sqlite.prepare("SELECT name, sql FROM sqlite_master ORDER BY name").all()).toEqual(
@@ -306,7 +359,7 @@ describe("workspace owner migration55 to 56", () => {
           : "TRIGGER";
     sqlite.exec(`DROP ${type} ${name}`);
     expect(() => runDatabaseMigrations(sqlite, 55)).toThrow(
-      /custody|no such table: main.thread_workspace_grant_operations/,
+      new Error(`Database workspace grant custody schema is incomplete or invalid: ${name}`),
     );
     expect(version(sqlite)).toEqual({ value: "55" });
     expect(sqlite.prepare("PRAGMA table_info(threads)").all()).not.toEqual(
@@ -325,23 +378,30 @@ describe("workspace owner migration55 to 56", () => {
     const { sqlite, path } = schema55();
     runDatabaseMigrations(sqlite, 55);
     sqlite.exec(`DROP TRIGGER ${name}`);
-    expect(() => repairSafeSchemaDrift(sqlite)).toThrow(/custody/);
-    expect(() => assertRequiredDatabaseSchema(sqlite)).toThrow(/custody/);
+    const custodyError = new Error(
+      `Database workspace grant custody schema is incomplete or invalid: ${name}`,
+    );
+    expect(() => repairSafeSchemaDrift(sqlite)).toThrow(custodyError);
+    expect(() => assertRequiredDatabaseSchema(sqlite)).toThrow(custodyError);
     sqlite.close();
-    expect(() => initDatabase(path, { schemaMode: "validate" })).toThrow(/custody/);
+    expect(() => initDatabase(path, { schemaMode: "validate" })).toThrow(custodyError);
     closeDatabase();
-    expect(() => initDatabase(path)).toThrow(/custody/);
+    expect(() => initDatabase(path)).toThrow(custodyError);
   });
 
   it("refuses schema56 claims with missing new columns instead of minting replacement authority", () => {
     const { sqlite, path } = schema55();
     sqlite.exec("UPDATE app_state SET value = '56' WHERE key = 'schema_version'");
-    expect(() => repairSafeSchemaDrift(sqlite)).toThrow(/workspace_owner_incarnation/);
+    expect(() => repairSafeSchemaDrift(sqlite)).toThrow(
+      new Error("Invalid workspace grant column: workspace_owner_incarnation"),
+    );
     expect(() => assertRequiredDatabaseSchema(sqlite)).toThrow(
       /workspace_owner_incarnation.*workspace_grants_initialized/,
     );
     sqlite.close();
-    expect(() => initDatabase(path)).toThrow(/workspace_owner_incarnation/);
+    expect(() => initDatabase(path)).toThrow(
+      new Error("Invalid workspace grant column: workspace_owner_incarnation"),
+    );
   });
 
   it("old schema55 artifacts refuse schema56 even though old tables and locks are intact", () => {

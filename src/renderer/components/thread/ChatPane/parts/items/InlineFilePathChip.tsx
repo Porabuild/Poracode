@@ -6,11 +6,11 @@ import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { ResponsiveContextMenu } from "@/renderer/components/common/ResponsiveContextMenu";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { openExternalWithFeedback } from "@/renderer/utils/openExternal";
-import { chatFileLocalPath, isChatDownloadPath } from "@/shared/chatFile";
-import { fileMediaType } from "@/shared/fileMedia";
+import { chatFileLocalPath } from "@/shared/chatFile";
 import { friendlyError } from "@/shared/messages";
 import { getBasename } from "@/shared/pathUtils";
 import { useChatPaneActions, type ChatPaneActions } from "../../chatPaneActionsContext";
+import { shouldDownloadFilePathOnClick } from "./filePathChipActions";
 
 interface InlineFilePathChipProps {
   path: string;
@@ -63,10 +63,7 @@ function FilePathChip({
   const webUrl = /^https?:\/\//iu.test(path);
   const localPath = chatFileLocalPath(path);
   const canDownload = webUrl || (localPath !== undefined && location !== null);
-  const downloadOnClick =
-    isChatDownloadPath(path, mimeType) &&
-    !/\.(txt|csv|tsv|pdf)$/iu.test(path) &&
-    !fileMediaType(path);
+  const downloadOnClick = shouldDownloadFilePathOnClick(path, mimeType);
 
   const download = () => {
     if (!canDownload || abortRef.current) return;

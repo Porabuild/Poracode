@@ -63,25 +63,41 @@ describe("validateProjectName", () => {
     expect(validateProjectName("my-app")).toBeNull();
   });
 
-  test("rejects an empty / whitespace name", () => {
-    expect(validateProjectName("")).not.toBeNull();
-    expect(validateProjectName("   ")).not.toBeNull();
+  test.each([
+    ["an empty name", ""],
+    ["a whitespace-only name", "   "],
+  ])("rejects %s", (_label, name) => {
+    expect(validateProjectName(name)).toBe("Enter a project name.");
   });
 
-  test("rejects names with path separators", () => {
-    expect(validateProjectName("a/b")).not.toBeNull();
-    expect(validateProjectName("a\\b")).not.toBeNull();
+  test.each([
+    ["a forward slash", "a/b"],
+    ["a backslash", "a\\b"],
+    ["a colon", "bad:name"],
+    ["an asterisk", "bad*name"],
+    ["a question mark", "bad?name"],
+    ["a double quote", 'bad"name'],
+    ["an opening angle bracket", "bad<name"],
+    ["a closing angle bracket", "bad>name"],
+    ["a pipe", "bad|name"],
+  ])("rejects a name containing %s", (_label, name) => {
+    expect(validateProjectName(name)).toBe("A name can't contain / \\ : * ? \" < > or |.");
   });
 
-  test("rejects names with characters illegal on Windows", () => {
-    for (const ch of [":", "*", "?", '"', "<", ">", "|"]) {
-      expect(validateProjectName(`bad${ch}name`)).not.toBeNull();
-    }
+  test.each([".", ".."])("rejects %s as a folder name", (name) => {
+    expect(validateProjectName(name)).toBe("That name isn't allowed.");
   });
 
-  test("rejects . and ..", () => {
-    expect(validateProjectName(".")).not.toBeNull();
-    expect(validateProjectName("..")).not.toBeNull();
+  test.each([254, 255])("accepts a name of %i characters", (length) => {
+    expect(validateProjectName("x".repeat(length))).toBeNull();
+  });
+
+  test("rejects a name of 256 characters", () => {
+    expect(validateProjectName("x".repeat(256))).toBe("That name is too long.");
+  });
+
+  test("applies the length limit after trimming surrounding spaces", () => {
+    expect(validateProjectName(" " + "x".repeat(255) + " ")).toBeNull();
   });
 });
 
@@ -102,8 +118,11 @@ describe("buildScratchTargetPath", () => {
     );
   });
 
-  test("does not double the separator when the parent has a trailing slash", () => {
+  test("avoids a second slash after a POSIX parent", () => {
     expect(buildScratchTargetPath("/Users/me/code/", "app", "posix")).toBe("/Users/me/code/app");
+  });
+
+  test("avoids a second backslash after a Windows parent", () => {
     expect(buildScratchTargetPath("C:\\code\\", "app", "windows")).toBe("C:\\code\\app");
   });
 });
@@ -153,15 +172,26 @@ describe("splitPathLeaf", () => {
   });
 });
 
-describe("runtime keys", () => {
-  test("runtimeKeyForChoice maps native and wsl", () => {
+describe("runtimeKeyForChoice", () => {
+  test("uses the native key for a native choice", () => {
     expect(runtimeKeyForChoice({ kind: "native" })).toBe("native");
-    expect(runtimeKeyForChoice({ kind: "wsl", distro: "Ubuntu" })).toBe("Ubuntu");
   });
 
-  test("runtimeKeyForLocation maps location kinds to a key", () => {
+  test("uses the distro name for a WSL choice", () => {
+    expect(runtimeKeyForChoice({ kind: "wsl", distro: "Ubuntu" })).toBe("Ubuntu");
+  });
+});
+
+describe("runtimeKeyForLocation", () => {
+  test("uses the native key for a Windows location", () => {
     expect(runtimeKeyForLocation({ kind: "windows", path: "C:\\x" })).toBe("native");
+  });
+
+  test("uses the native key for a POSIX location", () => {
     expect(runtimeKeyForLocation({ kind: "posix", path: "/x" })).toBe("native");
+  });
+
+  test("uses the distro name for a WSL location", () => {
     expect(
       runtimeKeyForLocation({
         kind: "wsl",
@@ -174,9 +204,15 @@ describe("runtime keys", () => {
 });
 
 describe("scratchKindForChoice", () => {
-  test("native resolves to windows on win32 and posix elsewhere", () => {
+  test("uses windows for native projects on win32", () => {
     expect(scratchKindForChoice({ kind: "native" }, "win32")).toBe("windows");
+  });
+
+  test("uses posix for native projects on darwin", () => {
     expect(scratchKindForChoice({ kind: "native" }, "darwin")).toBe("posix");
+  });
+
+  test("uses posix for native projects on linux", () => {
     expect(scratchKindForChoice({ kind: "native" }, "linux")).toBe("posix");
   });
 
@@ -189,17 +225,27 @@ describe("validateScratchParent", () => {
   const native: RuntimeChoice = { kind: "native" };
   const wsl: RuntimeChoice = { kind: "wsl", distro: "Ubuntu" };
 
-  test("native rejects a WSL UNC parent", () => {
-    expect(validateScratchParent("\\\\wsl.localhost\\Ubuntu\\home", native)).not.toBeNull();
+  test("rejects a WSL UNC parent for the native runtime", () => {
+    expect(validateScratchParent("\\\\wsl.localhost\\Ubuntu\\home", native)).toBe(
+      "That folder is inside WSL. Switch the runtime to that distro, or pick a native folder.",
+    );
   });
 
-  test("native accepts a non-UNC parent", () => {
+  test("accepts a Windows parent for the native runtime", () => {
     expect(validateScratchParent("C:\\code", native)).toBeNull();
+  });
+
+  test("accepts a POSIX parent for the native runtime", () => {
     expect(validateScratchParent("/Users/me/code", native)).toBeNull();
   });
 
-  test("wsl requires a WSL UNC parent", () => {
-    expect(validateScratchParent("C:\\code", wsl)).not.toBeNull();
+  test("rejects a Windows parent for the WSL runtime", () => {
+    expect(validateScratchParent("C:\\code", wsl)).toBe(
+      "Choose a folder inside Ubuntu (a \\\\wsl.localhost path).",
+    );
+  });
+
+  test("accepts a WSL UNC parent for the WSL runtime", () => {
     expect(validateScratchParent("\\\\wsl.localhost\\Ubuntu\\home", wsl)).toBeNull();
   });
 
@@ -208,7 +254,7 @@ describe("validateScratchParent", () => {
   });
 
   test("rejects an empty parent", () => {
-    expect(validateScratchParent("", native)).not.toBeNull();
+    expect(validateScratchParent("", native)).toBe("Choose a parent folder.");
   });
 });
 
@@ -247,5 +293,15 @@ describe("cloneFolderNameFromUrl", () => {
 
   test("returns empty for an empty URL", () => {
     expect(cloneFolderNameFromUrl("   ")).toBe("");
+  });
+
+  test("ignores a query and fragment after a Git URL", () => {
+    expect(cloneFolderNameFromUrl("https://github.com/owner/repo.git?view=files#readme")).toBe(
+      "repo",
+    );
+  });
+
+  test("ignores a fragment without a query after a Git URL", () => {
+    expect(cloneFolderNameFromUrl("https://github.com/owner/repo.git#readme")).toBe("repo");
   });
 });

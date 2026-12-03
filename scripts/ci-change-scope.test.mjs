@@ -11,6 +11,7 @@ import { parse as parseToml } from "smol-toml";
 
 import lintStaged from "../lint-staged.config.js";
 import { classifyChanges, fullScope } from "./ci-change-scope.mjs";
+import { rendererFastTestFiles } from "./renderer-fast-test-files.mjs";
 
 void test("documentation-only changes skip expensive CI lanes", () => {
   assert.deepEqual(
@@ -97,6 +98,17 @@ void test("uncertain and classifier changes run every qualification lane", () =>
     assert.deepEqual(classifyChanges([path]), fullScope(), path);
   }
   assert.deepEqual(classifyChanges([]), fullScope());
+});
+
+void test("renderer-fast manifest changes use the Vitest configuration's CI scope", () => {
+  const configScope = classifyChanges(["vitest.config.ts"]);
+  assert.equal(configScope.testProjects, "all");
+  for (const path of [
+    "scripts/renderer-fast-test-files.mjs",
+    "scripts/renderer-fast-test-files.d.mts",
+  ]) {
+    assert.deepEqual(classifyChanges([path]), configScope, path);
+  }
 });
 
 void test("protocol and native workflow changes run native contract, foundation, and mobile clients", () => {
@@ -745,26 +757,24 @@ void test("native compiler fixtures run only in the scoped contract lane", async
     },
     { name: "native", env: nativeEnv, filter: compilerFile, includesCompiler: true },
   ];
-  await Promise.all(
-    runs.map(async ({ name, env, filter, includesCompiler }) => {
-      const { stdout } = await collect(
-        process.execPath,
-        [vitest, "list", "--configLoader", "runner", "--filesOnly", filter],
-        {
-          cwd: repository,
-          env,
-          timeout: 30_000,
-        },
+  for (const { name, env, filter, includesCompiler } of runs) {
+    const { stdout } = await collect(
+      process.execPath,
+      [vitest, "list", "--configLoader", "runner", "--filesOnly", filter],
+      {
+        cwd: repository,
+        env,
+        timeout: 30_000,
+      },
+    );
+    assert.equal(stdout.includes(compilerFile), includesCompiler, `${name} compiler collection`);
+    if (name !== "native") {
+      assert.ok(
+        stdout.includes("native/reducerEmitters.test.ts"),
+        `${name} still collects ordinary node tests`,
       );
-      assert.equal(stdout.includes(compilerFile), includesCompiler, `${name} compiler collection`);
-      if (name !== "native") {
-        assert.ok(
-          stdout.includes("native/reducerEmitters.test.ts"),
-          `${name} still collects ordinary node tests`,
-        );
-      }
-    }),
-  );
+    }
+  }
 });
 
 void test("PORACODE_TEST_PROJECTS scopes Vitest projects cleanly for single-layer PRs", async () => {
@@ -781,19 +791,65 @@ void test("PORACODE_TEST_PROJECTS scopes Vitest projects cleanly for single-laye
     { scope: "node", expectRenderer: false, expectNode: true },
     { scope: "all", expectRenderer: true, expectNode: true },
   ];
-  await Promise.all(
-    runs.map(async ({ scope, expectRenderer, expectNode }) => {
-      const { stdout } = await collect(
-        process.execPath,
-        [vitest, "list", "--configLoader", "runner", "--filesOnly", rendererSample, nodeSample],
-        {
-          cwd: repository,
-          env: { ...baseEnv, PORACODE_TEST_PROJECTS: scope },
-          timeout: 30_000,
-        },
-      );
-      assert.equal(stdout.includes(rendererSample), expectRenderer, `${scope}: renderer`);
-      assert.equal(stdout.includes(nodeSample), expectNode, `${scope}: node`);
-    }),
-  );
+  for (const { scope, expectRenderer, expectNode } of runs) {
+    const { stdout } = await collect(
+      process.execPath,
+      [vitest, "list", "--configLoader", "runner", "--filesOnly", rendererSample, nodeSample],
+      {
+        cwd: repository,
+        env: { ...baseEnv, PORACODE_TEST_PROJECTS: scope },
+        timeout: 30_000,
+      },
+    );
+    assert.equal(stdout.includes(rendererSample), expectRenderer, `${scope}: renderer`);
+    assert.equal(stdout.includes(nodeSample), expectNode, `${scope}: node`);
+  }
+});
+
+void test("renderer-fast pilot files stay renderer-scoped, unique, and out of node scope", async () => {
+  const collect = promisify(execFile);
+  const repository = fileURLToPath(new URL("../", import.meta.url));
+  const vitest = fileURLToPath(new URL("../node_modules/vitest/vitest.mjs", import.meta.url));
+  const baseEnv = { ...process.env };
+  delete baseEnv.PORACODE_TEST_PROJECTS;
+  assert.ok(rendererFastTestFiles.length > 0, "renderer-fast file list must not be empty");
+
+  const runs = [
+    { scope: "all", expectPilot: true },
+    { scope: "renderer", expectPilot: true },
+    { scope: "node", expectPilot: false },
+  ];
+  for (const { scope, expectPilot } of runs) {
+    const { stdout } = await collect(
+      process.execPath,
+      [
+        vitest,
+        "list",
+        "--configLoader",
+        "runner",
+        "--filesOnly",
+        "--passWithNoTests",
+        ...rendererFastTestFiles,
+      ],
+      {
+        cwd: repository,
+        env: { ...baseEnv, PORACODE_TEST_PROJECTS: scope },
+        timeout: 30_000,
+      },
+    );
+    const labels = new Map();
+    for (const line of stdout.split("\n")) {
+      const match = /^\[([^\]]+)\] (.+)$/.exec(line.trim());
+      if (!match || !rendererFastTestFiles.includes(match[2])) continue;
+      labels.set(match[2], [...(labels.get(match[2]) ?? []), match[1]]);
+    }
+    if (!expectPilot) {
+      assert.equal(labels.size, 0, `${scope}: renderer-fast leaked into node scope`);
+      continue;
+    }
+    assert.equal(labels.size, rendererFastTestFiles.length, `${scope}: pilot path count`);
+    for (const path of rendererFastTestFiles) {
+      assert.deepEqual(labels.get(path), ["renderer-fast"], `${scope}: ${path}`);
+    }
+  }
 });

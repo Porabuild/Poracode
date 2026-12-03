@@ -41,19 +41,33 @@ describe("reorderIds", () => {
     expect(reorderIds(["a", "b", "c"], "c", "a", "before")).toEqual(["c", "a", "b"]);
   });
 
-  it("returns the same array for adjacent no-op placements", () => {
-    const ids = ["a", "b", "c"];
+  describe("returns the same array for adjacent no-op placements", () => {
+    it("a directly before b", () => {
+      const ids = ["a", "b", "c"];
 
-    expect(reorderIds(ids, "a", "b", "before")).toBe(ids);
-    expect(reorderIds(ids, "c", "b", "after")).toBe(ids);
+      expect(reorderIds(ids, "a", "b", "before")).toBe(ids);
+    });
+
+    it("c directly after b", () => {
+      const ids = ["a", "b", "c"];
+      expect(reorderIds(ids, "c", "b", "after")).toBe(ids);
+    });
   });
 });
 
 describe("isReorderNoOp", () => {
-  it("detects equivalent reorder positions", () => {
-    expect(isReorderNoOp(["a", "b", "c"], "a", "b", "before")).toBe(true);
-    expect(isReorderNoOp(["a", "b", "c"], "c", "b", "after")).toBe(true);
-    expect(isReorderNoOp(["a", "b", "c"], "a", "c", "after")).toBe(false);
+  describe("detects equivalent reorder positions", () => {
+    it("move a before b", () => {
+      expect(isReorderNoOp(["a", "b", "c"], "a", "b", "before")).toBe(true);
+    });
+
+    it("move c after b", () => {
+      expect(isReorderNoOp(["a", "b", "c"], "c", "b", "after")).toBe(true);
+    });
+
+    it("move a after c", () => {
+      expect(isReorderNoOp(["a", "b", "c"], "a", "c", "after")).toBe(false);
+    });
   });
 });
 

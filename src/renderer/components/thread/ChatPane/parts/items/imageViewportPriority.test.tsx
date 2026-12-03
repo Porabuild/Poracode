@@ -1,6 +1,6 @@
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { createCacheImageReadiness } from "@/renderer/state/cacheImageReadiness";
 import { PaneVisibility } from "@/renderer/paneVisibility";
@@ -96,7 +96,7 @@ it.each(
     },
   }));
   const fixture = (paneVisible: readonly boolean[]) => (
-    <AppProvider syncWindowChrome={false}>
+    <I18nTestWrapper>
       <ChatPaneActionsContext.Provider
         value={{
           remoteImageRefUrl: eagerResolver,
@@ -126,7 +126,7 @@ it.each(
           </PaneVisibility>
         ))}
       </ChatPaneActionsContext.Provider>
-    </AppProvider>
+    </I18nTestWrapper>
   );
   const view = render(fixture(mode === "hidden pane" ? [true, false] : [true, true]));
   const selector =
@@ -216,7 +216,7 @@ it("loads queued transcript images from the bottom row up", async () => {
     },
   }));
   const view = render(
-    <AppProvider syncWindowChrome={false}>
+    <I18nTestWrapper>
       <ChatPaneActionsContext.Provider value={{ remoteImageReadiness: readiness }}>
         {items.map((item, index) => (
           <div key={item.id} data-chat-virtual-row="true" data-index={index}>
@@ -224,7 +224,7 @@ it("loads queued transcript images from the bottom row up", async () => {
           </div>
         ))}
       </ChatPaneActionsContext.Provider>
-    </AppProvider>,
+    </I18nTestWrapper>,
   );
   const cards = [...view.container.querySelectorAll("[data-poracode-image-card]")];
   const show = (...rows: number[]) =>
@@ -286,9 +286,9 @@ it.each(["reference", "path"] as const)(
     for (const image of images) image.resource.request("background");
     expect(fetchBytes).toHaveBeenCalledTimes(1);
     const fixture = (visible: boolean) => (
-      <AppProvider syncWindowChrome={false}>
+      <I18nTestWrapper>
         <ThreadImagesDock gallery={images} visible={visible} />
-      </AppProvider>
+      </I18nTestWrapper>
     );
     const view = render(fixture(false));
     expect(ImageObserver.instances).toHaveLength(0);

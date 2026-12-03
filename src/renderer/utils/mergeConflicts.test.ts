@@ -41,9 +41,14 @@ const multiple = [
 ].join("\n");
 
 describe("parseMergeConflicts", () => {
-  it("returns [] for plain text", () => {
-    expect(parseMergeConflicts("hello\nworld")).toEqual([]);
-    expect(parseMergeConflicts("")).toEqual([]);
+  describe("returns [] for plain text", () => {
+    it("multiline string (11 chars)", () => {
+      expect(parseMergeConflicts("hello\nworld")).toEqual([]);
+    });
+
+    it("empty string", () => {
+      expect(parseMergeConflicts("")).toEqual([]);
+    });
   });
 
   it("parses a single conflict", () => {

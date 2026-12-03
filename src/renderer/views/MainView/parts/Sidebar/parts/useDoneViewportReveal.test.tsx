@@ -1,11 +1,20 @@
 import { render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWorkspaceStore } from "@/renderer/state/workspaceStore";
 import { useDoneViewportReveal } from "./useDoneViewportReveal";
 
 const COLUMN_HEIGHT = 800;
 const HEADER_HEIGHT = 28;
 const CAP = COLUMN_HEIGHT / 2 - HEADER_HEIGHT;
+
+// Deterministic per-case clock for the workspace-settle latch. Each case starts
+// a stride past any deadline (performance.now() + the 250 ms settle window) an
+// earlier, possibly reordered, case armed, so reveals stay enabled without
+// sleeping and without resetting the production module. Individual
+// vi.useFakeTimers() calls pass toNotFake: ["performance"] so they cannot
+// replace this clock.
+const CLOCK_STRIDE = 1_000;
+let clock = 0;
 
 function Section(props: { collapsed: boolean }) {
   const viewportRef = useDoneViewportReveal(props.collapsed);
@@ -41,6 +50,11 @@ function renderCollapsed(options: { viewportHeight: number; reducedMotion?: bool
   return { ...view, animate, animation };
 }
 
+beforeEach(() => {
+  clock += CLOCK_STRIDE;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -59,7 +73,7 @@ describe("useDoneViewportReveal", () => {
   });
 
   it("holds the bound while the rows close when collapsed mid-reveal", () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     const { rerender, animation } = renderCollapsed({ viewportHeight: 0 });
     rerender(<Section collapsed={false} />);
 

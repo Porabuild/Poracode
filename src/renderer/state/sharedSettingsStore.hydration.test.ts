@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import { IPC_PROCEDURE_MAP_VERSION } from "@/shared/ipc";
+import {
+  pickRemoteSettings,
+  remoteSettingsPatchSchema,
+  type RemoteSettings,
+  type RemoteSettingsClient,
+  type RemoteSettingsPatch,
+} from "@/shared/remote";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import type { StandaloneAttachInfo } from "@/shared/standaloneAttach";
 import { normalizeSharedSettings, type SharedSettings } from "@/shared/settings";
@@ -17,17 +24,13 @@ type SharedSettingsStoreModule = typeof import("./sharedSettingsStore");
 const originalPoracode = window.poracode;
 const originalPoracodeHost = window.poracodeHost;
 
-// The attached-Electron dispatch intercepts `setSharedSettings` and forwards
-// it through these modules (dynamic imports inside clientRuntime); mocking
-// them keeps the real transport dispatch observable without a paired owner.
-const attachSettingsSync = vi.hoisted(() => ({
-  push: vi.fn<(...args: unknown[]) => void>(),
+// Keep attach dispatch and mirror reconciliation real. Substitute only the
+// network client for the selected owner.
+const attachedOwner = vi.hoisted(() => ({
+  client: null as RemoteSettingsClient | null,
 }));
 vi.mock("../browser/remoteBridge", () => ({
-  getRemoteBridgeClient: () => null,
-}));
-vi.mock("../browser/remoteSettingsSync", () => ({
-  pushDesktopSettingsDiff: attachSettingsSync.push,
+  getRemoteBridgeClient: () => attachedOwner.client,
 }));
 
 function deferred<T>() {
@@ -38,6 +41,23 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+function settingsOwner(initial: RemoteSettings, beforeReply = Promise.resolve()) {
+  let saved = initial;
+  const writes: RemoteSettingsPatch[] = [];
+  const client: RemoteSettingsClient = {
+    settings: async () => saved,
+    updateSettings: async (patch) => {
+      const received = remoteSettingsPatchSchema.parse(JSON.parse(JSON.stringify(patch)));
+      writes.push(received);
+      saved = pickRemoteSettings({ ...saved, ...received });
+      const snapshot = saved;
+      await beforeReply;
+      return snapshot;
+    },
+  };
+  return { client, writes };
 }
 
 function installBridge(surface: "electron" | "web", read: () => Promise<SharedSettings>) {
@@ -77,7 +97,9 @@ async function loadAttachedElectronStore(): Promise<SharedSettingsStoreModule> {
     onSupervisorEvent: () => () => {},
     onBackendSupervisorReset: () => () => {},
     ipcProcedureMapVersion: IPC_PROCEDURE_MAP_VERSION,
-    invokeProcedure: async () => undefined,
+    invokeProcedure: async () => {
+      throw new Error("Attached settings reached the local host");
+    },
   } as unknown as NonNullable<typeof window.poracodeHost>;
   window.poracodeHost = host;
   const attachInfo: StandaloneAttachInfo = {
@@ -158,6 +180,7 @@ describe("sharedSettingsStore hydration authority", () => {
   });
 
   afterEach(() => {
+    attachedOwner.client = null;
     if (originalPoracode !== undefined) window.poracode = originalPoracode;
     else Reflect.deleteProperty(window, "poracode");
     if (originalPoracodeHost !== undefined) window.poracodeHost = originalPoracodeHost;
@@ -583,8 +606,15 @@ describe("sharedSettingsStore hydration authority", () => {
   });
 
   it("admits the attached Electron surface's bounded mirror write via the real attach dispatch", async () => {
-    const { applyExternalSharedSettings, flushSharedSettings, useSharedSettings } =
+    const { flushSharedSettings, useSharedSettings, waitForPendingSharedSettings } =
       await loadAttachedElectronStore();
+    const { applyDesktopSettings, resetDesktopSettings } =
+      await import("../browser/remoteSettingsSync");
+    const oldReply = deferred<void>();
+    const initial = pickRemoteSettings(normalizeSharedSettings({ followUpBehavior: "steer" }));
+    const oldOwner = settingsOwner(initial, oldReply.promise);
+    const newOwner = settingsOwner(initial);
+    attachedOwner.client = oldOwner.client;
 
     // No local settings read starts on the attach surface: the owner's
     // values arrive over the remote pull/push sync instead.
@@ -597,20 +627,29 @@ describe("sharedSettingsStore hydration authority", () => {
       "Settings aren't available yet",
     );
 
-    // A partial mirror push applies without echoing a persist, then grants
-    // the bounded write admission.
-    applyExternalSharedSettings({ themeMode: "light" });
+    applyDesktopSettings(await oldOwner.client.settings());
     expect(useSharedSettings.getState().sharedSettingsHydrated).toBe(true);
-    expect(useSharedSettings.getState().themeMode).toBe("light");
-    expect(attachSettingsSync.push).not.toHaveBeenCalled();
+    expect(useSharedSettings.getState().followUpBehavior).toBe("steer");
+    expect(oldOwner.writes).toEqual([]);
 
-    useSharedSettings.getState().setThemeMode("dark");
-    await vi.waitFor(() => expect(attachSettingsSync.push).toHaveBeenCalledTimes(1));
-    // The write went through the attach transport's interception: it is
-    // forwarded as the mirror diff push (with the remote bridge client —
-    // none paired in this fixture), never to the local host handler.
-    expect(attachSettingsSync.push.mock.calls[0]?.[0]).toBeNull();
+    useSharedSettings.getState().setFollowUpBehavior("queue");
+    await waitForPendingSharedSettings();
+    expect((await oldOwner.client.settings()).followUpBehavior).toBe("queue");
 
+    resetDesktopSettings();
+    attachedOwner.client = newOwner.client;
+    applyDesktopSettings(await newOwner.client.settings());
+    oldReply.resolve();
+    await settleRead();
+    expect(useSharedSettings.getState().followUpBehavior).toBe("steer");
+
+    // Both owners now have different values. Even after the old reply, this
+    // choice still differs from the selected owner's mirror.
+    useSharedSettings.getState().setFollowUpBehavior("queue");
+    await waitForPendingSharedSettings();
     await expect(flushSharedSettings({ requireSuccess: true })).resolves.toBeUndefined();
+    expect((await newOwner.client.settings()).followUpBehavior).toBe("queue");
+    expect(newOwner.writes).toEqual([{ followUpBehavior: "queue" }]);
+    expect(oldOwner.writes).toEqual([{ followUpBehavior: "queue" }]);
   });
 });

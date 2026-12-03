@@ -331,4 +331,48 @@ describe("browser offline thread cache", () => {
     await writeLegacyRawRow(malformed, "malformed-envelope");
     await expect(readCachedBrowserThreadSnapshot("malformed-envelope")).resolves.toEqual(malformed);
   });
+
+  it("keeps each paired host's transcript under its own thread key", async () => {
+    const hostA = { ...snapshot("remote:host-a:thread:t1"), runtimeNextCursor: 20 };
+    const hostB = snapshot("remote:host-b:thread:t1");
+    hostB.runtimeItems[0] = { ...hostB.runtimeItems[0]!, id: "host-b-message" };
+    hostB.thread.title = "Host B transcript";
+
+    await cacheBrowserThreadSnapshot(hostA);
+    await cacheBrowserThreadSnapshot(hostB);
+    await cacheBrowserThreadRuntimePage(
+      hostA.thread.id,
+      {
+        beforePosition: 20,
+        nextCursor: null,
+        items: [{ ...hostA.runtimeItems[0]!, id: "host-a-older", streams: {} }],
+      },
+      () => true,
+    );
+
+    const restoredA = await readCachedBrowserThreadSnapshot(hostA.thread.id);
+    const restoredB = await readCachedBrowserThreadSnapshot(hostB.thread.id);
+    expect(restoredA?.runtimeItems.map((row) => row.id)).toEqual(["host-a-older", "message-1"]);
+    expect(restoredB?.thread.title).toBe("Host B transcript");
+    expect(restoredB?.runtimeItems.map((row) => row.id)).toEqual(["host-b-message"]);
+  });
+
+  it("retries the cache on the next call after a failed open", async () => {
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const request: any = {};
+    vi.stubGlobal("indexedDB", { open: () => request });
+    try {
+      const pending = readCachedBrowserThreadSnapshot("unopened-thread");
+      request.onerror();
+      await expect(pending).resolves.toBeNull();
+      expect(warning).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      warning.mockRestore();
+    }
+
+    const cached = snapshot("retry-after-failed-open");
+    await cacheBrowserThreadSnapshot(cached);
+    await expect(readCachedBrowserThreadSnapshot(cached.thread.id)).resolves.toEqual(cached);
+  });
 });

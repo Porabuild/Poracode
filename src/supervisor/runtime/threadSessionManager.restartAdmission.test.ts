@@ -22,6 +22,7 @@ vi.mock("node-pty", () => ({
 }));
 
 import { ThreadSessionManager } from "./threadSessionManager";
+import { observeRestartErrors } from "./threadSessionManager.restartTestHelpers";
 
 const AGENT_KIND: AgentKind = "fixture-agent";
 const THREAD_ID = "thread-restart-admission";
@@ -194,8 +195,8 @@ describe("ThreadSessionManager restart admission", () => {
     adapter.createStructuredSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
       async () => replacement,
     );
-    const events: SupervisorEvent[] = [];
-    const manager = createManager((event) => events.push(event));
+    const runtime = observeRestartErrors(THREAD_ID, turnError.message);
+    const manager = createManager(runtime.emit);
     const session = createSession(adapter);
     manager.sessions.set(THREAD_ID, session);
 
@@ -208,19 +209,13 @@ describe("ThreadSessionManager restart admission", () => {
     await expect(send).resolves.toBeUndefined();
 
     failTurn.resolve();
-    await vi.waitFor(() => {
-      expect(manager.sessions.get(THREAD_ID)).toMatchObject({
-        status: "error",
-        attention: "error",
-      });
-      expect(
-        events.some(
-          (event) =>
-            event.type === "thread-runtime-event" &&
-            event.event.type === "error" &&
-            event.event.message === turnError.message,
-        ),
-      ).toBe(true);
+    await runtime.waitForExpectedError(1_000);
+    manager.flushCanonicalEventsForShutdown();
+
+    expect(manager.sessions.get(THREAD_ID)).toMatchObject({
+      status: "error",
+      attention: "error",
     });
+    expect(runtime.errors).toHaveLength(1);
   });
 });

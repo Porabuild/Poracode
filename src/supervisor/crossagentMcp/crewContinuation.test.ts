@@ -156,7 +156,7 @@ async function spawnRole(h: ReturnType<typeof setup>, prompt = "First task"): Pr
     h.ctx,
   );
   expect(result.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(0, 1)).startTurns).toHaveLength(1);
   return h.manager.listRuns(PARENT)[0]!.run_id;
 }
 
@@ -173,13 +173,14 @@ it("continues a winning runtime fallback for an unchanged role", async () => {
   const h = setup({ role: FALLBACK_ROLE, models: ["first", "second"], createFailures: 1 });
   const runId = await spawnRole(h);
   await completeFirst(h, runId);
+  expect(h.handles[0]!.startTurns).toHaveLength(1);
   expect(h.inputs[0]!.config.model).toBe("first");
   expect(h.inputs[1]!.config.model).toBe("second");
   expect(h.manager.listRuns(PARENT)[0]).toMatchObject({ attempt: 2, can_steer: true });
 
   const steered = await steer(h, runId);
   expect(steered.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   const lastInput = h.inputs[h.inputs.length - 1]!;
   expect(lastInput.sessionRef?.providerSessionId).toBe("helper-session");
   expect(lastInput.config).toMatchObject({ model: "second", effort: "low" });
@@ -211,7 +212,7 @@ it.each(["steer", "spawn"] as const)(
             h.ctx,
           );
     expect(response.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+    expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
     expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
     expect(h.handles[1]!.startTurns[0]!.config.model).toBe("second");
     answer(h.handles[1]!, "Second result");
@@ -234,7 +235,7 @@ it("preserves the original effective context when the configured size becomes ad
   caps.modelContextSizes = { first: ["1m"] };
   const steered = await steer(h, runId);
   expect(steered.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
   expect(h.handles[1]!.startTurns[0]!.config.contextSize).toBeUndefined();
   answer(h.handles[1]!, "Second result");
@@ -253,15 +254,17 @@ it("preserves the filtered raw-context identity across two completed steer follo
   for (let turn = 1; turn <= 2; turn += 1) {
     const steered = await steer(h, runId, `Follow-up ${turn}`);
     expect(steered.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[h.handles.length - 1]?.startTurns).toHaveLength(1));
+    const handle = await h.waitForTurn(turn, 1);
+    expect(handle.startTurns).toHaveLength(1);
+    expect(handle).toBe(h.handles[h.handles.length - 1]);
     expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
-    expect(h.handles[h.handles.length - 1]!.startTurns[0]!.config.contextSize).toBeUndefined();
+    expect(handle.startTurns[0]!.config.contextSize).toBeUndefined();
     const receipt = JSON.parse(steered.content[0]!.text) as {
       run_id: string;
       continued_from: string;
     };
     expect(receipt.continued_from).toBe(runId);
-    answer(h.handles[h.handles.length - 1]!, `Result ${turn}`);
+    answer(handle, `Result ${turn}`);
     await h.manager.waitForSettlement(PARENT, receipt.run_id);
     runId = receipt.run_id;
   }
@@ -289,15 +292,17 @@ it("preserves the filtered raw-context identity across two same-role spawn follo
       h.ctx,
     );
     expect(spawned.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[h.handles.length - 1]?.startTurns).toHaveLength(1));
+    const handle = await h.waitForTurn(turn, 1);
+    expect(handle.startTurns).toHaveLength(1);
+    expect(handle).toBe(h.handles[h.handles.length - 1]);
     expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
-    expect(h.handles[h.handles.length - 1]!.startTurns[0]!.config.contextSize).toBeUndefined();
+    expect(handle.startTurns[0]!.config.contextSize).toBeUndefined();
     const receipt = JSON.parse(spawned.content[0]!.text) as {
       run_id: string;
       continued_from: string;
     };
     expect(receipt.continued_from).toBe(runId);
-    answer(h.handles[h.handles.length - 1]!, `Spawn result ${turn}`);
+    answer(handle, `Spawn result ${turn}`);
     await h.manager.waitForSettlement(PARENT, receipt.run_id);
     runId = receipt.run_id;
   }
@@ -335,7 +340,7 @@ it("refuses a new turn when the provider stops advertising the original context,
   caps.modelContextSizes = { first: ["1m"] };
   const retried = await steer(h, runId);
   expect(retried.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
   expect(h.handles[1]!.startTurns[0]!.config.contextSize).toBe("1m");
   answer(h.handles[1]!, "Second result");
@@ -367,7 +372,7 @@ it("surfaces a capability failure from same-role spawn instead of starting a fre
     h.ctx,
   );
   expect(retried.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
   expect(h.handles[1]!.startTurns[0]!.config.contextSize).toBe("1m");
   answer(h.handles[1]!, "Second result");
@@ -445,7 +450,7 @@ it.each([
       h.ctx,
     );
     expect(retried.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+    expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
     expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
     expect(h.handles[1]!.startTurns[0]!.config).toMatchObject({
       model: "first",
@@ -486,7 +491,7 @@ it("offers fresh_session recovery after a context capability failure", async () 
     h.ctx,
   );
   expect(fresh.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef).toBeUndefined();
   expect(h.handles[1]!.startTurns[0]!.config.contextSize).toBeUndefined();
   const receipt = JSON.parse(fresh.content[0]!.text) as { run_id: string };
@@ -512,7 +517,7 @@ it.each([
     caps.modelContextSizes = after;
     const steered = await steer(h, runId);
     expect(steered.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+    expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
     expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
     expect(h.handles[1]!.startTurns[0]!.config.contextSize).toBeUndefined();
     answer(h.handles[1]!, "Second result");
@@ -532,7 +537,7 @@ it("applies the winning fallback's current effort and Fast, not the primary's", 
   });
   const steered = await steer(h, runId);
   expect(steered.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.handles[1]!.startTurns[0]!.config).toMatchObject({
     model: "second",
     effort: "high",
@@ -552,7 +557,9 @@ it("keeps the winning duplicate option across steer follow-ups and refreshes its
   for (let turn = 1; turn <= 2; turn += 1) {
     const steered = await steer(h, runId, `Follow-up ${turn}`);
     expect(steered.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[h.handles.length - 1]?.startTurns).toHaveLength(1));
+    const handle = await h.waitForTurn(turn, 1);
+    expect(handle.startTurns).toHaveLength(1);
+    expect(handle).toBe(h.handles[h.handles.length - 1]);
     const lastInput = h.inputs[h.inputs.length - 1]!;
     expect(lastInput.sessionRef?.providerSessionId).toBe("helper-session");
     expect(lastInput.config).toMatchObject({ model: "first", effort: "low", fast: false });
@@ -561,7 +568,7 @@ it("keeps the winning duplicate option across steer follow-ups and refreshes its
       continued_from: string;
     };
     expect(receipt.continued_from).toBe(runId);
-    answer(h.handles[h.handles.length - 1]!, `Result ${turn}`);
+    answer(handle, `Result ${turn}`);
     await h.manager.waitForSettlement(PARENT, receipt.run_id);
     runId = receipt.run_id;
   }
@@ -572,7 +579,7 @@ it("keeps the winning duplicate option across steer follow-ups and refreshes its
   });
   const refreshed = await steer(h, runId, "Refreshed fallback");
   expect(refreshed.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[h.handles.length - 1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(3, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.config).toMatchObject({
     model: "first",
     effort: "high",
@@ -596,9 +603,11 @@ it("keeps the winning duplicate option across same-role spawn follow-ups", async
       h.ctx,
     );
     expect(spawned.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[h.handles.length - 1]?.startTurns).toHaveLength(1));
+    const handle = await h.waitForTurn(turn, 1);
+    expect(handle.startTurns).toHaveLength(1);
+    expect(handle).toBe(h.handles[h.handles.length - 1]);
     expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
-    expect(h.handles[h.handles.length - 1]!.startTurns[0]!.config).toMatchObject({
+    expect(handle.startTurns[0]!.config).toMatchObject({
       model: "first",
       effort: "low",
       fast: false,
@@ -608,7 +617,7 @@ it("keeps the winning duplicate option across same-role spawn follow-ups", async
       continued_from: string;
     };
     expect(receipt.continued_from).toBe(runId);
-    answer(h.handles[h.handles.length - 1]!, `Spawn result ${turn}`);
+    answer(handle, `Spawn result ${turn}`);
     await h.manager.waitForSettlement(PARENT, receipt.run_id);
     runId = receipt.run_id;
   }
@@ -628,7 +637,7 @@ it("keeps the duplicate's occurrence when an earlier option becomes available", 
   h.setRosterOptions({ reasoning: ["low", "high"] });
   const steered = await steer(h, runId);
   expect(steered.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.handles[1]!.startTurns[0]!.config).toMatchObject({
     model: "first",
     effort: "low",
@@ -722,7 +731,7 @@ it("maps a running fallback through interrupt/restart with an inserted unrelated
     h.ctx,
   );
   expect(steered.isError).not.toBe(true);
-  await vi.waitFor(() => expect(handle.startTurns).toHaveLength(2));
+  expect((await h.waitForTurn(0, 2)).startTurns).toHaveLength(2);
   expect(handle.startTurns[1]!.config).toMatchObject({
     model: "second",
     effort: "low",
@@ -733,7 +742,7 @@ it("maps a running fallback through interrupt/restart with an inserted unrelated
 
   const continued = await steer(h, runId, "After restart");
   expect(continued.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
   expect(h.handles[1]!.startTurns[0]!.config).toMatchObject({
     model: "second",
@@ -796,7 +805,7 @@ it("reuses the winning fallback session from same-role spawn_agent", async () =>
     h.ctx,
   );
   expect(spawned.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
   expect(h.handles[1]!.startTurns[0]!.config.model).toBe("second");
   const receipt = JSON.parse(spawned.content[0]!.text) as {
@@ -839,7 +848,7 @@ it("keeps the previous safe comparison for legacy crew metadata", async () => {
     prompt: "First task",
     crewRole: legacyRole,
   });
-  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(0, 1)).startTurns).toHaveLength(1);
   answer(h.handles[0]!, "First result");
   await h.manager.waitForSettlement(PARENT, runId);
 
@@ -851,7 +860,7 @@ it("keeps the previous safe comparison for legacy crew metadata", async () => {
     crewRole: legacyRole,
   };
   const next = await h.manager.steer(runId, "Second task", PARENT, true, undefined, legacyRequest);
-  await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+  expect((await h.waitForTurn(1, 1)).startTurns).toHaveLength(1);
   expect(h.inputs[h.inputs.length - 1]!.sessionRef?.providerSessionId).toBe("helper-session");
   expect(h.handles[1]!.startTurns[0]!.config.effort).toBe("low");
   answer(h.handles[1]!, "Second result");

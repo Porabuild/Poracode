@@ -152,7 +152,9 @@ describe("desktop data-root promotion (V5 plan 1.3)", () => {
       readFileSync(join(paths.dataRoot, HOST_CREDENTIAL_STATE_FILE), "utf8"),
     ) as { mode: string; keyFingerprint: string };
     expect(state.mode).toBe("os-sealed");
-    expect(state.keyFingerprint).toBe(secretKeyFingerprint(seed.key));
+    expect(state.keyFingerprint).toBe(
+      "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+    );
     const record = readHostActivationRecordFromPaths(paths);
     expect(record?.sourceBackupPath).toBe(seed.namespace);
     expect(record?.credentialOutcome).toBe("desktop-os-sealed-key");

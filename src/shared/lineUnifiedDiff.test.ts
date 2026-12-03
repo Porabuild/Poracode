@@ -72,15 +72,17 @@ describe("countUnifiedDiffStats", () => {
 
 describe("buildLineUnifiedDiff", () => {
   it("emits a minimal hunk for a single-line edit", () => {
-    const diff = buildLineUnifiedDiff("src/foo.ts", "const x = 1;\n", "const x = 2;\n");
-    expect(diff).toContain("diff --git a/src/foo.ts b/src/foo.ts");
-    expect(diff).toMatch(/^@@ -\d+,?\d* \+\d+,?\d* @@/m);
-    const minus = diff
-      .split("\n")
-      .filter((line) => line.startsWith("-") && !line.startsWith("---"));
-    const plus = diff.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++"));
-    expect(minus).toHaveLength(1);
-    expect(plus).toHaveLength(1);
+    expect(buildLineUnifiedDiff("src/foo.ts", "const x = 1;\n", "const x = 2;\n")).toEqual(
+      [
+        "diff --git a/src/foo.ts b/src/foo.ts",
+        "--- a/src/foo.ts",
+        "+++ b/src/foo.ts",
+        "@@ -1 +1 @@",
+        "-const x = 1;",
+        "+const x = 2;",
+        "",
+      ].join("\n"),
+    );
   });
 
   it("uses @@ -0,0 for new-file creates so /dev/null is not a fake deletion", () => {
@@ -111,14 +113,24 @@ describe("buildLineUnifiedDiff", () => {
     const oldLines = Array.from({ length: 5000 }, (_, i) => `const line${i} = ${i};`);
     const newLines = [...oldLines];
     newLines[2500] = "const line2500 = CHANGED;";
-    const diff = buildLineUnifiedDiff("src/big.ts", oldLines.join("\n"), newLines.join("\n"));
-    const minus = diff
-      .split("\n")
-      .filter((line) => line.startsWith("-") && !line.startsWith("---"));
-    const plus = diff.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++"));
-    expect(minus).toHaveLength(1);
-    expect(plus).toHaveLength(1);
-    expect(diff).toContain("@@ -2498,7 +2498,7 @@");
+
+    expect(buildLineUnifiedDiff("src/big.ts", oldLines.join("\n"), newLines.join("\n"))).toEqual(
+      [
+        "diff --git a/src/big.ts b/src/big.ts",
+        "--- a/src/big.ts",
+        "+++ b/src/big.ts",
+        "@@ -2498,7 +2498,7 @@",
+        " const line2497 = 2497;",
+        " const line2498 = 2498;",
+        " const line2499 = 2499;",
+        "-const line2500 = 2500;",
+        "+const line2500 = CHANGED;",
+        " const line2501 = 2501;",
+        " const line2502 = 2502;",
+        " const line2503 = 2503;",
+        "",
+      ].join("\n"),
+    );
   });
 
   it("normalizes absolute Windows paths for diff headers", () => {
@@ -129,6 +141,25 @@ describe("buildLineUnifiedDiff", () => {
     );
     expect(diff).not.toContain(String.raw`C:\Users`);
     expect(diff).toContain("diff --git a/work/poracode/src/foo.ts");
+  });
+
+  it("keeps context when both file boundaries are within the context window", () => {
+    const oldText = "const before = 0;\nconst x = 1;\nconst after = 3;\n";
+    const newText = "const before = 0;\nconst x = 2;\nconst after = 3;\n";
+
+    expect(buildLineUnifiedDiff("src/foo.ts", oldText, newText)).toEqual(
+      [
+        "diff --git a/src/foo.ts b/src/foo.ts",
+        "--- a/src/foo.ts",
+        "+++ b/src/foo.ts",
+        "@@ -1,3 +1,3 @@",
+        " const before = 0;",
+        "-const x = 1;",
+        "+const x = 2;",
+        " const after = 3;",
+        "",
+      ].join("\n"),
+    );
   });
 });
 

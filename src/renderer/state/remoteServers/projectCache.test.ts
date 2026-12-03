@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Project } from "@/shared/contracts";
 import type { RemoteServersState } from "./types";

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FloatingComposerDock } from "./FloatingComposerDock";
+import { suppressNextGhostTap } from "./suppressGhostTap";
 import { resetComposerKeyboardMemoryForTests } from "./useComposerKeyboard";
 
 const keyboardMock = vi.hoisted(() => ({ offset: 0 }));
@@ -130,6 +131,9 @@ function FocusLossHarness(props: { collapseOnFocusLoss?: boolean }) {
 
 describe("FloatingComposerDock", () => {
   afterEach(() => {
+    // Replace and disarm any guard left by a touch without a matching click.
+    const disarmGhostTap = suppressNextGhostTap();
+    disarmGhostTap();
     globalThis.ResizeObserver = originalResizeObserver;
     vi.useRealTimers();
   });

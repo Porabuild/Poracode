@@ -4,10 +4,18 @@ import { WslBridgeClient, bridgeRequestTimeoutMs, type WslLocation } from "./cli
 import type { WslBridgeServer } from "./index";
 
 describe("bridgeRequestTimeoutMs", () => {
-  it("uses the default for bodies without a timeout", () => {
-    expect(bridgeRequestTimeoutMs({})).toBe(30_000);
-    expect(bridgeRequestTimeoutMs({ cwd: "/x" })).toBe(30_000);
-    expect(bridgeRequestTimeoutMs(undefined)).toBe(30_000);
+  describe("uses the default for bodies without a timeout", () => {
+    it("{}", () => {
+      expect(bridgeRequestTimeoutMs({})).toBe(30_000);
+    });
+
+    it('{ cwd: "/x" }', () => {
+      expect(bridgeRequestTimeoutMs({ cwd: "/x" })).toBe(30_000);
+    });
+
+    it("undefined", () => {
+      expect(bridgeRequestTimeoutMs(undefined)).toBe(30_000);
+    });
   });
 
   it("keeps the default floor when the requested timeout is small", () => {

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 import { remoteThreadId } from "@/renderer/state/remoteProjection";

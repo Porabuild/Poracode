@@ -1,13 +1,22 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach } from "vitest";
+import { afterEach, beforeAll } from "vitest";
 import { CursorSdkWorkerClient } from "./sdkWorkerClient";
 
 const tempDirectories: string[] = [];
 const children: ChildProcess[] = [];
+// The esbuild bundle is immutable within one test-file run: build once, then
+// replay the bytes into each invocation's fresh workerPath. beforeAll drops the
+// cache at the start of every run so a watch-mode rerun or a non-isolated pool
+// reusing this module can never serve a bundle built from older sources.
+let cachedWorkerBundle: Buffer | undefined;
+
+beforeAll(() => {
+  cachedWorkerBundle = undefined;
+});
 
 afterEach(() => {
   for (const child of children.splice(0)) child.kill();
@@ -49,18 +58,23 @@ export async function createCursorSdkWorkerHarness(
   const configuredWorkerPath = process.env.PORACODE_CURSOR_SDK_WORKER_TEST_PATH;
   const workerPath = configuredWorkerPath ?? join(directory, "cursor-sdk-worker.mjs");
   if (!configuredWorkerPath) {
-    const workerSource = resolve(dirname(fileURLToPath(import.meta.url)), "sdkWorker.ts");
-    const esbuildArgs = [
-      "run",
-      "esbuild",
-      workerSource,
-      "--bundle",
-      "--platform=node",
-      "--format=esm",
-      "--target=node24",
-      `--outfile=${workerPath}`,
-    ];
-    execFileSync("bun", esbuildArgs, { stdio: "pipe" });
+    if (cachedWorkerBundle) {
+      writeFileSync(workerPath, cachedWorkerBundle);
+    } else {
+      const workerSource = resolve(dirname(fileURLToPath(import.meta.url)), "sdkWorker.ts");
+      const esbuildArgs = [
+        "run",
+        "esbuild",
+        workerSource,
+        "--bundle",
+        "--platform=node",
+        "--format=esm",
+        "--target=node24",
+        `--outfile=${workerPath}`,
+      ];
+      execFileSync("bun", esbuildArgs, { stdio: "pipe" });
+      cachedWorkerBundle = readFileSync(workerPath);
+    }
   }
   const child = spawn(process.execPath, [workerPath], {
     cwd: resolve(dirname(fileURLToPath(import.meta.url)), "../../../.."),

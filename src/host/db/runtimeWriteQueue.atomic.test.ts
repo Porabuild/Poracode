@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import {
   RuntimeWriteQueue,
+  type RuntimeAsyncAtomicBatchWriter,
+  type RuntimeAsyncWriteFlush,
   type RuntimeAtomicBatchWriter,
   type RuntimeQueueStats,
   type RuntimeWriteFlush,
@@ -17,6 +19,94 @@ function delta(threadId: string, text: string, itemId = "item"): RuntimeEvent {
 }
 
 describe("atomic runtime queue prefixes", () => {
+  describe.each([
+    { scope: "thread", limit: { maxPendingEventsPerThread: 3 } },
+    { scope: "global", limit: { maxPendingEventsGlobal: 3 } },
+  ])("in-flight event occupancy with a $scope limit", ({ scope, limit }) => {
+    const cost = { eventCount: 2, eventBytes: 2, maxEventBytes: 1 };
+
+    async function holdWriter() {
+      const write = vi.fn<RuntimeWriteFlush>();
+      const queue = new RuntimeWriteQueue(write, limit, () => 0);
+      const events = [delta("t1", "1", "i1"), delta("t1", "2", "i1"), delta("t1", "3", "i1")];
+      expect(queue.enqueue("t1", events)).toMatchObject({ kind: "accepted", acceptedEvents: 3 });
+
+      const entered = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      const writeAsync = vi.fn<RuntimeAsyncWriteFlush>(() => {
+        entered.resolve();
+        return reply.promise;
+      });
+      const atomicBatchWriterAsync = vi.fn<RuntimeAsyncAtomicBatchWriter>(async () => ({
+        kind: "committed",
+      }));
+      const flush = queue.flushBudgetedAsync(
+        { ...budget, now: () => 0 },
+        { writeAsync, atomicBatchWriterAsync },
+      );
+      onTestFinished(async () => {
+        reply.resolve();
+        await flush;
+      });
+
+      await Promise.race([entered.promise, flush]);
+      expect(writeAsync).toHaveBeenCalledExactlyOnceWith("t1", [delta("t1", "123", "i1")]);
+      expect(atomicBatchWriterAsync).not.toHaveBeenCalled();
+      const reason = scope === "thread" ? "thread-events" : "global-events";
+      expect(queue.reserveAdmission("t1", cost)).toEqual({ kind: "blocked", reason });
+      expect(queue.enqueue("t1", [delta("t1", "4"), delta("t1", "5")])).toMatchObject({
+        kind: "refused",
+        acceptedEvents: 0,
+        refusedEvents: 2,
+        reason,
+      });
+      expect(queue.stats()).toMatchObject({ admittedEvents: 3, refusedEvents: 2 });
+      expect(queue.pendingEvents("t1")).toBe(3);
+
+      const other = queue.reserveAdmission("t2", cost);
+      expect(other).toMatchObject(
+        scope === "thread" ? { kind: "granted" } : { kind: "blocked", reason: "global-events" },
+      );
+      if (other.kind === "granted") queue.releaseAdmissionReservation(other.reservation.id);
+      expect(queue.enqueue("t2", [delta("t2", "4"), delta("t2", "5")])).toMatchObject(
+        scope === "thread"
+          ? { kind: "accepted", acceptedEvents: 2, refusedEvents: 0 }
+          : { kind: "refused", acceptedEvents: 0, refusedEvents: 2, reason: "global-events" },
+      );
+
+      return { write, queue, flush, reply };
+    }
+
+    function expectCapacityReleased(queue: RuntimeWriteQueue) {
+      expect(queue.pendingEvents("t1")).toBe(0);
+      const available = queue.reserveAdmission("t1", cost);
+      expect(available.kind).toBe("granted");
+      if (available.kind === "granted") queue.releaseAdmissionReservation(available.reservation.id);
+    }
+
+    it("releases capacity after queue writer acknowledgement", async () => {
+      const { write, queue, flush, reply } = await holdWriter();
+      reply.resolve();
+      expect(await flush).toMatchObject({ failure: null, committedEvents: 3 });
+      expect(write).not.toHaveBeenCalled();
+      expectCapacityReleased(queue);
+    });
+
+    it("retains events for retry after queue writer rejection", async () => {
+      const { write, queue, flush, reply } = await holdWriter();
+      const error = Object.assign(new Error("busy"), { code: "SQLITE_BUSY" });
+      reply.reject(error);
+      expect(await flush).toMatchObject({ failure: { threadId: "t1", error }, committedEvents: 0 });
+      expect(queue.pendingEvents("t1")).toBe(3);
+      expect(queue.flushThreadThrough("t1", Number.MAX_SAFE_INTEGER)).toMatchObject({
+        kind: "committed",
+        committedEvents: 3,
+      });
+      expect(write).toHaveBeenCalledExactlyOnceWith("t1", [delta("t1", "123", "i1")], undefined);
+      expectCapacityReleased(queue);
+    });
+  });
+
   it("keeps counters and original coalescible prefixes until a successful outer commit", () => {
     const write = vi.fn<RuntimeWriteFlush>();
     let fail = true;
@@ -291,5 +381,180 @@ describe("atomic runtime queue prefixes", () => {
     });
     expect(batch).toHaveBeenCalledTimes(1);
     expect(queue.pendingThreadIds()).toEqual(["b", "c"]);
+  });
+
+  it("keeps a t2 fence behind both ordered fallbacks after an async batch rollback", async () => {
+    const write = vi.fn<RuntimeWriteFlush>();
+    const queue = new RuntimeWriteQueue(write, {}, () => 0);
+    const a = delta("t1", "A", "i1");
+    const b = delta("t2", "B", "i2");
+    const first = queue.enqueue("t1", [a]);
+    const second = queue.enqueue("t2", [b]);
+    const rollback = new Error("simulated batch rollback");
+    const atomicBatchWriterAsync = vi.fn<RuntimeAsyncAtomicBatchWriter>(async () => ({
+      kind: "rolled-back",
+      error: rollback,
+    }));
+    const t1Entered = Promise.withResolvers<void>();
+    const t1Reply = Promise.withResolvers<void>();
+    const t2Entered = Promise.withResolvers<void>();
+    const t2Reply = Promise.withResolvers<void>();
+    const writes: Array<{ threadId: string; events: readonly RuntimeEvent[] }> = [];
+    const fenceWrite = vi.fn<RuntimeAsyncWriteFlush>(async (threadId, events) => {
+      writes.push({ threadId, events });
+    });
+    const writeAsync = vi.fn<RuntimeAsyncWriteFlush>(async (threadId, events) => {
+      if (threadId === "t1") {
+        t1Entered.resolve();
+        await t1Reply.promise;
+      } else if (threadId === "t2") {
+        t2Entered.resolve();
+        await t2Reply.promise;
+      }
+      writes.push({ threadId, events });
+    });
+    const flush = queue.flushBudgetedAsync(
+      { ...budget, now: () => 0 },
+      { atomicBatchWriterAsync, writeAsync },
+    );
+    const batchSettled = vi.fn<() => void>();
+    const inProgress: Promise<unknown>[] = [flush.then(batchSettled, batchSettled)];
+    onTestFinished(async () => {
+      t1Reply.resolve();
+      t2Reply.resolve();
+      await Promise.allSettled(inProgress);
+    });
+
+    await Promise.race([t1Entered.promise, flush]);
+    expect(atomicBatchWriterAsync).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({ threadId: "t1", events: [a], lastSeq: first.persistSeq }),
+      expect.objectContaining({ threadId: "t2", events: [b], lastSeq: second.persistSeq }),
+    ]);
+    expect(writeAsync).toHaveBeenCalledExactlyOnceWith("t1", [a]);
+    const fence = queue.flushThreadThroughAsync("t2", second.persistSeq, fenceWrite);
+    const fenceSettled = vi.fn<() => void>();
+    inProgress.push(fence.then(fenceSettled, fenceSettled));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fenceSettled).not.toHaveBeenCalled();
+
+    t1Reply.resolve();
+    await Promise.race([t2Entered.promise, flush]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fenceSettled, "t2 fallback is awaiting its writer reply").not.toHaveBeenCalled();
+    expect(batchSettled).not.toHaveBeenCalled();
+    expect(fenceWrite).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(writeAsync.mock.calls).toEqual([
+      ["t1", [a]],
+      ["t2", [b]],
+    ]);
+    expect(writes).toEqual([{ threadId: "t1", events: [a] }]);
+    expect(queue.committedThrough("t1")).toBe(first.persistSeq);
+    expect(queue.committedThrough("t2")).toBe(0);
+    expect(queue.pendingEvents("t2")).toBe(1);
+
+    t2Reply.resolve();
+    const [batchResult, fenceResult] = await Promise.all([flush, fence]);
+
+    expect(writes).toEqual([
+      { threadId: "t1", events: [a] },
+      { threadId: "t2", events: [b] },
+    ]);
+    expect(fenceWrite).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(batchResult).toMatchObject({
+      failure: { threadId: "t1", error: rollback },
+      flushedThreads: 2,
+      committedEvents: 2,
+      committedBytes: first.acceptedBytes + second.acceptedBytes,
+      remainingThreads: 0,
+    });
+    expect(fenceResult).toEqual({
+      kind: "empty",
+      persistSeq: second.persistSeq,
+      committedEvents: 0,
+      committedBytes: 0,
+      remainingWithinThrough: false,
+    });
+    expect(queue.committedThrough("t1")).toBe(first.persistSeq);
+    expect(queue.committedThrough("t2")).toBe(second.persistSeq);
+    expect(queue.pendingEvents()).toBe(0);
+  });
+
+  it("preserves an admission lease across SQLITE_BUSY and a competing enqueue", async () => {
+    const write = vi.fn<RuntimeWriteFlush>();
+    const queue = new RuntimeWriteQueue(write, { maxPendingEventsPerThread: 3 }, () => 0);
+    const first = delta("t1", "x", "i1");
+    const reserved = [delta("t1", "y", "i1"), delta("t1", "z", "i1")];
+    const initial = queue.enqueue("t1", [first]);
+    const bytes = estimateRuntimeEventBytes(first);
+    const grant = queue.reserveAdmission("t1", {
+      eventCount: 2,
+      eventBytes: 2 * bytes,
+      maxEventBytes: bytes,
+    });
+    expect(grant.kind).toBe("granted");
+    if (grant.kind !== "granted") throw new Error("Expected an admission lease");
+
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const writeAsync = vi.fn<RuntimeAsyncWriteFlush>(() => {
+      entered.resolve();
+      return reply.promise;
+    });
+    const atomicBatchWriterAsync = vi.fn<RuntimeAsyncAtomicBatchWriter>(async () => ({
+      kind: "committed",
+    }));
+    const flush = queue.flushBudgetedAsync(
+      { ...budget, now: () => 0 },
+      { writeAsync, atomicBatchWriterAsync },
+    );
+    onTestFinished(async () => {
+      reply.resolve();
+      await Promise.allSettled([flush]);
+      queue.releaseAdmissionReservation(grant.reservation.id);
+    });
+
+    await Promise.race([entered.promise, flush]);
+    expect(writeAsync).toHaveBeenCalledExactlyOnceWith("t1", [first]);
+    expect(atomicBatchWriterAsync).not.toHaveBeenCalled();
+    expect(queue.hasAsyncWriteInFlight("t1")).toBe(true);
+    expect(queue.enqueue("t1", [delta("t1", "!", "i1")])).toMatchObject({
+      kind: "refused",
+      reason: "thread-events",
+      acceptedEvents: 0,
+      refusedEvents: 1,
+    });
+
+    const busy = Object.assign(new Error("busy"), { code: "SQLITE_BUSY" });
+    reply.reject(busy);
+    expect(await flush).toMatchObject({
+      failure: { threadId: "t1", error: busy },
+      committedEvents: 0,
+    });
+    const transferred = queue.enqueueReserved("t1", grant.reservation.id, reserved);
+    expect(transferred).toMatchObject({
+      kind: "accepted",
+      acceptedEvents: 2,
+      refusedEvents: 0,
+    });
+    expect(queue.pendingEvents("t1")).toBe(3);
+    expect(queue.committedThrough("t1")).toBe(0);
+    if (transferred.kind === "invalid-reservation") throw new Error("Expected the original lease");
+    expect(transferred.persistSeq).toBe(initial.persistSeq + 2);
+    expect(queue.enqueueReserved("t1", grant.reservation.id, reserved)).toEqual({
+      kind: "invalid-reservation",
+    });
+    const retry = vi.fn<RuntimeAsyncWriteFlush>(async () => {});
+    expect(await queue.flushThreadThroughAsync("t1", transferred.persistSeq, retry)).toEqual({
+      kind: "committed",
+      persistSeq: transferred.persistSeq,
+      committedEvents: 3,
+      committedBytes: 3 * bytes,
+      remainingWithinThrough: false,
+    });
+    expect(retry).toHaveBeenCalledExactlyOnceWith("t1", [delta("t1", "xyz", "i1")]);
+    expect(write).not.toHaveBeenCalled();
+    expect(queue.pendingEvents("t1")).toBe(0);
   });
 });

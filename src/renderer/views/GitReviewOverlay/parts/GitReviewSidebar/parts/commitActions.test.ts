@@ -37,13 +37,18 @@ describe("resolvePrimaryCommitAction", () => {
     ).toBe("commit-push");
   });
 
-  it("falls back to Commit when there's no remote at all", () => {
-    expect(
-      resolvePrimaryCommitAction("commit-push", { hasRemote: false, canCreatePr: false }),
-    ).toBe("commit");
-    expect(
-      resolvePrimaryCommitAction("commit-push-pr", { hasRemote: false, canCreatePr: false }),
-    ).toBe("commit");
+  describe("falls back to Commit when there's no remote at all", () => {
+    it("string (11 chars), object with hasRemote, canCreatePr", () => {
+      expect(
+        resolvePrimaryCommitAction("commit-push", { hasRemote: false, canCreatePr: false }),
+      ).toBe("commit");
+    });
+
+    it("string (14 chars), object with hasRemote, canCreatePr", () => {
+      expect(
+        resolvePrimaryCommitAction("commit-push-pr", { hasRemote: false, canCreatePr: false }),
+      ).toBe("commit");
+    });
   });
 
   it("honours a plain Commit preference even when more is available", () => {

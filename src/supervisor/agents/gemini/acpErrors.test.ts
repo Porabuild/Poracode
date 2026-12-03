@@ -37,7 +37,7 @@ describe("resolveGeminiEmptyResponseError", () => {
 });
 
 describe("resolveGeminiPromptErrorReason", () => {
-  it("maps HTTP 401 and 403 status fields to auth_required", () => {
+  it("401 status field", () => {
     expect(
       resolveGeminiPromptErrorReason({
         code: -32603,
@@ -45,6 +45,9 @@ describe("resolveGeminiPromptErrorReason", () => {
         data: { status: 401 },
       }),
     ).toBe("auth_required");
+  });
+
+  it("string 403 code field", () => {
     expect(
       resolveGeminiPromptErrorReason({
         code: -32603,
@@ -64,7 +67,7 @@ describe("resolveGeminiPromptErrorReason", () => {
     ).toBe("auth_required");
   });
 
-  it("returns undefined for unrelated errors", () => {
+  it("unrelated status returns undefined", () => {
     expect(
       resolveGeminiPromptErrorReason({
         code: -32603,
@@ -72,6 +75,9 @@ describe("resolveGeminiPromptErrorReason", () => {
         data: { status: 504 },
       }),
     ).toBeUndefined();
+  });
+
+  it("null error returns undefined", () => {
     expect(resolveGeminiPromptErrorReason(null)).toBeUndefined();
   });
 });

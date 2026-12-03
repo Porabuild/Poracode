@@ -79,12 +79,16 @@ describe("Streamdown block-only splitter compatibility", () => {
   });
 
   it.each(corpus)("matches the untouched oracle at every UTF-16 prefix: %s", (_name, text) => {
+    const actual: string[][] = [];
+    const oracle: string[][] = [];
     for (let end = 0; end <= text.length; end += 1) {
       const prefix = text.slice(0, end);
-      expect(splitStreamdownMarkdownBlocks(prefix), `UTF-16 prefix ${end}`).toEqual(
-        parseMarkdownIntoBlocks(prefix),
-      );
+      const local = splitStreamdownMarkdownBlocks(prefix);
+      const upstream = parseMarkdownIntoBlocks(prefix);
+      actual.push([...local]);
+      oracle.push([...upstream]);
     }
+    expect(actual).toEqual(oracle);
   });
 
   it.each(corpus)(
@@ -103,9 +107,15 @@ describe("Streamdown block-only splitter compatibility", () => {
         "",
         text,
       ];
+      const actual: string[][] = [];
+      const oracle: string[][] = [];
       for (const snapshot of snapshots) {
-        expect(splitStreamdownMarkdownBlocks(snapshot)).toEqual(parseMarkdownIntoBlocks(snapshot));
+        const local = splitStreamdownMarkdownBlocks(snapshot);
+        const upstream = parseMarkdownIntoBlocks(snapshot);
+        actual.push([...local]);
+        oracle.push([...upstream]);
       }
+      expect(actual).toEqual(oracle);
     },
   );
 

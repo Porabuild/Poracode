@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -10,8 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectLocation } from "@/shared/contracts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GitStatusDetail, GitStatusResult, ProjectLocation } from "@/shared/contracts";
 import { GitService } from "../git";
 import { FileIndexService } from "../fileIndex";
 import { ProjectSearchIndex } from "../ProjectSearchIndex";
@@ -39,6 +42,7 @@ import { GIT_ADMISSION_WAIT_TIMEOUT_CODE } from "@/shared/gitProcessAdmission";
 import { ForgeRuntime } from "../forges/runtime";
 
 const temps: string[] = [];
+const templateTemps: string[] = [];
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -50,12 +54,103 @@ function runGit(cwd: string, args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore", windowsHide: true });
 }
 
+function readGit(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true });
+}
+
+function seedAttributeSourcesRepo(dir: string): void {
+  runGit(dir, ["init", "-b", "main"]);
+  runGit(dir, ["config", "user.name", "Test"]);
+  runGit(dir, ["config", "user.email", "test@poracode.dev"]);
+  mkdirSync(join(dir, "nested"));
+  writeFileSync(join(dir, "nested/file.txt"), "content\n");
+  runGit(dir, ["add", "."]);
+  runGit(dir, ["-c", "maintenance.auto=false", "commit", "-qm", "seed"]);
+}
+
+function seedSubmoduleRepo(dir: string): void {
+  mkdirSync(dir);
+  runGit(dir, ["init", "-b", "main"]);
+  runGit(dir, ["config", "user.name", "Test"]);
+  runGit(dir, ["config", "user.email", "test@poracode.dev"]);
+  writeFileSync(join(dir, "tracked.txt"), "before\n");
+  runGit(dir, ["add", "."]);
+  // Keep background maintenance from changing files while the fixture is copied.
+  runGit(dir, ["-c", "maintenance.auto=false", "commit", "-qm", "seed"]);
+}
+
+let attributeSeed: string;
+let standaloneSeed: string;
+let submoduleMainSeed: string;
+
+beforeAll(() => {
+  const helperResolvable = nativeGitHelperBinaryPath() !== undefined;
+  const seedRoot = mkdtempSync(join(tmpdir(), "poracode-git-seeds-"));
+  templateTemps.push(seedRoot);
+  const emptyConfig = join(seedRoot, "empty.config");
+  writeFileSync(emptyConfig, "");
+  const previousGlobal = process.env.GIT_CONFIG_GLOBAL;
+  const previousSystem = process.env.GIT_CONFIG_SYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = emptyConfig;
+  process.env.GIT_CONFIG_SYSTEM = emptyConfig;
+  try {
+    if (helperResolvable) {
+      attributeSeed = join(seedRoot, "attribute-sources");
+      mkdirSync(attributeSeed);
+      seedAttributeSourcesRepo(attributeSeed);
+    }
+    standaloneSeed = join(seedRoot, "standalone");
+    submoduleMainSeed = join(seedRoot, "submodule-main");
+    seedSubmoduleRepo(standaloneSeed);
+    cpSync(standaloneSeed, submoduleMainSeed, { recursive: true, preserveTimestamps: true });
+    runGit(submoduleMainSeed, [
+      "-c",
+      "protocol.file.allow=always",
+      "-c",
+      "maintenance.auto=false",
+      "submodule",
+      "add",
+      standaloneSeed,
+      "sub",
+    ]);
+    // Keep the committed URL portable. The local configs are rebound in each copy.
+    runGit(submoduleMainSeed, [
+      "config",
+      "--file",
+      ".gitmodules",
+      "submodule.sub.url",
+      "../source",
+    ]);
+    runGit(submoduleMainSeed, ["-c", "maintenance.auto=false", "commit", "-qam", "submodule"]);
+    // Exercise Git's quoted config syntax while keeping the worktree relocatable.
+    const sub = join(submoduleMainSeed, "sub");
+    runGit(sub, ["config", "--local", "--unset", "core.worktree"]);
+    appendFileSync(
+      join(submoduleMainSeed, ".git", "modules", "sub", "config"),
+      '\n[core]\n\tworktree = "../../../sub"\n',
+    );
+  } finally {
+    if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = previousGlobal;
+    if (previousSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM;
+    else process.env.GIT_CONFIG_SYSTEM = previousSystem;
+  }
+});
+
+afterAll(() => {
+  for (const dir of templateTemps.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function localLocation(path: string): ProjectLocation & { kind: "posix" | "windows" } {
   return process.platform === "win32" ? { kind: "windows", path } : { kind: "posix", path };
 }
 
 const initialHelperBinEnv = process.env.PORACODE_GIT_HELPER_BIN;
 const statusEnvironmentKeys = [
+  "PORACODE_DISABLE_GIT_HELPER",
+  "PORACODE_GIT_HELPER_BIN",
   "PATH",
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG_PARAMETERS",
@@ -89,12 +184,6 @@ afterEach(async () => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  delete process.env.PORACODE_DISABLE_GIT_HELPER;
-  if (initialHelperBinEnv !== undefined) {
-    process.env.PORACODE_GIT_HELPER_BIN = initialHelperBinEnv;
-  } else {
-    delete process.env.PORACODE_GIT_HELPER_BIN;
-  }
   disposeNativeGitHelper();
   await disposeGitExecWorker();
   resetGitProcessAdmissionForTests();
@@ -103,6 +192,40 @@ afterEach(async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+async function checkStatusParity(main: string, source: string, requiresFallback = false) {
+  const hasHelper = nativeGitHelperBinaryPath() !== undefined;
+  if (!hasHelper && initialHelperBinEnv !== undefined) throw new Error("Expected native helper");
+  const native = new GitService();
+  const nativeResults = new Map<GitStatusDetail, GitStatusResult>();
+  const details: GitStatusDetail[] = hasHelper ? ["full", "summary"] : [];
+  for (const detail of details) {
+    const raw = await queryNativeGitStatusBatch({
+      paths: [main, source],
+      detail,
+      timeoutMs: 10_000,
+      maxConcurrency: 2,
+    });
+    const expected = expect.objectContaining({
+      [main]: expect.objectContaining({ isRepo: true }),
+      [source]: expect.objectContaining({ isRepo: true, staged: [], unstaged: [] }),
+    });
+    expect(raw).toEqual(requiresFallback ? null : expected);
+    nativeResults.set(detail, await native.getStatus(localLocation(main), detail));
+  }
+
+  delete process.env.PORACODE_GIT_HELPER_BIN;
+  process.env.PORACODE_DISABLE_GIT_HELPER = "1";
+  expect(nativeGitHelperBinaryPath()).toBeUndefined();
+  const fallback = new GitService();
+  const full = await fallback.getStatus(localLocation(main), "full");
+  const summary = await fallback.getStatus(localLocation(main), "summary");
+  const fallbackResults = { full, summary };
+  for (const [detail, status] of nativeResults) {
+    expect(status).toEqual(fallbackResults[detail]);
+  }
+  return fallbackResults;
+}
 
 describe("poracode-git-helper parity & fallback", () => {
   it("keeps cold and busy tree listings local and reuses an idle helper", async () => {
@@ -309,13 +432,7 @@ describe("poracode-git-helper parity & fallback", () => {
         return;
       }
       const root = makeTempDir("poracode-native-attribute-sources-");
-      runGit(root, ["init", "-b", "main"]);
-      runGit(root, ["config", "user.name", "Test"]);
-      runGit(root, ["config", "user.email", "test@poracode.dev"]);
-      mkdirSync(join(root, "nested"));
-      writeFileSync(join(root, "nested/file.txt"), "content\n");
-      runGit(root, ["add", "."]);
-      runGit(root, ["commit", "-qm", "seed"]);
+      cpSync(attributeSeed, root, { recursive: true, preserveTimestamps: true });
       const external = makeTempDir("poracode-native-attribute-external-");
       let attributes: string;
       if (source === "global") {
@@ -352,65 +469,74 @@ describe("poracode-git-helper parity & fallback", () => {
     },
   );
 
-  it.each(["worktree", "index", "untracked", "head", "intent-to-add"] as const)(
-    "preserves native full and summary parity for %s submodule/index changes",
-    async (kind) => {
-      if (!nativeGitHelperBinaryPath()) {
-        if (initialHelperBinEnv !== undefined) throw new Error("Expected native helper");
-        return;
-      }
+  it.each([
+    { kind: "worktree", status: "S.M.", counts: [0, 0] },
+    { kind: "index", status: "S.M.", counts: [0, 0] },
+    { kind: "untracked", status: "S..U", counts: null },
+    { kind: "head", status: "SC..", counts: [1, 1] },
+  ] as const)(
+    "preserves native full and summary parity for $kind submodule changes",
+    async ({ kind, status, counts }) => {
       const root = makeTempDir("poracode-native-submodule-");
       const main = join(root, "main");
       const source = join(root, "source");
-      for (const repo of [main, source]) {
-        mkdirSync(repo);
-        runGit(repo, ["init", "-b", "main"]);
-        runGit(repo, ["config", "user.name", "Test"]);
-        runGit(repo, ["config", "user.email", "test@poracode.dev"]);
-        writeFileSync(join(repo, "tracked.txt"), "before\n");
-        runGit(repo, ["add", "."]);
-        runGit(repo, ["commit", "-qm", "seed"]);
-      }
-      if (kind === "intent-to-add") {
-        writeFileSync(join(main, "new.txt"), "new\ncontent\n");
-        runGit(main, ["add", "-N", "new.txt"]);
-      } else {
-        runGit(main, ["-c", "protocol.file.allow=always", "submodule", "add", source, "sub"]);
-        runGit(main, ["commit", "-qm", "submodule"]);
-        const sub = join(main, "sub");
-        writeFileSync(join(sub, kind === "untracked" ? "new.txt" : "tracked.txt"), "after\n");
-        if (kind === "index" || kind === "head") runGit(sub, ["add", "."]);
-        if (kind === "head") {
-          runGit(sub, [
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@poracode.dev",
-            "commit",
-            "-qm",
-            "advance",
-          ]);
-        }
-      }
-      const native = new GitService();
-      const full = await native.getStatus(localLocation(main), "full");
-      const summary = await native.getStatus(localLocation(main), "summary");
-      const raw = await queryNativeGitStatusBatch({
-        paths: [main, source],
-        detail: "full",
-        timeoutMs: 10_000,
-        maxConcurrency: 2,
-      });
-      expect(raw === null ? null : raw?.[main]?.isRepo).toBe(
-        kind === "intent-to-add" ? null : true,
+      const sub = join(main, "sub");
+      const moduleGitDir = join(main, ".git", "modules", "sub");
+      cpSync(submoduleMainSeed, main, { recursive: true, preserveTimestamps: true });
+      cpSync(standaloneSeed, source, { recursive: true, preserveTimestamps: true });
+      const ownerPaths = readGit(sub, ["rev-parse", "--show-toplevel", "--absolute-git-dir"])
+        .trimEnd()
+        .split(/\r?\n/);
+      expect(ownerPaths.map((path) => realpathSync.native(path))).toEqual(
+        [sub, moduleGitDir].map((path) => realpathSync.native(path)),
       );
-      delete process.env.PORACODE_GIT_HELPER_BIN;
-      process.env.PORACODE_DISABLE_GIT_HELPER = "1";
-      const fallback = new GitService();
-      expect(full).toEqual(await fallback.getStatus(localLocation(main), "full"));
-      expect(summary).toEqual(await fallback.getStatus(localLocation(main), "summary"));
+      runGit(main, ["config", "--local", "submodule.sub.url", source]);
+      runGit(sub, ["config", "--local", "remote.origin.url", source]);
+      expect(readGit(main, ["status", "--porcelain=v2"])).toBe("");
+
+      writeFileSync(join(sub, kind === "untracked" ? "new.txt" : "tracked.txt"), "after\n");
+      if (kind === "index" || kind === "head") runGit(sub, ["add", "."]);
+      if (kind === "head") {
+        runGit(sub, [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@poracode.dev",
+          "commit",
+          "-qm",
+          "advance",
+        ]);
+      }
+      // Porcelain distinguishes changes inside the submodule from a moved gitlink.
+      expect(readGit(main, ["status", "--porcelain=v2"]).trim().split(" ").slice(0, 3)).toEqual([
+        "1",
+        ".M",
+        status,
+      ]);
+
+      const { full, summary } = await checkStatusParity(main, source);
+      const change = { path: "sub", status: "M", staged: false, insertions: 0, deletions: 0 };
+      expect(summary.unstaged).toEqual([change]);
+      expect(full.unstaged).toEqual(
+        counts ? [{ ...change, insertions: counts[0], deletions: counts[1] }] : [],
+      );
     },
   );
+
+  it("falls back for full and summary status when the index contains intent-to-add", async () => {
+    const root = makeTempDir("poracode-native-intent-to-add-");
+    const main = join(root, "main");
+    const source = join(root, "source");
+    cpSync(standaloneSeed, main, { recursive: true, preserveTimestamps: true });
+    cpSync(standaloneSeed, source, { recursive: true, preserveTimestamps: true });
+    writeFileSync(join(main, "new.txt"), "new\ncontent\n");
+    runGit(main, ["add", "-N", "new.txt"]);
+
+    const { full, summary } = await checkStatusParity(main, source, true);
+    const change = { path: "new.txt", status: "A", staged: false, insertions: 0, deletions: 0 };
+    expect(summary.unstaged).toEqual([change]);
+    expect(full.unstaged).toEqual([{ ...change, insertions: 2 }]);
+  });
 
   it("routes negated exclude globs to the JavaScript glob matcher while keeping character classes native", () => {
     expect(areSearchExcludePatternsNativeCompatible(["!**/*.md"])).toBe(false);
@@ -1032,7 +1158,7 @@ describe("poracode-git-helper parity & fallback", () => {
       const localConfig = join(root, ".git", "config");
       const section =
         layer === "gitdir-include"
-          ? `includeIf "gitdir/i:${root.replaceAll("\\", "/")}/.git"`
+          ? `includeIf "gitdir/i:${realpathSync.native(root).replaceAll("\\", "/")}/.git"`
           : layer === "onbranch-include"
             ? 'includeIf "onbranch:main"'
             : "include";

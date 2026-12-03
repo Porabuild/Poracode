@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -20,6 +20,10 @@ import {
 } from "@/host/db";
 import { RuntimePersistenceDurableStateUnavailableError } from "@/host/db/runtimePersistenceTypes";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
@@ -38,6 +42,7 @@ import {
 
 const servers: RemoteAccessServer[] = [];
 const tempDirs: string[] = [];
+let template: ClosedDatabaseTemplate | undefined;
 const THREAD = "thread-gap";
 const OTHER_THREAD = "thread-other";
 const GAP_A = "gap2:e11111111-1111-4111-8111-111111111111";
@@ -48,6 +53,11 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
   closeDatabase();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+afterAll(() => {
+  template?.cleanup();
+  template = undefined;
 });
 
 function threadFixture(id: string, title: string): Thread {
@@ -187,9 +197,9 @@ function snapshotItemRows(threadId: string): string {
   );
 }
 
-function openDb(dbPath: string): void {
+function openDb(dbPath: string, initOptions: { schemaMode?: "migrate" | "validate" } = {}): void {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(dbPath);
+  initDatabase(dbPath, initOptions);
   attachRuntimePersistenceDurableGapFromCurrentConnection();
 }
 
@@ -200,7 +210,8 @@ async function startServer(
 ): Promise<{ info: RemoteAccessServerInfo; token: string; server: RemoteAccessServer }> {
   const dir = mkdtempSync(join(tmpdir(), "poracode-runtime-gap-"));
   tempDirs.push(dir);
-  openDb(join(dir, "state.sqlite"));
+  template ??= createClosedDatabaseTemplate(nativeBindingEnv);
+  openDb(template.copyInto(dir), { schemaMode: "validate" });
   seedProject();
   seed();
   const server = createServer(overrides, options);

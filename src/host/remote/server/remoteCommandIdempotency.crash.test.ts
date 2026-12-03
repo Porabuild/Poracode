@@ -1,11 +1,15 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
-import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  createRuntimePayloadProjectionSource,
+  RUNTIME_PAYLOAD_PROJECTION_MODULE,
+} from "@/build/runtimePayloadProjectionSource.mjs";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 
@@ -54,7 +58,51 @@ describe.skipIf(!sqliteAvailable)("remote command receipts across real process k
   let dir: string;
   let dbPath: string;
   let effectPath: string;
+  let fixtureEntry = "";
+  let bundleDir = "";
   const children: ChildProcess[] = [];
+
+  beforeAll(async () => {
+    await mkdir("tmp", { recursive: true });
+    bundleDir = await mkdtemp(resolve("tmp/remote-command-crash-"));
+    fixtureEntry = join(bundleDir, "remoteCommandIdempotency.crashFixture.mjs");
+    try {
+      const source = createRuntimePayloadProjectionSource(process.cwd()).source;
+      await build({
+        entryPoints: [FIXTURE],
+        outfile: fixtureEntry,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        packages: "external",
+        alias: { "@": resolve("src") },
+        plugins: [
+          {
+            name: "runtime-payload-projections",
+            setup(builder) {
+              builder.onResolve({ filter: /^poracode:runtime-payload-projections$/ }, () => ({
+                path: RUNTIME_PAYLOAD_PROJECTION_MODULE,
+                namespace: "runtime-projection",
+              }));
+              builder.onLoad({ filter: /.*/, namespace: "runtime-projection" }, () => ({
+                contents: source,
+                loader: "ts",
+                resolveDir: process.cwd(),
+              }));
+            },
+          },
+        ],
+      });
+    } catch (error) {
+      await rm(bundleDir, { recursive: true, force: true });
+      bundleDir = "";
+      throw error;
+    }
+  });
+
+  afterAll(async () => {
+    if (bundleDir) await rm(bundleDir, { recursive: true, force: true });
+  });
 
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -104,12 +152,8 @@ describe.skipIf(!sqliteAvailable)("remote command receipts across real process k
   }
 
   function launch(): Fixture {
-    const child = fork(FIXTURE, [dbPath, effectPath], {
-      execArgv: [
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        pathToFileURL(resolve("scripts/remote-v3-ts-register.mjs")).href,
-      ],
+    const child = fork(fixtureEntry, [dbPath, effectPath], {
+      execArgv: ["--disable-warning=ExperimentalWarning"],
       stdio: ["ignore", "pipe", "pipe", "ipc"],
     });
     children.push(child);

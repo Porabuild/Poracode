@@ -74,10 +74,16 @@ describe("Devin quota collector", () => {
     ).toEqual([]);
   });
   it.each([
-    null,
-    response({ ...quota, dailyQuotaRemainingPercent: 101 }),
-    response({ ...quota, weeklyQuotaRemainingPercent: "50" }),
-  ])("rejects invalid quota shapes", (body) => {
+    { name: "rejects a null quota body", body: null },
+    {
+      name: "daily pct above 100: rejected",
+      body: response({ ...quota, dailyQuotaRemainingPercent: 101 }),
+    },
+    {
+      name: "string weekly pct: rejected",
+      body: response({ ...quota, weeklyQuotaRemainingPercent: "50" }),
+    },
+  ])("$name", ({ body }) => {
     expect(parseDevinUsage(body, 1).status).toBe("error");
   });
   it("reports unsupported when the account has no quota windows", () => {
@@ -86,7 +92,10 @@ describe("Devin quota collector", () => {
     );
     expect(parseDevinUsage({}, 1).status).toBe("error");
   });
-  it.each([0, "0"])("retains explicit exhausted balance %s", (balance) => {
+  it.each([
+    { name: "retains numeric zero overage balance", balance: 0 },
+    { name: "retains string zero overage balance", balance: "0" },
+  ])("$name", ({ balance }) => {
     expect(
       parseDevinUsage(response({ ...quota, overageBalanceMicros: balance }), 1).credits,
     ).toEqual({
@@ -185,23 +194,24 @@ describe("Devin quota collector", () => {
       }),
     );
   });
-  it.each(["http://insecure.example", "https://user:password@example.com", "not a URL"])(
-    "does not send tokens to invalid endpoints",
-    async (baseUrl) => {
-      const onRequest = vi.fn<(request: HttpRequest) => void>();
-      expect(
-        (
-          await collectDevin(
-            createFakeHost({
-              tokens: { devin: { accessToken: "example", raw: { baseUrl } } },
-              onRequest,
-            }),
-          )
-        ).status,
-      ).toBe("error");
-      expect(onRequest).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    { name: "refuses an insecure HTTP endpoint", baseUrl: "http://insecure.example" },
+    { name: "embedded credentials: refused", baseUrl: "https://user:password@example.com" },
+    { name: "refuses a non-URL endpoint", baseUrl: "not a URL" },
+  ])("$name", async ({ baseUrl }) => {
+    const onRequest = vi.fn<(request: HttpRequest) => void>();
+    expect(
+      (
+        await collectDevin(
+          createFakeHost({
+            tokens: { devin: { accessToken: "example", raw: { baseUrl } } },
+            onRequest,
+          }),
+        )
+      ).status,
+    ).toBe("error");
+    expect(onRequest).not.toHaveBeenCalled();
+  });
   it("does not expose response bodies in errors", async () => {
     const result = await collectDevin(
       createFakeHost({

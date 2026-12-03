@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PersistedRuntimeItem } from "@/shared/ipc";
+import type { PersistedRuntimeItem } from "./ipc/schemas";
 import { buildExperimentResponseTranscript } from "./experimentResponseTranscript";
 
 describe("buildExperimentResponseTranscript", () => {
@@ -123,6 +123,54 @@ describe("buildExperimentResponseTranscript", () => {
 
     expect(buildExperimentResponseTranscript(items)).toBe(
       "Assistant:\nRewritten for display\n[image: result.png]\n\nAssistant:\n[image: kept.png]",
+    );
+  });
+
+  it("no items", () => {
+    expect(buildExperimentResponseTranscript([])).toBe("");
+  });
+
+  it("a transcript of 199,999 characters", () => {
+    const items: PersistedRuntimeItem[] = [
+      {
+        id: "user",
+        type: "user_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text: "x".repeat(199993) }] },
+        streams: {},
+      },
+    ];
+
+    expect(buildExperimentResponseTranscript(items)).toBe(`User:\n${"x".repeat(199993)}`);
+  });
+
+  it("a transcript of 200,000 characters", () => {
+    const items: PersistedRuntimeItem[] = [
+      {
+        id: "user",
+        type: "user_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text: "x".repeat(199994) }] },
+        streams: {},
+      },
+    ];
+
+    expect(buildExperimentResponseTranscript(items)).toBe(`User:\n${"x".repeat(199994)}`);
+  });
+
+  it("a transcript of 200,001 characters", () => {
+    const items: PersistedRuntimeItem[] = [
+      {
+        id: "user",
+        type: "user_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text: "x".repeat(199995) }] },
+        streams: {},
+      },
+    ];
+
+    expect(buildExperimentResponseTranscript(items)).toBe(
+      `[earlier chat truncated]\n\n${"x".repeat(199974)}`,
     );
   });
 });

@@ -1,3 +1,5 @@
+// @vitest-environment node
+import { msg } from "@lingui/core/macro";
 import { describe, expect, it } from "vitest";
 import { i18n } from "@/renderer/i18n/i18n";
 import { aggregateModelPriceTerms, formatModelPriceHint } from "../modelDescription";
@@ -8,36 +10,6 @@ const fusionFree = "$10 / 1M Input · $0.25 / 1M Cached input · $50 / 1M Output
 const fusionPaid =
   "$10 / 1M Input · $0.25 / 1M Cached input · $50 / 1M Output · $0.2 / 1M Sidekick input · $0.02 / 1M Sidekick cached input · $1.2 / 1M Sidekick output";
 describe("Devin compact model pricing", () => {
-  it("keeps input/output ordering and excludes cached-input prices from the inline pair", () => {
-    expect(formatDevinModelPricing(regular)?.hint).toBe("$5 / $25 · 1M");
-  });
-  it("includes all variant prices in compact ranges", () => {
-    expect(formatDevinModelPricing(`${fast}\n${regular}`)?.hint).toBe("$5–10 / $25–50 · 1M");
-  });
-  it("exposes parsed terms so shared aggregates can stay honest", () => {
-    expect(formatDevinModelPricing(regular)?.price).toEqual({
-      inputMin: 5,
-      inputMax: 5,
-      outputMin: 25,
-      outputMax: 25,
-      free: false,
-    });
-    expect(formatDevinModelPricing(`${fast}\n${regular}`)?.price).toEqual({
-      inputMin: 5,
-      inputMax: 10,
-      outputMin: 25,
-      outputMax: 50,
-      free: false,
-    });
-  });
-  it("renders a free tier as localized Free, not $0/$0, and folds it into paid ranges", () => {
-    const free = formatDevinModelPricing("Free");
-    expect(free?.hint).toBe("Free");
-    expect(free?.hint).not.toMatch(/\$/);
-    expect(free?.price).toMatchObject({ free: true, inputMin: 0, outputMin: 0 });
-    expect(formatDevinModelPricing(`Free\n${regular}`)?.hint).toBe("$0–5 / $0–25 · 1M");
-    expect(formatDevinModelPricing(`Free\n${regular}`)?.price).toMatchObject({ free: false });
-  });
   it.each(["", "Low cost", `${regular}\nUnknown`, "$5 / 1M Output · $25 / 1M Input"])(
     "does not invent rates for incomplete or changed provider text: %s",
     (description) => {
@@ -47,45 +19,6 @@ describe("Devin compact model pricing", () => {
 });
 
 describe("Devin sidekick price components", () => {
-  it("shows the exact sidekick price beside the lead rates without summing the streams", () => {
-    const free = formatDevinModelPricing(fusionFree);
-    expect(free?.hint).toBe("Lead: $10 / $50 · 1M · Sidekick: Free");
-    // Distinct token streams stay distinct: lead rates are not inflated by the
-    // sidekick rates, and the streams carry the existing localized labels.
-    expect(free?.price).toMatchObject({
-      inputMin: 10,
-      inputMax: 10,
-      outputMin: 50,
-      outputMax: 50,
-      free: false,
-    });
-    expect(i18n._(free?.price?.label!)).toBe("Lead");
-    expect(free?.price?.components).toHaveLength(1);
-    expect(free?.price?.components?.[0]?.terms).toEqual({
-      inputMin: 0,
-      inputMax: 0,
-      outputMin: 0,
-      outputMax: 0,
-      free: true,
-    });
-    expect(i18n._(free?.price?.components?.[0]?.label!)).toBe("Sidekick");
-  });
-  it("parses paid sidekick rates into their own component terms", () => {
-    const paid = formatDevinModelPricing(fusionPaid);
-    expect(paid?.hint).toBe("Lead: $10 / $50 · 1M · Sidekick: $0.2 / $1.2");
-    expect(paid?.price).toMatchObject({
-      inputMin: 10,
-      outputMin: 50,
-      free: false,
-    });
-    expect(paid?.price?.components?.[0]?.terms).toEqual({
-      inputMin: 0.2,
-      inputMax: 0.2,
-      outputMin: 1.2,
-      outputMax: 1.2,
-      free: false,
-    });
-  });
   it.each([
     [`${regular} · Sidekick: Cheap`, "changed sidekick value"],
     [`${regular} · Sidekick: $1 / 1M input`, "malformed sidekick rates"],
@@ -369,5 +302,124 @@ describe("Devin pricing against the pinned native catalog", () => {
       free: false,
     });
     expect(formatModelPriceHint(terms!)).toBe("Lead: $2–10 / $10–50 · 1M · Sidekick: $0–4 / $0–20");
+  });
+});
+
+describe("Devin compact pricing complete output", () => {
+  const plainExplanation = msg`Input / output prices per 1M tokens. Ranges cover model variants.`;
+  const componentExplanation = msg`Input / output prices per 1M tokens for each model. Ranges cover model variants.`;
+  const lead = msg`Lead`;
+  const sidekick = msg`Sidekick`;
+
+  it.each([
+    {
+      name: "a plain price",
+      input: regular,
+      hint: "$5 / $25 · 1M",
+      explanation: plainExplanation,
+      explanationText: "Input / output prices per 1M tokens. Ranges cover model variants.",
+      price: { inputMin: 5, inputMax: 5, outputMin: 25, outputMax: 25, free: false },
+      labels: [],
+    },
+    {
+      name: "two paid variants",
+      input: `${fast}\n${regular}`,
+      hint: "$5–10 / $25–50 · 1M",
+      explanation: plainExplanation,
+      explanationText: "Input / output prices per 1M tokens. Ranges cover model variants.",
+      price: { inputMin: 5, inputMax: 10, outputMin: 25, outputMax: 50, free: false },
+      labels: [],
+    },
+    {
+      name: "a free price",
+      input: "Free",
+      hint: "Free",
+      explanation: plainExplanation,
+      explanationText: "Input / output prices per 1M tokens. Ranges cover model variants.",
+      price: { inputMin: 0, inputMax: 0, outputMin: 0, outputMax: 0, free: true },
+      labels: [],
+    },
+    {
+      name: "free and paid variants",
+      input: `Free\n${regular}`,
+      hint: "$0–5 / $0–25 · 1M",
+      explanation: plainExplanation,
+      explanationText: "Input / output prices per 1M tokens. Ranges cover model variants.",
+      price: { inputMin: 0, inputMax: 5, outputMin: 0, outputMax: 25, free: false },
+      labels: [],
+    },
+    {
+      name: "a free sidekick",
+      input: fusionFree,
+      hint: "Lead: $10 / $50 · 1M · Sidekick: Free",
+      explanation: componentExplanation,
+      explanationText:
+        "Input / output prices per 1M tokens for each model. Ranges cover model variants.",
+      price: {
+        inputMin: 10,
+        inputMax: 10,
+        outputMin: 50,
+        outputMax: 50,
+        free: false,
+        label: lead,
+        components: [
+          {
+            label: sidekick,
+            terms: { inputMin: 0, inputMax: 0, outputMin: 0, outputMax: 0, free: true },
+          },
+        ],
+      },
+      labels: ["Lead", "Sidekick"],
+    },
+    {
+      name: "a paid sidekick",
+      input: fusionPaid,
+      hint: "Lead: $10 / $50 · 1M · Sidekick: $0.2 / $1.2",
+      explanation: componentExplanation,
+      explanationText:
+        "Input / output prices per 1M tokens for each model. Ranges cover model variants.",
+      price: {
+        inputMin: 10,
+        inputMax: 10,
+        outputMin: 50,
+        outputMax: 50,
+        free: false,
+        label: lead,
+        components: [
+          {
+            label: sidekick,
+            terms: { inputMin: 0.2, inputMax: 0.2, outputMin: 1.2, outputMax: 1.2, free: false },
+          },
+        ],
+      },
+      labels: ["Lead", "Sidekick"],
+    },
+  ])(
+    "returns complete terms and explanation for $name",
+    ({ input, hint, explanation, explanationText, price, labels }) => {
+      const result = formatDevinModelPricing(input)!;
+      expect(result).toEqual({ hint, explanation, price });
+      expect(i18n._(result.explanation)).toBe(explanationText);
+      expect([
+        ...(result.price?.label ? [i18n._(result.price.label)] : []),
+        ...(result.price?.components?.map((component) => i18n._(component.label)) ?? []),
+      ]).toEqual(labels);
+    },
+  );
+
+  const overflow = "9".repeat(309);
+  it.each([
+    ["lead input", `$${overflow} / 1M Input · $0.5 / 1M Cached input · $25 / 1M Output`],
+    ["lead output", `$5 / 1M Input · $0.5 / 1M Cached input · $${overflow} / 1M Output`],
+    [
+      "sidekick input",
+      `${regular} · $${overflow} / 1M Sidekick input · $0.02 / 1M Sidekick cached input · $1.2 / 1M Sidekick output`,
+    ],
+    [
+      "sidekick output",
+      `${regular} · $0.2 / 1M Sidekick input · $0.02 / 1M Sidekick cached input · $${overflow} / 1M Sidekick output`,
+    ],
+  ])("rejects a non-finite %s rate", (_stream, input) => {
+    expect(formatDevinModelPricing(input)).toBeUndefined();
   });
 });

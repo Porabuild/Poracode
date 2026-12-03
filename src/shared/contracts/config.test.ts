@@ -127,13 +127,15 @@ describe("thread execution environment", () => {
     });
   });
 
-  it("treats a distro change as a config change", () => {
-    expect(
-      isThreadConfigEqual(
-        { model: "model", executionEnvironment: { kind: "wsl", distro: "Ubuntu" } },
-        { model: "model", executionEnvironment: { kind: "wsl", distro: "Debian" } },
-      ),
-    ).toBe(false);
+  describe("isThreadConfigEqual", () => {
+    it("treats a distro change as a config change", () => {
+      expect(
+        isThreadConfigEqual(
+          { model: "model", executionEnvironment: { kind: "wsl", distro: "Ubuntu" } },
+          { model: "model", executionEnvironment: { kind: "wsl", distro: "Debian" } },
+        ),
+      ).toBe(false);
+    });
   });
 });
 
@@ -250,16 +252,35 @@ describe("thread config selection binding", () => {
     ).toBe(false);
   });
 
-  it("compares recognized JSON-shaped records directly, including absent versus a present instance id", () => {
-    const withInstance: SelectionBinding = {
-      ...stamp,
-      owner: { ...stamp.owner, agentInstanceId: "instance-1" },
-    };
-    expect(areSelectionBindingsEqual(stamp, stamp)).toBe(true);
-    expect(areSelectionBindingsEqual(stamp, withInstance)).toBe(false);
-    expect(areSelectionBindingsEqual(undefined, stamp)).toBe(false);
-    expect(areSelectionBindingsEqual(stamp, undefined)).toBe(false);
-    expect(areSelectionBindingsEqual(undefined, undefined)).toBe(true);
-    expect(areSelectionBindingsEqual(stamp, { ...stamp, inertValues: { effort: "" } })).toBe(false);
+  describe("areSelectionBindingsEqual", () => {
+    it("stamp, stamp", () => {
+      expect(areSelectionBindingsEqual(stamp, stamp)).toBe(true);
+    });
+
+    it("stamp, withInstance", () => {
+      const withInstance: SelectionBinding = {
+        ...stamp,
+        owner: { ...stamp.owner, agentInstanceId: "instance-1" },
+      };
+      expect(areSelectionBindingsEqual(stamp, withInstance)).toBe(false);
+    });
+
+    it("undefined, stamp", () => {
+      expect(areSelectionBindingsEqual(undefined, stamp)).toBe(false);
+    });
+
+    it("stamp, undefined", () => {
+      expect(areSelectionBindingsEqual(stamp, undefined)).toBe(false);
+    });
+
+    it("undefined, undefined", () => {
+      expect(areSelectionBindingsEqual(undefined, undefined)).toBe(true);
+    });
+
+    it('stamp, { ...stamp, inertValues: { effort: "" } }', () => {
+      expect(areSelectionBindingsEqual(stamp, { ...stamp, inertValues: { effort: "" } })).toBe(
+        false,
+      );
+    });
   });
 });

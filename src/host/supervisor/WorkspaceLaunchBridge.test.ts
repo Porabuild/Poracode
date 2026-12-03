@@ -99,11 +99,17 @@ describe("workspace launch negotiation", () => {
     expect(a.requestSupport).toHaveBeenCalledTimes(2);
   });
   it.each([
-    {},
-    { version: 0, incarnation: reply.incarnation },
-    { version: 2, incarnation: reply.incarnation },
-    { version: 1, incarnation: "bad" },
-  ])("refuses invalid support", async (result) => {
+    { name: "refuses an empty support reply", result: {} },
+    {
+      name: "refuses a support reply with version 0",
+      result: { version: 0, incarnation: reply.incarnation },
+    },
+    {
+      name: "refuses a support reply with version 2",
+      result: { version: 2, incarnation: reply.incarnation },
+    },
+    { name: "bad incarnation: refused", result: { version: 1, incarnation: "bad" } },
+  ])("$name", async ({ result }) => {
     const a = input();
     await expect(
       new WorkspaceLaunchBridge().prepare({ ...a, requestSupport: async () => result }),

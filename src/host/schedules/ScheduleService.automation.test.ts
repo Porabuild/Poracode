@@ -144,11 +144,17 @@ describe("ScheduleService", () => {
             },
           }),
         );
-      await vi.waitFor(() => expect(store.get(task.id)?.lastStatus).not.toBe("running"));
+      await vi.waitFor(
+        () =>
+          expect(store.get(task.id)?.lastStatus).toBe(ending === "match" ? "succeeded" : "failed"),
+        { interval: 1 },
+      );
       expect(store.get(task.id)).toMatchObject({
         enabled: true,
         prompt: "Inspect B",
         iterationCount: 0,
+        lastResult: ending === "throw" ? null : "Done",
+        lastError: ending === "throw" ? "Old turn failed" : null,
       });
       expect(store.get(task.id)?.nextRunAt).not.toBeNull();
       service.dispose();
@@ -225,43 +231,6 @@ describe("ScheduleService", () => {
       service.dispose();
     },
   );
-  it("creates device schedules with a future next run and no project fields", () => {
-    const now = new Date(2026, 6, 6, 7, 0).getTime();
-    const service = new ScheduleService({
-      store: memoryStore(),
-      runTask: vi.fn<() => Promise<string>>(),
-      now: () => now,
-    });
-    const task = service.create(input);
-
-    expect(task.nextRunAt).toBe(new Date(2026, 6, 6, 8, 0).toISOString());
-    expect(task).not.toHaveProperty("projectId");
-    expect(task.lastStatus).toBe("never");
-  });
-
-  it("coalesces overlapping due runs and advances to the next occurrence", async () => {
-    const store = memoryStore();
-    let now = new Date(2026, 6, 6, 7, 0).getTime();
-    let resolveRun!: (output: string) => void;
-    const runTask = vi.fn<() => Promise<string>>(
-      () => new Promise<string>((resolve) => (resolveRun = resolve)),
-    );
-    const service = new ScheduleService({ store, runTask, now: () => now });
-    const task = service.create(input);
-
-    now = new Date(2026, 6, 6, 8, 0).getTime();
-    service.tick();
-    service.tick();
-    expect(runTask).toHaveBeenCalledTimes(1);
-    expect(store.get(task.id)?.lastStatus).toBe("running");
-    expect(store.get(task.id)?.nextRunAt).toBe(new Date(2026, 6, 7, 8, 0).toISOString());
-
-    now += 1_000;
-    resolveRun("Done");
-    await vi.waitFor(() => expect(store.get(task.id)?.lastStatus).toBe("succeeded"));
-    expect(store.get(task.id)?.lastResult).toBe("Done");
-  });
-
   it("coalesces overlapping interval runs and advances from the due tick", async () => {
     const store = memoryStore();
     let now = Date.parse("2026-07-10T12:00:00.000Z");
@@ -470,71 +439,6 @@ describe("ScheduleService", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("marks dangling runs interrupted for tasks left running on startup", () => {
-    const store = memoryStore();
-    const now = new Date(2026, 6, 6, 9, 0).getTime();
-    const service = new ScheduleService({
-      store,
-      runTask: vi.fn<() => Promise<string>>(),
-      now: () => now,
-    });
-    const task = service.create(input);
-    // Simulate a prior process that died mid-run.
-    store.upsert({ ...service.list()[0]!, lastStatus: "running" });
-
-    const onStartupInterrupted = vi.fn<(scheduleId: string) => void>();
-    const restarted = new ScheduleService({
-      store,
-      runTask: vi.fn<() => Promise<string>>(),
-      onStartupInterrupted,
-      now: () => now,
-    });
-    restarted.start();
-
-    expect(onStartupInterrupted).toHaveBeenCalledWith(task.id);
-    expect(store.get(task.id)?.lastStatus).toBe("interrupted");
-    restarted.dispose();
-  });
-
-  it("sweeps orphan run rows even when the latest task was not running", () => {
-    const store = memoryStore();
-    const now = new Date(2026, 6, 6, 9, 0).getTime();
-    const seed = new ScheduleService({
-      store,
-      runTask: vi.fn<() => Promise<string>>(),
-      now: () => now,
-    });
-    seed.create(input);
-
-    const onStartupInterrupted = vi.fn<(scheduleId: string) => void>();
-    const service = new ScheduleService({
-      store,
-      runTask: vi.fn<() => Promise<string>>(),
-      onStartupInterrupted,
-      now: () => now,
-    });
-    service.start();
-
-    expect(onStartupInterrupted).toHaveBeenCalledTimes(1);
-    service.dispose();
-  });
-
-  it("does not resurrect a task deleted while its run is in flight", async () => {
-    const store = memoryStore();
-    let resolveRun!: (output: string) => void;
-    const service = new ScheduleService({
-      store,
-      runTask: () => new Promise<string>((resolve) => (resolveRun = resolve)),
-      now: () => new Date(2026, 6, 6, 7, 0).getTime(),
-    });
-    const task = service.create(input);
-    service.runNow(task.id);
-    service.delete(task.id);
-    resolveRun("Late result");
-    await Promise.resolve();
-    expect(store.get(task.id)).toBeNull();
   });
 
   it("retries failed runs with the configured fixed delay", async () => {

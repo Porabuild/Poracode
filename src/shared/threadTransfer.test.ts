@@ -56,14 +56,24 @@ describe("thread transfer contract", () => {
     ).toBe(false);
   });
 
-  it("names repositories across SSH and HTTPS spellings without credentials", () => {
-    expect(threadTransferRepoIdentity("git@github.com:Acme/Widgets.git")).toBe(
-      "github.com/acme/widgets",
-    );
-    expect(threadTransferRepoIdentity("https://user:token@github.com/Acme/Widgets")).toBe(
-      "github.com/acme/widgets",
-    );
-    expect(threadTransferRepoIdentity("/srv/repos/widgets")).toBeNull();
+  describe("threadTransferRepoIdentity", () => {
+    describe("names repositories across SSH and HTTPS spellings without credentials", () => {
+      it('"git@github.com:Acme/Widgets.git"', () => {
+        expect(threadTransferRepoIdentity("git@github.com:Acme/Widgets.git")).toBe(
+          "github.com/acme/widgets",
+        );
+      });
+
+      it('"https://user:token@github.com/Acme/Widgets"', () => {
+        expect(threadTransferRepoIdentity("https://user:token@github.com/Acme/Widgets")).toBe(
+          "github.com/acme/widgets",
+        );
+      });
+
+      it('"/srv/repos/widgets"', () => {
+        expect(threadTransferRepoIdentity("/srv/repos/widgets")).toBeNull();
+      });
+    });
   });
 
   it("moves every settled item, including a failed last prompt, without live work", () => {

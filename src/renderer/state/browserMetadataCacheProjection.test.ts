@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment node
+
+import { describe, expect, it, vi } from "vitest";
 import {
   MAX_BROWSER_METADATA_RECORD_BYTES,
   estimateCacheValueBytes,
@@ -39,12 +41,31 @@ function appValue(threadCount: number, fillerLength = 0): AppValue {
 
 describe("browser metadata cache projection", () => {
   it("estimates size from the object graph without serializing it", () => {
-    const small = estimateCacheValueBytes(appValue(1, 10));
-    const large = estimateCacheValueBytes(appValue(10, 10));
+    let walks = 0;
+    const value = new Proxy(appValue(1, 10), {
+      ownKeys: (target) => {
+        walks += 1;
+        return Reflect.ownKeys(target);
+      },
+    });
+    const stringify = vi.spyOn(JSON, "stringify");
+    let small: number;
+    let repeated: number;
+    let large: number;
+    try {
+      small = estimateCacheValueBytes(value);
+      const walksAfterFirstEstimate = walks;
+      expect(walksAfterFirstEstimate).toBeGreaterThan(0);
+      repeated = estimateCacheValueBytes(value);
+      expect(walks).toBe(walksAfterFirstEstimate);
+      large = estimateCacheValueBytes(appValue(10, 10));
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      stringify.mockRestore();
+    }
     expect(small).toBeGreaterThan(0);
     expect(large).toBeGreaterThan(small);
-    // Root-reference caching keeps repeated estimates of an unchanged snapshot cheap.
-    expect(estimateCacheValueBytes(appValue(1, 10))).toBe(small);
+    expect(repeated).toBe(small);
   });
 
   it("reuses measured substructure sizes when a new root shares them", () => {
@@ -82,24 +103,49 @@ describe("browser metadata cache projection", () => {
   });
 
   it("drops the oldest threads while preserving projects, view, group layouts, and pinned panes", () => {
-    const value = appValue(40, 200);
-    const projection = projectBoundedCacheValue(value, 2048);
-    expect(projection.kind).toBe("truncated");
-    if (projection.kind !== "truncated") throw new Error("expected truncated");
-    expect(projection.droppedThreadCount).toBeGreaterThan(0);
-    expect(projection.bytes).toBeLessThanOrEqual(2048);
-
-    const state = (projection.value as { state: Record<string, unknown> }).state;
-    expect(state.projects).toEqual([{ id: "project-1", name: "Project" }]);
-    expect(state.view).toEqual({ kind: "thread", panes: ["thread-39"] });
-    expect(state.groupLayouts).toEqual({ group: 1 });
-    const threads = state.threads as Array<{ id: string }>;
-    expect(threads.some((thread) => thread.id === "thread-39")).toBe(true);
-    expect(threads.length).toBeLessThan(40);
-    // Kept threads stay in original (newest-first) order.
-    const originalIds = value.state.threads.map((thread) => thread.id);
-    const keptIds = threads.map((thread) => thread.id);
-    expect(keptIds).toEqual(originalIds.filter((id) => keptIds.includes(id)));
+    const value = appValue(5, 10);
+    value.state.threads[2]!.filler = "x".repeat(4096);
+    const newest = { id: "thread-0", title: "Thread 0", filler: "x".repeat(10) };
+    const next = { id: "thread-1", title: "Thread 1", filler: "x".repeat(10) };
+    const pinned = { id: "thread-4", title: "Thread 4", filler: "x".repeat(10) };
+    const expectedValue = {
+      state: {
+        projects: [{ id: "project-1", name: "Project" }],
+        threads: [newest, next, pinned],
+        view: { kind: "thread", panes: ["thread-4"] },
+        groupLayouts: { group: 1 },
+      },
+      version: 5,
+    };
+    const belowValue = {
+      ...expectedValue,
+      state: { ...expectedValue.state, threads: [newest, pinned] },
+    };
+    // The older small row would fit on its own, but the first overflow closes the tail.
+    const withOlderSmallRow = {
+      ...value,
+      state: {
+        ...value.state,
+        threads: [newest, next, value.state.threads[3]!, pinned],
+      },
+    };
+    const budget = estimateCacheValueBytes(withOlderSmallRow);
+    const exactBudget = estimateCacheValueBytes(expectedValue);
+    expect(exactBudget).toBeLessThan(budget);
+    const expectedProjection = {
+      kind: "truncated",
+      value: expectedValue,
+      bytes: exactBudget,
+      droppedThreadCount: 2,
+    };
+    expect(projectBoundedCacheValue(value, budget)).toEqual(expectedProjection);
+    expect(projectBoundedCacheValue(value, exactBudget)).toEqual(expectedProjection);
+    expect(projectBoundedCacheValue(value, exactBudget - 1)).toEqual({
+      kind: "truncated",
+      value: belowValue,
+      bytes: estimateCacheValueBytes(belowValue),
+      droppedThreadCount: 3,
+    });
   });
 
   it("reports oversized when nothing can be dropped under the cap", () => {

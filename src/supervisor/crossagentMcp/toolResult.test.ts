@@ -40,33 +40,60 @@ describe("parseWaitTimeoutMs", () => {
     expect(waitTimeoutDescription(90_000)).toContain("default/cap 90");
     expect(workflowTimeoutDescription(90_000)).toContain("default/cap 90");
   });
+
+  // uses the transport-safe eight-minute default to minimize parent ticks.
+  it("an absent timeout", () => {
+    expect(parseWaitTimeoutMs({})).toBe(480_000);
+  });
+
+  it("a timeout under the cap", () => {
+    expect(parseWaitTimeoutMs({ timeout_s: 5 })).toBe(5_000);
+  });
+
+  it("a timeout over the cap", () => {
+    expect(parseWaitTimeoutMs({ timeout_s: 999 })).toBe(480_000);
+  });
 });
 
 describe("parseWaitOptions", () => {
-  it("uses a caller-owned output cursor and lets full_output override it", () => {
-    expect(parseWaitOptions({})).toEqual({
-      outputMode: "quiet",
-      fullOutput: false,
-      afterOutputChars: 0,
+  describe("uses a caller-owned output cursor and lets full_output override it", () => {
+    it("empty options use defaults", () => {
+      expect(parseWaitOptions({})).toEqual({
+        outputMode: "quiet",
+        fullOutput: false,
+        afterOutputChars: 0,
+      });
     });
-    expect(parseWaitOptions({ after_output_chars: 25 })).toEqual({
-      outputMode: "quiet",
-      fullOutput: false,
-      afterOutputChars: 25,
+
+    it("after_output_chars sets cursor", () => {
+      expect(parseWaitOptions({ after_output_chars: 25 })).toEqual({
+        outputMode: "quiet",
+        fullOutput: false,
+        afterOutputChars: 25,
+      });
     });
-    expect(
-      parseWaitOptions(
-        { after_output_chars: 25, after_output_chars_by_run: { a: 100, b: 20 } },
-        "b",
-      ),
-    ).toEqual({ outputMode: "quiet", fullOutput: false, afterOutputChars: 20 });
-    expect(parseWaitOptions({ after_output_chars: -4 })).toEqual({
-      outputMode: "quiet",
-      fullOutput: false,
-      afterOutputChars: 0,
+
+    it("per-run cursor overrides base", () => {
+      expect(
+        parseWaitOptions(
+          { after_output_chars: 25, after_output_chars_by_run: { a: 100, b: 20 } },
+          "b",
+        ),
+      ).toEqual({ outputMode: "quiet", fullOutput: false, afterOutputChars: 20 });
     });
-    expect(parseWaitOptions({ full_output: true, after_output_chars: 25 })).toEqual({
-      fullOutput: true,
+
+    it("negative cursor clamps to zero", () => {
+      expect(parseWaitOptions({ after_output_chars: -4 })).toEqual({
+        outputMode: "quiet",
+        fullOutput: false,
+        afterOutputChars: 0,
+      });
+    });
+
+    it("full_output overrides options", () => {
+      expect(parseWaitOptions({ full_output: true, after_output_chars: 25 })).toEqual({
+        fullOutput: true,
+      });
     });
   });
 });
@@ -80,17 +107,27 @@ describe("output mode parsing", () => {
       );
     },
   );
-  it("preserves quiet batch cursors and gives full output precedence", () => {
-    expect(
-      parseWaitOptions({ output_mode: "quiet", after_output_chars_by_run: { a: 17 } }, "a"),
-    ).toEqual({ outputMode: "quiet", fullOutput: false, afterOutputChars: 17 });
-    expect(parseWaitOptions({ output_mode: "quiet", full_output: true })).toEqual({
-      fullOutput: true,
-    });
-    expect(parseWaitOptions({ output_mode: "progress" })).toEqual({
-      outputMode: "progress",
-      fullOutput: false,
-      afterOutputChars: 0,
+  describe("parseWaitOptions", () => {
+    describe("preserves quiet batch cursors and gives full output precedence", () => {
+      it('output_mode "quiet", after_output_chars_by_run a 17 / "a"', () => {
+        expect(
+          parseWaitOptions({ output_mode: "quiet", after_output_chars_by_run: { a: 17 } }, "a"),
+        ).toEqual({ outputMode: "quiet", fullOutput: false, afterOutputChars: 17 });
+      });
+
+      it('output_mode "quiet", full_output true', () => {
+        expect(parseWaitOptions({ output_mode: "quiet", full_output: true })).toEqual({
+          fullOutput: true,
+        });
+      });
+
+      it('output_mode "progress"', () => {
+        expect(parseWaitOptions({ output_mode: "progress" })).toEqual({
+          outputMode: "progress",
+          fullOutput: false,
+          afterOutputChars: 0,
+        });
+      });
     });
   });
 });

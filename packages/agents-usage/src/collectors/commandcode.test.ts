@@ -50,18 +50,39 @@ function endpointWith(endpoint: string, params: Record<string, string | undefine
 }
 
 describe("formatCommandCodePlanLabel", () => {
-  it("maps the CLI plan ids to display names", () => {
+  it("the individual-go plan id", () => {
     expect(formatCommandCodePlanLabel("individual-go")).toBe("Go");
+  });
+
+  it("the individual-goat plan id", () => {
     expect(formatCommandCodePlanLabel("individual-goat")).toBe("GOAT");
+  });
+
+  it("the individual-provider plan id", () => {
     expect(formatCommandCodePlanLabel("individual-provider")).toBe("Provider");
+  });
+
+  it("the individual-pro-v1 versioned plan id", () => {
     expect(formatCommandCodePlanLabel("individual-pro-v1")).toBe("Pro");
+  });
+
+  it("the individual-ultra plan id", () => {
     expect(formatCommandCodePlanLabel("individual-ultra")).toBe("Ultra");
+  });
+
+  it("the teams-pro team plan id", () => {
     expect(formatCommandCodePlanLabel("teams-pro")).toBe("Teams Pro");
+  });
+
+  it("the underscore annual plan id", () => {
     expect(formatCommandCodePlanLabel("individual_go_annual")).toBe("Go");
   });
 
-  it("falls back to the raw value for unknown plan ids", () => {
+  it("an unknown plan id", () => {
     expect(formatCommandCodePlanLabel("weird-plan")).toBe("weird-plan");
+  });
+
+  it("an undefined plan id", () => {
     expect(formatCommandCodePlanLabel(undefined)).toBeUndefined();
   });
 });

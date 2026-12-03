@@ -2,16 +2,22 @@ import { describe, expect, it } from "vitest";
 import { classifyUpdateFailure } from "./updateErrorPolicy";
 
 describe("classifyUpdateFailure HTTP responses", () => {
-  it.each([408, 429, 500, 502, 503, 504])("retries HTTP %i service failures", (statusCode) => {
-    const error = Object.assign(new Error("Update service request failed."), { statusCode });
+  describe.each([408, 429, 500, 502, 503, 504])("HTTP %i service failures", (statusCode) => {
+    const arrange = () =>
+      Object.assign(new Error("Update service request failed."), { statusCode });
 
-    expect(classifyUpdateFailure(error, "check", "nightly")).toEqual({
-      kind: "transient-network",
-      retryable: true,
+    it("retries a nightly check", () => {
+      expect(classifyUpdateFailure(arrange(), "check", "nightly")).toEqual({
+        kind: "transient-network",
+        retryable: true,
+      });
     });
-    expect(classifyUpdateFailure(error, "download", "stable")).toEqual({
-      kind: "transient-network",
-      retryable: true,
+
+    it("retries a stable download", () => {
+      expect(classifyUpdateFailure(arrange(), "download", "stable")).toEqual({
+        kind: "transient-network",
+        retryable: true,
+      });
     });
   });
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -55,7 +55,11 @@ it("reads shared saved observations without discovery and keeps configured profi
   const f = fixture();
   const bytes = JSON.stringify({
     version: STATUS_CACHE_VERSION,
-    windows: [status("native"), status("other-os", nativeEnv === "windows" ? "posix" : "windows")],
+    windows: [
+      status("native"),
+      status("other-os", nativeEnv === "windows" ? "posix" : "windows"),
+      { ...status("legacy"), envKind: undefined },
+    ],
     wsl: [status("ubuntu", "wsl", "Ubuntu"), status("debian", "wsl", "Debian")],
   });
   writeFileSync(f.statusCachePath, bytes);
@@ -69,7 +73,7 @@ it("reads shared saved observations without discovery and keeps configured profi
     observation: { source: "saved-cache", state: "available", version: STATUS_CACHE_VERSION },
     configurationScope: "host",
   });
-  expect(native.providers.map((p) => p.kind)).toEqual(["native"]);
+  expect(native.providers.map((p) => p.kind)).toEqual(["native", "legacy"]);
   expect(native.profiles).toEqual([
     {
       id: "fixture",
@@ -88,6 +92,9 @@ it("reads shared saved observations without discovery and keeps configured profi
   );
   expect(wsl.environment).toEqual({ kind: "wsl", distro: "Ubuntu" });
   expect(wsl.providers.map((p) => p.kind)).toEqual(["ubuntu"]);
+  expect(JSON.stringify(wsl)).not.toMatch(
+    /never-return-secret|private-command|authMethods|loginCommand/,
+  );
   const wrongCase = await inspectProviderInventory(
     { action: "providers-inventory", refresh: false, wslDistro: "ubuntu" },
     f,
@@ -116,10 +123,11 @@ it.each(["missing", "invalid-json", "invalid-shape", "oversized", "directory"])(
     );
     expect(result.providers).toEqual([]);
     expect(result.profiles).toHaveLength(1);
-    expect(result.observation).toMatchObject({
+    expect(result.observation).toEqual({
       source: "saved-cache",
       state:
         reason === "missing" ? "missing" : reason.startsWith("invalid") ? "invalid" : "unavailable",
+      version: reason === "invalid-shape" ? STATUS_CACHE_VERSION : null,
     });
     expect(f.call).not.toHaveBeenCalled();
   },
@@ -198,5 +206,49 @@ it("explicitly refreshes only the selected environment using the existing superv
     wslDistros: ["Ubuntu"],
   });
   expect(result.observation).toEqual({ source: "refresh" });
+  expect(result.environment).toEqual({ kind: "wsl", distro: "Ubuntu" });
   expect(result.providers.map((p) => p.kind)).toEqual(["ubuntu"]);
+});
+
+// symlinkSync requires the SeCreateSymbolicLinkPrivilege (Developer Mode or an
+// elevated shell) on Windows, so the symlink fixture only runs off win32.
+it.skipIf(process.platform === "win32")(
+  "reports a symlinked cache file as unavailable without probing",
+  async () => {
+    const f = fixture();
+    const bytes = JSON.stringify({ version: STATUS_CACHE_VERSION, windows: [status("native")] });
+    const target = join(f.root, "real-status.json");
+    writeFileSync(target, bytes);
+    symlinkSync(target, f.statusCachePath);
+    const result = await inspectProviderInventory(
+      { action: "providers-inventory", refresh: false },
+      f,
+    );
+    expect(result.observation).toEqual({
+      source: "saved-cache",
+      state: "unavailable",
+      version: null,
+    });
+    expect(result.providers).toEqual([]);
+    expect(f.call).not.toHaveBeenCalled();
+    expect(readFileSync(target, "utf8")).toBe(bytes);
+  },
+);
+
+it("refreshes the native environment when no distro is selected", async () => {
+  const f = fixture();
+  f.call.mockResolvedValue({
+    windows: [status("native"), status("other-os", nativeEnv === "windows" ? "posix" : "windows")],
+    wsl: [status("ubuntu", "wsl", "Ubuntu"), status("debian", "wsl", "Debian")],
+  } as never);
+  const result = await inspectProviderInventory(
+    { action: "providers-inventory", refresh: true },
+    f,
+  );
+  expect(f.call).toHaveBeenCalledExactlyOnceWith("refreshAgentStatuses", {
+    wslDistros: [],
+  });
+  expect(result.observation).toEqual({ source: "refresh" });
+  expect(result.environment).toEqual({ kind: "native" });
+  expect(result.providers.map((p) => p.kind)).toEqual(["native"]);
 });

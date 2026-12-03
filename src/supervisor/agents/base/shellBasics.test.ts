@@ -7,9 +7,14 @@ import {
 } from "./shellBasics";
 
 describe("buildPosixExportPrefix", () => {
-  it("returns empty string for undefined or empty env", () => {
-    expect(buildPosixExportPrefix(undefined)).toBe("");
-    expect(buildPosixExportPrefix({})).toBe("");
+  describe("returns empty string for undefined or empty env", () => {
+    it("undefined", () => {
+      expect(buildPosixExportPrefix(undefined)).toBe("");
+    });
+
+    it("{}", () => {
+      expect(buildPosixExportPrefix({})).toBe("");
+    });
   });
 
   it("single-quotes values to neutralize shell metacharacters", () => {
@@ -49,22 +54,46 @@ describe("buildPosixExportPrefix", () => {
 });
 
 describe("quoteWindowsCommandLineArg", () => {
-  it("leaves plain args unquoted", () => {
-    expect(quoteWindowsCommandLineArg("--model")).toBe("--model");
-    expect(quoteWindowsCommandLineArg("C:\\tools\\bin")).toBe("C:\\tools\\bin");
+  describe("leaves plain args unquoted", () => {
+    it('"--model"', () => {
+      expect(quoteWindowsCommandLineArg("--model")).toBe("--model");
+    });
+
+    it('"C:\\\\tools\\\\bin"', () => {
+      expect(quoteWindowsCommandLineArg("C:\\tools\\bin")).toBe("C:\\tools\\bin");
+    });
   });
 
-  it("quotes empty args and args with whitespace", () => {
-    expect(quoteWindowsCommandLineArg("")).toBe('""');
-    expect(quoteWindowsCommandLineArg("two words")).toBe('"two words"');
+  describe("quotes empty args and args with whitespace", () => {
+    it('""', () => {
+      expect(quoteWindowsCommandLineArg("")).toBe('""');
+    });
+
+    it('"two words"', () => {
+      expect(quoteWindowsCommandLineArg("two words")).toBe('"two words"');
+    });
   });
 
-  it("escapes embedded quotes and doubles backslash runs before quotes", () => {
-    expect(quoteWindowsCommandLineArg('say "hi"')).toBe('"say \\"hi\\""');
-    expect(quoteWindowsCommandLineArg('back\\"slash')).toBe('"back\\\\\\"slash"');
-    expect(quoteWindowsCommandLineArg("trailing slash\\ ")).toBe('"trailing slash\\ "');
-    expect(quoteWindowsCommandLineArg("endswith\\")).toBe("endswith\\");
-    expect(quoteWindowsCommandLineArg("ends with \\")).toBe('"ends with \\\\"');
+  describe("escapes embedded quotes and doubles backslash runs before quotes", () => {
+    it('"say \\"hi\\""', () => {
+      expect(quoteWindowsCommandLineArg('say "hi"')).toBe('"say \\"hi\\""');
+    });
+
+    it('"back\\\\\\"slash"', () => {
+      expect(quoteWindowsCommandLineArg('back\\"slash')).toBe('"back\\\\\\"slash"');
+    });
+
+    it('"trailing slash\\\\ "', () => {
+      expect(quoteWindowsCommandLineArg("trailing slash\\ ")).toBe('"trailing slash\\ "');
+    });
+
+    it('"endswith\\\\"', () => {
+      expect(quoteWindowsCommandLineArg("endswith\\")).toBe("endswith\\");
+    });
+
+    it('"ends with \\\\"', () => {
+      expect(quoteWindowsCommandLineArg("ends with \\")).toBe('"ends with \\\\"');
+    });
   });
 
   it("keeps newlines inside the quoted region", () => {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SUPPORTED_LOCALES } from "@/shared/locale";
+import { PROMOTION_PROGRESS_MESSAGES } from "./promotionMessages.generated";
 import {
   PROMOTION_SETTINGS_READ_MAX_BYTES,
   promotionProgressStringsFor,
@@ -31,9 +32,13 @@ describe("promotion progress locale resolution", () => {
   it.each(SUPPORTED_LOCALES)("selects the %s catalog translation", async (locale) => {
     const { sourceRoot, ownedRoot } = createRoots();
     writeSettings(sourceRoot, `{"locale":"${locale}"}`);
-    await expect(resolvePromotionProgressStrings({ sourceRoot, ownedRoot }, [])).resolves.toEqual(
-      promotionProgressStringsFor(locale),
-    );
+    const preferredLanguages = locale === "en" ? ["de-DE"] : ["en-US"];
+    await expect(
+      resolvePromotionProgressStrings({ sourceRoot, ownedRoot }, preferredLanguages),
+    ).resolves.toEqual({
+      title: PROMOTION_PROGRESS_MESSAGES["desktop.promotion.progress.title"][locale],
+      body: PROMOTION_PROGRESS_MESSAGES["desktop.promotion.progress.body"][locale],
+    });
   });
 
   it("lets an explicit saved locale win over the system languages", async () => {

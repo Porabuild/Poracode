@@ -2,8 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, dbGetProjectNotes, dbUpsertProject, initDatabase } from "@/host/db";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
@@ -91,11 +95,17 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
   let auditEvents: RemoteAuditEvent[];
   /** Audit lines the pairing exchange itself already wrote (token mints). */
   let auditBaseline = 0;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-writer-admission-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
     dbUpsertProject(
       {
         id: "project-1",

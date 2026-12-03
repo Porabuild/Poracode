@@ -1,39 +1,52 @@
 import { describe, expect, it } from "vitest";
 import {
-  bindingForPlatform,
   canonicalizeKeybinding,
   eventToKeybinding,
   formatCommandShortcut,
 } from "./keybindingMatcher";
 
 describe("formatCommandShortcut", () => {
-  it("formats the first binding for a command per platform and tolerates unbound ids", () => {
-    const keybindings = [
-      { command: "palette.open", key: "Ctrl+Shift+P", mac: "Meta+Shift+P" },
-      { command: "palette.open", key: "Ctrl+K", mac: "Meta+K" },
-    ];
+  describe("formats the first binding for a command per platform and tolerates unbound ids", () => {
+    it("Mac palette binding", () => {
+      const keybindings = [
+        { command: "palette.open", key: "Ctrl+Shift+P", mac: "Meta+Shift+P" },
+        { command: "palette.open", key: "Ctrl+K", mac: "Meta+K" },
+      ];
 
-    expect(formatCommandShortcut("palette.open", keybindings, "darwin")).toBe("⌘⇧P");
-    expect(formatCommandShortcut("palette.open", keybindings, "win32")).toBe("Ctrl+Shift+P");
-    expect(formatCommandShortcut("editor.toggle-markdown-preview", keybindings, "linux")).toBe("");
+      expect(formatCommandShortcut("palette.open", keybindings, "darwin")).toBe("⌘⇧P");
+    });
+
+    it("Windows palette binding", () => {
+      const keybindings = [
+        { command: "palette.open", key: "Ctrl+Shift+P", mac: "Meta+Shift+P" },
+        { command: "palette.open", key: "Ctrl+K", mac: "Meta+K" },
+      ];
+      expect(formatCommandShortcut("palette.open", keybindings, "win32")).toBe("Ctrl+Shift+P");
+    });
+
+    it("unbound Linux command", () => {
+      const keybindings = [
+        { command: "palette.open", key: "Ctrl+Shift+P", mac: "Meta+Shift+P" },
+        { command: "palette.open", key: "Ctrl+K", mac: "Meta+K" },
+      ];
+      expect(formatCommandShortcut("editor.toggle-markdown-preview", keybindings, "linux")).toBe(
+        "",
+      );
+    });
   });
 });
 
 describe("keybindingMatcher", () => {
-  it("chooses platform-specific bindings over the shared key", () => {
-    const binding = {
-      command: "palette.open",
-      key: "Ctrl+Shift+P",
-      mac: "Meta+Shift+P",
-    };
+  describe("canonicalizeKeybinding", () => {
+    describe("normalizes Mod to the platform command modifier", () => {
+      it('"darwin"', () => {
+        expect(canonicalizeKeybinding("Mod+Shift+P", "darwin")).toBe("meta+shift+p");
+      });
 
-    expect(bindingForPlatform(binding, "darwin")).toBe("Meta+Shift+P");
-    expect(bindingForPlatform(binding, "linux")).toBe("Ctrl+Shift+P");
-  });
-
-  it("normalizes Mod to the platform command modifier", () => {
-    expect(canonicalizeKeybinding("Mod+Shift+P", "darwin")).toBe("meta+shift+p");
-    expect(canonicalizeKeybinding("Mod+Shift+P", "linux")).toBe("ctrl+shift+p");
+      it('"linux"', () => {
+        expect(canonicalizeKeybinding("Mod+Shift+P", "linux")).toBe("ctrl+shift+p");
+      });
+    });
   });
 
   it("normalizes keyboard events into the same canonical shape", () => {
@@ -46,19 +59,21 @@ describe("keybindingMatcher", () => {
     expect(eventToKeybinding(event, "darwin")).toBe("meta+shift+p");
   });
 
-  it.each(["Control", "Meta", "Alt", "Shift"])("ignores a modifier-only %s keydown", (key) => {
-    expect(
-      eventToKeybinding(
-        {
-          key,
-          ctrlKey: key === "Control",
-          metaKey: key === "Meta",
-          altKey: key === "Alt",
-          shiftKey: key === "Shift",
-        },
-        "win32",
-      ),
-    ).toBe("");
+  describe("eventToKeybinding", () => {
+    it.each(["Control", "Meta", "Alt", "Shift"])("ignores a modifier-only %s keydown", (key) => {
+      expect(
+        eventToKeybinding(
+          {
+            key,
+            ctrlKey: key === "Control",
+            metaKey: key === "Meta",
+            altKey: key === "Alt",
+            shiftKey: key === "Shift",
+          },
+          "win32",
+        ),
+      ).toBe("");
+    });
   });
 
   it("matches shifted-punctuation chords written with the base key", () => {

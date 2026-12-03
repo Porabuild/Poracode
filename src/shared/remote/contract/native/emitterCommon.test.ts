@@ -47,6 +47,7 @@ describe("shardDeclarations", () => {
       expect(file.contents.split("\n").length - 1).toBeLessThanOrEqual(450);
       expect(file.contents.startsWith(`${HEADER.join("\n")}\n`)).toBe(true);
     }
+    expect(new Set(files.map((file) => file.path)).size).toBe(files.length);
     const emitted = files.flatMap((file) =>
       [...file.contents.matchAll(/public struct (\w+):/gu)].map((match) => match[1]),
     );

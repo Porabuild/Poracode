@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { defineConfig, type TestProjectInlineConfiguration } from "vitest/config";
 import babel from "@rolldown/plugin-babel";
 import { lingui } from "@lingui/vite-plugin";
+import { rendererFastTestFiles } from "./scripts/renderer-fast-test-files.mjs";
 import { DurationShardSequencer } from "./src/build/durationShardSequencer.ts";
 import { FlakyTestReporter } from "./src/build/flakyTestReporter.ts";
 import { runtimePayloadProjectionVitePlugin } from "./src/build/runtimePayloadProjectionVitePlugin.ts";
@@ -34,7 +35,7 @@ function rendererProject(
         "~file-icons": resolve(import.meta.dirname, "node_modules/material-icon-theme/icons"),
       },
     },
-    test: { environment: "jsdom", setupFiles: ["./src/renderer/testSetup.ts"], ...test },
+    test: { environment: "jsdom", setupFiles: ["./tests/rendererSetup.ts"], ...test },
   };
 }
 
@@ -102,7 +103,18 @@ export default defineConfig({
               name: "renderer",
               include: ["src/renderer/**/*.test.{ts,tsx}", "website/src/**/*.test.tsx"],
               // Real-browser layout tests run through vitest.browser.config.ts.
-              exclude: ["**/*.perf.test.ts", "**/*.chromium.test.tsx", ...monacoTestFiles],
+              exclude: [
+                "**/*.perf.test.ts",
+                "**/*.chromium.test.tsx",
+                ...monacoTestFiles,
+                ...rendererFastTestFiles,
+              ],
+            }),
+            rendererProject({
+              name: "renderer-fast",
+              include: rendererFastTestFiles,
+              environment: "node",
+              setupFiles: [],
             }),
             rendererProject({
               name: "renderer-monaco",

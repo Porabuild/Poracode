@@ -1,5 +1,4 @@
 import { createServer, type ServerResponse } from "node:http";
-import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { createPushGateway, createWebPushPublicKeyResolver } from "./pushGateway";
 
@@ -41,24 +40,14 @@ it("keeps the public-key deadline active through an actual held response body", 
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const resolveKey = createWebPushPublicKeyResolver({ gatewayUrl, timeoutMs: 100 });
-  let settled = false;
-  const result = resolveKey().then(
-    (value) => {
-      settled = true;
-      return value;
-    },
-    (error: unknown) => {
-      settled = true;
-      return error;
-    },
-  );
+  const result = resolveKey().catch((error: unknown) => error);
   const response = await received.promise;
-  await delay(200);
-  const settledBeforePeerRelease = settled;
-  response.end('synthetic-public-key"}');
-  const outcome = await result;
-  expect(settledBeforePeerRelease).toBe(true);
-  expect(outcome).toBeInstanceOf(Error);
+  try {
+    expect(await result).toBeInstanceOf(Error);
+    expect(response.writableEnded).toBe(false);
+  } finally {
+    response.end('synthetic-public-key"}');
+  }
   await expect(resolveKey()).resolves.toBe("synthetic-retry-key");
   expect(calls).toBe(2);
 });

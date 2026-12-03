@@ -109,27 +109,35 @@ describe("parseManagedRuntimeMarker", () => {
     });
   });
 
-  it("rejects non-object payloads as wrong-shape", () => {
-    for (const raw of ["null", "[]", '"complete"', "7", "true"]) {
-      expect(parseManagedRuntimeMarker(raw, "linux-x64")).toEqual({
-        kind: "invalid",
-        reason: "wrong-shape",
-      });
-    }
+  it.each([
+    ["a null", "null"],
+    ["an array", "[]"],
+    ["a string", '"complete"'],
+    ["a number", "7"],
+    ["a boolean", "true"],
+  ])("rejects %s payload as wrong-shape", (_label, raw) => {
+    expect(parseManagedRuntimeMarker(raw, "linux-x64")).toEqual({
+      kind: "invalid",
+      reason: "wrong-shape",
+    });
   });
 
-  it("rejects a missing or non-integer markerVersion as wrong-shape", () => {
-    for (const markerVersion of [undefined, "1", 1.5, null, true]) {
-      const raw = JSON.stringify({
-        markerVersion,
-        nodeVersion: PORACODE_PINNED_NODE_VERSION,
-        target: "linux-x64",
-      });
-      expect(parseManagedRuntimeMarker(raw, "linux-x64")).toEqual({
-        kind: "invalid",
-        reason: "wrong-shape",
-      });
-    }
+  it.each([
+    ["missing", undefined],
+    ["string", "1"],
+    ["fractional", 1.5],
+    ["null", null],
+    ["boolean", true],
+  ])("rejects a %s markerVersion as wrong-shape", (_label, markerVersion) => {
+    const raw = JSON.stringify({
+      markerVersion,
+      nodeVersion: PORACODE_PINNED_NODE_VERSION,
+      target: "linux-x64",
+    });
+    expect(parseManagedRuntimeMarker(raw, "linux-x64")).toEqual({
+      kind: "invalid",
+      reason: "wrong-shape",
+    });
   });
 
   it("rejects a marker generation below v1 as wrong-shape", () => {
@@ -153,11 +161,14 @@ describe("parseManagedRuntimeMarker", () => {
     });
   });
 
-  it("rejects a wrong-typed or mismatched pinned node", () => {
+  it("rejects a non-string nodeVersion as wrong-shape", () => {
     expect(parseManagedRuntimeMarker(markerJson({ nodeVersion: 22 }), "linux-x64")).toEqual({
       kind: "invalid",
       reason: "wrong-shape",
     });
+  });
+
+  it("rejects a mismatched nodeVersion as wrong-node-version", () => {
     expect(parseManagedRuntimeMarker(markerJson({ nodeVersion: "18.20.0" }), "linux-x64")).toEqual({
       kind: "invalid",
       reason: "wrong-node-version",

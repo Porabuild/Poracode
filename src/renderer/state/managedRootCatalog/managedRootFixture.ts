@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 // oxlint-disable-next-line no-restricted-imports
 import { join } from "node:path";
-import { expect, vi } from "vitest";
+import { afterAll, expect, vi } from "vitest";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
@@ -29,6 +29,10 @@ import {
   lookupRuntimeNotice,
 } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
   composerDraftStorage,
@@ -47,7 +51,10 @@ import {
   __resetManagedRootCatalogRuntimeForTest,
 } from "@/renderer/state/managedRootCatalog/rootCatalogAdapter";
 import { exchangePairingCredential } from "@/renderer/state/remoteServers/desktopLoopbackAuth";
-import { getManagedRootCatalogStatus } from "@/renderer/state/managedRootCatalog/rootCatalogStore";
+import {
+  getManagedRootCatalogStatus,
+  subscribeManagedRootCatalogStatus,
+} from "@/renderer/state/managedRootCatalog/rootCatalogStore";
 // Registers the host history readers the persister hydrates managed threads through.
 import "@/renderer/state/hostThreadHistory";
 
@@ -59,6 +66,10 @@ import "@/renderer/state/hostThreadHistory";
  * supervisor/provider boundary (`callSupervisor`) and the local-shell git
  * worktree procedures (opt-in `preloadProcedures`) are stubbed.
  */
+
+let databaseTemplate: ClosedDatabaseTemplate | undefined;
+
+afterAll(() => databaseTemplate?.cleanup());
 
 export const servers: RemoteAccessServer[] = [];
 export const dataRoots: string[] = [];
@@ -206,6 +217,7 @@ export async function startFixtureServer(
     host: "127.0.0.1",
     port: 0,
     tls: null,
+    shutdownConnectionGraceMs: 250,
     ownsSupervisorPersistence: false,
     onEventInterestsChanged: vi.fn<() => void>(),
     ...(overrides.withNotices ? { runtimeHistoryGap: noticePort() } : {}),
@@ -374,10 +386,54 @@ export async function activate(overrides: FixtureOverrides = {}): Promise<Remote
     descriptorRetryMs: 5_000,
   });
   installManagedRootCatalogRuntime();
-  void startDesktopLoopbackEventIntake();
-  await vi.waitFor(() => expect(isDesktopLoopbackIntakeActive()).toBe(true), { timeout: 10_000 });
+  // The startup promise never rejects (LoopbackIntakeStartup logs failures and
+  // retries in the background), so awaiting it only removes the waitFor poll
+  // delay. One monotonic deadline covers startup plus the active assertion —
+  // the original waitFor's whole 10s — and each step receives only the
+  // remaining time, so the pair can never exceed the original bound.
+  const activeDeadline = performance.now() + 10_000;
+  let startupTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      startDesktopLoopbackEventIntake(),
+      new Promise<void>((resolve) => {
+        startupTimer = setTimeout(() => resolve(), Math.max(0, activeDeadline - performance.now()));
+      }),
+    ]);
+  } finally {
+    if (startupTimer) clearTimeout(startupTimer);
+  }
+  await vi.waitFor(() => expect(isDesktopLoopbackIntakeActive()).toBe(true), {
+    timeout: Math.max(0, activeDeadline - performance.now()),
+  });
+  // Catalog readiness trails activation by one bounded snapshot read; the
+  // store's status subscription is the real signal. The pair shares one
+  // monotonic 15s deadline — the original catalog waitFor's whole bound —
+  // and the unchanged waitFor below still owns the pass/fail assertion.
+  const catalogDeadline = performance.now() + 15_000;
+  await new Promise<void>((resolve) => {
+    const unsubscribe = subscribeManagedRootCatalogStatus(() => {
+      if (getManagedRootCatalogStatus().status !== "ready") return;
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    });
+    const timer = setTimeout(
+      () => {
+        unsubscribe();
+        resolve();
+      },
+      Math.max(0, catalogDeadline - performance.now()),
+    );
+    // Covers a status that was already ready before this subscription existed.
+    if (getManagedRootCatalogStatus().status === "ready") {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve();
+    }
+  });
   await vi.waitFor(() => expect(getManagedRootCatalogStatus().status).toBe("ready"), {
-    timeout: 15_000,
+    timeout: Math.max(0, catalogDeadline - performance.now()),
   });
   return server;
 }
@@ -456,7 +512,8 @@ export async function setupManagedRootFixture(): Promise<void> {
   useAppStore.setState({ threads: [], projects: [] });
   const dir = await mkdtemp(join(tmpdir(), "poracode-root-corrections-"));
   dataRoots.push(dir);
-  initDatabase(join(dir, "poracode.db"));
+  databaseTemplate ??= createClosedDatabaseTemplate();
+  initDatabase(databaseTemplate.copyInto(dir, "poracode.db"), { schemaMode: "validate" });
   attachRuntimePersistenceDurableGapFromCurrentConnection();
   seedBase();
 }

@@ -106,18 +106,50 @@ function decodePowerShellEncodedCommand(encoded: string): string {
   return Buffer.from(encoded, "base64").toString("utf16le");
 }
 
-/** Parse the logical command and its arguments from a Windows CommandSpec (handles both PowerShell and cmd.exe). */
-function parseWindowsSpec(spec: { args: string[] }): { cmd: string; cmdArgs: string[] } {
-  if (spec.args[0] === "-NoLogo") {
-    const script = decodePowerShellEncodedCommand(spec.args[3]!);
-    const cmd = script.match(/\$cmd = '((?:[^']|'')*)'/)?.[1]?.replaceAll("''", "'") ?? "";
-    const argsStr = script.match(/\$args = @\((.*)\)/)?.[1] ?? "";
-    const cmdArgs = argsStr
-      ? argsStr.split(", ").map((a) => a.replace(/^'|'$/g, "").replaceAll("''", "'"))
-      : [];
+/** Read the logical argv from the shell wrapper emitted by the launch builder. */
+function parseWindowsSpec(spec: CommandSpec): { cmd: string; cmdArgs: string[] } {
+  const [first, second, third, payload, ...tail] = spec.args;
+  if (first === "/d" && second === "/s" && third === "/c" && payload && tail.length) {
+    return { cmd: payload, cmdArgs: tail };
+  }
+  if (first !== "-NoLogo" || second !== "-NoProfile" || third !== "-EncodedCommand" || !payload) {
+    throw new Error("Expected a Windows launch wrapper with arguments");
+  }
+
+  const script = decodePowerShellEncodedCommand(payload);
+  const cmd = script.match(/; \$cmd = '((?:[^']|'')*)'; /)?.[1]?.replaceAll("''", "'");
+  if (!cmd) throw new Error("Expected the PowerShell launch command");
+
+  const legacyArgs = script.match(/; \$psi\.Arguments = '((?:[^']|'')*)'; /)?.[1];
+  if (legacyArgs !== undefined) {
+    const commandLine = legacyArgs.replaceAll("''", "'");
+    // The builder emits whole quoted tokens or bare tokens, separated by a single space.
+    const tokens = commandLine.match(/"(?:\\[\s\S]|[^"\\])*"|[^ \t\r\n"]+/g) ?? [];
+    if (!tokens.length || tokens.join(" ") !== commandLine) {
+      throw new Error("Expected native arguments in the Windows PowerShell launch command");
+    }
+    const cmdArgs = tokens.map((token) =>
+      token.startsWith('"')
+        ? token
+            .slice(1, -1)
+            .replace(/(\\+)(?="|$)/g, (slashes) => "\\".repeat(Math.floor(slashes.length / 2)))
+        : token,
+    );
     return { cmd, cmdArgs };
   }
-  return { cmd: spec.args[3]!, cmdArgs: spec.args.slice(4) };
+
+  const array = script.match(/; \$args = @\(([\s\S]*)\); & \$cmd @args$/)?.[1];
+  const tokens = array?.match(/'(?:[^']|'')*'/g) ?? [];
+  if (!tokens.length || tokens.join(", ") !== array) {
+    throw new Error("Expected splatted arguments in the PowerShell launch command");
+  }
+  return { cmd, cmdArgs: tokens.map((token) => token.slice(1, -1).replaceAll("''", "'")) };
+}
+
+function expectOption(args: string[], flag: string, value: string): void {
+  const index = args.indexOf(flag);
+  expect(index).toBeGreaterThanOrEqual(0);
+  expect(args[index + 1]).toBe(value);
 }
 
 const windowsProject: ProjectLocation = {
@@ -457,15 +489,15 @@ describe("agent command builders", () => {
         approvalPolicy: "default",
       };
       const spec = await launch(createClaudeAdapter(), windowsProject, claudeConfig, "hello");
-      const script = decodePowerShellEncodedCommand(spec.args[3] ?? "");
+      const { cmd, cmdArgs } = parseWindowsSpec(spec);
 
-      expect(script).toContain("--session-id");
-      expect(script).not.toContain("--resume");
-      expect(script).toContain("--model");
-      expect(script).toContain("sonnet");
-      expect(script).toContain("hello");
-      expect(spec.sessionRef).toBeDefined();
-      expect(spec.sessionRef!.providerSessionId).toBeTruthy();
+      expect(cmd).toBe("claude");
+      const sessionId = spec.sessionRef?.providerSessionId;
+      expect(sessionId).toBeTruthy();
+      expectOption(cmdArgs, "--session-id", sessionId!);
+      expect(cmdArgs).not.toContain("--resume");
+      expectOption(cmdArgs, "--model", "sonnet");
+      expect(cmdArgs.at(-1)).toBe("hello");
     },
   );
 
@@ -473,10 +505,13 @@ describe("agent command builders", () => {
     "builds a Claude launch command without a trailing empty prompt",
     async () => {
       const spec = await launch(createClaudeAdapter(), windowsProject, config, "");
-      const script = decodePowerShellEncodedCommand(spec.args[3] ?? "");
+      const { cmd, cmdArgs } = parseWindowsSpec(spec);
 
-      expect(script).toContain("--session-id");
-      expect(script).not.toContain(", '')\n& $cmd");
+      expect(cmd).toBe("claude");
+      const sessionId = spec.sessionRef?.providerSessionId;
+      expect(sessionId).toBeTruthy();
+      expectOption(cmdArgs, "--session-id", sessionId!);
+      expect(cmdArgs).not.toContain("");
     },
   );
 
@@ -493,8 +528,9 @@ describe("agent command builders", () => {
           },
         ],
       });
-      const { cmdArgs } = parseWindowsSpec(spec);
+      const { cmd, cmdArgs } = parseWindowsSpec(spec);
 
+      expect(cmd).toBe("claude");
       expect(cmdArgs.slice(cmdArgs.indexOf("--mcp-config"), -1)).toEqual([
         "--mcp-config",
         expect.any(String),
@@ -516,10 +552,11 @@ describe("agent command builders", () => {
     expect(spec.command).toBeTruthy();
     expect(spec.args.length).toBeGreaterThan(0);
 
-    const script = decodePowerShellEncodedCommand(spec.args[3] ?? "");
-    expect(script).toContain("--resume");
-    expect(script).toContain("abc-123");
-    expect(script).not.toContain("--session-id");
+    const { cmd, cmdArgs } = parseWindowsSpec(spec);
+    expect(cmd).toBe("claude");
+    expectOption(cmdArgs, "--resume", "abc-123");
+    expect(cmdArgs).not.toContain("--session-id");
+    expect(cmdArgs.at(-1)).toBe("next");
   });
 
   it("passes reasoning effort through one-shot commit generation commands", async () => {
@@ -773,15 +810,14 @@ describe("agent command builders", () => {
       const { cmd, cmdArgs } = parseWindowsSpec(spec);
 
       expect(cmd).toBe("copilot");
-      expect(cmdArgs.some((arg) => arg.startsWith("--session-id="))).toBe(true);
-      expect(cmdArgs).toContain("--model");
-      expect(cmdArgs).toContain("gpt-5");
-      expect(cmdArgs).toContain("--effort");
-      expect(cmdArgs).toContain("high");
+      const sessionId = spec.sessionRef?.providerSessionId;
+      expect(sessionId).toBeTruthy();
+      expect(cmdArgs).toContain(`--session-id=${sessionId}`);
+      expectOption(cmdArgs, "--model", "gpt-5");
+      expectOption(cmdArgs, "--effort", "high");
       expect(cmdArgs).toContain("--yolo");
       expect(cmdArgs).not.toContain("--autopilot");
-      expect(cmdArgs).toContain("hello");
-      expect(spec.sessionRef).toBeDefined();
+      expectOption(cmdArgs, "-i", "hello");
     },
   );
 
@@ -794,8 +830,11 @@ describe("agent command builders", () => {
         { model: "gpt-5", approvalPolicy: "default" },
         "hello",
       );
-      const { cmdArgs } = parseWindowsSpec(spec);
+      const { cmd, cmdArgs } = parseWindowsSpec(spec);
 
+      expect(cmd).toBe("copilot");
+      expectOption(cmdArgs, "--model", "gpt-5");
+      expectOption(cmdArgs, "-i", "hello");
       expect(cmdArgs).not.toContain("--yolo");
       expect(cmdArgs).not.toContain("--autopilot");
       expect(cmdArgs).not.toContain("--allow-all");
@@ -820,10 +859,8 @@ describe("agent command builders", () => {
 
       expect(cmd).toBe("copilot");
       expect(cmdArgs).toContain("--session-id=019d19c4-8050-7270-b8fc-589eee8136c2");
-      expect(cmdArgs).toContain("--model");
-      expect(cmdArgs).toContain("gpt-5.4");
-      expect(cmdArgs).toContain("--effort");
-      expect(cmdArgs).toContain("high");
+      expectOption(cmdArgs, "--model", "gpt-5.4");
+      expectOption(cmdArgs, "--effort", "high");
     },
   );
 
@@ -840,8 +877,7 @@ describe("agent command builders", () => {
 
       expect(cmd).toBe("copilot");
       expect(cmdArgs).toContain("--plan");
-      expect(cmdArgs).toContain("-i");
-      expect(cmdArgs).toContain("hi");
+      expectOption(cmdArgs, "-i", "hi");
       expect(cmdArgs).not.toContain("/plan hi");
     },
   );
@@ -893,11 +929,11 @@ describe("agent command builders", () => {
         discoveredAt: new Date().toISOString(),
       };
       const spec = await resume(createClaudeAdapter(), windowsProject, config, "", sessionRef);
-      const script = decodePowerShellEncodedCommand(spec.args[3] ?? "");
+      const { cmd, cmdArgs } = parseWindowsSpec(spec);
 
-      expect(script).toContain("--resume");
-      expect(script).toContain("abc-123");
-      expect(script).not.toContain(", ''");
+      expect(cmd).toBe("claude");
+      expectOption(cmdArgs, "--resume", "abc-123");
+      expect(cmdArgs).not.toContain("");
     },
   );
 
@@ -906,8 +942,8 @@ describe("agent command builders", () => {
     expect(spec.cwd).toBe("C:\\Users\\demo\\project");
     const { cmd, cmdArgs } = parseWindowsSpec(spec);
     expect(cmd).toBe("cursor-agent");
-    expect(cmdArgs).toContain("hello");
-    expect(cmdArgs).toContain("auto");
+    expectOption(cmdArgs, "--model", "auto");
+    expect(cmdArgs.at(-1)).toBe("hello");
   });
 
   it("builds a Cursor resume command with --resume", async () => {
@@ -940,10 +976,9 @@ describe("agent command builders", () => {
       );
       const { cmd, cmdArgs } = parseWindowsSpec(spec);
       expect(cmd).toBe("cursor-agent");
-      expect(cmdArgs).toContain("--model");
-      expect(cmdArgs).toContain("gpt-5.4-medium");
-      expect(cmdArgs).toContain("--mode");
-      expect(cmdArgs).toContain("plan");
+      expectOption(cmdArgs, "--model", "gpt-5.4-medium");
+      expectOption(cmdArgs, "--mode", "plan");
+      expect(cmdArgs.at(-1)).toBe("analyze code");
     },
   );
 
@@ -968,6 +1003,8 @@ describe("agent command builders", () => {
       "hello",
     );
     const { cmdArgs } = parseWindowsSpec(spec);
+    expectOption(cmdArgs, "--model", "auto");
+    expect(cmdArgs.at(-1)).toBe("hello");
     expect(cmdArgs).not.toContain("--yolo");
   });
 

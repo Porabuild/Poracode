@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import {
   RemoteAuthStore,
   createPersistentRemoteAuthStore,
   readRemoteAccessAuthFile,
+  remoteAuthFilePath,
   writeRemoteAccessAuthFile,
 } from "./auth";
 
@@ -83,5 +84,35 @@ describe("remote session access and refresh deadlines", () => {
     writeRemoteAccessAuthFile(baseDir, { accessSessions: [legacy], revokedTokenHashes: [] });
     expect(readRemoteAccessAuthFile(baseDir).accessSessions).toEqual([]);
     expect(new RemoteAuthStore({ accessSessions: [legacy] }).listAccessSessions()).toEqual([]);
+  });
+});
+
+describe("readRemoteAccessAuthFile", () => {
+  it("returns empty state for malformed JSON and preserves the file bytes", () => {
+    const baseDir = temporaryBaseDir();
+    const path = remoteAuthFilePath(baseDir);
+    writeFileSync(path, '{"accessSessions": [');
+    const bytes = readFileSync(path);
+
+    expect(readRemoteAccessAuthFile(baseDir)).toEqual({
+      accessSessions: [],
+      revokedTokenHashes: [],
+      rotatedRefreshHashes: [],
+    });
+    expect(readFileSync(path)).toEqual(bytes);
+  });
+
+  it("returns empty state for valid JSON failing the auth schema and preserves the file bytes", () => {
+    const baseDir = temporaryBaseDir();
+    const path = remoteAuthFilePath(baseDir);
+    writeFileSync(path, '{"accessSessions":"corrupt","revokedTokenHashes":[]}');
+    const bytes = readFileSync(path);
+
+    expect(readRemoteAccessAuthFile(baseDir)).toEqual({
+      accessSessions: [],
+      revokedTokenHashes: [],
+      rotatedRefreshHashes: [],
+    });
+    expect(readFileSync(path)).toEqual(bytes);
   });
 });

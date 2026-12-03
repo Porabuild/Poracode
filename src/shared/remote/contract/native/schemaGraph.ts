@@ -264,15 +264,12 @@ export function buildNativeSchemaGraph(roots: readonly NativeSchemaRoot[]): Nati
     ...root,
     schema: resolveLocalSchemaReferences(root.schema),
   }));
+  const rootHashes = new Set(resolvedRoots.map((root) => structuralSchemaHash(root.schema)));
   for (const root of resolvedRoots) visit(root.schema, root.preferredName);
 
   const nodesByHash = new Map<string, NativeTypeNode>();
   for (const [hash, schema] of schemas) {
-    if (
-      !isNamedSchema(schema) &&
-      !resolvedRoots.some((root) => structuralSchemaHash(root.schema) === hash)
-    )
-      continue;
+    if (!isNamedSchema(schema) && !rootHashes.has(hash)) continue;
     const candidates = [...(preferredNames.get(hash) ?? [])].sort(compareUnicodeCodePoints);
     nodesByHash.set(hash, {
       hash,

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { agentStatusSchema } from "@/shared/contracts";
 import {
   buildProviderVisibilityCatalog,
@@ -7,6 +7,26 @@ import {
   modelRowCheckState,
   resolveEffectiveHiddenIdsByKey,
 } from "./modelVisibilityCatalog";
+
+// The catalog reaches `buildProviderModelItems` through the ProviderModelMenu
+// barrel, whose `export *` also evaluates the React menu component and its
+// store/UI subtree. These tests exercise only the pure `parts/` helpers, so
+// resolve the barrel to the same named runtime exports it re-exports from
+// `parts/` and skip the component graph.
+vi.mock("@/renderer/components/common/ProviderModelMenu", async () => {
+  const { buildProviderModelItems, statusToMenuProvider } = await vi.importActual<
+    typeof import("@/renderer/components/common/ProviderModelMenu/parts/buildItems")
+  >("@/renderer/components/common/ProviderModelMenu/parts/buildItems");
+  const { deriveSubProvider, distinctSubProviderLabel } = await vi.importActual<
+    typeof import("@/renderer/components/common/ProviderModelMenu/parts/deriveSubProvider")
+  >("@/renderer/components/common/ProviderModelMenu/parts/deriveSubProvider");
+  return {
+    buildProviderModelItems,
+    statusToMenuProvider,
+    deriveSubProvider,
+    distinctSubProviderLabel,
+  };
+});
 
 it("pins the native settings fixture to PWA family, surface, defaults and edit semantics", () => {
   const fixture = JSON.parse(

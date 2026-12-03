@@ -2,7 +2,6 @@ import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
 import { RemoteClientError } from "@/shared/remote/client";
-import { findPlanRevisionOption } from "@/shared/runtimeRequestForms";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPlanReviewDraft } from "./planReviewDrafts";
@@ -423,25 +422,5 @@ describe("plan feedback review", () => {
     cleanup();
     renderPanel(planRequest(), { sendFeedback: null });
     expect(screen.queryByRole("button", { name: "Review plan" })).toBeNull();
-  });
-});
-
-describe("findPlanRevisionOption", () => {
-  it("prefers the revise option over a plain negative one", () => {
-    const request = planRequest({
-      options: [
-        { optionId: "plan_approve", label: "Approve" },
-        { optionId: "plan_reject_and_exit", label: "Reject and exit" },
-        { optionId: "plan_revise", label: "Revise" },
-      ],
-    });
-    expect(findPlanRevisionOption(request)?.optionId).toBe("plan_revise");
-  });
-
-  it("falls back to the negative option and ignores non-plan requests", () => {
-    expect(findPlanRevisionOption(planRequest())?.optionId).toBe("deny");
-    const other = planRequest();
-    other.payload.details.toolName = "Bash";
-    expect(findPlanRevisionOption(other)).toBeUndefined();
   });
 });

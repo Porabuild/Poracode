@@ -358,6 +358,7 @@ describe("ThreadComposerSection", () => {
     });
     useAppStore.setState({
       threads: [],
+      projects: [],
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
       runtimeRequestsByThread: {},
@@ -2731,8 +2732,10 @@ describe("ThreadComposerSection", () => {
     ]);
     fireEvent.click(screen.getByText("send"));
     await waitFor(() => expect(onSubmitInput).toHaveBeenCalled());
-    composerDraftStorage()?.flush();
-    expect(composerDraftStorage()?.load("thread")[guiThread.id]).toBeUndefined();
+    await waitFor(() => {
+      composerDraftStorage()?.flush();
+      expect(composerDraftStorage()?.load("thread")[guiThread.id]).toBeUndefined();
+    });
   });
 
   it("does not leave a draft behind once the message is sent", async () => {
@@ -3441,31 +3444,43 @@ describe("ThreadComposerSection", () => {
   });
 
   it.each([
-    { sessionRef: guiThread.sessionRef, canResumeWithConfig: true },
-    { sessionRef: guiThread.sessionRef, canResumeWithConfig: false },
-    { sessionRef: undefined, canResumeWithConfig: true },
-  ])("accepts a follow-up for a resumable inactive GUI thread: %j", async (resume) => {
-    const { onSubmitInput } = renderComposer({
-      thread: { ...guiThread, status: "inactive", ...resume },
-    });
-    const editor = screen.getByRole("textbox");
-    expect(editor).toHaveAttribute("contenteditable", "true");
-    expect(editor).not.toHaveAttribute("aria-describedby");
-    expect(editor).toHaveAttribute(
-      "aria-placeholder",
-      "Disconnected — send a message to reconnect",
-    );
-    expect(
-      screen.queryByText("This thread cannot be resumed. Start a new thread to continue."),
-    ).toBeNull();
-    typeComposerText(editor, "follow up after restart");
-    fireEvent.keyDown(editor, { key: "Enter" });
-    await waitFor(() =>
-      expect(onSubmitInput).toHaveBeenCalledExactlyOnceWith("follow up after restart", [
-        { kind: "text", content: "follow up after restart" },
-      ]),
-    );
-  });
+    {
+      description: "session with resume config",
+      data: { sessionRef: guiThread.sessionRef, canResumeWithConfig: true },
+    },
+    {
+      description: "session without resume config",
+      data: { sessionRef: guiThread.sessionRef, canResumeWithConfig: false },
+    },
+    {
+      description: "configuration-only resume",
+      data: { sessionRef: undefined, canResumeWithConfig: true },
+    },
+  ])(
+    "accepts a follow-up for a resumable inactive GUI thread: $description",
+    async ({ data: resume }) => {
+      const { onSubmitInput } = renderComposer({
+        thread: { ...guiThread, status: "inactive", ...resume },
+      });
+      const editor = screen.getByRole("textbox");
+      expect(editor).toHaveAttribute("contenteditable", "true");
+      expect(editor).not.toHaveAttribute("aria-describedby");
+      expect(editor).toHaveAttribute(
+        "aria-placeholder",
+        "Disconnected — send a message to reconnect",
+      );
+      expect(
+        screen.queryByText("This thread cannot be resumed. Start a new thread to continue."),
+      ).toBeNull();
+      typeComposerText(editor, "follow up after restart");
+      fireEvent.keyDown(editor, { key: "Enter" });
+      await waitFor(() =>
+        expect(onSubmitInput).toHaveBeenCalledExactlyOnceWith("follow up after restart", [
+          { kind: "text", content: "follow up after restart" },
+        ]),
+      );
+    },
+  );
 
   it("shows the non-resumable warning once and describes the disabled composer", () => {
     renderComposer({

@@ -3,18 +3,26 @@ import type { ThreadStatus } from "./contracts";
 import { buildThreadRelaunchStartInput, shouldRelaunchThreadOnOpen } from "./threadRelaunch";
 
 describe("shouldRelaunchThreadOnOpen", () => {
-  it("relaunches only inactive threads", () => {
-    const cases: Array<[ThreadStatus, boolean]> = [
-      ["inactive", true],
-      ["launching", false],
-      ["idle", false],
-      ["working", false],
-      ["finished", false],
-      ["error", false],
-    ];
-    for (const [status, expected] of cases) {
+  describe("relaunches only inactive threads", () => {
+    it.each([
+      { name: "inactive", exampleIndex: 0 },
+      { name: "launching", exampleIndex: 1 },
+      { name: "idle", exampleIndex: 2 },
+      { name: "working", exampleIndex: 3 },
+      { name: "finished", exampleIndex: 4 },
+      { name: "error", exampleIndex: 5 },
+    ])("$name", ({ exampleIndex }) => {
+      const cases: Array<[ThreadStatus, boolean]> = [
+        ["inactive", true],
+        ["launching", false],
+        ["idle", false],
+        ["working", false],
+        ["finished", false],
+        ["error", false],
+      ];
+      const [status, expected] = cases[exampleIndex]!;
       expect(shouldRelaunchThreadOnOpen({ status })).toBe(expected);
-    }
+    });
   });
 });
 

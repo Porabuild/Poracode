@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { isCloudOllamaModelTag } from "@/shared/agents/ollamaModelInventory";
 import type { ModelInfo, ProviderInfo } from "./clientTypes";
 import { hasCredentialFreeOllamaModel } from "./localModels";
 
@@ -27,7 +26,7 @@ const model = (overrides: Partial<ModelInfo> = {}): ModelInfo => ({
   ...overrides,
 });
 
-describe("credential-free Ollama catalog eligibility", () => {
+describe("hasCredentialFreeOllamaModel", () => {
   it("accepts an enabled model under the built-in loopback Ollama provider", () => {
     expect(hasCredentialFreeOllamaModel([model()], [provider()])).toBe(true);
   });
@@ -61,21 +60,22 @@ describe("credential-free Ollama catalog eligibility", () => {
     expect(hasCredentialFreeOllamaModel([model()], [p])).toBe(false);
   });
 
-  it("rejects a disabled or missing model", () => {
+  it("rejects a disabled model", () => {
     expect(hasCredentialFreeOllamaModel([model({ enabled: false })], [provider()])).toBe(false);
+  });
+
+  it("rejects a missing model", () => {
     expect(hasCredentialFreeOllamaModel([], [provider()])).toBe(false);
   });
 
   it.each(["inkling-2-mini:cloud", "inkling-2-mini-cloud", "cloud"])(
     "excludes the cloud-only tag %s",
     (id) => {
-      expect(isCloudOllamaModelTag(id)).toBe(true);
       expect(hasCredentialFreeOllamaModel([model({ id, modelID: id })], [provider()])).toBe(false);
     },
   );
 
   it("keeps ordinary tags, including a tag that merely contains 'cloud'", () => {
-    expect(isCloudOllamaModelTag("cloudy-2-mini:latest")).toBe(false);
     expect(
       hasCredentialFreeOllamaModel(
         [model({ id: "cloudy-2-mini:latest", modelID: "cloudy-2-mini:latest" })],

@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+// @vitest-environment node
+
+import { describe, expect, it } from "vitest";
 import {
   PR_ASK_CONTEXT_MAX_CHARS,
   PR_ASK_DESCRIPTION_MAX_CHARS,
@@ -149,8 +151,17 @@ it("builds a plain follow-up, and quotes context when it has some", () => {
   expect(followUp.endsWith("My question:\n```\nIs this safe?\n```")).toBe(true);
 });
 
-it("truncates on a code point boundary for any limit", () => {
-  expect(truncate("ab😀cd", 3)).toEqual({ text: "ab", omitted: 4 });
-  expect(truncate("ab😀cd", 4)).toEqual({ text: "ab😀", omitted: 2 });
-  expect(truncate("short", 100)).toEqual({ text: "short", omitted: 0 });
+describe("truncate", () => {
+  // truncates on a code point boundary for any limit.
+  it("a limit inside a surrogate pair", () => {
+    expect(truncate("ab😀cd", 3)).toEqual({ text: "ab", omitted: 4 });
+  });
+
+  it("a limit at the end of a surrogate pair", () => {
+    expect(truncate("ab😀cd", 4)).toEqual({ text: "ab😀", omitted: 2 });
+  });
+
+  it("text shorter than the limit", () => {
+    expect(truncate("short", 100)).toEqual({ text: "short", omitted: 0 });
+  });
 });

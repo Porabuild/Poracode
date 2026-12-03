@@ -13,7 +13,11 @@ import {
   type SshKnownHostsPolicy,
   type SshResolvedTarget,
 } from "@/host/ssh/sshHostKeyTrust";
-import { EnvironmentStore, type EnvironmentStoreLease } from "./EnvironmentStore";
+import {
+  EnvironmentStore,
+  type EnvironmentStoreLease,
+  type EnvironmentStoreOptions,
+} from "./EnvironmentStore";
 import { environmentsFilePath } from "./environmentStoreFile";
 import { environmentKnownHostsPath } from "./environmentKnownHosts";
 import type { EnvironmentTrustAuthority } from "./environmentTrustAuthority";
@@ -185,6 +189,7 @@ interface HarnessOptions {
   readonly runtimes?: () => EnvironmentRuntime;
   readonly startup?: EnvironmentStartupOptions;
   readonly credentials?: EnvironmentCredentialResolver;
+  readonly storeOptions?: Pick<EnvironmentStoreOptions, "now" | "mintEnvironmentId">;
 }
 
 interface Harness {
@@ -214,7 +219,7 @@ async function openHarness(options: HarnessOptions = {}, existingRoot?: string):
   const root = existingRoot ?? mkdtempSync(join(tmpdir(), "poracode-env-runtime-test-"));
   if (existingRoot === undefined) roots.push(root);
   const lease = new TestLease(root);
-  const store = await EnvironmentStore.open({ lease });
+  const store = await EnvironmentStore.open({ lease, ...options.storeOptions });
   const transport = options.transport ?? new FakeSshTransport();
   const trust = options.trust ?? new FakeTrustAuthority();
   let descriptorId = childDesktopId;
@@ -293,24 +298,76 @@ function readStore(root: string): string {
   return existsSync(path) ? readFileSync(path, "utf8") : "";
 }
 
-describe("EnvironmentRuntimeService trust before provision", () => {
-  it("creates an environment with the host's runtime and never accepts a client runtime", async () => {
-    const harness = await openHarness();
-    const created = await harness.create();
-    expect(created.state).toBe("disconnected");
-    expect(created.runtime.hash).toBe(runtimeHash);
-    expect(created.desired).toBe("enabled");
-    expect(created.credential).toBe("none");
-    await expect(
-      harness.service.create({
-        label: "Bad",
-        target: "dev@host.example",
-        runtime: { hash: upgradedRuntimeHash },
-      } as never),
-    ).rejects.toThrow(/unrecognized key/i);
-    await harness.dispose();
+describe("EnvironmentRuntimeService", () => {
+  describe("create", () => {
+    it("a request using the host runtime", async () => {
+      const environmentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      const now = 1_767_225_600_000;
+      const harness = await openHarness({
+        storeOptions: { now: () => now, mintEnvironmentId: () => environmentId },
+      });
+      try {
+        const created = await harness.service.create({ label: "Lab", target: "dev@host.example" });
+        const expectedRecord = {
+          environmentId,
+          revision: 1,
+          label: "Lab",
+          target: "dev@host.example",
+          trust: { state: "unknown" },
+          runtime: { hash: "a".repeat(64) },
+          legacyConnectionIds: [],
+          desired: "enabled",
+          createdAt: now,
+          updatedAt: now,
+        };
+        expect(created).toEqual({ ...expectedRecord, credential: "none", state: "disconnected" });
+        expect(harness.store.getRecord(environmentId)).toEqual(expectedRecord);
+      } finally {
+        await harness.dispose();
+      }
+    });
+
+    it("a request with a client-supplied runtime", async () => {
+      const harness = await openHarness();
+      try {
+        await expect(
+          harness.service.create({
+            label: "Bad",
+            target: "dev@host.example",
+            runtime: { hash: upgradedRuntimeHash },
+          } as never),
+        ).rejects.toThrow(/unrecognized key/i);
+        expect(harness.service.listPublic()).toEqual([]);
+      } finally {
+        await harness.dispose();
+      }
+    });
   });
 
+  describe("connect", () => {
+    it("maps probe transport failures to a bounded error without SSH details", async () => {
+      const harness = await openHarness();
+      try {
+        const created = await harness.create();
+        harness.trust.probeError = new Error(
+          "ssh-keyscan: /Users/secret/.ssh/known_hosts: Permission denied",
+        );
+        const error = await harness.service.connect(created.environmentId).catch((cause) => cause);
+        if (!(error instanceof EnvironmentRuntimeError)) throw error;
+        expect({ name: error.name, ...error.toPublicError() }).toEqual({
+          name: "EnvironmentRuntimeError",
+          code: "environment/transport-error",
+          message: "The SSH transport failed before the environment connected.",
+        });
+        expect(error.message).not.toContain("/Users/secret");
+      } finally {
+        await harness.dispose();
+      }
+    });
+  });
+});
+
+describe("EnvironmentRuntimeService trust before provision", () => {
   it("returns typed trust-required with the observed fingerprint and performs no exec", async () => {
     const harness = await openHarness();
     const created = await harness.create();
@@ -422,18 +479,6 @@ describe("EnvironmentRuntimeService trust before provision", () => {
       fingerprint: observation("second").fingerprint,
     });
     expect(harness.service.getPublic(created.environmentId)!.state).toBe("needs-repair");
-    await harness.dispose();
-  });
-
-  it("maps probe transport failures to a bounded error without SSH details", async () => {
-    const harness = await openHarness();
-    const created = await harness.create();
-    harness.trust.probeError = new Error(
-      "ssh-keyscan: /Users/secret/.ssh/known_hosts: Permission denied",
-    );
-    const error = await harness.service.connect(created.environmentId).catch((cause) => cause);
-    expect(error).toMatchObject({ code: "environment/transport-error" });
-    expect((error as Error).message).not.toContain("/Users/secret");
     await harness.dispose();
   });
 });

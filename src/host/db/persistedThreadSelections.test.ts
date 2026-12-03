@@ -1,10 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbGetProject,
   dbGetThread,
@@ -52,11 +56,16 @@ const future = { version: 200, unknown: "keep" };
 let root: string;
 let stop: (() => void) | undefined;
 const priorBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+let template: ClosedDatabaseTemplate;
+beforeAll(() => {
+  template = createClosedDatabaseTemplate(nativeBindingEnv);
+  return () => template.cleanup();
+});
 beforeEach(() => {
   mkdirSync("tmp", { recursive: true });
   root = mkdtempSync(join("tmp", "persisted-thread-selection-"));
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(join(root, "state.sqlite"));
+  initDatabase(template.copyInto(root));
   dbUpsertProject(project, 0);
   dbUpsertThread(thread, 0);
 });

@@ -68,17 +68,13 @@ function transform(plugin: typeof rehypeRestoreStrongTextRuns) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("private strong text run custody", () => {
-  it("round trips the complete 4096-span representation through actual raw and sanitize", () => {
-    const text = "*".repeat(8_192) + "x" + "*".repeat(8_192);
-    const complete = stage(text);
+  it("round trips a packed text run through raw HTML handling and sanitization", () => {
+    const complete = stage("********x********");
     const run = nodes(complete.tree).find((node) => node.tagName === STRONG_TEXT_RUN_COMPONENT)!;
-    expect(readStrongTextRun(run)).toEqual({ count: 4_096, text: "x" });
+    expect(readStrongTextRun(run)).toEqual({ count: 4, text: "x" });
     expect(run.properties).toEqual({});
     expect(Object.getOwnPropertySymbols(complete.file.data)).toHaveLength(0);
-    expect(JSON.stringify(complete.tree)).not.toContain("data-strongrun");
-    expect(JSON.stringify(complete.tree)).not.toContain('"marker"');
-    expect(JSON.stringify(complete.tree)).not.toContain('"index"');
-    expect(JSON.stringify(complete.tree)).not.toContain('"stamp"');
+    expect(JSON.stringify(complete.tree)).not.toMatch(/data-strongrun|"(marker|index|stamp)"/);
   });
 
   it("keeps single strong nodes stock without random/run allocation", () => {

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { PREVIOUS_CLIENT_HOST_HOP_VERSION } from "./clientHostHop";
 import {
   BACKEND_HOST_PROTOCOL_VERSION,
-  BACKEND_SERVICE_PROCEDURE_NAMES,
   createBackendDatabaseRequest,
+  createBackendRevertCheckpointRequest,
   createBackendServiceRequest,
   isBackendHostRequest,
   isBackendHostOutboundMessage,
@@ -101,9 +102,8 @@ describe("backendHostProtocol", () => {
     const request = createBackendDatabaseRequest("id", "dbGetProjects", {});
 
     expect(isBackendHostRequest(request)).toBe(true);
-    // The previous host generation still leaves durable routing writes to main.
+    // Versions far from the current hop fail the exact-equality gate.
     expect(isBackendHostRequest({ ...request, version: 6 })).toBe(false);
-    // Older V2 hosts also cannot interpret authoritative replacements.
     expect(isBackendHostRequest({ ...request, version: 5 })).toBe(false);
     expect(isBackendHostRequest({ ...request, version: 0 })).toBe(false);
     expect(
@@ -112,6 +112,20 @@ describe("backendHostProtocol", () => {
         payload: { name: "delete-everything", payload: {} },
       }),
     ).toBe(false);
+  });
+
+  it("rejects requests from the previous and next hop versions", () => {
+    const request = createBackendDatabaseRequest("id", "dbGetProjects", {});
+    // clientHostHop.ts keeps hop 18 as the old reader for pre-upgrade
+    // regressions: a stale child at that version must be refused inbound too.
+    expect(PREVIOUS_CLIENT_HOST_HOP_VERSION).not.toBe(BACKEND_HOST_PROTOCOL_VERSION);
+    expect(isBackendHostRequest(request)).toBe(true);
+    expect(isBackendHostRequest({ ...request, version: PREVIOUS_CLIENT_HOST_HOP_VERSION })).toBe(
+      false,
+    );
+    expect(isBackendHostRequest({ ...request, version: BACKEND_HOST_PROTOCOL_VERSION + 1 })).toBe(
+      false,
+    );
   });
 
   it("rejects replacement events from the previous host generation", () => {
@@ -300,9 +314,50 @@ describe("backendHostProtocol", () => {
     expect(isBackendHostRequest(request({ type: "startShell", payload: {} }))).toBe(false);
     expect(isBackendHostRequest(request({ id: "r1", type: "startShell" }))).toBe(false);
   });
-  it("admits the additive renderer-window presence service and refuses unknown names", () => {
-    expect(BACKEND_SERVICE_PROCEDURE_NAMES).toContain("setRendererWindowPresent");
+
+  it("validates the revert-checkpoint request shape", () => {
+    const request = createBackendRevertCheckpointRequest("id", {
+      threadId: "thread-1",
+      checkpointItemId: "item-1",
+      operationKey: "revert-op",
+    });
+    expect(isBackendHostRequest(request)).toBe(true);
+    expect(
+      isBackendHostRequest({
+        ...request,
+        payload: { ...request.payload, name: "other-revert" },
+      }),
+    ).toBe(false);
+    expect(
+      isBackendHostRequest({
+        ...request,
+        payload: {
+          ...request.payload,
+          payload: { threadId: "thread-1", checkpointItemId: "item-1" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isBackendHostRequest({
+        ...request,
+        payload: {
+          ...request.payload,
+          payload: { threadId: 1, checkpointItemId: "item-1", operationKey: "revert-op" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isBackendHostRequest({
+        ...request,
+        payload: { ...request.payload, payload: "thread-1" },
+      }),
+    ).toBe(false);
+  });
+  it("isDirectRendererServiceProcedure admits setRendererWindowPresent", () => {
     expect(isDirectRendererServiceProcedure("setRendererWindowPresent")).toBe(true);
+  });
+
+  it("isDirectRendererServiceProcedure refuses setRendererWindowPresence", () => {
     expect(isDirectRendererServiceProcedure("setRendererWindowPresence")).toBe(false);
   });
 });

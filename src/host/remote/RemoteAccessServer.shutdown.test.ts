@@ -33,11 +33,11 @@ function createServerOptions(overrides: Partial<RemoteAccessServerOptions> = {})
 }
 
 it.skipIf(!sqliteAvailable).each([
-  { disconnect: false, waitMs: 5_150 },
-  { disconnect: true, waitMs: 100 },
+  { disconnect: false, graceMs: 20 },
+  { disconnect: true, graceMs: undefined },
 ])(
   "joins an admitted HTTP callback before SQLite close (client disconnect=$disconnect)",
-  async ({ disconnect, waitMs }) => {
+  async ({ disconnect, graceMs }) => {
     const directory = await mkdtemp(join(tmpdir(), "poracode-http-drain-"));
     const dbPath = join(directory, "state.sqlite");
     const admitted = Promise.withResolvers<void>();
@@ -49,6 +49,7 @@ it.skipIf(!sqliteAvailable).each([
     const server = new RemoteAccessServer(
       createServerOptions({
         authStore: auth,
+        ...(graceMs === undefined ? {} : { shutdownConnectionGraceMs: graceMs }),
         updates: {
           currentVersion: () => "fixture",
           status: () => null,
@@ -85,7 +86,22 @@ it.skipIf(!sqliteAvailable).each([
         closeDatabase();
         order.push("database-close");
       });
-      await delay(waitMs);
+      // A short test grace destroys a still-connected socket (fetch settles as
+      // an Error); the disconnected client keeps its original 100 ms wait.
+      const transportResult = disconnect ? await delay(100) : await response;
+      // One unconditional expect (no expect helper inside a conditional): the
+      // disconnected client waits 100 ms (undefined); the connected client's
+      // destroyed socket settles the fetch as an Error.
+      expect(transportResult instanceof Error).toBe(!disconnect);
+      if (!disconnect) {
+        // No deterministic server-side drain signal is exposed without a product
+        // change: a client EOF can settle before the server's transport/drain
+        // promises. Retain the original case's 150 ms post-grace observation
+        // allowance, now after the observed client Error with the short grace,
+        // so this guard observes the settled handler/DB state. Verified by the
+        // targeted drain mutation (reliably red).
+        await delay(150);
+      }
       expect(order).toEqual([]);
       release.resolve();
       await stopping;

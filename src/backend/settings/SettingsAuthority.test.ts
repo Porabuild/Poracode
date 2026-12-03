@@ -82,9 +82,23 @@ describe("SettingsAuthority", () => {
     const before = authority.snapshot();
     expect(JSON.stringify(before)).not.toContain("retained-only-on-disk");
     expect((await disk())[SETTINGS_DOCUMENT_VERSION_KEY]).toBeUndefined();
-    await expect(
-      authority.mutate(request(before, [set(before, theme, "light")]), allow),
-    ).resolves.toMatchObject({ status: "committed" });
+    const committed = await authority.mutate(request(before, [set(before, theme, "light")]), allow);
+    expect(committed).toMatchObject({
+      status: "committed",
+      sequence: 1,
+      authorityId: before.authorityId,
+      changes: [
+        {
+          subject: theme,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value: "light",
+        },
+      ],
+    });
+    if (committed.status !== "committed") throw new Error("Expected a commit");
+    expect(committed.revisions).toEqual({
+      [settingsSubjectId(theme)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+    });
     expect(await disk()).toMatchObject({
       [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
       themeMode: "light",
@@ -110,16 +124,47 @@ describe("SettingsAuthority", () => {
       );
       const authority = await open();
       const first = authority.snapshot();
-      await expect(
-        authority.mutate(request(first, [set(first, theme, "light")]), allow),
-      ).resolves.toMatchObject({ status: "committed" });
+      const firstCommitted = await authority.mutate(
+        request(first, [set(first, theme, "light")]),
+        allow,
+      );
+      expect(firstCommitted).toMatchObject({
+        status: "committed",
+        sequence: 1,
+        authorityId: first.authorityId,
+        changes: [
+          {
+            subject: theme,
+            revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+            value: "light",
+          },
+        ],
+      });
+      if (firstCommitted.status !== "committed") throw new Error("Expected a commit");
+      expect(firstCommitted.revisions).toEqual({
+        [settingsSubjectId(theme)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      });
       await rm(settingsPath);
       expect(() => authority.assertWriteAdmission()).not.toThrow();
 
       const next = authority.snapshot();
-      await expect(
-        authority.mutate(request(next, [set(next, font, 15)]), allow),
-      ).resolves.toMatchObject({ status: "committed" });
+      const nextCommitted = await authority.mutate(request(next, [set(next, font, 15)]), allow);
+      expect(nextCommitted).toMatchObject({
+        status: "committed",
+        sequence: 2,
+        authorityId: next.authorityId,
+        changes: [
+          {
+            subject: font,
+            revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+            value: 15,
+          },
+        ],
+      });
+      if (nextCommitted.status !== "committed") throw new Error("Expected a commit");
+      expect(nextCommitted.revisions).toEqual({
+        [settingsSubjectId(font)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      });
       expect(await disk()).toMatchObject({
         [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
         themeMode: "light",
@@ -166,18 +211,38 @@ describe("SettingsAuthority", () => {
       const authority = await open();
       const before = authority.snapshot();
       const order: SettingsSubject = { kind: "field", field: "sidebarShortcutOrder" };
-      await expect(
-        authority.mutate(
-          request(before, [
-            set(before, order, [
+      const committed = await authority.mutate(
+        request(before, [
+          set(before, order, [
+            "settings:profile",
+            "settings:agents:missing",
+            ...before.settings.sidebarShortcutOrder,
+          ]),
+        ]),
+        allow,
+      );
+      expect(committed).toMatchObject({
+        status: "committed",
+        sequence: 1,
+        authorityId: before.authorityId,
+        changes: [
+          {
+            subject: order,
+            revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+            value: [
               "settings:profile",
               "settings:agents:missing",
-              ...before.settings.sidebarShortcutOrder,
-            ]),
-          ]),
-          allow,
-        ),
-      ).resolves.toMatchObject({ status: "committed" });
+              "schedules",
+              "pullRequests",
+              "githubActions",
+            ],
+          },
+        ],
+      });
+      if (committed.status !== "committed") throw new Error("Expected a commit");
+      expect(committed.revisions).toEqual({
+        [settingsSubjectId(order)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      });
       expect(await disk()).toMatchObject({
         [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
         futureSetting: { keep: true },
@@ -210,15 +275,35 @@ describe("SettingsAuthority", () => {
     });
     const lock: SettingsSubject = { kind: "field", field: "preventScreenLockWhen" };
     const sleep: SettingsSubject = { kind: "field", field: "preventSleepWhen" };
-    await expect(
-      authority.mutate(
-        request(before, [
-          set(before, sleep, ["working", "computer-use"]),
-          set(before, lock, ["computer-use"]),
-        ]),
-        allow,
-      ),
-    ).resolves.toMatchObject({ status: "committed" });
+    const committed = await authority.mutate(
+      request(before, [
+        set(before, sleep, ["working", "computer-use"]),
+        set(before, lock, ["computer-use"]),
+      ]),
+      allow,
+    );
+    expect(committed).toMatchObject({
+      status: "committed",
+      sequence: 1,
+      authorityId: before.authorityId,
+      changes: [
+        {
+          subject: sleep,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value: ["working", "computer-use"],
+        },
+        {
+          subject: lock,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value: ["computer-use"],
+        },
+      ],
+    });
+    if (committed.status !== "committed") throw new Error("Expected a commit");
+    expect(committed.revisions).toEqual({
+      [settingsSubjectId(sleep)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      [settingsSubjectId(lock)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+    });
     // An older app ignores the new lists and still reads its own valid enum.
     expect(await disk()).toMatchObject({
       preventSleep: "while-working",
@@ -251,14 +336,28 @@ describe("SettingsAuthority", () => {
     });
     expect(await readFile(settingsPath, "utf8")).toBe(bytes);
     if (conflict.status !== "conflict") throw new Error("Expected a conflict");
-    await expect(
-      authority.mutate(
-        request(authority.snapshot(), [
-          { ...set(b, theme, "dark"), expectedRevision: conflict.current[0]!.revision },
-        ]),
-        allow,
-      ),
-    ).resolves.toMatchObject({ status: "committed" });
+    const committed = await authority.mutate(
+      request(authority.snapshot(), [
+        { ...set(b, theme, "dark"), expectedRevision: conflict.current[0]!.revision },
+      ]),
+      allow,
+    );
+    expect(committed).toMatchObject({
+      status: "committed",
+      sequence: 3,
+      authorityId: authority.authorityId,
+      changes: [
+        {
+          subject: theme,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value: "dark",
+        },
+      ],
+    });
+    if (committed.status !== "committed") throw new Error("Expected a commit");
+    expect(committed.revisions).toEqual({
+      [settingsSubjectId(theme)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+    });
     expect(authority.readSettings().themeMode).toBe("dark");
   });
 
@@ -434,9 +533,25 @@ describe("SettingsAuthority", () => {
     const assertPersistentCredentials = vi.fn<() => void>();
     const persistent = await open({ assertPersistentCredentials });
     const next = persistent.snapshot();
-    await expect(
-      persistent.mutate(request(next, [set(next, subject, instance)]), allow),
-    ).resolves.toMatchObject({ status: "committed" });
+    const committed = await persistent.mutate(request(next, [set(next, subject, instance)]), allow);
+    expect(committed).toMatchObject({
+      status: "committed",
+      sequence: 1,
+      authorityId: next.authorityId,
+      changes: [
+        {
+          subject,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value: instance,
+        },
+      ],
+    });
+    if (committed.status !== "committed") throw new Error("Expected a commit");
+    expect(committed.revisions).toEqual({
+      [settingsSubjectId(subject)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      [settingsSubjectId({ kind: "field", field: "agentInstances" })]:
+        expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+    });
     expect(assertPersistentCredentials).toHaveBeenCalledOnce();
   });
 
@@ -519,17 +634,29 @@ describe("SettingsAuthority", () => {
     const authority = await open();
     const before = authority.snapshot();
     const subject: SettingsSubject = { kind: "entry", field: "agentInstances", key: "fixture" };
-    await expect(
-      authority.mutate(
-        request(before, [
-          set(before, subject, {
-            ...instance,
-            environment: { TOKEN: { value: "explicit-plain-value", sensitive: false } },
-          }),
-        ]),
-        allow,
-      ),
-    ).resolves.toMatchObject({ status: "committed" });
+    const value = {
+      ...instance,
+      environment: { TOKEN: { value: "explicit-plain-value", sensitive: false } },
+    };
+    const committed = await authority.mutate(request(before, [set(before, subject, value)]), allow);
+    expect(committed).toMatchObject({
+      status: "committed",
+      sequence: 1,
+      authorityId: before.authorityId,
+      changes: [
+        {
+          subject,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value,
+        },
+      ],
+    });
+    if (committed.status !== "committed") throw new Error("Expected a commit");
+    expect(committed.revisions).toEqual({
+      [settingsSubjectId(subject)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      [settingsSubjectId({ kind: "field", field: "agentInstances" })]:
+        expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+    });
     expect(authority.readSettings().agentInstances.fixture?.environment?.TOKEN).toEqual({
       value: "explicit-plain-value",
       sensitive: false,
@@ -609,9 +736,26 @@ describe("SettingsAuthority", () => {
     });
     try {
       const snapshot = authority.snapshot();
-      await expect(
-        authority.mutate(request(snapshot, [set(snapshot, theme, "light")]), allow),
-      ).resolves.toMatchObject({ status: "committed" });
+      const committed = await authority.mutate(
+        request(snapshot, [set(snapshot, theme, "light")]),
+        allow,
+      );
+      expect(committed).toMatchObject({
+        status: "committed",
+        sequence: 1,
+        authorityId: snapshot.authorityId,
+        changes: [
+          {
+            subject: theme,
+            revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+            value: "light",
+          },
+        ],
+      });
+      if (committed.status !== "committed") throw new Error("Expected a commit");
+      expect(committed.revisions).toEqual({
+        [settingsSubjectId(theme)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+      });
       expect(authority.readSettings().themeMode).toBe("light");
       expect((await disk()).themeMode).toBe("light");
       expect(warning).toHaveBeenCalled();

@@ -72,9 +72,14 @@ describe("formatFactoryPlanLabel", () => {
     ).toBe("Factory Pro");
   });
 
-  it("returns undefined when there is no tier or plan", () => {
-    expect(formatFactoryPlanLabel(undefined)).toBeUndefined();
-    expect(formatFactoryPlanLabel({})).toBeUndefined();
+  describe("returns undefined when there is no tier or plan", () => {
+    it("undefined", () => {
+      expect(formatFactoryPlanLabel(undefined)).toBeUndefined();
+    });
+
+    it("empty object", () => {
+      expect(formatFactoryPlanLabel({})).toBeUndefined();
+    });
   });
 });
 

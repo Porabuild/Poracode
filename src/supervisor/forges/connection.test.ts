@@ -1,14 +1,74 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { ForgeConnections } from "./connection";
-import { ForgeRuntime } from "./runtime";
+import { ForgeConnections, type ForgeConnectionRuntime } from "./connection";
 import type { ForgeAccountRef, ProjectLocation } from "@/shared/contracts";
 import type { ForgeHttp, ForgeHttpRequest } from "./api";
-import { parseForgeRemote } from "@/shared/forgeRemote";
 
 const location: ProjectLocation = { kind: "windows", path: "C:\\repo" };
+class FakeConnectionRuntime implements ForgeConnectionRuntime {
+  readonly runCalls: Parameters<ForgeConnectionRuntime["run"]>[] = [];
+  readonly environmentCalls: ProjectLocation[] = [];
+  readonly httpCalls: ProjectLocation[] = [];
+  readonly requests: ForgeHttpRequest[] = [];
+  readonly tempFiles: Record<string, string>[] = [];
+  runResponse: ForgeConnectionRuntime["run"];
+
+  constructor(
+    remote: string,
+    private readonly env: Record<string, string>,
+    private readonly viewer: unknown,
+    private readonly files: Record<string, string>,
+    remoteName: string,
+  ) {
+    this.runResponse = async (_location, command, args) => {
+      if (command === "git")
+        return args[0] === "remote"
+          ? args[1] === "get-url"
+            ? remote
+            : `${remoteName}\t${remote} (fetch)\n${remoteName}\t${remote} (push)\n`
+          : `${remoteName}/main`;
+      if (command === "glab")
+        return args[1] === "path" ? "glab-fixture.yml" : "glab-keyring-fixture";
+      if (command === "az") return JSON.stringify({ accessToken: "azure-cli-fixture" });
+      if (command === "cafe") return "username=alice\npassword=cafe-credential-fixture\n";
+      throw new Error("unexpected command");
+    };
+  }
+
+  run(...args: Parameters<ForgeConnectionRuntime["run"]>): Promise<string> {
+    this.runCalls.push(args);
+    return this.runResponse(...args);
+  }
+
+  async environment(loc: ProjectLocation): Promise<Record<string, string>> {
+    this.environmentCalls.push(loc);
+    return this.env;
+  }
+
+  async read(_location: ProjectLocation, path: string): Promise<string | null> {
+    return this.files[path] ?? null;
+  }
+
+  async temporary<T>(
+    _location: ProjectLocation,
+    files: Record<string, string>,
+    operation: (dir: string) => Promise<T>,
+  ): Promise<T> {
+    this.tempFiles.push(files);
+    return operation("C:/owned-fixture");
+  }
+
+  http(loc: ProjectLocation): ForgeHttp {
+    this.httpCalls.push(loc);
+    return async (request) => {
+      this.requests.push(request);
+      return { status: 200, headers: {}, body: JSON.stringify(this.viewer) };
+    };
+  }
+}
+
 function fixture(
   remote: string,
   env: Record<string, string>,
@@ -16,41 +76,112 @@ function fixture(
   files: Record<string, string> = {},
   remoteName = "origin",
 ) {
-  const runtime = new ForgeRuntime(() => undefined);
-  const requests: ForgeHttpRequest[] = [];
-  const tempFiles: Record<string, string>[] = [];
-  vi.spyOn(runtime, "temporary").mockImplementation(
-    async <T>(
-      _location: ProjectLocation,
-      temporaryFiles: Record<string, string>,
-      operation: (dir: string) => Promise<T>,
-    ): Promise<T> => {
-      tempFiles.push(temporaryFiles);
-      return operation("C:/owned-fixture");
-    },
-  );
-  const send = vi.fn<ForgeHttp>(async (input) => {
-    requests.push(input);
-    return { status: 200, headers: {}, body: JSON.stringify(viewer) };
-  });
-  vi.spyOn(runtime, "run").mockImplementation(async (_location, command, args) => {
-    if (command === "git")
-      return args[0] === "remote"
-        ? args[1] === "get-url"
-          ? remote
-          : `${remoteName}\t${remote} (fetch)\n${remoteName}\t${remote} (push)\n`
-        : `${remoteName}/main`;
-    if (command === "glab") return args[1] === "path" ? "glab-fixture.yml" : "glab-keyring-fixture";
-    if (command === "az") return JSON.stringify({ accessToken: "azure-cli-fixture" });
-    if (command === "cafe") return "username=alice\npassword=cafe-credential-fixture\n";
-    throw new Error("unexpected command");
-  });
-  vi.spyOn(runtime, "environment").mockResolvedValue(env);
-  vi.spyOn(runtime, "read").mockImplementation(async (_location, path) => files[path] ?? null);
-  vi.spyOn(runtime, "http").mockReturnValue(send);
-  const cli = vi.mocked(runtime.run);
-  return { runtime, requests, cli, tempFiles, connections: new ForgeConnections(runtime) };
+  const runtime = new FakeConnectionRuntime(remote, env, viewer, files, remoteName);
+  return {
+    runtime,
+    requests: runtime.requests,
+    tempFiles: runtime.tempFiles,
+    connections: new ForgeConnections(runtime, { ttlMs: 0 }),
+  };
 }
+
+const gitlabCapabilities = (autoFix: boolean) => ({
+  commentEditing: ["conversation", "inline"],
+  viewedFiles: "host",
+  mergeMethods: ["merge", "squash"],
+  reviewDecisions: ["approve", "comment"],
+  draft: true,
+  reopen: true,
+  updateBranch: false,
+  rebaseBranch: true,
+  edit: true,
+  checks: true,
+  reviewThreads: true,
+  expectedHeadMerge: true,
+  autoMerge: true,
+  autoFix,
+  adminMerge: false,
+  labels: true,
+  reviewRequests: true,
+  convertToDraft: true,
+  commitDiffs: true,
+  reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+  reviewDrafts: true,
+  reviewGuides: true,
+});
+
+const giteaCapabilities = (autoFix: boolean) => ({
+  commentEditing: ["conversation"],
+  viewedFiles: "host",
+  mergeMethods: ["merge", "squash", "rebase"],
+  reviewDecisions: ["approve", "request-changes", "comment"],
+  draft: true,
+  reopen: true,
+  updateBranch: true,
+  rebaseBranch: true,
+  edit: true,
+  checks: true,
+  reviewThreads: true,
+  expectedHeadMerge: true,
+  autoMerge: false,
+  autoFix,
+  adminMerge: false,
+  labels: true,
+  reviewRequests: true,
+  convertToDraft: true,
+  commitDiffs: true,
+  reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+  reviewDrafts: true,
+  reviewGuides: true,
+});
+
+const azureDevOpsCapabilities = (autoFix: boolean) => ({
+  viewedFiles: "host",
+  mergeMethods: ["merge", "squash", "rebase"],
+  reviewDecisions: ["approve", "request-changes", "comment"],
+  draft: true,
+  reopen: true,
+  updateBranch: false,
+  rebaseBranch: false,
+  edit: true,
+  checks: true,
+  reviewThreads: true,
+  expectedHeadMerge: true,
+  autoMerge: true,
+  autoFix,
+  adminMerge: false,
+  labels: true,
+  reviewRequests: true,
+  convertToDraft: true,
+  commitDiffs: true,
+  reviewDrafts: true,
+  reviewGuides: true,
+});
+
+const gitcafeCapabilities = (autoFix: boolean) => ({
+  commentEditing: ["conversation"],
+  viewedFiles: "host",
+  mergeMethods: ["merge", "squash", "rebase"],
+  reviewDecisions: ["approve", "request-changes", "comment"],
+  draft: true,
+  reopen: true,
+  updateBranch: false,
+  rebaseBranch: false,
+  edit: true,
+  checks: true,
+  reviewThreads: true,
+  expectedHeadMerge: true,
+  autoMerge: true,
+  autoFix,
+  adminMerge: false,
+  labels: true,
+  reviewRequests: true,
+  convertToDraft: true,
+  commitDiffs: true,
+  reactions: ["+1", "-1", "laugh", "hooray", "confused", "heart", "rocket", "eyes"],
+  reviewDrafts: true,
+  reviewGuides: true,
+});
 
 describe("source identity and credential isolation", () => {
   it("does not expose malformed login configuration or token contents in errors", async () => {
@@ -61,30 +192,9 @@ describe("source identity and credential isolation", () => {
       { "tea-fixture.yml": "logins: [secret-fixture-token\n" },
     );
     await expect(f.connections.resolve(location)).rejects.toThrow(
-      "Source host login configuration could not be read.",
+      new Error("Source host login configuration could not be read."),
     );
     expect(f.requests).toEqual([]);
-  });
-  it.each([
-    ["git@gitlab.com:group/subgroup/app.git", "https://gitlab.com", "group/subgroup/app"],
-    ["ssh://git@git.example:2222/group/app.git", "https://git.example", "group/app"],
-    ["git@ssh.dev.azure.com:v3/org/project/app", "https://dev.azure.com/org", "project/app"],
-    ["https://org@dev.azure.com/org/project/_git/app", "https://dev.azure.com/org", "project/app"],
-    [
-      "https://org.visualstudio.com/project/_git/app",
-      "https://org.visualstudio.com",
-      "project/app",
-    ],
-  ])("preserves the deployment and complete namespace for %s", (remote, host, path) => {
-    expect(parseForgeRemote(remote, "origin")).toEqual({ host, path, remote: "origin" });
-  });
-  it.each([
-    "https://git.example/team/%2fapp",
-    "https://git.example/team/%00app",
-    "file:///tmp/repo",
-    "https://git.example/team/%2e%2e/app",
-  ])("rejects malformed remote %s", (remote) => {
-    expect(parseForgeRemote(remote, "origin")).toBeNull();
   });
   it("binds a GitLab token to its exact deployment URL and verifies the principal", async () => {
     const f = fixture(
@@ -102,12 +212,21 @@ describe("source identity and credential isolation", () => {
       login: "alice",
     };
     const result = await f.connections.resolve(location, account);
-    expect(result?.source).toMatchObject({ repository: "team/group/app", account });
+    expect(result?.source).toEqual({
+      forge: "gitlab",
+      host: "https://git.example/gitlab",
+      repository: "team/group/app",
+      remote: "origin",
+      capabilities: gitlabCapabilities(true),
+      account,
+    });
     expect(f.requests[0]).toMatchObject({
       url: "https://git.example/gitlab/api/v4/user",
       headers: { Authorization: "Bearer gitlab-fixture" },
     });
-    expect(f.cli.mock.calls.some((call) => call[1] === "glab" && call[2][1] === "get")).toBe(false);
+    expect(f.runtime.runCalls.some((call) => call[1] === "glab" && call[2][1] === "get")).toBe(
+      false,
+    );
   });
   it("rejects a mismatched host before using any credential", async () => {
     const f = fixture(
@@ -121,7 +240,9 @@ describe("source identity and credential isolation", () => {
         host: "https://other.example",
         login: "alice",
       }),
-    ).rejects.toThrow(/does not match/);
+    ).rejects.toThrow(
+      new Error("The selected source account does not match the project's remote."),
+    );
     expect(f.requests).toEqual([]);
   });
   it("discovers an enterprise GitLab deployment from GITLAB_URI", async () => {
@@ -131,11 +252,13 @@ describe("source identity and credential isolation", () => {
       { username: "alice" },
     );
     const result = await f.connections.resolve(location);
-    expect(result?.source).toMatchObject({
+    expect(result?.source).toEqual({
       forge: "gitlab",
       host: "https://git.example/tools/gitlab",
       repository: "team/app",
-      account: { login: "alice" },
+      remote: "origin",
+      capabilities: gitlabCapabilities(true),
+      account: { forge: "gitlab", host: "https://git.example/tools/gitlab", login: "alice" },
     });
     expect(f.requests[0]).toMatchObject({
       url: "https://git.example/tools/gitlab/api/v4/user",
@@ -159,17 +282,19 @@ describe("source identity and credential isolation", () => {
       ],
     ])("resolves the origin remote of %s", async (_name, remoteOutput) => {
       const f = fixture(url, { GITLAB_TOKEN: "gitlab-fixture" }, { username: "alice" });
-      const git = f.cli.getMockImplementation()!;
-      f.cli.mockImplementation(async (loc, command, args, env) =>
+      const git = f.runtime.runResponse;
+      f.runtime.runResponse = async (loc, command, args, env) =>
         command === "git" && args[0] === "remote" && args[1] === "-v"
           ? remoteOutput
-          : git(loc, command, args, env),
-      );
+          : git(loc, command, args, env);
       const result = await f.connections.resolve(location);
-      expect(result?.source).toMatchObject({
+      expect(result?.source).toEqual({
         forge: "gitlab",
+        host: "https://gitlab.com",
         repository: "team/app",
         remote: "origin",
+        capabilities: gitlabCapabilities(true),
+        account: { forge: "gitlab", host: "https://gitlab.com", login: "alice" },
       });
     });
   });
@@ -185,9 +310,15 @@ describe("source identity and credential isolation", () => {
         host: "https://gitlab.com",
         login: "alice",
       }),
-    ).rejects.toThrow(/different account/);
+    ).rejects.toThrow(
+      new Error(
+        "The source credential belongs to a different account. Select the correct account and retry.",
+      ),
+    );
     expect(f.requests).toHaveLength(1);
-    expect(f.cli.mock.calls.some((call) => call[1] === "glab" && call[2][1] === "get")).toBe(false);
+    expect(f.runtime.runCalls.some((call) => call[1] === "glab" && call[2][1] === "get")).toBe(
+      false,
+    );
   });
   it("does not send a global GitLab token to an enterprise host", async () => {
     const f = fixture(
@@ -196,24 +327,38 @@ describe("source identity and credential isolation", () => {
       { username: "alice" },
       { "glab-fixture.yml": "hosts:\n  git.example:\n    use_keyring: true\n" },
     );
-    await f.connections.resolve(location, {
+    const result = await f.connections.resolve(location, {
       forge: "gitlab",
       host: "https://git.example",
       login: "alice",
     });
+    expect(result?.source).toEqual({
+      forge: "gitlab",
+      host: "https://git.example",
+      repository: "team/app",
+      remote: "origin",
+      capabilities: gitlabCapabilities(true),
+      account: { forge: "gitlab", host: "https://git.example", login: "alice" },
+    });
     expect(f.tempFiles[0]).toEqual({
       "config.yml": JSON.stringify({ hosts: { "git.example": { use_keyring: true } } }),
     });
-    expect(f.cli).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "C:/owned-fixture" }),
+    expect(f.runtime.runCalls).toContainEqual([
+      { kind: "windows", path: "C:/owned-fixture" },
       "glab",
       ["config", "get", "token", "--host", "git.example"],
-      expect.objectContaining({
-        GITLAB_TOKEN: "",
-        OAUTH_TOKEN: "",
+      {
         GLAB_CONFIG_DIR: "C:/owned-fixture",
-      }),
-    );
+        GITLAB_TOKEN: "",
+        GITLAB_ACCESS_TOKEN: "",
+        GLAB_TOKEN: "",
+        OAUTH_TOKEN: "",
+        CI_JOB_TOKEN: "",
+        GIT_DIR: "",
+        GIT_WORK_TREE: "",
+        GLAB_REPO: "",
+      },
+    ]);
     expect(f.requests[0]?.headers.Authorization).toBe("Bearer glab-keyring-fixture");
   });
   it("selects a matching tea account without switching its default login", async () => {
@@ -230,9 +375,16 @@ describe("source identity and credential isolation", () => {
       host: "https://gitea.example",
       login: "alice",
     });
-    expect(result?.source.account?.login).toBe("alice");
+    expect(result?.source).toEqual({
+      forge: "gitea",
+      host: "https://gitea.example",
+      repository: "team/app",
+      remote: "origin",
+      capabilities: giteaCapabilities(true),
+      account: { forge: "gitea", host: "https://gitea.example", login: "alice" },
+    });
     expect(f.requests[0]?.headers.Authorization).toBe("token alice-fixture");
-    expect(f.runtime.run).toHaveBeenCalledTimes(4);
+    expect(f.runtime.runCalls).toHaveLength(4);
   });
   it.each([
     ["https://dev.azure.com/org/project/_git/app", true],
@@ -248,19 +400,24 @@ describe("source identity and credential isolation", () => {
       },
       { authenticatedUser: { id: "guid", uniqueName: "alice@example.com" } },
     );
-    const run = f.cli.getMockImplementation()!;
-    f.cli.mockImplementation((target, command, args) =>
+    const run = f.runtime.runResponse;
+    f.runtime.runResponse = (target, command, args) =>
       command === "git" && args[1] === "get-url"
         ? Promise.resolve(pushUrl)
-        : run(target, command, args),
-    );
+        : run(target, command, args);
     const result = await f.connections.resolve(location, {
       forge: "azure-devops",
       host: "https://dev.azure.com/org",
       login: "guid",
     });
-    expect(result?.source.repository).toBe("project/app");
-    expect(result?.source.capabilities.autoFix).toBe(autoFix);
+    expect(result?.source).toEqual({
+      forge: "azure-devops",
+      host: "https://dev.azure.com/org",
+      repository: "project/app",
+      remote: "origin",
+      capabilities: azureDevOpsCapabilities(autoFix),
+      account: { forge: "azure-devops", host: "https://dev.azure.com/org", login: "guid" },
+    });
     expect(f.requests[0]?.url).toBe(
       "https://dev.azure.com/org/_apis/connectionData?api-version=7.1-preview.1",
     );
@@ -283,7 +440,9 @@ describe("source identity and credential isolation", () => {
         host: "https://other.example",
         login: "guid",
       }),
-    ).rejects.toThrow(/scoped/);
+    ).rejects.toThrow(
+      new Error("Configure credentials scoped to this exact source host in the project's runtime."),
+    );
     expect(f.requests).toEqual([]);
   });
   it("resolves credentials in the WSL project runtime", async () => {
@@ -298,9 +457,17 @@ describe("source identity and credential isolation", () => {
       { CAFE_TOKEN: "cafe-fixture" },
       { handle: "alice" },
     );
-    await f.connections.resolve(wsl);
-    expect(f.runtime.environment).toHaveBeenCalledWith(wsl);
-    expect(f.runtime.http).toHaveBeenCalledWith(wsl);
+    const result = await f.connections.resolve(wsl);
+    expect(result?.source).toEqual({
+      forge: "gitcafe",
+      host: "https://git.cafe",
+      repository: "team/app",
+      remote: "origin",
+      capabilities: gitcafeCapabilities(true),
+      account: { forge: "gitcafe", host: "https://git.cafe", login: "alice" },
+    });
+    expect(f.runtime.environmentCalls).toEqual([wsl]);
+    expect(f.runtime.httpCalls).toEqual([wsl]);
     expect(f.requests[0]?.url).toBe("https://git.cafe/api/auth/principal");
   });
 
@@ -315,9 +482,13 @@ describe("source identity and credential isolation", () => {
       { username: "alice" },
     );
     const result = await f.connections.resolve(location);
-    expect(result?.source).toMatchObject({
+    expect(result?.source).toEqual({
+      forge: "gitlab",
       host: "https://git.example/tools/gitlab",
       repository: "team/app",
+      remote: "origin",
+      capabilities: gitlabCapabilities(true),
+      account: { forge: "gitlab", host: "https://git.example/tools/gitlab", login: "alice" },
     });
     expect(f.requests[0]).toMatchObject({
       url: "https://git.example/tools/gitlab/api/v4/user",
@@ -335,8 +506,16 @@ describe("source identity and credential isolation", () => {
           "token: global-not-used\nhosts:\n  git.example:\n    token: host-fixture\n",
       },
     );
-    await f.connections.resolve(location);
-    expect(f.cli).toHaveBeenCalledWith(location, "glab", ["config", "path"]);
+    const result = await f.connections.resolve(location);
+    expect(result?.source).toEqual({
+      forge: "gitlab",
+      host: "https://git.example",
+      repository: "team/app",
+      remote: "origin",
+      capabilities: gitlabCapabilities(true),
+      account: { forge: "gitlab", host: "https://git.example", login: "alice" },
+    });
+    expect(f.runtime.runCalls).toContainEqual([location, "glab", ["config", "path"]]);
     expect(f.requests[0]?.headers.Authorization).toBe("Bearer host-fixture");
     expect(f.tempFiles).toEqual([]);
   });
@@ -348,23 +527,32 @@ describe("source identity and credential isolation", () => {
       { username: "alice" },
       { "fixture-config/config.yml": "hosts:\n  git.example:\n    use_keyring: true\n" },
     );
-    await f.connections.resolve(location);
-    expect(f.cli).toHaveBeenCalledWith(
-      expect.objectContaining({ path: "C:/owned-fixture" }),
+    const result = await f.connections.resolve(location);
+    expect(result?.source).toEqual({
+      forge: "gitlab",
+      host: "https://git.example",
+      repository: "team/app",
+      remote: "origin",
+      capabilities: gitlabCapabilities(true),
+      account: { forge: "gitlab", host: "https://git.example", login: "alice" },
+    });
+    expect(f.runtime.runCalls).toContainEqual([
+      { kind: "windows", path: "C:/owned-fixture" },
       "glab",
       ["config", "get", "token", "--host", "git.example"],
-      expect.objectContaining({
-        OAUTH_TOKEN: "",
+      {
+        GLAB_CONFIG_DIR: "C:/owned-fixture",
         GITLAB_TOKEN: "",
         GITLAB_ACCESS_TOKEN: "",
         GLAB_TOKEN: "",
+        OAUTH_TOKEN: "",
         CI_JOB_TOKEN: "",
         GIT_DIR: "",
         GIT_WORK_TREE: "",
         GLAB_REPO: "",
-      }),
-    );
-    expect(f.cli.mock.calls.some((call) => call[2][0] === "api")).toBe(false);
+      },
+    ]);
+    expect(f.runtime.runCalls.some((call) => call[2][0] === "api")).toBe(false);
     expect(f.requests[0]?.headers.Authorization).toBe("Bearer glab-keyring-fixture");
   });
 
@@ -388,8 +576,16 @@ describe("source identity and credential isolation", () => {
         }),
       },
     );
-    await f.connections.resolve(location);
-    expect(f.cli).toHaveBeenCalledWith(
+    const result = await f.connections.resolve(location);
+    expect(result?.source).toEqual({
+      forge: "gitcafe",
+      host: "https://git.cafe",
+      repository: "team/app",
+      remote: "origin",
+      capabilities: gitcafeCapabilities(true),
+      account: { forge: "gitcafe", host: "https://git.cafe", login: "alice" },
+    });
+    expect(f.runtime.runCalls).toContainEqual([
       location,
       "cafe",
       [
@@ -409,7 +605,7 @@ describe("source identity and credential isolation", () => {
       },
       false,
       "protocol=https\nhost=git.cafe\n\n",
-    );
+    ]);
     expect(f.tempFiles).toEqual([
       {
         "cafe.json": JSON.stringify({
@@ -441,8 +637,12 @@ describe("source identity and credential isolation", () => {
           host: "https://git.example/tools/gitlab",
           login: "alice",
         }),
-      ).rejects.toThrow(/scoped/);
-      expect(f.cli.mock.calls.some((call) => call[1] === "glab" && call[2][1] === "get")).toBe(
+      ).rejects.toThrow(
+        new Error(
+          "Configure credentials scoped to this exact source host in the project's runtime.",
+        ),
+      );
+      expect(f.runtime.runCalls.some((call) => call[1] === "glab" && call[2][1] === "get")).toBe(
         false,
       );
       expect(f.requests).toEqual([]);
@@ -458,8 +658,12 @@ describe("source identity and credential isolation", () => {
         { handle: "alice" },
         { "cafe-fixture.json": JSON.stringify({ version: 1, hosts: { "git.cafe": { apiUrl } } }) },
       );
-      await expect(f.connections.resolve(location)).rejects.toThrow(/scoped/);
-      expect(f.cli.mock.calls.some((call) => call[1] === "cafe")).toBe(false);
+      await expect(f.connections.resolve(location)).rejects.toThrow(
+        new Error(
+          "Configure credentials scoped to this exact source host in the project's runtime.",
+        ),
+      );
+      expect(f.runtime.runCalls.some((call) => call[1] === "cafe")).toBe(false);
       expect(f.requests).toEqual([]);
     },
   );
@@ -472,9 +676,13 @@ describe("source identity and credential isolation", () => {
       {},
       "upstream",
     );
-    expect((await f.connections.resolve(location))?.source).toMatchObject({
+    expect((await f.connections.resolve(location))?.source).toEqual({
+      forge: "gitlab",
+      host: "https://gitlab.com",
+      repository: "team/app",
       remote: "upstream",
-      capabilities: { autoFix: false },
+      capabilities: gitlabCapabilities(false),
+      account: { forge: "gitlab", host: "https://gitlab.com", login: "alice" },
     });
   });
 
@@ -555,18 +763,15 @@ describe("source identity and credential isolation", () => {
               }
             : {},
         );
-        const original = f.cli.getMockImplementation()!;
-        f.cli.mockImplementation(async (...args) =>
-          args[1] === "git" ? git(args[2]) : original(...args),
-        );
+        const original = f.runtime.runResponse;
+        f.runtime.runResponse = async (...args) =>
+          args[1] === "git" ? git(args[2]) : original(...args);
         const result = await f.connections.resolve(location);
         expect(result?.source.capabilities.autoFix).toBe(allowed);
-        expect(f.cli).toHaveBeenCalledWith(location, "git", [
-          "remote",
-          "get-url",
-          "--push",
-          "--all",
-          "origin",
+        expect(f.runtime.runCalls).toContainEqual([
+          location,
+          "git",
+          ["remote", "get-url", "--push", "--all", "origin"],
         ]);
         expect(f.requests).toHaveLength(1);
         expect(f.requests[0]?.url).toBe("https://gitlab.com/api/v4/user");

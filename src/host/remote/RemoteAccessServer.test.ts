@@ -130,6 +130,10 @@ vi.mock("@/host/db", () => {
   let profileDataGeneration = 0;
   const getProjects = vi.fn<() => Project[]>(() => []);
   const getRuntimeItemCommitted = vi.fn<(...args: unknown[]) => unknown>(() => undefined);
+  const readRuntimeItemsPage = vi.fn<typeof dbReadThreadRuntimeItemsPage>(() => ({
+    items: [],
+    nextCursor: null,
+  }));
   return {
     dbAssertNoRunningCheckpointRevert: vi.fn<() => void>(),
     dbAppendThreadCompletedTurn: vi.fn<(...args: unknown[]) => void>(),
@@ -193,13 +197,10 @@ vi.mock("@/host/db", () => {
     dbGetThreadRuntimeItem: vi.fn<(...args: unknown[]) => Promise<unknown>>(async (...args) =>
       getRuntimeItemCommitted(...args),
     ),
-    dbReadThreadRuntimeItemsPage: vi.fn<() => { items: unknown[]; nextCursor: number | null }>(
-      () => ({ items: [], nextCursor: null }),
+    dbReadThreadRuntimeItemsPage: readRuntimeItemsPage,
+    dbGetThreadRuntimeItemsPage: vi.fn<typeof dbGetThreadRuntimeItemsPage>(async (...args) =>
+      readRuntimeItemsPage(...args),
     ),
-    dbGetThreadRuntimeItemsPage: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => ({
-      items: [],
-      nextCursor: null,
-    })),
     beginRuntimeFence: vi.fn<
       (threadId: string) => { threadId: string; throughPersistSeq: number; generation: number }
     >((threadId) => ({ threadId, throughPersistSeq: 0, generation: 1 })),

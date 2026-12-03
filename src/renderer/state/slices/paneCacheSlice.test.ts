@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { makeDraftPaneId } from "@/shared/paneId";
 import {
@@ -8,12 +9,18 @@ import {
 } from "./paneCacheSlice";
 
 describe("paneCacheSlice", () => {
-  it("adds touched panes to the end", () => {
-    expect(touchKeepAliveIds(["a", "b"], "a", [])).toEqual(["b", "a"]);
+  describe("touchKeepAliveIds", () => {
+    // adds touched panes to the end.
+    it("touching the first cached pane", () => {
+      expect(touchKeepAliveIds(["a", "b"], "a", [])).toEqual(["b", "a"]);
+    });
   });
 
-  it("removes a pane", () => {
-    expect(removeKeepAliveId(["a", "b"], "a")).toEqual(["b"]);
+  describe("removeKeepAliveId", () => {
+    // removes a pane.
+    it("removing the first cached pane", () => {
+      expect(removeKeepAliveId(["a", "b"], "a")).toEqual(["b"]);
+    });
   });
 
   it("evicts the oldest hidden pane past the cap", () => {

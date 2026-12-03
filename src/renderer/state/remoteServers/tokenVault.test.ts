@@ -5,6 +5,7 @@ import {
   __resetTokenVaultForTest,
   deleteDesktopToken,
   getDesktopToken,
+  noteDesktopTokenCommitted,
   setDesktopToken,
 } from "./tokenVault";
 import { TOKEN_VAULT_OPERATION_TIMEOUT_MS } from "./tokenVaultDatabase";
@@ -386,5 +387,45 @@ describe("token vault liveness and credential preservation", () => {
     __resetTokenVaultForTest();
     expect(await getDesktopToken("desktop")).toBe("original-secret");
     expect(await setDesktopToken("desktop", "retry-secret")).toBe(true);
+  });
+
+  it("does not let a read that began before a newer write repopulate the cache with the old token", async () => {
+    await seedLegacyVault();
+    const delayed = Promise.withResolvers<ArrayBuffer>();
+    const started = Promise.withResolvers<void>();
+    vi.spyOn(crypto.subtle, "decrypt").mockImplementationOnce(() => {
+      started.resolve();
+      return delayed.promise;
+    });
+    const read = getDesktopToken("desktop");
+    await started.promise;
+    expect(await setDesktopToken("desktop", "new-secret")).toBe(true);
+    delayed.resolve(new TextEncoder().encode("original-secret").buffer);
+    expect(await read).toBe("new-secret");
+    expect(await getDesktopToken("desktop")).toBe("new-secret");
+    __resetTokenVaultForTest();
+    expect(await getDesktopToken("desktop")).toBe("new-secret");
+  });
+
+  it("keeps one connection's pending write alive while another connection commits a token", async () => {
+    await seedLegacyVault();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, "encrypt").mockImplementationOnce((algorithm, key, data) => {
+      started.resolve();
+      return gate.promise.then(() => encrypt(algorithm, key, data));
+    });
+    const write = setDesktopToken("desktop", "fresh-secret");
+    await started.promise;
+    noteDesktopTokenCommitted("other", "other-secret");
+    gate.resolve();
+    expect(await write).toBe(true);
+    expect(await getDesktopToken("desktop")).toBe("fresh-secret");
+    expect(await getDesktopToken("other")).toBe("other-secret");
+    expect(await getDesktopToken("unpaired")).toBeNull();
+    __resetTokenVaultForTest();
+    expect(await getDesktopToken("desktop")).toBe("fresh-secret");
+    expect(await getDesktopToken("other")).toBeNull();
   });
 });

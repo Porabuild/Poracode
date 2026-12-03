@@ -106,10 +106,18 @@ describe("mapAcpSlashCommands", () => {
 });
 
 describe("humanizeModelId", () => {
-  it("title-cases every segment without stripping a provider prefix", () => {
-    expect(humanizeModelId("vendor-2.5-flash-lite")).toBe("Vendor 2.5 Flash Lite");
-    expect(humanizeModelId("auto-vendor-3")).toBe("Auto Vendor 3");
-    expect(humanizeModelId("some-model")).toBe("Some Model");
+  describe("title-cases every segment without stripping a provider prefix", () => {
+    it("string (21 chars)", () => {
+      expect(humanizeModelId("vendor-2.5-flash-lite")).toBe("Vendor 2.5 Flash Lite");
+    });
+
+    it("string (13 chars)", () => {
+      expect(humanizeModelId("auto-vendor-3")).toBe("Auto Vendor 3");
+    });
+
+    it("string (10 chars)", () => {
+      expect(humanizeModelId("some-model")).toBe("Some Model");
+    });
   });
 });
 
@@ -626,14 +634,24 @@ describe("normalizeAcpModeId", () => {
 });
 
 describe("humanizeAcpModeName", () => {
-  it("replaces underscores with spaces and capitalizes the first letter", () => {
-    expect(humanizeAcpModeName("smart_approve")).toBe("Smart approve");
-    expect(humanizeAcpModeName("auto")).toBe("Auto");
+  describe("replaces underscores with spaces and capitalizes the first letter", () => {
+    it("string (13 chars)", () => {
+      expect(humanizeAcpModeName("smart_approve")).toBe("Smart approve");
+    });
+
+    it('"auto"', () => {
+      expect(humanizeAcpModeName("auto")).toBe("Auto");
+    });
   });
 
-  it("leaves prose labels untouched", () => {
-    expect(humanizeAcpModeName("Accept Edits")).toBe("Accept Edits");
-    expect(humanizeAcpModeName("YOLO")).toBe("YOLO");
+  describe("leaves prose labels untouched", () => {
+    it("string (12 chars)", () => {
+      expect(humanizeAcpModeName("Accept Edits")).toBe("Accept Edits");
+    });
+
+    it("uppercase token (4 chars)", () => {
+      expect(humanizeAcpModeName("YOLO")).toBe("YOLO");
+    });
   });
 
   it("collapses whitespace introduced by separators", () => {

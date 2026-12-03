@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { Project } from "@/shared/contracts";
-import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import {
   deriveProjectGroups,
   combineGroups,
@@ -10,6 +9,7 @@ import {
   unconfirmedMembers,
   projectEnvironmentKey,
   separateFromGroup,
+  type ProjectGroup,
   type ProjectGroupOverrides,
 } from "./projectGroups";
 import { pickGroupMember } from "./useProjectGroups";
@@ -42,114 +42,23 @@ function ids(index: ReturnType<typeof deriveProjectGroups>): string[][] {
   return index.groups.map((group) => group.members.map((member) => member.id));
 }
 
+function fixtureGroup(
+  id: string,
+  anchor: Project,
+  members: Project[],
+  syncKeys: Map<string, string | null>,
+): ProjectGroup {
+  return { id, anchor, members, syncKeys };
+}
+
+function fixtureIndex(
+  groups: ProjectGroup[],
+  byId: Array<[string, number]>,
+): ReturnType<typeof deriveProjectGroups> {
+  return { groups, groupByProjectId: new Map(byId.map(([id, index]) => [id, groups[index]!])) };
+}
+
 describe("deriveProjectGroups", () => {
-  it("groups the same project name across environments, local first", () => {
-    const mac = remote("mac", "p1", "Pora.code");
-    const pc = local("pc", "pora.code");
-    const index = deriveProjectGroups([mac, pc], noRepo, NONE);
-    expect(ids(index)).toEqual([["pc", mac.id]]);
-    expect(index.groupByProjectId.get(mac.id)?.anchor.id).toBe("pc");
-    expect(index.groups[0]!.id).toBe("pc");
-  });
-
-  it("never puts two rows from one environment in a group", () => {
-    const index = deriveProjectGroups([local("a", "App"), local("b", "App")], noRepo, NONE);
-    expect(ids(index)).toEqual([["a"], ["b"]]);
-  });
-
-  it("keeps a WSL checkout as its own environment", () => {
-    const wsl: Project = {
-      ...local("w", "App"),
-      location: { kind: "wsl", distro: "Ubuntu", linuxPath: "/home/me/app", uncPath: "\\\\wsl$" },
-    };
-    const index = deriveProjectGroups([local("a", "App"), wsl], noRepo, NONE);
-    expect(ids(index)).toEqual([["a", "w"]]);
-    expect(projectEnvironmentKey(wsl)).toBe("local/wsl:Ubuntu");
-  });
-
-  it("orders environments like the machine list: Local, WSL, then paired machines", () => {
-    const wsl: Project = {
-      ...local("w", "App"),
-      location: { kind: "wsl", distro: "Ubuntu", linuxPath: "/home/me/app", uncPath: "\\wsl$" },
-    };
-    const index = deriveProjectGroups(
-      [remote("mac", "x", "App"), wsl, local("a", "App")],
-      noRepo,
-      NONE,
-    );
-    expect(ids(index)).toEqual([["a", "w", remote("mac", "x").id]]);
-  });
-
-  it("lets known origins override names in both directions", () => {
-    const repos: Record<string, string> = {
-      a: "github.com/me/app",
-      [remote("mac", "x").id]: "github.com/me/app",
-      b: "github.com/me/other",
-      [remote("mac2", "y").id]: "github.com/someone/else",
-    };
-    const index = deriveProjectGroups(
-      [
-        local("a", "App"),
-        remote("mac", "x", "Renamed"),
-        local("b", "Same"),
-        remote("mac2", "y", "Same"),
-      ],
-      (project) => repos[project.id] ?? null,
-      NONE,
-    );
-    expect(ids(index)).toEqual([["a", remote("mac", "x").id], ["b"], [remote("mac2", "y").id]]);
-  });
-
-  it("falls back to the name when only one side's origin is known", () => {
-    const index = deriveProjectGroups(
-      [local("a", "App"), remote("mac", "x", "App")],
-      (project) => (project.id === "a" ? "github.com/me/app" : null),
-      NONE,
-    );
-    expect(ids(index)).toEqual([["a", remote("mac", "x").id]]);
-  });
-
-  it("groups Home rows from distinct machines with null sync keys", () => {
-    const home = local(HOME_PROJECT_ID, "Home");
-    const macHome = remote("mac", HOME_PROJECT_ID, "Home");
-    const index = deriveProjectGroups([home, macHome], noRepo, NONE);
-    expect(ids(index)).toEqual([[HOME_PROJECT_ID, macHome.id]]);
-    const group = index.groupByProjectId.get(macHome.id)!;
-    expect(group.syncKeys.get(HOME_PROJECT_ID)).toBeNull();
-    expect(group.syncKeys.get(macHome.id)).toBeNull();
-  });
-
-  it("never merges a real home-folder project or ordinary project named Home into Home", () => {
-    const home = local(HOME_PROJECT_ID, "Home");
-    const macHome = remote("mac", HOME_PROJECT_ID, "Home");
-    const realHome = local("real-home", "sdsle", {
-      location: { kind: "windows", path: "C:\\Users\\me" },
-    });
-    const namedHome = local("named-home", "Home");
-    const index = deriveProjectGroups([home, realHome, namedHome, macHome], noRepo, NONE);
-    expect(ids(index)).toEqual([[HOME_PROJECT_ID, macHome.id], ["real-home"], ["named-home"]]);
-  });
-
-  it("ignores repository identity and manual tokens for Home", () => {
-    const home = local(HOME_PROJECT_ID, "Home");
-    const macHome = remote("mac", HOME_PROJECT_ID, "Home");
-    const overrides: ProjectGroupOverrides = {
-      manualGroups: { [home.id]: "group:home", [macHome.id]: "group:other" },
-    };
-    const index = deriveProjectGroups([home, macHome], () => "github.com/me/app", overrides);
-    expect(ids(index)).toEqual([[home.id, macHome.id]]);
-  });
-
-  it("keeps a same-machine Home row separate instead of merging environments", () => {
-    const macHome = remote("mac", HOME_PROJECT_ID, "Home");
-    const duplicateHome: Project = {
-      ...macHome,
-      id: `remote:mac:project:duplicate:project:${HOME_PROJECT_ID}`,
-    };
-    const index = deriveProjectGroups([macHome, duplicateHome], noRepo, NONE);
-    expect(ids(index)).toEqual([[macHome.id], [duplicateHome.id]]);
-  });
-
   it("honors separate and join overrides", () => {
     const mac = remote("mac", "x", "App");
     const other = remote("mac2", "z", "Different");
@@ -171,25 +80,591 @@ describe("deriveProjectGroups", () => {
     expect(ids(deriveProjectGroups(projects, noRepo, joined!))).toEqual([["a", mac.id, other.id]]);
   });
 
-  it("refuses to combine groups that share an environment", () => {
-    const projects = [local("a", "App"), remote("mac", "x", "App"), remote("mac", "y", "Other")];
-    const index = deriveProjectGroups(projects, noRepo, NONE);
+  it("groups the same project name across environments, local first", () => {
     expect(
-      combineGroups(
-        NONE,
-        index.groupByProjectId.get("a")!,
-        index.groupByProjectId.get(projects[2]!.id)!,
+      deriveProjectGroups([remote("mac", "p1", "Pora.code"), local("pc", "pora.code")], noRepo, {
+        manualGroups: {},
+      }),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "pc",
+            local("pc", "pora.code"),
+            [local("pc", "pora.code"), remote("mac", "p1", "Pora.code")],
+            new Map([
+              ["pc", null],
+              ["remote:mac:project:p1", null],
+            ]),
+          ),
+        ],
+        [
+          ["pc", 0],
+          ["remote:mac:project:p1", 0],
+        ],
       ),
-    ).toBeNull();
+    );
+  });
+
+  it("never puts two rows from one environment in a group", () => {
+    expect(
+      deriveProjectGroups([local("a", "App"), local("b", "App")], noRepo, { manualGroups: {} }),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup("a", local("a", "App"), [local("a", "App")], new Map([["a", null]])),
+          fixtureGroup("b", local("b", "App"), [local("b", "App")], new Map([["b", null]])),
+        ],
+        [
+          ["a", 0],
+          ["b", 1],
+        ],
+      ),
+    );
+  });
+
+  it("keeps a WSL checkout as its own environment", () => {
+    expect(
+      deriveProjectGroups(
+        [
+          local("a", "App"),
+          local("w", "App", {
+            location: {
+              distro: "Ubuntu",
+              kind: "wsl",
+              linuxPath: "/home/me/app",
+              uncPath: "\\\\wsl$",
+            },
+          }),
+        ],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [
+              local("a", "App"),
+              local("w", "App", {
+                location: {
+                  distro: "Ubuntu",
+                  kind: "wsl",
+                  linuxPath: "/home/me/app",
+                  uncPath: "\\\\wsl$",
+                },
+              }),
+            ],
+            new Map([
+              ["a", null],
+              ["w", null],
+            ]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["w", 0],
+        ],
+      ),
+    );
+  });
+
+  it("orders environments like the machine list: Local, WSL, then paired machines", () => {
+    expect(
+      deriveProjectGroups(
+        [
+          remote("mac", "x", "App"),
+          local("w", "App", {
+            location: {
+              distro: "Ubuntu",
+              kind: "wsl",
+              linuxPath: "/home/me/app",
+              uncPath: "\\wsl$",
+            },
+          }),
+          local("a", "App"),
+        ],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [
+              local("a", "App"),
+              local("w", "App", {
+                location: {
+                  distro: "Ubuntu",
+                  kind: "wsl",
+                  linuxPath: "/home/me/app",
+                  uncPath: "\\wsl$",
+                },
+              }),
+              remote("mac", "x", "App"),
+            ],
+            new Map([
+              ["a", null],
+              ["w", null],
+              ["remote:mac:project:x", null],
+            ]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["w", 0],
+          ["remote:mac:project:x", 0],
+        ],
+      ),
+    );
+  });
+
+  it("lets known origins override names in both directions", () => {
+    const repos: Record<string, string> = {
+      a: "github.com/me/app",
+      "remote:mac:project:x": "github.com/me/app",
+      b: "github.com/me/other",
+      "remote:mac2:project:y": "github.com/someone/else",
+    };
+    expect(
+      deriveProjectGroups(
+        [
+          local("a", "App"),
+          remote("mac", "x", "Renamed"),
+          local("b", "Same"),
+          remote("mac2", "y", "Same"),
+        ],
+        (project) => repos[project.id] ?? null,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [local("a", "App"), remote("mac", "x", "Renamed")],
+            new Map([
+              ["a", "github.com/me/app"],
+              ["remote:mac:project:x", "github.com/me/app"],
+            ]),
+          ),
+          fixtureGroup(
+            "b",
+            local("b", "Same"),
+            [local("b", "Same")],
+            new Map([["b", "github.com/me/other"]]),
+          ),
+          fixtureGroup(
+            "remote:mac2:project:y",
+            remote("mac2", "y", "Same"),
+            [remote("mac2", "y", "Same")],
+            new Map([["remote:mac2:project:y", "github.com/someone/else"]]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 0],
+          ["b", 1],
+          ["remote:mac2:project:y", 2],
+        ],
+      ),
+    );
+  });
+
+  it("falls back to the name when only one side's origin is known", () => {
+    expect(
+      deriveProjectGroups(
+        [local("a", "App"), remote("mac", "x", "App")],
+        (project) => (project.id === "a" ? "github.com/me/app" : null),
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [local("a", "App"), remote("mac", "x", "App")],
+            new Map([
+              ["a", "github.com/me/app"],
+              ["remote:mac:project:x", null],
+            ]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 0],
+        ],
+      ),
+    );
+  });
+
+  it("groups Home rows from distinct machines with null sync keys", () => {
+    expect(
+      deriveProjectGroups(
+        [local("__lightcode_home__", "Home"), remote("mac", "__lightcode_home__", "Home")],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "__lightcode_home__",
+            local("__lightcode_home__", "Home"),
+            [local("__lightcode_home__", "Home"), remote("mac", "__lightcode_home__", "Home")],
+            new Map([
+              ["__lightcode_home__", null],
+              ["remote:mac:project:__lightcode_home__", null],
+            ]),
+          ),
+        ],
+        [
+          ["__lightcode_home__", 0],
+          ["remote:mac:project:__lightcode_home__", 0],
+        ],
+      ),
+    );
+  });
+
+  it("never merges a real home-folder project or ordinary project named Home into Home", () => {
+    expect(
+      deriveProjectGroups(
+        [
+          local("__lightcode_home__", "Home"),
+          local("real-home", "sdsle", { location: { kind: "windows", path: "C:\\Users\\me" } }),
+          local("named-home", "Home"),
+          remote("mac", "__lightcode_home__", "Home"),
+        ],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "__lightcode_home__",
+            local("__lightcode_home__", "Home"),
+            [local("__lightcode_home__", "Home"), remote("mac", "__lightcode_home__", "Home")],
+            new Map([
+              ["__lightcode_home__", null],
+              ["remote:mac:project:__lightcode_home__", null],
+            ]),
+          ),
+          fixtureGroup(
+            "real-home",
+            local("real-home", "sdsle", { location: { kind: "windows", path: "C:\\Users\\me" } }),
+            [local("real-home", "sdsle", { location: { kind: "windows", path: "C:\\Users\\me" } })],
+            new Map([["real-home", null]]),
+          ),
+          fixtureGroup(
+            "named-home",
+            local("named-home", "Home"),
+            [local("named-home", "Home")],
+            new Map([["named-home", null]]),
+          ),
+        ],
+        [
+          ["__lightcode_home__", 0],
+          ["remote:mac:project:__lightcode_home__", 0],
+          ["real-home", 1],
+          ["named-home", 2],
+        ],
+      ),
+    );
+  });
+
+  it("ignores repository identity and manual tokens for Home", () => {
+    expect(
+      deriveProjectGroups(
+        [local("__lightcode_home__", "Home"), remote("mac", "__lightcode_home__", "Home")],
+        () => "github.com/me/app",
+        {
+          manualGroups: {
+            __lightcode_home__: "group:home",
+            "remote:mac:project:__lightcode_home__": "group:other",
+          },
+        },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "__lightcode_home__",
+            local("__lightcode_home__", "Home"),
+            [local("__lightcode_home__", "Home"), remote("mac", "__lightcode_home__", "Home")],
+            new Map([
+              ["__lightcode_home__", null],
+              ["remote:mac:project:__lightcode_home__", null],
+            ]),
+          ),
+        ],
+        [
+          ["__lightcode_home__", 0],
+          ["remote:mac:project:__lightcode_home__", 0],
+        ],
+      ),
+    );
+  });
+
+  it("keeps a same-machine Home row separate instead of merging environments", () => {
+    expect(
+      deriveProjectGroups(
+        [
+          remote("mac", "__lightcode_home__", "Home"),
+          local("remote:mac:project:duplicate:project:__lightcode_home__", "Home", {
+            location: {
+              kind: "posix",
+              path: "/Users/me/__lightcode_home__",
+              remoteServerId: "mac",
+            },
+            remoteId: "__lightcode_home__",
+            remoteServerId: "mac",
+          }),
+        ],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "remote:mac:project:__lightcode_home__",
+            remote("mac", "__lightcode_home__", "Home"),
+            [remote("mac", "__lightcode_home__", "Home")],
+            new Map([["remote:mac:project:__lightcode_home__", null]]),
+          ),
+          fixtureGroup(
+            "remote:mac:project:duplicate:project:__lightcode_home__",
+            local("remote:mac:project:duplicate:project:__lightcode_home__", "Home", {
+              location: {
+                kind: "posix",
+                path: "/Users/me/__lightcode_home__",
+                remoteServerId: "mac",
+              },
+              remoteId: "__lightcode_home__",
+              remoteServerId: "mac",
+            }),
+            [
+              local("remote:mac:project:duplicate:project:__lightcode_home__", "Home", {
+                location: {
+                  kind: "posix",
+                  path: "/Users/me/__lightcode_home__",
+                  remoteServerId: "mac",
+                },
+                remoteId: "__lightcode_home__",
+                remoteServerId: "mac",
+              }),
+            ],
+            new Map([["remote:mac:project:duplicate:project:__lightcode_home__", null]]),
+          ),
+        ],
+        [
+          ["remote:mac:project:__lightcode_home__", 0],
+          ["remote:mac:project:duplicate:project:__lightcode_home__", 1],
+        ],
+      ),
+    );
+  });
+
+  it("two possible groups from the overlapping environment fixture", () => {
+    expect(
+      deriveProjectGroups(
+        [local("a", "App"), remote("mac", "x", "App"), remote("mac", "y", "Other")],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [local("a", "App"), remote("mac", "x", "App")],
+            new Map([
+              ["a", null],
+              ["remote:mac:project:x", null],
+            ]),
+          ),
+          fixtureGroup(
+            "remote:mac:project:y",
+            remote("mac", "y", "Other"),
+            [remote("mac", "y", "Other")],
+            new Map([["remote:mac:project:y", null]]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 0],
+          ["remote:mac:project:y", 1],
+        ],
+      ),
+    );
   });
 
   it("keeps the earliest member's position in the input order", () => {
-    const index = deriveProjectGroups(
-      [remote("mac", "b", "B"), local("a", "A"), local("b", "B")],
-      noRepo,
-      NONE,
+    expect(
+      deriveProjectGroups([remote("mac", "b", "B"), local("a", "A"), local("b", "B")], noRepo, {
+        manualGroups: {},
+      }),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "b",
+            local("b", "B"),
+            [local("b", "B"), remote("mac", "b", "B")],
+            new Map([
+              ["b", null],
+              ["remote:mac:project:b", null],
+            ]),
+          ),
+          fixtureGroup("a", local("a", "A"), [local("a", "A")], new Map([["a", null]])),
+        ],
+        [
+          ["b", 0],
+          ["remote:mac:project:b", 0],
+          ["a", 1],
+        ],
+      ),
     );
-    expect(ids(index)).toEqual([["b", remote("mac", "b").id], ["a"]]);
+  });
+
+  it("keeps a manual group to one row per environment", () => {
+    expect(
+      deriveProjectGroups(
+        [local("a", "One"), local("b", "Two"), remote("mac", "x", "Three")],
+        noRepo,
+        { manualGroups: { a: "g", b: "g", "remote:mac:project:x": "g" } },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "One"),
+            [local("a", "One"), remote("mac", "x", "Three")],
+            new Map([
+              ["a", "manual:g"],
+              ["remote:mac:project:x", "manual:g"],
+            ]),
+          ),
+          fixtureGroup("b", local("b", "Two"), [local("b", "Two")], new Map([["b", "manual:g"]])),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 0],
+          ["b", 1],
+        ],
+      ),
+    );
+  });
+
+  it("moves the group id to the next member when the anchor is separated", () => {
+    expect(
+      deriveProjectGroups(
+        [local("a", "App"), remote("mac", "x", "App"), remote("mac2", "y", "App")],
+        noRepo,
+        { manualGroups: { a: "solo:a" } },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [local("a", "App")],
+            new Map([["a", "manual:solo:a"]]),
+          ),
+          fixtureGroup(
+            "remote:mac:project:x",
+            remote("mac", "x", "App"),
+            [remote("mac", "x", "App"), remote("mac2", "y", "App")],
+            new Map([
+              ["remote:mac:project:x", null],
+              ["remote:mac2:project:y", null],
+            ]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 1],
+          ["remote:mac2:project:y", 1],
+        ],
+      ),
+    );
+  });
+
+  it("matches names regardless of case and surrounding spaces, never empty names", () => {
+    expect(
+      deriveProjectGroups(
+        [local("a", " App "), remote("mac", "x", "app"), local("e", "  "), remote("mac", "z", "")],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", " App "),
+            [local("a", " App "), remote("mac", "x", "app")],
+            new Map([
+              ["a", null],
+              ["remote:mac:project:x", null],
+            ]),
+          ),
+          fixtureGroup("e", local("e", "  "), [local("e", "  ")], new Map([["e", null]])),
+          fixtureGroup(
+            "remote:mac:project:z",
+            remote("mac", "z", ""),
+            [remote("mac", "z", "")],
+            new Map([["remote:mac:project:z", null]]),
+          ),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 0],
+          ["e", 1],
+          ["remote:mac:project:z", 2],
+        ],
+      ),
+    );
+  });
+
+  it("the three-project fixture used by the row list", () => {
+    expect(
+      deriveProjectGroups(
+        [remote("mac", "x", "App"), local("b", "Beta"), local("a", "App")],
+        noRepo,
+        { manualGroups: {} },
+      ),
+    ).toEqual(
+      fixtureIndex(
+        [
+          fixtureGroup(
+            "a",
+            local("a", "App"),
+            [local("a", "App"), remote("mac", "x", "App")],
+            new Map([
+              ["a", null],
+              ["remote:mac:project:x", null],
+            ]),
+          ),
+          fixtureGroup("b", local("b", "Beta"), [local("b", "Beta")], new Map([["b", null]])),
+        ],
+        [
+          ["a", 0],
+          ["remote:mac:project:x", 0],
+          ["b", 1],
+        ],
+      ),
+    );
   });
 });
 
@@ -237,66 +712,171 @@ describe("linked members", () => {
     )!;
     expect(ids(index(relinked))).toEqual([["a", remote("mac2", "d").id], [remote("mac", "b").id]]);
   });
-
-  it("keeps a manual group to one row per environment", () => {
-    const projects = [local("a", "One"), local("b", "Two"), remote("mac", "x", "Three")];
-    const index = deriveProjectGroups(projects, noRepo, {
-      manualGroups: { a: "g", b: "g", [remote("mac", "x").id]: "g" },
-    });
-    expect(ids(index)).toEqual([["a", remote("mac", "x").id], ["b"]]);
-  });
-
-  it("moves the group id to the next member when the anchor is separated", () => {
-    const projects = [local("a", "App"), remote("mac", "x", "App"), remote("mac2", "y", "App")];
-    const index = deriveProjectGroups(projects, noRepo, separateFromGroup(NONE, "a"));
-    expect(index.groupByProjectId.get(remote("mac", "x").id)?.id).toBe(remote("mac", "x").id);
-    expect(index.groupByProjectId.get("a")?.members.map((member) => member.id)).toEqual(["a"]);
-  });
-
-  it("matches names regardless of case and surrounding spaces, never empty names", () => {
-    const index = deriveProjectGroups(
-      [local("a", " App "), remote("mac", "x", "app"), local("e", "  "), remote("mac", "z", "")],
-      noRepo,
-      NONE,
-    );
-    expect(ids(index)).toEqual([["a", remote("mac", "x").id], ["e"], [remote("mac", "z").id]]);
-  });
 });
 
 describe("groupProjectRows", () => {
-  it("collapses listed rows by group in list order and keys rows by a listed member", () => {
-    const projects = [remote("mac", "x", "App"), local("b", "Beta"), local("a", "App")];
-    const index = deriveProjectGroups(projects, noRepo, NONE);
-    const rows = groupProjectRows(projects, index);
-    expect(rows.map((row) => row.members.map((member) => member.id))).toEqual([
-      ["a", remote("mac", "x").id],
-      ["b"],
+  it("all listed members in group order", () => {
+    expect(
+      groupProjectRows(
+        [remote("mac", "x", "App"), local("b", "Beta"), local("a", "App")],
+        fixtureIndex(
+          [
+            fixtureGroup(
+              "a",
+              local("a", "App"),
+              [local("a", "App"), remote("mac", "x", "App")],
+              new Map([
+                ["a", null],
+                ["remote:mac:project:x", null],
+              ]),
+            ),
+            fixtureGroup("b", local("b", "Beta"), [local("b", "Beta")], new Map([["b", null]])),
+          ],
+          [
+            ["a", 0],
+            ["remote:mac:project:x", 0],
+            ["b", 1],
+          ],
+        ),
+      ),
+    ).toEqual([
+      {
+        group: fixtureGroup(
+          "a",
+          local("a", "App"),
+          [local("a", "App"), remote("mac", "x", "App")],
+          new Map([
+            ["a", null],
+            ["remote:mac:project:x", null],
+          ]),
+        ),
+        id: "a",
+        members: [local("a", "App"), remote("mac", "x", "App")],
+      },
+      {
+        group: fixtureGroup("b", local("b", "Beta"), [local("b", "Beta")], new Map([["b", null]])),
+        id: "b",
+        members: [local("b", "Beta")],
+      },
     ]);
-    // Keyed by the first member in group order, which stays stable while it is listed.
-    expect(rows[0]!.id).toBe("a");
-    expect(groupProjectRows([remote("mac", "x", "App")], index)[0]!.id).toBe(remote("mac", "x").id);
+  });
+
+  it("only the remote member is listed", () => {
+    expect(
+      groupProjectRows(
+        [remote("mac", "x", "App")],
+        fixtureIndex(
+          [
+            fixtureGroup(
+              "a",
+              local("a", "App"),
+              [local("a", "App"), remote("mac", "x", "App")],
+              new Map([
+                ["a", null],
+                ["remote:mac:project:x", null],
+              ]),
+            ),
+            fixtureGroup("b", local("b", "Beta"), [local("b", "Beta")], new Map([["b", null]])),
+          ],
+          [
+            ["a", 0],
+            ["remote:mac:project:x", 0],
+            ["b", 1],
+          ],
+        ),
+      ),
+    ).toEqual([
+      {
+        group: fixtureGroup(
+          "a",
+          local("a", "App"),
+          [local("a", "App"), remote("mac", "x", "App")],
+          new Map([
+            ["a", null],
+            ["remote:mac:project:x", null],
+          ]),
+        ),
+        id: "remote:mac:project:x",
+        members: [remote("mac", "x", "App")],
+      },
+    ]);
   });
 });
 
 describe("pickGroupMember", () => {
-  const index = deriveProjectGroups(
-    [local("a", "App"), remote("mac", "x", "App"), remote("mac2", "y", "App")],
-    noRepo,
-    NONE,
-  );
-  const group = index.groups[0]!;
+  const members = [local("a", "App"), remote("mac", "x", "App"), remote("mac2", "y", "App")];
 
-  it("prefers the most recently used usable member", () => {
-    const recent = { [remote("mac2", "y").id]: 20, [remote("mac", "x").id]: 10 };
-    expect(pickGroupMember(group.members, () => true, recent)?.id).toBe(remote("mac2", "y").id);
+  it("the most recent usable member", () => {
     expect(
-      pickGroupMember(group.members, (project) => project.id !== remote("mac2", "y").id, recent)
-        ?.id,
-    ).toBe(remote("mac", "x").id);
+      pickGroupMember(members, () => true, {
+        "remote:mac2:project:y": 20,
+        "remote:mac:project:x": 10,
+      }),
+    ).toEqual(remote("mac2", "y", "App"));
   });
 
-  it("falls back to the local member, then nothing", () => {
-    expect(pickGroupMember(group.members, () => true, {})?.id).toBe("a");
-    expect(pickGroupMember(group.members, () => false, {})).toBeUndefined();
+  it("the next usable member after the most recent one", () => {
+    expect(
+      pickGroupMember(members, (project) => project.id !== remote("mac2", "y").id, {
+        "remote:mac2:project:y": 20,
+        "remote:mac:project:x": 10,
+      }),
+    ).toEqual(remote("mac", "x", "App"));
+  });
+
+  it("a local fallback with no recent choices", () => {
+    expect(pickGroupMember(members, () => true, {})).toEqual(local("a", "App"));
+  });
+
+  it("no member passes the usability predicate", () => {
+    expect(pickGroupMember(members, () => false, {})).toEqual(undefined);
+  });
+});
+
+describe("separateFromGroup", () => {
+  it("a solo override for the current anchor", () => {
+    expect(separateFromGroup({ manualGroups: {} }, "a")).toEqual({ manualGroups: { a: "solo:a" } });
+  });
+});
+
+describe("combineGroups", () => {
+  it("two groups sharing the same paired environment", () => {
+    expect(
+      combineGroups(
+        { manualGroups: {} },
+        fixtureGroup(
+          "a",
+          local("a", "App"),
+          [local("a", "App"), remote("mac", "x", "App")],
+          new Map([
+            ["a", null],
+            ["remote:mac:project:x", null],
+          ]),
+        ),
+        fixtureGroup(
+          "remote:mac:project:y",
+          remote("mac", "y", "Other"),
+          [remote("mac", "y", "Other")],
+          new Map([["remote:mac:project:y", null]]),
+        ),
+      ),
+    ).toEqual(null);
+  });
+});
+
+describe("projectEnvironmentKey", () => {
+  it("a WSL checkout environment key", () => {
+    expect(
+      projectEnvironmentKey(
+        local("w", "App", {
+          location: {
+            distro: "Ubuntu",
+            kind: "wsl",
+            linuxPath: "/home/me/app",
+            uncPath: "\\\\wsl$",
+          },
+        }),
+      ),
+    ).toEqual("local/wsl:Ubuntu");
   });
 });

@@ -41,11 +41,23 @@ describe("shouldUseMockKeychain", () => {
   });
 
   it.each([
-    { isDev: false, platform: "darwin", requested: "0", forced: "" },
-    { isDev: false, platform: "darwin", requested: "0", forced: "0" },
-    { isDev: true, platform: "linux", requested: "0", forced: "1" },
-    { isDev: true, platform: "win32", requested: "0", forced: "1" },
-  ])("never mocks for %o", (options) => {
+    {
+      name: "no forced opt-in: not mocked",
+      options: { isDev: false, platform: "darwin", requested: "0", forced: "" },
+    },
+    {
+      name: "forced opt-in off: not mocked",
+      options: { isDev: false, platform: "darwin", requested: "0", forced: "0" },
+    },
+    {
+      name: "does not mock on Linux",
+      options: { isDev: true, platform: "linux", requested: "0", forced: "1" },
+    },
+    {
+      name: "does not mock on Windows",
+      options: { isDev: true, platform: "win32", requested: "0", forced: "1" },
+    },
+  ])("$name", ({ options }) => {
     expect(shouldUseMockKeychain(options)).toBe(false);
   });
 });

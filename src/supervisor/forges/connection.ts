@@ -15,7 +15,7 @@ import type {
 } from "@/shared/contracts";
 import { PR_REACTION_CONTENTS } from "@/shared/contracts";
 import { ForgeApi } from "./api";
-import { ForgeRuntime, runtimeConfigPath } from "./runtime";
+import { runtimeConfigPath, type ForgeRuntime } from "./runtime";
 import { object, rows, str } from "./types";
 import { getLocationIdentity } from "../git/exec";
 
@@ -232,6 +232,11 @@ function forgeConnectionCacheKey(location: ProjectLocation, account?: ForgeAccou
   return `${getLocationIdentity(location)}\0${accountKey}`;
 }
 
+export type ForgeConnectionRuntime = Pick<
+  ForgeRuntime,
+  "run" | "environment" | "read" | "http" | "temporary"
+>;
+
 export class ForgeConnections {
   private readonly ttlMs: number;
   private invalidationEpoch = 0;
@@ -242,7 +247,7 @@ export class ForgeConnections {
   private readonly resolvedCache = new Map<string, { value: ForgeConnection; expiresAt: number }>();
 
   constructor(
-    private readonly runtime: ForgeRuntime,
+    private readonly runtime: ForgeConnectionRuntime,
     options?: { ttlMs?: number },
   ) {
     this.ttlMs = options?.ttlMs ?? FORGE_CONNECTION_CACHE_TTL_MS;

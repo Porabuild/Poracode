@@ -44,8 +44,20 @@ const location: ProjectLocation = {
 };
 
 describe("profile isolation", () => {
+  const tempRoots: string[] = [];
+  const makeTemp = (prefix: string): string => {
+    const root = mkdtempSync(join(tmpdir(), prefix));
+    tempRoots.push(root);
+    return root;
+  };
+  afterEach(() => {
+    for (const root of tempRoots.splice(0)) {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
   it("changes the hook overlay when an existing profile selects a different home", async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "codex-overlay-isolation-"));
+    const baseDir = makeTemp("codex-overlay-isolation-");
     const ctx = { envKind: "posix" as const, baseDir };
     const first = await getCodexPluginPaths(ctx, {
       profileId: "work",
@@ -59,7 +71,7 @@ describe("profile isolation", () => {
   });
 
   it("uninstalls only the selected profile hooks", async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "codex-uninstall-isolation-"));
+    const baseDir = makeTemp("codex-uninstall-isolation-");
     const ctx = { envKind: "posix" as const, baseDir };
     const overlay = { profileId: "work", sourceHomeDir: join(baseDir, "account") };
     const paths = await getCodexPluginPaths(ctx, overlay);
@@ -74,7 +86,7 @@ describe("profile isolation", () => {
   });
 
   it("removes the whole staged plugin dir when the base account uninstalls without profiles", async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "codex-base-uninstall-"));
+    const baseDir = makeTemp("codex-base-uninstall-");
     const ctx = { envKind: "posix" as const, baseDir };
     const base = await getCodexPluginPaths(ctx);
     mkdirSync(base.codexHomeDir, { recursive: true });
@@ -85,7 +97,7 @@ describe("profile isolation", () => {
   });
 
   it("removes the base account's home but keeps assets profiles still run from", async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "codex-base-uninstall-profiles-"));
+    const baseDir = makeTemp("codex-base-uninstall-profiles-");
     const ctx = { envKind: "posix" as const, baseDir };
     const account = join(baseDir, "account");
     mkdirSync(account);
@@ -108,7 +120,7 @@ describe("profile isolation", () => {
   });
 
   it("does not restore signed-out credentials from a profile overlay copy", () => {
-    const root = mkdtempSync(join(tmpdir(), "codex-logout-isolation-"));
+    const root = makeTemp("codex-logout-isolation-");
     const home = join(root, "account");
     const overlay = join(root, "overlay");
     mkdirSync(home);

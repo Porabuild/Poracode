@@ -274,6 +274,7 @@ describe("quick composer pending intent", () => {
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
     await waitFor(() => expect(bridge.submitQuickComposer).toHaveBeenCalledOnce());
+    await waitFor(() => expect(bridge.dismissQuickComposer).toHaveBeenCalledOnce());
   });
 
   it("refuses an empty-model submission without launching or clearing the draft", async () => {

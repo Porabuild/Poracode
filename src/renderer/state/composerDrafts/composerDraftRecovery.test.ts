@@ -1,7 +1,7 @@
 import "@/renderer/testUtils/clientDraftDatabase";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createComposerDraftStorage } from "../composerDraftStorage";
-import { writeClientDraftJournal } from "./clientDraftJournal";
+import { readClientDraftJournals, writeClientDraftJournal } from "./clientDraftJournal";
 import { listClientSubmissions } from "./clientDraftDatabase";
 
 const content = (text: string) => ({
@@ -109,10 +109,19 @@ describe("draft checkpoint recovery and conditional retirement", () => {
   });
 
   it("autosaves later edits after an explicit checkpoint drains the last pending scope", async () => {
-    const store = instance();
-    await store.checkpoint("project", "p", content("checkpointed"));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    store.save("project", "p", content("later edit"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const store = instance();
+      await store.checkpoint("project", "p", content("checkpointed"));
+      await vi.advanceTimersByTimeAsync(300);
+      store.save("project", "p", content("later edit"));
+
+      await vi.advanceTimersByTimeAsync(249);
+      expect(JSON.parse(localStorage.getItem(name)!).content).toEqual(content("checkpointed"));
+      await vi.advanceTimersByTimeAsync(1);
+    } finally {
+      vi.useRealTimers();
+    }
     await vi.waitFor(() => {
       expect(JSON.parse(localStorage.getItem(name)!).content).toEqual(content("later edit"));
     });
@@ -155,6 +164,21 @@ describe("draft checkpoint recovery and conditional retirement", () => {
     expect(alreadyLoaded.load("project").p).toBeUndefined();
     expect(instance().load("project").p).toBeUndefined();
     expect(localStorage.getItem(legacyName)).not.toBeNull();
+  });
+
+  it("keeps newer durable bytes when a removal journal carries a stale base", async () => {
+    const seed = instance();
+    await seed.checkpoint("project", "p", content("old draft"));
+    const base = localStorage.getItem(name);
+    const other = instance();
+    other.load("project");
+    await other.checkpoint("project", "p", content("new typing"));
+    const newer = localStorage.getItem(name);
+    writeClientDraftJournal(localStorage, "closed-window", name, base, null);
+    await other.recoverJournals();
+    expect(readClientDraftJournals(localStorage)).toEqual([]);
+    expect(localStorage.getItem(name)).toBe(newer);
+    expect(instance().load("project").p).toEqual(content("new typing"));
   });
 
   it("captures the submitted revision before async persistence and preserves subsequent typing", async () => {

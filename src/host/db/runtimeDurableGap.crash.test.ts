@@ -1,9 +1,14 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  createRuntimePayloadProjectionSource,
+  RUNTIME_PAYLOAD_PROJECTION_MODULE,
+} from "@/build/runtimePayloadProjectionSource.mjs";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import {
@@ -46,7 +51,51 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
   () => {
     let dir: string;
     let dbPath: string;
+    let fixturePath: string;
+    let fixtureBundleDir: string | undefined;
     const children: ChildProcess[] = [];
+
+    beforeAll(async () => {
+      mkdirSync(resolve("tmp"), { recursive: true });
+      fixtureBundleDir = mkdtempSync(resolve("tmp/runtime-durable-gap-crash-"));
+      fixturePath = join(fixtureBundleDir, "runtimeDurableGap.crashFixture.mjs");
+      try {
+        const source = createRuntimePayloadProjectionSource(process.cwd()).source;
+        await build({
+          entryPoints: [FIXTURE],
+          outfile: fixturePath,
+          bundle: true,
+          platform: "node",
+          format: "esm",
+          packages: "external",
+          alias: { "@": resolve("src") },
+          target: "node26",
+          plugins: [
+            {
+              name: "runtime-payload-projections",
+              setup(builder) {
+                builder.onResolve({ filter: /^poracode:runtime-payload-projections$/ }, () => ({
+                  path: RUNTIME_PAYLOAD_PROJECTION_MODULE,
+                  namespace: "runtime-projection",
+                }));
+                builder.onLoad({ filter: /.*/, namespace: "runtime-projection" }, () => ({
+                  contents: source,
+                  loader: "ts",
+                  resolveDir: process.cwd(),
+                }));
+              },
+            },
+          ],
+        });
+      } catch (error) {
+        rmSync(fixtureBundleDir, { recursive: true, force: true });
+        throw error;
+      }
+    });
+
+    afterAll(() => {
+      if (fixtureBundleDir) rmSync(fixtureBundleDir, { recursive: true, force: true });
+    });
 
     beforeEach(() => {
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -68,12 +117,8 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
     });
 
     function launch(mode: string): ChildProcess {
-      const child = fork(FIXTURE, [mode, dbPath], {
-        execArgv: [
-          "--disable-warning=ExperimentalWarning",
-          "--import",
-          resolve("scripts/remote-v3-ts-register.mjs"),
-        ],
+      const child = fork(fixturePath, [mode, dbPath], {
+        execArgv: ["--disable-warning=ExperimentalWarning"],
         stdio: ["ignore", "pipe", "pipe", "ipc"],
       });
       children.push(child);

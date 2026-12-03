@@ -371,6 +371,8 @@ describe("ClaudeProfileSettings", () => {
 describe("ClaudeProfileProviderSettings", () => {
   beforeEach(() => {
     settingsState.agentInstances = { glm: claudeProfile() };
+    statusState.agentStatuses = [agentStatus()];
+    statusState.wslAgentStatuses = [];
     settingsState.setAgentInstance.mockReset();
     refreshAgentStatusesMock.mockReset().mockResolvedValue();
     setProfileEnvironmentMock.mockReset().mockImplementation(async () => claudeProfile());

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { isOrdinaryPlainProse, MAX_ORDINARY_PLAIN_PROSE_LENGTH } from "./ordinaryPlainProse";
 
@@ -127,11 +129,22 @@ describe("isOrdinaryPlainProse", () => {
   });
 
   it("accepts every lone surrogate verbatim, including interior positions and trailing spaces", () => {
+    const failures: string[] = [];
     for (let code = 0xd800; code <= 0xdfff; code += 1) {
       const surrogate = String.fromCharCode(code);
-      expect(isOrdinaryPlainProse(surrogate)).toBe(true);
-      expect(isOrdinaryPlainProse(`Text ${surrogate} middle ${surrogate}  `)).toBe(true);
+      for (const [position, input] of [
+        ["standalone", surrogate],
+        ["interior", `Text ${surrogate} middle ${surrogate}  `],
+      ] as const) {
+        if (isOrdinaryPlainProse(input) !== true) {
+          failures.push(`U+${code.toString(16).toUpperCase()} ${position}`);
+        }
+      }
     }
+    expect(
+      failures.length,
+      `${failures.length} inputs rejected (first 8): ${failures.slice(0, 8).join(", ")}`,
+    ).toBe(0);
   });
 
   it.each([
@@ -153,7 +166,7 @@ describe("isOrdinaryPlainProse", () => {
     }
   });
 
-  it.each([
+  describe.each([
     "- item",
     "1) item",
     "**bold**",
@@ -170,34 +183,50 @@ describe("isOrdinaryPlainProse", () => {
     "\u{f0000}",
     "\u{1000c}",
   ])("retains syntax and Unicode guards alongside lone surrogates: %j", (text) => {
-    expect(isOrdinaryPlainProse(`${text} \ud800`)).toBe(false);
-    expect(isOrdinaryPlainProse(`${text} \udfff  `)).toBe(false);
+    it("rejects space + leading lone surrogate", () => {
+      expect(isOrdinaryPlainProse(`${text} \ud800`)).toBe(false);
+    });
+
+    it("rejects trailing lone surrogate + two spaces", () => {
+      expect(isOrdinaryPlainProse(`${text} \udfff  `)).toBe(false);
+    });
   });
 
-  it.each(["", " ", " leading", "-", "1.", "www.", "**bold**", "line\n", "tab\t", "\u00a0"])(
+  describe.each(["", " ", " leading", "-", "1.", "www.", "**bold**", "line\n", "tab\t", "\u00a0"])(
     "keeps ineligible snapshots on the rich path when ASCII spaces arrive: %j",
     (text) => {
-      expect(isOrdinaryPlainProse(text + " ")).toBe(false);
-      expect(isOrdinaryPlainProse(text + "   ")).toBe(false);
+      it("rejects one appended ASCII space", () => {
+        expect(isOrdinaryPlainProse(text + " ")).toBe(false);
+      });
+
+      it("rejects three appended ASCII spaces", () => {
+        expect(isOrdinaryPlainProse(text + "   ")).toBe(false);
+      });
     },
   );
 
   it.each([
-    ["1", ")", " item"],
-    ["1", ".", " item"],
-    ["Read www", ".", "example.test"],
-    ["Read README.", "m", "d"],
-    ["See src", "/", "file.ts"],
-    ["Hello", "[", "link](https://example.test)"],
-    ["Hello", "&", "amp;"],
-    ["Hello", "$", "x$"],
-    ["Hello", "\n", "\nnext paragraph"],
-  ])("rechecks a streamed prefix and its completion: %j", (prefix, syntax, completion) => {
-    expect(isOrdinaryPlainProse(prefix)).toBe(true);
-    expect(isOrdinaryPlainProse(prefix + syntax)).toBe(false);
-    expect(isOrdinaryPlainProse(prefix + syntax + completion)).toBe(false);
-    expect(isOrdinaryPlainProse(prefix)).toBe(true);
-  });
+    { description: "digit before close paren", args: ["1", ")", " item"] },
+    { description: "digit before period", args: ["1", ".", " item"] },
+    { description: "url prefix before period", args: ["Read www", ".", "example.test"] },
+    { description: "filename prefix before letter", args: ["Read README.", "m", "d"] },
+    { description: "path prefix before slash", args: ["See src", "/", "file.ts"] },
+    {
+      description: "text before markdown link",
+      args: ["Hello", "[", "link](https://example.test)"],
+    },
+    { description: "text before html entity", args: ["Hello", "&", "amp;"] },
+    { description: "text before dollar sign", args: ["Hello", "$", "x$"] },
+    { description: "text before newline", args: ["Hello", "\n", "\nnext paragraph"] },
+  ] as const)(
+    "rechecks a streamed prefix and its completion: $description",
+    ({ args: [prefix, syntax, completion] }) => {
+      expect(isOrdinaryPlainProse(prefix)).toBe(true);
+      expect(isOrdinaryPlainProse(prefix + syntax)).toBe(false);
+      expect(isOrdinaryPlainProse(prefix + syntax + completion)).toBe(false);
+      expect(isOrdinaryPlainProse(prefix)).toBe(true);
+    },
+  );
 
   it("checks replacements even when a longer snapshot keeps the old prefix and suffix", () => {
     const edge = "ordinary words ".repeat(20);
@@ -215,5 +244,12 @@ describe("isOrdinaryPlainProse", () => {
       expect(isOrdinaryPlainProse(snapshot)).toBe(true);
       expect(isOrdinaryPlainProse(`${edge}${middle} **changed middle** ${edge}done  `)).toBe(false);
     }
+  });
+
+  it.each([
+    { description: "unfinished strikethrough", text: "Hello ~~w" },
+    { description: "completed strikethrough", text: "Hello ~~world~~" },
+  ])("rejects $description", ({ text }) => {
+    expect(isOrdinaryPlainProse(text)).toBe(false);
   });
 });

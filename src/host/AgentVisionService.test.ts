@@ -26,7 +26,7 @@ describe("AgentVisionService", () => {
     const service = new AgentVisionService();
     const capture = vi.fn<() => Promise<{ image: string }>>(async () => ({ image }));
     const action = service.begin("a", "browser", "navigate");
-    expect(await service.read("a", false)).toMatchObject({ status: "running" });
+    expect(await service.read("a", false)).toMatchObject({ status: "running", source: "browser" });
     action.finish({ target: "https://example.test", capture });
     service.begin("b", "computer", "click").finish();
     expect(await service.read("a", false)).toMatchObject({
@@ -64,9 +64,19 @@ describe("AgentVisionService", () => {
     const service = new AgentVisionService();
     const capture = vi.fn<() => Promise<{ image: string }>>(async () => ({ image }));
     const action = service.begin("a", "browser", "wait", { target: "tab-a", capture });
-    expect(await service.read("a")).toMatchObject({ status: "running", image });
+    expect(await service.read("a")).toMatchObject({
+      status: "running",
+      image,
+      source: "browser",
+      target: "tab-a",
+    });
     vi.advanceTimersByTime(6 * 60_000);
-    expect(await service.read("a")).toMatchObject({ status: "running", image });
+    expect(await service.read("a")).toMatchObject({
+      status: "running",
+      image,
+      source: "browser",
+      target: "tab-a",
+    });
     expect(capture).toHaveBeenCalledTimes(2);
     action.finish();
     service.begin("a", "browser", "navigate", { target: "tab-b" });
@@ -98,7 +108,7 @@ describe("AgentVisionService", () => {
         throw new Error("window closed");
       },
     });
-    expect(await service.read("a")).toMatchObject({ status: "idle" });
+    expect(await service.read("a")).toMatchObject({ status: "idle", source: "computer" });
     service
       .begin("a", "browser", "click")
       .finish({ capture: async () => ({ image: "https://untrusted.test/image.svg" }) });

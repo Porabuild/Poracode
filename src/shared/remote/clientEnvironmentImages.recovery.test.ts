@@ -92,7 +92,7 @@ describe("RemoteEnvironmentClient image auth recovery", () => {
     const harness = buildClient([]);
     await expect(
       harness.client.fetchTicketedImageBytes(path, new AbortController().signal),
-    ).rejects.toMatchObject({ code: "invalid_path" });
+    ).rejects.toMatchObject({ status: 400, code: "invalid_path" });
     expect(harness.requests).toEqual([]);
   });
 
@@ -144,7 +144,7 @@ describe("RemoteEnvironmentClient image auth recovery", () => {
         "/api/files/image?path=%2Ftmp%2Fa.png",
         new AbortController().signal,
       ),
-    ).rejects.toMatchObject({ code: REMOTE_ENVIRONMENT_CHILD_NEEDS_REPAIR });
+    ).rejects.toMatchObject({ status: 401, code: REMOTE_ENVIRONMENT_CHILD_NEEDS_REPAIR });
     expect(harness.requests).toHaveLength(1);
     expect(harness.authority.calls.ensureLive).toBe(0);
   });
@@ -166,7 +166,7 @@ describe("RemoteEnvironmentClient image auth recovery", () => {
         "/api/files/image?path=%2Ftmp%2Fa.png",
         new AbortController().signal,
       ),
-    ).rejects.toMatchObject({ code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR });
+    ).rejects.toMatchObject({ status: 401, code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR });
     expect(harness.requests).toHaveLength(1);
   });
 
@@ -226,7 +226,7 @@ describe("RemoteEnvironmentClient image auth recovery", () => {
       new AbortController().signal,
     ).catch((cause: unknown) => cause);
     expect(error).toMatchObject({ status: 401, code: REMOTE_ENVIRONMENT_CHILD_NEEDS_REPAIR });
-    expect((error as Error).cause).toMatchObject({ code: "invalid_refresh_token" });
+    expect((error as Error).cause).toMatchObject({ status: 401, code: "invalid_refresh_token" });
     expect(harness.requests).toHaveLength(2);
     expect(harness.authority.calls.ensureLive).toBe(0);
   });
@@ -286,7 +286,7 @@ describe("RemoteEnvironmentClient image auth recovery", () => {
         "/api/files/image?path=%2Ftmp%2Fa.png",
         new AbortController().signal,
       ),
-    ).rejects.toMatchObject({ code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR });
+    ).rejects.toMatchObject({ status: 401, code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR });
     expect(harness.authority.calls.ensureLive).toBe(1);
     expect(harness.requests).toHaveLength(2);
   });

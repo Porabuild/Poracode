@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import {
   CATALOG_HOST_DECODE_MAX_BYTES,
@@ -16,6 +16,10 @@ import {
 } from "@/shared/remote/catalogReadContract";
 import { closeDatabase, initDatabase } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import type { RemoteServerContext } from "./context";
@@ -206,12 +210,18 @@ async function invoke(
 
 describe.skipIf(!sqliteAvailable)("catalogPages", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     resetPendingInterruptedTurnsForTests();
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-catalog-pages-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(projectFixture(1), 0);
   });
 
@@ -393,6 +403,14 @@ describe.skipIf(!sqliteAvailable)("catalogPages", () => {
 
   it("walks the inventory to a completed pass over 1,000 rows with a page-1 frontier", () => {
     insertThreads(1000);
+    // The inventory frontier is the seeded table's MAX(id), captured through
+    // SQL independently of the builder. It is a keyset id, not a rowid, so the
+    // canonical seed pins it to the last inserted id.
+    const fixture = getSqlite()
+      .prepare("SELECT MAX(id) AS max_id, COUNT(*) AS thread_rows FROM threads")
+      .get() as { max_id: string | null; thread_rows: number };
+    expect(fixture).toEqual({ max_id: "thread-00999", thread_rows: 1000 });
+    const seedFrontier = fixture.max_id;
     const ctx = context();
     const seen = new Set<string>();
     let cursor: string | undefined;
@@ -415,12 +433,12 @@ describe.skipIf(!sqliteAvailable)("catalogPages", () => {
       pages += 1;
       if (parsed.nextCursor === null) break;
       const decoded = decodeCatalogInventoryCursor(parsed.nextCursor, "thread");
-      expect(decoded.frontier).toBe(parsed.inventoryFrontier ?? decoded.frontier);
+      expect(decoded.frontier).toBe(seedFrontier);
       cursor = parsed.nextCursor;
       if (pages > 50) throw new Error("inventory walk did not terminate");
     }
-    expect(seen.size).toBe(1000);
-    expect(pageOneFrontier).toBeDefined();
+    expect(seen.size).toBe(fixture.thread_rows);
+    expect(pageOneFrontier).toBe(seedFrontier);
     expect(continuationEchoedFrontier).toBe(false);
   });
 
@@ -452,7 +470,7 @@ describe.skipIf(!sqliteAvailable)("catalogPages", () => {
 
   it("preserves sessionConfigOptions and pendingInterruptedTurn across worker-projected bounded catalog reads", () => {
     insertThreads(2);
-    const controls = [
+    const expectedControls = [
       {
         type: "select" as const,
         id: "model",
@@ -466,7 +484,7 @@ describe.skipIf(!sqliteAvailable)("catalogPages", () => {
     ctx.sessionConfigInventory.observeThreadState({
       threadId: "thread-00000",
       agentKind: "claude",
-      sessionConfigOptions: controls,
+      sessionConfigOptions: structuredClone(expectedControls),
     });
     ctx.sessionConfigInventory.observeThreadState({
       threadId: "thread-00001",
@@ -488,8 +506,12 @@ describe.skipIf(!sqliteAvailable)("catalogPages", () => {
     const shellParsed = boundedShellSnapshotSchema.parse(
       JSON.parse(serializeCatalogShellPageBody(shellPage, "2026-09-01T00:00:00.000Z")),
     );
+    expect(shellParsed.threads.map((thread) => thread.id).sort()).toEqual([
+      "thread-00000",
+      "thread-00001",
+    ]);
     expect(shellParsed.threads.find((t) => t.id === "thread-00000")?.sessionConfigOptions).toEqual(
-      controls,
+      expectedControls,
     );
     expect(shellParsed.threads.find((t) => t.id === "thread-00000")?.interruptedTurn).toBe(
       "restart",
@@ -504,8 +526,12 @@ describe.skipIf(!sqliteAvailable)("catalogPages", () => {
       undefined,
     );
     const listParsed = boundedThreadListPageSchema.parse(JSON.parse(listBody));
+    expect(listParsed.threads.map((thread) => thread.id).sort()).toEqual([
+      "thread-00000",
+      "thread-00001",
+    ]);
     expect(listParsed.threads.find((t) => t.id === "thread-00000")?.sessionConfigOptions).toEqual(
-      controls,
+      expectedControls,
     );
     expect(listParsed.threads.find((t) => t.id === "thread-00000")?.interruptedTurn).toBe(
       "restart",

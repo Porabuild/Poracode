@@ -1,10 +1,19 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
+import {
+  dbGetThread,
+  dbMarkLiveThreadsInactive,
+  dbUpsertProject,
+  dbUpsertThread,
+} from "@/host/db/projectsThreads";
 import {
   dbApplyThreadRuntimeEvents,
   dbGetThreadCompletedTurns,
@@ -33,11 +42,21 @@ const thread: Thread = {
 };
 
 describe.skipIf(!sqliteAvailable)("durable thread execution scope", () => {
-  let directory: string;
+  let directory: string | undefined;
+  let template: ClosedDatabaseTemplate;
+  let previousBinding: string | undefined;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
+    previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    directory = undefined;
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-reference-upgrade-"));
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(template.copyInto(directory));
     dbUpsertProject(
       {
         id: "project-1",
@@ -51,9 +70,17 @@ describe.skipIf(!sqliteAvailable)("durable thread execution scope", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-    closeDatabase();
-    rmSync(directory, { recursive: true, force: true });
-    delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    try {
+      closeDatabase();
+    } finally {
+      try {
+        if (directory !== undefined) rmSync(directory, { recursive: true, force: true });
+      } finally {
+        if (previousBinding === undefined)
+          delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+        else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
+      }
+    }
   });
 
   it("retains the specific failure across refresh and restart, then clears it on retry", () => {
@@ -71,7 +98,7 @@ describe.skipIf(!sqliteAvailable)("durable thread execution scope", () => {
     // Later state broadcasts need not repeat the explanation.
     persistThreadStateEvent(failure);
     closeDatabase();
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(join(directory!, "state.sqlite"));
     expect(dbGetThread(thread.id)?.errorMessage).toBe(message);
 
     persistThreadStateEvent({ ...failure, agentKind: "departed", errorMessage: "Other account" });
@@ -172,7 +199,7 @@ describe.skipIf(!sqliteAvailable)("durable thread execution scope", () => {
     });
     expect(dbGetThread(thread.id)?.sessionRef).toEqual(bound);
     closeDatabase();
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(join(directory!, "state.sqlite"));
     expect(dbGetThread(thread.id)?.sessionRef).toEqual(bound);
   });
 
@@ -233,5 +260,34 @@ describe.skipIf(!sqliteAvailable)("durable thread execution scope", () => {
       interruptedTurn: null,
     });
     expect(dbGetThread(thread.id)).not.toHaveProperty("interruptedTurn");
+  });
+
+  it("keeps an explicit Stop durable while a turn is still active", () => {
+    const activeState = {
+      type: "thread-state" as const,
+      status: "working" as const,
+      attention: "working" as const,
+      canResumeWithConfig: true,
+    };
+    const otherThread = { ...thread, id: "thread-unstopped" };
+    dbUpsertThread(otherThread, 1);
+    persistThreadStateEvent({ ...activeState, threadId: thread.id });
+    persistThreadStateEvent({ ...activeState, threadId: otherThread.id });
+    persistThreadStateEvent({
+      ...activeState,
+      threadId: thread.id,
+      interruptedTurn: null,
+      turnStopRequested: true,
+    });
+    closeDatabase();
+    initDatabase(join(directory!, "state.sqlite"));
+    expect(dbGetThread(thread.id)?.status).toBe("working");
+    dbMarkLiveThreadsInactive();
+    expect(dbGetThread(thread.id)).toMatchObject({ status: "inactive" });
+    expect(dbGetThread(thread.id)).not.toHaveProperty("interruptedTurn");
+    expect(dbGetThread(otherThread.id)).toMatchObject({
+      status: "inactive",
+      interruptedTurn: "restart",
+    });
   });
 });

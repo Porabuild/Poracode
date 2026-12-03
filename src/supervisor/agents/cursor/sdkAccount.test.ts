@@ -12,10 +12,18 @@ describe("readCursorSdkAccountEmail", () => {
     );
   });
 
-  it("ignores blank or non-object payloads", () => {
-    expect(readCursorSdkAccountEmail(undefined)).toBeUndefined();
-    expect(readCursorSdkAccountEmail({ userEmail: "  " })).toBeUndefined();
-    expect(readCursorSdkAccountEmail("work@example.com")).toBeUndefined();
+  describe("ignores blank or non-object payloads", () => {
+    it("undefined", () => {
+      expect(readCursorSdkAccountEmail(undefined)).toBeUndefined();
+    });
+
+    it("object with userEmail", () => {
+      expect(readCursorSdkAccountEmail({ userEmail: "  " })).toBeUndefined();
+    });
+
+    it("string (16 chars)", () => {
+      expect(readCursorSdkAccountEmail("work@example.com")).toBeUndefined();
+    });
   });
 });
 

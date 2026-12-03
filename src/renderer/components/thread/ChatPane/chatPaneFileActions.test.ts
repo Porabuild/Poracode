@@ -106,6 +106,16 @@ describe("Home file actions", () => {
       "/home/TEST/report\\draft.md ",
       "/home/TEST/report\\draft.md ",
     ],
+    [
+      {
+        kind: "wsl",
+        distro: "Ubuntu",
+        linuxPath: "/home/test",
+        uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\test",
+      },
+      "Documents/cv.pdf",
+      "/home/test/Documents/cv.pdf",
+    ],
   ] satisfies Array<[ProjectLocation, string, string]>)(
     "opens %s reference %s through the external-file reader",
     async (location, path, expectedPath) => {
@@ -158,6 +168,33 @@ describe("Home file actions", () => {
     });
     expect(actions.openProjectRelativePath).toBeUndefined();
     expect(readExternalFile).not.toHaveBeenCalled();
+  });
+
+  it("hands a remote Home file URL and line to the caller without opening a local buffer", async () => {
+    const project = {
+      ...homeProject({ kind: "posix", path: "/home/test" }),
+      id: `remote:server:project:${HOME_PROJECT_ID}`,
+      remoteId: HOME_PROJECT_ID,
+      remoteServerId: "server",
+    };
+    const onOpenProjectRelativePath = vi.fn<(path: string, lineNumber?: number) => void>();
+    const actions = createChatPaneFileActions({
+      project,
+      targetContext: buildFileEditorContext(project),
+      onOpenProjectRelativePath,
+    });
+
+    await actions.openProjectRelativePath!("file:///home/TEST/Field%20notes.md%20", 27);
+
+    expect(readExternalFile).not.toHaveBeenCalled();
+    expect(onOpenProjectRelativePath).toHaveBeenCalledExactlyOnceWith(
+      "/home/TEST/Field notes.md ",
+      27,
+    );
+    expect(readProjectFile).not.toHaveBeenCalled();
+    expect(searchProjectFiles).not.toHaveBeenCalled();
+    expect(useFileEditorStore.getState().rootContext).toBeNull();
+    expect(useFileEditorStore.getState().buffers).toEqual({});
   });
 
   it("keeps project basename lookup and relative routing", async () => {

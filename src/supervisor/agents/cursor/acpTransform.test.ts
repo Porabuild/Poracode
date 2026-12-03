@@ -48,10 +48,10 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { content: 'import { isWindows } from "@/renderer/bridge";\n' },
     });
-    const out = transformCursorAcpSessionUpdate(input);
-    expect((out.update as { rawOutput?: unknown }).rawOutput).toBe(
-      'import { isWindows } from "@/renderer/bridge";\n',
-    );
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput =
+      'import { isWindows } from "@/renderer/bridge";\n';
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("unwraps Cursor `execute` output into stdout/stderr/exit summary", () => {
@@ -60,9 +60,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { stdout: "On branch master\n", stderr: "", exitCode: 0 },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("On branch master\n");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "On branch master\n";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("appends [exit N] and stderr block for non-zero `execute` exits", () => {
@@ -71,9 +71,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { stdout: "out", stderr: "boom", exitCode: 2 },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("out\n[exit 2]\n[stderr]\nboom");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "out\n[exit 2]\n[stderr]\nboom";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("falls back to `(no output)` when execute returns empty stdout/stderr and exit 0", () => {
@@ -82,9 +82,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { stdout: "", stderr: "", exitCode: 0 },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("(no output)");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "(no output)";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("formats search match list as `path:line: snippet` lines", () => {
@@ -100,9 +100,10 @@ describe("transformCursorAcpSessionUpdate", () => {
         ],
       },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe('main.ts:1: import { isWindows } from "..."\nhelper.ts:3: export function isWindows()');
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput =
+      'main.ts:1: import { isWindows } from "..."\nhelper.ts:3: export function isWindows()';
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("annotates a truncated match list with `[…N total, truncated]`", () => {
@@ -115,9 +116,9 @@ describe("transformCursorAcpSessionUpdate", () => {
         matches: [{ path: "a.ts", line: 1, content: "x" }],
       },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("a.ts:1: x\n[…46 total, truncated]");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "a.ts:1: x\n[…46 total, truncated]";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("formats search file list when only `files` is populated", () => {
@@ -126,9 +127,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { totalFiles: 2, files: ["main.ts", { path: "helper.ts" }] },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("main.ts\nhelper.ts");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "main.ts\nhelper.ts";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("falls back to a count summary when no matches/files are present", () => {
@@ -137,9 +138,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { totalMatches: 46, truncated: false },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("46 results");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "46 results";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("synthesizes a unified diff from Cursor edit rawOutput oldText/newText/path", () => {
@@ -174,9 +175,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { diff },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe(diff);
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = diff;
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("surfaces Cursor's `{error: …}` rawOutput as readable text for any tool kind", () => {
@@ -185,9 +186,9 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { error: "Hook blocked with message: ..." },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("Hook blocked with message: ...");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "Hook blocked with message: ...";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 
   it("returns a fresh notification object (does not mutate the input)", () => {
@@ -269,8 +270,8 @@ describe("transformCursorAcpSessionUpdate", () => {
       status: "completed",
       rawOutput: { stdout: "clean", stderr: "", exitCode: 0 },
     });
-    expect(
-      (transformCursorAcpSessionUpdate(input).update as { rawOutput?: unknown }).rawOutput,
-    ).toBe("clean");
+    const expected = structuredClone(input);
+    (expected.update as { rawOutput?: unknown }).rawOutput = "clean";
+    expect(transformCursorAcpSessionUpdate(input)).toEqual(expected);
   });
 });

@@ -60,13 +60,30 @@ describe("launchMayReceiveContextSteers", () => {
 });
 
 describe("fileChangePath", () => {
-  it("reads a non-empty canonical path only", () => {
-    expect(fileChangePath({ path: "src/a.ts", changeKind: "edit" })).toBe("src/a.ts");
-    expect(fileChangePath({ path: "", changeKind: "edit" })).toBeUndefined();
-    expect(fileChangePath({ changeKind: "edit" })).toBeUndefined();
-    expect(fileChangePath({ path: 3 })).toBeUndefined();
-    expect(fileChangePath(undefined)).toBeUndefined();
-    expect(fileChangePath("src/a.ts")).toBeUndefined();
+  describe("reads a non-empty canonical path only", () => {
+    it("valid non-empty path", () => {
+      expect(fileChangePath({ path: "src/a.ts", changeKind: "edit" })).toBe("src/a.ts");
+    });
+
+    it("empty path", () => {
+      expect(fileChangePath({ path: "", changeKind: "edit" })).toBeUndefined();
+    });
+
+    it("missing path", () => {
+      expect(fileChangePath({ changeKind: "edit" })).toBeUndefined();
+    });
+
+    it("non-string path", () => {
+      expect(fileChangePath({ path: 3 })).toBeUndefined();
+    });
+
+    it("undefined input", () => {
+      expect(fileChangePath(undefined)).toBeUndefined();
+    });
+
+    it("string instead of object", () => {
+      expect(fileChangePath("src/a.ts")).toBeUndefined();
+    });
   });
 });
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { pickNewThreadProjectId } from "./newThreadTargetProject";

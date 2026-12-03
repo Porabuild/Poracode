@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import { DATABASE_MIGRATIONS } from "./migrations";
 import {
@@ -34,11 +34,29 @@ try {
 describe.skipIf(!sqliteAvailable)("runtime stream chunks migration", () => {
   let dir: string;
   let dbPath: string;
+  let templateDir: string;
+  let templatePath: string;
+
+  beforeAll(() => {
+    templateDir = mkdtempSync(join(tmpdir(), "poracode-stream-cap-template-"));
+    templatePath = join(templateDir, "state.sqlite");
+    try {
+      createLegacyRuntimeStreamDatabase(templatePath, 35).close();
+    } catch (error) {
+      rmSync(templateDir, { recursive: true, force: true });
+      throw error;
+    }
+  });
+
+  afterAll(() => {
+    if (templateDir) rmSync(templateDir, { recursive: true, force: true });
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-stream-cap-migration-"));
     dbPath = join(dir, "state.sqlite");
+    copyFileSync(templatePath, dbPath, constants.COPYFILE_EXCL);
   });
 
   afterEach(() => {
@@ -52,7 +70,10 @@ describe.skipIf(!sqliteAvailable)("runtime stream chunks migration", () => {
   });
 
   function seedPreCapDatabase(streams: Record<string, string>): void {
-    const sqlite = createLegacyRuntimeStreamDatabase(dbPath, 35);
+    const sqlite = new Database(dbPath, {
+      ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+    });
+    sqlite.pragma("foreign_keys = ON");
     try {
       seedLegacyRuntimeStreamThread(sqlite);
       sqlite

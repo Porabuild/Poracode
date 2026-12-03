@@ -41,13 +41,34 @@ function poisonedBodyRequest(): IncomingMessage {
   })() as unknown as IncomingMessage;
 }
 
+/** A body that is not JSON at all, so `JSON.parse` throws a `SyntaxError`. */
+function malformedJsonBodyRequest(): IncomingMessage {
+  const req = Readable.from([Buffer.from("{not json")]) as unknown as IncomingMessage;
+  req.headers = {
+    [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+  };
+  return req;
+}
+
 function createContext(
   callSupervisor: RemoteServerContext["options"]["callSupervisor"],
   requireBearer: RemoteServerContext["security"]["requireBearer"] = () => "token",
 ): RemoteServerContext {
+  // Read-scoped session: `authorizeProjectProcedurePayload` consults
+  // `projects:manage` through this session for projectLocation owners, so
+  // the mock must answer it or read procedures die before dispatch.
+  const requireBearerSession: RemoteServerContext["security"]["requireBearerSession"] = () => ({
+    token: "token",
+    session: {
+      sessionId: "session-1",
+      scopes: ["session:read"],
+      client: undefined,
+      expiresAtMs: 0,
+    },
+  });
   return {
     options: { callSupervisor } as RemoteServerContext["options"],
-    security: { requireBearer },
+    security: { requireBearer, requireBearerSession },
   } as RemoteServerContext;
 }
 
@@ -55,7 +76,7 @@ function writeConflictError(): Error {
   return new Error(FILE_SAVE_CONFLICT_MESSAGE);
 }
 
-describe("runRemoteProcedure file-save conflict mapping", () => {
+describe("runRemoteProcedure error classification", () => {
   it("maps a writeProjectFile conflict to an actionable 409", async () => {
     const ctx = createContext(vi.fn().mockRejectedValue(writeConflictError()));
     await expect(
@@ -121,7 +142,29 @@ describe("runRemoteProcedure file-save conflict mapping", () => {
         }),
       ),
     ).resolves.toEqual(result);
-    expect(scopes[1]).toEqual(["session:operate"]);
+    expect(scopes).toEqual([[], ["session:operate"]]);
+  });
+
+  it("refuses a supervisor result that breaks the procedure contract", async () => {
+    const ctx = createContext(vi.fn().mockResolvedValue({ modifiedAtMs: "soon" }));
+    await expect(
+      runRemoteProcedure(
+        ctx,
+        jsonBodyRequest({
+          procedure: "writeProjectFile",
+          payload: {
+            projectLocation: LOCATION,
+            path: "README.md",
+            content: "x",
+            baseModifiedAtMs: 5,
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      code: "invalid_procedure_result",
+      status: 500,
+      message: 'Procedure "writeProjectFile" returned a result that does not match its contract.',
+    });
   });
 
   it("keeps unrelated procedures redacted even when the message matches", async () => {
@@ -135,7 +178,7 @@ describe("runRemoteProcedure file-save conflict mapping", () => {
           payload: { projectLocation: LOCATION, path: "README.md" },
         }),
       ),
-    ).rejects.toSatisfy((error: unknown) => !(error instanceof RemoteHttpError));
+    ).rejects.toBe(internal);
   });
 
   it("keeps near-miss write failures redacted", async () => {
@@ -167,6 +210,20 @@ describe("runRemoteProcedure file-save conflict mapping", () => {
       status: 401,
     });
   });
+
+  it("answers a malformed JSON body as a typed 400 invalid_json", async () => {
+    const ctx = createContext(vi.fn());
+    const failure = await runRemoteProcedure(ctx, malformedJsonBodyRequest()).catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(SyntaxError);
+    const { res, bodies, statuses } = captureResponse();
+    writeError(res, failure);
+    expect(statuses).toEqual([400]);
+    expect(JSON.parse(bodies[0]!)).toEqual({
+      error: { code: "invalid_json", message: "Request body must be valid JSON." },
+    });
+  });
 });
 
 function captureResponse(): { res: ServerResponse; bodies: string[]; statuses: number[] } {
@@ -184,7 +241,7 @@ function captureResponse(): { res: ServerResponse; bodies: string[]; statuses: n
   return { res, bodies, statuses };
 }
 
-describe("writeError file-save conflict contract", () => {
+describe("writeError error classification", () => {
   it("writes the conflict as 409 with the canonical message", () => {
     const { res, bodies, statuses } = captureResponse();
     writeError(res, new RemoteHttpError("file_save_conflict", FILE_SAVE_CONFLICT_MESSAGE, 409));

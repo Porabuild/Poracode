@@ -33,15 +33,36 @@ function classifyGet(url: string) {
 }
 
 describe("ingress control route suffix", () => {
-  it("matches the direct stop/answer routes only", () => {
-    expect(ingressControlRouteSuffix("/api/threads/t1/interrupt")).toBe("/interrupt");
-    expect(ingressControlRouteSuffix("/api/threads/t1/close")).toBe("/close");
-    expect(ingressControlRouteSuffix("/api/threads/t1/terminal/close")).toBe("/terminal/close");
-    expect(ingressControlRouteSuffix("/api/threads/t1/requests/resolve")).toBe("/requests/resolve");
-    expect(ingressControlRouteSuffix("/api/threads/t1/send")).toBeNull();
-    expect(
-      ingressControlRouteSuffix("/api/environments/e/proxy/api/threads/t1/interrupt"),
-    ).toBeNull();
+  describe("ingressControlRouteSuffix", () => {
+    describe("matches the direct stop/answer routes only", () => {
+      it('"/api/threads/t1/interrupt"', () => {
+        expect(ingressControlRouteSuffix("/api/threads/t1/interrupt")).toBe("/interrupt");
+      });
+
+      it('"/api/threads/t1/close"', () => {
+        expect(ingressControlRouteSuffix("/api/threads/t1/close")).toBe("/close");
+      });
+
+      it('"/api/threads/t1/terminal/close"', () => {
+        expect(ingressControlRouteSuffix("/api/threads/t1/terminal/close")).toBe("/terminal/close");
+      });
+
+      it('"/api/threads/t1/requests/resolve"', () => {
+        expect(ingressControlRouteSuffix("/api/threads/t1/requests/resolve")).toBe(
+          "/requests/resolve",
+        );
+      });
+
+      it('"/api/threads/t1/send"', () => {
+        expect(ingressControlRouteSuffix("/api/threads/t1/send")).toBeNull();
+      });
+
+      it('"/api/environments/e/proxy/api/threads/t1/interrupt"', () => {
+        expect(
+          ingressControlRouteSuffix("/api/environments/e/proxy/api/threads/t1/interrupt"),
+        ).toBeNull();
+      });
+    });
   });
 });
 
@@ -67,15 +88,30 @@ describe("classifyIngressWorkClass", () => {
     expect(classifyIngressWorkClass(method, url)).toBe("bulk");
   });
 
-  it("keeps non-control child paths and methods bulk at the gateway seam", () => {
-    expect(environmentProxyChildWorkClass("POST", "/api/threads/t1/send")).toBe("bulk");
-    expect(environmentProxyChildWorkClass("GET", "/api/threads/t1/interrupt")).toBe("bulk");
+  describe("environmentProxyChildWorkClass", () => {
+    describe("keeps non-control child paths and methods bulk at the gateway seam", () => {
+      it('"POST" / "/api/threads/t1/send"', () => {
+        expect(environmentProxyChildWorkClass("POST", "/api/threads/t1/send")).toBe("bulk");
+      });
+
+      it('"GET" / "/api/threads/t1/interrupt"', () => {
+        expect(environmentProxyChildWorkClass("GET", "/api/threads/t1/interrupt")).toBe("bulk");
+      });
+    });
   });
 
-  it("keeps the historical direct classification", () => {
-    expect(classifyIngressWorkClass("POST", "/api/threads/t1/interrupt")).toBe("control");
-    expect(classifyIngressWorkClass("POST", "/api/threads/t1/send")).toBe("bulk");
-    expect(classifyIngressWorkClass("GET", "/api/threads/t1/interrupt")).toBe("bulk");
+  describe("keeps the historical direct classification", () => {
+    it("uppercase token (4 chars), path-like string (25 chars)", () => {
+      expect(classifyIngressWorkClass("POST", "/api/threads/t1/interrupt")).toBe("control");
+    });
+
+    it("uppercase token (4 chars), path-like string (20 chars)", () => {
+      expect(classifyIngressWorkClass("POST", "/api/threads/t1/send")).toBe("bulk");
+    });
+
+    it("uppercase token (3 chars), path-like string (25 chars)", () => {
+      expect(classifyIngressWorkClass("GET", "/api/threads/t1/interrupt")).toBe("bulk");
+    });
   });
 });
 

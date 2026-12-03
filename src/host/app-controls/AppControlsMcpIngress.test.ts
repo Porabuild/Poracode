@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { z } from "zod";
 import appControlsManifest from "../../../resources/plugins/app-controls/plugin.json";
 import {
@@ -48,6 +49,8 @@ import { defaultSharedSettings } from "@/shared/settings";
 import { runtimeHistoryNoticeExactToken } from "@/shared/runtimeHistoryNotice";
 import {
   closeDatabase,
+  dbGetThread,
+  dbGetThreads,
   dbReplaceThreadCompletedTurns,
   dbReplaceThreadRuntimeItems,
   dbUpsertProject,
@@ -55,6 +58,7 @@ import {
   initDatabase,
 } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { dbSetMemoryThreadState, dbUpsertMemorySuggestion } from "@/host/db/memoryStore";
 import { handleMemoryCommand } from "@/host/memory/runtime";
 import { setMemorySettingsReader } from "@/host/memory/settingsReader";
@@ -68,6 +72,7 @@ import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFi
 import type { ScheduleService } from "../schedules/ScheduleService";
 import type { CreateAppThreadRequest, CreateAppThreadResult } from "../threads/appThreadLauncher";
 import { AppControlsMcpIngress, type AppControlsMcpIngressDeps } from "./AppControlsMcpIngress";
+import { buildSharedAppControlsIngressDeps } from "./ingressDeps";
 import { appControlAnnotations } from "./mcp/toolAnnotations";
 import { ALL_OPERATIONS, isKnownToolName, TOOLS } from "./mcp/toolRegistry";
 
@@ -3085,4 +3090,125 @@ describe("AppControlsMcpIngress", () => {
       effort: "high",
     });
   });
+});
+
+it.skipIf(!sqliteAvailable)("persists headless MCP done state across a later archive", async () => {
+  const fixture = mkdtempSync(join(tmpdir(), "poracode-mcp-durable-fixture-"));
+  const path = join(fixture, "fixture.sqlite");
+  const targetId = "durable-mcp-fixture";
+  const sendThreadCommand = () => false;
+  const publishThreadsChanged = vi.fn<(threadIds: readonly string[]) => void>();
+  const readStoredRow = () => {
+    const reader = new Database(path, {
+      ...resolveBetterSqliteNativeBindingOptions(),
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      return reader
+        .prepare(
+          "SELECT title, status, starred, done, done_at, archived, archived_at FROM threads WHERE id = ?",
+        )
+        .get(targetId);
+    } finally {
+      reader.close();
+    }
+  };
+
+  const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+  try {
+    initDatabase(path);
+    dbUpsertProject(
+      {
+        id: thread.projectId,
+        name: "Fixture",
+        location: { kind: process.platform === "win32" ? "windows" : "posix", path: fixture },
+        createdAt: thread.createdAt,
+      },
+      0,
+    );
+    dbUpsertThread(thread, 0);
+    dbUpsertThread({ ...thread, id: targetId, status: "finished", starred: true }, 1);
+
+    const shared = buildSharedAppControlsIngressDeps({
+      call: async () => {
+        throw new Error("Unexpected supervisor RPC");
+      },
+      sendThreadCommand,
+      getSharedSettings: () => defaultSharedSettings,
+      publishProjectsChanged: () => {},
+      publishThreadsChanged,
+    });
+    const base = deps();
+    ingress = new AppControlsMcpIngress({
+      ...base,
+      ...shared,
+      getThread: dbGetThread,
+      getThreads: dbGetThreads,
+      emitRemoteThreadCommand: sendThreadCommand,
+    });
+    const { url, token } = await ingress.start();
+    const updateAt = async (time: Date, params: Record<string, unknown>) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(time);
+        return await rawCallTool(url, token, "update_thread", { threadId: targetId, ...params });
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const doneAt = new Date();
+    const archivedAt = new Date(doneAt.getTime() + 1_000);
+    const first = await updateAt(doneAt, { rename: "Prepared", done: true, acknowledge: true });
+    const afterDone = readStoredRow();
+    const second = await updateAt(archivedAt, { archived: true });
+    const afterArchive = readStoredRow();
+    const note =
+      "No Poracode UI is connected; the update was applied directly to the stored thread row.";
+    expect(first).toMatchObject({
+      isError: false,
+      payload: { threadId: targetId, applied: ["rename", "done", "acknowledge"], note },
+    });
+    expect(second).toMatchObject({
+      isError: false,
+      payload: { threadId: targetId, applied: ["archived"], note },
+    });
+    expect(vi.mocked(base.supervisor.closeThread).mock.calls).toEqual([
+      [{ threadId: targetId }],
+      [{ threadId: targetId }],
+    ]);
+    expect(publishThreadsChanged.mock.calls).toEqual([[[targetId]], [[targetId]]]);
+    const doneFields = {
+      title: "Prepared",
+      status: "idle",
+      starred: 0,
+      done: 1,
+      done_at: doneAt.toISOString(),
+    };
+    expect(afterArchive).toEqual({
+      ...doneFields,
+      archived: 1,
+      archived_at: archivedAt.toISOString(),
+    });
+    expect(afterDone).toEqual({
+      ...doneFields,
+      archived: 0,
+      archived_at: null,
+    });
+  } finally {
+    try {
+      await ingress?.dispose();
+    } finally {
+      ingress = null;
+      try {
+        closeDatabase();
+      } finally {
+        if (previousBinding === undefined)
+          delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+        else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
+        rmSync(fixture, { recursive: true, force: true });
+      }
+    }
+  }
 });

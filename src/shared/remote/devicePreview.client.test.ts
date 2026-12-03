@@ -233,7 +233,7 @@ describe("negotiated feature-only preview transport", () => {
     await vi.waitFor(() => expect(mintWebSocketTicket).toHaveBeenCalledTimes(1));
     abort.abort();
     held.resolve({ ticket: "parent-late", expiresAt: "2099-01-01T00:00:00.000Z" });
-    expect(await rejected).toMatchObject({ status: 499 });
+    expect(await rejected).toMatchObject({ code: "cancelled", status: 499 });
     const rejectedParent = testAuthority({
       mintWebSocketTicket: async () => {
         throw new RemoteClientError("Revoked", 401, "invalid_access_token");
@@ -250,7 +250,7 @@ describe("negotiated feature-only preview transport", () => {
     );
     await expect(
       next.devicePreviewSocketUrl("thread-a", preview(), "android", new AbortController().signal),
-    ).rejects.toMatchObject({ code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR });
+    ).rejects.toMatchObject({ code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR, status: 401 });
     const expired = new RemoteDesktopClient(
       "https://host.example",
       "child-access",
@@ -266,7 +266,7 @@ describe("negotiated feature-only preview transport", () => {
         "android",
         new AbortController().signal,
       ),
-    ).rejects.toMatchObject({ status: 401 });
+    ).rejects.toMatchObject({ code: "invalid_device_preview_ticket", status: 401 });
   });
 
   it("refuses changed renewed identities and platform mismatches before selecting another route", async () => {
@@ -279,13 +279,13 @@ describe("negotiated feature-only preview transport", () => {
     );
     await expect(
       client.renewDevicePreview("thread-a", value, new AbortController().signal),
-    ).rejects.toMatchObject({ status: 410 });
+    ).rejects.toMatchObject({ code: "device_preview_expired", status: 410 });
     await expect(
       client.devicePreviewSocketUrl("thread-a", value, "ios-video", new AbortController().signal),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: "invalid_device_preview_channel", status: 400 });
     await expect(
       client.devicePreviewMetadata("thread-a", value, "ios-config", new AbortController().signal),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ code: "invalid_device_preview_resource", status: 400 });
     expect(scripted.requests).toHaveLength(1);
   });
 });

@@ -81,7 +81,9 @@ describe("pane slot identity", () => {
 
 describe("buildPaneLayoutFromLegacy", () => {
   it("throws for empty panes", () => {
-    expect(() => buildPaneLayoutFromLegacy([])).toThrow("at least one pane");
+    expect(() => buildPaneLayoutFromLegacy([])).toThrow(
+      new Error("Pane layout requires at least one pane"),
+    );
   });
 
   it("single pane returns a leaf", () => {
@@ -237,9 +239,14 @@ describe("replacePaneIdInLayout", () => {
         { kind: "leaf", paneId: "target" },
       ],
     };
-    const result = replacePaneIdInLayout(layout, "target", "replaced");
-    expect(collectPaneIds(result)).toContain("replaced");
-    expect(collectPaneIds(result)).not.toContain("target");
+    expect(replacePaneIdInLayout(layout, "target", "replaced")).toEqual({
+      kind: "split",
+      axis: "vertical",
+      children: [
+        { kind: "leaf", paneId: "a" },
+        { kind: "leaf", paneId: "replaced", slotId: "target" },
+      ],
+    });
   });
 });
 
@@ -253,10 +260,14 @@ describe("swapPaneIdsInLayout", () => {
         { kind: "leaf", paneId: "b" },
       ],
     };
-    const result = swapPaneIdsInLayout(layout, "a", "b");
-    const ids = collectPaneIds(result);
-    expect(ids[0]).toBe("b");
-    expect(ids[1]).toBe("a");
+    expect(swapPaneIdsInLayout(layout, "a", "b")).toEqual({
+      kind: "split",
+      axis: "vertical",
+      children: [
+        { kind: "leaf", paneId: "b" },
+        { kind: "leaf", paneId: "a" },
+      ],
+    });
   });
 
   it("moves each pane slot with its pane", () => {
@@ -366,8 +377,14 @@ describe("removePaneFromLayout", () => {
         { kind: "leaf", paneId: "c" },
       ],
     };
-    const result = removePaneFromLayout(layout, "b");
-    expect(collectPaneIds(result!)).toEqual(["a", "c"]);
+    expect(removePaneFromLayout(layout, "b")).toEqual({
+      kind: "split",
+      axis: "vertical",
+      children: [
+        { kind: "leaf", paneId: "a" },
+        { kind: "leaf", paneId: "c" },
+      ],
+    });
   });
 
   it("does nothing when paneId not found", () => {
@@ -386,9 +403,15 @@ describe("insertPaneInLayout", () => {
         { kind: "leaf", paneId: "b" },
       ],
     };
-    const result = insertPaneInLayout(layout, { path: [], axis: "vertical", index: 1 }, "new");
-    const ids = collectPaneIds(result);
-    expect(ids).toEqual(["a", "new", "b"]);
+    expect(insertPaneInLayout(layout, { path: [], axis: "vertical", index: 1 }, "new")).toEqual({
+      kind: "split",
+      axis: "vertical",
+      children: [
+        { kind: "leaf", paneId: "a" },
+        { kind: "leaf", paneId: "new" },
+        { kind: "leaf", paneId: "b" },
+      ],
+    });
   });
 
   it("wraps in new axis when inserting horizontally into a vertical split", () => {
@@ -400,8 +423,21 @@ describe("insertPaneInLayout", () => {
         { kind: "leaf", paneId: "b" },
       ],
     };
-    const result = insertPaneInLayout(layout, { path: [], axis: "horizontal", index: 0 }, "new");
-    expect(result).toMatchObject({ kind: "split", axis: "horizontal" });
+    expect(insertPaneInLayout(layout, { path: [], axis: "horizontal", index: 0 }, "new")).toEqual({
+      kind: "split",
+      axis: "horizontal",
+      children: [
+        { kind: "leaf", paneId: "new" },
+        {
+          kind: "split",
+          axis: "vertical",
+          children: [
+            { kind: "leaf", paneId: "a" },
+            { kind: "leaf", paneId: "b" },
+          ],
+        },
+      ],
+    });
   });
 });
 
@@ -417,8 +453,11 @@ describe("adjustInsertTargetForRemoval", () => {
       ],
     };
     const target = { path: [], axis: "vertical" as const, index: 2 };
-    const adjusted = adjustInsertTargetForRemoval(layout, "a", target);
-    expect(adjusted.index).toBe(1);
+    expect(adjustInsertTargetForRemoval(layout, "a", target)).toEqual({
+      path: [],
+      axis: "vertical",
+      index: 1,
+    });
   });
 
   it("does not adjust when removed pane is after target", () => {
@@ -432,8 +471,11 @@ describe("adjustInsertTargetForRemoval", () => {
       ],
     };
     const target = { path: [], axis: "vertical" as const, index: 1 };
-    const adjusted = adjustInsertTargetForRemoval(layout, "c", target);
-    expect(adjusted.index).toBe(1);
+    expect(adjustInsertTargetForRemoval(layout, "c", target)).toEqual({
+      path: [],
+      axis: "vertical",
+      index: 1,
+    });
   });
 
   it("returns target unchanged if paneId not found", () => {
@@ -487,23 +529,43 @@ describe("findPanePath", () => {
     expect(findPanePath({ kind: "leaf", paneId: "a" }, "missing")).toBeNull();
   });
 
-  it("returns correct path for nested pane", () => {
-    const layout: PaneLayout = {
-      kind: "split",
-      axis: "vertical",
-      children: [
-        { kind: "leaf", paneId: "a" },
-        {
-          kind: "split",
-          axis: "horizontal",
-          children: [
-            { kind: "leaf", paneId: "b" },
-            { kind: "leaf", paneId: "c" },
-          ],
-        },
-      ],
-    };
-    expect(findPanePath(layout, "c")).toEqual([1, 1]);
-    expect(findPanePath(layout, "a")).toEqual([0]);
+  describe("returns correct path for nested pane", () => {
+    it("nested pane c", () => {
+      const layout: PaneLayout = {
+        kind: "split",
+        axis: "vertical",
+        children: [
+          { kind: "leaf", paneId: "a" },
+          {
+            kind: "split",
+            axis: "horizontal",
+            children: [
+              { kind: "leaf", paneId: "b" },
+              { kind: "leaf", paneId: "c" },
+            ],
+          },
+        ],
+      };
+      expect(findPanePath(layout, "c")).toEqual([1, 1]);
+    });
+
+    it("first pane a", () => {
+      const layout: PaneLayout = {
+        kind: "split",
+        axis: "vertical",
+        children: [
+          { kind: "leaf", paneId: "a" },
+          {
+            kind: "split",
+            axis: "horizontal",
+            children: [
+              { kind: "leaf", paneId: "b" },
+              { kind: "leaf", paneId: "c" },
+            ],
+          },
+        ],
+      };
+      expect(findPanePath(layout, "a")).toEqual([0]);
+    });
   });
 });

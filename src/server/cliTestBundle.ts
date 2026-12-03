@@ -50,10 +50,16 @@ export async function buildSyntheticCliEntry(
       {
         name: "synthetic-headless-services",
         setup(builder) {
+          // Children may redirect the import-probe marker at runtime so
+          // concurrent cases keep independent markers; the bundled path
+          // remains the fallback for callers that set no override.
+          const importProbeBase = compositionImportProbe
+            ? `(process.env.PORACODE_TEST_CLI_IMPORT_PROBE || ${JSON.stringify(compositionImportProbe)})`
+            : "";
           if (compositionImportProbe) {
             builder.onLoad({ filter: /[\\/]db[\\/]connection\.ts$/ }, (args) => ({
               contents:
-                `import {writeFileSync as recordCliDatabaseImport} from 'node:fs'; recordCliDatabaseImport(${JSON.stringify(compositionImportProbe + ".database")}, 'loaded');\n` +
+                `import {writeFileSync as recordCliDatabaseImport} from 'node:fs'; recordCliDatabaseImport(${importProbeBase} + ".database", 'loaded');\n` +
                 readFileSync(args.path, "utf8"),
               loader: "ts",
               resolveDir: dirname(args.path),
@@ -70,12 +76,12 @@ export async function buildSyntheticCliEntry(
           builder.onLoad({ filter: new RegExp(".*"), namespace: "synthetic" }, (args) => {
             const contents = args.path.endsWith("createHeadlessRemoteHost")
               ? (compositionImportProbe
-                  ? `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(compositionImportProbe)}, 'loaded'); globalThis.__cliFixture.onImport?.();\n`
+                  ? `import {writeFileSync} from 'node:fs'; writeFileSync(${importProbeBase}, 'loaded'); globalThis.__cliFixture.onImport?.();\n`
                   : "") +
                 "export const createHeadlessRemoteHost = (options) => globalThis.__cliFixture.create(options);"
               : args.path.endsWith("runtimePersistenceRuntime")
                 ? (compositionImportProbe
-                    ? `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(compositionImportProbe + ".persistence")}, 'loaded'); globalThis.__cliFixture.onPersistenceImport?.();\n`
+                    ? `import {writeFileSync} from 'node:fs'; writeFileSync(${importProbeBase} + ".persistence", 'loaded'); globalThis.__cliFixture.onPersistenceImport?.();\n`
                     : "") + "export const getRuntimePersistenceSample = () => null;"
                 : args.path.endsWith("nodePerformanceDiagnostics")
                   ? "export const startNodePerformanceDiagnostics = () => ({stop: () => globalThis.__cliFixture.stopDiagnostics()});"

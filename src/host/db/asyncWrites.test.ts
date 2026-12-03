@@ -1,6 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { channel } from "node:diagnostics_channel";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BroadcastChannel, type Worker } from "node:worker_threads";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -11,20 +14,23 @@ import {
   closeAsyncDatabaseWrites,
   enableAsyncDatabaseWrites,
   getAsyncDatabaseWrites,
+  releaseAsyncDatabaseWritesSync,
 } from "./asyncWrites";
 import { closeDatabase, getProfileDataGeneration, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { addRuntimeItemCommitListener } from "./runtimeItemCommitListeners";
 import { dbGetThreadRuntimeItem, dbReadThreadRuntimeItems } from "./runtimeItems";
 import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads";
 import { isPersistedInlineImageStub } from "./runtimeInlineImages";
-import { testThread } from "./runtimeItems.testFixtures";
+import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
 import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
-import { RuntimeWriteQueue } from "./runtimeWriteQueue";
 import type { RuntimeEvent } from "@/shared/contracts";
-import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import {
   applyAdmittedRuntimePayloadBatch,
   applyRuntimeEvents,
@@ -45,8 +51,62 @@ let artifactsDir: string;
 let writeWorkerPath: string;
 let tempDbDir: string;
 let dbPath: string;
+let template: ClosedDatabaseTemplate;
+let failedStartupWorker: Worker | undefined;
+
+// Allow for a cold worker thread and native SQLite initialization under suite load.
+// The 15s test budget still leaves time for commits and assertions after startup.
+const WRITE_WORKER_STARTUP_TIMEOUT_MS = 5_000;
+const WRITE_WORKER_EXIT_TIMEOUT_MS = 5_000;
+const WRITE_GATE_TIMEOUT_MS = 5_000;
+
+async function startWriteWorker(workerPath = writeWorkerPath): Promise<Worker> {
+  const startup: { worker?: Worker } = {};
+  const workers = channel("worker_threads");
+  const captureWorker = (event: unknown) => {
+    startup.worker = (event as { worker: Worker }).worker;
+  };
+  // Node publishes the new worker synchronously during enablement.
+  workers.subscribe(captureWorker);
+  try {
+    enableAsyncDatabaseWrites(dbPath, workerPath);
+  } finally {
+    workers.unsubscribe(captureWorker);
+  }
+  try {
+    // The public getter returns null during startup and after an early worker exit.
+    await vi.waitUntil(() => getAsyncDatabaseWrites() !== null, {
+      timeout: WRITE_WORKER_STARTUP_TIMEOUT_MS,
+    });
+  } catch (error) {
+    // No writes have been posted. A startup stall may also prevent a close receipt.
+    failedStartupWorker = startup.worker;
+    releaseAsyncDatabaseWritesSync();
+    throw new Error(
+      `Database write worker did not become ready within ${WRITE_WORKER_STARTUP_TIMEOUT_MS}ms.`,
+      { cause: error },
+    );
+  }
+  if (!startup.worker) throw new Error("Database write worker was not observed during startup.");
+  return startup.worker;
+}
+
+async function observeWriteGate(worker: Worker, control: BroadcastChannel): Promise<Int32Array> {
+  const exited = new AbortController();
+  const onExit = (code: number) => exited.abort(new Error(`Write worker exited (${code}).`));
+  worker.once("exit", onExit);
+  try {
+    const signal = AbortSignal.any([AbortSignal.timeout(WRITE_GATE_TIMEOUT_MS), exited.signal]);
+    const [message] = (await once(control, "message", { signal })) as [MessageEvent<unknown>];
+    if (!(message.data instanceof SharedArrayBuffer)) throw new Error("Missing worker write gate.");
+    return new Int32Array(message.data);
+  } finally {
+    worker.off("exit", onExit);
+  }
+}
 
 beforeAll(async () => {
+  template = createClosedDatabaseTemplate(nativeBindingEnv);
   mkdirSync(resolvePath("tmp"), { recursive: true });
   artifactsDir = mkdtempSync(resolvePath("tmp/async-database-write-worker-"));
   writeWorkerPath = join(artifactsDir, "databaseWriteWorker.cjs");
@@ -83,7 +143,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   tempDbDir = mkdtempSync(resolvePath("tmp/async-write-db-"));
-  dbPath = join(tempDbDir, "state.sqlite");
+  dbPath = template.copyInto(tempDbDir);
   initDatabase(dbPath);
   attachRuntimePersistenceDurableGapFromCurrentConnection();
   dbUpsertProject(
@@ -103,17 +163,30 @@ afterEach(async () => {
   await closeAsyncDatabaseWrites();
   closeDatabase();
   resetRuntimePersistenceForTests();
+  const worker = failedStartupWorker;
+  failedStartupWorker = undefined;
+  if (worker) {
+    // Synchronous release requests termination; Node clears threadId when the worker exits.
+    await vi.waitFor(
+      () => {
+        if (worker.threadId !== -1) {
+          throw new Error(`Database write worker has not exited; retained ${tempDbDir}`);
+        }
+      },
+      { timeout: WRITE_WORKER_EXIT_TIMEOUT_MS },
+    );
+  }
   rmSync(tempDbDir, { recursive: true, force: true });
 });
 
 afterAll(() => {
+  template.cleanup();
   rmSync(artifactsDir, { recursive: true, force: true });
 });
 
 describe("AsyncDatabaseWrites worker offload", () => {
   it("commits multi-thread runtime batches, usage ledger updates, and fence flushes on the dedicated worker thread", async () => {
-    enableAsyncDatabaseWrites(dbPath, writeWorkerPath);
-    await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());
+    await startWriteWorker();
 
     const committedPayloads: Array<{ threadId: string; itemIds: ReadonlySet<string> | "all" }> = [];
     const unsubCommit = addRuntimeItemCommitListener((threadId, itemIds) => {
@@ -194,8 +267,7 @@ describe("AsyncDatabaseWrites worker offload", () => {
   });
 
   it("externalizes inline images while preserving admitted payload origins across worker commits", async () => {
-    enableAsyncDatabaseWrites(dbPath, writeWorkerPath);
-    await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());
+    await startWriteWorker();
 
     const diagram = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80">${'<rect width="10" height="10" />'.repeat(400)}</svg>`;
     const payload = { command: "echo hi", diagram };
@@ -246,12 +318,36 @@ describe("AsyncDatabaseWrites worker offload", () => {
     });
   });
 
-  it("never double-commits content.delta when async flush, fence flush, and close overlap", async () => {
-    enableAsyncDatabaseWrites(dbPath, writeWorkerPath);
-    await vi.waitFor(() => expect(getAsyncDatabaseWrites()).not.toBeNull());
+  it("joins an in-flight worker write on async close and persists its delta exactly once", async () => {
+    const gatedWorkerPath = join(artifactsDir, "gatedDatabaseWriteWorker.cjs");
+    // Observe and pause the first write ahead of the actual worker's SQLite listener.
+    // The test channel carries the gate separately from the database worker protocol.
+    writeFileSync(
+      gatedWorkerPath,
+      `
+const { BroadcastChannel, parentPort } = require("node:worker_threads");
+const control = new BroadcastChannel(${JSON.stringify(gatedWorkerPath)});
+control.unref();
+function holdFirstWrite({ kind }) {
+  if (kind !== "write-batches" && kind !== "write-single") return;
+  parentPort.off("message", holdFirstWrite);
+  const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  control.postMessage(gate.buffer);
+  control.close();
+  // 0 is waiting, 1 is test release, and 2 is worker deadline.
+  if (Atomics.wait(gate, 0, 0, ${WRITE_GATE_TIMEOUT_MS}) === "timed-out") {
+    Atomics.compareExchange(gate, 0, 0, 2);
+  }
+}
+parentPort.on("message", holdFirstWrite);
+require(${JSON.stringify(writeWorkerPath)});
+`,
+    );
 
-    expect(
-      applyRuntimeEvents("thread-1", [
+    const control = new BroadcastChannel(gatedWorkerPath);
+    try {
+      const worker = await startWriteWorker(gatedWorkerPath);
+      const admission = applyRuntimeEvents("thread-1", [
         {
           type: "item.started",
           threadId: "thread-1",
@@ -265,244 +361,59 @@ describe("AsyncDatabaseWrites worker offload", () => {
           stream: "assistant_text",
           delta: "EXACT_ONCE",
         },
-      ]).kind,
-    ).toBe("accepted");
+      ]);
+      expect(admission).toMatchObject({ kind: "accepted", acceptedEvents: 2 });
+      if (admission.kind !== "accepted") throw new Error("Expected an accepted runtime prefix.");
+      const gate = await observeWriteGate(worker, control);
 
-    // Overlap scheduled worker flush, an explicit async prefix commit (turn-end path),
-    // a read fence flush, and worker close/shutdown drain!
-    const [, fenceOutcome] = await Promise.all([
-      commitRuntimeThreadPrefixAsync("thread-1"),
-      (async () => {
-        const fence = beginRuntimeFence("thread-1");
+      const fence = beginRuntimeFence("thread-1");
+      const prefix = commitRuntimeThreadPrefixAsync("thread-1");
+      const flushed = flushRuntimeFence(fence);
+      const persistence = Promise.allSettled([prefix, flushed]);
+      const postToWorker = vi.spyOn(worker, "postMessage");
+      // Join the posted worker job here. The synchronous SQLite close drains the queue later.
+      const closed = closeAsyncDatabaseWrites();
+      try {
+        expect(
+          await Promise.race([
+            closed.then(() => "closed"),
+            prefix.then(() => "prefix committed"),
+            flushed.then(() => "fence flushed"),
+            new Promise<string>((resolve) => setImmediate(resolve, "pending")),
+          ]),
+        ).toBe("pending");
+        expect(postToWorker).not.toHaveBeenCalledWith(expect.objectContaining({ kind: "close" }));
+        expect(dbReadThreadRuntimeItems("thread-1")).toEqual([]);
+      } finally {
+        postToWorker.mockRestore();
+        Atomics.compareExchange(gate, 0, 0, 1);
+        Atomics.notify(gate, 0);
         try {
-          return await flushRuntimeFence(fence);
+          await closed;
+          await persistence;
         } finally {
           releaseRuntimeFence(fence);
         }
-      })(),
-    ]);
-    expect(fenceOutcome.kind).toBe("committed");
+      }
 
-    await closeAsyncDatabaseWrites();
+      expect(Atomics.load(gate, 0)).toBe(1);
+      expect(worker.threadId).toBe(-1);
+      expect(await prefix).toBe(admission.persistSeq);
+      expect(await flushed).toMatchObject({
+        kind: "committed",
+        persistSeq: admission.persistSeq,
+        pendingEvents: 0,
+      });
+    } finally {
+      control.close();
+    }
+
     closeDatabase();
 
     initDatabase(dbPath);
     const items = dbReadThreadRuntimeItems("thread-1");
     expect(items).toHaveLength(1);
     expect(items[0]?.streams.assistant_text).toBe("EXACT_ONCE");
-  });
-
-  it("holds per-thread in-flight reservations across rolled-back batch fallbacks so fences never double-write", async () => {
-    const singleWrites: Array<{ threadId: string; delta: string }> = [];
-    const queue = new RuntimeWriteQueue(() => {});
-
-    queue.enqueue("t1", [
-      { type: "content.delta", threadId: "t1", itemId: "i1", stream: "assistant_text", delta: "A" },
-    ]);
-    queue.enqueue("t2", [
-      { type: "content.delta", threadId: "t2", itemId: "i2", stream: "assistant_text", delta: "B" },
-    ]);
-
-    const t1Gate = Promise.withResolvers<void>();
-    let fencePromise: Promise<unknown> | null = null;
-
-    const batchPromise = queue.flushBudgetedAsync(
-      { maxThreads: 4, maxBytes: 1024 * 1024, maxMs: 50 },
-      {
-        atomicBatchWriterAsync: async () => ({
-          kind: "rolled-back",
-          error: new Error("simulated batch rollback"),
-        }),
-        writeAsync: async (threadId, events) => {
-          if (threadId === "t1") {
-            // While `t1`'s fallback write is suspended, start a fence chunk flush on `t2`!
-            // `t2` MUST still be reserved by the rolled-back batch until `t2`'s own fallback runs.
-            fencePromise = queue.flushThreadThroughAsync(
-              "t2",
-              Number.MAX_SAFE_INTEGER,
-              async (id, evs) => {
-                singleWrites.push({
-                  threadId: id,
-                  delta: (evs[0] as { delta: string }).delta,
-                });
-              },
-            );
-            await t1Gate.promise;
-          }
-          singleWrites.push({
-            threadId,
-            delta: (events[0] as { delta: string }).delta,
-          });
-        },
-      },
-    );
-
-    // Give the rolled-back batch a microtask turn to enter `t1`'s fallback write.
-    await vi.waitFor(() => expect(fencePromise).not.toBeNull());
-    t1Gate.resolve();
-
-    await Promise.all([batchPromise, fencePromise ?? Promise.resolve()]);
-
-    expect(singleWrites).toEqual([
-      { threadId: "t1", delta: "A" },
-      { threadId: "t2", delta: "B" },
-    ]);
-  });
-
-  it.each([{ maxPendingEventsPerThread: 3 }, { maxPendingEventsGlobal: 3 }])(
-    "keeps in-flight occupancy charged until COMMIT with bounds %j",
-    async (bounds) => {
-      const gate = Promise.withResolvers<void>();
-      const queue = new RuntimeWriteQueue(() => {}, bounds);
-
-      expect(
-        queue.enqueue("t1", [
-          {
-            type: "content.delta",
-            threadId: "t1",
-            itemId: "i1",
-            stream: "assistant_text",
-            delta: "1",
-          },
-          {
-            type: "content.delta",
-            threadId: "t1",
-            itemId: "i1",
-            stream: "assistant_text",
-            delta: "2",
-          },
-          {
-            type: "content.delta",
-            threadId: "t1",
-            itemId: "i1",
-            stream: "assistant_text",
-            delta: "3",
-          },
-        ]).kind,
-      ).toBe("accepted");
-
-      const flushPromise = queue.flushBudgetedAsync(
-        { maxThreads: 4, maxBytes: 1024 * 1024, maxMs: 50 },
-        {
-          atomicBatchWriterAsync: async () => ({ kind: "committed" }),
-          writeAsync: () => gate.promise,
-        },
-      );
-
-      expect(
-        queue.reserveAdmission("t1", { eventCount: 2, eventBytes: 2, maxEventBytes: 1 }).kind,
-      ).toBe("blocked");
-      const burst = queue.enqueue("t1", [
-        {
-          type: "content.delta",
-          threadId: "t1",
-          itemId: "i1",
-          stream: "assistant_text",
-          delta: "4",
-        },
-        {
-          type: "content.delta",
-          threadId: "t1",
-          itemId: "i1",
-          stream: "assistant_text",
-          delta: "5",
-        },
-      ]);
-      expect(burst.kind).toBe("refused");
-      expect(burst.refusedEvents).toBe(2);
-
-      gate.reject(Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }));
-      expect((await flushPromise).failure).not.toBeNull();
-      expect(queue.pendingEvents("t1")).toBe(3);
-      queue.flushThreadThrough("t1", Number.MAX_SAFE_INTEGER);
-      expect(
-        queue.reserveAdmission("t1", { eventCount: 2, eventBytes: 2, maxEventBytes: 1 }).kind,
-      ).toBe("granted");
-    },
-  );
-
-  it("preserves an already-granted lease through worker rollback and competing admission", async () => {
-    const event: RuntimeEvent = {
-      type: "content.delta",
-      threadId: "t1",
-      itemId: "i1",
-      stream: "assistant_text",
-      delta: "x",
-    };
-    const queue = new RuntimeWriteQueue(() => {}, { maxPendingEventsPerThread: 3 });
-    queue.enqueue("t1", [event]);
-    const bytes = estimateRuntimeEventBytes(event);
-    const grant = queue.reserveAdmission("t1", {
-      eventCount: 2,
-      eventBytes: bytes * 2,
-      maxEventBytes: bytes,
-    });
-    if (grant.kind !== "granted") throw new Error("expected grant");
-    const gate = Promise.withResolvers<void>();
-    const flush = queue.flushBudgetedAsync(
-      { maxThreads: 4, maxBytes: 1024 * 1024, maxMs: 50 },
-      {
-        writeAsync: () => gate.promise,
-        atomicBatchWriterAsync: async () => ({ kind: "committed" }),
-      },
-    );
-    expect(queue.enqueue("t1", [event]).kind).toBe("refused");
-    gate.reject(Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }));
-    expect((await flush).failure).not.toBeNull();
-    expect(queue.enqueueReserved("t1", grant.reservation.id, [event, event])).toMatchObject({
-      kind: "accepted",
-      acceptedEvents: 2,
-      refusedEvents: 0,
-    });
-    expect(queue.pendingEvents("t1")).toBe(3);
-  });
-
-  it("serializes prefix and read-fence waiters resuming behind the same worker chunk", async () => {
-    const first = Promise.withResolvers<void>();
-    const tail = Promise.withResolvers<void>();
-    const writes: string[] = [];
-    const controller = new RuntimePersistenceController({
-      write: () => {},
-      flushIntervalMs: 60_000,
-      resolveAsyncWriters: () => ({
-        atomicBatchWriterAsync: async () => ({ kind: "committed" }),
-        writeAsync: async (_id, events) => {
-          writes.push(
-            events.map((event) => (event.type === "content.delta" ? event.delta : "")).join(""),
-          );
-          await (writes.length === 1 ? first.promise : tail.promise);
-        },
-      }),
-    });
-    const event = (delta: string): RuntimeEvent => ({
-      type: "content.delta",
-      threadId: "t1",
-      itemId: "i1",
-      stream: "assistant_text",
-      delta,
-    });
-    try {
-      controller.admit("t1", [event("FIRST")]);
-      const initial = controller.commitThreadPrefixAsync("t1");
-      controller.admit("t1", [event("TAIL")]);
-      const prefix = controller.commitThreadPrefixAsync("t1");
-      const fence = controller.beginFence("t1");
-      const reading = controller.flushFence(fence);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      first.resolve();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(writes).toEqual(["FIRST", "TAIL"]);
-      tail.resolve();
-      const results = await Promise.all([initial, prefix, reading]);
-      controller.releaseFence(fence);
-      expect(results[2]).toMatchObject({ kind: "committed" });
-      expect(writes).toEqual(["FIRST", "TAIL"]);
-      expect(controller.pendingStats().events).toBe(0);
-    } finally {
-      first.resolve();
-      tail.resolve();
-      controller.stopTimers();
-    }
   });
 
   it("joins worker custody before acknowledging a gap and discards only the unposted remainder", async () => {
@@ -552,39 +463,6 @@ describe("AsyncDatabaseWrites worker offload", () => {
       expect(result).toMatchObject({ outcome: "applied", supersededAcceptedEvents: 1 });
       expect(dbReadThreadRuntimeItems("thread-1")[0]?.streams.assistant_text).toBe("COMMITTED");
       expect(controller.pendingStats().events).toBe(0);
-    } finally {
-      gate.resolve();
-      controller.stopTimers();
-    }
-  });
-
-  it("revalidates truncate contamination after joining a worker write", async () => {
-    const gate = Promise.withResolvers<void>();
-    const truncate = vi.fn<() => void>();
-    const controller = new RuntimePersistenceController({
-      write: () => {},
-      flushIntervalMs: 60_000,
-      bounds: { maxSingleEventBytes: 512 },
-      resolveAsyncWriters: () => ({
-        atomicBatchWriterAsync: async () => ({ kind: "committed" }),
-        writeAsync: () => gate.promise,
-      }),
-    });
-    const event = (delta: string): RuntimeEvent => ({
-      type: "content.delta",
-      threadId: "t1",
-      itemId: "i1",
-      stream: "assistant_text",
-      delta,
-    });
-    try {
-      controller.admit("t1", [event("posted")]);
-      const truncating = controller.runThreadMutation("t1", "truncate", truncate);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(controller.admit("t1", [event("x".repeat(1024))]).kind).toBe("refused");
-      gate.resolve();
-      await expect(truncating).rejects.toMatchObject({ reason: "oversize" });
-      expect(truncate).not.toHaveBeenCalled();
     } finally {
       gate.resolve();
       controller.stopTimers();

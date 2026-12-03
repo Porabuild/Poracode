@@ -1,4 +1,3 @@
-import { beforeEach, vi } from "vitest";
 import type {
   AgentCapability,
   ProjectLocation,
@@ -13,26 +12,22 @@ import type {
   StructuredSessionListener,
 } from "@/supervisor/agents/base";
 import { SubagentRunManager } from "./SubagentRunManager";
+import type { SubagentAttemptEnvironment } from "./SubagentAttemptRunner";
 import type { SubagentRunHost } from "./types";
-const resolveAgentProjectLocation = vi.hoisted(() =>
-  vi.fn<
-    (
-      location: ProjectLocation,
-      executionEnvironment?: ThreadConfig["executionEnvironment"],
-    ) => Promise<ProjectLocation>
-  >(async (location: ProjectLocation) => location),
-);
-
-vi.mock("@/supervisor/agents/base", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/supervisor/agents/base")>()),
-  resolveAgentProjectLocation,
-  primeProjectShellEnv: async () => undefined,
-}));
 
 export const PARENT = "parent";
 export const PROJECT: ProjectLocation = { kind: "posix", path: "/tmp/project" };
 
 export const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+export function makeTestAttemptEnvironment(
+  resolveLocation?: SubagentAttemptEnvironment["resolveAgentProjectLocation"],
+): SubagentAttemptEnvironment {
+  return {
+    resolveAgentProjectLocation: resolveLocation ?? (async (location) => location),
+    primeProjectShellEnv: async () => undefined,
+  };
+}
 
 export class FakeHandle implements StructuredSessionHandle {
   openThread?: NonNullable<StructuredSessionHandle["openThread"]>;
@@ -44,13 +39,17 @@ export class FakeHandle implements StructuredSessionHandle {
   startTurns: Array<{ prompt: string; config: ThreadConfig }> = [];
   resolvedRequests: Array<{ requestId: string | number; response: unknown }> = [];
 
-  constructor(private readonly interruptError?: string) {}
+  constructor(
+    private readonly interruptError?: string,
+    private readonly onTurnStarted?: () => void,
+  ) {}
 
   setListener(listener: StructuredSessionListener): void {
     this.listener = listener;
   }
   async startTurn(prompt: string, config: ThreadConfig): Promise<void> {
     this.startTurns.push({ prompt, config });
+    this.onTurnStarted?.();
   }
   async interruptTurn(): Promise<void> {
     this.interrupted = true;
@@ -91,6 +90,7 @@ interface Harness {
   mcpTargets: string[];
   mcpLocations: ProjectLocation[];
   releaseCreate: () => void;
+  waitForTurn: (handleIndex: number, count: number) => Promise<FakeHandle>;
 }
 
 export function makeHarness(options?: {
@@ -111,8 +111,38 @@ export function makeHarness(options?: {
     open?: (handle: FakeHandle, sessionRef: SessionRef | undefined) => Promise<string>;
   };
   admission?: import("@/supervisor/runtime/hostResourceAdmission").HostResourceAdmission;
+  environment?: SubagentAttemptEnvironment;
 }): Harness {
   const handles: FakeHandle[] = [];
+  const turnWaiters = new Set<() => void>();
+  const waitForTurn = (handleIndex: number, count: number): Promise<FakeHandle> =>
+    new Promise((resolve, reject) => {
+      const check = () => {
+        const handle = handles[handleIndex];
+        if (!handle || handle.startTurns.length < count) return;
+        clearTimeout(timeout);
+        turnWaiters.delete(check);
+        if (handle.startTurns.length !== count) {
+          reject(
+            new Error(
+              `Handle ${handleIndex} has ${handle.startTurns.length} turns; expected ${count}`,
+            ),
+          );
+        } else {
+          resolve(handle);
+        }
+      };
+      const timeout = setTimeout(() => {
+        turnWaiters.delete(check);
+        reject(
+          new Error(
+            `Timed out waiting for handle ${handleIndex} turn ${count}; recorded counts: ${handles.map((handle) => handle.startTurns.length).join(", ") || "none"}`,
+          ),
+        );
+      }, 2_000);
+      turnWaiters.add(check);
+      check();
+    });
   const inputs: CreateStructuredSessionInput[] = [];
   const appended: Array<{ threadId: string; event: RuntimeEvent }> = [];
   const mcpTargets: string[] = [];
@@ -153,7 +183,9 @@ export function makeHarness(options?: {
         createFailures -= 1;
         throw new Error("session launch failed");
       }
-      const handle = new FakeHandle(options?.interruptError);
+      const handle = new FakeHandle(options?.interruptError, () => {
+        for (const check of turnWaiters) check();
+      });
       if (options?.resume) {
         const resume = options.resume;
         handle.openThread = (_config, sessionRef) =>
@@ -209,13 +241,17 @@ export function makeHarness(options?: {
     adapters: new Map([["codex" as never, adapter]]),
     ...(hasStatusCapabilities ? { getStatusCapabilities: () => statusCapabilities } : {}),
     ...(options?.admission ? { admission: options.admission } : {}),
+    environment: options?.environment ?? makeTestAttemptEnvironment(),
     host,
   });
-  return { manager, handles, inputs, appended, mcpTargets, mcpLocations, releaseCreate };
+  return {
+    manager,
+    handles,
+    inputs,
+    appended,
+    mcpTargets,
+    mcpLocations,
+    releaseCreate,
+    waitForTurn,
+  };
 }
-
-beforeEach(() => {
-  resolveAgentProjectLocation.mockImplementation(async (location) => location);
-});
-
-export { resolveAgentProjectLocation };

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { dbSearchConversations } from "@/host/db/conversationSearch";
 vi.mock("@/host/db/conversationSearch", () => ({
   dbSearchConversations: vi.fn<
@@ -61,17 +61,8 @@ import {
 } from "./toolRegistry";
 
 import { mergeManagedSharedSettings } from "../../sharedSettingsFile";
-import { dbGetState } from "../../db";
 import { readPersistedExperiments } from "../../remote/experimentOwnership";
 import { persistedGroupExperiment } from "@/shared/test/threadGroups";
-
-vi.mock("../../db", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../db")>()),
-  dbGetState: vi.fn<(key: string) => string | null>(() => null),
-}));
-beforeEach(() => {
-  vi.mocked(dbGetState).mockReturnValue(null);
-});
 
 type SC = AppControlsSupervisorCaller;
 
@@ -133,6 +124,9 @@ function makeThread(overrides: Partial<Thread>): Thread {
   } as Thread;
 }
 
+// Shape-only match for the host-generated ISO stamps (updatedAt/doneAt/archivedAt).
+const generatedTimestamp = expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+
 function context(
   options: {
     tasks?: ScheduledTask[];
@@ -168,6 +162,8 @@ function context(
     plugins?: LoadedPlugin[];
     authenticatedUrls?: string[];
     skillScan?: SkillScanResult;
+    /** Raw persisted experiment-store bytes the real parser reads; absent/null = empty store. */
+    persistedExperimentState?: string | null;
   } = {},
 ) {
   const tasks = options.tasks ?? [];
@@ -455,7 +451,9 @@ function context(
     getThread: (id) => threads.find((entry) => entry.id === id) ?? null,
     getThreads: () => threads,
     isExperimentGroup: (id) =>
-      readPersistedExperiments().some((experiment) => experiment.id === id),
+      readPersistedExperiments(() => options.persistedExperimentState ?? null).some(
+        (experiment) => experiment.id === id,
+      ),
     getProjects: () => options.projects ?? [],
     getProject: (id) => options.projects?.find((project) => project.id === id) ?? null,
     getProjectNotes: (id) => options.projectNotes?.[id] ?? null,
@@ -960,24 +958,29 @@ describe("Poracode app control tools — threads", () => {
   it("update_thread dispatches the matching remote thread commands", async () => {
     const threads = [makeThread({ id: "a" })];
     const { ctx, emitRemoteThreadCommand, updatedRows } = context({ threads });
-    const result = (await dispatchTool(
-      "update_thread",
-      { threadId: "a", rename: "Renamed", done: true, archived: true },
-      ctx,
-    )) as { applied: string[] };
-    expect(result.applied).toEqual(["rename", "done", "archived"]);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({
-      kind: "rename",
-      threadId: "a",
-      title: "Renamed",
-    });
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({
-      kind: "set-done",
-      threadId: "a",
-      done: true,
-    });
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "archive", threadId: "a" });
-    expect(updatedRows.at(-1)).toMatchObject({ archived: true, archivedAt: expect.any(String) });
+    await expect(
+      dispatchTool(
+        "update_thread",
+        { threadId: "a", rename: "Renamed", done: true, archived: true },
+        ctx,
+      ),
+    ).resolves.toEqual({ threadId: "a", applied: ["rename", "done", "archived"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "rename", threadId: "a", title: "Renamed" }],
+      [{ kind: "set-done", threadId: "a", done: true }],
+      [{ kind: "archive", threadId: "a" }],
+    ]);
+    expect(updatedRows).toStrictEqual([
+      makeThread({
+        id: "a",
+        title: "Renamed",
+        done: true,
+        doneAt: generatedTimestamp,
+        archived: true,
+        archivedAt: generatedTimestamp,
+        updatedAt: generatedTimestamp,
+      }),
+    ]);
   });
 
   it("send_to_thread interrupts first when requested then sends", async () => {
@@ -1043,7 +1046,11 @@ describe("Poracode app control tools — threads", () => {
 
     await expect(
       dispatchTool("send_to_thread", { threadId: "a", message: "hi" }, ctx),
-    ).rejects.toThrow(/create_thread/);
+    ).rejects.toThrow(
+      new Error(
+        "Thread a has no live or resumable session, so it cannot receive a message. Use create_thread to start a new thread instead.",
+      ),
+    );
     expect(supervisor.startThread).not.toHaveBeenCalled();
   });
 
@@ -1053,54 +1060,67 @@ describe("Poracode app control tools — threads", () => {
       threads,
       rendererConnected: false,
     });
-    const result = (await dispatchTool(
-      "update_thread",
-      { threadId: "a", rename: "New", done: true, acknowledge: true },
-      ctx,
-    )) as { applied: string[]; note?: string };
-
-    expect(result.applied).toEqual(["rename", "done", "acknowledge"]);
+    await expect(
+      dispatchTool(
+        "update_thread",
+        { threadId: "a", rename: "New", done: true, acknowledge: true },
+        ctx,
+      ),
+    ).resolves.toStrictEqual({
+      threadId: "a",
+      applied: ["rename", "done", "acknowledge"],
+    });
     // The async mirror answer cannot be observed before returning, so no
-    // delivery claim is made either way.
-    expect(result.note).toBeUndefined();
+    // delivery claim is made either way (the strict shape above has no note).
     // Commands are still emitted (attempted) after the authoritative commit.
-    expect(emitRemoteThreadCommand).toHaveBeenCalled();
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "rename", threadId: "a", title: "New" }],
+      [{ kind: "set-done", threadId: "a", done: true }],
+      [{ kind: "acknowledge", threadId: "a" }],
+    ]);
     expect(updateThreadRow).toHaveBeenCalledWith("a", expect.any(Function));
     // done is a host-owned lifecycle effect: it does not wait for a renderer.
     expect(supervisor.closeThread).toHaveBeenCalledWith({ threadId: "a" });
-    const row = updatedRows.at(-1)!;
-    expect(row.title).toBe("New");
-    expect(row.done).toBe(true);
     // acknowledge cleared the finished marker (finished → idle).
-    expect(row.status).toBe("idle");
+    expect(updatedRows).toStrictEqual([
+      makeThread({
+        id: "a",
+        title: "New",
+        status: "idle",
+        done: true,
+        doneAt: generatedTimestamp,
+      }),
+    ]);
   });
 
   it("update_thread persists the DB row even when a renderer is connected", async () => {
     const threads = [makeThread({ id: "a" })];
-    const { ctx, updateThreadRow, updatedRows } = context({ threads, rendererConnected: true });
-    const result = (await dispatchTool("update_thread", { threadId: "a", rename: "New" }, ctx)) as {
-      applied: string[];
-      note?: string;
-    };
-    expect(result.applied).toEqual(["rename"]);
-    expect(result.note).toBeUndefined();
-    expect(updateThreadRow).toHaveBeenCalledWith("a", expect.any(Function));
-    expect(updatedRows.at(-1)).toMatchObject({
-      title: "New",
-      updatedAt: "2026-01-01T00:00:00.000Z",
+    const { ctx, emitRemoteThreadCommand, updateThreadRow, updatedRows } = context({
+      threads,
+      rendererConnected: true,
     });
+    await expect(
+      dispatchTool("update_thread", { threadId: "a", rename: "New" }, ctx),
+    ).resolves.toEqual({ threadId: "a", applied: ["rename"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "rename", threadId: "a", title: "New" }],
+    ]);
+    expect(updateThreadRow).toHaveBeenCalledWith("a", expect.any(Function));
+    expect(updatedRows).toStrictEqual([makeThread({ id: "a", title: "New" })]);
   });
 
   it.each([{ ungroup: true }, { ungroupAll: true }, { group: "other-group" }])(
     "update_thread rejects experiment membership changes before any other mutation: %j",
     async (change) => {
-      vi.mocked(dbGetState).mockReturnValue(persistedGroupExperiment());
       const threads = [
         makeThread({ id: "a", groupId: "experiment-1", groupName: "Experiment" }),
         makeThread({ id: "b", groupId: "experiment-1", groupName: "Experiment" }),
       ];
       const before = structuredClone(threads);
-      const { ctx, emitRemoteThreadCommand, updateThreadRow } = context({ threads });
+      const { ctx, emitRemoteThreadCommand, updateThreadRow } = context({
+        threads,
+        persistedExperimentState: persistedGroupExperiment(),
+      });
       await expect(
         dispatchTool(
           "update_thread",
@@ -1115,9 +1135,9 @@ describe("Poracode app control tools — threads", () => {
   );
 
   it("update_thread rejects moving an ordinary thread into an experiment before rename", async () => {
-    vi.mocked(dbGetState).mockReturnValue(persistedGroupExperiment());
     const { ctx, emitRemoteThreadCommand, updateThreadRow } = context({
       threads: [makeThread({ id: "ordinary", groupId: "normal" })],
+      persistedExperimentState: persistedGroupExperiment(),
     });
     await expect(
       dispatchTool(
@@ -1131,8 +1151,9 @@ describe("Poracode app control tools — threads", () => {
   });
 
   it("update_thread fails closed when persisted experiment ownership is unreadable", async () => {
-    vi.mocked(dbGetState).mockReturnValue("invalid JSON");
-    const { ctx, emitRemoteThreadCommand, updateThreadRow } = context();
+    const { ctx, emitRemoteThreadCommand, updateThreadRow } = context({
+      persistedExperimentState: "invalid JSON",
+    });
     await expect(
       dispatchTool(
         "update_thread",
@@ -1148,17 +1169,24 @@ describe("Poracode app control tools — threads", () => {
     const { ctx, updatedRows, emitRemoteThreadCommand } = context({
       threads: [makeThread({ id: "a", groupId: "g1" }), makeThread({ id: "b", groupId: "g1" })],
     });
-    await dispatchTool(
-      "update_thread",
-      { threadId: "a", rename: "Changed", ungroup: true, starred: true },
-      ctx,
-    );
-    expect(updatedRows.find((row) => row.id === "a")).toMatchObject({
-      title: "Changed",
-      starred: true,
-    });
-    expect(updatedRows.every((row) => row.groupId === undefined)).toBe(true);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledTimes(4);
+    await expect(
+      dispatchTool(
+        "update_thread",
+        { threadId: "a", rename: "Changed", ungroup: true, starred: true },
+        ctx,
+      ),
+    ).resolves.toEqual({ threadId: "a", applied: ["rename", "ungroup", "starred"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "rename", threadId: "a", title: "Changed" }],
+      [{ kind: "set-group", threadId: "a" }],
+      [{ kind: "set-group", threadId: "b" }],
+      [{ kind: "set-starred", threadId: "a", starred: true }],
+    ]);
+    // Sibling rows commit before the target row (threadMetadata.ts order).
+    expect(updatedRows).toStrictEqual([
+      makeThread({ id: "b" }),
+      makeThread({ id: "a", title: "Changed", starred: true }),
+    ]);
   });
 
   it("update_thread clears group fields on fresh rows without losing runtime updates", async () => {
@@ -1182,25 +1210,34 @@ describe("Poracode app control tools — threads", () => {
       expect(written).toHaveLength(2);
       return true;
     });
-    await dispatchTool(
-      "update_thread",
-      { threadId: "a", rename: "Requested title", ungroup: true, starred: true },
-      ctx,
-    );
-    expect(written).toHaveLength(2);
-    expect(
-      written.every(
-        (row) =>
-          row.status === "working" &&
-          row.updatedAt === "2026-09-20T00:00:00.000Z" &&
-          row.groupId === undefined,
+    await expect(
+      dispatchTool(
+        "update_thread",
+        { threadId: "a", rename: "Requested title", ungroup: true, starred: true },
+        ctx,
       ),
-    ).toBe(true);
-    expect(written.find((row) => row.id === "a")).toMatchObject({
-      title: "Requested title",
-      starred: true,
-    });
-    expect(written.find((row) => row.id === "b")?.title).toBe("Runtime title");
+    ).resolves.toEqual({ threadId: "a", applied: ["rename", "ungroup", "starred"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "rename", threadId: "a", title: "Requested title" }],
+      [{ kind: "set-group", threadId: "a" }],
+      [{ kind: "set-group", threadId: "b" }],
+      [{ kind: "set-starred", threadId: "a", starred: true }],
+    ]);
+    expect(written).toStrictEqual([
+      makeThread({
+        id: "b",
+        title: "Runtime title",
+        status: "working",
+        updatedAt: "2026-09-20T00:00:00.000Z",
+      }),
+      makeThread({
+        id: "a",
+        title: "Requested title",
+        status: "working",
+        updatedAt: "2026-09-20T00:00:00.000Z",
+        starred: true,
+      }),
+    ]);
   });
 
   it("update_thread ungroups a thread and dissolves a leftover pair", async () => {
@@ -1209,15 +1246,15 @@ describe("Poracode app control tools — threads", () => {
       makeThread({ id: "b", groupId: "g1", groupName: "Research" }),
     ];
     const { ctx, emitRemoteThreadCommand, updateThreadRow, updatedRows } = context({ threads });
-    const result = (await dispatchTool("update_thread", { threadId: "a", ungroup: true }, ctx)) as {
-      applied: string[];
-    };
-    expect(result.applied).toEqual(["ungroup"]);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "set-group", threadId: "a" });
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "set-group", threadId: "b" });
+    await expect(
+      dispatchTool("update_thread", { threadId: "a", ungroup: true }, ctx),
+    ).resolves.toEqual({ threadId: "a", applied: ["ungroup"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "set-group", threadId: "a" }],
+      [{ kind: "set-group", threadId: "b" }],
+    ]);
     expect(updateThreadRow).toHaveBeenCalledWith("b", expect.any(Function));
-    expect(updatedRows.some((row) => row.id === "a" && row.groupId === undefined)).toBe(true);
-    expect(updatedRows.some((row) => row.id === "b" && row.groupId === undefined)).toBe(true);
+    expect(updatedRows).toStrictEqual([makeThread({ id: "b" }), makeThread({ id: "a" })]);
   });
 
   it("update_thread ungroupAll clears every member of the sidebar group", async () => {
@@ -1227,23 +1264,21 @@ describe("Poracode app control tools — threads", () => {
       makeThread({ id: "c", groupId: "g1", groupName: "Research" }),
     ];
     const { ctx, emitRemoteThreadCommand, updateThreadRow, updatedRows } = context({ threads });
-    const result = (await dispatchTool(
-      "update_thread",
-      { threadId: "a", ungroupAll: true },
-      ctx,
-    )) as { applied: string[] };
-    expect(result.applied).toEqual(["ungroupAll"]);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "set-group", threadId: "a" });
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "set-group", threadId: "b" });
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "set-group", threadId: "c" });
+    await expect(
+      dispatchTool("update_thread", { threadId: "a", ungroupAll: true }, ctx),
+    ).resolves.toEqual({ threadId: "a", applied: ["ungroupAll"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "set-group", threadId: "a" }],
+      [{ kind: "set-group", threadId: "b" }],
+      [{ kind: "set-group", threadId: "c" }],
+    ]);
     expect(updateThreadRow).toHaveBeenCalledWith("b", expect.any(Function));
     expect(updateThreadRow).toHaveBeenCalledWith("c", expect.any(Function));
-    expect(
-      updatedRows
-        .filter((row) => row.groupId === undefined)
-        .map((row) => row.id)
-        .sort(),
-    ).toEqual(["a", "b", "c"]);
+    expect(updatedRows).toStrictEqual([
+      makeThread({ id: "b" }),
+      makeThread({ id: "c" }),
+      makeThread({ id: "a" }),
+    ]);
   });
 
   it("update_thread ungroup of one member in a larger group leaves siblings grouped", async () => {
@@ -1252,13 +1287,13 @@ describe("Poracode app control tools — threads", () => {
       makeThread({ id: "b", groupId: "g1", groupName: "Research" }),
       makeThread({ id: "c", groupId: "g1", groupName: "Research" }),
     ];
-    const { ctx, emitRemoteThreadCommand, updateThreadRow } = context({ threads });
-    await dispatchTool("update_thread", { threadId: "a", ungroup: true }, ctx);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({ kind: "set-group", threadId: "a" });
-    expect(emitRemoteThreadCommand).not.toHaveBeenCalledWith({ kind: "set-group", threadId: "b" });
-    expect(emitRemoteThreadCommand).not.toHaveBeenCalledWith({ kind: "set-group", threadId: "c" });
-    expect(updateThreadRow).toHaveBeenCalledWith("a", expect.any(Function));
-    expect(updateThreadRow).not.toHaveBeenCalledWith("b", expect.any(Function));
+    const { ctx, emitRemoteThreadCommand, updateThreadRow, updatedRows } = context({ threads });
+    await expect(
+      dispatchTool("update_thread", { threadId: "a", ungroup: true }, ctx),
+    ).resolves.toEqual({ threadId: "a", applied: ["ungroup"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([[{ kind: "set-group", threadId: "a" }]]);
+    expect(updateThreadRow.mock.calls).toEqual([["a", expect.any(Function)]]);
+    expect(updatedRows).toStrictEqual([makeThread({ id: "a" })]);
   });
 
   it("update_thread validates workspace and group state before emitting commands", async () => {
@@ -1298,18 +1333,20 @@ describe("Poracode app control tools — threads", () => {
         ],
       },
     });
-    const result = (await dispatchTool(
-      "update_thread",
-      { threadId: "a", workspaceId: "Work" },
-      ctx,
-    )) as { applied: string[] };
-    expect(result.applied).toEqual(["workspace"]);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({
-      kind: "set-workspace",
-      threadId: "a",
-      workspaceId: "ws-work",
-    });
-    expect(updatedRows.at(-1)).toMatchObject({ workspaceId: "ws-work" });
+    await expect(
+      dispatchTool("update_thread", { threadId: "a", workspaceId: "Work" }, ctx),
+    ).resolves.toEqual({ threadId: "a", applied: ["workspace"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "set-workspace", threadId: "a", workspaceId: "ws-work" }],
+    ]);
+    expect(updatedRows).toStrictEqual([
+      makeThread({
+        id: "a",
+        projectId: HOME_PROJECT_ID,
+        workspaceId: "ws-work",
+        updatedAt: generatedTimestamp,
+      }),
+    ]);
   });
 
   it("update_thread rejects combining group with ungroup", async () => {
@@ -1323,18 +1360,15 @@ describe("Poracode app control tools — threads", () => {
   it("update_thread unfiles a Home thread when workspaceId is null", async () => {
     const threads = [makeThread({ id: "a", projectId: HOME_PROJECT_ID, workspaceId: "ws-work" })];
     const { ctx, emitRemoteThreadCommand, updatedRows } = context({ threads });
-    const result = (await dispatchTool(
-      "update_thread",
-      { threadId: "a", workspaceId: null },
-      ctx,
-    )) as { applied: string[] };
-    expect(result.applied).toEqual(["workspace"]);
-    expect(emitRemoteThreadCommand).toHaveBeenCalledWith({
-      kind: "set-workspace",
-      threadId: "a",
-      workspaceId: null,
-    });
-    expect(updatedRows.at(-1)?.workspaceId).toBeUndefined();
+    await expect(
+      dispatchTool("update_thread", { threadId: "a", workspaceId: null }, ctx),
+    ).resolves.toEqual({ threadId: "a", applied: ["workspace"] });
+    expect(emitRemoteThreadCommand.mock.calls).toEqual([
+      [{ kind: "set-workspace", threadId: "a", workspaceId: null }],
+    ]);
+    expect(updatedRows).toStrictEqual([
+      makeThread({ id: "a", projectId: HOME_PROJECT_ID, updatedAt: generatedTimestamp }),
+    ]);
   });
 
   it("update_thread refuses to file a project thread into a workspace", async () => {
@@ -1355,7 +1389,11 @@ describe("Poracode app control tools — threads", () => {
     });
     await expect(
       dispatchTool("update_thread", { threadId: "a", workspaceId: "ws-work" }, ctx),
-    ).rejects.toThrow(/update_project/);
+    ).rejects.toThrow(
+      new Error(
+        "workspaceId on update_thread only applies to Home threads. File a project with update_project instead.",
+      ),
+    );
   });
 
   it("create_thread stamps a Home workspace and rejects workspaceId on real projects", async () => {
@@ -2604,20 +2642,46 @@ describe("Poracode app control tools — files", () => {
   });
 
   it("read_project_file truncates long content and flags it", async () => {
+    const prefix = `${"a".repeat(99_999)}b`;
+    const suffix = "the final page";
     const readFile: ReadProjectFileResult = {
       path: "big.txt",
       status: "ready",
       modifiedAtMs: 0,
-      content: "y".repeat(120_000),
+      content: prefix + suffix,
     };
     const { ctx } = context({ projects, readFile });
-    const result = (await dispatchTool(
+    const result = await dispatchTool(
       "read_project_file",
       { projectId: "p1", path: "big.txt" },
       ctx,
-    )) as { content: string; truncated?: boolean };
-    expect(result.truncated).toBe(true);
-    expect(result.content.length).toBe(100_000);
+    );
+    expect(result).toEqual({
+      projectId: "p1",
+      path: "big.txt",
+      status: "ready",
+      modifiedAtMs: 0,
+      content: prefix,
+      truncated: true,
+      nextOffset: 100_000,
+      note: "Use nextOffset for the next page.",
+    });
+    if (typeof result !== "object" || result === null || !("nextOffset" in result)) {
+      throw new Error("Expected a continuation cursor");
+    }
+    const last = await dispatchTool(
+      "read_project_file",
+      { projectId: "p1", path: "big.txt", offset: result.nextOffset },
+      ctx,
+    );
+    expect(last).toEqual({
+      projectId: "p1",
+      path: "big.txt",
+      status: "ready",
+      modifiedAtMs: 0,
+      offset: 100_000,
+      content: suffix,
+    });
   });
 
   it("read_project_file returns a status note for binary files", async () => {
@@ -3001,7 +3065,9 @@ describe("Poracode app control tools — git", () => {
     const { ctx, supervisor } = context({ projects, threads, worktrees });
     await expect(
       dispatchTool("remove_worktree", { projectId: "p1", worktreePath }, ctx),
-    ).rejects.toThrow(/blk/);
+    ).rejects.toThrow(
+      new Error("Cannot remove this worktree: it is still referenced by open thread(s): blk."),
+    );
     expect(supervisor.gitRemoveWorktree).not.toHaveBeenCalled();
   });
 
@@ -3794,7 +3860,11 @@ describe("Poracode app control tools — mcp servers", () => {
         },
         ctx,
       ),
-    ).rejects.toThrow(/reserved/);
+    ).rejects.toThrow(
+      new Error(
+        'MCP server name "poracode" is reserved by a built-in server. Choose a different name.',
+      ),
+    );
     expect(settingsWrite).not.toHaveBeenCalled();
   });
 

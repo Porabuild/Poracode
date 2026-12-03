@@ -74,13 +74,19 @@ describe("OpenCode Crossagents routing", () => {
     expect(listRuns).toHaveBeenCalledWith("thread-first");
   });
 
-  it.each([undefined, null, "", 42, true, {}, [], "ses_unknown"])(
-    "rejects missing, malformed, or stale native identities: %j",
-    async (sessionId) => {
-      expect((await call({ _meta: { "ai.opencode/sessionID": sessionId } })).isError).toBe(true);
-      expect(listRuns).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    { name: "absent session id: rejected", sessionId: undefined },
+    { name: "rejects a null native session identity", sessionId: null },
+    { name: "empty-string session id: rejected", sessionId: "" },
+    { name: "numeric session id: rejected", sessionId: 42 },
+    { name: "boolean session id: rejected", sessionId: true },
+    { name: "object session id: rejected", sessionId: {} },
+    { name: "empty-array session id: rejected", sessionId: [] },
+    { name: "unregistered session id: rejected", sessionId: "ses_unknown" },
+  ])("$name", async ({ sessionId }) => {
+    expect((await call({ _meta: { "ai.opencode/sessionID": sessionId } })).isError).toBe(true);
+    expect(listRuns).not.toHaveBeenCalled();
+  });
 
   it("does not fall back from an explicit stale identity to another metadata identity", async () => {
     const result = await call({

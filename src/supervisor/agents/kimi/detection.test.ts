@@ -64,9 +64,14 @@ describe("hasKimiOAuthCredential", () => {
     expect(hasKimiOAuthCredential('{"access_token":"tok-123"}')).toBe(true);
   });
 
-  it("rejects missing or malformed token data", () => {
-    expect(hasKimiOAuthCredential("{}")).toBe(false);
-    expect(hasKimiOAuthCredential("not-json")).toBe(false);
+  describe("rejects missing or malformed token data", () => {
+    it('"{}"', () => {
+      expect(hasKimiOAuthCredential("{}")).toBe(false);
+    });
+
+    it('"not-json"', () => {
+      expect(hasKimiOAuthCredential("not-json")).toBe(false);
+    });
   });
 });
 

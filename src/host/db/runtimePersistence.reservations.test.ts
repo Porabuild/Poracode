@@ -1,9 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
@@ -44,12 +48,17 @@ describe.skipIf(!sqliteAvailable)("reserved admission through controller durabil
     if (result.kind !== "granted") throw new Error(`expected grant: ${JSON.stringify(result)}`);
     return result.reservation.id;
   }
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     vi.useFakeTimers();
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     mkdirSync(join(process.cwd(), "tmp"), { recursive: true });
     dir = mkdtempSync(join(process.cwd(), "tmp", "runtime-reservations-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",
@@ -128,10 +137,17 @@ describe.skipIf(!sqliteAvailable)("reserved admission through controller durabil
     expect(c.admitReserved("a", id, events)).toMatchObject({
       kind: "refused",
       reason: "shutdown",
+      scope: "global",
       refusedEvents: 1,
+      refusedBytes: 85,
     });
     expect(c.capacitySnapshot().global).toMatchObject({ reservedEvents: 1, pendingEvents: 0 });
-    expect(c.getContamination("a")).toMatchObject({ reason: "shutdown", refusedEvents: 1 });
+    expect(c.getContamination("a")).toMatchObject({
+      reason: "shutdown",
+      refusedEvents: 1,
+      refusedBytes: 85,
+      supersededEvents: 0,
+    });
     expect(c.releaseAdmissionReservation(id)).toBe(true);
   });
 
@@ -193,8 +209,15 @@ describe.skipIf(!sqliteAvailable)("reserved admission through controller durabil
       kind: "refused",
       reason: "age",
       scope: "global",
+      refusedEvents: 1,
+      refusedBytes: 85,
     });
-    expect(c.getContamination("a")).toMatchObject({ reason: "age", refusedEvents: 1 });
+    expect(c.getContamination("a")).toMatchObject({
+      reason: "age",
+      refusedEvents: 1,
+      refusedBytes: 85,
+      supersededEvents: 0,
+    });
     expect(c.capacitySnapshot().global.reservedEvents).toBe(1);
   });
 
@@ -217,7 +240,13 @@ describe.skipIf(!sqliteAvailable)("reserved admission through controller durabil
     const c = controller({ bounds: { maxPendingEventsPerThread: 1 } });
     const events = [started("a")];
     const id = grant(c, "a", events);
-    expect(c.admit("a", events)).toMatchObject({ kind: "refused", reason: "thread-events" });
+    expect(c.admit("a", events)).toMatchObject({
+      kind: "refused",
+      reason: "thread-events",
+      scope: "thread",
+      refusedEvents: 1,
+      refusedBytes: 181,
+    });
     expect(c.reserveAdmission("a", cost(events))).toEqual({
       kind: "blocked",
       reason: "thread-events",
@@ -225,9 +254,23 @@ describe.skipIf(!sqliteAvailable)("reserved admission through controller durabil
     expect(c.admitReserved("a", id, events)).toMatchObject({
       kind: "refused",
       reason: "thread-events",
+      scope: "thread",
+      refusedEvents: 1,
+      refusedBytes: 85,
+    });
+    expect(c.getContamination("a")).toMatchObject({
+      reason: "thread-events",
+      refusedEvents: 1,
+      refusedBytes: 181,
+      supersededEvents: 0,
     });
     const other = [started("b")];
-    expect(c.admitReserved("b", grant(c, "b", other), other)).toMatchObject({ kind: "accepted" });
+    expect(c.admitReserved("b", grant(c, "b", other), other)).toMatchObject({
+      kind: "accepted",
+      acceptedEvents: 1,
+      refusedEvents: 0,
+      refusedBytes: 0,
+    });
     expect(c.capacitySnapshot(["a", "b"]).global).toMatchObject({
       reservedEvents: 1,
       pendingEvents: 1,

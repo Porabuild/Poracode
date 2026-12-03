@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import {
   assertRequiredDatabaseSchema,
@@ -25,6 +25,42 @@ import {
 } from "./threadWorkspaceGrants";
 
 let directory: string;
+let pristineDirectory: string;
+let pristinePath: string;
+let pristineReady = false;
+
+// One real schema-53 fixture per file; each case copies the closed database
+// into its own isolated directory before applying migrations 54 and 55.
+beforeAll(() => {
+  const previousNativeBindingEnv = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  try {
+    if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+    mkdirSync("tmp", { recursive: true });
+    pristineDirectory = mkdtempSync(join("tmp", "workspace-grant-pristine-"));
+    pristinePath = join(pristineDirectory, "state.sqlite");
+    // journal_mode stays "delete" on this path, so closing checkpoints the file.
+    createSchema53PayloadOriginDatabase(pristinePath).close();
+    // The per-test copy carries only state.sqlite, so the closed fixture must
+    // have checkpointed every committed byte into it.
+    const leftovers = readdirSync(pristineDirectory).filter((name) => name !== "state.sqlite");
+    if (leftovers.length > 0) {
+      throw new Error(`workspace grant fixture left side files: ${leftovers.join(", ")}`);
+    }
+    pristineReady = true;
+  } finally {
+    if (previousNativeBindingEnv === undefined) {
+      delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    } else {
+      process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousNativeBindingEnv;
+    }
+    if (!pristineReady && pristineDirectory) {
+      rmSync(pristineDirectory, { recursive: true, force: true });
+    }
+  }
+});
+afterAll(() => {
+  if (pristineDirectory) rmSync(pristineDirectory, { recursive: true, force: true });
+});
 beforeEach(() => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   mkdirSync("tmp", { recursive: true });
@@ -35,9 +71,15 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true });
   delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
 });
+
+// Actual historical prefix, never latest schema with new columns removed.
 function schema54() {
   const path = join(directory, "state.sqlite");
-  const sqlite = createSchema53PayloadOriginDatabase(path);
+  copyFileSync(pristinePath, path, constants.COPYFILE_EXCL);
+  const sqlite = new Database(path, {
+    ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+  });
+  sqlite.pragma("foreign_keys = ON");
   DATABASE_MIGRATIONS.find(({ version }) => version === 54)!.migrate(sqlite);
   sqlite.prepare("UPDATE app_state SET value = '54' WHERE key = 'schema_version'").run();
   return { sqlite, path };

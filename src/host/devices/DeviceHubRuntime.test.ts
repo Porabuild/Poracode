@@ -277,6 +277,60 @@ describe("owned Expo Hub generation", () => {
     expect(f.child.kill).not.toHaveBeenCalled();
   });
 
+  it("surfaces a spawn failure, removes its temp root and frees the device for retry", async () => {
+    const runtime = runtimeFixture();
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      throw new Error("fixture spawn EACCES");
+    });
+    await expect(runtime.acquire(new AbortController().signal, "android", target)).rejects.toThrow(
+      "fixture spawn EACCES",
+    );
+    expect(vi.mocked(rm)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(rm)).toHaveBeenCalledWith(expect.stringMatching(/poracode-device-hub-/u), {
+      recursive: true,
+      force: true,
+    });
+    vi.mocked(spawn).mockReturnValueOnce(childFixture().child as unknown as ChildProcess);
+    const next = await runtime.acquire(new AbortController().signal, "android", target);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    await next.release();
+  });
+
+  it.each(["exit", "error"] as const)(
+    "retires a child that reports %s before readiness without signalling the corpse",
+    async (failure) => {
+      const runtime = runtimeFixture();
+      const f = childFixture(false);
+      vi.mocked(spawn).mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          if (failure === "exit") {
+            f.child.exitCode = 1;
+            f.child.emit("exit", 1, null);
+            f.child.emit("close", 1, null);
+          } else {
+            f.child.connected = false;
+            f.child.emit("error", new Error("fixture spawn ENOENT"));
+            f.child.emit("close", null, null);
+          }
+        });
+        return f.child as unknown as ChildProcess;
+      });
+      await expect(
+        runtime.acquire(new AbortController().signal, "android", target),
+      ).rejects.toMatchObject({ code: "device_preview_unavailable", status: 503 });
+      expect(f.child.send).not.toHaveBeenCalled();
+      expect(f.child.kill).not.toHaveBeenCalled();
+      expect(vi.mocked(rm)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(rm)).toHaveBeenCalledWith(expect.stringMatching(/poracode-device-hub-/u), {
+        recursive: true,
+        force: true,
+      });
+      vi.mocked(spawn).mockReturnValueOnce(childFixture().child as unknown as ChildProcess);
+      const next = await runtime.acquire(new AbortController().signal, "android", target);
+      await next.release();
+    },
+  );
+
   it("refuses an unqualified artifact without spawning and bounds startup output", async () => {
     const runtime = runtimeFixture();
     vi.mocked(readDeviceHubArtifact).mockResolvedValueOnce(null);

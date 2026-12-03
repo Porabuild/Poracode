@@ -10,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
 import { hostServiceCapabilities } from "@/shared/hostControlProtocol";
@@ -200,7 +200,7 @@ describe("macOS user services", () => {
     ]);
     expect(f.calls.flatMap((c) => c.args)).not.toContain("-k");
   });
-  it.each(["arguments", "program", "onDemand", "session"])(
+  it.each(["label", "arguments", "program", "onDemand", "session"])(
     "refuses a mismatched loaded %s before shutdown or native effects",
     async (key) => {
       const f = fixture();
@@ -331,5 +331,43 @@ describe("macOS user services", () => {
     ).toThrow("lost lock");
     expect(run).toHaveBeenCalledTimes(1);
     expect(run.mock.calls[0]?.[0]).toBe("/usr/bin/osascript");
+  });
+  it("refuses removal while the loaded job's process has not retired", async () => {
+    const f = fixture();
+    await f.execute("install");
+    const r = readServiceRegistration(f.prefix)!;
+    const run = vi.fn<MacosServiceRun>(() =>
+      JSON.stringify({
+        version: 1,
+        job: {
+          label: r.registrationId,
+          program: "/usr/bin/env",
+          arguments: macosServiceArguments(r, f.home),
+          pid: 12345,
+          lastExitStatus: 0,
+          onDemand: true,
+          session: "Aqua",
+        },
+      }),
+    );
+    const assertHeld = vi.fn<() => void>();
+    expect(() => mutateMacosService("remove", r, f.home, { assertHeld }, run)).toThrow(
+      "has not retired",
+    );
+    expect(assertHeld).not.toHaveBeenCalled();
+    expect(run.mock.calls.map(([executable]) => executable)).toEqual(["/usr/bin/osascript"]);
+  });
+  it("escapes XML-special characters in paths inside the launchd definition", async () => {
+    const f = fixture();
+    const profile = join(dirname(f.prefix), "pro&file");
+    mkdirSync(profile, { recursive: true });
+    await expect(
+      runServerService(profile, parseServiceCliOptions(["install", "--prefix", f.prefix]), f.deps),
+    ).resolves.toMatchObject({ state: "installed" });
+    const registration = readServiceRegistration(f.prefix)!;
+    expect(registration.profileNamespace).toBe(profile);
+    const text = readFileSync(registration.definition.locator, "utf8");
+    expect(text).toContain(`PORACODE_BASE_DIR=${profile.replaceAll("&", "&amp;")}`);
+    expect(text).not.toContain(`PORACODE_BASE_DIR=${profile}`);
   });
 });

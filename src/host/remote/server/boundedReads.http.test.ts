@@ -1,11 +1,15 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, constants, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { basename, join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { REMOTE_HTTP_ROUTES } from "@/shared/remote/contract";
 import { closeDatabase, initDatabase } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import type { LegacyBulkReadAdmission } from "./legacyBulkReadAdmission";
@@ -26,6 +30,26 @@ import {
 
 const servers: RemoteAccessServer[] = [];
 const tempDirs: string[] = [];
+let template: ClosedDatabaseTemplate | undefined;
+let seededTemplate: ClosedDatabaseTemplate | undefined;
+
+afterAll(() => {
+  const candidates = [template, seededTemplate];
+  template = undefined;
+  seededTemplate = undefined;
+  const failures: unknown[] = [];
+  for (const candidate of candidates) {
+    try {
+      candidate?.cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "database template cleanup failed");
+  }
+});
 
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.dispose()));
@@ -98,6 +122,78 @@ function seedHistory(threadId: string): void {
   }
 }
 
+function seedOverCapHost(): void {
+  // The icon is part of the legacy `SELECT *` projection the snapshot
+  // materializes; it alone pushes the catalog reservation over the cap.
+  dbUpsertProject(
+    {
+      id: "project-1",
+      name: "Project 1",
+      icon: "i".repeat(68 * 1024 * 1024),
+      location: { kind: "posix", path: "/tmp/project-1" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    0,
+  );
+  dbUpsertThread(threadFixture(0), 0);
+  const sqlite = getSqlite();
+  const insertTurn = sqlite.prepare(
+    `INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  for (let index = 0; index < 35; index += 1) {
+    insertTurn.run(
+      "thread-0000",
+      index,
+      `${index}-${"x".repeat(1024 * 1024)}`,
+      `${index}-${"y".repeat(1024 * 1024)}`,
+      null,
+    );
+  }
+}
+
+/**
+ * Seeded variant of the migrated template: the over-cap host is seeded once,
+ * checkpointed closed, and each case copies the file instead of re-seeding.
+ */
+function createSeededDatabaseTemplate(
+  base: ClosedDatabaseTemplate,
+  seed: () => void,
+  bindingEnv?: string,
+): ClosedDatabaseTemplate {
+  const directory = mkdtempSync(join(tmpdir(), "poracode-db-template-"));
+  const envName = "PORACODE_BETTER_SQLITE3_NATIVE_BINDING";
+  const previousBinding = process.env[envName];
+  try {
+    if (bindingEnv) process.env[envName] = bindingEnv;
+    const seededPath = base.copyInto(directory);
+    try {
+      initDatabase(seededPath, { schemaMode: "validate" });
+      seed();
+    } finally {
+      // closeDatabase() checkpoints the WAL before close; the binding env is
+      // restored by the outer finally even when that close throws.
+      closeDatabase();
+    }
+    return {
+      copyInto(targetDirectory: string): string {
+        const target = join(targetDirectory, basename(seededPath));
+        copyFileSync(seededPath, target, constants.COPYFILE_EXCL);
+        return target;
+      },
+      cleanup(): void {
+        rmSync(directory, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    rmSync(directory, { recursive: true, force: true });
+    throw error;
+  } finally {
+    if (previousBinding === undefined) delete process.env[envName];
+    else process.env[envName] = previousBinding;
+  }
+}
+
 function createServer(overrides: Partial<RemoteAccessServerOptions> = {}): RemoteAccessServer {
   const server = new RemoteAccessServer({
     truncateThreadRuntime: () => {},
@@ -114,14 +210,15 @@ function createServer(overrides: Partial<RemoteAccessServerOptions> = {}): Remot
   return server;
 }
 
-async function startWithSession(
-  seed: () => void,
+async function startWithDatabase(
+  database: ClosedDatabaseTemplate,
+  seed?: () => void,
 ): Promise<{ info: RemoteAccessServerInfo; token: string; server: RemoteAccessServer }> {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   const dir = mkdtempSync(join(tmpdir(), "poracode-bounded-http-"));
   tempDirs.push(dir);
-  initDatabase(join(dir, "state.sqlite"));
-  seed();
+  initDatabase(database.copyInto(dir), { schemaMode: "validate" });
+  seed?.();
   const server = createServer();
   const info = await server.start();
   const credential = new URLSearchParams(new URL(info.pairingUrl).hash.slice(1)).get("token");
@@ -139,6 +236,23 @@ async function startWithSession(
   expect(response.status).toBe(200);
   const { accessToken } = (await response.json()) as { accessToken: string };
   return { info, token: accessToken, server };
+}
+
+async function startWithSession(
+  seed: () => void,
+): Promise<{ info: RemoteAccessServerInfo; token: string; server: RemoteAccessServer }> {
+  template ??= createClosedDatabaseTemplate(nativeBindingEnv);
+  return startWithDatabase(template, seed);
+}
+
+async function startWithSeededSession(): Promise<{
+  info: RemoteAccessServerInfo;
+  token: string;
+  server: RemoteAccessServer;
+}> {
+  template ??= createClosedDatabaseTemplate(nativeBindingEnv);
+  seededTemplate ??= createSeededDatabaseTemplate(template, seedOverCapHost, nativeBindingEnv);
+  return startWithDatabase(seededTemplate);
 }
 
 async function getJson(
@@ -384,35 +498,7 @@ describe.skipIf(!sqliteAvailable)("B4 bounded reads over real HTTP", () => {
   });
 
   it("admits the dummy-bound legacy variants and still refuses the over-reservation read", async () => {
-    const { info, token, server } = await startWithSession(() => {
-      // The icon is part of the legacy `SELECT *` projection the snapshot
-      // materializes; it alone pushes the catalog reservation over the cap.
-      dbUpsertProject(
-        {
-          id: "project-1",
-          name: "Project 1",
-          icon: "i".repeat(68 * 1024 * 1024),
-          location: { kind: "posix", path: "/tmp/project-1" },
-          createdAt: "2026-01-01T00:00:00.000Z",
-        },
-        0,
-      );
-      dbUpsertThread(threadFixture(0), 0);
-      const sqlite = getSqlite();
-      const insertTurn = sqlite.prepare(
-        `INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id)
-         VALUES (?, ?, ?, ?, ?)`,
-      );
-      for (let index = 0; index < 35; index += 1) {
-        insertTurn.run(
-          "thread-0000",
-          index,
-          `${index}-${"x".repeat(1024 * 1024)}`,
-          `${index}-${"y".repeat(1024 * 1024)}`,
-          null,
-        );
-      }
-    });
+    const { info, token, server } = await startWithSeededSession();
     const admission = (server as unknown as { legacyBulkReadAdmission: LegacyBulkReadAdmission })
       .legacyBulkReadAdmission;
     const before = admission.usage();
@@ -563,35 +649,9 @@ describe.skipIf(!sqliteAvailable)("B4 bounded reads over real HTTP", () => {
   });
 
   it("returns the legacy handler's 400 for invalid bounds instead of a reservation 503", async () => {
-    const { info, token, server } = await startWithSession(() => {
-      // A genuinely over-cap host: if the bounds were ignored, the reservation
-      // pre-check would answer 503 before the handler could see the bad value.
-      dbUpsertProject(
-        {
-          id: "project-1",
-          name: "Project 1",
-          icon: "i".repeat(68 * 1024 * 1024),
-          location: { kind: "posix", path: "/tmp/project-1" },
-          createdAt: "2026-01-01T00:00:00.000Z",
-        },
-        0,
-      );
-      dbUpsertThread(threadFixture(0), 0);
-      const sqlite = getSqlite();
-      const insertTurn = sqlite.prepare(
-        `INSERT INTO thread_completed_turns (thread_id, idx, started_at, ended_at, anchor_item_id)
-         VALUES (?, ?, ?, ?, ?)`,
-      );
-      for (let index = 0; index < 35; index += 1) {
-        insertTurn.run(
-          "thread-0000",
-          index,
-          `${index}-${"x".repeat(1024 * 1024)}`,
-          `${index}-${"y".repeat(1024 * 1024)}`,
-          null,
-        );
-      }
-    });
+    // A genuinely over-cap host: if the bounds were ignored, the reservation
+    // pre-check would answer 503 before the handler could see the bad value.
+    const { info, token, server } = await startWithSeededSession();
     const admission = (server as unknown as { legacyBulkReadAdmission: LegacyBulkReadAdmission })
       .legacyBulkReadAdmission;
     const before = admission.usage();

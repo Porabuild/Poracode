@@ -1224,7 +1224,9 @@ describe("ChatScrollControls", () => {
     expect(scrollTop).toBe(800);
   });
 
-  it("keeps sticky while LegendList adjusts its anchor before scrollHeight changes", async () => {
+  it("keeps sticky while LegendList adjusts its anchor before scrollHeight changes", () => {
+    let now = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
     let scrollHeight = 1000;
     let scrollTop = 800;
     const scrollEl = document.createElement("div");
@@ -1266,7 +1268,11 @@ describe("ChatScrollControls", () => {
     act(() => controlsRef.current?.onContentHeightChange());
     expect(scrollTop).toBe(500);
 
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    now += 149;
+    act(() => controlsRef.current?.onContentHeightChange());
+    expect(scrollTop).toBe(500);
+
+    now += 1;
     act(() => controlsRef.current?.onContentHeightChange());
     expect(scrollTop).toBe(1200);
   });

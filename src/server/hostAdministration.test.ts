@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { HostControlServer } from "@/backend/ownership/HostControlServer";
@@ -50,6 +50,11 @@ import { McpOAuthService } from "@/supervisor/mcp/McpOAuthService";
 import { PluginRegistry } from "@/supervisor/plugins/PluginRegistry";
 import { initDatabase, closeDatabase } from "@/host/db/connection";
 import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
+import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
+import {
   dbGetProject,
   dbGetProjects,
   dbUpdateProject,
@@ -68,6 +73,20 @@ afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();
   vi.restoreAllMocks();
 });
+
+let migratedTemplate: ClosedDatabaseTemplate | undefined;
+afterAll(() => {
+  migratedTemplate?.cleanup();
+  migratedTemplate = undefined;
+});
+
+function initMigratedDatabase(dbPath: string): void {
+  migratedTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
+  if (migratedTemplate.copyInto(dirname(dbPath)) !== dbPath) {
+    throw new Error(`Closed database template does not match ${dbPath}.`);
+  }
+  initDatabase(dbPath);
+}
 
 async function fixture(
   admin = true,
@@ -195,7 +214,7 @@ async function fixture(
 describe("CLI authenticated owner administration", () => {
   it("prepares interactive directory runs through generation-pinned admin23 without widening capabilities", async () => {
     const f = await fixture();
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     try {
       f.call.mockImplementation(
         async () =>
@@ -249,7 +268,7 @@ describe("CLI authenticated owner administration", () => {
   });
   it("prepares directory files under exact v21 owner generation without reading/copying bytes or launching a provider", async () => {
     const f = await fixture();
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     const directory = join(f.runtime.paths.baseDir, "file repo");
     mkdirSync(directory);
     const source = join(directory, "source.txt");
@@ -312,7 +331,7 @@ describe("CLI authenticated owner administration", () => {
   });
   it("refuses missing attachment custody before registering a directory or probing a provider", async () => {
     const f = await fixture(true, undefined, undefined, undefined, false);
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     try {
       await expect(
         f.execute({
@@ -334,7 +353,7 @@ describe("CLI authenticated owner administration", () => {
     "refuses directory retargeting during %s before provider selection",
     async (action) => {
       const f = await fixture();
-      initDatabase(f.runtime.paths.dbPath);
+      initMigratedDatabase(f.runtime.paths.dbPath);
       const directory = join(f.runtime.paths.baseDir, "requested-repo");
       const relocated = join(f.runtime.paths.baseDir, "different-repo");
       mkdirSync(directory);
@@ -399,7 +418,7 @@ describe("CLI authenticated owner administration", () => {
   );
   it("owns directory registration and preparation under v20, retaining existing settings and exact generation", async () => {
     const f = await fixture();
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     const directory = join(f.runtime.paths.baseDir, "..", "directory repo");
     mkdirSync(directory);
     const command = { action: "run-directory-options" as const, directory, agentKind: "fixture" };
@@ -498,7 +517,7 @@ describe("CLI authenticated owner administration", () => {
   });
   it("routes exact saved-session preparation through authenticated v19 with owner generation pinning", async () => {
     const f = await fixture();
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     try {
       dbUpsertProject(
         {
@@ -576,7 +595,7 @@ describe("CLI authenticated owner administration", () => {
       readThread: dbGetThread,
       readPage: async (input) => dbGetThreadsPage(input),
     });
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     try {
       dbUpsertProject(
         {
@@ -612,7 +631,7 @@ describe("CLI authenticated owner administration", () => {
             change: { kind: "archive" },
           }),
         }),
-      ).rejects.toThrow(Error);
+      ).rejects.toThrow(new Error("Host owner changed; retry the command explicitly."));
       expect(f.call).not.toHaveBeenCalled();
       expect(dbGetThread("thread")?.archived).toBe(false);
       for (const change of [
@@ -701,7 +720,7 @@ describe("CLI authenticated owner administration", () => {
   });
   it("registers and pages projects through the authenticated owner without provider or credential effects", async () => {
     const f = await fixture();
-    initDatabase(f.runtime.paths.dbPath);
+    initMigratedDatabase(f.runtime.paths.dbPath);
     const changed = vi.spyOn(f.server, "publishCatalogChanged");
     try {
       const directory = join(f.runtime.paths.baseDir, "owned-project");
@@ -1223,7 +1242,19 @@ describe("CLI authenticated owner administration", () => {
     },
   );
 
-  it("refuses unsupported stdio and missing saved IDs before reading or clearing OAuth", async () => {
+  it.each([
+    {
+      serverId: "tools",
+      reason: "unsupported stdio",
+      error:
+        "This saved MCP server uses stdio. OAuth applies only to HTTP or SSE servers; provider accounts are separate.",
+    },
+    {
+      serverId: "absent",
+      reason: "a missing saved ID",
+      error: "Saved MCP server not found. Run mcp list; use its exact ID, not its name.",
+    },
+  ])("refuses $reason before reading or clearing OAuth", async ({ serverId, error }) => {
     const value = await fixture(true, undefined, {
       mcpServers: [
         mcpServerSchema.parse({
@@ -1233,11 +1264,10 @@ describe("CLI authenticated owner administration", () => {
         }),
       ],
     });
-    for (const serverId of ["tools", "absent"])
-      await expect(value.execute({ action: "mcp-auth-status", serverId })).rejects.toThrow(
-        /stdio|not found/iu,
-      );
-    expect(value.call).not.toHaveBeenCalled();
+    await expect(value.execute({ action: "mcp-auth-status", serverId })).rejects.toThrow(
+      new Error(error),
+    );
+    expect(value.call.mock.calls).toEqual([]);
   });
 
   it("refuses credential writes when this owner's persistent credential authority is unavailable", async () => {
@@ -1251,8 +1281,8 @@ describe("CLI authenticated owner administration", () => {
         serverName: "tools",
         accountId: "a41082c9-a0ae-49cd-a9e4-8ee7bce11f3d",
       }),
-    ).rejects.toThrow("activation");
-    expect(value.call).not.toHaveBeenCalled();
+    ).rejects.toThrow(new Error("Credentials require activation."));
+    expect(value.call.mock.calls).toEqual([]);
   });
 
   it("forwards local v8 catalog/inspect/confirmed-stop requests through the authenticated owner without exposing config", async () => {
@@ -1309,7 +1339,7 @@ describe("CLI authenticated owner administration", () => {
         expectedGeneration: randomUUID(),
         payload: hostAdminRequest({ action: "sessions-stop", threadId: thread.id }),
       }),
-    ).rejects.toThrow(Error);
+    ).rejects.toThrow(new Error("Host owner changed; retry the command explicitly."));
     expect(value.call).toHaveBeenCalledTimes(1);
     value.call.mockResolvedValueOnce({ confirmed: false } as never);
     await expect(value.execute({ action: "sessions-stop", threadId: thread.id })).rejects.toThrow(
@@ -1464,7 +1494,7 @@ describe("CLI authenticated owner administration", () => {
         throw new Error("fixture credential persistence unavailable");
       });
       const value = await fixture(true, guard);
-      const sequence = value.authority.snapshot().sequence;
+      const state = value.authority.snapshot();
       const server = mcpServerSchema.parse({
         id: "exact-id",
         name: "fixture-server",
@@ -1478,10 +1508,10 @@ describe("CLI authenticated owner administration", () => {
               ? { action, serverId: server.id, name: server.name }
               : { action, serverId: server.id },
         ),
-      ).rejects.toThrow("persistence unavailable");
+      ).rejects.toThrow(new Error("fixture credential persistence unavailable"));
       expect(guard).toHaveBeenCalledOnce();
-      expect(value.authority.snapshot().sequence).toBe(sequence);
-      expect(value.call).not.toHaveBeenCalled();
+      expect(value.authority.snapshot()).toEqual(state);
+      expect(value.call.mock.calls).toEqual([]);
     },
   );
 
@@ -1640,6 +1670,7 @@ describe("CLI authenticated owner administration", () => {
         transport: { type: "stdio", command: "fixture" },
       });
       const before = readFileSync(value.authority.settingsPath, "utf8");
+      const state = value.authority.snapshot();
       vi.spyOn(value.writes, "editSettingsField").mockResolvedValueOnce(
         status === "overloaded"
           ? { status, authorityId: value.authority.authorityId, sequence: 0, reason: "queue-full" }
@@ -1653,10 +1684,13 @@ describe("CLI authenticated owner administration", () => {
             },
       );
       await expect(value.execute({ action: "mcp-add", server })).rejects.toThrow(
-        `not committed (${status})`,
+        new Error(
+          `MCP definition was not committed (${status}); inspect mcp list before retrying.`,
+        ),
       );
       expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
-      expect(value.call).not.toHaveBeenCalled();
+      expect(value.authority.snapshot()).toEqual(state);
+      expect(value.call.mock.calls).toEqual([]);
     },
   );
 
@@ -1743,14 +1777,18 @@ describe("CLI authenticated owner administration", () => {
       });
       const value = await fixture(true, undefined, { mcpServers: [server] });
       const before = readFileSync(value.authority.settingsPath, "utf8");
+      const state = value.authority.snapshot();
       for (const serverId of ["fixture-server", "missing", " exact-id "])
         await expect(
           value.execute(
             action === "mcp-remove" ? { action, serverId } : { action, serverId, enabled: false },
           ),
-        ).rejects.toThrow("exact ID");
+        ).rejects.toThrow(
+          new Error("Saved MCP server not found. Run mcp list; use its exact ID, not its name."),
+        );
       expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
-      expect(value.call).not.toHaveBeenCalled();
+      expect(value.authority.snapshot()).toEqual(state);
+      expect(value.call.mock.calls).toEqual([]);
     },
   );
 
@@ -1764,15 +1802,21 @@ describe("CLI authenticated owner administration", () => {
       });
       const value = await fixture(false, undefined, { mcpServers: [server] });
       const before = readFileSync(value.authority.settingsPath, "utf8");
+      const state = value.authority.snapshot();
       await expect(
         value.execute(
           action === "mcp-remove"
             ? { action, serverId: "exact-id" }
             : { action, serverId: "exact-id", enabled: false },
         ),
-      ).rejects.toThrow("does not support CLI administration");
+      ).rejects.toThrow(
+        new Error(
+          "This running owner does not support CLI administration. Upgrade it explicitly, then retry; it has been left running.",
+        ),
+      );
       expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
-      expect(value.call).not.toHaveBeenCalled();
+      expect(value.authority.snapshot()).toEqual(state);
+      expect(value.call.mock.calls).toEqual([]);
       value.owner.lease.assertActive();
     },
   );
@@ -1866,6 +1910,7 @@ describe("CLI authenticated owner administration", () => {
       });
       const value = await fixture(true, undefined, { mcpServers: [server] });
       const before = readFileSync(value.authority.settingsPath, "utf8");
+      const state = value.authority.snapshot();
       vi.spyOn(value.writes, "editSettingsField").mockResolvedValueOnce(
         status === "overloaded"
           ? { status, authorityId: value.authority.authorityId, sequence: 0, reason: "queue-full" }
@@ -1879,10 +1924,13 @@ describe("CLI authenticated owner administration", () => {
             },
       );
       await expect(value.execute({ action: "mcp-remove", serverId: "exact-id" })).rejects.toThrow(
-        `not committed (${status})`,
+        new Error(
+          `MCP configuration change was not committed (${status}); inspect mcp list before retrying.`,
+        ),
       );
       expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
-      expect(value.call).not.toHaveBeenCalled();
+      expect(value.authority.snapshot()).toEqual(state);
+      expect(value.call.mock.calls).toEqual([]);
     },
   );
   it("lists the owner's canonical profile definitions without provider detection or config writes", async () => {
@@ -1926,24 +1974,25 @@ describe("CLI authenticated owner administration", () => {
       throw unavailable;
     });
     const value = await fixture(true, guard);
-    const before = value.authority.snapshot().sequence;
+    const state = value.authority.snapshot();
     await expect(
       value.execute({
         action: "providers-check-add",
         profile: { id: "work", driver: "cursor", displayName: "Work" },
         environmentNames: ["CURSOR_API_KEY"],
       }),
-    ).rejects.toThrow(unavailable.message);
+    ).rejects.toThrow(new Error(unavailable.message));
     expect(guard).toHaveBeenCalledOnce();
-    expect(value.authority.snapshot().sequence).toBe(before);
+    expect(value.authority.snapshot()).toEqual(state);
     expect(value.authority.readSettings().agentInstances.work).toBeUndefined();
-    expect(value.call).not.toHaveBeenCalled();
+    expect(value.call.mock.calls).toEqual([]);
   });
 
   it.each(["providers-drivers", "providers-check-add"] as const)(
     "leaves an older owner running on %s refusal",
     async (action) => {
       const value = await fixture(false);
+      const state = value.authority.snapshot();
       await expect(
         value.execute(
           action === "providers-drivers"
@@ -1954,34 +2003,48 @@ describe("CLI authenticated owner administration", () => {
                 environmentNames: ["CURSOR_API_KEY"],
               },
         ),
-      ).rejects.toThrow("does not support CLI administration");
-      expect(value.call).not.toHaveBeenCalled();
+      ).rejects.toThrow(
+        new Error(
+          "This running owner does not support CLI administration. Upgrade it explicitly, then retry; it has been left running.",
+        ),
+      );
+      expect(value.call.mock.calls).toEqual([]);
+      expect(value.authority.snapshot()).toEqual(state);
       expect(value.authority.readSettings().agentInstances.work).toBeUndefined();
       value.owner.lease.assertActive();
     },
   );
 
   it.each([
-    { driver: "codex", displayName: "Work" },
-    { driver: "fixture-unknown", displayName: "Work" },
-    { driver: "cursor", displayName: "Work" },
-  ])(
-    "refuses missing driver config, unsupported driver or unsupported variable names before creation (%j)",
-    async (profile) => {
-      const value = await fixture();
-      const before = value.authority.snapshot().sequence;
-      await expect(
-        value.execute({
-          action: "providers-check-add",
-          profile: { id: "work", ...profile },
-          environmentNames: ["WRONG_KEY"],
-        }),
-      ).rejects.toThrow(Error);
-      expect(value.authority.readSettings().agentInstances.work).toBeUndefined();
-      expect(value.authority.snapshot().sequence).toBe(before);
-      expect(value.call).not.toHaveBeenCalled();
+    {
+      name: "missing driver config",
+      profile: { driver: "codex", displayName: "Work" },
+      error: /"path":\s*\[\s*"homeDir"\s*\]/,
     },
-  );
+    {
+      name: "unsupported driver",
+      profile: { driver: "fixture-unknown", displayName: "Work" },
+      error: new Error("Driver does not support profiles: fixture-unknown"),
+    },
+    {
+      name: "unsupported variable names",
+      profile: { driver: "cursor", displayName: "Work" },
+      error: new Error("cursor profiles only support CURSOR_API_KEY."),
+    },
+  ])("refuses $name before creation", async ({ profile, error }) => {
+    const value = await fixture();
+    const state = value.authority.snapshot();
+    const attempt = value.execute({
+      action: "providers-check-add",
+      profile: { id: "work", ...profile },
+      environmentNames: ["WRONG_KEY"],
+    });
+    await expect(attempt).rejects.toBeInstanceOf(Error);
+    await expect(attempt).rejects.toThrow(error);
+    expect(value.authority.readSettings().agentInstances.work).toBeUndefined();
+    expect(value.authority.snapshot()).toEqual(state);
+    expect(value.call.mock.calls).toEqual([]);
+  });
 
   it("rechecks duplicate IDs instead of reserving or replacing a checked profile", async () => {
     const value = await fixture();
@@ -2025,13 +2088,20 @@ describe("CLI authenticated owner administration", () => {
           config: { format: 2, auth: { kind: "owner-reference", ownerId: "missing" } },
         },
       }),
-    ).rejects.toThrow(Error);
+    ).rejects.toThrow(
+      new Error(
+        'Profile "Dependent" needs account owner "missing". Reassign its account before changing or removing the owner.',
+      ),
+    );
     expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
   });
 
-  it.each(["remove", "disable"] as const)(
-    "rejects final creation if its owner changes after preflight (%s)",
-    async (change) => {
+  it.each([
+    { change: "remove", dependency: "owner" },
+    { change: "disable", dependency: "Owner" },
+  ] as const)(
+    "rejects final creation if its owner changes after preflight ($change)",
+    async ({ change, dependency }) => {
       const value = await fixture();
       await value.writes.editSettingsField("agentInstances", () => ({
         owner: {
@@ -2058,7 +2128,11 @@ describe("CLI authenticated owner administration", () => {
           action: "providers-add",
           profile: { ...profile, environment: { KEY: { value: "synthetic-do-not-save" } } },
         }),
-      ).rejects.toThrow(Error);
+      ).rejects.toThrow(
+        new Error(
+          `Profile "Dependent" needs account owner "${dependency}". Reassign its account before changing or removing the owner.`,
+        ),
+      );
       expect(value.authority.readSettings().agentInstances.dependent).toBeUndefined();
       expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
       expect(value.call).not.toHaveBeenCalled();
@@ -2234,9 +2308,11 @@ describe("CLI authenticated owner administration", () => {
     async (action) => {
       const value = await fixture(false);
       await expect(value.execute({ action })).rejects.toThrow(
-        "does not support CLI administration",
+        new Error(
+          "This running owner does not support CLI administration. Upgrade it explicitly, then retry; it has been left running.",
+        ),
       );
-      expect(value.call).not.toHaveBeenCalled();
+      expect(value.call.mock.calls).toEqual([]);
       value.owner.lease.assertActive();
     },
   );
@@ -2281,8 +2357,12 @@ describe("CLI authenticated owner administration", () => {
     const value = await fixture();
     await expect(
       value.execute({ action: "auth-accounts", agentKind: "fixture", runtime: "other" }),
-    ).rejects.toThrow("cannot target a runtime variant");
-    expect(value.call).not.toHaveBeenCalled();
+    ).rejects.toThrow(
+      new Error(
+        "Account listing cannot target a runtime variant. No other runtime was used. Run auth methods for the selected provider.",
+      ),
+    );
+    expect(value.call.mock.calls).toEqual([]);
   });
 
   it.each([undefined, "Ubuntu"])(
@@ -2432,7 +2512,11 @@ describe("CLI authenticated owner administration", () => {
     const before = readFileSync(value.authority.settingsPath, "utf8");
     await expect(
       value.execute({ action: "providers-remove", instanceId: "owner" }),
-    ).rejects.toThrow(Error);
+    ).rejects.toThrow(
+      new Error(
+        'Profile "Dependent" needs account owner "Owner". Reassign its account before changing or removing the owner.',
+      ),
+    );
     expect(readFileSync(value.authority.settingsPath, "utf8")).toBe(before);
   });
 
@@ -2832,8 +2916,12 @@ describe("CLI authenticated owner administration", () => {
     const value = await fixture(false);
     await expect(
       value.execute({ action: "providers-prepare-configuration", instanceId: "work" }),
-    ).rejects.toThrow("does not support CLI administration");
-    expect(value.call).not.toHaveBeenCalled();
+    ).rejects.toThrow(
+      new Error(
+        "This running owner does not support CLI administration. Upgrade it explicitly, then retry; it has been left running.",
+      ),
+    );
+    expect(value.call.mock.calls).toEqual([]);
     value.owner.lease.assertActive();
   });
 

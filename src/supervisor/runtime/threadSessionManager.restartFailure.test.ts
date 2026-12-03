@@ -22,6 +22,7 @@ vi.mock("node-pty", () => ({
 }));
 
 import { ThreadSessionManager } from "./threadSessionManager";
+import { observeRestartErrors } from "./threadSessionManager.restartTestHelpers";
 
 /**
  * Covers the restart-failure settle path: when a sessionRef restart fails
@@ -146,13 +147,13 @@ function createSession(
 
 describe("ThreadSessionManager restart failure settle", () => {
   it("settles the turn with an error item and errored state when the restart fails", async () => {
-    const events: SupervisorEvent[] = [];
-    const manager = createManager((event) => events.push(event));
+    const restartError = new Error("session provider-session-1 is already in use");
+    const runtime = observeRestartErrors(THREAD_ID, restartError.message);
+    const manager = createManager(runtime.emit);
     const adapter = createAdapter();
     const session = createSession(adapter);
     manager.sessions.set(THREAD_ID, session);
 
-    const restartError = new Error("session provider-session-1 is already in use");
     vi.spyOn(
       (manager as unknown as { spawnPipeline: { restartThread: () => Promise<void> } })
         .spawnPipeline,
@@ -167,37 +168,29 @@ describe("ThreadSessionManager restart failure settle", () => {
       }),
     ).rejects.toThrow(/already in use/);
 
-    const stateEvent = events.find(
+    const stateEvent = runtime.events.find(
       (event) =>
         event.type === "thread-state" &&
+        event.threadId === THREAD_ID &&
         event.status === "error" &&
-        event.errorMessage?.includes("already in use"),
+        event.errorMessage === restartError.message,
     );
     expect(stateEvent).toBeDefined();
 
-    // The router buffers runtime events behind a 16ms flush timer — wait it
-    // out, then prove the visible error ITEM (not just the state's
-    // errorMessage) reached the renderer.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const errorItem = events.find(
-      (event) => event.type === "thread-runtime-event" && event.event.type === "error",
-    );
-    if (errorItem?.type !== "thread-runtime-event" || errorItem.event.type !== "error") {
-      throw new Error("expected a thread-runtime-event carrying an error event");
-    }
-    expect(errorItem.event.message).toContain("already in use");
+    await runtime.waitForExpectedError();
+    manager.flushCanonicalEventsForShutdown();
+    expect(runtime.errors).toHaveLength(1);
   });
 
   it("settles a replacement that reports working before startTurn rejects", async () => {
-    const events: SupervisorEvent[] = [];
-    let manager!: ThreadSessionManager;
     const restartError = new Error("replacement turn failed");
+    const runtime = observeRestartErrors(THREAD_ID, restartError.message);
     const replacement = createStructuredSession(() => undefined, restartError);
     const adapter = createAdapter();
     adapter.createStructuredSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
       async () => replacement,
     );
-    manager = createManager((event) => events.push(event));
+    const manager = createManager(runtime.emit);
     const session = createSession(adapter);
     manager.sessions.set(THREAD_ID, session);
 
@@ -213,23 +206,21 @@ describe("ThreadSessionManager restart failure settle", () => {
     expect(current?.structuredSession).toBe(replacement);
     expect(current).toMatchObject({ status: "error", attention: "error" });
     expect(
-      events.some((event) => event.type === "thread-state" && event.status === "working"),
+      runtime.events.some(
+        (event) =>
+          event.type === "thread-state" &&
+          event.threadId === THREAD_ID &&
+          event.status === "working",
+      ),
     ).toBe(true);
 
-    // The router batches runtime events briefly; wait for its flush so this
-    // proves the user-visible error item was emitted as well as the state.
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const errorItem = events.find(
-      (event) => event.type === "thread-runtime-event" && event.event.type === "error",
-    );
-    if (errorItem?.type !== "thread-runtime-event" || errorItem.event.type !== "error") {
-      throw new Error("expected a thread-runtime-event carrying an error event");
-    }
-    expect(errorItem.event.message).toBe("replacement turn failed");
+    await runtime.waitForExpectedError();
+    manager.flushCanonicalEventsForShutdown();
+    expect(runtime.errors).toHaveLength(1);
   });
 
   it("does not fail a replacement after a newer session becomes current", async () => {
-    const events: SupervisorEvent[] = [];
+    const runtime = observeRestartErrors(THREAD_ID);
     let manager!: ThreadSessionManager;
     const restartError = new Error("stale replacement turn failed");
     const newerSession = createSession(createAdapter(), "instance-newer");
@@ -241,7 +232,7 @@ describe("ThreadSessionManager restart failure settle", () => {
     adapter.createStructuredSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
       async () => replacement,
     );
-    manager = createManager((event) => events.push(event));
+    manager = createManager(runtime.emit);
     const session = createSession(adapter);
     manager.sessions.set(THREAD_ID, session);
 
@@ -255,9 +246,8 @@ describe("ThreadSessionManager restart failure settle", () => {
 
     expect(manager.sessions.get(THREAD_ID)).toBe(newerSession);
     expect(newerSession.status).toBe("idle");
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(
-      events.some((event) => event.type === "thread-runtime-event" && event.event.type === "error"),
-    ).toBe(false);
+    manager.flushCanonicalEventsForShutdown();
+    expect(manager.hasPendingCanonicalEvents()).toBe(false);
+    expect(runtime.allErrors).toEqual([]);
   });
 });

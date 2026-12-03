@@ -66,7 +66,7 @@ it.each(
   ),
 )(
   "wakes $mode/$label waits (compact=$compact) for new and already-pending requests",
-  async ({ mode, compact, output }) => {
+  async ({ mode, compact, label, output }) => {
     const h = await setup(mode === "single" ? 1 : 2, compact);
     const ctx: SubagentToolContext = {
       parentThreadId: PARENT,
@@ -81,8 +81,28 @@ it.each(
     await vi.advanceTimersByTimeAsync(10_000);
     h.handles[0]!.openRequest("permission");
     const result = await waiting;
-    expect(result.content[0]!.text).toContain('"pending_requests":1');
-    expect(result.content[1]!.text).toContain("Attend to its pending request");
+    const counters = label === "full" ? {} : { total_output_chars: 0 };
+    const run = (runId: string | undefined, pending: boolean) => ({
+      ...(runId === undefined ? {} : { run_id: runId }),
+      status: "running",
+      output: "",
+      ...counters,
+      ...(pending ? { pending_requests: 1 } : {}),
+    });
+    const expected =
+      mode === "single"
+        ? run(undefined, true)
+        : h.ids.map((runId, index) => run(runId, index === 0));
+    expect(result).toEqual({
+      content: [
+        { type: "text", text: expect.any(String) },
+        {
+          type: "text",
+          text: "A worker needs input or approval. Attend to its pending request before waiting again; do not resend the task or steer it.",
+        },
+      ],
+    });
+    expect(JSON.parse(result.content[0]!.text)).toEqual(expected);
     expect(vi.getTimerCount()).toBe(0);
     expect(await dispatchTool("wait_for_agent", args, ctx)).toEqual(result);
     for (const handle of h.handles) handle.completeTurn("completed");

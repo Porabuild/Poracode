@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isIgnoredWorkTreeFile, ProjectWatcher } from "./projectWatcher";
+import { ProjectWatcher } from "./projectWatcher";
 import { ProjectWatcherClient } from "./projectWatcherClient";
 import type { WslBridgeClient, WslLocation } from "./wsl/bridge/client";
 
@@ -55,40 +55,6 @@ function createWatchHarness(subscriptionIdForCall: (callNumber: number) => strin
     watch,
   };
 }
-
-describe("isIgnoredWorkTreeFile", () => {
-  it("ignores project-relative managed worktrees and their dependency churn", () => {
-    expect(isIgnoredWorkTreeFile(".poracode/worktrees/feature/node_modules/react/index.js")).toBe(
-      true,
-    );
-    expect(isIgnoredWorkTreeFile(".poracode/worktrees/feature/src/app.ts")).toBe(true);
-    expect(isIgnoredWorkTreeFile("packages/cli/node_modules/chalk/index.js")).toBe(true);
-    expect(isIgnoredWorkTreeFile("native/mcp-relay/target/debug/deps/lib.rmeta")).toBe(true);
-    expect(isIgnoredWorkTreeFile(".tmp/scratch.txt")).toBe(true);
-  });
-
-  it("does not hide unrelated project files", () => {
-    expect(isIgnoredWorkTreeFile(".poracode/settings.json")).toBe(false);
-    expect(isIgnoredWorkTreeFile("src/worktrees/create.ts")).toBe(false);
-    expect(isIgnoredWorkTreeFile("src/target/router.ts")).toBe(false);
-    expect(isIgnoredWorkTreeFile("src/targeting/router.ts")).toBe(false);
-  });
-
-  it.each([
-    "target/x86_64-pc-windows-msvc/release/helper.exe",
-    "native/helper/target/aarch64-apple-darwin/debug/helper",
-    ".vite/deps/a.js",
-    "packages/a/.vite/deps/a.js",
-    ".cache/a",
-    "packages/a/.cache/a",
-    ".swc/a",
-    "packages/a/.swc/a",
-    ".parcel-cache/a",
-    "packages/a/.parcel-cache/a",
-  ])("ignores build/cache noise like the native watcher: %s", (path) => {
-    expect(isIgnoredWorkTreeFile(path)).toBe(true);
-  });
-});
 
 describe("ProjectWatcher WSL worktrees", () => {
   it("restores subscriptions after a crash during pending setup", async () => {

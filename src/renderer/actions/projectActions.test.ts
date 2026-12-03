@@ -304,7 +304,7 @@ describe("remote project actions", () => {
 
     updateProjectMcpServers(project.id, mcpServers);
 
-    expect(useAppStore.getState().projects[0]?.mcpServers).toBeUndefined();
+    expect(useAppStore.getState().projects).toStrictEqual([project]);
     accept?.();
     await vi.waitFor(() =>
       expect(useAppStore.getState().projects[0]?.mcpServers).toEqual(mcpServers),
@@ -345,7 +345,7 @@ describe("remote project actions", () => {
     // resolved and the row is untouched — a sequenced follow-up write (the
     // source half of a move) can safely wait on this.
     expect(settled).toBe(false);
-    expect(useAppStore.getState().projects[0]?.mcpServers).toBeUndefined();
+    expect(useAppStore.getState().projects).toStrictEqual([project]);
 
     accept?.();
     await request;
@@ -360,6 +360,7 @@ describe("remote project actions", () => {
   });
 
   it("saveProjectMcpServers rejects when the host refuses and leaves the row untouched", async () => {
+    const expectedProjects = structuredClone([project]);
     runProjectCommand.mockRejectedValueOnce(
       new Error("mcp_redaction_without_existing_secret: The MCP server change is invalid."),
     );
@@ -367,7 +368,7 @@ describe("remote project actions", () => {
     await expect(saveProjectMcpServers(project.id, [])).rejects.toThrow(
       "mcp_redaction_without_existing_secret",
     );
-    expect(useAppStore.getState().projects[0]?.mcpServers).toBeUndefined();
+    expect(useAppStore.getState().projects).toStrictEqual(expectedProjects);
     expect(runProjectCommand).toHaveBeenCalledWith("desktop-1", {
       kind: "update",
       projectId: "remote-project",
@@ -382,7 +383,7 @@ describe("remote project actions", () => {
 
     await vi.waitFor(() => expect(toast.danger).toHaveBeenCalledWith("remote server offline"));
     expect(toast.danger).toHaveBeenCalledOnce();
-    expect(useAppStore.getState().projects[0]?.mcpServers).toBeUndefined();
+    expect(useAppStore.getState().projects).toStrictEqual([project]);
   });
 
   it("persists the GitHub account on the remote host before applying it locally", async () => {
@@ -625,7 +626,7 @@ describe("local project icon action", () => {
     expect(useAppStore.getState().projects[0]?.icon).toBe("auto");
 
     updateProjectIcon(localProject.id, undefined);
-    expect(useAppStore.getState().projects[0]?.icon).toBeUndefined();
+    expect(useAppStore.getState().projects).toStrictEqual([localProject]);
     expect(runProjectCommand).not.toHaveBeenCalled();
   });
 

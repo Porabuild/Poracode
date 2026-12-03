@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   chatInlineImageClass,
@@ -21,11 +23,22 @@ describe("reserveInlineImageSlot", () => {
     expect(reserveInlineImageSlot(369, 800)?.width).not.toContain("100%");
   });
 
-  it("reserves nothing without usable dimensions", () => {
-    expect(reserveInlineImageSlot(undefined, undefined)).toBeUndefined();
-    expect(reserveInlineImageSlot(369, undefined)).toBeUndefined();
-    expect(reserveInlineImageSlot(0, 800)).toBeUndefined();
-    expect(reserveInlineImageSlot(-1, 800)).toBeUndefined();
+  describe("reserves nothing without usable dimensions", () => {
+    it("undefined, undefined", () => {
+      expect(reserveInlineImageSlot(undefined, undefined)).toBeUndefined();
+    });
+
+    it("369, undefined", () => {
+      expect(reserveInlineImageSlot(369, undefined)).toBeUndefined();
+    });
+
+    it("0, 800", () => {
+      expect(reserveInlineImageSlot(0, 800)).toBeUndefined();
+    });
+
+    it("-1, 800", () => {
+      expect(reserveInlineImageSlot(-1, 800)).toBeUndefined();
+    });
   });
 
   it("keeps the height cap as a statically discoverable Tailwind utility", () => {
@@ -54,14 +67,19 @@ describe("resolveInlineImageDimensions", () => {
     });
   });
 
-  it("falls back to natural dimensions when source metadata is missing or mismatched", () => {
-    expect(resolveInlineImageDimensions(undefined, undefined, 960, 540)).toEqual({
-      width: 960,
-      height: 540,
+  describe("falls back to natural dimensions when source metadata is missing or mismatched", () => {
+    it("undefined, undefined, 960, 540", () => {
+      expect(resolveInlineImageDimensions(undefined, undefined, 960, 540)).toEqual({
+        width: 960,
+        height: 540,
+      });
     });
-    expect(resolveInlineImageDimensions(800, 600, 1200, 400)).toEqual({
-      width: 1200,
-      height: 400,
+
+    it("800, 600, 1200, 400", () => {
+      expect(resolveInlineImageDimensions(800, 600, 1200, 400)).toEqual({
+        width: 1200,
+        height: 400,
+      });
     });
   });
 });

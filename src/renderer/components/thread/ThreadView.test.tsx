@@ -118,10 +118,12 @@ describe("ThreadView", () => {
       dismissedTasksKeyByThread: {},
     });
     usePanelStore.setState({ rightPanelTab: "git" });
+    useDevTerminalStore.getState().closePanel();
     useAppStore.setState({
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
       runtimeRequestsByThread: {},
+      threadDraftContents: {},
       provisioningWorktreeThreadIds: {},
       connectingThreadIds: {},
     });
@@ -2375,10 +2377,11 @@ describe("ThreadView", () => {
     ["steer", "Steer current turn"],
     ["queue", "Queue message"],
   ] as const)("allows %s and stop on a working GUI thread", async (behavior, label) => {
+    const threadId = `thread-gui-working-${behavior}`;
     useSharedSettings.setState({ followUpBehavior: behavior });
     renderThreadView({
       thread: {
-        id: "thread-gui-working",
+        id: threadId,
         projectId: "project-1",
         title: "Codex GUI thread",
         agentKind: "codex",
@@ -2425,13 +2428,11 @@ describe("ThreadView", () => {
     });
 
     // With empty input and agent working, stop button replaces send
-    expect(screen.getByLabelText("Stop response")).toBeInTheDocument();
-
-    const stopButton = screen.getByLabelText("Stop response");
+    const stopButton = await screen.findByLabelText("Stop response");
     fireEvent.click(stopButton);
 
     await waitFor(() => {
-      expect(bridge.interruptThread).toHaveBeenCalledWith({ threadId: "thread-gui-working" });
+      expect(bridge.interruptThread).toHaveBeenCalledWith({ threadId });
     });
     expect(stopButton.querySelector('[aria-label="Loading"]')).toBeInTheDocument();
 
@@ -2448,7 +2449,7 @@ describe("ThreadView", () => {
     const unused = behavior === "queue" ? bridge.setPendingSteer : bridge.queueThreadFollowUp;
     await waitFor(() => {
       expect(expected).toHaveBeenCalledWith({
-        threadId: "thread-gui-working",
+        threadId,
         prompt: "test",
         config: { model: "gpt-5.4" },
         segments: [{ kind: "text", content: "test" }],

@@ -1,5 +1,18 @@
-import { expect, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
+import { expect, spyOn, test } from "bun:test";
 import * as S from "./test-support";
+
+async function completeTurn(router: ReturnType<typeof S.router>["value"]) {
+  router.handleRemoteEvent({
+    type: "thread-runtime-events",
+    threadId: "thread-1",
+    events: [
+      { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
+    ],
+  });
+  // The background reconcile awaits only in-memory fixture calls.
+  await setImmediate();
+}
 
 test("revert.stage anchors on the previous turn; commit runs the revert, clear drops it", async () => {
   const reverts: { threadId: string; checkpointItemId: string; operationKey: string }[] = [];
@@ -167,8 +180,16 @@ test("runtime.truncated resyncs live sessions like a thread reset", async () => 
 
 test("file checkpoints: created before dispatch, reconciled to anchors", async () => {
   const calls: { name: string; payload: unknown }[] = [];
+  const finalized = Promise.withResolvers<void>();
+  let anchorVisible = false;
   const client = S.promptClient({
-    sendThreadInput: async () => ({}),
+    sendThreadInput: async (payload: unknown) => {
+      calls.push({ name: "send", payload });
+      return {};
+    },
+    setPendingSteer: async (payload: unknown) => {
+      calls.push({ name: "steer", payload });
+    },
     threadRuntimeItemsPage: async () => ({
       items: [
         { id: "u1", type: "user_message", state: "completed", streams: {}, payload: {} },
@@ -176,65 +197,41 @@ test("file checkpoints: created before dispatch, reconciled to anchors", async (
       ],
       nextCursor: null,
     }),
-    threadCompletedTurns: async () => [{ turnId: "turn-1", anchorItemId: "anchor-1" }],
+    threadCompletedTurns: async () =>
+      anchorVisible ? [{ turnId: "turn-1", anchorItemId: "anchor-1" }] : [],
     callRemoteProcedure: async (name: string, payload: unknown) => {
       calls.push({ name, payload });
+      if (name === "finalizeFileCheckpoint") finalized.resolve();
       return name === "listFileCheckpoints"
         ? { checkpoints: [{ checkpointItemId: "u1" }], turns: [] }
         : null;
     },
   });
   const { value } = S.router(client);
-  // A normal send creates the checkpoint BEFORE the prompt dispatch.
-  const order: string[] = [];
-  const orderClient = S.promptClient({
-    sendThreadInput: async () => {
-      order.push("send");
-      return {};
-    },
-    callRemoteProcedure: async (name: string) => {
-      order.push(name);
-      return null;
-    },
-  });
-  const { value: ordered } = S.router(orderClient);
-  await ordered.handle(
+  await value.handle(
     new Request("http://poracode.invalid/api/session/ses_thread-1/prompt", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "hi" }),
+      body: JSON.stringify({ text: "hi", messageID: "msg_u1" }),
     }),
   );
-  expect(order).toEqual(["createFileCheckpoint", "send"]);
+  expect(calls.map(({ name }) => name)).toEqual(["createFileCheckpoint", "send"]);
+  expect(calls[0]!.payload).toMatchObject({ threadId: "thread-1", checkpointItemId: "u1" });
 
-  // Steer/queue deliveries don't create checkpoints — they belong to the turn.
-  order.length = 0;
-  S.working(ordered);
-  await ordered.handle(
+  S.working(value);
+  await value.handle(
     new Request("http://poracode.invalid/api/session/ses_thread-1/prompt", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ text: "steer me", delivery: "steer" }),
     }),
   );
-  expect(order).not.toContain("createFileCheckpoint");
+  expect(calls.map(({ name }) => name)).toEqual(["createFileCheckpoint", "send", "steer"]);
 
-  // turn.completed on this S.router reconciles the anchor to its base.
-  await value.handle(
-    new Request("http://poracode.invalid/api/session/ses_thread-1/prompt", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "base" }),
-    }),
-  );
-  value.handleRemoteEvent({
-    type: "thread-runtime-events",
-    threadId: "thread-1",
-    events: [
-      { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
-    ],
-  });
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await completeTurn(value);
+  expect(calls.at(-1)?.name).toBe("listFileCheckpoints");
+  anchorVisible = true;
+  await finalized.promise;
   const finalize = calls.filter((call) => call.name === "finalizeFileCheckpoint");
   expect(finalize).toHaveLength(1);
   expect(finalize[0]!.payload).toMatchObject({
@@ -259,19 +256,15 @@ test("checkpoint reconcile skips item listing when no turn needs finalizing", as
     },
   });
   const { value } = S.router(client);
-  value.handleRemoteEvent({
-    type: "thread-runtime-events",
-    threadId: "thread-1",
-    events: [
-      { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
-    ],
-  });
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  // The anchor is already finalized on the host → no candidates, so the
-  // expensive item listing never ran, and with nothing captured locally the
-  // reconcile does not retry.
-  expect(itemPages).toBe(0);
-  expect(listed).toBe(1);
+  const retryTimer = spyOn(globalThis, "setTimeout");
+  try {
+    await completeTurn(value);
+    expect(listed).toBe(1);
+    expect(itemPages).toBe(0);
+    expect(retryTimer).not.toHaveBeenCalled();
+  } finally {
+    retryTimer.mockRestore();
+  }
 });
 
 test("session load reconciles checkpoints for turns finished while closed", async () => {
@@ -294,7 +287,7 @@ test("session load reconciles checkpoints for turns finished while closed", asyn
   });
   const { value } = S.router(client);
   await value.handle(new Request("http://poracode.invalid/api/session/ses_thread-1/message"));
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await setImmediate();
   expect(calls).toContainEqual({
     name: "finalizeFileCheckpoint",
     payload: expect.objectContaining({
@@ -305,30 +298,28 @@ test("session load reconciles checkpoints for turns finished while closed", asyn
   });
 });
 
-test("no finalize without a base checkpoint or a matching anchor", async () => {
+test("does not finalize a captured base when the completed anchor is missing from history", async () => {
   const calls: { name: string; payload: unknown }[] = [];
   const client = S.promptClient({
     threadRuntimeItemsPage: async () => ({
-      items: [
-        { id: "u1", type: "user_message", state: "completed", streams: {}, payload: {} },
-        { id: "anchor-1", type: "assistant_message", state: "completed", streams: {}, payload: {} },
-      ],
+      items: [{ id: "u1", type: "user_message", state: "completed", streams: {}, payload: {} }],
       nextCursor: null,
     }),
     threadCompletedTurns: async () => [{ turnId: "turn-1", anchorItemId: "anchor-1" }],
     callRemoteProcedure: async (name: string, payload: unknown) => {
       calls.push({ name, payload });
-      // No checkpoint captured for the base.
-      return name === "listFileCheckpoints" ? { checkpoints: [], turns: [] } : null;
+      return name === "listFileCheckpoints"
+        ? { checkpoints: [{ checkpointItemId: "u1" }], turns: [] }
+        : null;
     },
   });
   const { value } = S.router(client);
-  await value.handle(new Request("http://poracode.invalid/api/session/ses_thread-1/message"));
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(calls.some((call) => call.name === "finalizeFileCheckpoint")).toBe(false);
+  await completeTurn(value);
+  expect(calls.map(({ name }) => name)).toEqual(["listFileCheckpoints"]);
 });
 
 test("an anchor whose base was never captured stops paging on later turns", async () => {
+  const procedures: string[] = [];
   let itemPages = 0;
   const client = S.promptClient({
     threadRuntimeItemsPage: async () => {
@@ -348,25 +339,16 @@ test("an anchor whose base was never captured stops paging on later turns", asyn
       };
     },
     threadCompletedTurns: async () => [{ turnId: "turn-1", anchorItemId: "anchor-1" }],
-    callRemoteProcedure: async (name: string) =>
-      // The base u1 has no captured checkpoint — anchor-1 can never finalize.
-      name === "listFileCheckpoints" ? { checkpoints: [], turns: [] } : null,
+    callRemoteProcedure: async (name: string) => {
+      procedures.push(name);
+      return { checkpoints: [], turns: [] };
+    },
   });
   const { value } = S.router(client);
-  const fireTurn = () =>
-    value.handleRemoteEvent({
-      type: "thread-runtime-events",
-      threadId: "thread-1",
-      events: [
-        { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
-      ],
-    });
-  fireTurn();
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  fireTurn();
-  await new Promise((resolve) => setTimeout(resolve, 1500));
-  // The anchor's base was found once and remembered as uncapturable — later
-  // reconciles never page the thread again.
+  await completeTurn(value);
+  expect(itemPages).toBe(1);
+  await completeTurn(value);
+  expect(procedures).toEqual(["listFileCheckpoints", "listFileCheckpoints"]);
   expect(itemPages).toBe(1);
 });
 

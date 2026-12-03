@@ -39,7 +39,13 @@ vi.mock("@/host/db/runtimePersistenceRuntime", () => ({
 
 const hosts: HostSessionExports[] = [];
 function fixture(
-  options: { ready?: boolean; data?: Buffer; closeOnKill?: boolean; finish?: boolean } = {},
+  options: {
+    ready?: boolean;
+    data?: Buffer;
+    closeOnKill?: boolean;
+    finish?: boolean;
+    tamper?: boolean;
+  } = {},
 ) {
   vi.clearAllMocks();
   mocks.exists.mockReturnValue(true);
@@ -72,7 +78,9 @@ function fixture(
           version: 1,
           exportId: id,
           bytes: data.length,
-          sha256: createHash("sha256").update(data).digest("hex"),
+          sha256: options.tamper
+            ? createHash("sha256").update("tampered").digest("hex")
+            : createHash("sha256").update(data).digest("hex"),
         });
         child.exitCode = 0;
         queueMicrotask(() => child.emit("close", 0));
@@ -351,5 +359,57 @@ describe("owned session export lifecycle", () => {
     for (const name of ["PRIVATE_PROVIDER_KEY", "NODE_OPTIONS", "PORACODE_DEVICE_SIGNING_KEY"])
       expect(options.env).not.toHaveProperty(name);
     expect(options.windowsHide).toBe(true);
+  });
+
+  it("rejects completion when the worker checksum does not match the streamed bytes", async () => {
+    const f = fixture({ tamper: true });
+    const started = sessionExportStartSchema.parse(await f.start());
+    const chunk = sessionExportReadSchema.parse(
+      await f.host.execute(
+        {
+          action: "sessions-export-read",
+          threadId: "thread",
+          exportId: started.exportId,
+          offset: 0,
+        },
+        f.context,
+      ),
+    );
+    expect(chunk).toMatchObject({ finished: false });
+    await expect(
+      f.host.execute(
+        {
+          action: "sessions-export-read",
+          threadId: "thread",
+          exportId: started.exportId,
+          offset: chunk.nextOffset,
+        },
+        f.context,
+      ),
+    ).rejects.toThrow("did not complete with a matching checksum");
+    await expect(
+      f.host.execute(
+        {
+          action: "sessions-export-read",
+          threadId: "thread",
+          exportId: started.exportId,
+          offset: chunk.nextOffset,
+        },
+        f.context,
+      ),
+    ).rejects.toThrow("unknown or has expired");
+  });
+
+  it("cancels a spawned worker that has not confirmed its snapshot", async () => {
+    const f = fixture({ ready: false });
+    const rejected = f.start().catch((error: unknown) => error);
+    await vi.waitFor(() => expect(mocks.fork).toHaveBeenCalled());
+    f.controller.abort(new Error("request cancelled"));
+    expect(await rejected).toMatchObject({
+      message: expect.stringMatching(/cancelled/),
+    });
+    expect(f.child.kill).toHaveBeenCalledOnce();
+    expect(f.child.send.mock.calls.map(([frame]) => frame.kind)).toEqual(["initialize"]);
+    expect(mocks.release).toHaveBeenCalledTimes(1);
   });
 });

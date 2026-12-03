@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionImportSource } from "../agents/base/sessionImport";
 import { DEFAULT_SCAN_LIMITS, SessionImportScanner } from "./scanner";
@@ -76,14 +76,48 @@ describe("SessionImportScanner", () => {
     await scanner.list({ query: "two" });
     expect(summarize).toHaveBeenCalledTimes(2);
 
-    writeFileSync(
-      join(root, "nested", "a.jsonl"),
-      `${JSON.stringify({ id: "a", preview: "edited" })}\n`,
-    );
+    const path = join(root, "nested", "a.jsonl");
+    const stamp = new Date("2026-10-19T00:00:00.000Z");
+    const later = new Date("2026-10-20T00:00:00.000Z");
+    writeFileSync(path, `${JSON.stringify({ id: "a", preview: "edited" })}\n`);
+    utimesSync(path, stamp, stamp);
     const { sessions } = await scanner.list({ query: "edited" });
 
     expect(summarize).toHaveBeenCalledTimes(3);
     expect(sessions.map((session) => session.providerSessionId)).toEqual(["a"]);
+
+    // Same size, new mtime: the mtime half of the cache key re-reads.
+    writeFileSync(path, `${JSON.stringify({ id: "a", preview: "change" })}\n`);
+    utimesSync(path, later, later);
+    const moved = await scanner.list({ query: "change" });
+
+    expect(summarize).toHaveBeenCalledTimes(4);
+    expect(moved.sessions.map((session) => session.providerSessionId)).toEqual(["a"]);
+
+    // Same mtime, different size: the size half still re-reads.
+    writeFileSync(path, `${JSON.stringify({ id: "a", preview: "edited size" })}\n`);
+    utimesSync(path, later, later);
+    const resized = await scanner.list({ query: "edited size" });
+
+    expect(summarize).toHaveBeenCalledTimes(5);
+    expect(resized.sessions.map((session) => session.providerSessionId)).toEqual(["a"]);
+  });
+
+  it("skips transcripts the source cannot summarize", async () => {
+    const { root, source, summarize } = store([{ id: "good", preview: "readable" }]);
+    writeFileSync(join(root, "nested", "broken.jsonl"), "this is not json\n");
+    writeFileSync(join(root, "nested", "empty.jsonl"), "");
+    const scanner = new SessionImportScanner(() => [{ agentKind: "agent", source }]);
+
+    const result = await scanner.list({});
+
+    expect(result.sessions.map((session) => session.providerSessionId)).toEqual(["good"]);
+    expect(result.truncated).toBe(false);
+    expect(summarize).toHaveBeenCalledTimes(3);
+
+    // Failures and known non-conversations stay cached: a rescan reads nothing.
+    await scanner.list({});
+    expect(summarize).toHaveBeenCalledTimes(3);
   });
 
   it("supersedes an in-flight scan when a newer request arrives", async () => {
@@ -131,6 +165,54 @@ describe("SessionImportScanner", () => {
     expect(summarize).toHaveBeenCalledTimes(1);
     // The newest transcript is read first, so it survives the budget.
     expect(result.sessions.map((session) => session.providerSessionId)).toEqual(["s5"]);
+  });
+
+  it("keeps discovery inside the declared roots, names, and depth", async () => {
+    const { root, source, summarize } = store([{ id: "kept", preview: "inside" }]);
+    // Rejected by acceptFile before any read.
+    writeFileSync(
+      join(root, "nested", "notes.txt"),
+      `${JSON.stringify({ id: "txt", preview: "outside the name rule" })}\n`,
+    );
+    // At the deepest readable level (8 directories below the root) …
+    const edge = join(root, "a", "b", "c", "d", "e", "f", "g", "h");
+    mkdirSync(edge, { recursive: true });
+    writeFileSync(
+      join(edge, "edge.jsonl"),
+      `${JSON.stringify({ id: "edge", preview: "deep but readable" })}\n`,
+    );
+    // … and one level past it.
+    const tooDeep = join(edge, "i");
+    mkdirSync(tooDeep, { recursive: true });
+    writeFileSync(
+      join(tooDeep, "deep.jsonl"),
+      `${JSON.stringify({ id: "deep", preview: "too deep" })}\n`,
+    );
+    // A linked directory inside the root must not lead discovery outside it.
+    const outside = mkdtempSync(join(tmpdir(), "poracode-import-outside-"));
+    roots.push(outside);
+    writeFileSync(
+      join(outside, "escape.jsonl"),
+      `${JSON.stringify({ id: "escape", preview: "linked away" })}\n`,
+    );
+    symlinkSync(outside, join(root, "linked"), "junction");
+    // Roots that cannot be read are skipped, not fatal.
+    const bounded: SessionImportSource = {
+      ...source,
+      roots: [join(root, "missing"), join(root, "nested", "kept.jsonl"), root],
+    };
+    const scanner = new SessionImportScanner(() => [{ agentKind: "agent", source: bounded }]);
+
+    const result = await scanner.list({});
+
+    expect(result.sessions.map((session) => session.providerSessionId).toSorted()).toEqual([
+      "edge",
+      "kept",
+    ]);
+    expect(summarize.mock.calls.map(([file]) => basename(file.path)).toSorted()).toEqual([
+      "edge.jsonl",
+      "kept.jsonl",
+    ]);
   });
 
   it("reports facets under the other active filter and flags missing folders", async () => {

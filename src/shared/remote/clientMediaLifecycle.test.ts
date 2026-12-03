@@ -63,7 +63,7 @@ describe("environment media retirement", () => {
         projectLocation: { kind: "posix", path: "/project" },
         path: "clip.mp4",
       }),
-    ).rejects.toMatchObject({ status: 499 });
+    ).rejects.toMatchObject({ status: 499, code: "cancelled" });
   });
   it("keeps both ticket URLs stable on renewal and ignores a parent renewal completed after disposal", async () => {
     const childTicket = `pc_media_${"c".repeat(43)}`;
@@ -141,6 +141,9 @@ describe("environment media retirement", () => {
     complete({ ticket: parentTicket, expiresAt });
     expect(await refused).toMatchObject({ status: 499, code: "cancelled" });
     expect(releaseMediaTicket).toHaveBeenCalledOnce();
-    await expect(client.renewMediaSource(source.ticket)).rejects.toMatchObject({ status: 499 });
+    await expect(client.renewMediaSource(source.ticket)).rejects.toMatchObject({
+      status: 499,
+      code: "cancelled",
+    });
   });
 });

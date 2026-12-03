@@ -8,6 +8,9 @@ import { createCodexMapperState, mapCodexNotification } from "../canonicalMappin
 const ONE_PIXEL_PNG_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
+const IMAGE_VIEW_ITEM_ID =
+  /^image_view-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
 describe("Codex 0.167 imageGeneration mapping", () => {
   it("maps fileId-backed imageGeneration items with savedPath into inline images and structured metadata", () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-codex-image-gen-"));
@@ -32,15 +35,25 @@ describe("Codex 0.167 imageGeneration mapping", () => {
         },
         state,
       );
-      expect(started[0]).toMatchObject({
-        type: "item.started",
-        itemType: "image_view",
-        payload: {
-          name: "imageGeneration",
-          args: { fileId: "file_abc123", generationId: "gen-1" },
-          status: "running",
+      const startedEvent = started[0];
+      if (startedEvent?.type !== "item.started") {
+        throw new Error("expected imageGeneration item/started to open item.started first");
+      }
+      expect(startedEvent.itemId).toMatch(IMAGE_VIEW_ITEM_ID);
+      const itemId = startedEvent.itemId;
+      expect(started).toEqual([
+        {
+          type: "item.started",
+          threadId: "thread-1",
+          itemId,
+          itemType: "image_view",
+          payload: {
+            name: "imageGeneration",
+            args: { fileId: "file_abc123", generationId: "gen-1" },
+            status: "running",
+          },
         },
-      });
+      ]);
 
       const completed = mapCodexNotification(
         "item/completed",
@@ -62,8 +75,10 @@ describe("Codex 0.167 imageGeneration mapping", () => {
       );
 
       expect(completed).toEqual([
-        expect.objectContaining({
+        {
           type: "item.completed",
+          threadId: "thread-1",
+          itemId,
           payload: {
             status: "success",
             args: {
@@ -81,7 +96,7 @@ describe("Codex 0.167 imageGeneration mapping", () => {
             },
             images: [`data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`],
           },
-        }),
+        },
       ]);
 
       const mergedPayload = {
@@ -113,22 +128,47 @@ describe("Codex 0.167 imageGeneration mapping", () => {
       state,
     );
 
-    expect(completed.at(-1)).toMatchObject({
-      type: "item.completed",
-      payload: {
-        status: "success",
-        args: {
-          prompt: "Sunset over mountains",
-          fileId: "file_remote999",
-          generationId: "gen-2",
-        },
-        result: {
-          fileId: "file_remote999",
-          revisedPrompt: "Sunset over mountains",
-          generationId: "gen-2",
+    const opened = completed[0];
+    if (opened?.type !== "item.started") {
+      throw new Error("expected item/completed without a start to open item.started first");
+    }
+    expect(opened.itemId).toMatch(IMAGE_VIEW_ITEM_ID);
+    const itemId = opened.itemId;
+    expect(completed).toEqual([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId,
+        itemType: "image_view",
+        payload: {
+          name: "imageGeneration",
+          args: {
+            prompt: "Sunset over mountains",
+            fileId: "file_remote999",
+            generationId: "gen-2",
+          },
+          status: "running",
         },
       },
-    });
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId,
+        payload: {
+          status: "success",
+          args: {
+            prompt: "Sunset over mountains",
+            fileId: "file_remote999",
+            generationId: "gen-2",
+          },
+          result: {
+            fileId: "file_remote999",
+            revisedPrompt: "Sunset over mountains",
+            generationId: "gen-2",
+          },
+        },
+      },
+    ]);
   });
 
   it("marks imageGeneration items with failure or incomplete status as error", () => {
@@ -153,19 +193,41 @@ describe("Codex 0.167 imageGeneration mapping", () => {
       state,
     );
 
-    expect(events.at(-1)).toMatchObject({
-      type: "item.completed",
-      payload: {
-        status: "error",
-        result: {
-          fileId: "file_blocked",
-          generationId: "gen-3",
-          failure: {
-            code: "moderation_blocked",
-            message: "Blocked by safety system",
+    const opened = events[0];
+    if (opened?.type !== "item.started") {
+      throw new Error("expected item/completed without a start to open item.started first");
+    }
+    expect(opened.itemId).toMatch(IMAGE_VIEW_ITEM_ID);
+    const itemId = opened.itemId;
+    expect(events).toEqual([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId,
+        itemType: "image_view",
+        payload: {
+          name: "imageGeneration",
+          args: { fileId: "file_blocked", generationId: "gen-3" },
+          status: "running",
+        },
+      },
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId,
+        payload: {
+          status: "error",
+          args: { fileId: "file_blocked", generationId: "gen-3" },
+          result: {
+            fileId: "file_blocked",
+            generationId: "gen-3",
+            failure: {
+              code: "moderation_blocked",
+              message: "Blocked by safety system",
+            },
           },
         },
       },
-    });
+    ]);
   });
 });

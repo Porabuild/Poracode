@@ -1,10 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, Thread } from "@/shared/contracts";
+import { RemoteDesktopClient, type RemoteBoundedThreadHistoryResult } from "@/shared/remote/client";
 import {
+  forgetBoundedHistoryThreadByViewId,
   readBoundedHistoryTail,
   recordHistoryTail,
 } from "@/renderer/state/remoteServers/catalog/boundedHistoryRegistry";
 import { useAppStore } from "@/renderer/state/appStore";
+import { forgetHistoryBaselines } from "@/renderer/state/historyBaselines";
+import "@/renderer/state/hostThreadHistory";
+import { thread as historyThread } from "@/renderer/state/remote/cappedHistory.testFixtures";
+import { clearThreadHistoryNotice } from "@/renderer/state/remote/historyNoticeStore";
+import { projectRemoteThread } from "@/renderer/state/remoteProjection";
+import {
+  __resetEventSocketRegistryForTest,
+  remoteServerHostSession,
+} from "@/renderer/state/remoteServers/eventSocketRegistry";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 
 // Observe selector-cache invalidation while keeping every real export.
 vi.mock("@/renderer/components/thread/ChatPane/chatPaneSelectors", async (importOriginal) => {
@@ -29,7 +41,11 @@ vi.mock("@/renderer/state/chatRuntimePersister", async (importOriginal) => {
 });
 
 import { clearRuntimeItemStoreSelectorCacheForThread as clearSelectorCache } from "@/renderer/components/thread/ChatPane/chatPaneSelectors";
-import { rehydrateThreadRuntimeItemsAfterReset } from "@/renderer/state/chatRuntimePersister";
+import {
+  hasHydratedThreadRuntimeItems,
+  invalidateThreadRuntimeHydration,
+  rehydrateThreadRuntimeItemsAfterReset,
+} from "@/renderer/state/chatRuntimePersister";
 import { clearLiveObservedCrossagentItems } from "@/renderer/state/slices/staleSubAgents";
 import { createHostHistoryRecovery } from "./hostHistoryRecovery";
 import {
@@ -83,12 +99,19 @@ const resetStore = (): void => {
   });
 };
 
+beforeEach(() => {
+  vi.mocked(rehydrateThreadRuntimeItemsAfterReset).mockReset().mockResolvedValue(true);
+});
+
 describe("supervisorEventReducer — shared core semantics", () => {
   let reducer: SupervisorEventReducer;
 
   beforeEach(() => {
     clearLiveObservedCrossagentItems();
-    reducer = createSupervisorEventReducer({ recovery: inlineRecovery });
+    reducer = createSupervisorEventReducer({
+      recovery: inlineRecovery,
+      queueLimits: { maxEvents: 2 },
+    });
   });
 
   afterEach(() => {
@@ -221,17 +244,59 @@ describe("supervisorEventReducer — shared core semantics", () => {
   });
 
   it("drains a thread's pending deltas before a non-runtime event touches its row", () => {
-    reducer.dispatch(runtimeEvent("thread-1", "item-1"));
-    reducer.dispatch({ type: "thread-pending-steer", threadId: "thread-1", pending: null });
+    const queued = runtimeEvent("thread-1", "background-sub");
+    reducer.dispatch({
+      ...queued,
+      event: {
+        ...queued.event,
+        itemType: "tool_call",
+        payload: { name: "Agent", status: "running", isSubAgent: true, subAgentBackground: true },
+      },
+    });
+    reducer.dispatch(runtimeEvent("thread-2", "unrelated"));
+    expect(itemIds()).toBeUndefined();
 
-    expect(itemIds()).toEqual(["item-1"]);
+    reducer.dispatch({
+      type: "thread-state",
+      threadId: "thread-1",
+      status: "inactive",
+      attention: "none",
+      canResumeWithConfig: true,
+    });
+
+    expect(itemIds()).toEqual(["background-sub"]);
+    expect(
+      useAppStore.getState().runtimeItemsByIdByThread["thread-1"]?.["background-sub"],
+    ).toMatchObject({ state: "completed", payload: { status: "error" } });
+    expect(itemIds("thread-2")).toBeUndefined();
   });
 
   it("delivers an ordered recovery replay without re-entering the bounded queue", () => {
-    reducer.enqueueRuntimeBatches([{ threadId: "thread-1", events: [itemStarted("item-1")] }], {
-      deliverRuntimeEventsImmediately: true,
+    // Three events exceed the live queue limit. Both deltas must reach the
+    // newly started row immediately, in the order received.
+    const delta = (text: string): RuntimeEvent => ({
+      type: "content.delta",
+      threadId: "thread-1",
+      itemId: "item-1",
+      stream: "assistant_text",
+      delta: text,
     });
+    reducer.enqueueRuntimeBatches(
+      [
+        {
+          threadId: "thread-1",
+          events: [itemStarted("item-1"), delta("first"), delta(" second")],
+        },
+      ],
+      {
+        deliverRuntimeEventsImmediately: true,
+      },
+    );
     expect(itemIds()).toEqual(["item-1"]);
+    expect(
+      useAppStore.getState().runtimeItemsByIdByThread["thread-1"]?.["item-1"]?.streams
+        .assistant_text,
+    ).toBe("first second");
   });
 });
 
@@ -339,32 +404,43 @@ describe("supervisorEventReducer — queue overflow recovery", () => {
     }
   };
 
-  it("local-snapshot flavor: overflow clears the projection and resumes after the re-read", async () => {
-    let resolveRecovery: ((recovered: boolean) => void) | null = null;
-    let recoveries = 0;
+  const assistantRow = (id: string, text: string) => ({
+    id,
+    type: "assistant_message" as const,
+    state: "updated" as const,
+    streams: { assistant_text: text },
+  });
+
+  it("clears the projection with a default strategy and holds live items until recovery", async () => {
+    const pending = Promise.withResolvers<boolean>();
+    const recover = vi.fn<RuntimeEventRecoveryStrategy["recoverFromQueueOverflow"]>(
+      () => pending.promise,
+    );
     const reducer = overflowReducer({
-      recoverFromQueueOverflow: () => {
-        recoveries += 1;
-        return new Promise<boolean>((resolve) => {
-          resolveRecovery = resolve;
-        });
-      },
+      recoverFromQueueOverflow: recover,
       recoverFromThreadReset: () => undefined,
     });
+    try {
+      useAppStore
+        .getState()
+        .hydrateThreadRuntimeItems("thread-1", [assistantRow("preexisting", "Visible reply")]);
+      expect(itemIds()).toEqual(["preexisting"]);
 
-    overflow(reducer, "item");
-    // The bounded queue overflowed: recovery started, partial projection cleared.
-    expect(clearSelectorCache).toHaveBeenCalledWith("thread-1");
-    expect(recoveries).toBe(1);
+      overflow(reducer, "item");
+      expect(clearSelectorCache).toHaveBeenCalledWith("thread-1");
+      expect(recover).toHaveBeenCalledOnce();
+      expect(itemIds()).toBeUndefined();
 
-    // Deltas arriving during recovery stay blocked.
-    reducer.dispatch(runtimeEvent("thread-1", "item-live"));
-    reducer.flushSync("thread-1");
-    expect(itemIds()).toBeUndefined();
+      reducer.dispatch(runtimeEvent("thread-1", "item-live"));
+      reducer.flushSync("thread-1");
+      expect(itemIds()).toBeUndefined();
 
-    resolveRecovery!(true);
-    await vi.waitFor(() => expect(itemIds()).toEqual(["item-live"]));
-    reducer.clear();
+      pending.resolve(true);
+      await vi.waitFor(() => expect(itemIds()).toEqual(["item-live"]));
+    } finally {
+      reducer.clear();
+      pending.resolve(false);
+    }
   });
 
   it("second overflow while recovery is in flight invalidates it without wiping the installed snapshot", async () => {
@@ -580,6 +656,156 @@ describe("supervisorEventReducer — queue overflow recovery", () => {
     expect(itemIds()).toEqual(["after-reset"]);
     reducer.clear();
   });
+
+  it("replaces the retained projection with host history before replaying the overflow tail", async () => {
+    const connection = "overflow-history-host";
+    const thread = projectRemoteThread(connection, historyThread);
+    const threadId = thread.id;
+    const siblingId = "overflow-sibling";
+    const snapshot: RemoteBoundedThreadHistoryResult = {
+      negotiation: "bounded",
+      page: {
+        reads: "bounded-v1",
+        thread: historyThread,
+        snapshotSeq: 5,
+        runtimeResumeCursor: "hr1.overflow-history",
+        runtimeItems: [
+          assistantRow("persisted", "Saved first reply"),
+          assistantRow("reply", "Full saved reply"),
+        ],
+        runtimeNextCursor: null,
+        completedTurns: [],
+        completedTurnsNextCursor: null,
+        contextUsage: null,
+        updatedAt: historyThread.updatedAt,
+      },
+    };
+    const { rehydrateThreadRuntimeItemsAfterReset: realRehydrate } = await vi.importActual<
+      typeof import("@/renderer/state/chatRuntimePersister")
+    >("@/renderer/state/chatRuntimePersister");
+    const pending = Promise.withResolvers<RemoteBoundedThreadHistoryResult>();
+    const client = new RemoteDesktopClient("https://overflow-history.test", "fixture");
+    const read = vi.spyOn(client, "boundedThreadHistory").mockReturnValue(pending.promise);
+    const withClient = vi
+      .spyOn(useRemoteServersStore.getState(), "withClient")
+      .mockImplementation((connectionId, invoke) => {
+        expect(connectionId).toBe(connection);
+        return invoke(client);
+      });
+    const rehydrate = vi
+      .mocked(rehydrateThreadRuntimeItemsAfterReset)
+      .mockImplementationOnce(realRehydrate);
+    let reducer: SupervisorEventReducer;
+    const recovery = createHostHistoryRecovery({ getArbitration: () => reducer.arbitration });
+    reducer = createSupervisorEventReducer({
+      recovery: recovery.strategy,
+      onSequencedEvent: recovery.noteSequencedSupervisorEvent,
+      queueLimits: { maxEvents: 4 },
+      recoveryRetryDelaysMs: [],
+    });
+    const rowsById = (id: string) => useAppStore.getState().runtimeItemsByIdByThread[id];
+    useAppStore.setState({ threads: [thread] });
+    useAppStore
+      .getState()
+      .hydrateThreadRuntimeItems(threadId, [
+        assistantRow("stale-only", "Obsolete reply"),
+        assistantRow("reply", "Partial reply"),
+      ]);
+    useAppStore
+      .getState()
+      .hydrateThreadRuntimeItems(siblingId, [assistantRow("reply", "Sibling reply")]);
+    const siblingRows = rowsById(siblingId);
+    const delivery = { sequenceSpace: "loopback" } as const;
+    const approval = {
+      requestId: "approval-during-read",
+      requestType: "command_execution_approval" as const,
+      payload: { summary: "Review the generated report" },
+    };
+    const openRequests = () =>
+      (useAppStore.getState().runtimeRequestsByThread[threadId] ?? []).map(
+        ({ requestId, requestType, payload }) => ({ requestId, requestType, payload }),
+      );
+    try {
+      for (let sequence = 1; sequence <= 5; sequence += 1) {
+        reducer.dispatch(runtimeEvent(threadId, `overflow-${sequence}`), sequence, delivery);
+      }
+      await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      expect(itemIds(threadId)).toEqual(["stale-only", "reply"]);
+      expect(rowsById(threadId)?.reply?.streams.assistant_text).toBe("Partial reply");
+
+      reducer.dispatch(
+        {
+          type: "thread-runtime-event",
+          threadId,
+          event: { type: "request.opened", threadId, ...structuredClone(approval) },
+        },
+        6,
+        delivery,
+      );
+      expect(openRequests()).toEqual([approval]);
+
+      for (const [sequence, delta] of [
+        [7, " then A"],
+        [8, " then B"],
+      ] as const) {
+        reducer.dispatch(
+          {
+            type: "thread-runtime-event",
+            threadId,
+            event: {
+              type: "content.delta",
+              threadId,
+              itemId: "reply",
+              stream: "assistant_text",
+              delta,
+            },
+          },
+          sequence,
+          delivery,
+        );
+      }
+      reducer.flushSync(threadId);
+      expect(itemIds(threadId)).toEqual(["stale-only", "reply"]);
+      expect(rowsById(threadId)?.reply?.streams.assistant_text).toBe("Partial reply");
+      expect(rowsById(siblingId)).toBe(siblingRows);
+
+      pending.resolve(snapshot);
+      expect(await rehydrate.mock.results[0]?.value).toBe(true);
+      expect(itemIds(threadId)).toEqual(["persisted", "reply"]);
+      expect(rowsById(threadId)?.["stale-only"]).toBeUndefined();
+      expect(rowsById(threadId)?.persisted?.streams.assistant_text).toBe("Saved first reply");
+      expect(rowsById(threadId)?.reply?.streams.assistant_text).toBe("Full saved reply");
+      expect(hasHydratedThreadRuntimeItems(threadId)).toBe(true);
+      expect(openRequests()).toEqual([approval]);
+
+      await vi.waitFor(() => {
+        reducer.flushSync(threadId);
+        expect(rowsById(threadId)?.reply?.streams.assistant_text).toBe(
+          "Full saved reply then A then B",
+        );
+      });
+      expect(itemIds(threadId)).toEqual(["persisted", "reply"]);
+      expect(itemIds(siblingId)).toEqual(["reply"]);
+      expect(rowsById(siblingId)).toBe(siblingRows);
+      expect(rowsById(siblingId)?.reply?.streams.assistant_text).toBe("Sibling reply");
+      expect(rehydrate).toHaveBeenCalledExactlyOnceWith(threadId, {
+        beforeInstall: expect.any(Function),
+      });
+      expect(read.mock.calls.map(([id]) => id)).toEqual([historyThread.id]);
+    } finally {
+      reducer.clear();
+      recovery.clearSequenceTracking();
+      invalidateThreadRuntimeHydration(threadId);
+      pending.resolve(snapshot);
+      await rehydrate.mock.results[0]?.value;
+      forgetBoundedHistoryThreadByViewId(threadId);
+      clearThreadHistoryNotice(threadId);
+      forgetHistoryBaselines(remoteServerHostSession(connection));
+      __resetEventSocketRegistryForTest();
+      withClient.mockRestore();
+      read.mockRestore();
+    }
+  });
 });
 
 describe("supervisorEventReducer — invalidateInFlightRecoveries", () => {
@@ -725,10 +951,13 @@ describe("supervisorEventReducer — A3 budgeted scheduled drain", () => {
     const synchronous = createSupervisorEventReducer({ recovery: inlineRecovery });
     synchronous.enqueueRuntimeBatches([{ threadId: "thread-1", events }]);
     synchronous.flushSync("thread-1");
-    const baseline = [...(itemIds() ?? [])];
     // item-0..item-600 survive the truncation; item-601..item-699 are cut;
     // the trailing item-700..item-739 apply after the checkpoint.
-    expect(baseline).toHaveLength(641);
+    const expected = [
+      ...Array.from({ length: 601 }, (_, index) => `item-${index}`),
+      ...Array.from({ length: 40 }, (_, index) => `item-${700 + index}`),
+    ];
+    expect(itemIds()).toEqual(expected);
     synchronous.clear();
     resetStore();
 
@@ -742,7 +971,7 @@ describe("supervisorEventReducer — A3 budgeted scheduled drain", () => {
     });
     const uninstall = budgeted.installScheduling();
     budgeted.enqueueRuntimeBatches([{ threadId: "thread-1", events }]);
-    await vi.waitFor(() => expect(itemIds()).toEqual(baseline), { timeout: 5_000 });
+    await vi.waitFor(() => expect(itemIds()).toEqual(expected), { timeout: 5_000 });
     expect(applies).toBeGreaterThan(1);
     uninstall();
     budgeted.clear();
@@ -851,11 +1080,18 @@ describe("localSnapshotRecovery — sequence arbitration", () => {
         },
         1,
       );
-      expect(useAppStore.getState().runtimeRequestsByThread["thread-1"]).toHaveLength(1);
+      const approval = [
+        {
+          requestId: "approval",
+          requestType: "command_execution_approval",
+          payload: { summary: "Read-only command" },
+        },
+      ];
+      expect(useAppStore.getState().runtimeRequestsByThread["thread-1"]).toMatchObject(approval);
       await vi.waitFor(() =>
         expect(rehydrateThreadRuntimeItemsAfterReset).toHaveBeenCalledTimes(1),
       );
-      expect(useAppStore.getState().runtimeRequestsByThread["thread-1"]).toHaveLength(1);
+      expect(useAppStore.getState().runtimeRequestsByThread["thread-1"]).toMatchObject(approval);
     } finally {
       reducer.clear();
     }
@@ -878,12 +1114,12 @@ describe("localSnapshotRecovery — sequence arbitration", () => {
       recovery: recovery.strategy,
       onSequencedEvent: recovery.noteSequencedSupervisorEvent,
     });
-    useAppStore.getState().setPendingSteer("thread-1", {
+    const pendingSteer = {
       id: "pending-steer",
       prompt: "Keep this queued steer",
       stagedAt: 1,
-    });
-    const pendingSteer = useAppStore.getState().pendingSteerByThreadId["thread-1"];
+    };
+    useAppStore.getState().setPendingSteer("thread-1", { ...pendingSteer });
     try {
       reducer.recoverRuntimeHistory("thread-1");
       reducer.recoverRuntimeHistory("thread-1");

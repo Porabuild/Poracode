@@ -182,14 +182,14 @@ describe("gitStore batch updates", () => {
       current.setWorktrees("p1", [removed, kept]);
       current.setWorktreeStatus(removed.path, baseStatus);
       current.setWorktreeStatus(kept.path, baseStatus);
-      current.setPrData(removed.path, basePr);
-      current.setPrData(kept.path, basePr);
+      current.setPrData(removed.path, { ...basePr });
+      current.setPrData(kept.path, { ...basePr });
       current.setWorktreeSourceInfo(removed.path, {
         sourceBranch: "main",
         commitsAhead: 1,
         sourceAhead: 0,
       });
-      current.setPrData("__branchname:p1:feature", basePr);
+      current.setPrData("__branchname:p1:feature", { ...basePr });
       current.setRemoteWorktreeSummary("/remote/awaiting-catalog", baseStatus);
       if (method === "setWorktrees") current.setWorktrees("p1", [kept]);
       else current.setProjectSnapshot("p1", { worktrees: [kept] });

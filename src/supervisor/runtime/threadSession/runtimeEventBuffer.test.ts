@@ -14,19 +14,6 @@ function delta(threadId: string, itemId: string, stream: string, text: string): 
   } as RuntimeEvent;
 }
 
-function flushNow(buffer: RuntimeEventBuffer): SupervisorEvent[] {
-  const emitted: SupervisorEvent[] = [];
-  vi.useFakeTimers();
-  try {
-    // Append schedules a 16ms timer; run it out.
-    vi.advanceTimersByTime(20);
-    void buffer;
-  } finally {
-    vi.useRealTimers();
-  }
-  return emitted;
-}
-
 describe("RuntimeEventBuffer", () => {
   it("merges consecutive deltas for the same item and stream in a single-thread tick", () => {
     const emitted: SupervisorEvent[] = [];
@@ -92,18 +79,22 @@ describe("RuntimeEventBuffer", () => {
     expect(emitted).toHaveLength(0);
   });
 
-  it("emits merged batches through the timer path identically", async () => {
+  it("emits merged batches when the batch timer fires", () => {
     const emitted: SupervisorEvent[] = [];
     const buffer = new RuntimeEventBuffer((event) => {
       emitted.push(event);
     });
-    buffer.append("t1", delta("t1", "item-1", "assistant_text", "ti"));
-    buffer.append("t1", delta("t1", "item-1", "assistant_text", "mer"));
-    await new Promise((r) => setTimeout(r, 25));
+    vi.useFakeTimers();
+    try {
+      buffer.append("t1", delta("t1", "item-1", "assistant_text", "ti"));
+      buffer.append("t1", delta("t1", "item-1", "assistant_text", "mer"));
+      vi.advanceTimersByTime(20);
+    } finally {
+      vi.useRealTimers();
+    }
     expect(emitted).toHaveLength(1);
     const event = (emitted[0] as { event: { delta: string } }).event;
     expect(event.delta).toBe("timer");
-    void flushNow;
   });
 });
 
@@ -325,14 +316,17 @@ describe("RuntimeEventBuffer canonical credit and chunking (B1)", () => {
     for (const event of events) buffer.append("t1", event);
     buffer.flush();
 
-    expect(emitted.length).toBeGreaterThan(1);
-    for (const envelope of emitted) {
-      const chunk = Array.isArray((envelope as { events?: RuntimeEvent[] }).events)
+    const chunks = emitted.map((envelope) =>
+      Array.isArray((envelope as { events?: RuntimeEvent[] }).events)
         ? (envelope as { events: RuntimeEvent[] }).events
-        : [(envelope as { event: RuntimeEvent }).event];
+        : [(envelope as { event: RuntimeEvent }).event],
+    );
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
       const chunkBytes = chunk.reduce((sum, event) => sum + estimateRuntimeEventBytes(event), 0);
       expect(chunkBytes).toBeLessThanOrEqual(bound);
     }
+    expect(chunks.flat()).toEqual(events);
     vi.useRealTimers();
   });
 
@@ -380,5 +374,80 @@ describe("RuntimeEventBuffer canonical credit and chunking (B1)", () => {
     expect((emitted[1] as { event: { type: string } }).event.type).toBe("error");
     expect(buffer.hasPending()).toBe(false);
     vi.useRealTimers();
+  });
+});
+
+describe("RuntimeEventBuffer teardown", () => {
+  it("clearAllForThread drops the thread's retained batch but still emits its queued stop marker", () => {
+    const emitted: SupervisorEvent[] = [];
+    let credit = 0;
+    const buffer = new RuntimeEventBuffer(
+      (event) => {
+        emitted.push(event);
+      },
+      { canonicalCapacity: () => credit },
+    );
+    buffer.setPaused(true);
+    buffer.append("t1", delta("t1", "item-1", "assistant_text", "held"));
+    buffer.append("t2", delta("t2", "item-9", "assistant_text", "other"));
+    const marker: SupervisorEvent = {
+      type: "thread-runtime-event",
+      threadId: "t1",
+      event: { type: "error", threadId: "t1", message: "stopped" },
+    };
+    buffer.queueStopMarker("t1", marker);
+    expect(emitted).toHaveLength(0);
+
+    buffer.clearAllForThread("t1");
+
+    // The stop marker is control-class: teardown releases it past pause and
+    // credit, while the dropped content is never emitted.
+    expect(emitted).toEqual([marker]);
+    expect(buffer.pendingStats()).toMatchObject({ events: 1, threads: 1 });
+
+    credit = Number.POSITIVE_INFINITY;
+    buffer.setPaused(false);
+    expect(emitted).toHaveLength(2);
+    expect(emitted[1]).toMatchObject({ type: "thread-runtime-event", threadId: "t2" });
+    expect((emitted[1] as { event: { delta: string } }).event.delta).toBe("other");
+    expect(buffer.hasPending()).toBe(false);
+  });
+
+  it("clear drops every buffered batch and queued stop marker without emitting", () => {
+    const emitted: SupervisorEvent[] = [];
+    let credit = 0;
+    const buffer = new RuntimeEventBuffer(
+      (event) => {
+        emitted.push(event);
+      },
+      { canonicalCapacity: () => credit },
+    );
+    buffer.append("t1", delta("t1", "item-1", "assistant_text", "held"));
+    buffer.queueStopMarker("t1", {
+      type: "thread-runtime-event",
+      threadId: "t1",
+      event: { type: "error", threadId: "t1", message: "stopped" },
+    });
+    buffer.flush();
+    expect(emitted).toHaveLength(0);
+    expect(buffer.hasPending()).toBe(true);
+
+    buffer.clear();
+    buffer.flush();
+
+    expect(emitted).toHaveLength(0);
+    expect(buffer.hasPending()).toBe(false);
+    expect(buffer.pendingStats()).toEqual({ events: 0, bytes: 0, threads: 0 });
+
+    // A dropped marker must not resurface behind the thread's next batch:
+    // draining new content is what would release a stale stopMarkers entry.
+    credit = Number.POSITIVE_INFINITY;
+    buffer.append("t1", delta("t1", "item-2", "assistant_text", "after-clear"));
+    buffer.flush();
+
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({ type: "thread-runtime-event", threadId: "t1" });
+    expect((emitted[0] as { event: { delta?: string } }).event.delta).toBe("after-clear");
+    expect(buffer.hasPending()).toBe(false);
   });
 });

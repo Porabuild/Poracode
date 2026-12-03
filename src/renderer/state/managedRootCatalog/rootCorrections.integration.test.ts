@@ -3,6 +3,7 @@ import {
   notePendingThreadLaunch,
   peekPendingThreadLaunch,
 } from "@/renderer/state/threadLaunchIntents";
+import { toast } from "@heroui/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { DEFAULT_TERMINAL_SIZE, type Project } from "@/shared/contracts";
@@ -13,10 +14,12 @@ import { getSqlite } from "@/host/db/connection";
 import { useAppStore } from "@/renderer/state/appStore";
 import { resetDesktopLoopbackIntakeForTest } from "@/renderer/clientRuntime";
 import {
+  MANAGED_ROOT_CATALOG_KEY,
   resyncManagedRootCatalogOrder,
   __resetManagedRootCatalogRuntimeForTest,
   refreshManagedRootCatalogSoon,
 } from "@/renderer/state/managedRootCatalog/rootCatalogAdapter";
+import { noteBoundedCatalogMembershipEvent } from "@/renderer/state/remoteServers/catalog/boundedCatalogController";
 import {
   applyRootCatalogProjectRows,
   applyRootCatalogThreadRows,
@@ -74,6 +77,8 @@ import {
   teardownManagedRootFixture,
   threadRow,
 } from "./managedRootFixture";
+
+vi.mock("@heroui/react", () => import("./catalogToast.testFixtures"));
 
 /**
  * Consolidated renderer-root corrections over the REAL HTTP + SQLite authority
@@ -174,10 +179,52 @@ describe("F2 synthetic Home row protection", () => {
   it("keeps the renderer's Home project when the host DB has no Home row", async () => {
     const home = useAppStore.getState().ensureHomeProject({ kind: "posix", path: "/tmp/home" });
     expect(home.id).toBe(HOME_PROJECT_ID);
+    // Host-absent control: the same gated projects pass that must spare Home
+    // has to remove this row, so its departure proves the gate ran.
+    const control: Project = {
+      id: "p-local-only",
+      name: "Local Only Control",
+      location: { kind: "posix", path: "/tmp/p-local-only" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    useAppStore.setState((state) => ({ projects: [...state.projects, control] }));
+    expect(useAppStore.getState().projects.some((project) => project.id === control.id)).toBe(true);
+    expect(
+      getSqlite().prepare("SELECT 1 FROM projects WHERE id = ?").get(control.id),
+    ).toBeUndefined();
+
+    // Captures resident projects at each membership confirmation — the only
+    // read behind the deletion gate — tying the control's removal to that pass.
+    const residentAtGate: string[][] = [];
+    const originalMembership = RemoteDesktopClient.prototype.boundedCatalogMembership;
+    const membershipSpy = vi
+      .spyOn(RemoteDesktopClient.prototype, "boundedCatalogMembership")
+      .mockImplementation(function (
+        this: RemoteDesktopClient,
+        request: Parameters<RemoteDesktopClient["boundedCatalogMembership"]>[0],
+        options?: Parameters<RemoteDesktopClient["boundedCatalogMembership"]>[1],
+      ) {
+        residentAtGate.push(useAppStore.getState().projects.map((project) => project.id));
+        return originalMembership.call(this, request, options);
+      });
+
     await activate();
-    // Wait for the project inventory + confirmation-gated deletion pass.
+    // Wait for the thread page, then schedule the projects follow-up pass.
     await vi.waitFor(() => expect(rootThreads().length).toBe(1), { timeout: 15_000 });
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    noteBoundedCatalogMembershipEvent(MANAGED_ROOT_CATALOG_KEY, "remote-projects-changed");
+    await vi.waitFor(
+      () =>
+        expect(useAppStore.getState().projects.some((project) => project.id === control.id)).toBe(
+          false,
+        ),
+      { timeout: 15_000 },
+    );
+
+    const gateCall = membershipSpy.mock.calls.findIndex(([request]) =>
+      (request.projectIds ?? []).includes(control.id),
+    );
+    expect(gateCall).toBeGreaterThanOrEqual(0);
+    expect(residentAtGate[gateCall]).toEqual(expect.arrayContaining([HOME_PROJECT_ID, control.id]));
     expect(useAppStore.getState().projects.some((project) => project.id === HOME_PROJECT_ID)).toBe(
       true,
     );
@@ -969,6 +1016,7 @@ describe("O4/N2 managed project-order recovery over the real host", () => {
         ),
       { timeout: 10_000 },
     );
+    expect(toast.danger).toHaveBeenCalledExactlyOnceWith("Project not found.");
   }, 60_000);
 
   it("falls back to one bounded ordinary project refresh when the recovery walk fails", async () => {

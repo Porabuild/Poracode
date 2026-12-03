@@ -118,25 +118,28 @@ describe("sentryPolicy", () => {
     });
   });
 
-  it("creates a payload-free diagnostic transition breadcrumb", () => {
-    expect(
-      buildDiagnosticBreadcrumb({
-        domain: "supervisor.ipc",
-        operation: "write-terminal",
-        state: "failed",
-        transition: "expected-operational",
+  describe("buildDiagnosticBreadcrumb", () => {
+    // creates a payload-free diagnostic transition breadcrumb.
+    it("a diagnostic transition without a payload", () => {
+      expect(
+        buildDiagnosticBreadcrumb({
+          domain: "supervisor.ipc",
+          operation: "write-terminal",
+          state: "failed",
+          transition: "expected-operational",
+          level: "warning",
+        }),
+      ).toEqual({
+        category: "poracode.diagnostic.transition",
+        type: "info",
         level: "warning",
-      }),
-    ).toEqual({
-      category: "poracode.diagnostic.transition",
-      type: "info",
-      level: "warning",
-      data: {
-        domain: "supervisor.ipc",
-        operation: "write-terminal",
-        state: "failed",
-        transition: "expected-operational",
-      },
+        data: {
+          domain: "supervisor.ipc",
+          operation: "write-terminal",
+          state: "failed",
+          transition: "expected-operational",
+        },
+      });
     });
   });
 });

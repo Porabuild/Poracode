@@ -99,7 +99,7 @@ void test("Linux setups recover mirror DNS failures without hiding install error
         [
           "#!/bin/sh",
           'case "$1" in',
-          '  sed) shift; [ "$1" = "-i" ] || exit 2; shift; expr="$1"; shift; [ "$1" = "/etc/apt/apt-mirrors.txt" ] || exit 2; sed -i "$expr" "$MIRROR_FILE" ;;',
+          '  sed) shift; [ "$1" = "-i" ] || exit 2; shift; expr="$1"; shift; [ "$1" = "/etc/apt/apt-mirrors.txt" ] || exit 2; sed "$expr" "$MIRROR_FILE" > "$MIRROR_FILE.tmp" && mv "$MIRROR_FILE.tmp" "$MIRROR_FILE" ;;',
           '  tee) [ "$2" = "-a" ] && [ "$3" = "/etc/hosts" ] || exit 2; cat >> "$HOSTS_FILE" ;;',
           '  apt-get) printf "%s\\n" "$*" >> "$CALLS_FILE"; [ "$FAIL_APT" != "$2" ] ;;',
           "  *) exit 3 ;;",

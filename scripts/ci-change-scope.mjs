@@ -9,7 +9,7 @@ const KNOWN_PATH =
   /^(?:docs\/|[^/]+\.md$|\.(?:agents|claude|github|husky)\/|\.(?:editorconfig|env\.example|envrc|gitattributes|gitignore|nvmrc|oxfmtrc\.json|oxlintrc(?:\.type-aware)?\.json|vercelignore)$|(?:android|branding|build|chrome-extension|ios|native|packages|packaging|patches|protocol|public|resources|scripts|src|tests|tui|website)\/|(?:LICENSE|bun\.lock|bunfig\.toml|index\.html|lingui\.config\.ts|lint-staged\.config\.js|package\.json|poracode-initial\.png|postcss\.config\.mjs|skills-lock\.json|tsconfig\.json|tsdown\.config\.ts|turbo\.json|vercel\.json|vite\.config\.ts|vitest(?:\.(?:browser|integration|perf))?\.config\.ts)$)/u;
 
 const JS_TOOLCHAIN_PATH =
-  /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|\.github\/actions\/setup-bun\/)/u;
+  /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
 const RUST_HELPER_PATH =
   /^(?:native\/(?:computer-use-helper|locked-computer-use)\/|scripts\/(?:prepare-computer-use-helper|prepare-locked-computer-use|locked-computer-use-installer)|\.github\/workflows\/ci\.yml$)/u;
 const MCP_RELAY_PATH =
@@ -38,7 +38,8 @@ function isDocumentation(path) {
 }
 
 function classifyTestProjects(corePaths) {
-  if (corePaths.length === 0) return "all";
+  if (corePaths.length === 0 || corePaths.some((path) => JS_TOOLCHAIN_PATH.test(path)))
+    return "all";
   if (corePaths.every((path) => RENDERER_ONLY_TEST_PATH.test(path))) return "renderer";
   if (corePaths.every((path) => NODE_ONLY_TEST_PATH.test(path))) return "node";
   return "all";

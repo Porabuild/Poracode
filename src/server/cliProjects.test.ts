@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { ZodError } from "zod";
 import { parseProjectCli, runProjectCli } from "./cliProjects";
 import { parseServerCliCommand } from "./cliParse";
 import { cliCommandHelp } from "./cliHelp";
@@ -22,21 +23,126 @@ it("parses project commands before owner discovery and preserves explicit target
   expect(cliCommandHelp("projects", "add")).toContain("local-admin v14");
 });
 
-it.each([
-  ["projects", "remove", "id"],
-  ["projects", "add"],
-  ["projects", "add", ""],
-  ["projects", "inspect", "id", "extra"],
-  ["projects", "list", "extra"],
-  ["projects", "list", "--limit", "0"],
-  ["projects", "list", "--limit", "101"],
-  ["projects", "list", "--limit", "1.5"],
-  ["projects", "list", "--limit", "1e1"],
-  ["projects", "list", "--cursor", ""],
-  ["projects", "add", ".", "--name", " "],
-  ["projects", "inspect", "id", "--name", "new"],
-])("refuses unsupported/invalid project arguments: %j", (...args) => {
-  expect(() => parseProjectCli(args)).toThrow(Error);
+const projectPositionalsError = {
+  constructor: Error,
+  message:
+    "Specify one project ID for inspect, or an existing directory for add. Run projects --help.",
+};
+const projectLimitError = {
+  constructor: Error,
+  message: "Project page limit must be an integer from 1 to 100.",
+};
+
+const invalidProjectCases: readonly {
+  description: string;
+  args: readonly string[];
+  expectedClass: typeof Error | typeof ZodError;
+  expectedFields: Readonly<Record<string, unknown>>;
+}[] = [
+  {
+    description: "unsupported remove",
+    args: ["projects", "remove", "id"],
+    expectedClass: Error,
+    expectedFields: {
+      constructor: Error,
+      message: "Usage: poracode projects list|inspect|add. Run projects --help.",
+    },
+  },
+  {
+    description: "missing add path",
+    args: ["projects", "add"],
+    expectedClass: Error,
+    expectedFields: projectPositionalsError,
+  },
+  {
+    description: "empty add path",
+    args: ["projects", "add", ""],
+    expectedClass: Error,
+    expectedFields: projectPositionalsError,
+  },
+  {
+    description: "unexpected inspect token",
+    args: ["projects", "inspect", "id", "extra"],
+    expectedClass: Error,
+    expectedFields: projectPositionalsError,
+  },
+  {
+    description: "unexpected list token",
+    args: ["projects", "list", "extra"],
+    expectedClass: Error,
+    expectedFields: projectPositionalsError,
+  },
+  {
+    description: "zero limit",
+    args: ["projects", "list", "--limit", "0"],
+    expectedClass: Error,
+    expectedFields: projectLimitError,
+  },
+  {
+    description: "large limit",
+    args: ["projects", "list", "--limit", "101"],
+    expectedClass: ZodError,
+    expectedFields: {
+      issues: [
+        { origin: "number", code: "too_big", maximum: 100, inclusive: true, path: ["limit"] },
+      ],
+    },
+  },
+  {
+    description: "fractional limit",
+    args: ["projects", "list", "--limit", "1.5"],
+    expectedClass: Error,
+    expectedFields: projectLimitError,
+  },
+  {
+    description: "exponential limit",
+    args: ["projects", "list", "--limit", "1e1"],
+    expectedClass: Error,
+    expectedFields: projectLimitError,
+  },
+  {
+    description: "empty cursor",
+    args: ["projects", "list", "--cursor", ""],
+    expectedClass: ZodError,
+    expectedFields: {
+      issues: [
+        { origin: "string", code: "too_small", minimum: 1, inclusive: true, path: ["cursor"] },
+      ],
+    },
+  },
+  {
+    description: "blank name",
+    args: ["projects", "add", ".", "--name", " "],
+    expectedClass: ZodError,
+    expectedFields: {
+      issues: [
+        { origin: "string", code: "too_small", minimum: 1, inclusive: true, path: ["name"] },
+      ],
+    },
+  },
+  {
+    description: "inspect with name flag",
+    args: ["projects", "inspect", "id", "--name", "new"],
+    expectedClass: TypeError,
+    expectedFields: {
+      code: "ERR_PARSE_ARGS_UNKNOWN_OPTION",
+      message: expect.stringMatching(/^Unknown option '--name'\./),
+    },
+  },
+];
+
+describe("parseProjectCli", () => {
+  it.each(invalidProjectCases)("$description", ({ args, expectedClass, expectedFields }) => {
+    let thrown: unknown;
+    try {
+      parseProjectCli(args);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).toBeInstanceOf(expectedClass);
+    expect(thrown).toMatchObject(expectedFields);
+  });
 });
 
 it("renders escaped project metadata and pagination while refusing private response fields", async () => {

@@ -359,6 +359,9 @@ describe("MobileUtilityPage compact subagent", () => {
 
   it("keeps a temporarily missing owner recoverable instead of auto-popping", () => {
     useAppStore.setState({ threads: [], focusedPaneId: null, view: { kind: "home" } });
+    useRemoteServersStore.setState({
+      runtime: { "desktop-1": { status: "online", projects: [], threads: [] } },
+    });
     usePanelStore.setState({
       subAgentPanelContext: {
         threadId: "remote:desktop-1:thread:thread-1",
@@ -486,7 +489,7 @@ describe("MobileUtilityPage compact subagent", () => {
     const view = render(<MobileUtilityPage />);
     await screen.findByTestId("subagent-content");
 
-    act(() => useAppStore.getState().openSubAgent("thread-1", "stale-nested"));
+    await act(async () => useAppStore.getState().openSubAgent("thread-1", "stale-nested"));
     expect(useAppStore.getState().openSubAgentByThread["thread-1"]).toBe("stale-nested");
 
     view.unmount();

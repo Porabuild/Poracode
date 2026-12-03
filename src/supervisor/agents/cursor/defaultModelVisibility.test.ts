@@ -2,26 +2,34 @@ import { describe, expect, it } from "vitest";
 import { cursorDefaultHiddenModels, isLegacyCursorModel } from "./defaultModelVisibility";
 
 describe("Cursor default model visibility", () => {
-  it.each([
-    ["gpt-5.5", "GPT-5.5", true],
-    ["gpt-5.1-codex-max", "Codex 5.1 Max", true],
-    ["gpt-4o", "GPT-4o", true],
-    ["gpt-5.6-sol", "GPT-5.6 Sol", false],
-    ["gpt-6", "GPT-6", false],
-    ["claude-opus-4-8", "Opus 4.8", true],
-    ["claude-4-6-sonnet", "Sonnet 4.6", true],
-    ["claude-opus-5", "Opus 5", false],
-    ["claude-sonnet-5-1", "Sonnet 5.1", false],
-    ["composer-2-fast", "Composer 2 Fast", true],
-    ["composer-2.5-fast", "Composer 2.5 Fast", false],
-    ["gemini-2.5-pro", "Gemini 2.5 Pro", true],
-    ["gemini-3-pro", "Gemini 3 Pro", true],
-    ["gemini-3.1-pro", "Gemini 3.1 Pro", true],
-    ["gemini-3.5-flash", "Gemini 3.5 Flash", true],
-    ["gemini-3.6-flash", "Gemini 3.6 Flash", false],
-    ["auto", "Auto", false],
-  ])("%s (%s) legacy=%s", (id, label, expected) => {
-    expect(isLegacyCursorModel({ id, label })).toBe(expected);
+  describe("isLegacyCursorModel", () => {
+    it.each([
+      ["gpt-5.5", "GPT-5.5", true],
+      ["gpt-5.1-codex-max", "Codex 5.1 Max", true],
+      ["gpt-4o", "GPT-4o", true],
+      ["gpt-5.6-sol", "GPT-5.6 Sol", false],
+      ["gpt-6", "GPT-6", false],
+      ["claude-opus-4-8", "Opus 4.8", true],
+      ["claude-4-6-sonnet", "Sonnet 4.6", true],
+      ["claude-opus-5", "Opus 5", false],
+      ["claude-sonnet-5-1", "Sonnet 5.1", false],
+      ["composer-2-fast", "Composer 2 Fast", true],
+      ["composer-2.5-fast", "Composer 2.5 Fast", false],
+      ["gemini-2.5-pro", "Gemini 2.5 Pro", true],
+      ["gemini-3-pro", "Gemini 3 Pro", true],
+      ["gemini-3.1-pro", "Gemini 3.1 Pro", true],
+      ["gemini-3.5-flash", "Gemini 3.5 Flash", true],
+      ["gemini-3.6-flash", "Gemini 3.6 Flash", false],
+      ["auto", "Auto", false],
+      // Prefer a display generation over the ID; fall back to either value when necessary.
+      ["gpt-5.6", "GPT-5.5", true],
+      ["gpt-5.5", "GPT-5.6", false],
+      ["gpt-5.5", "GPT", true],
+      ["opaque-model", "GPT-5.5", true],
+      ["gpt", "GPT", false],
+    ])("%s (%s) legacy=%s", (id, label, expected) => {
+      expect(isLegacyCursorModel({ id, label })).toBe(expected);
+    });
   });
 
   it("returns the exact ids Cursor should initially hide", () => {
@@ -46,5 +54,9 @@ describe("Cursor default model visibility", () => {
         { id: "composer-2", label: "Composer 2" },
       ]),
     ).toEqual(["composer-2"]);
+  });
+
+  it("keeps a sole legacy model visible", () => {
+    expect(cursorDefaultHiddenModels([{ id: "gpt-5.5", label: "GPT-5.5" }])).toEqual([]);
   });
 });

@@ -278,15 +278,22 @@ describe("terminal-cursor decision edges", () => {
     expect(first >= 0xdc00 && first <= 0xdfff).toBe(false);
   });
 
-  it("decodes neither frame kind from malformed messages", () => {
-    expect(decodeTerminalCursorFrameMessage({ type: "terminal-output", id: "t" })).toBeNull();
-    expect(
-      decodeTerminalCursorFrameMessage({
-        type: "terminal-watch-result",
-        id: "t",
-        cursorSync: { version: 2, watchId: "w" },
-      }),
-    ).toBeNull();
+  describe("decodeTerminalCursorFrameMessage", () => {
+    describe("decodes neither frame kind from malformed messages", () => {
+      it('type "terminal-output"', () => {
+        expect(decodeTerminalCursorFrameMessage({ type: "terminal-output", id: "t" })).toBeNull();
+      });
+
+      it('type "terminal-watch-result", cursorSync version 2, watchId "w"', () => {
+        expect(
+          decodeTerminalCursorFrameMessage({
+            type: "terminal-watch-result",
+            id: "t",
+            cursorSync: { version: 2, watchId: "w" },
+          }),
+        ).toBeNull();
+      });
+    });
   });
 });
 

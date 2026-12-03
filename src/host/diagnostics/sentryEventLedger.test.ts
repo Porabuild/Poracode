@@ -1,5 +1,13 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { buildSync } from "esbuild";
@@ -65,7 +73,13 @@ describe("persistent Sentry event budget", () => {
     expect(limiter()(event())).toBe(false);
     const stored = readFileSync(path, "utf8");
     expect(stored).not.toContain("failure");
-    expect(JSON.parse(stored).formatVersion).toBe(1);
+    expect(JSON.parse(stored)).toEqual({
+      formatVersion: 1,
+      processEvents: [time, time, time],
+      handledEvents: [time, time, time],
+      signatureEvents: [[expect.stringMatching(/^\d{1,10}:\d{1,10}$/u), [time, time, time]]],
+    });
+    expect(statSync(path).mode & 0o777).toBe(process.platform === "win32" ? 0o666 : 0o600);
     time += DAY - 1;
     expect(limiter()(event())).toBe(false);
     time++;
@@ -175,6 +189,20 @@ describe("persistent Sentry event budget", () => {
     expect(console.warn).toHaveBeenCalledTimes(1);
   });
 
+  it("falls back to process memory when lock release fails", () => {
+    vi.mocked(lockSync).mockImplementationOnce(() => () => {
+      throw new Error("lock release failed");
+    });
+    const shouldSend = limiter();
+    expect(shouldSend(event())).toBe(true);
+    expect(console.warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(readFileSync(path, "utf8")).processEvents).toHaveLength(1);
+    expect(shouldSend(event())).toBe(true);
+    expect(shouldSend(event())).toBe(true);
+    expect(shouldSend(event())).toBe(false);
+    expect(lockSync).toHaveBeenCalledTimes(1);
+  });
+
   it("serializes admission from concurrently restarting processes", async () => {
     const bundle = join(directory, "ledger.cjs");
     buildSync({
@@ -207,5 +235,41 @@ describe("persistent Sentry event budget", () => {
     for (let index = admitted; index < 15; index++)
       expect(restarted(event(`remaining-${index}`))).toBe(true);
     expect(restarted(event("overflow"))).toBe(false);
+  });
+
+  it("preserves one signature's admission budget across restarting processes", async () => {
+    const bundle = join(directory, "ledger.cjs");
+    buildSync({
+      entryPoints: ["src/host/diagnostics/sentryEventLedger.ts"],
+      outfile: bundle,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+    });
+    const source = `
+      const { createPersistentSentryEventLimiter } = require(process.argv[1]);
+      const send = createPersistentSentryEventLimiter(process.argv[2]);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.argv[3]) * 60);
+      let accepted = 0;
+      for (let index = 0; index < 8; index++) {
+        if (send({ fingerprint: ['shared-failure'], level: 'error' })) accepted++;
+      }
+      process.stdout.write(String(accepted));
+    `;
+    const results = await Promise.all(
+      Array.from({ length: 4 }, (_, index) =>
+        run(process.execPath, ["-e", source, bundle, path, String(index)]),
+      ),
+    );
+    expect(results.map((result) => result.stderr)).toEqual(Array<string>(4).fill(""));
+    const admitted = results.reduce((sum, result) => sum + Number(result.stdout), 0);
+    expect(admitted).toBeGreaterThan(0);
+    expect(admitted).toBeLessThanOrEqual(3);
+    expect(JSON.parse(readFileSync(path, "utf8")).processEvents).toHaveLength(admitted);
+    const restarted = createPersistentSentryEventLimiter(path);
+    for (let index = admitted; index < 3; index++)
+      expect(restarted(event("shared-failure"))).toBe(true);
+    expect(restarted(event("shared-failure"))).toBe(false);
+    expect(restarted(event("distinct-signature"))).toBe(true);
   });
 });

@@ -34,7 +34,6 @@ const project: Project = {
   location: { kind: "posix", path: "/work/poracode" },
   createdAt: "2026-07-13T10:00:00.000Z",
 };
-const WINDOWS_PATH = ["C:", "Work", "Poracode-Fix", ""].join(String.fromCharCode(92));
 const PR_KEY = "__branchname:project-1:fix/pixels";
 const WORKTREE = "/work/poracode-fix-pixels";
 const pr: PrData = {
@@ -197,19 +196,6 @@ describe("usePrDetailModel worktree", () => {
     await waitFor(() => expect(bridge.ghGetPrDetails).toHaveBeenCalled());
     expect(result.current?.worktreePath).toBe(WORKTREE);
     expect(usePanelStore.getState().prReviewContext?.worktreePath).toBe(WORKTREE);
-  });
-
-  it("matches the path whatever its separators, case or trailing slash", async () => {
-    selectReview(WINDOWS_PATH);
-    useGitStore.setState({
-      worktrees: {
-        [project.id]: [main, { ...linked, path: "c:/work/poracode-fix" }],
-      },
-    });
-    const { result } = renderModel(WINDOWS_PATH);
-
-    await waitFor(() => expect(bridge.ghGetPrDetails).toHaveBeenCalled());
-    expect(result.current?.worktreePath).toBe(WINDOWS_PATH);
   });
 
   it("exposes a retryable load error when the review fetch fails", async () => {

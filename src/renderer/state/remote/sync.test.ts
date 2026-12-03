@@ -166,6 +166,7 @@ describe("remote thread stale-snapshot arbitration", () => {
   };
 
   afterEach(() => {
+    useAppStore.getState().clearThreadRuntimeEvents(thread.id);
     useAppStore.setState({
       runtimeRequestsByThread: {},
       runtimeOpenTurnByThread: {},

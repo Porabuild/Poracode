@@ -147,37 +147,58 @@ const VECTORS: ReadonlyArray<
   ],
 ];
 
-describe("terminal key encoding spec", () => {
-  it("validates and encodes the shared vector table", () => {
-    expect(validateTerminalKeyEncodingSpec(TERMINAL_KEY_ENCODING_SPEC)).toEqual([]);
-    for (const [label, stroke, expected] of VECTORS) {
-      const actual = encodeTerminalKeyStroke(stroke);
-      expect(`${label}: ${JSON.stringify(actual)}`).toBe(`${label}: ${JSON.stringify(expected)}`);
-    }
+describe("encodeTerminalKeyStroke", () => {
+  it.each(VECTORS)("%s", (_label, stroke, expected) => {
+    expect(encodeTerminalKeyStroke(stroke)).toBe(expected);
+  });
+});
+
+describe("terminalKeyCsiModifier", () => {
+  it("encodes zero modifier bits", () => {
+    expect(terminalKeyCsiModifier(0)).toBe(1);
   });
 
-  it("keeps the modifier math at 1 + shift(1) + alt(2) + ctrl(4) + meta(8)", () => {
-    expect(terminalKeyCsiModifier(0)).toBe(1);
+  it("encodes all four modifier bits", () => {
     expect(terminalKeyCsiModifier(0b1111)).toBe(16);
   });
+});
 
-  it("fails closed on an unsound rule table", () => {
-    const rules = TERMINAL_KEY_ENCODING_SPEC.rules as readonly TerminalKeyEncodingRule[];
+describe("validateTerminalKeyEncodingSpec", () => {
+  const rules = TERMINAL_KEY_ENCODING_SPEC.rules as readonly TerminalKeyEncodingRule[];
+
+  it("accepts the shared encoding spec", () => {
+    expect(validateTerminalKeyEncodingSpec(TERMINAL_KEY_ENCODING_SPEC)).toEqual([]);
+  });
+
+  it("rejects rules without a passthrough catch-all", () => {
     const dropCatchAll = { ...TERMINAL_KEY_ENCODING_SPEC, rules: rules.slice(0, -1) };
-    expect(validateTerminalKeyEncodingSpec(dropCatchAll)).toContain(
+    expect(validateTerminalKeyEncodingSpec(dropCatchAll)).toEqual([
       "the rule table must end with the passthrough catch-all",
-    );
+    ]);
+  });
+
+  it("rejects a catch-all before the other rules", () => {
     const reordered = {
       ...TERMINAL_KEY_ENCODING_SPEC,
       rules: [rules.at(-1)!, ...rules.slice(0, -1)],
     };
-    expect(validateTerminalKeyEncodingSpec(reordered)).toContain(
+    expect(validateTerminalKeyEncodingSpec(reordered)).toEqual([
       "the always guard must be the last rule",
-    );
+      "the rule table must end with the passthrough catch-all",
+    ]);
+  });
+
+  it("rejects a repeated character-only-shift rule", () => {
     const duplicated = { ...TERMINAL_KEY_ENCODING_SPEC, rules: [...rules, rules[0]!] };
-    expect(validateTerminalKeyEncodingSpec(duplicated)).toContain(
-      `duplicate rule id ${rules[0]!.id}`,
-    );
+    expect(validateTerminalKeyEncodingSpec(duplicated)).toEqual([
+      "the always guard must be the last rule",
+      "duplicate rule id character-only-shift",
+      "duplicate guard characterOnlyShift in rule character-only-shift",
+      "the rule table must end with the passthrough catch-all",
+    ]);
+  });
+
+  it("rejects a rule with an unknown guard", () => {
     const unknownGuard = {
       ...TERMINAL_KEY_ENCODING_SPEC,
       rules: [
@@ -189,24 +210,34 @@ describe("terminal key encoding spec", () => {
         } as unknown as TerminalKeyEncodingRule,
       ],
     };
-    expect(validateTerminalKeyEncodingSpec(unknownGuard)).toContain(
+    expect(validateTerminalKeyEncodingSpec(unknownGuard)).toEqual([
       "rule future names unknown guard someday",
-    );
+      "the rule table must end with the passthrough catch-all",
+    ]);
   });
 
-  it("fails closed when the lookup tables do not cover the key set", () => {
-    const rules = TERMINAL_KEY_ENCODING_SPEC.rules as readonly TerminalKeyEncodingRule[];
+  it("rejects an empty CSI-u code-point table", () => {
     const missingCsiU = { ...TERMINAL_KEY_ENCODING_SPEC, csiUCodePoints: {}, rules };
-    expect(validateTerminalKeyEncodingSpec(missingCsiU)).toContain(
+    expect(validateTerminalKeyEncodingSpec(missingCsiU)).toEqual([
       "named key escape has no CSI-u code point",
-    );
+      "named key tab has no CSI-u code point",
+      "named key enter has no CSI-u code point",
+      "named key backspace has no CSI-u code point",
+      "named key home has no CSI-u code point",
+      "named key end has no CSI-u code point",
+      "named key pageUp has no CSI-u code point",
+      "named key pageDown has no CSI-u code point",
+    ]);
+  });
+
+  it("rejects an arrow in the CSI-u code-point table", () => {
     const strayArrow = {
       ...TERMINAL_KEY_ENCODING_SPEC,
       csiUCodePoints: { ...TERMINAL_KEY_ENCODING_SPEC.csiUCodePoints, up: 1 },
       rules,
     };
-    expect(validateTerminalKeyEncodingSpec(strayArrow)).toContain(
+    expect(validateTerminalKeyEncodingSpec(strayArrow)).toEqual([
       "csiUCodePoints must not name arrow key up",
-    );
+    ]);
   });
 });

@@ -29,7 +29,11 @@ const appendStepSchema = z.object({
   bytes: z.number().int().nonnegative(),
   atMs: z.number().int().nonnegative(),
 });
-const beginStepSchema = z.object({ op: z.literal("begin"), owner: z.string().min(1) });
+const beginStepSchema = z.object({
+  op: z.literal("begin"),
+  owner: z.string().min(1),
+  expectAfter: retainedSchema.optional(),
+});
 const commitStepSchema = z.object({
   op: z.literal("commit"),
   owner: z.string().min(1),
@@ -257,6 +261,7 @@ function assertAppend(buffer: ReferenceIncrementalBuffer, step: AppendStep): voi
 
 function assertBegin(buffer: ReferenceIncrementalBuffer, step: BeginStep): void {
   buffer.begin(step.owner);
+  if (step.expectAfter !== undefined) expect(buffer.retained()).toEqual(step.expectAfter);
 }
 
 function assertReset(buffer: ReferenceIncrementalBuffer, step: ResetStep): void {

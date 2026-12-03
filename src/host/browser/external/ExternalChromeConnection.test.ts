@@ -8,6 +8,7 @@ import { dispatchChromeTool } from "./chromeTools";
 class FakeWs {
   readonly handlers = new Map<string, Array<(...args: unknown[]) => void>>();
   readonly sent: Array<Record<string, unknown>> = [];
+  readonly closeCalls: Array<{ code: number | undefined; reason: string | undefined }> = [];
 
   on(event: string, cb: (...args: unknown[]) => void): this {
     const list = this.handlers.get(event) ?? [];
@@ -21,7 +22,8 @@ class FakeWs {
   send(data: string): void {
     this.sent.push(JSON.parse(data) as Record<string, unknown>);
   }
-  close(): void {
+  close(code?: number, reason?: string): void {
+    this.closeCalls.push({ code, reason });
     this.emit("close");
   }
   emit(event: string, ...args: unknown[]): void {
@@ -232,7 +234,29 @@ describe("ExternalChromeConnection", () => {
     conn.dispose();
     await expect(pending).rejects.toThrow(/closed/i);
     expect(onClosed).toHaveBeenCalledOnce();
-    void ws;
+    expect(ws.closeCalls).toEqual([{}]);
+  });
+
+  it("rejects in-flight and later requests when the socket closes", async () => {
+    const { conn, ws, onClosed } = makeConn();
+    const pending = conn.listTabs();
+
+    ws.emit("close");
+
+    await expect(pending).rejects.toThrow(/closed/i);
+    expect(onClosed).toHaveBeenCalledOnce();
+    await expect(conn.listTabs()).rejects.toThrow(/closed/i);
+  });
+
+  it("closes the socket with the given code and reason on dispose", () => {
+    const { conn, ws, onClosed } = makeConn();
+
+    conn.dispose({ code: 4001, reason: "Replaced by a newer extension connection." });
+
+    expect(ws.closeCalls).toEqual([
+      { code: 4001, reason: "Replaced by a newer extension connection." },
+    ]);
+    expect(onClosed).toHaveBeenCalledOnce();
   });
 
   it("exposes a CdpSession that routes send() through the connection", async () => {

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { makeDraftPaneId } from "@/shared/paneId";
 import { selectHiddenHostedAgentTerminalIds } from "./hostedAgentTerminalIds";

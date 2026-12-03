@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { RemoteClientError } from "@/shared/remote/client";
+import { RemoteClientError, type RemoteDesktopClient } from "@/shared/remote/client";
 import type { Experiment, RemoteExperimentState } from "@/shared/contracts";
 import type { ManagedLoopbackActivationSnapshot } from "@/renderer/hostTransport/loopbackHttpWsTransport";
 
@@ -21,6 +21,7 @@ import {
   commitManagedExperimentRemoval,
   getManagedExperimentAuthorityStatus,
   hydrateManagedExperimentState,
+  ManagedExperimentConflictError,
   ManagedExperimentOutcomeUncertainError,
 } from "./rootExperimentAuthority";
 
@@ -58,11 +59,11 @@ function activate(seq: number, title: string) {
     environment: vi.fn<() => Promise<unknown>>(async () => ({
       capabilities: { experiments: { versions: [1] } },
     })),
-    experimentState: vi.fn<() => Promise<RemoteExperimentState>>(async () => ({
+    experimentState: vi.fn<RemoteDesktopClient["experimentState"]>(async () => ({
       revision: `rev-${seq}`,
       experiments: { experiment: record(title) },
     })),
-    sendExperimentCommand: vi.fn<() => Promise<{ ok: true; revision: string }>>(async () => ({
+    sendExperimentCommand: vi.fn<RemoteDesktopClient["sendExperimentCommand"]>(async () => ({
       ok: true as const,
       revision: `changed-${seq}`,
     })),
@@ -220,7 +221,7 @@ describe("experiment activation ownership", () => {
     });
     await hydrateManagedExperimentState();
     response.resolve({ ok: true, revision: "removed-state" });
-    expect(await outcome).toBeInstanceOf(Error);
+    expect(await outcome).toBeInstanceOf(ManagedExperimentConflictError);
     expect(useExperimentStore.getState().experiments.experiment?.title).toBe("Recreated");
     expect(client.sendExperimentCommand).toHaveBeenCalledTimes(1);
   });
@@ -240,5 +241,88 @@ describe("experiment activation ownership", () => {
       }),
       expect.anything(),
     );
+  });
+
+  it("retries an uncertain command under the same id and body, then confirms it", async () => {
+    const client = activate(1, "Original");
+    await hydrateManagedExperimentState();
+    client.sendExperimentCommand.mockImplementationOnce(() =>
+      Promise.reject(
+        new RemoteClientError("connection lost", 0, "network", {
+          requestMayHaveCommitted: true,
+        }),
+      ),
+    );
+
+    const edited = await commitManagedExperimentChange("experiment", (base) => ({
+      record: { ...base, title: "Retried edit" },
+    }));
+
+    expect(edited?.title).toBe("Retried edit");
+    expect(useExperimentStore.getState().experiments.experiment?.title).toBe("Retried edit");
+    const calls = client.sendExperimentCommand.mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        kind: "replace",
+        experimentId: "experiment",
+        revision: "rev-1",
+        record: expect.objectContaining({ title: "Retried edit" }),
+      }),
+    );
+    expect(calls[1]?.[0]).toEqual(calls[0]?.[0]);
+    expect(calls[0]?.[1]?.commandId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(calls[1]?.[1]).toEqual(calls[0]?.[1]);
+    expect(client.experimentState).toHaveBeenCalledTimes(1);
+  });
+
+  it("rebases a revision conflict onto the fresh host record under a new command id", async () => {
+    const client = activate(1, "Original");
+    await hydrateManagedExperimentState();
+    client.experimentState.mockResolvedValue({
+      revision: "rev-2",
+      experiments: { experiment: record("Host edit") },
+    });
+    client.sendExperimentCommand.mockImplementationOnce(() =>
+      Promise.reject(new RemoteClientError("stale revision", 409, "experiment_revision_conflict")),
+    );
+    const plannedTitles: string[] = [];
+
+    const edited = await commitManagedExperimentChange("experiment", (base) => {
+      plannedTitles.push(base.title);
+      return { record: { ...base, title: `${base.title} edited` } };
+    });
+
+    expect(edited?.title).toBe("Host edit edited");
+    expect(plannedTitles).toEqual(["Original", "Host edit"]);
+    expect(useExperimentStore.getState().experiments.experiment?.title).toBe("Host edit edited");
+    const calls = client.sendExperimentCommand.mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        kind: "replace",
+        experimentId: "experiment",
+        revision: "rev-1",
+        record: expect.objectContaining({ title: "Original edited" }),
+      }),
+    );
+    expect(calls[1]?.[0]).toEqual(
+      expect.objectContaining({
+        kind: "replace",
+        experimentId: "experiment",
+        revision: "rev-2",
+        record: expect.objectContaining({ title: "Host edit edited" }),
+      }),
+    );
+    expect(calls[0]?.[1]?.commandId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(calls[1]?.[1]?.commandId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+    );
+    expect(calls[1]?.[1]?.commandId).not.toBe(calls[0]?.[1]?.commandId);
+    expect(client.experimentState).toHaveBeenCalledTimes(2);
   });
 });

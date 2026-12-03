@@ -77,9 +77,14 @@ describe("mapCursorTaskExtension", () => {
 });
 
 describe("isCursorTaskExtension", () => {
-  it("matches cursor/task only", () => {
-    expect(isCursorTaskExtension("cursor/task")).toBe(true);
-    expect(isCursorTaskExtension("cursor/update_todos")).toBe(false);
+  describe("matches cursor/task only", () => {
+    it("path-like string (11 chars)", () => {
+      expect(isCursorTaskExtension("cursor/task")).toBe(true);
+    });
+
+    it("path-like string (19 chars)", () => {
+      expect(isCursorTaskExtension("cursor/update_todos")).toBe(false);
+    });
   });
 });
 

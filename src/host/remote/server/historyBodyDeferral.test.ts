@@ -90,6 +90,15 @@ describe("slimDeferredFileChange", () => {
     expect(slimDeferredFileChange(item)).toBe(item);
   });
 
+  it("sends a row with a malformed diff summary complete so its header keeps its totals", () => {
+    const item = fileChange({
+      ...header,
+      diffSummary: { added: "3", removed: 1 },
+      editOldText: BIG,
+    });
+    expect(slimDeferredFileChange(item)).toBe(item);
+  });
+
   it("never touches running rows by default, but defers historical unsettled rows when allowed", () => {
     const started = fileChange({ ...header, editOldText: BIG }, { state: "started" });
     const updated = fileChange({ ...header, editOldText: BIG }, { state: "updated" });
@@ -137,5 +146,13 @@ describe("deferBodies negotiation", () => {
     expect(() => parseHistoryReadNegotiation(url("&deferBodies=file_change"))).toThrow(
       /requires the compact history projection/u,
     );
+  });
+
+  it("rejects the compact projection and deferral without bounded reads", () => {
+    expect(() =>
+      parseHistoryReadNegotiation(
+        new URL("http://host/api/threads/t/history?projection=details-v1&deferBodies=file_change"),
+      ),
+    ).toThrow(/requires bounded reads/u);
   });
 });

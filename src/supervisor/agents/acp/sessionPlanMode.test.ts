@@ -87,6 +87,21 @@ describe("AcpPlanModeToolTracker", () => {
     ).toBeUndefined();
   });
 
+  it("correlates a plan-mode call whose title first arrives on an update", () => {
+    // Some agents only reveal the tool's identity on a later update; the
+    // tracker remembers the id from whichever event first names it.
+    const tracker = new AcpPlanModeToolTracker();
+    tracker.observe(toolCall({ toolCallId: "t1", title: "Bash", status: "pending" }));
+    expect(
+      tracker.observe(
+        toolCallUpdate({ toolCallId: "t1", title: "EnterPlanMode", status: "in_progress" }),
+      ),
+    ).toBeUndefined();
+    expect(tracker.observe(toolCallUpdate({ toolCallId: "t1", status: "completed" }))).toBe(
+      "entered",
+    );
+  });
+
   // The `output` strings below are the real branches of Kimi's ExitPlanMode
   // review: approve/auto-approve and "Reject and Exit" both deactivate plan
   // mode, while Revise, dismiss, and a plain reject keep it active — and the
@@ -116,6 +131,16 @@ describe("AcpPlanModeToolTracker", () => {
         ),
       ),
     ).toBe("exited");
+  });
+
+  it("reports exit when a completed ExitPlanMode carries no result text", () => {
+    // Approval with an empty result still completed the review — only a
+    // "remains active" note can veto the exit, and there is none here.
+    const tracker = new AcpPlanModeToolTracker();
+    tracker.observe(exitCall("t1"));
+    expect(tracker.observe(toolCallUpdate({ toolCallId: "t1", status: "completed" }))).toBe(
+      "exited",
+    );
   });
 
   it("reports exit for a rejection that also left plan mode", () => {

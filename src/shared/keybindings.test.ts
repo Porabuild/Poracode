@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bindingForPlatform,
   DEFAULT_KEYBINDINGS,
   QUICK_COMPOSER_COMMAND_ID,
   QUICK_COMPOSER_DEFAULT_BINDING,
@@ -33,5 +34,28 @@ describe("DEFAULT_KEYBINDINGS", () => {
         (binding) => binding.command === QUICK_COMPOSER_COMMAND_ID,
       ),
     ).toEqual(QUICK_COMPOSER_DEFAULT_BINDING);
+  });
+});
+
+describe("bindingForPlatform", () => {
+  // chooses platform-specific bindings over the shared key.
+  it("darwin", () => {
+    const binding = {
+      command: "palette.open",
+      key: "Ctrl+Shift+P",
+      mac: "Meta+Shift+P",
+    };
+
+    expect(bindingForPlatform(binding, "darwin")).toBe("Meta+Shift+P");
+  });
+
+  it("linux", () => {
+    const binding = {
+      command: "palette.open",
+      key: "Ctrl+Shift+P",
+      mac: "Meta+Shift+P",
+    };
+
+    expect(bindingForPlatform(binding, "linux")).toBe("Ctrl+Shift+P");
   });
 });

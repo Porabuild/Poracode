@@ -1,4 +1,4 @@
-import { Alert } from "@heroui/react";
+import { Alert } from "@heroui/react/alert";
 import { Plural, Trans } from "@lingui/react/macro";
 import { MANAGED_ITEM_INTERESTS_MAX } from "@/renderer/state/remoteServers/desktopLoopbackInterests";
 import { useLiveStreamCapacityStore } from "@/renderer/state/liveStreamCapacityStore";

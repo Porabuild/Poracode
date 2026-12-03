@@ -21,7 +21,13 @@ import {
   resetGitProcessAdmissionForTests,
   setGitProcessAdmissionClockForTests,
 } from "./gitProcessAdmission";
-import { execGit, execGitBatchWslBridge, setWslGitBridgeClient } from "./exec";
+import {
+  execGit,
+  execGitBatchWslBridge,
+  execGitWithCheckoutReservation,
+  reserveWorktreeCheckout,
+  setWslGitBridgeClient,
+} from "./exec";
 import { GitStatusService } from "./statusService";
 
 const wslLocation: ProjectLocation & { kind: "wsl" } = {
@@ -370,6 +376,57 @@ describe("execGitBatchWslBridge admission", () => {
   });
 });
 
+describe("worktree checkout reservation", () => {
+  it("executes a reserved worktree add without taking a second checkout permit", async () => {
+    let capturedArgs: string[] | undefined;
+    setWslGitBridgeClient({
+      gitExec: (_location: WslLocation, input: { args: string[] }) => {
+        capturedArgs = input.args;
+        return Promise.resolve({
+          ok: true,
+          stdout: "added",
+          stderr: "",
+          exitCode: 0,
+        } satisfies WslGitExecResult);
+      },
+    } as unknown as WslBridgeClient);
+    configureGitProcessAdmission({ checkoutPermits: 1, checkoutWaitTimeoutMs: 50 });
+
+    const checkout = await reserveWorktreeCheckout(wslLocation);
+    try {
+      expect(checkout).toMatchObject({ gitClass: "checkout", units: 1 });
+
+      const output = await execGitWithCheckoutReservation(
+        wslLocation,
+        ["worktree", "add", "/repo/.worktrees/new"],
+        checkout,
+        10_000,
+      );
+
+      expect(output).toBe("added");
+      expect(capturedArgs).toEqual([
+        "-c",
+        "core.quotepath=false",
+        "worktree",
+        "add",
+        "/repo/.worktrees/new",
+      ]);
+      expect(gitProcessAdmissionUsage().checkout).toMatchObject({
+        limit: 1,
+        active: 1,
+        queued: 0,
+        maxActive: 1,
+      });
+      expect(gitProcessAdmissionUsage().environments?.wsl).toEqual({ active: 1, queued: 0 });
+    } finally {
+      checkout.release();
+    }
+
+    expect(gitProcessAdmissionUsage().checkout).toMatchObject({ active: 0, queued: 0 });
+    expect(gitProcessAdmissionUsage().environments?.wsl).toEqual({ active: 0, queued: 0 });
+  });
+});
+
 describe("execGit admission (local path, real git)", () => {
   it("serializes local short processes under a limit of one and releases on success", async () => {
     configureGitProcessAdmission({ shortPermits: 1 });
@@ -403,6 +460,27 @@ describe("execGit admission (local path, real git)", () => {
       }),
     ).resolves.toBeDefined();
     expect(gitProcessAdmissionUsage().short).toMatchObject({ active: 0, queued: 0 });
+  });
+
+  it("releases the permit when an admitted local child is aborted", async () => {
+    const controller = new AbortController();
+    const run = execGit(posixRepoLocation, ["hash-object", "--stdin"], {
+      signal: controller.signal,
+      timeout: 2_000,
+    });
+    try {
+      await settle();
+      expect(gitProcessAdmissionUsage().short.active).toBe(1);
+
+      controller.abort();
+      await expect(run).rejects.toMatchObject({ name: "AbortError", code: "ABORT_ERR" });
+      expect(gitProcessAdmissionUsage().short).toMatchObject({ active: 0, queued: 0 });
+      expect(gitProcessAdmissionUsage().environments?.posix).toEqual({ active: 0, queued: 0 });
+      expect(gitProcessAdmissionUsage().admitted).toBe(1);
+    } finally {
+      controller.abort();
+      await run.catch(() => undefined);
+    }
   });
 
   it("separates long operations from saturated short reads end to end", async () => {

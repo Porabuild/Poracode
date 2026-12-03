@@ -50,6 +50,14 @@ function emitLine(stream: FakeStream, line: string): void {
   stream.emit("data", `${line}\n`);
 }
 
+// Simulates a process that finished on its own so cleanup does not pay the
+// production SIGTERM grace period for a child that will never really exit.
+function exitChild(child: EventEmitter & { exitCode: number | null }): void {
+  if (child.exitCode !== null) return;
+  child.exitCode = 0;
+  child.emit("exit", 0, null);
+}
+
 describe("spawnOpenCodeServer", () => {
   let child: FakeChild;
   let handles: OpenCodeServerHandle[];
@@ -66,6 +74,7 @@ describe("spawnOpenCodeServer", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    for (const handle of handles) exitChild(handle.child);
     for (const handle of handles) await handle.dispose();
     disposeSpawnedOpenCodeServerHandles();
     vi.restoreAllMocks();
@@ -239,6 +248,9 @@ describe("disposeSpawnedOpenCodeServerHandles", () => {
     const killedPids = kill.mock.calls.map(([pid, signal]) => [pid, signal]);
     expect(killedPids).toContainEqual([-firstChild.pid, "SIGKILL"]);
     expect(killedPids).toContainEqual([-secondChild.pid, "SIGKILL"]);
+
+    exitChild(firstChild);
+    exitChild(secondChild);
 
     await first.dispose();
     await second.dispose();

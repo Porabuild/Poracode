@@ -2,14 +2,9 @@
 
 import { describe, expect, it } from "vitest";
 import type { Thread, ThreadStatus } from "@/shared/contracts";
-import {
-  buildSidebarProjectRows,
-  SIDEBAR_THREAD_LIST_PAGE_SIZE,
-  type SidebarRow,
-} from "./sidebarProjectRows";
+import { buildSidebarProjectRows, type SidebarRow } from "./sidebarProjectRows";
 
-const RECENT = new Date().toISOString();
-const OLD = "2020-01-01T00:00:00.000Z";
+const RECENT = "2026-10-20T12:00:00.000Z";
 
 function makeThread(overrides: Partial<Thread> & { id: string }): Thread {
   return {
@@ -33,343 +28,749 @@ function makeThreads(count: number, status: ThreadStatus = "idle"): Thread[] {
   return Array.from({ length: count }, (_, i) => makeThread({ id: `t-${i}`, status }));
 }
 
-/** Done starts collapsed; tests that look inside it open it first. */
-const DONE_EXPANDED = { "done:project-1": false };
-
-function build(
-  threads: Thread[],
-  visibleLimit: number,
-  sortMode: "manual" | "updated" = "manual",
-  collapsedWorktrees: Record<string, boolean> = {},
-) {
-  return buildSidebarProjectRows({
-    projectId: "project-1",
-    projectThreads: threads,
-    sortMode,
-    collapsedWorktrees,
-    visibleLimit,
-  });
+function expectedThread(
+  thread: Thread,
+  threadIndex: number,
+  options: Partial<Extract<SidebarRow, { kind: "thread" }>> = {},
+): SidebarRow {
+  return {
+    kind: "thread",
+    key: `thread:${thread.id}`,
+    thread,
+    threadIndex,
+    group: "project-entries:project-1",
+    showWorktreeBadge: true,
+    showWorktreeFilesButton: false,
+    ...options,
+  };
 }
 
-const threadRows = (rows: SidebarRow[]) => rows.filter((r) => r.kind === "thread");
-const seeMore = (rows: SidebarRow[]) => rows.find((r) => r.kind === "see-more");
-
-describe("buildSidebarProjectRows — See more cap (manual)", () => {
-  it("shows no See more when the list fits the limit", () => {
-    const rows = build(makeThreads(SIDEBAR_THREAD_LIST_PAGE_SIZE), SIDEBAR_THREAD_LIST_PAGE_SIZE);
-    expect(threadRows(rows)).toHaveLength(SIDEBAR_THREAD_LIST_PAGE_SIZE);
-    expect(seeMore(rows)).toBeUndefined();
-  });
-
-  it("caps to the limit and reports the hidden count", () => {
-    const rows = build(makeThreads(15), 10);
-    expect(threadRows(rows)).toHaveLength(10);
-    expect(seeMore(rows)).toMatchObject({ kind: "see-more", hiddenCount: 5 });
-  });
-
-  it("keeps pinned threads visible past the limit", () => {
-    const threads = makeThreads(15);
-    threads[14] = makeThread({ id: "pinned", starred: true });
-    const rows = build(threads, 10);
-    // Starred sorts to the top in manual mode, so it stays visible.
-    expect(threadRows(rows).some((r) => r.kind === "thread" && r.thread.id === "pinned")).toBe(
-      true,
-    );
-  });
-
-  it("keeps actively-running threads visible past the limit", () => {
-    const threads = makeThreads(15);
-    threads[12] = makeThread({ id: "running", status: "working" });
-    const rows = build(threads, 10);
-    const visible = threadRows(rows);
-    expect(visible).toHaveLength(10);
-    expect(visible.some((r) => r.kind === "thread" && r.thread.id === "running")).toBe(true);
-    expect(seeMore(rows)).toMatchObject({ hiddenCount: 5 });
-  });
-
-  it("keeps threads with live background activity visible past the limit", () => {
-    const threads = makeThreads(15);
-    threads[12] = makeThread({ id: "background" });
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: threads,
-      sortMode: "manual",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      liveBackgroundThreadIds: new Set(["background"]),
+describe("buildSidebarProjectRows", () => {
+  describe("See more cap (manual)", () => {
+    it("shows no See more when the list fits the limit", () => {
+      const threads = makeThreads(10);
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[2]!, 2),
+        expectedThread(threads[3]!, 3),
+        expectedThread(threads[4]!, 4),
+        expectedThread(threads[5]!, 5),
+        expectedThread(threads[6]!, 6),
+        expectedThread(threads[7]!, 7),
+        expectedThread(threads[8]!, 8),
+        expectedThread(threads[9]!, 9),
+      ]);
     });
 
-    expect(
-      threadRows(rows).some((row) => row.kind === "thread" && row.thread.id === "background"),
-    ).toBe(true);
-    expect(seeMore(rows)).toMatchObject({ hiddenCount: 5 });
-  });
-
-  it("reveals the next chunk when the limit grows", () => {
-    const rows = build(makeThreads(15), 20);
-    expect(threadRows(rows)).toHaveLength(15);
-    expect(seeMore(rows)).toBeUndefined();
-  });
-});
-
-describe("buildSidebarProjectRows — See more cap (date sort)", () => {
-  it("hides older idle threads behind See more before recent ones", () => {
-    const threads = [
-      ...Array.from({ length: 5 }, (_, i) =>
-        makeThread({ id: `recent-${i}`, updatedAt: RECENT, createdAt: RECENT }),
-      ),
-      ...Array.from({ length: 8 }, (_, i) =>
-        makeThread({ id: `old-${i}`, updatedAt: OLD, createdAt: OLD }),
-      ),
-    ];
-    const rows = build(threads, 10, "updated");
-    expect(threadRows(rows)).toHaveLength(10);
-    expect(seeMore(rows)).toMatchObject({ hiddenCount: 3 });
-    // Every recent thread survives; the cap eats into the older bucket only.
-    for (let i = 0; i < 5; i++) {
+    it("caps to the limit and reports the hidden count", () => {
+      const threads = makeThreads(15);
       expect(
-        threadRows(rows).some((r) => r.kind === "thread" && r.thread.id === `recent-${i}`),
-      ).toBe(true);
-    }
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[2]!, 2),
+        expectedThread(threads[3]!, 3),
+        expectedThread(threads[4]!, 4),
+        expectedThread(threads[5]!, 5),
+        expectedThread(threads[6]!, 6),
+        expectedThread(threads[7]!, 7),
+        expectedThread(threads[8]!, 8),
+        expectedThread(threads[9]!, 9),
+        { hiddenCount: 5, key: "see-more", kind: "see-more" },
+      ]);
+    });
+
+    it("keeps pinned threads visible past the limit", () => {
+      const threads = makeThreads(15);
+      threads[14] = makeThread({ id: "pinned", starred: true });
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[14]!, 0),
+        expectedThread(threads[0]!, 1),
+        expectedThread(threads[1]!, 2),
+        expectedThread(threads[2]!, 3),
+        expectedThread(threads[3]!, 4),
+        expectedThread(threads[4]!, 5),
+        expectedThread(threads[5]!, 6),
+        expectedThread(threads[6]!, 7),
+        expectedThread(threads[7]!, 8),
+        expectedThread(threads[8]!, 9),
+        { hiddenCount: 5, key: "see-more", kind: "see-more" },
+      ]);
+    });
+
+    it("keeps actively-running threads visible past the limit", () => {
+      const threads = makeThreads(15);
+      threads[12] = makeThread({ id: "running", status: "working" });
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[2]!, 2),
+        expectedThread(threads[3]!, 3),
+        expectedThread(threads[4]!, 4),
+        expectedThread(threads[5]!, 5),
+        expectedThread(threads[6]!, 6),
+        expectedThread(threads[7]!, 7),
+        expectedThread(threads[8]!, 8),
+        expectedThread(threads[12]!, 12),
+        { hiddenCount: 5, key: "see-more", kind: "see-more" },
+      ]);
+    });
+
+    it("keeps threads with live background activity visible past the limit", () => {
+      const threads = makeThreads(15);
+      threads[12] = makeThread({ id: "background" });
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          liveBackgroundThreadIds: new Set(["background"]),
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[2]!, 2),
+        expectedThread(threads[3]!, 3),
+        expectedThread(threads[4]!, 4),
+        expectedThread(threads[5]!, 5),
+        expectedThread(threads[6]!, 6),
+        expectedThread(threads[7]!, 7),
+        expectedThread(threads[8]!, 8),
+        expectedThread(threads[12]!, 12),
+        { hiddenCount: 5, key: "see-more", kind: "see-more" },
+      ]);
+    });
+
+    it("reveals the next chunk when the limit grows", () => {
+      const threads = makeThreads(15);
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 20,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[2]!, 2),
+        expectedThread(threads[3]!, 3),
+        expectedThread(threads[4]!, 4),
+        expectedThread(threads[5]!, 5),
+        expectedThread(threads[6]!, 6),
+        expectedThread(threads[7]!, 7),
+        expectedThread(threads[8]!, 8),
+        expectedThread(threads[9]!, 9),
+        expectedThread(threads[10]!, 10),
+        expectedThread(threads[11]!, 11),
+        expectedThread(threads[12]!, 12),
+        expectedThread(threads[13]!, 13),
+        expectedThread(threads[14]!, 14),
+      ]);
+    });
   });
 
-  it("sinks done threads into a trailing Done section ordered by last update", () => {
-    const rows = build(
-      [
+  describe("See more cap (date sort)", () => {
+    it("hides older idle threads behind See more before recent ones", () => {
+      const threads = [
+        makeThread({ id: "recent-0" }),
+        makeThread({ id: "recent-1" }),
+        makeThread({ id: "recent-2" }),
+        makeThread({ id: "recent-3" }),
+        makeThread({ id: "recent-4" }),
+        makeThread({
+          id: "old-0",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-1",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-2",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-3",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-4",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-5",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-6",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+        makeThread({
+          id: "old-7",
+          createdAt: "2020-01-01T00:00:00.000Z",
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        { hiddenCount: 3, key: "see-more", kind: "see-more" },
+      ]);
+    });
+
+    it("sinks done threads into a trailing Done section ordered by last update", () => {
+      const threads = [
         makeThread({ id: "done-old", done: true, updatedAt: "2026-07-01T00:00:00.000Z" }),
         makeThread({ id: "live", updatedAt: "2026-07-10T00:00:00.000Z" }),
         makeThread({ id: "done-new", done: true, updatedAt: "2026-07-20T00:00:00.000Z" }),
-      ],
-      10,
-      "updated",
-      DONE_EXPANDED,
-    );
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[1]!, 0, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 2,
+          doneThreads: [threads[2]!, threads[0]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 2 } },
+        },
+        expectedThread(threads[2]!, 1, { sortDisabled: true }),
+        expectedThread(threads[0]!, 2, { sortDisabled: true }),
+      ]);
+    });
 
-    expect(rows.map((row) => (row.kind === "thread" ? row.thread.id : row.kind))).toEqual([
-      "live",
-      "section-label",
-      "done-new",
-      "done-old",
-    ]);
-    const label = rows.find((row) => row.kind === "section-label");
-    expect(label).toMatchObject({ key: "done-label" });
-  });
-
-  it("sinks done threads into a locked Done section in manual mode", () => {
-    const rows = build(
-      [
+    it("sinks done threads into a locked Done section in manual mode", () => {
+      const threads = [
         makeThread({ id: "done-old", done: true, updatedAt: "2026-07-01T00:00:00.000Z" }),
         makeThread({ id: "live-1", updatedAt: "2026-07-02T00:00:00.000Z" }),
-        makeThread({ id: "done-starred", done: true, starred: true, updatedAt: OLD }),
+        makeThread({
+          id: "done-starred",
+          done: true,
+          starred: true,
+          updatedAt: "2020-01-01T00:00:00.000Z",
+        }),
         makeThread({ id: "done-new", done: true, updatedAt: "2026-07-20T00:00:00.000Z" }),
-        makeThread({ id: "live-2", starred: true, updatedAt: OLD }),
+        makeThread({ id: "live-2", starred: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
         makeThread({ id: "live-3", updatedAt: "2026-07-30T00:00:00.000Z" }),
-      ],
-      10,
-      "manual",
-      DONE_EXPANDED,
-    );
-
-    expect(rows.map((row) => (row.kind === "thread" ? row.thread.id : row.kind))).toEqual([
-      "live-2",
-      "live-1",
-      "live-3",
-      "section-label",
-      "done-new",
-      "done-old",
-      "done-starred",
-    ]);
-    expect(
-      threadRows(rows).map((row) => row.kind === "thread" && row.sortDisabled === true),
-    ).toEqual([false, false, false, true, true, true]);
-    const label = rows.find((row) => row.kind === "section-label");
-    expect(label?.doneThreads.map((thread) => thread.id)).toEqual([
-      "done-new",
-      "done-old",
-      "done-starred",
-    ]);
-  });
-
-  it("hides done threads behind See more before live ones in manual mode", () => {
-    const rows = build(
-      [
-        ...Array.from({ length: 3 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-        ...Array.from({ length: 3 }, (_, i) => makeThread({ id: `live-${i}` })),
-      ],
-      4,
-      "manual",
-      DONE_EXPANDED,
-    );
-
-    expect(rows.map((row) => (row.kind === "thread" ? row.thread.id : row.kind))).toEqual([
-      "live-0",
-      "live-1",
-      "live-2",
-      "section-label",
-      "done-0",
-      "see-more",
-    ]);
-  });
-
-  it("keeps a worktree group in the live list until every member is done", () => {
-    const worktree = { worktreePath: "/repo/wt", worktreeBranch: "feature" };
-    const mixed = build(
-      [
-        makeThread({ id: "wt-done", done: true, ...worktree }),
-        makeThread({ id: "wt-live", ...worktree }),
-      ],
-      10,
-      "updated",
-    );
-    expect(mixed.some((row) => row.kind === "section-label")).toBe(false);
-
-    const allDone = build(
-      [
-        makeThread({ id: "wt-done-1", done: true, ...worktree }),
-        makeThread({ id: "wt-done-2", done: true, ...worktree }),
-      ],
-      10,
-      "updated",
-      DONE_EXPANDED,
-    );
-    expect(allDone[0]).toMatchObject({ kind: "section-label", key: "done-label" });
-    expect(allDone[1]).toMatchObject({ kind: "worktree-group" });
-  });
-
-  it("carries live background thread ids to worktree group rows", () => {
-    const liveBackgroundThreadIds = new Set(["wt-live"]);
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
-        makeThread({
-          id: "wt-live",
-          worktreePath: "/repo/wt",
-          worktreeBranch: "feature",
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          sortMode: "manual",
+          visibleLimit: 10,
         }),
-        makeThread({
-          id: "wt-idle",
-          worktreePath: "/repo/wt",
-          worktreeBranch: "feature",
-        }),
-      ],
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      liveBackgroundThreadIds,
+      ).toEqual([
+        expectedThread(threads[4]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[5]!, 2),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 3,
+          doneThreads: [threads[3]!, threads[0]!, threads[2]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 3 } },
+        },
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[0]!, 4, { sortDisabled: true }),
+        expectedThread(threads[2]!, 5, { sortDisabled: true }),
+      ]);
     });
 
-    const group = rows.find((row) => row.kind === "worktree-group");
-    expect(group?.liveBackgroundThreadIds).toBe(liveBackgroundThreadIds);
-  });
-
-  it("marks the endpoints of an expanded group's child rail", () => {
-    const worktree = { worktreePath: "/repo/wt", worktreeBranch: "feature" };
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
-        makeThread({ id: "wt-first", ...worktree }),
-        makeThread({ id: "wt-second", ...worktree }),
-      ],
-      sortMode: "updated",
-      collapsedWorktrees: { [worktree.worktreePath]: false },
-      visibleLimit: 10,
+    it("hides done threads behind See more before live ones in manual mode", () => {
+      const threads = [
+        makeThread({ id: "done-0", done: true }),
+        makeThread({ id: "done-1", done: true }),
+        makeThread({ id: "done-2", done: true }),
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          sortMode: "manual",
+          visibleLimit: 4,
+        }),
+      ).toEqual([
+        expectedThread(threads[3]!, 0),
+        expectedThread(threads[4]!, 1),
+        expectedThread(threads[5]!, 2),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 3,
+          doneThreads: [threads[0]!, threads[1]!, threads[2]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 3 } },
+        },
+        expectedThread(threads[0]!, 3, { sortDisabled: true }),
+        { hiddenCount: 2, key: "see-more", kind: "see-more" },
+      ]);
     });
 
-    expect(threadRows(rows).map((row) => row.firstInGroup)).toEqual([true, false]);
-    expect(threadRows(rows).map((row) => row.lastInGroup)).toEqual([false, true]);
-  });
+    it("keeps a worktree group live while one member is unfinished", () => {
+      const threads = [
+        makeThread({
+          id: "wt-done",
+          done: true,
+          worktreeBranch: "feature",
+          worktreePath: "/repo/wt",
+        }),
+        makeThread({ id: "wt-live", worktreeBranch: "feature", worktreePath: "/repo/wt" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entryIndex: 0,
+          group: {
+            kind: "worktree",
+            threads: [threads[0]!, threads[1]!],
+            worktreeBranch: "feature",
+            worktreePath: "/repo/wt",
+          },
+          key: "wt:/repo/wt",
+          kind: "worktree-group",
+          liveBackgroundThreadIds: new Set<string>(),
+          sortDisabled: true,
+          sortableGroup: "project-entries:project-1",
+        },
+      ]);
+    });
 
-  it("hides done threads behind See more before live ones", () => {
-    const threads = [
-      ...Array.from({ length: 8 }, (_, i) => makeThread({ id: `live-${i}` })),
-      ...Array.from({ length: 5 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-    ];
-    const rows = build(threads, 10, "updated", DONE_EXPANDED);
-    const visibleIds = threadRows(rows).map((r) => r.thread.id);
-    expect(visibleIds).toHaveLength(10);
-    expect(seeMore(rows)).toMatchObject({ hiddenCount: 3 });
-    expect(
-      rows.find((row) => row.kind === "section-label")?.doneThreads.map((thread) => thread.id),
-    ).toEqual(["done-0", "done-1", "done-2", "done-3", "done-4"]);
-    for (let i = 0; i < 8; i++) expect(visibleIds).toContain(`live-${i}`);
-  });
+    it("moves an entirely Done worktree group under the Done header", () => {
+      const threads = [
+        makeThread({
+          id: "wt-done-1",
+          done: true,
+          worktreeBranch: "feature",
+          worktreePath: "/repo/wt",
+        }),
+        makeThread({
+          id: "wt-done-2",
+          done: true,
+          worktreeBranch: "feature",
+          worktreePath: "/repo/wt",
+        }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 2,
+          doneThreads: [threads[0]!, threads[1]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 2 } },
+        },
+        {
+          entryIndex: 0,
+          group: {
+            kind: "worktree",
+            threads: [threads[0]!, threads[1]!],
+            worktreeBranch: "feature",
+            worktreePath: "/repo/wt",
+          },
+          key: "wt:/repo/wt",
+          kind: "worktree-group",
+          liveBackgroundThreadIds: new Set<string>(),
+          sortDisabled: true,
+          sortableGroup: "project-entries:project-1",
+        },
+      ]);
+    });
 
-  it("excludes experiment candidates from the Done batch action", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
+    it("carries live background thread ids to worktree group rows", () => {
+      const threads = [
+        makeThread({ id: "wt-live", worktreeBranch: "feature", worktreePath: "/repo/wt" }),
+        makeThread({ id: "wt-idle", worktreeBranch: "feature", worktreePath: "/repo/wt" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          liveBackgroundThreadIds: new Set(["wt-live"]),
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entryIndex: 0,
+          group: {
+            kind: "worktree",
+            threads: [threads[0]!, threads[1]!],
+            worktreeBranch: "feature",
+            worktreePath: "/repo/wt",
+          },
+          key: "wt:/repo/wt",
+          kind: "worktree-group",
+          liveBackgroundThreadIds: new Set(["wt-live"]),
+          sortDisabled: true,
+          sortableGroup: "project-entries:project-1",
+        },
+      ]);
+    });
+
+    it("marks the endpoints of an expanded group's child rail", () => {
+      const threads = [
+        makeThread({ id: "wt-first", worktreeBranch: "feature", worktreePath: "/repo/wt" }),
+        makeThread({ id: "wt-second", worktreeBranch: "feature", worktreePath: "/repo/wt" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "/repo/wt": false },
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entryIndex: 0,
+          group: {
+            kind: "worktree",
+            threads: [threads[0]!, threads[1]!],
+            worktreeBranch: "feature",
+            worktreePath: "/repo/wt",
+          },
+          key: "wt:/repo/wt",
+          kind: "worktree-group",
+          liveBackgroundThreadIds: new Set<string>(),
+          sortDisabled: true,
+          sortableGroup: "project-entries:project-1",
+        },
+        expectedThread(threads[0]!, 0, {
+          firstInGroup: true,
+          inGroup: true,
+          lastInGroup: false,
+          key: "wt:/repo/wt:thread:wt-first",
+          group: "wt:/repo/wt",
+          showWorktreeBadge: false,
+        }),
+        expectedThread(threads[1]!, 1, {
+          firstInGroup: false,
+          inGroup: true,
+          lastInGroup: true,
+          key: "wt:/repo/wt:thread:wt-second",
+          group: "wt:/repo/wt",
+          showWorktreeBadge: false,
+        }),
+      ]);
+    });
+
+    it("hides done threads behind See more before live ones", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "done-0", done: true }),
+        makeThread({ id: "done-1", done: true }),
+        makeThread({ id: "done-2", done: true }),
+        makeThread({ id: "done-3", done: true }),
+        makeThread({ id: "done-4", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 5,
+          doneThreads: [threads[8]!, threads[9]!, threads[10]!, threads[11]!, threads[12]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 5 } },
+        },
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        { hiddenCount: 3, key: "see-more", kind: "see-more" },
+      ]);
+    });
+
+    it("excludes experiment candidates from the Done batch action", () => {
+      const threads = [
         makeThread({ id: "ordinary", done: true }),
         makeThread({ id: "candidate-1", done: true, groupId: "experiment-1" }),
         makeThread({ id: "candidate-2", done: true, groupId: "experiment-1" }),
-      ],
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      experimentCandidateOrder: new Map([
-        ["candidate-1", 0],
-        ["candidate-2", 1],
-      ]),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          experimentCandidateOrder: new Map([
+            ["candidate-1", 0],
+            ["candidate-2", 1],
+          ]),
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 3,
+          doneThreads: [threads[0]!],
+          hasProtectedDoneThreads: true,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 3 } },
+        },
+      ]);
     });
 
-    const label = rows.find((row) => row.kind === "section-label");
-    expect(label?.doneThreads.map((thread) => thread.id)).toEqual(["ordinary"]);
-    expect(label?.hasProtectedDoneThreads).toBe(true);
-  });
-
-  it("hides candidate rows when the experiment group collapse key is set", () => {
-    const groupedThreads = [
-      makeThread({ id: "candidate-1", groupId: "experiment-1", groupName: "Experiment" }),
-      makeThread({ id: "candidate-2", groupId: "experiment-1", groupName: "Experiment" }),
-    ];
-    const expanded = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: groupedThreads,
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
+    it("shows experiment candidates when the group is expanded", () => {
+      const threads = [
+        makeThread({ id: "candidate-1", groupId: "experiment-1", groupName: "Experiment" }),
+        makeThread({ id: "candidate-2", groupId: "experiment-1", groupName: "Experiment" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entry: {
+            group: {
+              groupId: "experiment-1",
+              groupName: "Experiment",
+              kind: "default",
+              threads: [threads[0]!, threads[1]!],
+            },
+            kind: "thread-group",
+          },
+          key: "group:experiment-1",
+          kind: "thread-group",
+        },
+        expectedThread(threads[0]!, 0, {
+          firstInGroup: true,
+          inGroup: true,
+          lastInGroup: false,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-1",
+          group: "group:experiment-1",
+          showWorktreeBadge: false,
+        }),
+        expectedThread(threads[1]!, 1, {
+          firstInGroup: false,
+          inGroup: true,
+          lastInGroup: true,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-2",
+          group: "group:experiment-1",
+          showWorktreeBadge: false,
+        }),
+      ]);
     });
-    expect(expanded.some((r) => r.kind === "thread-group")).toBe(true);
-    expect(threadRows(expanded)).toHaveLength(2);
 
-    const collapsed = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: groupedThreads,
-      sortMode: "updated",
-      collapsedWorktrees: { "group:experiment-1": true },
-      visibleLimit: 10,
+    it("hides experiment candidates under a collapsed group", () => {
+      const threads = [
+        makeThread({ id: "candidate-1", groupId: "experiment-1", groupName: "Experiment" }),
+        makeThread({ id: "candidate-2", groupId: "experiment-1", groupName: "Experiment" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "group:experiment-1": true },
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entry: {
+            group: {
+              groupId: "experiment-1",
+              groupName: "Experiment",
+              kind: "default",
+              threads: [threads[0]!, threads[1]!],
+            },
+            kind: "thread-group",
+          },
+          key: "group:experiment-1",
+          kind: "thread-group",
+        },
+      ]);
     });
-    expect(collapsed.some((r) => r.kind === "thread-group")).toBe(true);
-    expect(threadRows(collapsed)).toHaveLength(0);
-  });
 
-  it("keeps worktree controls on threads nested in a thread group", () => {
-    const rows = build(
-      [
+    it("keeps worktree controls on threads nested in a thread group", () => {
+      const threads = [
         makeThread({
           id: "candidate-1",
           groupId: "experiment-1",
-          worktreePath: "/repo/candidate-1",
           worktreeBranch: "experiment/candidate-1",
+          worktreePath: "/repo/candidate-1",
         }),
         makeThread({
           id: "candidate-2",
           groupId: "experiment-1",
-          worktreePath: "/repo/candidate-2",
           worktreeBranch: "experiment/candidate-2",
+          worktreePath: "/repo/candidate-2",
         }),
-      ],
-      10,
-      "updated",
-    );
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entry: {
+            group: {
+              groupId: "experiment-1",
+              groupName: "candidate-1",
+              kind: "default",
+              threads: [threads[0]!, threads[1]!],
+            },
+            kind: "thread-group",
+          },
+          key: "group:experiment-1",
+          kind: "thread-group",
+        },
+        expectedThread(threads[0]!, 0, {
+          firstInGroup: true,
+          inGroup: true,
+          lastInGroup: false,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-1",
+          group: "group:experiment-1",
+          showWorktreeFilesButton: true,
+        }),
+        expectedThread(threads[1]!, 1, {
+          firstInGroup: false,
+          inGroup: true,
+          lastInGroup: true,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-2",
+          group: "group:experiment-1",
+          showWorktreeFilesButton: true,
+        }),
+      ]);
+    });
 
-    expect(threadRows(rows)).toHaveLength(2);
-    expect(threadRows(rows).every((row) => row.showWorktreeFilesButton === true)).toBe(true);
-  });
-
-  it("uses experiment candidate order instead of thread recency inside the group", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
+    it("uses experiment candidate order instead of thread recency inside the group", () => {
+      const threads = [
         makeThread({
           id: "candidate-3",
           groupId: "experiment-1",
@@ -388,313 +789,713 @@ describe("buildSidebarProjectRows — See more cap (date sort)", () => {
           groupName: "Experiment",
           updatedAt: "2026-07-15T00:01:00.000Z",
         }),
-      ],
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      experimentCandidateOrder: new Map([
-        ["candidate-1", 0],
-        ["candidate-2", 1],
-        ["candidate-3", 2],
-      ]),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          experimentCandidateOrder: new Map([
+            ["candidate-1", 0],
+            ["candidate-2", 1],
+            ["candidate-3", 2],
+          ]),
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        {
+          entry: {
+            group: {
+              groupId: "experiment-1",
+              groupName: "Experiment",
+              kind: "default",
+              threads: [threads[0]!, threads[1]!, threads[2]!],
+            },
+            kind: "thread-group",
+          },
+          key: "group:experiment-1",
+          kind: "thread-group",
+        },
+        expectedThread(threads[2]!, 0, {
+          firstInGroup: true,
+          inGroup: true,
+          lastInGroup: false,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-1",
+          group: "group:experiment-1",
+          showWorktreeBadge: false,
+        }),
+        expectedThread(threads[1]!, 1, {
+          firstInGroup: false,
+          inGroup: true,
+          lastInGroup: false,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-2",
+          group: "group:experiment-1",
+          showWorktreeBadge: false,
+        }),
+        expectedThread(threads[0]!, 2, {
+          firstInGroup: false,
+          inGroup: true,
+          lastInGroup: true,
+          sortDisabled: true,
+          key: "group:experiment-1:thread:candidate-3",
+          group: "group:experiment-1",
+          showWorktreeBadge: false,
+        }),
+      ]);
     });
 
-    expect(threadRows(rows).map((row) => row.thread.id)).toEqual([
-      "candidate-1",
-      "candidate-2",
-      "candidate-3",
-    ]);
-  });
-
-  it("preserves experiment candidate order in manual mode", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
+    it("preserves experiment candidate order in manual mode", () => {
+      const threads = [
         makeThread({ id: "candidate-3", groupId: "experiment-1", groupName: "Experiment" }),
         makeThread({ id: "candidate-2", groupId: "experiment-1", groupName: "Experiment" }),
         makeThread({ id: "candidate-1", groupId: "experiment-1", groupName: "Experiment" }),
-      ],
-      sortMode: "manual",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      experimentCandidateOrder: new Map([
-        ["candidate-1", 0],
-        ["candidate-2", 1],
-        ["candidate-3", 2],
-      ]),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          experimentCandidateOrder: new Map([
+            ["candidate-1", 0],
+            ["candidate-2", 1],
+            ["candidate-3", 2],
+          ]),
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[2]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[0]!, 2),
+      ]);
+    });
+  });
+
+  describe("collapsible Done section", () => {
+    it("collapses Done by default and keeps only its header", () => {
+      const threads = [makeThread({ id: "live" }), makeThread({ id: "done-1", done: true })];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 1,
+          doneThreads: [threads[1]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 1 } },
+        },
+      ]);
     });
 
-    expect(threadRows(rows).map((row) => row.thread.id)).toEqual([
-      "candidate-1",
-      "candidate-2",
-      "candidate-3",
-    ]);
-  });
-});
+    it("leaves collapsed done threads out of the See more count", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "done-0", done: true }),
+        makeThread({ id: "done-1", done: true }),
+        makeThread({ id: "done-2", done: true }),
+        makeThread({ id: "done-3", done: true }),
+        makeThread({ id: "done-4", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 5,
+          doneThreads: [threads[8]!, threads[9]!, threads[10]!, threads[11]!, threads[12]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 5 } },
+        },
+      ]);
+    });
 
-describe("buildSidebarProjectRows — collapsible Done section", () => {
-  it("collapses Done by default and keeps only its header", () => {
-    const rows = build(
-      [makeThread({ id: "live" }), makeThread({ id: "done-1", done: true })],
-      10,
-      "updated",
-    );
-
-    expect(rows.map((row) => (row.kind === "thread" ? row.thread.id : row.kind))).toEqual([
-      "live",
-      "section-label",
-    ]);
-    expect(rows.find((row) => row.kind === "section-label")).toMatchObject({ collapsed: true });
-  });
-
-  it("leaves collapsed done threads out of the See more count", () => {
-    const threads = [
-      ...Array.from({ length: 8 }, (_, i) => makeThread({ id: `live-${i}` })),
-      ...Array.from({ length: 5 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-    ];
-    const rows = build(threads, 10, "updated");
-
-    expect(threadRows(rows)).toHaveLength(8);
-    expect(seeMore(rows)).toBeUndefined();
-  });
-
-  it("counts every done thread, including each member of a done worktree group", () => {
-    const worktree = { worktreePath: "/repo/wt", worktreeBranch: "feature" };
-    const rows = build(
-      [
-        makeThread({ id: "wt-done-1", done: true, ...worktree }),
-        makeThread({ id: "wt-done-2", done: true, ...worktree }),
+    it("counts every done thread, including each member of a done worktree group", () => {
+      const threads = [
+        makeThread({
+          id: "wt-done-1",
+          done: true,
+          worktreeBranch: "feature",
+          worktreePath: "/repo/wt",
+        }),
+        makeThread({
+          id: "wt-done-2",
+          done: true,
+          worktreeBranch: "feature",
+          worktreePath: "/repo/wt",
+        }),
         makeThread({ id: "done-1", done: true }),
         makeThread({ id: "live" }),
-      ],
-      10,
-      "updated",
-    );
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[3]!, 0, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 3,
+          doneThreads: [threads[0]!, threads[1]!, threads[2]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 3 } },
+        },
+      ]);
+    });
 
-    expect(rows.find((row) => row.kind === "section-label")).toMatchObject({ doneCount: 3 });
-  });
-
-  it("keeps the open done thread visible under the collapsed header", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
+    it("keeps the open done thread visible under the collapsed header", () => {
+      const threads = [
         makeThread({ id: "live" }),
         makeThread({ id: "done-1", done: true }),
         makeThread({ id: "done-2", done: true }),
-      ],
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      openThreadIds: new Set(["done-2"]),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          openThreadIds: new Set(["done-2"]),
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 2,
+          doneThreads: [threads[1]!, threads[2]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 2 } },
+        },
+        expectedThread(threads[2]!, 1, { sortDisabled: true }),
+      ]);
     });
 
-    expect(rows.map((row) => (row.kind === "thread" ? row.thread.id : row.kind))).toEqual([
-      "live",
-      "section-label",
-      "done-2",
-    ]);
-  });
-
-  it("lists done threads when every group is forced open for keyboard navigation", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [makeThread({ id: "live" }), makeThread({ id: "done-1", done: true })],
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      expandAllGroups: true,
-      visibleLimit: Number.MAX_SAFE_INTEGER,
+    it("lists done threads when every group is forced open for keyboard navigation", () => {
+      const threads = [makeThread({ id: "live" }), makeThread({ id: "done-1", done: true })];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          expandAllGroups: true,
+          sortMode: "updated",
+          visibleLimit: 9007199254740991,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 1,
+          doneThreads: [threads[1]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 1 } },
+        },
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+      ]);
     });
 
-    expect(threadRows(rows).map((row) => row.thread.id)).toEqual(["live", "done-1"]);
-  });
-
-  it("keeps the expanded Done header when every done thread is behind See more", () => {
-    const threads = [
-      ...Array.from({ length: 12 }, (_, i) => makeThread({ id: `live-${i}` })),
-      ...Array.from({ length: 3 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-    ];
-    const rows = build(threads, 10, "updated", DONE_EXPANDED);
-
-    expect(rows.find((row) => row.kind === "section-label")).toMatchObject({
-      collapsed: false,
-      doneCount: 3,
-    });
-    expect(seeMore(rows)).toMatchObject({ hiddenCount: 5 });
-  });
-
-  it("puts See more above a collapsed Done header", () => {
-    const rows = build(
-      [
-        ...Array.from({ length: 12 }, (_, i) => makeThread({ id: `live-${i}` })),
+    it("keeps the expanded Done header when every done thread is behind See more", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "live-8" }),
+        makeThread({ id: "live-9" }),
+        makeThread({ id: "live-10" }),
+        makeThread({ id: "live-11" }),
+        makeThread({ id: "done-0", done: true }),
         makeThread({ id: "done-1", done: true }),
-      ],
-      10,
-      "updated",
-    );
+        makeThread({ id: "done-2", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 3,
+          doneThreads: [threads[12]!, threads[13]!, threads[14]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 3 } },
+        },
+        { hiddenCount: 5, key: "see-more", kind: "see-more" },
+      ]);
+    });
 
-    expect(rows.slice(-2).map((row) => row.kind)).toEqual(["see-more", "section-label"]);
-  });
+    it("puts See more above a collapsed Done header", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "live-8" }),
+        makeThread({ id: "live-9" }),
+        makeThread({ id: "live-10" }),
+        makeThread({ id: "live-11" }),
+        makeThread({ id: "done-1", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        { hiddenCount: 2, key: "see-more", kind: "see-more" },
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 1,
+          doneThreads: [threads[12]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 1 } },
+        },
+      ]);
+    });
 
-  it("keeps an open done thread under a collapsed header out of the main page", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
-        ...Array.from({ length: 10 }, (_, i) => makeThread({ id: `live-${i}` })),
+    it("keeps an open done thread under a collapsed header out of the main page", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "live-8" }),
+        makeThread({ id: "live-9" }),
         makeThread({ id: "done-open", done: true }),
-      ],
-      sortMode: "updated",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      openThreadIds: new Set(["done-open"]),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          openThreadIds: new Set(["done-open"]),
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 1,
+          doneThreads: [threads[10]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 1 } },
+        },
+        expectedThread(threads[10]!, 10, { sortDisabled: true }),
+      ]);
     });
-
-    expect(threadRows(rows).map((row) => row.thread.id)).toEqual([
-      ...Array.from({ length: 10 }, (_, i) => `live-${i}`),
-      "done-open",
-    ]);
-    expect(seeMore(rows)).toBeUndefined();
-  });
-});
-
-describe("buildSidebarProjectRows — separately paged Done section", () => {
-  function buildPaged(threads: Thread[], doneVisibleLimit: number, collapsed = false) {
-    return buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: threads,
-      sortMode: "updated",
-      collapsedWorktrees: collapsed ? {} : DONE_EXPANDED,
-      visibleLimit: 10,
-      doneVisibleLimit,
-    });
-  }
-
-  it("keeps done threads out of the main page even when expanded", () => {
-    const rows = buildPaged(
-      [
-        ...Array.from({ length: 12 }, (_, i) => makeThread({ id: `live-${i}` })),
-        ...Array.from({ length: 5 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-      ],
-      20,
-    );
-
-    const ids = threadRows(rows).map((row) => row.thread.id);
-    expect(ids.filter((id) => id.startsWith("live-"))).toHaveLength(10);
-    expect(ids.filter((id) => id.startsWith("done-"))).toHaveLength(5);
-    expect(rows.filter((row) => row.kind === "see-more")).toEqual([
-      expect.objectContaining({ hiddenCount: 2 }),
-    ]);
   });
 
-  it("pages done threads with their own See more row after them", () => {
-    const rows = buildPaged(
-      [
+  describe("separately paged Done section", () => {
+    it("keeps done threads out of the main page even when expanded", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "live-8" }),
+        makeThread({ id: "live-9" }),
+        makeThread({ id: "live-10" }),
+        makeThread({ id: "live-11" }),
+        makeThread({ id: "done-0", done: true }),
+        makeThread({ id: "done-1", done: true }),
+        makeThread({ id: "done-2", done: true }),
+        makeThread({ id: "done-3", done: true }),
+        makeThread({ id: "done-4", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          doneVisibleLimit: 20,
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        { hiddenCount: 2, key: "see-more", kind: "see-more" },
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 5,
+          doneThreads: [threads[12]!, threads[13]!, threads[14]!, threads[15]!, threads[16]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 5 } },
+        },
+        expectedThread(threads[12]!, 10, { sortDisabled: true }),
+        expectedThread(threads[13]!, 11, { sortDisabled: true }),
+        expectedThread(threads[14]!, 12, { sortDisabled: true }),
+        expectedThread(threads[15]!, 13, { sortDisabled: true }),
+        expectedThread(threads[16]!, 14, { sortDisabled: true }),
+      ]);
+    });
+
+    it("pages done threads with their own See more row after them", () => {
+      const threads = [
         makeThread({ id: "live" }),
-        ...Array.from({ length: 25 }, (_, i) =>
-          makeThread({ id: `done-${i}`, done: true, updatedAt: OLD }),
-        ),
-      ],
-      20,
-    );
-
-    expect(threadRows(rows).filter((row) => row.thread.done)).toHaveLength(20);
-    expect(rows.at(-1)).toEqual({
-      kind: "see-more",
-      key: "done-see-more",
-      hiddenCount: 5,
-      section: "done",
+        makeThread({ id: "done-0", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-1", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-2", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-3", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-4", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-5", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-6", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-7", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-8", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-9", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-10", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-11", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-12", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-13", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-14", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-15", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-16", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-17", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-18", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-19", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-20", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-21", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-22", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-23", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+        makeThread({ id: "done-24", done: true, updatedAt: "2020-01-01T00:00:00.000Z" }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          doneVisibleLimit: 20,
+          sortMode: "updated",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0, { sortDisabled: true }),
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 25,
+          doneThreads: [
+            threads[1]!,
+            threads[2]!,
+            threads[3]!,
+            threads[4]!,
+            threads[5]!,
+            threads[6]!,
+            threads[7]!,
+            threads[8]!,
+            threads[9]!,
+            threads[10]!,
+            threads[11]!,
+            threads[12]!,
+            threads[13]!,
+            threads[14]!,
+            threads[15]!,
+            threads[16]!,
+            threads[17]!,
+            threads[18]!,
+            threads[19]!,
+            threads[20]!,
+            threads[21]!,
+            threads[22]!,
+            threads[23]!,
+            threads[24]!,
+            threads[25]!,
+          ],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 25 } },
+        },
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2, { sortDisabled: true }),
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        expectedThread(threads[6]!, 6, { sortDisabled: true }),
+        expectedThread(threads[7]!, 7, { sortDisabled: true }),
+        expectedThread(threads[8]!, 8, { sortDisabled: true }),
+        expectedThread(threads[9]!, 9, { sortDisabled: true }),
+        expectedThread(threads[10]!, 10, { sortDisabled: true }),
+        expectedThread(threads[11]!, 11, { sortDisabled: true }),
+        expectedThread(threads[12]!, 12, { sortDisabled: true }),
+        expectedThread(threads[13]!, 13, { sortDisabled: true }),
+        expectedThread(threads[14]!, 14, { sortDisabled: true }),
+        expectedThread(threads[15]!, 15, { sortDisabled: true }),
+        expectedThread(threads[16]!, 16, { sortDisabled: true }),
+        expectedThread(threads[17]!, 17, { sortDisabled: true }),
+        expectedThread(threads[18]!, 18, { sortDisabled: true }),
+        expectedThread(threads[19]!, 19, { sortDisabled: true }),
+        expectedThread(threads[20]!, 20, { sortDisabled: true }),
+        { hiddenCount: 5, key: "done-see-more", kind: "see-more", section: "done" },
+      ]);
     });
-    expect(rows.filter((row) => row.kind === "see-more")).toHaveLength(1);
   });
-});
 
-describe("buildSidebarProjectRows — threads locked in place (manual)", () => {
-  it("keeps a thread that can't be reordered in its place but locks its row", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
+  describe("threads locked in place (manual)", () => {
+    it("keeps a thread that can't be reordered in its place but locks its row", () => {
+      const threads = [
         makeThread({ id: "a" }),
         makeThread({ id: "locked" }),
         makeThread({ id: "b" }),
-      ],
-      sortMode: "manual",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      canReorderThread: (thread) => thread.id !== "locked",
-    });
-
-    expect(threadRows(rows).map((row) => [row.thread.id, row.sortDisabled === true])).toEqual([
-      ["a", false],
-      ["locked", true],
-      ["b", false],
-    ]);
-  });
-});
-
-describe("buildSidebarProjectRows — Done section in manual mode", () => {
-  const rowIds = (rows: SidebarRow[]) =>
-    rows.map((row) => (row.kind === "thread" ? row.thread.id : row.kind));
-
-  it("collapses Done by default, counts it and leaves it out of the page", () => {
-    const rows = build(
-      [
-        ...Array.from({ length: 10 }, (_, i) => makeThread({ id: `live-${i}` })),
-        ...Array.from({ length: 3 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-      ],
-      10,
-      "manual",
-    );
-
-    expect(threadRows(rows)).toHaveLength(10);
-    expect(seeMore(rows)).toBeUndefined();
-    expect(rows.at(-1)).toMatchObject({
-      kind: "section-label",
-      collapsed: true,
-      doneCount: 3,
-      collapseKey: "done:project-1",
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          canReorderThread: (thread) => thread.id !== "locked",
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1, { sortDisabled: true }),
+        expectedThread(threads[2]!, 2),
+      ]);
     });
   });
 
-  it("keeps the open done thread visible and locked under the collapsed header", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
+  describe("Done section in manual mode", () => {
+    it("collapses Done by default, counts it and leaves it out of the page", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "live-3" }),
+        makeThread({ id: "live-4" }),
+        makeThread({ id: "live-5" }),
+        makeThread({ id: "live-6" }),
+        makeThread({ id: "live-7" }),
+        makeThread({ id: "live-8" }),
+        makeThread({ id: "live-9" }),
+        makeThread({ id: "done-0", done: true }),
+        makeThread({ id: "done-1", done: true }),
+        makeThread({ id: "done-2", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        expectedThread(threads[2]!, 2),
+        expectedThread(threads[3]!, 3),
+        expectedThread(threads[4]!, 4),
+        expectedThread(threads[5]!, 5),
+        expectedThread(threads[6]!, 6),
+        expectedThread(threads[7]!, 7),
+        expectedThread(threads[8]!, 8),
+        expectedThread(threads[9]!, 9),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 3,
+          doneThreads: [threads[10]!, threads[11]!, threads[12]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 3 } },
+        },
+      ]);
+    });
+
+    it("keeps the open done thread visible and locked under the collapsed header", () => {
+      const threads = [
         makeThread({ id: "live" }),
         makeThread({ id: "done-1", done: true }),
         makeThread({ id: "done-2", done: true }),
-      ],
-      sortMode: "manual",
-      collapsedWorktrees: {},
-      visibleLimit: 10,
-      openThreadIds: new Set(["done-2"]),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: {},
+          openThreadIds: new Set(["done-2"]),
+          sortMode: "manual",
+          visibleLimit: 10,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        {
+          collapseKey: "done:project-1",
+          collapsed: true,
+          doneCount: 2,
+          doneThreads: [threads[1]!, threads[2]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 2 } },
+        },
+        expectedThread(threads[2]!, 1, { sortDisabled: true }),
+      ]);
     });
 
-    expect(rowIds(rows)).toEqual(["live", "section-label", "done-2"]);
-    expect(threadRows(rows).at(-1)).toMatchObject({ sortDisabled: true });
-  });
-
-  it("pages done threads on their own when the list pins Done", () => {
-    const rows = buildSidebarProjectRows({
-      projectId: "project-1",
-      projectThreads: [
-        ...Array.from({ length: 3 }, (_, i) => makeThread({ id: `live-${i}` })),
-        ...Array.from({ length: 4 }, (_, i) => makeThread({ id: `done-${i}`, done: true })),
-      ],
-      sortMode: "manual",
-      collapsedWorktrees: DONE_EXPANDED,
-      visibleLimit: 2,
-      doneVisibleLimit: 3,
+    it("pages done threads on their own when the list pins Done", () => {
+      const threads = [
+        makeThread({ id: "live-0" }),
+        makeThread({ id: "live-1" }),
+        makeThread({ id: "live-2" }),
+        makeThread({ id: "done-0", done: true }),
+        makeThread({ id: "done-1", done: true }),
+        makeThread({ id: "done-2", done: true }),
+        makeThread({ id: "done-3", done: true }),
+      ];
+      expect(
+        buildSidebarProjectRows({
+          projectId: "project-1",
+          projectThreads: threads,
+          collapsedWorktrees: { "done:project-1": false },
+          doneVisibleLimit: 3,
+          sortMode: "manual",
+          visibleLimit: 2,
+        }),
+      ).toEqual([
+        expectedThread(threads[0]!, 0),
+        expectedThread(threads[1]!, 1),
+        { hiddenCount: 1, key: "see-more", kind: "see-more" },
+        {
+          collapseKey: "done:project-1",
+          collapsed: false,
+          doneCount: 4,
+          doneThreads: [threads[3]!, threads[4]!, threads[5]!, threads[6]!],
+          hasProtectedDoneThreads: false,
+          key: "done-label",
+          kind: "section-label",
+          label: { id: "kRANTb", message: "Done ({doneCount})", values: { doneCount: 4 } },
+        },
+        expectedThread(threads[3]!, 3, { sortDisabled: true }),
+        expectedThread(threads[4]!, 4, { sortDisabled: true }),
+        expectedThread(threads[5]!, 5, { sortDisabled: true }),
+        { hiddenCount: 1, key: "done-see-more", kind: "see-more", section: "done" },
+      ]);
     });
-
-    expect(rowIds(rows)).toEqual([
-      "live-0",
-      "live-1",
-      "see-more",
-      "section-label",
-      "done-0",
-      "done-1",
-      "done-2",
-      "see-more",
-    ]);
-    expect(rows.at(-1)).toMatchObject({ key: "done-see-more", hiddenCount: 1, section: "done" });
   });
 });

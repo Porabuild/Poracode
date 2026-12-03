@@ -119,6 +119,14 @@ const replacementSources: { change: string; source: ForgeRepository }[] = [
   { change: "repository", source: { ...source, repository: "other/app" } },
 ];
 
+function prepareReplacement(pr: PrData, details: PrDetails) {
+  const replacementPr = structuredClone(pr);
+  const replacementDetails = structuredClone(details);
+  const expectedPr: Readonly<PrData> = structuredClone(replacementPr);
+  const expectedDetails: Readonly<PrDetails> = structuredClone(replacementDetails);
+  return { replacementPr, replacementDetails, expectedPr, expectedDetails };
+}
+
 describe("usePrWriteActions", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -187,6 +195,15 @@ describe("usePrWriteActions", () => {
   describe.each(replacementSources)(
     "same-key $change replacement",
     ({ source: replacementSource }) => {
+      function expectedOriginalTarget() {
+        return {
+          projectLocation: { kind: "posix", path: "/repo" },
+          forgeAccount: { forge: "gitlab", host: "https://git.example", login: "alice" },
+          forgeRepository: "team/app",
+          prNumber: 7,
+        };
+      }
+
       it.each([
         ["merge", "forgeMergePrAtHead"],
         ["close", "forgeClosePr"],
@@ -195,14 +212,20 @@ describe("usePrWriteActions", () => {
       ] as const)(
         "discards a held %s completion without retargeting it",
         async (action, method) => {
+          const target = expectedOriginalTarget();
+          const expectedRequests = {
+            merge: { ...target, expectedHeadSha: "a".repeat(40), method: "squash", admin: false },
+            close: target,
+            ready: target,
+            update: { ...target, rebase: false },
+          };
           const held = Promise.withResolvers<void>();
           const priorPr = { ...openPr, source, headSha: "a".repeat(40) };
-          const replacementPr = { ...priorPr, title: "Current B", source: replacementSource };
-          const replacementDetails = {
-            ...reviewDetails,
-            title: "Current B",
-            source: replacementSource,
-          };
+          const { replacementPr, replacementDetails, expectedPr, expectedDetails } =
+            prepareReplacement(
+              { ...priorPr, title: "Current B", source: replacementSource },
+              { ...reviewDetails, title: "Current B", source: replacementSource },
+            );
           useGitStore.setState({ prData: { "__branchname:p1:feature": priorPr } });
           bridgeMock[method].mockReturnValue(held.promise);
           const onRefresh = vi.fn<() => void>();
@@ -232,15 +255,14 @@ describe("usePrWriteActions", () => {
             held.resolve();
             await completion;
           });
-          expect(bridgeMock[method]).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({
-              forgeAccount: source.account,
-              forgeRepository: source.repository,
-              prNumber: priorPr.number,
-            }),
-          );
+          expect(bridgeMock[method]).toHaveBeenCalledExactlyOnceWith(expectedRequests[action]);
           expect(useGitStore.getState().prData["__branchname:p1:feature"]).toBe(replacementPr);
+          expect(useGitStore.getState().prData["__branchname:p1:feature"]).toEqual(expectedPr);
           expect(useGitStore.getState().prDetails["p1#7"]).toBe(replacementDetails);
+          expect(useGitStore.getState().prDetails["p1#7"]).toEqual(expectedDetails);
+          expect(bridgeMock.forgeMergePr).not.toHaveBeenCalled();
+          expect(bridgeMock.ghMergePr).not.toHaveBeenCalled();
+          expect(bridgeMock.ghMergePrAtHead).not.toHaveBeenCalled();
           expect(bridgeMock.forgeGetPrDetails).not.toHaveBeenCalled();
           expect(bridgeMock.gitPull).not.toHaveBeenCalled();
           expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
@@ -250,10 +272,14 @@ describe("usePrWriteActions", () => {
       );
 
       it("discards a held merge readback after the current row changes", async () => {
+        const target = expectedOriginalTarget();
         const held = Promise.withResolvers<{ pr: PrData; details: PrDetails }>();
         const priorPr = { ...openPr, source, headSha: "a".repeat(40) };
-        const replacementPr = { ...priorPr, source: replacementSource };
-        const replacementDetails = { ...reviewDetails, source: replacementSource };
+        const { replacementPr, replacementDetails, expectedPr, expectedDetails } =
+          prepareReplacement(
+            { ...priorPr, source: replacementSource },
+            { ...reviewDetails, source: replacementSource },
+          );
         useGitStore.setState({ prData: { "__branchname:p1:feature": priorPr } });
         bridgeMock.forgeMergePrAtHead.mockResolvedValue(undefined);
         bridgeMock.forgeGetPrDetails.mockReturnValue(held.promise);
@@ -281,13 +307,150 @@ describe("usePrWriteActions", () => {
           await completion;
         });
         expect(useGitStore.getState().prData["__branchname:p1:feature"]).toBe(replacementPr);
+        expect(useGitStore.getState().prData["__branchname:p1:feature"]).toEqual(expectedPr);
         expect(useGitStore.getState().prDetails["p1#7"]).toBe(replacementDetails);
+        expect(useGitStore.getState().prDetails["p1#7"]).toEqual(expectedDetails);
+        expect(bridgeMock.forgeMergePr).not.toHaveBeenCalled();
+        expect(bridgeMock.ghMergePr).not.toHaveBeenCalled();
+        expect(bridgeMock.ghMergePrAtHead).not.toHaveBeenCalled();
+        expect(bridgeMock.gitPull).not.toHaveBeenCalled();
+        expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
         expect(syncMergedPrBaseMock).not.toHaveBeenCalled();
         expect(onRefresh).not.toHaveBeenCalled();
-        expect(bridgeMock.forgeMergePrAtHead).toHaveBeenCalledOnce();
+        expect(bridgeMock.forgeMergePrAtHead).toHaveBeenCalledExactlyOnceWith({
+          ...target,
+          expectedHeadSha: "a".repeat(40),
+          method: "squash",
+          admin: false,
+        });
+        expect(bridgeMock.forgeGetPrDetails).toHaveBeenCalledExactlyOnceWith(target);
       });
     },
   );
+
+  describe("rejected stale writes", () => {
+    const rejectionMessage = "base branch policy";
+    const methods = {
+      merge: "forgeMergePrAtHead",
+      ready: "forgeMarkPrReady",
+      update: "forgeUpdatePrBranch",
+      edit: "forgeEditPr",
+    } as const;
+
+    async function rejectHeldWrite(
+      action: keyof typeof methods,
+      replacement?: "repository" | "number",
+    ) {
+      const key = "__branchname:p1:feature";
+      const method = methods[action];
+      const held = Promise.withResolvers<void>();
+      const priorSource = { ...source, capabilities: { ...source.capabilities, adminMerge: true } };
+      const prior = prepareReplacement(
+        { ...openPr, headSha: "a".repeat(40), source: priorSource },
+        { ...reviewDetails, source: priorSource },
+      );
+      const { replacementPr: priorPr, replacementDetails: priorDetails } = prior;
+      const priorDetailsKey = `p1#${priorPr.number}`;
+      const replacementSource =
+        replacement === "repository" ? { ...priorSource, repository: "other/app" } : priorSource;
+      const number = replacement === "number" ? 8 : priorPr.number;
+      const active = replacement
+        ? prepareReplacement(
+            {
+              ...priorPr,
+              number,
+              url: `https://github.com/owner/repo/pull/${number}`,
+              source: replacementSource,
+            },
+            { ...priorDetails, number, source: replacementSource },
+          )
+        : prior;
+      const { replacementPr, replacementDetails, expectedPr, expectedDetails } = active;
+      const detailsKey = `p1#${replacementPr.number}`;
+      useGitStore.setState({
+        prData: { [key]: priorPr },
+        prDetails: { [priorDetailsKey]: priorDetails },
+      });
+      bridgeMock.forgeGetPrDetails.mockResolvedValue({ pr: priorPr, details: priorDetails });
+      bridgeMock[method].mockReturnValue(held.promise);
+      const onRefresh = vi.fn<() => void>();
+      const { result } = renderHook(() =>
+        usePrWriteActions({
+          projectLocation: { kind: "posix", path: "/repo" },
+          projectId: "p1",
+          prKey: key,
+          onRefresh,
+        }),
+      );
+      const actions = {
+        merge: () => result.current.handleMergePr("squash"),
+        ready: () => result.current.handleMarkPrReady(),
+        update: () => result.current.handleUpdatePrBranch(),
+        edit: () => result.current.handleEditPr({ title: "Renamed" }),
+      };
+      let completion!: Promise<void | boolean>;
+      await act(async () => {
+        completion = actions[action]();
+      });
+      expect(bridgeMock[method]).toHaveBeenCalledOnce();
+      if (replacement) {
+        act(() => {
+          useGitStore.getState().setPrData(key, replacementPr);
+          useGitStore.getState().setPrDetails(detailsKey, replacementDetails);
+        });
+      }
+
+      await act(async () => {
+        held.reject(new Error(rejectionMessage));
+        expect(await completion).toBe(action === "edit" ? false : undefined);
+      });
+
+      expect(bridgeMock[method]).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          forgeAccount: source.account,
+          forgeRepository: source.repository,
+          prNumber: priorPr.number,
+        }),
+      );
+      expect(useGitStore.getState().prData[key]).toBe(replacementPr);
+      expect(useGitStore.getState().prData[key]).toEqual(expectedPr);
+      expect(useGitStore.getState().prDetails[detailsKey]).toBe(replacementDetails);
+      expect(useGitStore.getState().prDetails).toEqual({
+        [priorDetailsKey]: prior.expectedDetails,
+        [detailsKey]: expectedDetails,
+      });
+      expect(bridgeMock.forgeGetPrDetails).toHaveBeenCalledTimes(action === "edit" ? 1 : 0);
+      expect(bridgeMock.gitPull).not.toHaveBeenCalled();
+      expect(bridgeMock.gitPullRebase).not.toHaveBeenCalled();
+      expect(syncMergedPrBaseMock).not.toHaveBeenCalled();
+      expect(onRefresh).not.toHaveBeenCalled();
+      expect(result.current.pendingAction).toBeNull();
+    }
+
+    it.each(["merge", "ready", "update", "edit"] as const)(
+      "suppresses an error from a held %s after replacement",
+      async (action) => {
+        await rejectHeldWrite(action, "repository");
+        expect(toastDangerMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("reports a held edit rejection for the same PR", async () => {
+      await rejectHeldWrite("edit");
+      expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith(rejectionMessage);
+    });
+
+    it("currently reports a held PR 7 edit rejection after same-source PR 8 replaces it", async () => {
+      await rejectHeldWrite("edit", "number");
+      expect(toastDangerMock).toHaveBeenCalledExactlyOnceWith(rejectionMessage);
+    });
+
+    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when the edit catch guard also checks the PR number
+    it.skip("suppresses a held PR 7 edit rejection after same-source PR 8 replaces it", async () => {
+      await rejectHeldWrite("edit", "number");
+      expect(toastDangerMock).not.toHaveBeenCalled();
+    });
+  });
 
   it("does not let a captured admin retry operate on a replacement row", async () => {
     const priorPr = {

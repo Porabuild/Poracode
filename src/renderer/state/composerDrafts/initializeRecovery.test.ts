@@ -157,4 +157,28 @@ describe("client draft recovery startup", () => {
       expect.objectContaining({ id: submission.id, state: "uncertain" }),
     ]);
   });
+
+  it("settles an accepted receipt without clearing newer typing saved after its checkpoint", async () => {
+    const storage = composerDraftStorage()!;
+    storage.save("thread", thread.id, content("sent"));
+    await storage.flushRequired();
+    const submission = await preserveDraftSubmission({
+      kind: "thread",
+      ownerId: thread.id,
+      target: thread,
+      content: content("sent"),
+      segments: content("sent").segments,
+      intent: "send",
+      configuration: { config: thread.config },
+    });
+    await updateClientSubmission(submission.id, "accepted");
+    storage.save("thread", thread.id, content("new typing"));
+    await storage.flushRequired();
+
+    await initializeClientDraftRecovery();
+
+    expect(await listClientSubmissions()).toEqual([]);
+    expect(storage.load("thread")[thread.id]).toEqual(content("new typing"));
+    expect(useAppStore.getState().threadDraftContents[thread.id]).toEqual(content("new typing"));
+  });
 });

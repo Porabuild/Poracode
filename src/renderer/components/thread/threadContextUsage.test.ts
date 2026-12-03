@@ -48,14 +48,35 @@ const baseAgent: AgentStatus = {
 };
 
 describe("threadContextUsage", () => {
-  it("formats compact token counts", () => {
-    expect(formatTokenCount(595)).toBe("595");
-    expect(formatTokenCount(8_400)).toBe("8.4K");
-    expect(formatTokenCount(200_000)).toBe("200K");
-    expect(formatTokenCount(1_000_000)).toBe("1M");
-    expect(formatTokenCount(1_500_000)).toBe("1.5M");
-    expect(formatTokenCount(24_767_000)).toBe("24.8M");
-    expect(formatTokenCount(150_000_000)).toBe("150M");
+  describe("formatTokenCount", () => {
+    // formats compact token counts.
+    it("595 tokens", () => {
+      expect(formatTokenCount(595)).toBe("595");
+    });
+
+    it("8400 tokens", () => {
+      expect(formatTokenCount(8_400)).toBe("8.4K");
+    });
+
+    it("200K tokens", () => {
+      expect(formatTokenCount(200_000)).toBe("200K");
+    });
+
+    it("1M tokens", () => {
+      expect(formatTokenCount(1_000_000)).toBe("1M");
+    });
+
+    it("1.5M tokens", () => {
+      expect(formatTokenCount(1_500_000)).toBe("1.5M");
+    });
+
+    it("24.767M tokens", () => {
+      expect(formatTokenCount(24_767_000)).toBe("24.8M");
+    });
+
+    it("150M tokens", () => {
+      expect(formatTokenCount(150_000_000)).toBe("150M");
+    });
   });
 
   it("combines provider usage with configured context limit", () => {
@@ -126,12 +147,28 @@ describe("threadContextUsage", () => {
     expect(summary.remainingLabel).toBe("129K");
   });
 
-  it("treats zero-token provider context usage as reportable", () => {
-    expect(hasReportedContextUsage(undefined)).toBe(false);
-    expect(hasReportedContextUsage({})).toBe(false);
-    expect(hasReportedContextUsage({ maxTokens: 200_000 })).toBe(false);
-    expect(hasReportedContextUsage({ usedTokens: 0, maxTokens: 200_000 })).toBe(true);
-    expect(hasReportedContextUsage({ usedTokens: 1, maxTokens: 200_000 })).toBe(true);
+  describe("hasReportedContextUsage", () => {
+    describe("treats zero-token provider context usage as reportable", () => {
+      it("undefined", () => {
+        expect(hasReportedContextUsage(undefined)).toBe(false);
+      });
+
+      it("empty object", () => {
+        expect(hasReportedContextUsage({})).toBe(false);
+      });
+
+      it("maxTokens 200000", () => {
+        expect(hasReportedContextUsage({ maxTokens: 200_000 })).toBe(false);
+      });
+
+      it("usedTokens 0, maxTokens 200000", () => {
+        expect(hasReportedContextUsage({ usedTokens: 0, maxTokens: 200_000 })).toBe(true);
+      });
+
+      it("usedTokens 1, maxTokens 200000", () => {
+        expect(hasReportedContextUsage({ usedTokens: 1, maxTokens: 200_000 })).toBe(true);
+      });
+    });
   });
 
   it("infers Cursor-style context suffixes from model ids", () => {

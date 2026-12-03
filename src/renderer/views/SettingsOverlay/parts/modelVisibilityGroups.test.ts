@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ProviderModelItem } from "@/renderer/components/common/ProviderModelMenu";
 import { collectHeaderModelGroups, headerGroupState } from "./modelVisibilityGroups";

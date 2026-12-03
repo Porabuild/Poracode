@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   EXPERIMENT_STORE_KEY,
   EXPERIMENT_STORE_VERSION,
@@ -10,6 +10,10 @@ import {
 } from "@/shared/contracts";
 import { assertRemoteGitMutationExperimentSafe } from "@/host/remote/experimentOwnership";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbGetThread, dbSetState, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 import { dbBeginWorktreeObservation, dbReconcileProjectWorktrees } from "./worktreeLinks";
@@ -29,11 +33,18 @@ const worktree: GitWorktreeInfo = {
 
 describe("persisted worktree links", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     mkdirSync("tmp", { recursive: true });
     dir = mkdtempSync(join("tmp", "worktree-links-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(project, 0);
   });
   afterEach(() => {
@@ -68,44 +79,76 @@ describe("persisted worktree links", () => {
     expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
   });
 
-  it("follows a registered branch to a moved worktree, then follows a branch rename there", () => {
-    seed("moved", { worktreePath: "/repo/old-worktree", worktreeBranch: worktree.branch });
-    expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual(["moved"]);
-    expect(dbGetThread("moved")?.worktreePath).toBe(worktree.path);
-    expect(dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "next-name" }])).toEqual(
-      ["moved"],
-    );
-    expect(dbGetThread("moved")?.worktreeBranch).toBe("next-name");
-  });
+  describe("dbReconcileProjectWorktrees", () => {
+    it("moves a registered branch to its observed path", () => {
+      const thread = seed("moved-branch", {
+        worktreePath: "/repo/old-worktree",
+        worktreeBranch: worktree.branch,
+      });
+      expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([thread.id]);
+      expect(dbGetThread(thread.id)).toEqual({
+        ...thread,
+        worktreePath: worktree.path,
+        workspaceGrantRevision: 1,
+      });
+    });
 
-  it("preserves missing links and never redirects a link to the main worktree", () => {
-    const thread = seed("missing", { worktreePath: "/repo/missing", worktreeBranch: "main" });
-    expect(
-      dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "main", isMain: true }]),
-    ).toEqual([]);
-    expect(dbReconcileProjectWorktrees(project.id, [])).toEqual([]);
-    expect(dbGetThread(thread.id)).toEqual(thread);
-  });
+    it("renames a branch at its registered path", () => {
+      const thread = seed("renamed-branch", { worktreeBranch: worktree.branch });
+      expect(
+        dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "next-name" }]),
+      ).toEqual([thread.id]);
+      expect(dbGetThread(thread.id)).toEqual({ ...thread, worktreeBranch: "next-name" });
+    });
 
-  it("does not modify threads owned by another project", () => {
-    dbUpsertProject({ ...project, id: "other" }, 1);
-    const thread = seed("other-thread", { projectId: "other" });
-    expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
-    expect(dbGetThread(thread.id)).toEqual(thread);
-  });
+    it("preserves a link with no registered worktree", () => {
+      const thread = seed("missing-link", {
+        worktreePath: "/repo/missing",
+        worktreeBranch: "main",
+      });
+      expect(dbReconcileProjectWorktrees(project.id, [])).toEqual([]);
+      expect(dbGetThread(thread.id)).toEqual(thread);
+    });
 
-  it("rejects older observations, including when a newer read fails", () => {
-    seed("linked", { worktreeBranch: worktree.branch });
-    const older = dbBeginWorktreeObservation(project.id);
-    const newer = dbBeginWorktreeObservation(project.id);
-    const moved = { ...worktree, path: "/repo/moved-wt" };
-    expect(dbReconcileProjectWorktrees(project.id, [moved], newer)).toEqual(["linked"]);
-    expect(dbReconcileProjectWorktrees(project.id, [worktree], older)).toBeNull();
-    expect(dbGetThread("linked")?.worktreePath).toBe(moved.path);
-    const pending = dbBeginWorktreeObservation(project.id);
-    dbBeginWorktreeObservation(project.id);
-    expect(dbReconcileProjectWorktrees(project.id, [worktree], pending)).toBeNull();
-    expect(dbGetThread("linked")?.worktreePath).toBe(moved.path);
+    it("preserves a missing link when its branch is on the main worktree", () => {
+      const thread = seed("main-link", { worktreePath: "/repo/missing", worktreeBranch: "main" });
+      expect(
+        dbReconcileProjectWorktrees(project.id, [{ ...worktree, branch: "main", isMain: true }]),
+      ).toEqual([]);
+      expect(dbGetThread(thread.id)).toEqual(thread);
+    });
+
+    it("does not modify threads owned by another project", () => {
+      dbUpsertProject({ ...project, id: "other" }, 1);
+      const thread = seed("other-thread", { projectId: "other" });
+      expect(dbReconcileProjectWorktrees(project.id, [worktree])).toEqual([]);
+      expect(dbGetThread(thread.id)).toEqual(thread);
+    });
+
+    it("preserves the path from an applied newer observation", () => {
+      const thread = seed("stale-applied", { worktreeBranch: worktree.branch });
+      const older = dbBeginWorktreeObservation(project.id);
+      const newer = dbBeginWorktreeObservation(project.id);
+      const moved = { ...worktree, path: "/repo/moved-wt" };
+      expect(dbReconcileProjectWorktrees(project.id, [moved], newer)).toEqual([thread.id]);
+      expect(dbReconcileProjectWorktrees(project.id, [worktree], older)).toBeNull();
+      expect(dbGetThread(thread.id)).toEqual({
+        ...thread,
+        worktreePath: moved.path,
+        workspaceGrantRevision: 1,
+      });
+    });
+
+    it("preserves the stored path when a newer observation never applies", () => {
+      const thread = seed("stale-pending", {
+        worktreePath: "/repo/moved-wt",
+        worktreeBranch: worktree.branch,
+      });
+      const pending = dbBeginWorktreeObservation(project.id);
+      dbBeginWorktreeObservation(project.id);
+      expect(dbReconcileProjectWorktrees(project.id, [worktree], pending)).toBeNull();
+      expect(dbGetThread(thread.id)).toEqual(thread);
+    });
   });
 
   it("does not apply an observation to a reopened database", () => {

@@ -98,7 +98,11 @@ describe("device workspace host authority", () => {
     });
     await expect(
       service.action("thread-1", "client-1", session.id, { kind: "key", key: "home" }),
-    ).rejects.toMatchObject({ code: "device_control_denied" });
+    ).rejects.toMatchObject({
+      code: "device_control_denied",
+      message: "This session has view access only.",
+      status: 403,
+    });
     expect(() => service.agentSession("thread-1")).toThrow(
       "Attach a device to this thread with the desired access mode.",
     );
@@ -106,7 +110,11 @@ describe("device workspace host authority", () => {
     expect(service.agentSession("thread-1").session.id).toBe(shared.id);
     expect(() => service.agentSession("thread-1", true)).toThrow("viewing only");
     expect(driver.input).not.toHaveBeenCalled();
-    await expect(attach({ agentAccess: "control" })).rejects.toMatchObject({ status: 403 });
+    await expect(attach({ agentAccess: "control" })).rejects.toMatchObject({
+      code: "device_control_denied",
+      message: "Agent control requires a control session.",
+      status: 403,
+    });
   });
 
   it("adopts an agent-opened lease for the requesting client only", async () => {
@@ -194,7 +202,11 @@ describe("device workspace host authority", () => {
     const rival = attach({ access: "control" }, "rival", "thread-2");
     release.resolve();
     await replacement;
-    await expect(rival).rejects.toMatchObject({ code: "device_busy" });
+    await expect(rival).rejects.toMatchObject({
+      code: "device_busy",
+      message: "Another thread or client controls this device. Attach with view access.",
+      status: 409,
+    });
   });
 
   it("agent activity cannot renew a vanished user's grant", async () => {
@@ -223,7 +235,11 @@ describe("device workspace host authority", () => {
         x: 0.5,
         y: 0.5,
       }),
-    ).rejects.toMatchObject({ code: "stale_frame" });
+    ).rejects.toMatchObject({
+      code: "stale_frame",
+      message: "Capture a fresh frame before sending coordinates.",
+      status: 409,
+    });
     const png = await sharp({ create: { width: 240, height: 120, channels: 3, background: "red" } })
       .png()
       .toBuffer();
@@ -235,7 +251,11 @@ describe("device workspace host authority", () => {
         x: 0.5,
         y: 0.5,
       }),
-    ).rejects.toMatchObject({ code: "stale_frame" });
+    ).rejects.toMatchObject({
+      code: "stale_frame",
+      message: "The device rotated. Capture a fresh frame.",
+      status: 409,
+    });
     advance(10_001);
     await expect(
       service.action("thread-1", "client-1", session.id, {
@@ -244,7 +264,11 @@ describe("device workspace host authority", () => {
         x: 0.5,
         y: 0.5,
       }),
-    ).rejects.toMatchObject({ code: "stale_frame" });
+    ).rejects.toMatchObject({
+      code: "stale_frame",
+      message: "Capture a fresh frame before sending coordinates.",
+      status: 409,
+    });
     expect(driver.input).not.toHaveBeenCalled();
   });
 

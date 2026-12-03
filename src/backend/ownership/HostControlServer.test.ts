@@ -255,10 +255,13 @@ describe("live owner control", () => {
   });
 
   it.each([
-    { headers: { authorization: "Bearer fixture-remote-access-token" } },
-    { issuedAt: Date.now() - 60_000 },
-    { issuedAt: Date.now() + 60_000 },
-  ])("refuses foreign or expired authentication (%j)", async (changed) => {
+    {
+      description: "foreign bearer token",
+      data: { headers: { authorization: "Bearer fixture-remote-access-token" } },
+    },
+    { description: "past issued-at timestamp", data: { issuedAt: Date.now() - 60_000 } },
+    { description: "future issued-at timestamp", data: { issuedAt: Date.now() + 60_000 } },
+  ])("refuses foreign or expired authentication ($description)", async ({ data: changed }) => {
     const test = await fixture();
     expect(await rawCall(test, changed)).toBe(401);
     expect(test.issuePairing).not.toHaveBeenCalled();

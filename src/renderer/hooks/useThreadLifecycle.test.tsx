@@ -182,7 +182,7 @@ describe("restored thread lifecycle", () => {
     const thread = { ...savedThread, archived: true };
     useAppStore.setState({ threads: [thread], view: { kind: "home" } });
     renderHook(() => useThreadLifecycle(true));
-    act(() => openThread(thread.id, { reopenRuntime: false }));
+    await act(async () => openThread(thread.id, { reopenRuntime: false }));
     await waitFor(() => expect(useAppStore.getState().view.kind).toBe("thread"));
     expect(useAppStore.getState().pendingThreadLaunches).toEqual({});
     const sendThreadInput = vi
@@ -198,14 +198,14 @@ describe("restored thread lifecycle", () => {
     expect(sendThreadInput).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ threadId: thread.id, prompt: "Continue this saved conversation" }),
     );
-    act(() =>
+    await act(async () =>
       useAppStore.getState().updateThreadRuntime(thread.id, {
         status: "inactive",
         attention: "none",
         canResumeWithConfig: true,
       }),
     );
-    act(() => reopenPaneThreadsIfInactive());
+    await act(async () => reopenPaneThreadsIfInactive());
     expect(useAppStore.getState().pendingThreadLaunches[thread.id]).toBe("");
   });
 

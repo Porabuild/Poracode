@@ -8,6 +8,7 @@ import {
   DEFAULT_MAX_TOTAL_SOCKETS,
   DEFAULT_OVERLOAD_RETRY_AFTER_MS,
   PrincipalAdmissionController,
+  type PrincipalLimitKind,
   PrincipalOverloadError,
   resolvePrincipalAdmissionLimits,
 } from "./principalAdmission";
@@ -49,6 +50,32 @@ function createController(options: Record<string, number> = {}): PrincipalAdmiss
   return new PrincipalAdmissionController(limits(options), { evictSocket: () => {} });
 }
 
+/**
+ * Captures the overload a single admission call throws; the call runs exactly
+ * once so fixture state and release order stay unchanged.
+ */
+function captureOverload(admit: () => unknown): PrincipalOverloadError {
+  let captured: unknown;
+  try {
+    admit();
+  } catch (error) {
+    captured = error;
+  }
+  expect(captured).toBeInstanceOf(PrincipalOverloadError);
+  return captured as PrincipalOverloadError;
+}
+
+/** The stable public fields every principal overload must carry. */
+function overloadContract(limit: PrincipalLimitKind) {
+  return {
+    code: "principal_busy",
+    status: 429,
+    limit,
+    retryAfterMs: DEFAULT_OVERLOAD_RETRY_AFTER_MS,
+    watchReason: `principal-${limit}-capacity`,
+  };
+}
+
 describe("principal admission limits", () => {
   it("resolves documented defaults and derives the aggregate from the transport budget", () => {
     const resolved = limits();
@@ -85,11 +112,15 @@ describe("principal work admission", () => {
       controller.tryAdmitWork("a", "bulk"),
     ];
     // Bulk may only fill max - reserved (3 of 4).
-    expect(() => controller.tryAdmitWork("a", "bulk")).toThrow(PrincipalOverloadError);
+    expect(captureOverload(() => controller.tryAdmitWork("a", "bulk"))).toMatchObject(
+      overloadContract("work"),
+    );
     // Control may use the whole allowance.
     const control = controller.tryAdmitWork("a", "control");
     expect(controller.usage("a").work).toEqual({ bulk: 3, control: 1 });
-    expect(() => controller.tryAdmitWork("a", "control")).toThrow(PrincipalOverloadError);
+    expect(captureOverload(() => controller.tryAdmitWork("a", "control"))).toMatchObject(
+      overloadContract("work"),
+    );
     // A different principal is unaffected.
     const other = controller.tryAdmitWork("b", "bulk");
     expect(controller.usage("b").work).toEqual({ bulk: 1, control: 0 });
@@ -119,7 +150,9 @@ describe("principal work admission", () => {
     });
     controller.tryAdmitWork("a", "bulk");
     controller.tryAdmitWork("b", "bulk");
-    expect(() => controller.tryAdmitWork("c", "bulk")).toThrow(PrincipalOverloadError);
+    expect(captureOverload(() => controller.tryAdmitWork("c", "bulk"))).toMatchObject(
+      overloadContract("work"),
+    );
   });
 });
 
@@ -128,9 +161,13 @@ describe("principal socket admission", () => {
     const controller = createController({ maxSocketsPerPrincipal: 2, maxTotalSockets: 3 });
     const a1 = controller.tryAdmitSocket("a");
     const a2 = controller.tryAdmitSocket("a");
-    expect(() => controller.tryAdmitSocket("a")).toThrow(PrincipalOverloadError);
+    expect(captureOverload(() => controller.tryAdmitSocket("a"))).toMatchObject(
+      overloadContract("sockets"),
+    );
     const b1 = controller.tryAdmitSocket("b");
-    expect(() => controller.tryAdmitSocket("b")).toThrow(PrincipalOverloadError);
+    expect(captureOverload(() => controller.tryAdmitSocket("b"))).toMatchObject(
+      overloadContract("sockets"),
+    );
     a1.release();
     a1.release();
     expect(controller.usage("a").sockets).toBe(1);
@@ -151,11 +188,13 @@ describe("principal watch admission", () => {
     controller.tryAdmitWatch(ws, "a", "term-1"); // rewatch is idempotent
     controller.tryAdmitWatch(ws, "a", "term-2");
     expect(controller.usage("a").watches).toBe(2);
-    expect(() => controller.tryAdmitWatch(ws, "a", "term-3")).toThrow(PrincipalOverloadError);
-    // Another connection of the same principal shares the principal budget.
-    expect(() => controller.tryAdmitWatch(fakeSocket("ws-a2"), "a", "term-3")).toThrow(
-      PrincipalOverloadError,
+    expect(captureOverload(() => controller.tryAdmitWatch(ws, "a", "term-3"))).toMatchObject(
+      overloadContract("watches"),
     );
+    // Another connection of the same principal shares the principal budget.
+    expect(
+      captureOverload(() => controller.tryAdmitWatch(fakeSocket("ws-a2"), "a", "term-3")),
+    ).toMatchObject(overloadContract("watches"));
     // A different principal has its own allowance.
     controller.tryAdmitWatch(fakeSocket("ws-b"), "b", "term-3");
 
@@ -173,9 +212,9 @@ describe("principal watch admission", () => {
   it("bounds aggregate watches across principals", () => {
     const controller = createController({ maxTotalWatches: 1 });
     controller.tryAdmitWatch(fakeSocket("ws-a"), "a", "term-1");
-    expect(() => controller.tryAdmitWatch(fakeSocket("ws-b"), "b", "term-1")).toThrow(
-      PrincipalOverloadError,
-    );
+    expect(
+      captureOverload(() => controller.tryAdmitWatch(fakeSocket("ws-b"), "b", "term-1")),
+    ).toMatchObject(overloadContract("watches"));
   });
 });
 
@@ -190,20 +229,20 @@ describe("principal baseline admission", () => {
     controller.tryAdmitBaseline(ws, "a", "watch-1", 1, 60); // same stream is idempotent
     expect(controller.usage("a")).toMatchObject({ baselineStreams: 1, baselineBytes: 60 });
     // Byte cap applies before the stream cap.
-    expect(() => controller.tryAdmitBaseline(ws, "a", "watch-2", 2, 50)).toThrow(
-      PrincipalOverloadError,
-    );
+    expect(
+      captureOverload(() => controller.tryAdmitBaseline(ws, "a", "watch-2", 2, 50)),
+    ).toMatchObject(overloadContract("baseline-bytes"));
     controller.tryAdmitBaseline(ws, "a", "watch-2", 2, 40);
     expect(controller.usage("a").baselineBytes).toBe(100);
     // Stream cap reached (2 of 2).
-    expect(() => controller.tryAdmitBaseline(ws, "a", "watch-3", 3, 1)).toThrow(
-      PrincipalOverloadError,
-    );
+    expect(
+      captureOverload(() => controller.tryAdmitBaseline(ws, "a", "watch-3", 3, 1)),
+    ).toMatchObject(overloadContract("baseline-streams"));
     // A replacement stream (new epoch) must not be admitted while the old
     // identity still holds its bytes.
-    expect(() => controller.tryAdmitBaseline(ws, "a", "watch-1", 2, 10)).toThrow(
-      PrincipalOverloadError,
-    );
+    expect(
+      captureOverload(() => controller.tryAdmitBaseline(ws, "a", "watch-1", 2, 10)),
+    ).toMatchObject(overloadContract("baseline-streams"));
     // Releasing the old identity frees its bytes; releasing that identity
     // again cannot release the newer stream's reservation.
     controller.releaseBaseline(ws, "watch-1", 1);
@@ -222,9 +261,9 @@ describe("principal baseline admission", () => {
   it("bounds aggregate baseline bytes across principals", () => {
     const controller = createController({ maxTotalBaselineBytes: 10 });
     controller.tryAdmitBaseline(fakeSocket("ws-a"), "a", "watch-1", 1, 10);
-    expect(() => controller.tryAdmitBaseline(fakeSocket("ws-b"), "b", "watch-1", 1, 1)).toThrow(
-      PrincipalOverloadError,
-    );
+    expect(
+      captureOverload(() => controller.tryAdmitBaseline(fakeSocket("ws-b"), "b", "watch-1", 1, 1)),
+    ).toMatchObject(overloadContract("baseline-bytes"));
   });
 });
 

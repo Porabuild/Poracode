@@ -3,16 +3,32 @@ import type { ThreadConfig } from "@/shared/contracts";
 import { buildFxArgs, buildFxLaunchEnv, fxPermissionModeFor } from "./argv";
 
 describe("fxPermissionModeFor", () => {
-  it("maps full-bypass policies to full-access", () => {
-    for (const policy of ["bypassPermissions", "yolo", "never", "dontAsk", "full-access"]) {
+  describe("maps full-bypass policies to full-access", () => {
+    it.each([
+      { name: "bypassPermissions", input: "bypassPermissions" },
+      { name: "yolo", input: "yolo" },
+      { name: "never", input: "never" },
+      { name: "dontAsk", input: "dontAsk" },
+      { name: "full-access", input: "full-access" },
+    ])("$name", ({ input }) => {
+      const policy = input;
       expect(fxPermissionModeFor(policy)).toBe("full-access");
-    }
+    });
   });
 
-  it("maps ask through and everything else to auto", () => {
+  it("ask passes through", () => {
     expect(fxPermissionModeFor("ask")).toBe("ask");
+  });
+
+  it("auto passes through", () => {
     expect(fxPermissionModeFor("auto")).toBe("auto");
+  });
+
+  it("default maps to auto", () => {
     expect(fxPermissionModeFor("default")).toBe("auto");
+  });
+
+  it("absent policy maps to auto", () => {
     expect(fxPermissionModeFor(undefined)).toBe("auto");
   });
 });
@@ -58,8 +74,11 @@ describe("buildFxArgs", () => {
     ]);
   });
 
-  it("omits model, effort, and fast when unset", () => {
+  it("empty model yields no flags", () => {
     expect(buildFxArgs({ model: "" })).toEqual([]);
+  });
+
+  it("empty model and effort yield no flags", () => {
     expect(buildFxArgs({ model: "", effort: "" })).toEqual([]);
   });
 });

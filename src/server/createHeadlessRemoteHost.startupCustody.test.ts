@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
+import type { HeadlessRemoteHost } from "./createHeadlessRemoteHost";
 
 const state = vi.hoisted(() => ({
   supervisorError: null as Error | null,
@@ -29,21 +30,35 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
   },
 }));
 
-import { closeDatabase, getSqlite, registerBeforeDatabaseClose } from "@/host/db/connection";
-import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
-import { HostRootInUseError } from "@/backend/ownership/hostOwnerLease";
-import { createHeadlessRemoteHost, type HeadlessRemoteHost } from "./createHeadlessRemoteHost";
-import { HeadlessCompositionShutdownError } from "./headlessRemoteComposition";
+// A sibling case deliberately retains the process-wide headless owner when its
+// shutdown is unconfirmed. Each case must therefore run through a fresh module
+// graph — host factory, real DB connection and its before-close hook, real owner
+// and error classes — so that state can never leak into whichever case shuffle
+// runs next and both cases stay on the same real custody path.
+type ConnectionModule = typeof import("@/host/db/connection");
+type FactoryModule = typeof import("./createHeadlessRemoteHost");
+type OwnerModule = typeof import("@/backend/ownership/HostOwnerController");
+type LeaseModule = typeof import("@/backend/ownership/hostOwnerLease");
+type CompositionModule = typeof import("./headlessRemoteComposition");
+type HostOwnerCtor = OwnerModule["HostOwnerController"];
+type HostOwner = ReturnType<HostOwnerCtor["acquire"]>;
+type ShutdownErrorInstance = InstanceType<CompositionModule["HeadlessCompositionShutdownError"]>;
+
+let connection: ConnectionModule;
+let createHeadlessRemoteHost: FactoryModule["createHeadlessRemoteHost"];
+let HostOwnerController: HostOwnerCtor;
+let HostRootInUseError: LeaseModule["HostRootInUseError"];
+let HeadlessCompositionShutdownError: CompositionModule["HeadlessCompositionShutdownError"];
 
 if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
 
-registerBeforeDatabaseClose(() => {
+function refuseCloseHook(): void {
   state.closeAttempts++;
   if (state.refuseCloseAttempts > 0) {
     state.refuseCloseAttempts--;
     throw new Error("close-hook-refused");
   }
-});
+}
 
 function makeHost(baseDir: string): Promise<HeadlessRemoteHost> {
   return createHeadlessRemoteHost({
@@ -61,14 +76,26 @@ function makeHost(baseDir: string): Promise<HeadlessRemoteHost> {
 describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () => {
   let root: string;
   let baseDir: string;
-  const owners: HostOwnerController[] = [];
+  const owners: HostOwner[] = [];
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    // Establish this case's disposable root and fixture state first, so its
+    // afterEach always has the current root to tear down even if a fresh
+    // module import below fails.
     root = mkdtempSync(join(tmpdir(), "poracode-headless-custody-"));
     baseDir = join(root, "profile");
     state.supervisorError = new Error("supervisor-constructor-boom");
     state.refuseCloseAttempts = 0;
     state.closeAttempts = 0;
+
+    vi.resetModules();
+    connection = await import("@/host/db/connection");
+    ({ createHeadlessRemoteHost } = await import("./createHeadlessRemoteHost"));
+    ({ HostOwnerController } = await import("@/backend/ownership/HostOwnerController"));
+    ({ HostRootInUseError } = await import("@/backend/ownership/hostOwnerLease"));
+    ({ HeadlessCompositionShutdownError } = await import("./headlessRemoteComposition"));
+    connection.registerBeforeDatabaseClose(refuseCloseHook);
+
     const acquire = HostOwnerController.acquire;
     vi.spyOn(HostOwnerController, "acquire").mockImplementation((...args) => {
       const owner = acquire(...args);
@@ -83,7 +110,7 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     // The persistent-refusal case intentionally keeps its real handle until
     // here; every case is closed for real before the fixture directory goes.
     try {
-      closeDatabase();
+      connection.closeDatabase();
     } catch {
       // No open handle left (the one-shot case already closed it).
     }
@@ -107,7 +134,7 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     // namespace owner was released because shutdown confirmed.
     expect(failure).toBe(state.supervisorError);
     expect(state.closeAttempts).toBe(2);
-    expect(() => getSqlite()).toThrow("Database not initialized");
+    expect(() => connection.getSqlite()).toThrow("Database not initialized");
     const successor = HostOwnerController.acquire(baseDir, "desktop");
     await successor.close();
   });
@@ -126,9 +153,9 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     // the outer owner keeps the lease, and the still-open handle stays the
     // only writer while the process lives.
     expect(failure).toBeInstanceOf(HeadlessCompositionShutdownError);
-    expect((failure as HeadlessCompositionShutdownError).errors[0]).toBe(state.supervisorError);
+    expect((failure as ShutdownErrorInstance).errors[0]).toBe(state.supervisorError);
     expect(state.closeAttempts).toBe(2); // constructor attempt + barrier retry
-    expect(() => getSqlite()).not.toThrow();
+    expect(() => connection.getSqlite()).not.toThrow();
     expect(() => HostOwnerController.acquire(baseDir, "desktop")).toThrow(HostRootInUseError);
   });
 });

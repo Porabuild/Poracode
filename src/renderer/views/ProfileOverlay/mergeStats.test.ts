@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ProfileCoreStats, ProfileDevice, ProfileTokenStats } from "@/shared/contracts";
 import type { ProfileCostStats, ProfileCostTotals } from "@/shared/contracts/costHistory";

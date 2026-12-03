@@ -1152,7 +1152,11 @@ describe("App", () => {
       view: { kind: "home" },
     }));
 
-    render(<App />);
+    // Electron drains its startup command queue after the renderer signals readiness.
+    await act(async () => {
+      render(<App />);
+    });
+    expect(bridge.notifyQuickComposerMainReady).toHaveBeenCalledTimes(1);
     const listener = remoteThreadCommandListeners.at(-1);
     expect(listener).toBeDefined();
 
@@ -1170,10 +1174,9 @@ describe("App", () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByTestId("thread-view-remote-thread-1")).toHaveAttribute(
-        "data-pending-launch",
-        "start from phone",
-      );
+      const threadView = screen.getByTestId("thread-view-remote-thread-1");
+      expect(threadView).toBeVisible();
+      expect(threadView).toHaveAttribute("data-pending-launch", "start from phone");
     });
     const state = useAppStore.getState();
     const thread = state.threads.find((entry) => entry.id === "remote-thread-1");

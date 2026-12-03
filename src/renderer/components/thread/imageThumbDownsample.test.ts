@@ -40,9 +40,14 @@ describe("coverCropRect", () => {
 });
 
 describe("thumbPixelSize", () => {
-  it("rounds the CSS box to device pixels", () => {
-    expect(thumbPixelSize(96, 64, 2)).toEqual({ width: 192, height: 128 });
-    expect(thumbPixelSize(96, 64, 1.5)).toEqual({ width: 144, height: 96 });
+  describe("rounds the CSS box to device pixels", () => {
+    it("96, 64, 2", () => {
+      expect(thumbPixelSize(96, 64, 2)).toEqual({ width: 192, height: 128 });
+    });
+
+    it("96, 64, 1.5", () => {
+      expect(thumbPixelSize(96, 64, 1.5)).toEqual({ width: 144, height: 96 });
+    });
   });
 
   it("treats a missing or invalid DPR as 1×", () => {
@@ -52,15 +57,25 @@ describe("thumbPixelSize", () => {
 });
 
 describe("containPixelSize", () => {
-  it("fits the full source inside the budget without cropping", () => {
-    // 160×96 tile at 1× with resolutionScale 2 → 320×192 budget.
-    expect(containPixelSize(1920, 1080, 320, 192)).toEqual({ width: 320, height: 180 });
-    expect(containPixelSize(800, 1200, 320, 192)).toEqual({ width: 128, height: 192 });
+  describe("fits the full source inside the budget without cropping", () => {
+    it("1920, 1080, 320, 192", () => {
+      // 160×96 tile at 1× with resolutionScale 2 → 320×192 budget.
+      expect(containPixelSize(1920, 1080, 320, 192)).toEqual({ width: 320, height: 180 });
+    });
+
+    it("800, 1200, 320, 192", () => {
+      expect(containPixelSize(800, 1200, 320, 192)).toEqual({ width: 128, height: 192 });
+    });
   });
 
-  it("never enlarges a source that already fits", () => {
-    expect(containPixelSize(100, 60, 320, 192)).toBeNull();
-    expect(containPixelSize(320, 192, 320, 192)).toBeNull();
+  describe("never enlarges a source that already fits", () => {
+    it("100, 60, 320, 192", () => {
+      expect(containPixelSize(100, 60, 320, 192)).toBeNull();
+    });
+
+    it("320, 192, 320, 192", () => {
+      expect(containPixelSize(320, 192, 320, 192)).toBeNull();
+    });
   });
 });
 
@@ -79,27 +94,60 @@ describe("shouldDownsample", () => {
 });
 
 describe("isRasterDownsampleCandidate", () => {
-  it("skips vectors and animated GIFs", () => {
-    expect(isRasterDownsampleCandidate("https://x.test/icon.svg")).toBe(false);
-    expect(isRasterDownsampleCandidate("data:image/svg+xml;utf8,<svg/>")).toBe(false);
-    expect(isRasterDownsampleCandidate("https://x.test/spin.gif")).toBe(false);
-    expect(isRasterDownsampleCandidate("data:image/gif;base64,AAA")).toBe(false);
+  describe("skips vectors and animated GIFs", () => {
+    it('"https://x.test/icon.svg"', () => {
+      expect(isRasterDownsampleCandidate("https://x.test/icon.svg")).toBe(false);
+    });
+
+    it('"data:image/svg+xml;utf8,<svg/>"', () => {
+      expect(isRasterDownsampleCandidate("data:image/svg+xml;utf8,<svg/>")).toBe(false);
+    });
+
+    it('"https://x.test/spin.gif"', () => {
+      expect(isRasterDownsampleCandidate("https://x.test/spin.gif")).toBe(false);
+    });
+
+    it('"data:image/gif;base64,AAA"', () => {
+      expect(isRasterDownsampleCandidate("data:image/gif;base64,AAA")).toBe(false);
+    });
   });
 
-  it("accepts ordinary rasters", () => {
-    expect(isRasterDownsampleCandidate("https://x.test/shot.png")).toBe(true);
-    expect(isRasterDownsampleCandidate("data:image/png;base64,AAA")).toBe(true);
-    expect(isRasterDownsampleCandidate("poracode-local://local/C:/tmp/a.webp")).toBe(true);
+  describe("accepts ordinary rasters", () => {
+    it('"https://x.test/shot.png"', () => {
+      expect(isRasterDownsampleCandidate("https://x.test/shot.png")).toBe(true);
+    });
+
+    it('"data:image/png;base64,AAA"', () => {
+      expect(isRasterDownsampleCandidate("data:image/png;base64,AAA")).toBe(true);
+    });
+
+    it('"poracode-local://local/C:/tmp/a.webp"', () => {
+      expect(isRasterDownsampleCandidate("poracode-local://local/C:/tmp/a.webp")).toBe(true);
+    });
   });
 });
 
 describe("nextDownsampleSize", () => {
-  it("halves while staying at or above the destination", () => {
-    expect(nextDownsampleSize(1620, 1080, 192, 128)).toEqual({ width: 810, height: 540 });
-    expect(nextDownsampleSize(810, 540, 192, 128)).toEqual({ width: 405, height: 270 });
-    expect(nextDownsampleSize(405, 270, 192, 128)).toEqual({ width: 203, height: 135 });
-    expect(nextDownsampleSize(203, 135, 192, 128)).toEqual({ width: 192, height: 128 });
-    expect(nextDownsampleSize(192, 128, 192, 128)).toBeNull();
+  describe("halves while staying at or above the destination", () => {
+    it("1620, 1080, 192, 128", () => {
+      expect(nextDownsampleSize(1620, 1080, 192, 128)).toEqual({ width: 810, height: 540 });
+    });
+
+    it("810, 540, 192, 128", () => {
+      expect(nextDownsampleSize(810, 540, 192, 128)).toEqual({ width: 405, height: 270 });
+    });
+
+    it("405, 270, 192, 128", () => {
+      expect(nextDownsampleSize(405, 270, 192, 128)).toEqual({ width: 203, height: 135 });
+    });
+
+    it("203, 135, 192, 128", () => {
+      expect(nextDownsampleSize(203, 135, 192, 128)).toEqual({ width: 192, height: 128 });
+    });
+
+    it("192, 128, 192, 128", () => {
+      expect(nextDownsampleSize(192, 128, 192, 128)).toBeNull();
+    });
   });
 });
 

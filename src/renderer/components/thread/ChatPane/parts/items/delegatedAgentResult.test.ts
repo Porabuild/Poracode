@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, expect, it } from "vitest";
 import { dynamicActivate, i18n } from "@/renderer/i18n/i18n";
 import { msg } from "@/shared/messages";

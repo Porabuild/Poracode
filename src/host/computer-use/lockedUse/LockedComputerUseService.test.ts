@@ -59,6 +59,7 @@ function harness(
     helper?: ComputerUseLockedUseStatus | null;
     adminResult?: CommandResult;
     platform?: NodeJS.Platform;
+    beforeUninstall?: () => Promise<void>;
     onAdmin?: (files: Map<string, string>) => void;
   } = {},
 ): Harness {
@@ -102,6 +103,7 @@ function harness(
     uid: 501,
     runCommand: runner,
     fs,
+    ...(options.beforeUninstall ? { beforeUninstall: options.beforeUninstall } : {}),
   });
   return { service, runner, files };
 }
@@ -270,6 +272,35 @@ describe("LockedComputerUseService", () => {
     const { service, runner } = harness({
       files: { [INSTALLER]: "" },
       adminResult: { code: 1, stdout: "", stderr: "execution error: not installed (6)" },
+    });
+    await expect(service.uninstall()).resolves.toMatchObject({ ok: true });
+    expect(runner).toHaveBeenCalledWith(
+      "/usr/bin/osascript",
+      ["-e", `do shell script "'${INSTALLER}' uninstall" with administrator privileges`],
+      expect.anything(),
+    );
+  });
+
+  it("turns the setting off before the uninstall prompt", async () => {
+    const events: string[] = [];
+    const { service } = harness({
+      files: { [INSTALLER]: "" },
+      beforeUninstall: async () => {
+        await Promise.resolve();
+        events.push("setting_off");
+      },
+      onAdmin: () => {
+        events.push("prompt");
+      },
+    });
+    await expect(service.uninstall()).resolves.toMatchObject({ ok: true });
+    expect(events).toEqual(["setting_off", "prompt"]);
+  });
+
+  it("uninstalls from an unsigned build so recovery stays possible", async () => {
+    const { service, runner } = harness({
+      files: { [INSTALLER]: "" },
+      helper: { ...SIGNED_HELPER, signed: false },
     });
     await expect(service.uninstall()).resolves.toMatchObject({ ok: true });
     expect(runner).toHaveBeenCalledWith(

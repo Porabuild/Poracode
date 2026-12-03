@@ -20,6 +20,10 @@ describe("effectiveRowLayout", () => {
   it("returns [paneCount] when rowLayout is empty", () => {
     expect(effectiveRowLayout(3, [])).toEqual([3]);
   });
+
+  it("defaults to a row of zero panes when paneCount is zero", () => {
+    expect(effectiveRowLayout(0)).toEqual([0]);
+  });
 });
 
 describe("paneIndexToRowCol", () => {
@@ -35,13 +39,24 @@ describe("paneIndexToRowCol", () => {
     expect(paneIndexToRowCol([2, 3], 2)).toEqual({ row: 1, col: 0, rowStart: 2 });
   });
 
+  it("returns column 1 for the pane after the row boundary", () => {
+    expect(paneIndexToRowCol([2, 3], 3)).toEqual({ row: 1, col: 1, rowStart: 2 });
+  });
+
   it("returns correct position for last element", () => {
     expect(paneIndexToRowCol([2, 3], 4)).toEqual({ row: 1, col: 2, rowStart: 2 });
   });
 
+  it("maps an index equal to the pane count to the end of the last row", () => {
+    expect(paneIndexToRowCol([2, 3], 5)).toEqual({ row: 1, col: 3, rowStart: 2 });
+  });
+
+  it("maps an index one beyond the pane count to the last row", () => {
+    expect(paneIndexToRowCol([2, 3], 6)).toEqual({ row: 1, col: 4, rowStart: 2 });
+  });
+
   it("handles index past end by treating as last row", () => {
-    const result = paneIndexToRowCol([2, 3], 10);
-    expect(result.row).toBe(1);
+    expect(paneIndexToRowCol([2, 3], 10)).toEqual({ row: 1, col: 8, rowStart: 2 });
   });
 
   it("works with single-row layout", () => {

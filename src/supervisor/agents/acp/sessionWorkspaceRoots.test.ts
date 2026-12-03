@@ -101,6 +101,21 @@ describe("approved ACP workspace root snapshot", () => {
     });
   });
 
+  it.each([
+    {
+      ...wsl("/work/extra"),
+      uncPath: toWslUncPath("OtherDistro", "/work/extra"),
+    } as ProjectLocation,
+    {
+      ...wsl("/work/extra"),
+      uncPath: toWslUncPath("TestDistro", "/other/place"),
+    } as ProjectLocation,
+  ])("rejects a WSL root whose host UNC disagrees with it %j", (entry) => {
+    expect(() => snapshotAcpAdditionalDirectories(wsl("/work/primary"), [entry])).toThrow(
+      "mapping",
+    );
+  });
+
   it("normalizes Windows case/dedup and rejects drive-relative, device and WSL paths", () => {
     const windows: ProjectLocation = { kind: "windows", path: "C:\\Primary" };
     expect(
@@ -120,6 +135,16 @@ describe("approved ACP workspace root snapshot", () => {
         /./,
       );
     }
+  });
+
+  it("accepts a Windows UNC share and deduplicates it case-insensitively", () => {
+    const windows: ProjectLocation = { kind: "windows", path: "C:\\Primary" };
+    expect(
+      snapshotAcpAdditionalDirectories(windows, [
+        { kind: "windows", path: "\\\\fileserver\\team\\extra" },
+        { kind: "windows", path: "\\\\FILESERVER\\TEAM\\EXTRA\\" },
+      ]),
+    ).toEqual([{ kind: "windows", path: "\\\\fileserver\\team\\extra" }]);
   });
 
   it("fails closed without standard capability, leaving old empty-root inputs compatible", () => {

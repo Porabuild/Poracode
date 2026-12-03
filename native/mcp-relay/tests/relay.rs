@@ -13,7 +13,7 @@ mod common;
 use common::*;
 use serde_json::{Value, json};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -979,18 +979,15 @@ fn forwarded_notification_response_messages_reach_the_client() {
 
 #[test]
 fn later_initialize_does_not_release_earlier_waiters() {
-    // The gate resolves generations individually: init id 1 is delayed,
-    // tools/list id 2 queues behind it, and init id 3 answers immediately.
-    // tools/list must wait for init 1 specifically — a later generation
-    // completing must not release earlier waiters (the JS relay awaits the
-    // `initialized` promise captured at receive time).
+    let (release_first, first_held) = mpsc::sync_channel(1);
+    let first_held = Mutex::new(first_held);
     let server = MockServer::start(Arc::new(
-        |request: RecordedRequest, mut stream: TcpStream| match method_of(&request).as_str() {
+        move |request: RecordedRequest, mut stream: TcpStream| match method_of(&request).as_str() {
             "initialize" => {
-                if request.json_body()["id"] == json!(1) {
-                    // 1.5 s leaves a wide margin over the ~400 ms it takes
-                    // to observe init 3's reply plus the check sleep below.
-                    thread::sleep(Duration::from_millis(1500));
+                if request.json_body()["id"] == json!(1)
+                    && first_held.lock().unwrap().recv_timeout(TIMEOUT).is_err()
+                {
+                    return;
                 }
                 initialize_response(&request, &mut stream);
             }
@@ -1006,26 +1003,17 @@ fn later_initialize_does_not_release_earlier_waiters() {
     relay.send(&request_line(&json!(1), "initialize", None));
     relay.send(&request_line(&json!(2), "tools/list", None));
     relay.send(&request_line(&json!(3), "initialize", None));
-    // init 3 replies almost immediately; at that point upstream must have
-    // seen only the two initializes — tools/list is still gated on init 1.
-    let mut saw_init3 = false;
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
-    while std::time::Instant::now() < deadline && !saw_init3 {
-        if let Some(line) = relay.recv(Duration::from_millis(100)) {
-            let reply: Value = serde_json::from_str(&line).unwrap();
-            saw_init3 = reply["id"] == json!(3);
-        }
-    }
-    assert!(saw_init3, "init 3 reply never arrived");
-    // Give a wrong implementation every chance to post tools/list early.
-    thread::sleep(Duration::from_millis(300));
+    let reply: Value = serde_json::from_str(&relay.recv(TIMEOUT).expect("init 3 reply")).unwrap();
+    assert_eq!(reply["id"], json!(3));
+    // The earlier tools/list must stay queued after the newer initialize settles.
+    assert_eq!(relay.recv(Duration::from_millis(300)), None);
     let early = server.recorded();
     assert_eq!(
         early.len(),
         2,
         "tools/list escaped the gate before init 1 finished: {early:?}"
     );
-    // Drain the remaining replies (init 1, then tools/list).
+    release_first.send(()).unwrap();
     let mut replies: Vec<Value> = Vec::new();
     for _ in 0..2 {
         let line = relay.recv(TIMEOUT).expect("reply");
@@ -1130,11 +1118,16 @@ fn late_initialize_reply_does_not_capture_session() {
     // init id 1 times out; its late reply (with a session id) arrives after
     // the entry settled and must not establish a session — the retried
     // initialize and later requests must not carry it.
+    let (release_late, late_held) = mpsc::sync_channel(1);
+    let late_held = Mutex::new(late_held);
+    let (late_replied, late_reply) = mpsc::sync_channel(1);
     let server = MockServer::start(Arc::new(
-        |request: RecordedRequest, mut stream: TcpStream| match method_of(&request).as_str() {
+        move |request: RecordedRequest, mut stream: TcpStream| match method_of(&request).as_str() {
             "initialize" => {
                 if request.json_body()["id"] == json!(1) {
-                    thread::sleep(Duration::from_millis(600));
+                    if late_held.lock().unwrap().recv_timeout(TIMEOUT).is_err() {
+                        return;
+                    }
                     respond(
                         &mut stream,
                         200,
@@ -1151,6 +1144,7 @@ fn late_initialize_reply_does_not_capture_session() {
                             }),
                         ),
                     );
+                    let _ = late_replied.send(());
                 } else {
                     respond(
                         &mut stream,
@@ -1181,10 +1175,8 @@ fn late_initialize_reply_does_not_capture_session() {
     let error = relay.recv(TIMEOUT).expect("timeout error");
     let parsed: Value = serde_json::from_str(&error).unwrap();
     assert_eq!(parsed["error"]["code"], json!(-32001), "{error}");
-    // Wait until the late initialize reply (~600ms) has certainly arrived
-    // and been dropped; it must produce no client output. The margin over
-    // the mock delay keeps a slow runner from racing it.
-    thread::sleep(Duration::from_millis(1000));
+    release_late.send(()).unwrap();
+    late_reply.recv_timeout(TIMEOUT).expect("mock late reply");
     assert!(
         relay.expect_silence(Duration::from_millis(200)).is_empty(),
         "late reply leaked to the client"

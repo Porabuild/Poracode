@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readToolVideoSources } from "@/shared/chatVideo";
 import {
   CodexUsageScopeTracker,
   createCodexMapperState,
@@ -11,275 +10,289 @@ import {
   translateCodexCanonicalResponse,
 } from "./canonicalMapping";
 
-describe("mapCodexNotification — turn lifecycle", () => {
-  it("keeps MCP video resources in their original result envelope", () => {
-    const result = {
-      content: [
-        { type: "resource_link", uri: "file:///tmp/demo.mp4", mimeType: "video/mp4", name: "Demo" },
-      ],
-    };
-    const events = mapCodexNotification(
-      "item/completed",
-      {
-        threadId: "x",
-        item: {
-          id: "video",
-          type: "mcpToolCall",
-          server: "fixture",
-          tool: "record",
-          status: "completed",
-          result,
-        },
-      },
-      createCodexMapperState("video-thread"),
-    );
-    const item = events.find((event) => event.type === "item.completed");
-    expect(
-      item && "payload" in item
-        ? readToolVideoSources((item.payload as { result?: unknown }).result)
-        : [],
-    ).toEqual([{ src: "file:///tmp/demo.mp4", name: "Demo", mimeType: "video/mp4" }]);
-  });
-  it("emits turn.started with the supplied turnId", () => {
-    const state = createCodexMapperState("t-codex");
-    const events = mapCodexNotification("turn/started", { turnId: "abc", threadId: "x" }, state);
-    expect(events).toEqual([{ type: "turn.started", threadId: "t-codex", turnId: "abc" }]);
-    expect(state.currentTurnId).toBe("abc");
-  });
-
-  it("emits turn.started with the real app-server nested turn id", () => {
-    const state = createCodexMapperState("t-codex");
-    const events = mapCodexNotification(
-      "turn/started",
-      { threadId: "x", turn: { id: "turn-real", status: "inProgress" } },
-      state,
-    );
-    expect(events).toEqual([{ type: "turn.started", threadId: "t-codex", turnId: "turn-real" }]);
-    expect(state.currentTurnId).toBe("turn-real");
-  });
-
-  it("closes any open assistant item when a turn completes", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    mapCodexNotification(
-      "item/started",
-      {
-        threadId: "x",
-        turnId: "t-1",
-        itemId: "msg-1",
-        item: { id: "msg-1", type: "agentMessage" },
-      },
-      state,
-    );
-    expect(state.openAssistantItemId).toBeDefined();
-
-    const events = mapCodexNotification("turn/completed", { threadId: "x" }, state);
-    expect(events.map((e) => e.type)).toEqual(["item.completed", "turn.completed"]);
-    expect(state.openAssistantItemId).toBeUndefined();
-    expect(state.currentTurnId).toBeUndefined();
-  });
-
-  it("treats legacy turn/aborted as turn.completed with state=interrupted", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    const events = mapCodexNotification("turn/aborted", { threadId: "x" }, state);
-    const completed = events.find((e) => e.type === "turn.completed");
-    expect(completed).toMatchObject({ type: "turn.completed", state: "interrupted" });
-  });
-
-  it("treats turn/completed with interrupted status as state=interrupted", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    const events = mapCodexNotification(
-      "turn/completed",
-      { threadId: "x", turn: { id: "t-1", status: "interrupted" } },
-      state,
-    );
-    const completed = events.find((e) => e.type === "turn.completed");
-    expect(completed).toMatchObject({ type: "turn.completed", state: "interrupted" });
-  });
-
-  it("reports the completing notification's own turn id, not the stale current turn", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    mapCodexNotification("turn/started", { turnId: "t-2", threadId: "x" }, state);
-    const events = mapCodexNotification(
-      "turn/completed",
-      { threadId: "x", turn: { id: "t-1", status: "completed" } },
-      state,
-    );
-    const completed = events.find((e) => e.type === "turn.completed");
-    expect(completed).toMatchObject({ turnId: "t-1" });
-  });
-
-  it("keeps per-turn mapper state when a sibling turn is still running", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    mapCodexNotification(
-      "item/started",
-      { threadId: "x", turnId: "t-1", item: { id: "reasoning-1", type: "reasoning" } },
-      state,
-    );
-    expect(state.itemIdMap.has("reasoning-1")).toBe(true);
-
-    // The compact task's turn completes while the user's turn t-1 streams.
-    mapCodexNotification(
-      "turn/completed",
-      { threadId: "x", turn: { id: "t-compact", status: "completed" } },
-      state,
-      undefined,
-      { turnSettled: false },
-    );
-
-    expect(state.itemIdMap.has("reasoning-1")).toBe(true);
-    expect(state.itemTypeMap.has("reasoning-1")).toBe(true);
-    expect(state.currentTurnId).toBe("t-1");
-
-    // A settling completion still purges per-turn state.
-    mapCodexNotification(
-      "turn/completed",
-      { threadId: "x", turn: { id: "t-1", status: "completed" } },
-      state,
-      undefined,
-      { turnSettled: true },
-    );
-    expect(state.itemIdMap.has("reasoning-1")).toBe(false);
-    expect(state.currentTurnId).toBeUndefined();
-  });
-
-  it("preserves failed turn status and surfaces the Codex error message", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    const events = mapCodexNotification(
-      "turn/completed",
-      {
-        threadId: "x",
-        turn: { id: "t-1", status: "failed", error: { message: "Rate limit exceeded" } },
-      },
-      state,
-    );
-
-    expect(events).toEqual([
-      { type: "error", threadId: "t-codex", message: "Rate limit exceeded" },
-      { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "failed" },
-    ]);
-  });
-
-  it("falls back from whitespace-only Codex error messages", () => {
-    const state = createCodexMapperState("t-codex");
-
-    expect(mapCodexNotification("error", { error: { message: "   " } }, state)).toEqual([
-      { type: "error", threadId: "t-codex", message: "Codex thread error" },
-    ]);
-  });
-
-  it("maps turn usage into context usage when the app-server provides it", () => {
-    const state = createCodexMapperState("t-codex");
-    mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
-    const events = mapCodexNotification(
-      "turn/completed",
-      {
-        threadId: "x",
-        turn: { id: "t-1", usage: { input_tokens: 10_000, output_tokens: 2_000, size: 200_000 } },
-      },
-      state,
-    );
-
-    expect(events[0]).toEqual({
-      type: "context.updated",
+describe("mapCodexNotification", () => {
+  describe("turn lifecycle", () => {
+    const EMPTY_CODEX_MAPPER_STATE = {
       threadId: "t-codex",
-      usage: {
-        usedTokens: 12_000,
-        maxTokens: 200_000,
-        breakdown: [
-          { id: "input", label: "Input", tokens: 10_000 },
-          { id: "output", label: "Output", tokens: 2_000 },
+      itemIdMap: new Map(),
+      itemTypeMap: new Map(),
+      itemTurnIdMap: new Map(),
+      openAssistantItemsByTurn: new Map(),
+      planItemsByTurn: new Map(),
+      settledItemIds: new Set(),
+      commandOutputSeenSet: new Set(),
+      fileChangeOutputMap: new Map(),
+      fileChangePathMap: new Map(),
+      reasoningSummaryIndexMap: new Map(),
+      compactionItemIdMap: new Map(),
+      surfacedAdvisories: new Set(),
+    };
+
+    it("keeps MCP video resources in their original result envelope", () => {
+      const result = {
+        content: [
+          {
+            type: "resource_link",
+            uri: "file:///tmp/demo.mp4",
+            mimeType: "video/mp4",
+            name: "Demo",
+          },
         ],
-      },
+      };
+      const events = mapCodexNotification(
+        "item/completed",
+        {
+          threadId: "x",
+          item: {
+            id: "video",
+            type: "mcpToolCall",
+            server: "fixture",
+            tool: "record",
+            status: "completed",
+            result,
+          },
+        },
+        createCodexMapperState("video-thread"),
+      );
+      const startedEvent = events[0];
+      if (startedEvent?.type !== "item.started") {
+        throw new Error("expected item/completed without item/started to open item.started first");
+      }
+      expect(startedEvent.itemId).toMatch(
+        /^mcp_tool_call-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+      );
+      const itemId = startedEvent.itemId;
+      expect(events).toEqual([
+        {
+          type: "item.started",
+          threadId: "video-thread",
+          itemId,
+          itemType: "mcp_tool_call",
+          payload: { name: "mcp__fixture__record", serverId: "fixture", status: "running" },
+        },
+        {
+          type: "item.completed",
+          threadId: "video-thread",
+          itemId,
+          payload: {
+            status: "success",
+            result: {
+              content: [
+                {
+                  type: "resource_link",
+                  uri: "file:///tmp/demo.mp4",
+                  mimeType: "video/mp4",
+                  name: "Demo",
+                },
+              ],
+            },
+          },
+        },
+      ]);
     });
-  });
+    it("emits turn.started with the supplied turnId", () => {
+      const state = createCodexMapperState("t-codex");
+      const events = mapCodexNotification("turn/started", { turnId: "abc", threadId: "x" }, state);
+      expect(events).toEqual([{ type: "turn.started", threadId: "t-codex", turnId: "abc" }]);
+      expect(state).toEqual({ ...EMPTY_CODEX_MAPPER_STATE, currentTurnId: "abc" });
+    });
 
-  it("maps Codex token usage notifications into context usage", () => {
-    const state = createCodexMapperState("t-codex");
-    const events = mapCodexNotification(
-      "thread/tokenUsage/updated",
-      {
-        threadId: "x",
-        info: {
-          last_token_usage: {
-            input_tokens: 19_250,
-            cached_input_tokens: 2_432,
-            output_tokens: 85,
-            reasoning_output_tokens: 74,
-            total_tokens: 19_335,
+    it("emits turn.started with the real app-server nested turn id", () => {
+      const state = createCodexMapperState("t-codex");
+      const events = mapCodexNotification(
+        "turn/started",
+        { threadId: "x", turn: { id: "turn-real", status: "inProgress" } },
+        state,
+      );
+      expect(events).toEqual([{ type: "turn.started", threadId: "t-codex", turnId: "turn-real" }]);
+      expect(state).toEqual({ ...EMPTY_CODEX_MAPPER_STATE, currentTurnId: "turn-real" });
+    });
+
+    it("closes any open assistant item when a turn completes", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const started = mapCodexNotification(
+        "item/started",
+        {
+          threadId: "x",
+          turnId: "t-1",
+          itemId: "msg-1",
+          item: { id: "msg-1", type: "agentMessage" },
+        },
+        state,
+      );
+      const startedEvent = started[0];
+      if (startedEvent?.type !== "item.started") {
+        throw new Error("expected item/started to open an assistant item.started event");
+      }
+      const assistantItemId = startedEvent.itemId;
+
+      const events = mapCodexNotification("turn/completed", { threadId: "x" }, state);
+      expect(events).toEqual([
+        { type: "item.completed", threadId: "t-codex", itemId: assistantItemId },
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "completed" },
+      ]);
+      expect(state).toEqual(EMPTY_CODEX_MAPPER_STATE);
+    });
+
+    it("treats legacy turn/aborted as turn.completed with state=interrupted", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const events = mapCodexNotification("turn/aborted", { threadId: "x" }, state);
+      expect(events).toEqual([
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "interrupted" },
+      ]);
+    });
+
+    it("treats turn/completed with interrupted status as state=interrupted", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const events = mapCodexNotification(
+        "turn/completed",
+        { threadId: "x", turn: { id: "t-1", status: "interrupted" } },
+        state,
+      );
+      expect(events).toEqual([
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "interrupted" },
+      ]);
+    });
+
+    it("reports the completing notification's own turn id, not the stale current turn", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      mapCodexNotification("turn/started", { turnId: "t-2", threadId: "x" }, state);
+      const events = mapCodexNotification(
+        "turn/completed",
+        { threadId: "x", turn: { id: "t-1", status: "completed" } },
+        state,
+      );
+      expect(events).toEqual([
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "completed" },
+      ]);
+    });
+
+    it("keeps per-turn mapper state when a sibling turn is still running", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const started = mapCodexNotification(
+        "item/started",
+        { threadId: "x", turnId: "t-1", item: { id: "reasoning-1", type: "reasoning" } },
+        state,
+      );
+      const startedEvent = started[0];
+      if (startedEvent?.type !== "item.started") {
+        throw new Error("expected item/started to open a reasoning item.started event");
+      }
+      const reasoningItemId = startedEvent.itemId;
+
+      // The compact task's turn completes while the user's turn t-1 streams.
+      const events = mapCodexNotification(
+        "turn/completed",
+        { threadId: "x", turn: { id: "t-compact", status: "completed" } },
+        state,
+        undefined,
+        { turnSettled: false },
+      );
+
+      expect(events).toEqual([
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-compact", state: "completed" },
+      ]);
+      expect(state).toEqual({
+        ...EMPTY_CODEX_MAPPER_STATE,
+        currentTurnId: "t-1",
+        itemIdMap: new Map([["reasoning-1", reasoningItemId]]),
+        itemTypeMap: new Map([["reasoning-1", "reasoning"]]),
+        itemTurnIdMap: new Map([["reasoning-1", "t-1"]]),
+      });
+    });
+
+    it("purges per-turn mapper state when the owning turn settles", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const started = mapCodexNotification(
+        "item/started",
+        { threadId: "x", turnId: "t-1", item: { id: "reasoning-1", type: "reasoning" } },
+        state,
+      );
+      const startedEvent = started[0];
+      if (startedEvent?.type !== "item.started") {
+        throw new Error("expected item/started to open a reasoning item.started event");
+      }
+      const reasoningItemId = startedEvent.itemId;
+
+      // A settling completion still purges per-turn state.
+      const events = mapCodexNotification(
+        "turn/completed",
+        { threadId: "x", turn: { id: "t-1", status: "completed" } },
+        state,
+        undefined,
+        { turnSettled: true },
+      );
+
+      expect(events).toEqual([
+        { type: "item.completed", threadId: "t-codex", itemId: reasoningItemId },
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "completed" },
+      ]);
+      expect(state).toEqual({
+        ...EMPTY_CODEX_MAPPER_STATE,
+        settledItemIds: new Set(["reasoning-1"]),
+      });
+    });
+
+    it("preserves failed turn status and surfaces the Codex error message", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const events = mapCodexNotification(
+        "turn/completed",
+        {
+          threadId: "x",
+          turn: { id: "t-1", status: "failed", error: { message: "Rate limit exceeded" } },
+        },
+        state,
+      );
+
+      expect(events).toEqual([
+        { type: "error", threadId: "t-codex", message: "Rate limit exceeded" },
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "failed" },
+      ]);
+    });
+
+    it("falls back from whitespace-only Codex error messages", () => {
+      const state = createCodexMapperState("t-codex");
+
+      expect(mapCodexNotification("error", { error: { message: "   " } }, state)).toEqual([
+        { type: "error", threadId: "t-codex", message: "Codex thread error" },
+      ]);
+    });
+
+    it("emits context usage before the completed turn", () => {
+      const state = createCodexMapperState("t-codex");
+      mapCodexNotification("turn/started", { turnId: "t-1", threadId: "x" }, state);
+      const events = mapCodexNotification(
+        "turn/completed",
+        {
+          threadId: "x",
+          turn: { id: "t-1", usage: { input_tokens: 10_000, output_tokens: 2_000, size: 200_000 } },
+        },
+        state,
+      );
+
+      expect(events).toEqual([
+        {
+          type: "context.updated",
+          threadId: "t-codex",
+          usage: {
+            usedTokens: 12_000,
+            maxTokens: 200_000,
+            breakdown: [
+              { id: "input", label: "Input", tokens: 10_000 },
+              { id: "output", label: "Output", tokens: 2_000 },
+            ],
           },
-          model_context_window: 258_400,
         },
-      },
-      state,
-    );
-
-    expect(events).toEqual([
-      {
-        type: "context.updated",
-        threadId: "t-codex",
-        usage: {
-          usedTokens: 19_335,
-          maxTokens: 258_400,
-          breakdown: [
-            { id: "input", label: "Input", tokens: 19_250 },
-            { id: "output", label: "Output", tokens: 85 },
-            { id: "reasoning", label: "Reasoning", tokens: 74 },
-            { id: "cache-read", label: "Cache read", tokens: 2_432 },
-          ],
-        },
-      },
-    ]);
-  });
-
-  it("maps current Codex tokenUsage notifications into context usage", () => {
-    const state = createCodexMapperState("t-codex");
-    const events = mapCodexNotification(
-      "thread/tokenUsage/updated",
-      {
-        threadId: "x",
-        turnId: "turn-1",
-        tokenUsage: {
-          total: {
-            inputTokens: 11_833,
-            cachedInputTokens: 3456,
-            outputTokens: 6,
-            reasoningOutputTokens: 0,
-            totalTokens: 11_839,
-          },
-          last: {
-            inputTokens: 120,
-            cachedInputTokens: 0,
-            outputTokens: 6,
-            reasoningOutputTokens: 4,
-            totalTokens: 130,
-          },
-          modelContextWindow: 258_400,
-        },
-      },
-      state,
-    );
-
-    expect(events).toEqual([
-      {
-        type: "context.updated",
-        threadId: "t-codex",
-        usage: {
-          usedTokens: 130,
-          maxTokens: 258_400,
-          breakdown: [
-            { id: "input", label: "Input", tokens: 120 },
-            { id: "output", label: "Output", tokens: 6 },
-            { id: "reasoning", label: "Reasoning", tokens: 4 },
-          ],
-        },
-      },
-    ]);
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "completed" },
+      ]);
+    });
   });
 });
 
@@ -2162,11 +2175,15 @@ describe("mapCodexServerRequest — user input", () => {
     expect(event.payload.details).toMatchObject({ mcpElicitation: { mode: "form" } });
   });
 
-  it("leaves the OpenAI extended-form elicitation variant unmapped", () => {
-    // The 0.153 protocol adds the `openaiForm` elicitation mode next to the
-    // pre-existing `openai/form` variant. Both stay on the legacy
-    // server-request bus until the renderer form supports them.
-    for (const mode of ["openaiForm", "openai/form"]) {
+  describe("leaves the OpenAI extended-form elicitation variant unmapped", () => {
+    it.each([
+      { name: "camelCase variant", input: "openaiForm" },
+      { name: "slash-separated variant", input: "openai/form" },
+    ])("$name", ({ input }) => {
+      // The 0.153 protocol adds the `openaiForm` elicitation mode next to the
+      // pre-existing `openai/form` variant. Both stay on the legacy
+      // server-request bus until the renderer form supports them.
+      const mode = input;
       expect(
         mapCodexServerRequest("thread-1", "req-1", "mcpServer/elicitation/request", {
           threadId: "provider-thread",
@@ -2177,7 +2194,7 @@ describe("mapCodexServerRequest — user input", () => {
           requestedSchema: { type: "object", properties: {} },
         }),
       ).toBeUndefined();
-    }
+    });
   });
 });
 

@@ -57,13 +57,30 @@ describe("device preview wire-input authorization", () => {
     expect(result.data).toEqual(ios(0x03, { type: "begin", x: 0.4, y: 0.5 }));
   });
 
+  it("denies iOS view-lease input before validating frames while Android validates first", () => {
+    for (const data of [
+      ios(0x07, { orientation: "landscape_left" }),
+      Buffer.from([0x03]),
+      Buffer.from("{"),
+    ])
+      expect(() => filterDevicePreviewInput("ios", data, true, false)).toThrow(
+        expect.objectContaining({ status: 403 }),
+      );
+    expect(() => filterDevicePreviewInput("android", Buffer.from("{"), false, false)).toThrow(
+      expect.objectContaining({ status: 400 }),
+    );
+  });
+
   it("refuses arbitrary iOS tags, trailing fields and malformed/oversized frames", () => {
     for (const [platform, data, binary] of [
       ["ios", ios(0x07, { orientation: "landscape_left" }), true],
       ["ios", ios(0x06, { type: "down", usage: 4, command: "exec" }), true],
       ["ios", ios(0x03, { type: "begin", x: null, y: 0 }), true],
+      ["ios", json({ type: "begin", x: 0.1, y: 0.2 }), false],
+      ["ios", Buffer.from([0x03]), true],
       ["android", json({ type: "home" }), true],
       ["android", Buffer.from("{"), false],
+      ["android", Buffer.alloc(0), false],
       ["android", Buffer.alloc(DEVICE_PREVIEW_MAX_INPUT_BYTES + 1), false],
     ] as const)
       expect(() => filterDevicePreviewInput(platform, data, binary, true)).toThrow(
@@ -102,6 +119,27 @@ describe("device preview wire-input authorization", () => {
     expect(released).toHaveLength(33);
     expect(released[0]).toEqual(ios(0x03, { type: "end", x: 0.2, y: 0.3 }));
     expect(released[1]).toEqual(ios(0x06, { type: "up", usage: 1 }));
+    expect(state.release()).toEqual([]);
+  });
+
+  it("tracks iOS multi-touch gestures and releases them with the latest span", () => {
+    const state = new DevicePreviewInputState("ios");
+    const accept = (value: unknown) => state.accept(ios(0x05, value));
+    expect(() => accept({ type: "move", x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 })).toThrow(
+      expect.objectContaining({ code: "invalid_device_preview_input" }),
+    );
+    accept({ type: "begin", x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.9 });
+    expect(() => accept({ type: "begin", x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 })).toThrow(
+      expect.objectContaining({ code: "invalid_device_preview_input" }),
+    );
+    accept({ type: "move", x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 });
+    accept({ type: "end", x1: 0.2, y1: 0.2, x2: 0.8, y2: 0.8 });
+    expect(state.release()).toEqual([]);
+    accept({ type: "begin", x1: 0.3, y1: 0.3, x2: 0.7, y2: 0.7 });
+    accept({ type: "move", x1: 0.4, y1: 0.4, x2: 0.6, y2: 0.6 });
+    expect(state.release()).toEqual([
+      ios(0x05, { type: "end", x1: 0.4, y1: 0.4, x2: 0.6, y2: 0.6 }),
+    ]);
     expect(state.release()).toEqual([]);
   });
 });

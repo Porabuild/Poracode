@@ -236,6 +236,17 @@ describe("inventoryImportFiles contained relative symlinks", () => {
     await expect(inventoryImportFiles(absolute)).rejects.toThrow(
       /symbolic link or special file: runtime\/escape-abs/u,
     );
+    // escape-win sorts after escape-abs, so the walk above never reached it;
+    // alone it is refused too (backslash target on POSIX, drive letter on
+    // Windows where `\` normalizes to `/` before the check).
+    const windows = seedRuntimeSource();
+    symlinkSync(
+      process.platform === "win32" ? "C:\\Windows\\explorer.exe" : "\\\\server\\share",
+      join(windows, "runtime", "escape-win"),
+    );
+    await expect(inventoryImportFiles(windows)).rejects.toThrow(
+      /symbolic link or special file: runtime\/escape-win/u,
+    );
 
     const escaping = seedRuntimeSource();
     // Four levels up from bin climbs past the walked root: `../outside-root`.
@@ -245,6 +256,16 @@ describe("inventoryImportFiles contained relative symlinks", () => {
     );
     await expect(inventoryImportFiles(escaping)).rejects.toThrow(
       /symbolic link or special file: runtime\/node-v22\.14\.0-darwin-arm64\/bin\/escape-up/u,
+    );
+  });
+
+  it("refuses a Windows drive-letter link target", async () => {
+    const source = seedRuntimeSource();
+    // `C:/...` carries no backslash, so it reaches the drive-letter check on
+    // every platform; on Windows the same spelling is an absolute path.
+    symlinkSync("C:/Windows/explorer.exe", join(source, "runtime", "escape-drive"));
+    await expect(inventoryImportFiles(source)).rejects.toThrow(
+      /symbolic link or special file: runtime\/escape-drive/u,
     );
   });
 });
@@ -384,6 +405,34 @@ describe("copyImportFiles", () => {
     ).rejects.toThrow(/owner lost during copy/u);
     expect(progress.length).toBeGreaterThan(0);
     expect(progress.length).toBeLessThan(inventory.files);
+  });
+
+  it("aborts during destination verification when the owner is lost", async () => {
+    const source = seedPromotionSource();
+    const options = { excludeChromiumCaches: true } as const;
+    const inventory = await inventoryImportFiles(source, options);
+    const destination = join(scratch(), "staged");
+    let probes = 0;
+    await expect(
+      copyImportFiles(source, destination, inventory, {
+        ...options,
+        assertActive: () => {
+          probes += 1;
+          // The copy loop probes once per inventoried entry; the first probe
+          // after that belongs to the verification re-inventory of the
+          // destination, so this throw can only land in that phase.
+          if (probes === inventory.entries.length + 1) {
+            throw new Error("owner lost during verification");
+          }
+        },
+      }),
+    ).rejects.toThrow(/owner lost during verification/u);
+    expect(probes).toBe(inventory.entries.length + 1);
+    // The helper never cleans staging up itself: the caller keeps custody of
+    // the unpublished destination, so the copied files are still there.
+    expect(readFileSync(join(destination, "projects", "demo", "Cache", "keep-me"), "utf8")).toBe(
+      "project-cache",
+    );
   });
 
   it("refuses a destination that changed while files were copied", async () => {

@@ -94,17 +94,20 @@ describe("owner control discovery", () => {
   });
 
   it.each([
-    { formatVersion: 0 },
-    { formatVersion: 2 },
-    { ownerGeneration: randomUUID() },
-    { profileNamespace: "/unrelated" },
-    { dataRoot: "/unrelated.host-v1" },
-    { token: "bad" },
-    { token: `${"A".repeat(42)}B` },
-    { transport: { kind: "http-loopback", port: 0 } },
-    { transport: { kind: "http", url: "http://foreign.example.test" } },
-    { extraKey: "unsupported" },
-  ])("refuses incompatible or foreign discovery (%j)", (changed) => {
+    { description: "format version zero", data: { formatVersion: 0 } },
+    { description: "format version two", data: { formatVersion: 2 } },
+    { description: "incompatible owner generation", data: { ownerGeneration: randomUUID() } },
+    { description: "unrelated profile namespace", data: { profileNamespace: "/unrelated" } },
+    { description: "unrelated data root", data: { dataRoot: "/unrelated.host-v1" } },
+    { description: "invalid token", data: { token: "bad" } },
+    { description: "noncanonical token encoding", data: { token: `${"A".repeat(42)}B` } },
+    { description: "loopback port zero", data: { transport: { kind: "http-loopback", port: 0 } } },
+    {
+      description: "foreign http transport",
+      data: { transport: { kind: "http", url: "http://foreign.example.test" } },
+    },
+    { description: "unsupported extra key", data: { extraKey: "unsupported" } },
+  ])("refuses incompatible or foreign discovery ($description)", ({ data: changed }) => {
     const test = fixture();
     const original = publishHostControlDiscovery(test.lease, 43123, token);
     const bytes = JSON.stringify({ ...original, ...changed });

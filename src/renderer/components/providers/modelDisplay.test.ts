@@ -42,8 +42,13 @@ describe("formatModelConfigLabel", () => {
     ).toBe("Opus 4.8 · High · Fast");
   });
 
-  it("omits missing parts and falls back to the raw model id", () => {
-    expect(formatModelConfigLabel(undefined, { model: "gpt-5.4" })).toBe("gpt-5.4");
-    expect(formatModelConfigLabel(undefined, {})).toBe("");
+  describe("omits missing parts and falls back to the raw model id", () => {
+    it("undefined, object with model", () => {
+      expect(formatModelConfigLabel(undefined, { model: "gpt-5.4" })).toBe("gpt-5.4");
+    });
+
+    it("undefined, empty object", () => {
+      expect(formatModelConfigLabel(undefined, {})).toBe("");
+    });
   });
 });

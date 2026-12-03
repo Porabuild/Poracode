@@ -1,7 +1,7 @@
 // @vitest-environment node
 
 import { describe, expect, it } from "vitest";
-import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
+import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeChatItem";
 import { nextRecallMove, threadPromptHistory } from "./promptHistory";
 
 function user(id: string, text: string, extra: Partial<RuntimeChatItem> = {}): RuntimeChatItem {
@@ -26,12 +26,6 @@ function byId(items: RuntimeChatItem[]) {
   };
 }
 
-function texts(history: ReturnType<typeof threadPromptHistory>) {
-  return history.map((entry) =>
-    entry.content.map((block) => (block.kind === "text" ? block.text : "")),
-  );
-}
-
 describe("threadPromptHistory", () => {
   it("lists the thread's prompts newest first", () => {
     const { ids, itemsById } = byId([
@@ -40,7 +34,10 @@ describe("threadPromptHistory", () => {
       user("u2", "second"),
       assistant("a2", "reply"),
     ]);
-    expect(texts(threadPromptHistory(ids, itemsById))).toEqual([["second"], ["first"]]);
+    expect(threadPromptHistory(ids, itemsById)).toEqual([
+      { itemId: "u2", content: [{ kind: "text", text: "second" }] },
+      { itemId: "u1", content: [{ kind: "text", text: "first" }] },
+    ]);
   });
 
   it("leaves out sub-agent messages and live voice transcripts", () => {
@@ -51,7 +48,9 @@ describe("threadPromptHistory", () => {
         payload: { content: [{ kind: "text", text: "spoken words" }], turnIndependent: true },
       }),
     ]);
-    expect(texts(threadPromptHistory(ids, itemsById))).toEqual([["prompt"]]);
+    expect(threadPromptHistory(ids, itemsById)).toEqual([
+      { itemId: "u1", content: [{ kind: "text", text: "prompt" }] },
+    ]);
   });
 
   it("collapses consecutive identical prompts but keeps repeats further apart", () => {
@@ -61,29 +60,25 @@ describe("threadPromptHistory", () => {
       user("u3", "continue"),
       user("u4", "continue"),
     ]);
-    expect(texts(threadPromptHistory(ids, itemsById))).toEqual([
-      ["continue"],
-      ["fix it"],
-      ["continue"],
-    ]);
-  });
-
-  it("names each entry after the newest prompt it stands for", () => {
-    const { ids, itemsById } = byId([
-      user("u1", "continue"),
-      user("u2", "fix it"),
-      user("u3", "continue"),
-      user("u4", "continue"),
-    ]);
-    expect(threadPromptHistory(ids, itemsById).map((entry) => entry.itemId)).toEqual([
-      "u4",
-      "u2",
-      "u1",
+    expect(threadPromptHistory(ids, itemsById)).toEqual([
+      { itemId: "u4", content: [{ kind: "text", text: "continue" }] },
+      { itemId: "u2", content: [{ kind: "text", text: "fix it" }] },
+      { itemId: "u1", content: [{ kind: "text", text: "continue" }] },
     ]);
   });
 
   it("is empty for a thread with no loaded items", () => {
     expect(threadPromptHistory(undefined, undefined)).toEqual([]);
+  });
+
+  it("leaves out legacy prompt-only rows", () => {
+    const { ids, itemsById } = byId([
+      user("legacy", "", { payload: { prompt: "legacy only" } }),
+      user("u1", "canonical"),
+    ]);
+    expect(threadPromptHistory(ids, itemsById)).toEqual([
+      { itemId: "u1", content: [{ kind: "text", text: "canonical" }] },
+    ]);
   });
 });
 

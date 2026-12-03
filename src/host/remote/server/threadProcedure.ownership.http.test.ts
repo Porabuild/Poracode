@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   closeDatabase,
   dbGetThread,
@@ -17,6 +17,10 @@ import {
   GIT_ADMISSION_QUEUE_FULL_CODE,
   GitProcessAdmissionRefusalError,
 } from "@/shared/gitProcessAdmission";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { GitStateService, type GitStateExecutor } from "@/host/gitState";
@@ -68,11 +72,17 @@ describe.skipIf(!sqliteAvailable)("procedure passthrough ownership", () => {
   let token: string;
   let callSupervisor: ReturnType<typeof vi.fn<RemoteAccessServerOptions["callSupervisor"]>>;
   let coordinator: SupervisorClient;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-procedure-ownership-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
     dbUpsertProject(
       {
         id: "project-1",

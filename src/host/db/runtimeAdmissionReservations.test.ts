@@ -101,6 +101,17 @@ describe("queue admission reservations", () => {
     });
   });
 
+  it("a new grant counts pending and reserved events against the per-thread bound", () => {
+    const queue = new RuntimeWriteQueue(() => undefined, { maxPendingEventsPerThread: 2 });
+    grant(queue, "a", [delta("a")]);
+    queue.enqueue("a", [delta("a")]);
+    expect(queue.reserveAdmission("a", cost([delta("a")]))).toEqual({
+      kind: "blocked",
+      reason: "thread-events",
+    });
+    expect(queue.reserveAdmission("b", cost([delta("b")])).kind).toBe("granted");
+  });
+
   it("rejects mismatched thread, byte cost, count or event maximum without losing the grant", () => {
     const queue = new RuntimeWriteQueue(() => undefined);
     const events = [delta("a", "one"), delta("a", "twenty")];
@@ -119,6 +130,25 @@ describe("queue admission reservations", () => {
     });
     expect(queue.capacitySnapshot(["a"])).toEqual(before);
     expect(queue.enqueueReserved("a", id, events)).toMatchObject({ acceptedEvents: 2 });
+  });
+
+  it("a prepared transfer cannot outlive its lease and fires only once", () => {
+    const queue = new RuntimeWriteQueue(() => undefined);
+    const events = [delta("a")];
+    const stale = grant(queue, "a", events);
+    const prepared = queue.prepareReservedAdmission("a", stale, events);
+    if (!prepared) throw new Error("expected transfer");
+    expect(queue.releaseAdmissionReservation(stale)).toBe(true);
+    expect(prepared()).toEqual({ kind: "invalid-reservation" });
+    const id = grant(queue, "a", events);
+    const transfer = queue.prepareReservedAdmission("a", id, events);
+    if (!transfer) throw new Error("expected transfer");
+    expect(transfer()).toMatchObject({ acceptedEvents: 1, refusedEvents: 0 });
+    expect(transfer()).toEqual({ kind: "invalid-reservation" });
+    expect(queue.capacitySnapshot().global).toMatchObject({
+      pendingEvents: 1,
+      reservedEvents: 0,
+    });
   });
 
   it("failed storage and a pinned suffix keep occupancy charged after consumption", () => {

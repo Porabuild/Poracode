@@ -251,7 +251,7 @@ describe("FileEditorOverlay", () => {
     const view = render(<FileEditorOverlay onClose={() => {}} />);
 
     // Desktop layout: the project tree sits in the sidebar, outside `main`.
-    fireEvent.click(screen.getByText("README.md"));
+    fireEvent.click(await screen.findByText("README.md"));
     await waitFor(() => {
       expect(screen.getByTestId("monaco-editor")).toBeInTheDocument();
     });

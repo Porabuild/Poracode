@@ -26,8 +26,6 @@
  * config option in `configOptions`.
  */
 
-import type { AcpClientConnection } from "./clientConnection";
-
 /** Mirror of the removed pre-1.0 `ModelInfo` schema type. */
 export type UnstableModelInfo = {
   modelId: string;
@@ -105,7 +103,12 @@ export function readUnstableInitializeModels(meta: unknown): UnstableSessionMode
  * a `RequestError` (method-not-found on agents that dropped the method).
  */
 export async function setUnstableSessionModel(
-  connection: AcpClientConnection,
+  connection: {
+    request(
+      method: typeof UNSTABLE_SET_SESSION_MODEL_METHOD,
+      params: { sessionId: string; modelId: string },
+    ): Promise<unknown>;
+  },
   params: { sessionId: string; modelId: string },
 ): Promise<void> {
   await connection.request(UNSTABLE_SET_SESSION_MODEL_METHOD, params);

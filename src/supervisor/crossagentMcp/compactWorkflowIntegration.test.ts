@@ -1,4 +1,4 @@
-import { makeHarness, PARENT, flush } from "./testHarness";
+import { makeHarness, makeTestAttemptEnvironment, PARENT, flush } from "./testHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter } from "@/supervisor/agents/base";
 import { SubagentRunManager } from "./SubagentRunManager";
@@ -290,6 +290,7 @@ describe("workflow MCP integration", () => {
         [native.kind, native],
         [fallback.kind, fallback],
       ]),
+      environment: makeTestAttemptEnvironment(),
       host: {
         getParentContext: () => ({
           projectLocation: { kind: "windows", path: "C:\\work" },

@@ -1,10 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PrWatch, ScheduledTask } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject } from "./projectsThreads";
 import { dbGetSchedule, dbGetSchedules, dbUpsertSchedule } from "./schedules";
 import { dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
@@ -52,11 +56,16 @@ const watch: PrWatch = {
 };
 let root: string;
 const priorBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+let template: ClosedDatabaseTemplate;
+beforeAll(() => {
+  template = createClosedDatabaseTemplate(nativeBindingEnv);
+  return () => template.cleanup();
+});
 beforeEach(() => {
   mkdirSync("tmp", { recursive: true });
   root = mkdtempSync(join("tmp", "persisted-automation-selection-"));
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(join(root, "state.sqlite"));
+  initDatabase(template.copyInto(root));
   dbUpsertProject(
     {
       id: "p1",

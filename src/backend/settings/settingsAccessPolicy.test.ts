@@ -24,8 +24,17 @@ function settings(): SharedSettings {
 function edit(subject: SettingsSubject): SettingsEdit {
   return { subject, expectedRevision: "missing", operation: "delete" };
 }
+function sensitiveAgentFixture() {
+  const kind = AGENT_PROFILE_DRIVERS.find(
+    ({ driver }) => sensitiveAgentSettingKeys(driver).length > 0,
+  )!.driver;
+  const key = sensitiveAgentSettingKeys(kind)[0]!;
+  const previous = settings();
+  previous.agentSettings = { [kind]: { [key]: "lc-safe:v1:fixture", ordinary: true } };
+  return { kind, key, previous };
+}
 
-describe("settings access policy", () => {
+describe("authorizeSettingsPreferences", () => {
   it("refuses a driver change that previously bypassed the profile environment guard", () => {
     const previous = settings();
     const next = settings();
@@ -53,29 +62,40 @@ describe("settings access policy", () => {
     expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(false);
   });
 
-  it("allows profile identity/config edits preserving credentials and intentional profile deletion", () => {
+  it("allows profile identity and config edits preserving credentials", () => {
     const previous = settings();
-    const renamed = settings();
-    renamed.agentInstances.work = {
-      ...renamed.agentInstances.work!,
+    const next = settings();
+    next.agentInstances.work = {
+      ...next.agentInstances.work!,
       displayName: "Renamed",
       config: { ordinary: true },
     };
-    expect(authorizeSettingsPreferences([edit(profileSubject)], previous, renamed)).toBe(true);
-    delete renamed.agentInstances.work;
-    expect(authorizeSettingsPreferences([edit(profileSubject)], previous, renamed)).toBe(true);
+    expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(true);
   });
 
-  it("requires the sealing command to create an environment but permits empty profile configuration", () => {
+  it("allows intentional profile deletion", () => {
+    const previous = settings();
+    const next = settings();
+    delete next.agentInstances.work;
+    expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(true);
+  });
+
+  it("refuses profile creation that includes an environment", () => {
     const previous = settings();
     delete previous.agentInstances.work;
     const next = settings();
     expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(false);
+  });
+
+  it("allows profile creation without an environment", () => {
+    const previous = settings();
+    delete previous.agentInstances.work;
+    const next = settings();
     delete next.agentInstances.work!.environment;
     expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(true);
   });
 
-  it("keeps undeclared instance types owner-managed without naming providers", () => {
+  it("refuses marking an undeclared instance environment sensitive", () => {
     const previous = settings();
     previous.agentInstances.work = {
       id: "work",
@@ -85,6 +105,16 @@ describe("settings access policy", () => {
     const next = structuredClone(previous);
     next.agentInstances.work!.environment!.TOKEN!.sensitive = true;
     expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(false);
+  });
+
+  it("refuses deleting an undeclared instance", () => {
+    const previous = settings();
+    previous.agentInstances.work = {
+      id: "work",
+      driver: "fixture-plugin",
+      environment: { TOKEN: { value: "ordinary" } },
+    };
+    const next = structuredClone(previous);
     delete next.agentInstances.work;
     expect(authorizeSettingsPreferences([edit(profileSubject)], previous, next)).toBe(false);
   });
@@ -102,13 +132,8 @@ describe("settings access policy", () => {
     );
   });
 
-  it("protects declared sensitive agent keys through whole-field and machine edits", () => {
-    const kind = AGENT_PROFILE_DRIVERS.find(
-      ({ driver }) => sensitiveAgentSettingKeys(driver).length > 0,
-    )!.driver;
-    const key = sensitiveAgentSettingKeys(kind)[0]!;
-    const previous = settings();
-    previous.agentSettings = { [kind]: { [key]: "lc-safe:v1:fixture", ordinary: true } };
+  it("refuses whole-field edits exposing a declared sensitive agent key", () => {
+    const { kind, key, previous } = sensitiveAgentFixture();
     const next = structuredClone(previous);
     next.agentSettings[kind]![key] = "plaintext";
     expect(
@@ -118,6 +143,10 @@ describe("settings access policy", () => {
         next,
       ),
     ).toBe(false);
+  });
+
+  it("refuses agent-setting edits to a declared sensitive agent key", () => {
+    const { kind, key, previous } = sensitiveAgentFixture();
     expect(
       authorizeSettingsPreferences(
         [edit({ kind: "agent-setting", agentKind: kind, key })],
@@ -125,7 +154,11 @@ describe("settings access policy", () => {
         previous,
       ),
     ).toBe(false);
-    next.agentSettings = structuredClone(previous.agentSettings);
+  });
+
+  it("allows agent-setting edits to an ordinary agent key", () => {
+    const { kind, previous } = sensitiveAgentFixture();
+    const next = structuredClone(previous);
     next.agentSettings[kind]!.ordinary = false;
     expect(
       authorizeSettingsPreferences(
@@ -134,6 +167,12 @@ describe("settings access policy", () => {
         next,
       ),
     ).toBe(true);
+  });
+
+  it("refuses machine-setting edits exposing a declared sensitive agent key", () => {
+    const { kind, key, previous } = sensitiveAgentFixture();
+    const next = structuredClone(previous);
+    next.agentSettings[kind]!.ordinary = false;
     next.machineSettings = { fixture: { agentSettings: { [kind]: { [key]: "plaintext" } } } };
     expect(
       authorizeSettingsPreferences(
@@ -143,12 +182,24 @@ describe("settings access policy", () => {
       ),
     ).toBe(false);
   });
+});
 
-  it("scopes a trusted command to exactly its selected subjects", () => {
+describe("authorizeSettingsCommandSubjects", () => {
+  it("allows the selected profile subject", () => {
     const authorize = authorizeSettingsCommandSubjects([profileSubject]);
     const previous = settings();
     expect(authorize([edit(profileSubject)], previous, previous)).toBe(true);
+  });
+
+  it("refuses an unselected profile subject", () => {
+    const authorize = authorizeSettingsCommandSubjects([profileSubject]);
+    const previous = settings();
     expect(authorize([edit({ ...profileSubject, key: "other" })], previous, previous)).toBe(false);
+  });
+
+  it("refuses a mix of selected and unselected edits", () => {
+    const authorize = authorizeSettingsCommandSubjects([profileSubject]);
+    const previous = settings();
     expect(
       authorize(
         [edit(profileSubject), edit({ kind: "field", field: "themeMode" })],
@@ -156,6 +207,11 @@ describe("settings access policy", () => {
         previous,
       ),
     ).toBe(false);
+  });
+
+  it("refuses an empty edit list", () => {
+    const authorize = authorizeSettingsCommandSubjects([profileSubject]);
+    const previous = settings();
     expect(authorize([], previous, previous)).toBe(false);
   });
 });

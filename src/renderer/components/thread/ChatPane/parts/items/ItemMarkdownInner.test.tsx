@@ -62,37 +62,43 @@ describe("ItemMarkdownInner", () => {
   });
 
   it.each([
-    "A",
-    "An ordinary paragraph. Another sentence!",
-    'We can use "quotes" and (parentheses); it\'s fine.',
-    "A well-known result — 25% faster… perhaps",
-    "Two  internal   spaces",
-    "Café and cafe\u0301",
-    "Привет світе! Zażółć gęślą jaźń.",
-    "普通话。日本語、한국어！",
-    "مرحبا بالعالم، שלום עולם",
-    "Astral letters 𐐀 and emoji 🌍 ☕️ 👍🏽",
-    "\ud800",
-    "\udbff",
-    "\udc00",
-    "\udfff",
-    "High \ud83c remains \udbff  ",
-    "Low \udf0d remains \udfff  ",
-    "Broken \ud83cX\udf0d \ud83d\ud83d \udfff\udfff end  ",
-    "\udf0d\ud83cX\ud83c🌍 end  ",
-    "x=1",
-    "a = b",
-    "⟦x=1 y=2⟧ ordinary prose",
-    "⟦a=2 s=30 t=179000⟧ prose",
-    "Trailing spaces ",
-    "Trailing spaces   ",
-    "Two  internal   spaces  ",
-    "Sentence.   ",
-    "Emoji 🌍 👍🏽  ",
-    "x=1  ",
-    "x".repeat(MAX_ORDINARY_PLAIN_PROSE_LENGTH),
-    "x".repeat(MAX_ORDINARY_PLAIN_PROSE_LENGTH - 1) + " ",
-  ])("matches real Streamdown paragraph text, selection and DOM classes: %.60s", (text) => {
+    { name: "one letter", text: "A" },
+    { name: "an ordinary paragraph", text: "An ordinary paragraph. Another sentence!" },
+    { name: "quotes and parentheses", text: 'We can use "quotes" and (parentheses); it\'s fine.' },
+    { name: "dashes and punctuation", text: "A well-known result — 25% faster… perhaps" },
+    { name: "consecutive internal spaces", text: "Two  internal   spaces" },
+    { name: "precomposed and combining accents", text: "Café and cafe\u0301" },
+    { name: "Cyrillic and Polish text", text: "Привет світе! Zażółć gęślą jaźń." },
+    { name: "Chinese, Japanese and Korean text", text: "普通话。日本語、한국어！" },
+    { name: "Arabic and Hebrew text", text: "مرحبا بالعالم، שלום עולם" },
+    { name: "astral letters and emoji", text: "Astral letters 𐐀 and emoji 🌍 ☕️ 👍🏽" },
+    { name: "the first isolated high surrogate", text: "\ud800" },
+    { name: "the last isolated high surrogate", text: "\udbff" },
+    { name: "the first isolated low surrogate", text: "\udc00" },
+    { name: "the last isolated low surrogate", text: "\udfff" },
+    { name: "isolated high surrogates within prose", text: "High \ud83c remains \udbff  " },
+    { name: "isolated low surrogates within prose", text: "Low \udf0d remains \udfff  " },
+    {
+      name: "separated and repeated surrogates",
+      text: "Broken \ud83cX\udf0d \ud83d\ud83d \udfff\udfff end  ",
+    },
+    { name: "reversed surrogates followed by emoji", text: "\udf0d\ud83cX\ud83c🌍 end  " },
+    { name: "an unspaced assignment", text: "x=1" },
+    { name: "a spaced assignment", text: "a = b" },
+    { name: "a bracketed assignment followed by prose", text: "⟦x=1 y=2⟧ ordinary prose" },
+    { name: "bracketed numbers followed by prose", text: "⟦a=2 s=30 t=179000⟧ prose" },
+    { name: "one trailing space", text: "Trailing spaces " },
+    { name: "three trailing spaces", text: "Trailing spaces   " },
+    { name: "internal and trailing spaces", text: "Two  internal   spaces  " },
+    { name: "a complete sentence with trailing spaces", text: "Sentence.   " },
+    { name: "emoji with trailing spaces", text: "Emoji 🌍 👍🏽  " },
+    { name: "an assignment with trailing spaces", text: "x=1  " },
+    { name: "text at the maximum length", text: "x".repeat(MAX_ORDINARY_PLAIN_PROSE_LENGTH) },
+    {
+      name: "max-length text with trailing space",
+      text: "x".repeat(MAX_ORDINARY_PLAIN_PROSE_LENGTH - 1) + " ",
+    },
+  ])("matches Streamdown text, selection and DOM for $name", ({ text }) => {
     const { container, rerender } = render(<ItemMarkdownInner text={text} />);
     const fastMarkup = container.innerHTML;
     const paragraph = container.querySelector("p")!;
@@ -1122,6 +1128,20 @@ describe("ItemMarkdownInner", () => {
       </AppProvider>,
     );
 
+    const table = container.querySelector("table");
+    const tableProjection = {
+      headers: Array.from(table?.querySelectorAll("thead th") ?? []).map(
+        (cell) => cell.textContent,
+      ),
+      bodyRows: Array.from(table?.querySelectorAll("tbody tr") ?? []).map((row) =>
+        Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent),
+      ),
+    };
+    expect(tableProjection).toEqual({
+      headers: ["a", "b", "c", "d"],
+      bodyRows: [["1", "2", "3", "4"]],
+    });
+
     const rawParagraph = Array.from(container.querySelectorAll("p")).find((p) =>
       (p.textContent ?? "").includes("| a | b |"),
     );
@@ -1209,7 +1229,7 @@ describe("ItemMarkdownInner", () => {
     expect(container.querySelector("ol.poracode-chat-file-list")).toBeNull();
   });
 
-  it("keeps task lists and nested/source lists off the file-only class", () => {
+  it("keeps task lists and nested/source lists off the file-only class", async () => {
     const { container } = render(
       <AppProvider>
         <ChatPaneActionsContext.Provider
@@ -1225,7 +1245,55 @@ describe("ItemMarkdownInner", () => {
         </ChatPaneActionsContext.Provider>
       </AppProvider>,
     );
-    expect(container.querySelector("ul.poracode-chat-file-list")).toBeNull();
+
+    await waitFor(() =>
+      expect(container.querySelectorAll(".poracode-inline-path-chip")).toHaveLength(4),
+    );
+
+    const lists = [...container.querySelectorAll("ul, ol")];
+    expect(
+      lists.map((list) => [list.tagName, list.classList.contains("poracode-chat-file-list")]),
+    ).toEqual([
+      ["UL", false],
+      ["UL", false],
+    ]);
+
+    const normalizeItemText = (item: Element) =>
+      (item.textContent ?? "").replace(/\s+/g, " ").trim();
+    const outer = container.querySelector("ul");
+    const items = outer ? [...outer.querySelectorAll(":scope > li")] : [];
+    const listProjection = items.map((item) => ({
+      text: normalizeItemText(item),
+      checked: item.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked ?? null,
+      chips: [...item.querySelectorAll<HTMLElement>(".poracode-inline-path-chip")].map(
+        (chip) => chip.title,
+      ),
+      nested: [...item.querySelectorAll(":scope > ul > li")].map((entry) =>
+        normalizeItemText(entry),
+      ),
+    }));
+    expect(listProjection).toEqual([
+      {
+        text: "a.zip",
+        checked: true,
+        chips: ["/Users/serhiivecherenko/work/poracode/dist/a.zip"],
+        nested: [],
+      },
+      { text: "todo", checked: false, chips: [], nested: [] },
+      {
+        text: "a.zip nested note",
+        checked: null,
+        chips: ["/Users/serhiivecherenko/work/poracode/dist/a.zip"],
+        nested: ["nested note"],
+      },
+      { text: "file.ts", checked: null, chips: ["src/file.ts"], nested: [] },
+      {
+        text: "a.zip",
+        checked: null,
+        chips: ["/Users/serhiivecherenko/work/poracode/dist/a.zip"],
+        nested: [],
+      },
+    ]);
   });
 
   it("shows a destination favicon before external markdown links without a hostname suffix", () => {

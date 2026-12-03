@@ -187,12 +187,15 @@ describe("closing a local port", () => {
   });
 
   it.each([
-    { ...row, pid: pid + 1 },
-    { ...row, processStartedAt: "new-process" },
-    { ...row, address: "::1" },
-    { ...row, port: 45124 },
-    { ...row, pid: process.pid },
-  ])("does not signal a changed or protected listener", async (current) => {
+    { name: "a listener with a changed process ID", current: { ...row, pid: pid + 1 } },
+    {
+      name: "a listener with a changed start time",
+      current: { ...row, processStartedAt: "new-process" },
+    },
+    { name: "a listener with a changed address", current: { ...row, address: "::1" } },
+    { name: "a listener with a changed port", current: { ...row, port: 45124 } },
+    { name: "a listener owned by Poracode", current: { ...row, pid: process.pid } },
+  ])("does not signal $name", async ({ current }) => {
     run.mockResolvedValue({ stdout: JSON.stringify([current]) });
     expect(await closeLocalPort(payload)).toEqual({ closed: false });
     expect(process.kill).not.toHaveBeenCalled();

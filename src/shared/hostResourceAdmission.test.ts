@@ -98,18 +98,28 @@ describe("host resource admission settings resolution", () => {
     }
   });
 
-  it("rejects a non-object field and a non-object document with safe codes", () => {
-    expect(resolveHostResourceAdmissionEvidence({ hostResourceAdmission: "4" })).toEqual({
-      kind: "invalid",
-      problem: "host-resource-admission-invalid",
-    });
-    expect(resolveHostResourceAdmissionEvidence(42)).toEqual({
-      kind: "invalid",
-      problem: "settings-document-not-object",
-    });
-    expect(resolveHostResourceAdmissionEvidence(null)).toEqual({
-      kind: "invalid",
-      problem: "settings-document-not-object",
+  describe("resolveHostResourceAdmissionEvidence", () => {
+    describe("rejects a non-object field and a non-object document with safe codes", () => {
+      it('hostResourceAdmission "4"', () => {
+        expect(resolveHostResourceAdmissionEvidence({ hostResourceAdmission: "4" })).toEqual({
+          kind: "invalid",
+          problem: "host-resource-admission-invalid",
+        });
+      });
+
+      it("42", () => {
+        expect(resolveHostResourceAdmissionEvidence(42)).toEqual({
+          kind: "invalid",
+          problem: "settings-document-not-object",
+        });
+      });
+
+      it("null", () => {
+        expect(resolveHostResourceAdmissionEvidence(null)).toEqual({
+          kind: "invalid",
+          problem: "settings-document-not-object",
+        });
+      });
     });
   });
 

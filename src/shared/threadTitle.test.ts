@@ -7,41 +7,47 @@ const COMMANDS: readonly ThreadTitleCommand[] = [
 ];
 
 describe("resolveThreadTitlePrompt", () => {
-  it("titles from a declared command's argument", () => {
-    expect(resolveThreadTitlePrompt("/task Ship the fix", COMMANDS)).toBe("Ship the fix");
-    expect(resolveThreadTitlePrompt("  /TASK   Ship\n the fix ", COMMANDS)).toBe("Ship\n the fix");
-    expect(resolveThreadTitlePrompt("/task amend Ship it", COMMANDS)).toBe("Ship it");
-    // After a content subcommand, a control word is content.
-    expect(resolveThreadTitlePrompt("/task amend stop", COMMANDS)).toBe("stop");
-    // A word that merely starts with a subcommand/control verb is content.
-    expect(resolveThreadTitlePrompt("/task amendments first", COMMANDS)).toBe("amendments first");
-    expect(resolveThreadTitlePrompt("/task stop the leak", COMMANDS)).toBe("stop the leak");
+  it.each([
+    ["a declared command's argument", "/task Ship the fix", "Ship the fix"],
+    ["a spaced uppercase command", "  /TASK   Ship\n the fix ", "Ship\n the fix"],
+    ["the argument after a content subcommand", "/task amend Ship it", "Ship it"],
+    ["a control word after a content subcommand", "/task amend stop", "stop"],
+    ["a word that starts with a subcommand", "/task amendments first", "amendments first"],
+    ["a full argument that starts with a control word", "/task stop the leak", "stop the leak"],
+  ])("uses %s as the title prompt", (_name, prompt, expected) => {
+    expect(resolveThreadTitlePrompt(prompt, COMMANDS)).toBe(expected);
   });
 
-  it("keeps the prompt for control verbs, bare commands, and everything else", () => {
-    for (const prompt of [
-      "/task",
-      "/task   ",
-      "/task stop",
-      "/task STATUS",
-      "/task amend",
-      "/tasks Ship it",
-      "/other Ship it",
-      "Ship it /task x",
-      "plain prompt",
-    ]) {
-      expect(resolveThreadTitlePrompt(prompt, COMMANDS)).toBe(prompt);
-    }
+  it.each([
+    ["a bare command", "/task"],
+    ["a bare command with trailing spaces", "/task   "],
+    ["a bare control verb", "/task stop"],
+    ["an uppercase control verb", "/task STATUS"],
+    ["a content subcommand without an argument", "/task amend"],
+    ["a command whose name starts with a declared command", "/tasks Ship it"],
+    ["an undeclared command", "/other Ship it"],
+    ["a command after ordinary words", "Ship it /task x"],
+    ["plain text", "plain prompt"],
+  ])("keeps the original prompt for %s", (_name, prompt) => {
+    expect(resolveThreadTitlePrompt(prompt, COMMANDS)).toBe(prompt);
+  });
+
+  it("keeps a command prompt when command metadata is absent", () => {
     expect(resolveThreadTitlePrompt("/task Ship it", undefined)).toBe("/task Ship it");
+  });
+
+  it("keeps a command prompt when the command list is empty", () => {
     expect(resolveThreadTitlePrompt("/task Ship it", [])).toBe("/task Ship it");
   });
 });
 
 describe("isSlashCommandPrompt", () => {
-  it("detects a leading slash command only", () => {
-    expect(isSlashCommandPrompt("  /task x")).toBe(true);
-    expect(isSlashCommandPrompt("/")).toBe(false);
-    expect(isSlashCommandPrompt("/ task")).toBe(false);
-    expect(isSlashCommandPrompt("path /task")).toBe(false);
+  it.each([
+    ["a leading command with indentation", "  /task x", true],
+    ["a slash without a command name", "/", false],
+    ["a space after the slash", "/ task", false],
+    ["a slash command after another word", "path /task", false],
+  ])("classifies %s", (_name, prompt, expected) => {
+    expect(isSlashCommandPrompt(prompt)).toBe(expected);
   });
 });

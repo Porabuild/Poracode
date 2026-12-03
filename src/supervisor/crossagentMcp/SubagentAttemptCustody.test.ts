@@ -13,6 +13,8 @@ describe("SubagentAttemptCustody failure proof", () => {
   it.each([undefined, null, "cleanup rejected"])(
     "retains capacity for rejection %s and releases only after a successful retry",
     async (failure) => {
+      // These mocks settle through promises without advancing the retirement deadline.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const owner = new HostResourceAdmissionOwner(() => UNLIMITED_HOST_RESOURCE_ADMISSION_POLICY);
       const retired = vi.fn<() => void>();
       const custody = new SubagentAttemptCustody("parent", "child", 10, retired);

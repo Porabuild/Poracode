@@ -119,7 +119,10 @@ it.each(["cancel", "shutdown"] as const)(
       release.resolve();
       await disposing;
     }
-    await expect(beginning).resolves.toMatchObject({ status: "error" });
+    await expect(beginning).resolves.toEqual({
+      status: "error",
+      message: "Sign-in was canceled.",
+    });
     expect(service.status().authenticatedUrls).toEqual([]);
     await expect(
       new Promise<void>((resolve, reject) => {
@@ -188,7 +191,10 @@ it("joins a held callback exchange before wait or shutdown can finish", async ()
     release.resolve();
     await disposing;
   }
-  await expect(waiting).resolves.toMatchObject({ status: "error" });
+  await expect(waiting).resolves.toEqual({
+    status: "error",
+    message: "The sign-in flow was canceled.",
+  });
   expect(service.status().authenticatedUrls).toEqual([]);
 });
 
@@ -224,12 +230,16 @@ it("refuses a pre-cancelled or disposed sign-in before discovery", async () => {
   const service = fixture();
   const controller = new AbortController();
   controller.abort();
-  await expect(
-    service.beginForCredential(server, undefined, controller.signal),
-  ).resolves.toMatchObject({ status: "error" });
+  await expect(service.beginForCredential(server, undefined, controller.signal)).resolves.toEqual({
+    status: "error",
+    message: "Sign-in was canceled or the supervisor is shutting down.",
+  });
   expect(authenticate).not.toHaveBeenCalled();
   await service.dispose();
-  await expect(service.begin({ server })).resolves.toMatchObject({ status: "error" });
+  await expect(service.begin({ server })).resolves.toEqual({
+    status: "error",
+    message: "Sign-in was canceled or the supervisor is shutting down.",
+  });
   expect(authenticate).not.toHaveBeenCalled();
 });
 
@@ -241,7 +251,10 @@ it("joins a callback listener still opening when cancellation arrives", async ()
   try {
     const beginning = service.beginForCredential(server, undefined, controller.signal);
     controller.abort();
-    await expect(beginning).resolves.toMatchObject({ status: "error" });
+    await expect(beginning).resolves.toEqual({
+      status: "error",
+      message: "Sign-in was canceled.",
+    });
     expect(authenticate).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
     expect(close.mock.contexts[0]).toMatchObject({ listening: false });
@@ -261,9 +274,12 @@ it("does not report success after caller cancellation during listener retirement
   });
   authenticate.mockResolvedValue("AUTHORIZED");
   try {
-    await expect(
-      service.beginForCredential(server, undefined, controller.signal),
-    ).resolves.toMatchObject({ status: "error" });
+    await expect(service.beginForCredential(server, undefined, controller.signal)).resolves.toEqual(
+      {
+        status: "error",
+        message: "Sign-in was canceled.",
+      },
+    );
     expect(controller.signal.aborted).toBe(true);
   } finally {
     close.mockRestore();

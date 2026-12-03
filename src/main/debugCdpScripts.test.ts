@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, utimes } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +9,8 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
+// The two child suites start real processes and join their owned process groups.
+const smokeRuntimeTestTimeoutMs = 60_000;
 const repoRoot = resolve(import.meta.dirname, "../..");
 const cdpScript = join(repoRoot, ".agents/skills/interactive-testing/scripts/poracode-cdp.mjs");
 const runnerScript = join(
@@ -23,8 +25,6 @@ const debugSessionModulePath: string =
   "../../.agents/skills/interactive-testing/scripts/poracode-debug-session.mjs";
 const cdpTargetModulePath: string =
   "../../.agents/skills/interactive-testing/scripts/poracode-cdp-target.mjs";
-const debugSessionModule = import(debugSessionModulePath);
-const cdpTargetModule = import(cdpTargetModulePath);
 const desktopFixtureEnv = {
   NODE_OPTIONS: `--import=${JSON.stringify(pathToFileURL(join(repoRoot, ".agents/skills/interactive-testing/scripts/smoke-desktop-state.fixture.mjs")).href)}`,
 };
@@ -46,29 +46,33 @@ describe("managed CDP scripts", () => {
     ).resolves.toMatchObject({ stderr: "" });
   });
 
-  it("keeps compiled and native runtime revisions isolated across sessions", async () => {
-    await expect(
-      execFileAsync(
-        process.execPath,
-        [
-          "--test",
-          ...["poracode-smoke-runtime.test.mjs", "smoke-owned-process.test.mjs"].map((name) =>
-            join(repoRoot, ".agents/skills/interactive-testing/scripts", name),
-          ),
-        ],
-        {
-          cwd: repoRoot,
-          timeout: 10_000,
-          env: {
-            ...process.env,
-            ELECTRON_SKIP_BINARY_DOWNLOAD: "1",
-            ELECTRON_OVERRIDE_DIST_PATH: "node_modules/electron/dist",
-            ...desktopFixtureEnv,
+  it(
+    "keeps compiled and native runtime revisions isolated across sessions",
+    async () => {
+      await expect(
+        execFileAsync(
+          process.execPath,
+          [
+            "--test",
+            ...["poracode-smoke-runtime.test.mjs", "smoke-owned-process.test.mjs"].map((name) =>
+              join(repoRoot, ".agents/skills/interactive-testing/scripts", name),
+            ),
+          ],
+          {
+            cwd: repoRoot,
+            timeout: smokeRuntimeTestTimeoutMs,
+            env: {
+              ...process.env,
+              ELECTRON_SKIP_BINARY_DOWNLOAD: "1",
+              ELECTRON_OVERRIDE_DIST_PATH: "node_modules/electron/dist",
+              ...desktopFixtureEnv,
+            },
           },
-        },
-      ),
-    ).resolves.toMatchObject({ stderr: "" });
-  });
+        ),
+      ).resolves.toMatchObject({ stderr: "" });
+    },
+    smokeRuntimeTestTimeoutMs + 5_000,
+  );
 
   it("sets Electron userData before the isolated Windows identity is resolved", async () => {
     const [runnerSource, devLaunchSource, runtimeSource] = await Promise.all([
@@ -90,7 +94,7 @@ describe("managed CDP scripts", () => {
   });
 
   it("reports readiness from renderer and CDP state only", async () => {
-    const { isCdpWindowReady } = await cdpTargetModule;
+    const { isCdpWindowReady } = await import(cdpTargetModulePath);
     const state = {
       windowKind: "main",
       readyState: "complete",
@@ -333,7 +337,7 @@ describe("managed CDP scripts", () => {
   });
 
   it("serializes launch reservations for the same checkout", async () => {
-    const { acquireDebugLaunchLock } = await debugSessionModule;
+    const { acquireDebugLaunchLock } = await import(debugSessionModulePath);
     const release = await acquireDebugLaunchLock(repoRoot);
     try {
       await expect(acquireDebugLaunchLock(repoRoot)).rejects.toThrow(
@@ -347,7 +351,7 @@ describe("managed CDP scripts", () => {
   });
 
   it("recovers an ownerless launch reservation after its creation grace period", async () => {
-    const { acquireDebugLaunchLock } = await debugSessionModule;
+    const { acquireDebugLaunchLock } = await import(debugSessionModulePath);
     const lockRepo = join(tmpdir(), `poracode-ownerless-lock-${process.pid}-${Date.now()}`);
     const releaseOriginal = await acquireDebugLaunchLock(lockRepo);
     const lockKey = createHash("sha256")
@@ -355,14 +359,21 @@ describe("managed CDP scripts", () => {
       .digest("hex")
       .slice(0, 20);
     const lockDir = join(tmpdir(), "poracode-debug-launch-locks", lockKey);
-    await rm(join(lockDir, "owner.json"));
-    await new Promise((done) => setTimeout(done, 1_100));
+    try {
+      await rm(join(lockDir, "owner.json"));
+      const expired = new Date(Date.now() - 2_000);
+      await utimes(lockDir, expired, expired);
 
-    const recovered = acquireDebugLaunchLock(lockRepo);
-    await expect(recovered).resolves.toBeTypeOf("function");
-    const releaseRecovered = await recovered;
-    await releaseRecovered();
-    await releaseOriginal();
+      const releaseRecovered = await acquireDebugLaunchLock(lockRepo);
+      expect(releaseRecovered).toBeTypeOf("function");
+      await releaseRecovered();
+    } finally {
+      try {
+        await releaseOriginal();
+      } finally {
+        await rm(lockDir, { recursive: true, force: true });
+      }
+    }
   });
 
   it("rejects session roots inside the repository before creating them", async () => {
@@ -415,7 +426,7 @@ async function writeSession(
 ) {
   const sessionRoot = join(root, id);
   const sessionFile = join(sessionRoot, "session.json");
-  const { writeDebugSession } = await debugSessionModule;
+  const { writeDebugSession } = await import(debugSessionModulePath);
   await writeDebugSession(sessionFile, {
     id,
     token: `${id}-token`,

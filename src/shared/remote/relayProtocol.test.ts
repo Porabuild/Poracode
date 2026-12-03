@@ -10,29 +10,50 @@ import {
 } from "./relayProtocol";
 
 describe("relayProtocol helpers", () => {
-  it("builds a visitor public URL with the /s/<id>/ prefix", () => {
+  it("relayPublicUrl builds the /s/srv-1/ visitor URL", () => {
     expect(relayPublicUrl("https://relay.example.com", "srv-1")).toBe(
       "https://relay.example.com/s/srv-1/",
     );
+  });
+
+  it("relayPublicUrl percent-encodes a server id with a space", () => {
     expect(relayPublicUrl("https://relay.example.com/base/", "a b")).toBe(
       "https://relay.example.com/base/s/a%20b/",
     );
   });
 
-  it("parses /s/<id>/<rest> into serverId + path", () => {
+  it("parseRelayVisitorPath parses /s/srv-1/api/snapshot", () => {
     expect(parseRelayVisitorPath("/s/srv-1/api/snapshot")).toEqual({
       serverId: "srv-1",
       path: "/api/snapshot",
     });
+  });
+
+  it("parseRelayVisitorPath parses /s/srv-1 without a trailing slash", () => {
     expect(parseRelayVisitorPath("/s/srv-1")).toEqual({ serverId: "srv-1", path: "/" });
+  });
+
+  it("parseRelayVisitorPath parses /s/srv-1/ with a trailing slash", () => {
     expect(parseRelayVisitorPath("/s/srv-1/")).toEqual({ serverId: "srv-1", path: "/" });
+  });
+
+  it("parseRelayVisitorPath decodes a percent-encoded server id in /s/a%20b/x", () => {
     expect(parseRelayVisitorPath("/s/a%20b/x")).toEqual({ serverId: "a b", path: "/x" });
   });
 
-  it("rejects non-visitor paths", () => {
+  it("parseRelayVisitorPath rejects /host", () => {
     expect(parseRelayVisitorPath("/host")).toBeNull();
+  });
+
+  it("parseRelayVisitorPath rejects /healthz", () => {
     expect(parseRelayVisitorPath("/healthz")).toBeNull();
+  });
+
+  it("parseRelayVisitorPath rejects /s/", () => {
     expect(parseRelayVisitorPath("/s/")).toBeNull();
+  });
+
+  it("parseRelayVisitorPath rejects /", () => {
     expect(parseRelayVisitorPath("/")).toBeNull();
   });
 
@@ -130,14 +151,15 @@ describe("isolated forwarding relay contract", () => {
     "https://forward.example.test/path",
     "https://forward.example.test?query=1",
   ])("rejects non-origin routing authorities: %s", (origin) => {
-    expect(
-      relayWsOpenFrameSchema.safeParse({
-        t: "ws-open",
-        id: "w",
-        path: "/ws",
-        forward: { ...forward, origin },
-      }).success,
-    ).toBe(false);
+    const result = relayWsOpenFrameSchema.safeParse({
+      t: "ws-open",
+      id: "w",
+      path: "/ws",
+      forward: { ...forward, origin },
+    });
+    expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual([
+      { code: "custom", path: ["forward", "origin"] },
+    ]);
   });
 
   it("advertises only canonical policy and bounded owner labels", () => {

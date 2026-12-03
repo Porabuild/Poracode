@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { shouldDisplaceCenteredControl } from "./composerBubbleRowGeometry";
 
@@ -40,22 +42,27 @@ describe("shouldDisplaceCenteredControl", () => {
     );
   });
 
-  it("uses the row's own left offset", () => {
-    expect(
-      shouldDisplaceCenteredControl({
-        rowLeft: 100,
-        rowWidth: 400,
-        controlWidth: 28,
-        bubblesLeft: 321,
-      }),
-    ).toBe(false);
-    expect(
-      shouldDisplaceCenteredControl({
-        rowLeft: 100,
-        rowWidth: 400,
-        controlWidth: 28,
-        bubblesLeft: 319,
-      }),
-    ).toBe(true);
+  describe("uses the row's own left offset", () => {
+    it("bubblesLeft 321 keeps control", () => {
+      expect(
+        shouldDisplaceCenteredControl({
+          rowLeft: 100,
+          rowWidth: 400,
+          controlWidth: 28,
+          bubblesLeft: 321,
+        }),
+      ).toBe(false);
+    });
+
+    it("bubblesLeft 319 displaces control", () => {
+      expect(
+        shouldDisplaceCenteredControl({
+          rowLeft: 100,
+          rowWidth: 400,
+          controlWidth: 28,
+          bubblesLeft: 319,
+        }),
+      ).toBe(true);
+    });
   });
 });

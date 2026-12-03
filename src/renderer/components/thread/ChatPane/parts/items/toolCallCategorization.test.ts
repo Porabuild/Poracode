@@ -227,61 +227,179 @@ describe("segmentToolGroupRows", () => {
 });
 
 describe("categorizeToolName", () => {
-  it("maps read tools to viewed", () => {
-    expect(categorizeToolName("Read")).toBe("viewed");
-    expect(categorizeToolName("NotebookRead")).toBe("viewed");
+  describe("maps read tools to viewed", () => {
+    it('"Read"', () => {
+      expect(categorizeToolName("Read")).toBe("viewed");
+    });
+
+    it('"NotebookRead"', () => {
+      expect(categorizeToolName("NotebookRead")).toBe("viewed");
+    });
   });
 
-  it("maps search and fetch tools to searched", () => {
-    expect(categorizeToolName("Grep")).toBe("searched");
-    expect(categorizeToolName("Glob")).toBe("searched");
-    expect(categorizeToolName("WebSearch")).toBe("searched");
-    expect(categorizeToolName("ToolSearch")).toBe("searched");
+  describe("maps search and fetch tools to searched", () => {
+    it('"Grep"', () => {
+      expect(categorizeToolName("Grep")).toBe("searched");
+    });
+
+    it('"Glob"', () => {
+      expect(categorizeToolName("Glob")).toBe("searched");
+    });
+
+    it('"WebSearch"', () => {
+      expect(categorizeToolName("WebSearch")).toBe("searched");
+    });
+
+    it('"ToolSearch"', () => {
+      expect(categorizeToolName("ToolSearch")).toBe("searched");
+    });
   });
 
-  it("maps edit tools (including patch variants) to edited", () => {
-    expect(categorizeToolName("Edit")).toBe("edited");
-    expect(categorizeToolName("Write")).toBe("edited");
-    expect(categorizeToolName("MultiEdit")).toBe("edited");
-    expect(categorizeToolName("ApplyPatch")).toBe("edited");
-    expect(categorizeToolName("apply_patch")).toBe("edited");
+  describe("maps edit tools (including patch variants) to edited", () => {
+    it('"Edit"', () => {
+      expect(categorizeToolName("Edit")).toBe("edited");
+    });
+
+    it('"Write"', () => {
+      expect(categorizeToolName("Write")).toBe("edited");
+    });
+
+    it('"MultiEdit"', () => {
+      expect(categorizeToolName("MultiEdit")).toBe("edited");
+    });
+
+    it('"ApplyPatch"', () => {
+      expect(categorizeToolName("ApplyPatch")).toBe("edited");
+    });
+
+    it('"apply_patch"', () => {
+      expect(categorizeToolName("apply_patch")).toBe("edited");
+    });
   });
 
-  it("maps shell tools to executed", () => {
-    expect(categorizeToolName("Bash")).toBe("executed");
-    expect(categorizeToolName("KillShell")).toBe("executed");
+  describe("maps shell tools to executed", () => {
+    it('"Bash"', () => {
+      expect(categorizeToolName("Bash")).toBe("executed");
+    });
+
+    it('"KillShell"', () => {
+      expect(categorizeToolName("KillShell")).toBe("executed");
+    });
   });
 
-  it("falls back to other for unknown names", () => {
-    expect(categorizeToolName("UnknownTool")).toBe("other");
-    expect(categorizeToolName("")).toBe("other");
+  describe("falls back to other for unknown names", () => {
+    it('"UnknownTool"', () => {
+      expect(categorizeToolName("UnknownTool")).toBe("other");
+    });
+
+    it('""', () => {
+      expect(categorizeToolName("")).toBe("other");
+    });
   });
 });
 
 describe("categoryFromSummaryLabel", () => {
-  it("resolves singular and plural labels to their category", () => {
-    expect(categoryFromSummaryLabel("view")).toBe("viewed");
-    expect(categoryFromSummaryLabel("views")).toBe("viewed");
-    expect(categoryFromSummaryLabel("search")).toBe("searched");
-    expect(categoryFromSummaryLabel("searches")).toBe("searched");
-    expect(categoryFromSummaryLabel("edit")).toBe("edited");
-    expect(categoryFromSummaryLabel("edits")).toBe("edited");
-    expect(categoryFromSummaryLabel("command")).toBe("executed");
-    expect(categoryFromSummaryLabel("commands")).toBe("executed");
-    expect(categoryFromSummaryLabel("MCP")).toBe("mcp");
-    expect(categoryFromSummaryLabel("MCPs")).toBe("mcp");
-    expect(categoryFromSummaryLabel("tool")).toBe("other");
-    expect(categoryFromSummaryLabel("tools")).toBe("other");
+  describe("resolves singular and plural labels to their category", () => {
+    it('"view"', () => {
+      expect(categoryFromSummaryLabel("view")).toBe("viewed");
+    });
+
+    it('"views"', () => {
+      expect(categoryFromSummaryLabel("views")).toBe("viewed");
+    });
+
+    it('"search"', () => {
+      expect(categoryFromSummaryLabel("search")).toBe("searched");
+    });
+
+    it('"searches"', () => {
+      expect(categoryFromSummaryLabel("searches")).toBe("searched");
+    });
+
+    it('"edit"', () => {
+      expect(categoryFromSummaryLabel("edit")).toBe("edited");
+    });
+
+    it('"edits"', () => {
+      expect(categoryFromSummaryLabel("edits")).toBe("edited");
+    });
+
+    it('"command"', () => {
+      expect(categoryFromSummaryLabel("command")).toBe("executed");
+    });
+
+    it('"commands"', () => {
+      expect(categoryFromSummaryLabel("commands")).toBe("executed");
+    });
+
+    it('"MCP"', () => {
+      expect(categoryFromSummaryLabel("MCP")).toBe("mcp");
+    });
+
+    it('"MCPs"', () => {
+      expect(categoryFromSummaryLabel("MCPs")).toBe("mcp");
+    });
+
+    it('"tool"', () => {
+      expect(categoryFromSummaryLabel("tool")).toBe("other");
+    });
+
+    it('"tools"', () => {
+      expect(categoryFromSummaryLabel("tools")).toBe("other");
+    });
   });
 
-  it("matches case-insensitively", () => {
-    expect(categoryFromSummaryLabel("Edits")).toBe("edited");
-    expect(categoryFromSummaryLabel("COMMAND")).toBe("executed");
+  describe("matches case-insensitively", () => {
+    it('"Edits"', () => {
+      expect(categoryFromSummaryLabel("Edits")).toBe("edited");
+    });
+
+    it('"COMMAND"', () => {
+      expect(categoryFromSummaryLabel("COMMAND")).toBe("executed");
+    });
   });
 
-  it("returns null for unknown labels", () => {
-    expect(categoryFromSummaryLabel("unknown")).toBeNull();
-    expect(categoryFromSummaryLabel("")).toBeNull();
+  describe("returns null for unknown labels", () => {
+    it('"unknown"', () => {
+      expect(categoryFromSummaryLabel("unknown")).toBeNull();
+    });
+
+    it('""', () => {
+      expect(categoryFromSummaryLabel("")).toBeNull();
+    });
+  });
+});
+
+describe("analyzeEditToolGroup", () => {
+  it("omits totals when an edit without stats precedes an edit with counts", () => {
+    const path = "src/foo.ts";
+    const withoutStats = {
+      ...makeFileChange("missing", path),
+      payload: { path, changeKind: "edit" },
+    };
+    const withCounts = makeFileChange("counted", path, { added: 4, removed: 2 });
+
+    expect(analyzeEditToolGroup([withoutStats, withCounts])).toStrictEqual({
+      editOnly: true,
+      sameFile: { count: 2, path },
+    });
+  });
+
+  it("omits totals when neither same-file edit has stats", () => {
+    const path = "src/foo.ts";
+    const firstWithoutStats = {
+      ...makeFileChange("first", path),
+      payload: { path, changeKind: "edit" },
+    };
+    const secondWithoutStats = {
+      ...makeFileChange("second", path),
+      payload: { path, changeKind: "edit" },
+    };
+
+    expect(analyzeEditToolGroup([firstWithoutStats, secondWithoutStats])).toStrictEqual({
+      editOnly: true,
+      sameFile: { count: 2, path },
+    });
   });
 });
 
@@ -371,21 +489,42 @@ describe("isEditOnlyToolGroup", () => {
 });
 
 describe("categorizeVerbPrefix", () => {
-  it("maps reading/viewing prefixes to viewed", () => {
-    expect(categorizeVerbPrefix("Reading src/foo.ts")).toBe("viewed");
-    expect(categorizeVerbPrefix("viewing image")).toBe("viewed");
-    expect(categorizeVerbPrefix("Read /etc/hosts")).toBe("viewed");
+  describe("maps reading/viewing prefixes to viewed", () => {
+    it('"Reading src/foo.ts"', () => {
+      expect(categorizeVerbPrefix("Reading src/foo.ts")).toBe("viewed");
+    });
+
+    it('"viewing image"', () => {
+      expect(categorizeVerbPrefix("viewing image")).toBe("viewed");
+    });
+
+    it('"Read /etc/hosts"', () => {
+      expect(categorizeVerbPrefix("Read /etc/hosts")).toBe("viewed");
+    });
   });
 
-  it("maps editing/writing prefixes to edited", () => {
-    expect(categorizeVerbPrefix("Editing src/foo.ts")).toBe("edited");
-    expect(categorizeVerbPrefix("writing config")).toBe("edited");
-    expect(categorizeVerbPrefix("Creating snapshot")).toBe("edited");
+  describe("maps editing/writing prefixes to edited", () => {
+    it('"Editing src/foo.ts"', () => {
+      expect(categorizeVerbPrefix("Editing src/foo.ts")).toBe("edited");
+    });
+
+    it('"writing config"', () => {
+      expect(categorizeVerbPrefix("writing config")).toBe("edited");
+    });
+
+    it('"Creating snapshot"', () => {
+      expect(categorizeVerbPrefix("Creating snapshot")).toBe("edited");
+    });
   });
 
-  it("maps running/shell prefixes to executed", () => {
-    expect(categorizeVerbPrefix("Running tests")).toBe("executed");
-    expect(categorizeVerbPrefix("shell command")).toBe("executed");
+  describe("maps running/shell prefixes to executed", () => {
+    it('"Running tests"', () => {
+      expect(categorizeVerbPrefix("Running tests")).toBe("executed");
+    });
+
+    it('"shell command"', () => {
+      expect(categorizeVerbPrefix("shell command")).toBe("executed");
+    });
   });
 
   it("falls back to other when no prefix matches", () => {

@@ -4,9 +4,14 @@ import { parseKimiCliCredential, parseKimiEnv } from "./usageCredentials";
 const NOW = 1_700_000_000_000;
 
 describe("parseKimiEnv", () => {
-  it("returns undefined when no API key is set", () => {
-    expect(parseKimiEnv({})).toBeUndefined();
-    expect(parseKimiEnv({ KIMI_CODE_BASE_URL: "https://proxy.test" })).toBeUndefined();
+  describe("returns undefined when no API key is set", () => {
+    it("empty object", () => {
+      expect(parseKimiEnv({})).toBeUndefined();
+    });
+
+    it("object (1 fields)", () => {
+      expect(parseKimiEnv({ KIMI_CODE_BASE_URL: "https://proxy.test" })).toBeUndefined();
+    });
   });
 
   it("reads the API key and strips wrapping quotes/whitespace", () => {
@@ -15,11 +20,16 @@ describe("parseKimiEnv", () => {
     });
   });
 
-  it("carries the base-URL override on raw without polluting it when absent", () => {
-    expect(parseKimiEnv({ KIMI_CODE_API_KEY: "k" })).toEqual({ accessToken: "k" });
-    expect(
-      parseKimiEnv({ KIMI_CODE_API_KEY: "k", KIMI_CODE_BASE_URL: "https://proxy.test" }),
-    ).toEqual({ accessToken: "k", raw: { baseUrl: "https://proxy.test" } });
+  describe("carries the base-URL override on raw without polluting it when absent", () => {
+    it("object (1 fields)", () => {
+      expect(parseKimiEnv({ KIMI_CODE_API_KEY: "k" })).toEqual({ accessToken: "k" });
+    });
+
+    it("object (2 fields)", () => {
+      expect(
+        parseKimiEnv({ KIMI_CODE_API_KEY: "k", KIMI_CODE_BASE_URL: "https://proxy.test" }),
+      ).toEqual({ accessToken: "k", raw: { baseUrl: "https://proxy.test" } });
+    });
   });
 });
 

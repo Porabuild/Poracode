@@ -152,7 +152,7 @@ describe("settings compat and trusted writes", () => {
     const { authority, writes } = await open({ themeMode: "dark" });
     const stale = structuredClone(authority.readSettings());
     // Another writer commits while the renderer prepared its snapshot.
-    await commitField(authority, usage, [
+    const concurrentUsage: SharedSettings["crossagentSelectionUsage"] = [
       {
         agentKind: "fixture-agent",
         modelId: "small",
@@ -161,19 +161,21 @@ describe("settings compat and trusted writes", () => {
         lastUsedAt: 1,
         tags: ["review"],
       },
-    ]);
-    await expect(
-      writes.commitCompatSnapshot({ ...stale, themeMode: "light" }),
-    ).resolves.toMatchObject({
-      themeMode: "light",
-      crossagentSelectionUsage: [{ count: 2, tags: ["review"] }],
-    });
-    expect(JSON.parse(await readFile(settingsPath, "utf8")).$poracodeSettingsVersion).toBe(3);
+    ];
+    await commitField(authority, usage, structuredClone(concurrentUsage));
+
+    const result = await writes.commitCompatSnapshot({ ...stale, themeMode: "light" });
+
+    expect(result.themeMode).toBe("light");
+    expect(result.crossagentSelectionUsage).toStrictEqual(concurrentUsage);
+    const persisted = JSON.parse(await readFile(settingsPath, "utf8"));
+    expect(persisted.$poracodeSettingsVersion).toBe(3);
+    expect(persisted.crossagentSelectionUsage).toStrictEqual(concurrentUsage);
   });
 
   it("applies only patch keys and never reverts concurrent edits to other fields", async () => {
     const { authority, writes } = await open({ themeMode: "dark" });
-    await commitField(authority, usage, [
+    const concurrentUsage: SharedSettings["crossagentSelectionUsage"] = [
       {
         agentKind: "fixture-agent",
         modelId: "small",
@@ -181,16 +183,16 @@ describe("settings compat and trusted writes", () => {
         count: 1,
         lastUsedAt: 1,
       },
-    ]);
-    await expect(
-      writes.commitCompatPatch({ themeMode: "light", guiChatFontSize: 14 }),
-    ).resolves.toMatchObject({
-      themeMode: "light",
-      guiChatFontSize: 14,
-      crossagentSelectionUsage: [{ count: 1 }],
-    });
-    // A patch built over the stale snapshot would have reverted the usage entry
-    // had the write not been scoped to the patch keys.
+    ];
+    await commitField(authority, usage, structuredClone(concurrentUsage));
+
+    const result = await writes.commitCompatPatch({ themeMode: "light", guiChatFontSize: 14 });
+
+    expect(result.themeMode).toBe("light");
+    expect(result.guiChatFontSize).toBe(14);
+    expect(result.crossagentSelectionUsage).toStrictEqual(concurrentUsage);
+    const persisted = JSON.parse(await readFile(settingsPath, "utf8"));
+    expect(persisted.crossagentSelectionUsage).toStrictEqual(concurrentUsage);
   });
 
   it("rebases a trusted owner-managed field edit after a revision race", async () => {

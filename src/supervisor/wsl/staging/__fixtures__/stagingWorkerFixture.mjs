@@ -22,15 +22,30 @@ if (mode === "close-input") {
   setInterval(() => {}, 1_000);
 } else {
   const reader = createInterface({ input: process.stdin });
+  let stalled = false;
   reader.on("line", (line) => {
+    if (stalled) return;
     let envelope;
     try {
       envelope = JSON.parse(line);
     } catch {
       return;
     }
+    const request = envelope.request;
+    if (
+      mode === "stall-exists" &&
+      request.op === "exists" &&
+      request.path === process.env.FIXTURE_STALL_PATH
+    ) {
+      // Simulate a blocked worker, including requests queued behind this one.
+      stalled = true;
+      writeFileSync(process.env.FIXTURE_ENTERED_FILE, "");
+      return;
+    }
+
+    const result = request.op === "deploy" ? { filesWritten: request.files.length } : { mode };
     process.stdout.write(
-      `${JSON.stringify({ type: "result", id: envelope.id, ok: true, result: { mode } })}\n`,
+      `${JSON.stringify({ type: "result", id: envelope.id, ok: true, result })}\n`,
     );
   });
   reader.on("close", () => process.exit(0));

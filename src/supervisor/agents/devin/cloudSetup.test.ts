@@ -99,9 +99,12 @@ describe("Devin cloud chat setup", () => {
   });
 
   it.each([
-    { persona: "foreign-persona" },
-    { platform: "windows" as const, repositories: ["foreign/repo"] },
-  ])("rejects unadvertised exact selections and exposes the failed open", async (choices) => {
+    { name: "rejects an unadvertised persona", choices: { persona: "foreign-persona" } },
+    {
+      name: "unadvertised Windows repo: rejected",
+      choices: { platform: "windows" as const, repositories: ["foreign/repo"] },
+    },
+  ])("$name", async ({ choices }) => {
     const { opened } = fixture();
     await expect(configureDevinCloudSetup(choices)(opened)).rejects.toMatchObject({
       code: "cloud-setup-selection-unavailable",

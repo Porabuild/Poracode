@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentAuthMethod } from "@/shared/contracts";
-import {
-  inheritBaseSpawnEnv,
-  mergeSpawnEnv,
-  withBaseSpawnEnv,
-  withCommandBaseSpawnEnv,
-} from "./base";
+import { inheritBaseSpawnEnv } from "./base";
 import { antigravityDetectionSpec } from "./antigravity/detection";
 import { commandCodeDetectionSpec } from "./commandcode/detection";
 import { factoryDetectionSpec } from "./factory/detection";
@@ -23,7 +17,8 @@ import { createAgentRegistry } from "./registry";
  * these tests pin both halves of that guarantee:
  *   1. every provider that declares it on its detection spec also exposes it on
  *      its adapter (the lanes split across the two), and
- *   2. the shared merge helpers behave as the launch points assume.
+ *   2. the shared merge helpers behave as the launch points assume (covered
+ *      against the defining module in `base/spawnEnv.test.ts`).
  */
 
 const SPECS_WITH_BASE_ENV = [
@@ -73,80 +68,5 @@ describe("inheritBaseSpawnEnv", () => {
   it("passes the spec's map through by reference", () => {
     const baseSpawnEnv = { A: "1" };
     expect(inheritBaseSpawnEnv({ baseSpawnEnv }).baseSpawnEnv).toBe(baseSpawnEnv);
-  });
-});
-
-describe("mergeSpawnEnv", () => {
-  it("returns undefined when nothing is contributed", () => {
-    expect(mergeSpawnEnv(undefined, undefined)).toBeUndefined();
-    expect(mergeSpawnEnv()).toBeUndefined();
-  });
-
-  it("lets later (more specific) layers win", () => {
-    expect(mergeSpawnEnv({ A: "base", B: "base" }, { A: "lane" })).toEqual({
-      A: "lane",
-      B: "base",
-    });
-  });
-
-  it("does not mutate its inputs", () => {
-    const base = { A: "base" };
-    mergeSpawnEnv(base, { A: "lane" });
-    expect(base).toEqual({ A: "base" });
-  });
-});
-
-describe("withBaseSpawnEnv", () => {
-  const terminal = { type: "terminal", id: "login", name: "Login" } as const;
-
-  it("applies the base env to terminal auth methods", () => {
-    const [method] = withBaseSpawnEnv([terminal], { A: "1" });
-    expect(method).toMatchObject({ id: "login", env: { A: "1" } });
-  });
-
-  it("keeps a method's own env winning on conflict", () => {
-    const [method] = withBaseSpawnEnv([{ ...terminal, env: { A: "method" } }], { A: "base" });
-    expect(method).toMatchObject({ env: { A: "method" } });
-  });
-
-  it("leaves non-terminal auth methods untouched", () => {
-    const envVar: AgentAuthMethod = { type: "env_var", id: "key", name: "API key", vars: [] };
-    expect(withBaseSpawnEnv([envVar], { A: "1" })).toEqual([envVar]);
-  });
-
-  it("is a no-op without a base env", () => {
-    expect(withBaseSpawnEnv([terminal], undefined)).toEqual([terminal]);
-  });
-});
-
-describe("withCommandBaseSpawnEnv", () => {
-  const command: import("./base").CommandSpec = { command: "agy", args: ["--version"] };
-
-  it("applies the base env to a command without its own env", () => {
-    expect(withCommandBaseSpawnEnv(command, { A: "1" })).toEqual({
-      command: "agy",
-      args: ["--version"],
-      env: { A: "1" },
-    });
-  });
-
-  it("lets the command's own env win on conflict", () => {
-    expect(
-      withCommandBaseSpawnEnv({ ...command, env: { A: "command" } }, { A: "base", B: "base" }),
-    ).toMatchObject({ env: { A: "command", B: "base" } });
-  });
-
-  it("returns the same object when nothing is contributed", () => {
-    expect(withCommandBaseSpawnEnv(command, undefined)).toBe(command);
-  });
-
-  it("preserves lane-specific extras on the command", () => {
-    // Callers pass supersets of CommandSpec (a one-shot's `stdin`, an
-    // `isolateCwd` flag) and read those fields back off the result.
-    const oneShot = { ...command, stdin: "prompt", isolateCwd: true };
-    expect(withCommandBaseSpawnEnv(oneShot, { A: "1" })).toEqual({
-      ...oneShot,
-      env: { A: "1" },
-    });
   });
 });

@@ -11,6 +11,10 @@ import {
 
 const NOW = "2026-06-30T00:00:00.000Z";
 
+const GENERATED_UUID = expect.stringMatching(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+);
+
 function makeDeps(overrides?: Partial<RemoteProjectCommandDeps>) {
   const projects: Project[] = [];
   const upsertProject = vi.fn<RemoteProjectCommandDeps["upsertProject"]>((project) => {
@@ -108,132 +112,355 @@ function makeDeps(overrides?: Partial<RemoteProjectCommandDeps>) {
   };
 }
 
+function setupProjectCommands(
+  options: {
+    platform?: RemoteProjectCommandDeps["platform"];
+    clonePath?: string;
+    threadIds?: readonly string[];
+  } = {},
+) {
+  const { platform = "linux", clonePath = "/repos/cloned", threadIds = [] } = options;
+  const projects: Project[] = [];
+  const upsertProject: Parameters<RemoteProjectCommandDeps["upsertProject"]>[] = [];
+  const updateProject: Parameters<RemoteProjectCommandDeps["updateProject"]>[] = [];
+  const deleteProject: Parameters<RemoteProjectCommandDeps["deleteProject"]>[] = [];
+  const closeThreadCalls: Parameters<RemoteProjectCommandDeps["closeThread"]>[] = [];
+  const cloneRepoCalls: Parameters<RemoteProjectCommandDeps["cloneRepo"]>[] = [];
+  const makeDirectoryCalls: Parameters<RemoteProjectCommandDeps["makeDirectory"]>[] = [];
+  let catalogReads = 0;
+  const unexpectedPort = () => {
+    throw new Error("Unexpected project command dependency");
+  };
+
+  const deps: RemoteProjectCommandDeps = {
+    getProjects: () => {
+      catalogReads += 1;
+      return [...projects];
+    },
+    getProject: (projectId) => projects.find((project) => project.id === projectId) ?? null,
+    findProjectByLocation: (location) => {
+      const identityOptions = { caseInsensitivePosix: platform === "darwin" };
+      const identity = projectIdentityKey({ location }, identityOptions);
+      return (
+        projects.find((project) => projectIdentityKey(project, identityOptions) === identity) ??
+        null
+      );
+    },
+    upsertProject: (project, sortOrder) => {
+      upsertProject.push([project, sortOrder]);
+      projects.push(project);
+    },
+    updateProject: (project) => {
+      updateProject.push([project]);
+      const index = projects.findIndex((candidate) => candidate.id === project.id);
+      if (index !== -1) projects[index] = project;
+    },
+    deleteProject: (projectId) => {
+      deleteProject.push([projectId]);
+      const index = projects.findIndex((project) => project.id === projectId);
+      if (index !== -1) projects.splice(index, 1);
+    },
+    beginProjectRemoval: () => () => {},
+    removeProjectExperiments: async () => {},
+    hasRunningProjectThread: unexpectedPort,
+    relocateProjectRuntime: unexpectedPort,
+    reorderProject: unexpectedPort,
+    setProjectWorkspace: unexpectedPort,
+    setProjectLastDraftConfig: unexpectedPort,
+    listProjectThreadIds: () => threadIds,
+    closeThread: async (...args) => {
+      closeThreadCalls.push(args);
+      return { confirmed: true };
+    },
+    cloneRepo: async (...args) => {
+      cloneRepoCalls.push(args);
+      return { path: clonePath };
+    },
+    makeDirectory: (...args) => {
+      makeDirectoryCalls.push(args);
+    },
+    platform,
+    now: () => NOW,
+  };
+
+  return {
+    deps,
+    projects,
+    upsertProject,
+    updateProject,
+    deleteProject,
+    closeThreadCalls,
+    cloneRepoCalls,
+    makeDirectoryCalls,
+    get catalogReads() {
+      return catalogReads;
+    },
+  };
+}
+
 describe("applyRemoteProjectCommand", () => {
-  it.each([
-    { platform: "win32", path: "C:\\" },
-    { platform: "linux", path: "/" },
-    { platform: "linux", path: "/work/repo:fixture" },
-  ] as const)(
-    "registers native folders with a valid default label while retaining existing metadata: %j",
-    ({ platform, path }) => {
-      const f = makeDeps({ platform });
-      const catalog = vi.spyOn(f.deps, "getProjects");
-      const first = registerExistingProjectDirectory({ kind: "add-existing", path }, f.deps, {
+  const nativeFolderInputs = [
+    {
+      platform: "win32",
+      path: "C:\\",
+      location: { kind: "windows", path: "C:\\" },
+    },
+    { platform: "linux", path: "/", location: { kind: "posix", path: "/" } },
+    {
+      platform: "linux",
+      path: "/work/repo:fixture",
+      location: { kind: "posix", path: "/work/repo:fixture" },
+    },
+  ] as const;
+  for (const { platform, path, location } of nativeFolderInputs) {
+    const input = JSON.stringify({ platform, path });
+    it(`registers native folders with a valid default label while retaining existing metadata: ${input}`, () => {
+      const f = setupProjectCommands({ platform });
+      const result = registerExistingProjectDirectory({ kind: "add-existing", path }, f.deps, {
         resultMode: "bounded",
       });
-      expect(first.response.project?.name).toBe("Project");
-      expect(first.response.created).toBe(true);
-      const existing = {
-        ...f.projects[0]!,
-        name: "Keep my label",
-        scripts: { actions: [], setupScript: "preserved-fixture" },
+      const expectedProject = {
+        id: GENERATED_UUID,
+        name: "Project",
+        location,
+        createdAt: NOW,
       };
-      f.projects[0] = existing;
-      const second = registerExistingProjectDirectory({ kind: "add-existing", path }, f.deps, {
+      expect(result).toEqual({
+        kind: "bounded",
+        response: { ok: true, project: expectedProject, created: true },
+      });
+      expect(f.projects).toEqual([expectedProject]);
+      expect(f.upsertProject).toEqual([[expectedProject, -1782777600000]]);
+      expect(result.response.project?.id).toBe(f.projects[0]?.id);
+      expect(f.catalogReads).toBe(0);
+    });
+    it(`reuses a native folder row while retaining its label and scripts: ${input}`, () => {
+      const f = setupProjectCommands({ platform });
+      const seeded: Project = {
+        id: "native-folder-seeded",
+        name: "Keep my label",
+        location,
+        scripts: { actions: [], setupScript: "preserved-fixture" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      f.projects.push(seeded);
+      const result = registerExistingProjectDirectory({ kind: "add-existing", path }, f.deps, {
         resultMode: "bounded",
       });
-      expect(second.response.created).toBe(false);
-      expect(second.response.project).toEqual(existing);
-      expect(f.upsertProject).toHaveBeenCalledOnce();
-      expect(f.updateProject).not.toHaveBeenCalled();
-      expect(catalog).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        kind: "bounded",
+        response: { ok: true, project: seeded, created: false },
+      });
+      expect(f.projects).toEqual([seeded]);
+      expect(f.upsertProject).toEqual([]);
+      expect(f.updateProject).toEqual([]);
+      expect(f.catalogReads).toBe(0);
+    });
+    it(`rejects an invalid project name on a seeded native folder row: ${input}`, () => {
+      const f = setupProjectCommands({ platform });
+      const seeded: Project = {
+        id: "native-folder-seeded",
+        name: "Keep my label",
+        location,
+        scripts: { actions: [], setupScript: "preserved-fixture" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      f.projects.push(seeded);
       expect(() =>
         registerExistingProjectDirectory({ kind: "add-existing", path, name: "bad/name" }, f.deps, {
           resultMode: "bounded",
         }),
       ).toThrow(/project name/iu);
-      expect(f.upsertProject).toHaveBeenCalledOnce();
-      expect(f.updateProject).not.toHaveBeenCalled();
-    },
-  );
+      expect(f.projects).toEqual([seeded]);
+      expect(f.upsertProject).toEqual([]);
+      expect(f.updateProject).toEqual([]);
+      expect(f.catalogReads).toBe(0);
+    });
+  }
   it("registers an existing folder, deriving the name from the path", async () => {
-    const { deps, projects } = makeDeps();
+    const { deps, projects } = setupProjectCommands();
     const result = await applyRemoteProjectCommand(
       { kind: "add-existing", path: "/work/my-app" },
       deps,
     );
-
-    expect(result.response.project?.name).toBe("my-app");
-    expect(result.response.project?.location).toEqual({ kind: "posix", path: "/work/my-app" });
-    expect(result.kind).toBe("complete");
-    if (result.kind !== "complete") throw new Error("expected a complete legacy outcome");
-    expect(result.projects).toHaveLength(1);
-    expect(projects[0]?.name).toBe("my-app");
+    const expectedProject = {
+      id: GENERATED_UUID,
+      name: "my-app",
+      location: { kind: "posix", path: "/work/my-app" },
+      createdAt: NOW,
+    };
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [expectedProject],
+      response: { projects: [expectedProject], project: expectedProject, created: true },
+    });
+    expect(projects).toEqual([expectedProject]);
+    expect(projects[0]?.id).toBe(result.response.project?.id);
   });
 
   it("honors an explicit project name", async () => {
-    const { deps } = makeDeps();
+    const { deps, projects } = setupProjectCommands();
     const result = await applyRemoteProjectCommand(
       { kind: "add-existing", path: "/work/my-app", name: "Custom" },
       deps,
     );
-    expect(result.response.project?.name).toBe("Custom");
+    const expectedProject = {
+      id: GENERATED_UUID,
+      name: "Custom",
+      location: { kind: "posix", path: "/work/my-app" },
+      createdAt: NOW,
+    };
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [expectedProject],
+      response: { projects: [expectedProject], project: expectedProject, created: true },
+    });
+    expect(projects).toEqual([expectedProject]);
+    expect(projects[0]?.id).toBe(result.response.project?.id);
   });
 
   it("files a newly registered project into a workspace", async () => {
-    const { deps } = makeDeps();
+    const { deps, projects } = setupProjectCommands();
     const result = await applyRemoteProjectCommand(
       { kind: "add-existing", path: "/work/my-app", workspaceId: "ws-work" },
       deps,
     );
-    expect(result.response.project?.workspaceId).toBe("ws-work");
+    const expectedProject = {
+      id: GENERATED_UUID,
+      name: "my-app",
+      location: { kind: "posix", path: "/work/my-app" },
+      workspaceId: "ws-work",
+      createdAt: NOW,
+    };
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [expectedProject],
+      response: { projects: [expectedProject], project: expectedProject, created: true },
+    });
+    expect(projects).toEqual([expectedProject]);
+    expect(projects[0]?.id).toBe(result.response.project?.id);
   });
 
   it("reuses a registered location and reports that no row was created", async () => {
-    const { deps, upsertProject } = makeDeps();
-    const first = await applyRemoteProjectCommand(
+    const { deps, projects, upsertProject, updateProject } = setupProjectCommands();
+    const seeded: Project = {
+      id: "project-existing",
+      name: "Existing App",
+      location: { kind: "posix", path: "/work/my-app" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    projects.push(seeded);
+    const result = await applyRemoteProjectCommand(
       { kind: "add-existing", path: "/work/my-app" },
       deps,
     );
-    const second = await applyRemoteProjectCommand(
-      { kind: "add-existing", path: "/work/my-app" },
-      deps,
-    );
-
-    expect(second.response.project?.id).toBe(first.response.project?.id);
-    expect(second.response.created).toBe(false);
-    expect(upsertProject).toHaveBeenCalledOnce();
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [seeded],
+      response: { projects: [seeded], project: seeded, created: false },
+    });
+    expect(projects).toEqual([seeded]);
+    expect(upsertProject).toEqual([]);
+    expect(updateProject).toEqual([]);
   });
 
   it("reuses a project while applying explicit workspace and name without resetting sort order", async () => {
-    const { deps, upsertProject } = makeDeps();
-    const first = await applyRemoteProjectCommand(
-      { kind: "add-existing", path: "/work/app", name: "Original", workspaceId: "old" },
-      deps,
-    );
-    const next = await applyRemoteProjectCommand(
+    const { deps, projects, upsertProject, updateProject } = setupProjectCommands();
+    const before: Project = {
+      id: "p1",
+      name: "Original",
+      location: { kind: "posix", path: "/work/app" },
+      workspaceId: "old",
+      createdAt: NOW,
+    };
+    projects.push(before);
+    const result = await applyRemoteProjectCommand(
       { kind: "add-existing", path: "/work/app", name: "Renamed", workspaceId: "new" },
       deps,
     );
-    expect(next.response).toMatchObject({
-      created: false,
-      project: { id: first.response.project?.id, name: "Renamed", workspaceId: "new" },
+    const after: Project = {
+      id: "p1",
+      name: "Renamed",
+      location: { kind: "posix", path: "/work/app" },
+      workspaceId: "new",
+      createdAt: NOW,
+    };
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [after],
+      response: { projects: [after], project: after, created: false },
     });
-    expect(upsertProject).toHaveBeenCalledOnce();
-    const unchanged = await applyRemoteProjectCommand(
+    expect(projects).toEqual([after]);
+    expect(upsertProject).toEqual([]);
+    expect(updateProject).toEqual([[after]]);
+  });
+
+  it("reports a no-op re-registration without writes", async () => {
+    const { deps, projects, upsertProject, updateProject } = setupProjectCommands();
+    const seeded: Project = {
+      id: "p1",
+      name: "Renamed",
+      location: { kind: "posix", path: "/work/app" },
+      workspaceId: "new",
+      createdAt: NOW,
+    };
+    projects.push(seeded);
+    const result = await applyRemoteProjectCommand(
       { kind: "add-existing", path: "/work/app" },
       deps,
     );
-    expect(unchanged.response.project).toMatchObject({ name: "Renamed", workspaceId: "new" });
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [seeded],
+      response: { projects: [seeded], project: seeded, created: false },
+    });
+    expect(projects).toEqual([seeded]);
+    expect(upsertProject).toEqual([]);
+    expect(updateProject).toEqual([]);
   });
 
   it("sorts new projects to the top via a descending-timestamp sortOrder", async () => {
-    const { deps, upsertProject } = makeDeps();
-    await applyRemoteProjectCommand({ kind: "add-existing", path: "/work/app" }, deps);
-    expect(upsertProject).toHaveBeenCalledWith(
-      expect.objectContaining({ name: "app" }),
-      -Date.parse(NOW),
+    const { deps, projects, upsertProject } = setupProjectCommands();
+    const result = await applyRemoteProjectCommand(
+      { kind: "add-existing", path: "/work/app" },
+      deps,
     );
+    const expectedProject = {
+      id: GENERATED_UUID,
+      name: "app",
+      location: { kind: "posix", path: "/work/app" },
+      createdAt: NOW,
+    };
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [expectedProject],
+      response: { projects: [expectedProject], project: expectedProject, created: true },
+    });
+    expect(projects).toEqual([expectedProject]);
+    expect(projects[0]?.id).toBe(result.response.project?.id);
+    expect(upsertProject).toEqual([[expectedProject, -1782777600000]]);
   });
 
   it("creates a folder then registers it", async () => {
-    const { deps } = makeDeps();
+    const { deps, projects, makeDirectoryCalls } = setupProjectCommands();
     const result = await applyRemoteProjectCommand(
       { kind: "create", parentPath: "/work", name: "fresh" },
       deps,
     );
-    expect(deps.makeDirectory).toHaveBeenCalledWith("/work/fresh");
-    expect(result.response.project?.location).toEqual({ kind: "posix", path: "/work/fresh" });
+    const expectedProject = {
+      id: GENERATED_UUID,
+      name: "fresh",
+      location: { kind: "posix", path: "/work/fresh" },
+      createdAt: NOW,
+    };
+    expect(makeDirectoryCalls).toEqual([["/work/fresh"]]);
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [expectedProject],
+      response: { projects: [expectedProject], project: expectedProject, created: true },
+    });
+    expect(projects).toEqual([expectedProject]);
+    expect(projects[0]?.id).toBe(result.response.project?.id);
   });
 
   it("surfaces a directory-creation failure as a 400", async () => {
@@ -248,10 +475,9 @@ describe("applyRemoteProjectCommand", () => {
   });
 
   it("clones via the supervisor then registers the cloned path", async () => {
-    const cloneRepo = vi.fn<RemoteProjectCommandDeps["cloneRepo"]>(async () => ({
-      path: "/work/cloned-app",
-    }));
-    const { deps } = makeDeps({ cloneRepo });
+    const { deps, projects, cloneRepoCalls } = setupProjectCommands({
+      clonePath: "/work/cloned-app",
+    });
     const result = await applyRemoteProjectCommand(
       {
         kind: "clone",
@@ -261,35 +487,48 @@ describe("applyRemoteProjectCommand", () => {
       },
       deps,
     );
-    expect(cloneRepo).toHaveBeenCalledWith({
-      parentLocation: { kind: "posix", path: "/work" },
+    const expectedProject = {
+      id: GENERATED_UUID,
       name: "cloned-app",
-      source: { kind: "url", url: "https://example.com/x.git" },
+      location: { kind: "posix", path: "/work/cloned-app" },
+      createdAt: NOW,
+    };
+    expect(cloneRepoCalls).toEqual([
+      [
+        {
+          parentLocation: { kind: "posix", path: "/work" },
+          name: "cloned-app",
+          source: { kind: "url", url: "https://example.com/x.git" },
+        },
+      ],
+    ]);
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [expectedProject],
+      response: { projects: [expectedProject], project: expectedProject, created: true },
     });
-    expect(result.response.project?.location).toEqual({ kind: "posix", path: "/work/cloned-app" });
+    expect(projects).toEqual([expectedProject]);
+    expect(projects[0]?.id).toBe(result.response.project?.id);
   });
 
   it("removes a project after closing its threads", async () => {
-    const closeThread = vi.fn<RemoteProjectCommandDeps["closeThread"]>(async () => ({
-      confirmed: true,
-    }));
-    const { deps, projects } = makeDeps({
-      closeThread,
-      listProjectThreadIds: () => ["t1", "t2"],
+    const { deps, projects, closeThreadCalls, deleteProject } = setupProjectCommands({
+      threadIds: ["t1", "t2"],
     });
-    projects.push({
+    const seeded: Project = {
       id: "p1",
       name: "x",
       location: { kind: "posix", path: "/x" },
       createdAt: "2026-01-01T00:00:00.000Z",
-    });
+    };
+    projects.push(seeded);
 
     const result = await applyRemoteProjectCommand({ kind: "remove", projectId: "p1" }, deps);
 
-    expect(closeThread).toHaveBeenCalledTimes(2);
-    expect(result.kind).toBe("complete");
-    if (result.kind !== "complete") throw new Error("expected a complete legacy outcome");
-    expect(result.projects).toHaveLength(0);
+    expect(closeThreadCalls).toEqual([["t1"], ["t2"]]);
+    expect(deleteProject).toEqual([["p1"]]);
+    expect(result).toEqual({ kind: "complete", projects: [], response: { projects: [] } });
+    expect(projects).toEqual([]);
   });
 
   it("closes every project thread concurrently", async () => {
@@ -350,13 +589,14 @@ describe("applyRemoteProjectCommand", () => {
   });
 
   it("updates project settings without replacing its location or identity", async () => {
-    const { deps, projects, updateProject } = makeDeps();
-    projects.push({
+    const { deps, projects, updateProject } = setupProjectCommands();
+    const seeded: Project = {
       id: "p1",
       name: "Before",
       location: { kind: "posix", path: "/work/app" },
       createdAt: NOW,
-    });
+    };
+    projects.push(seeded);
 
     const result = await applyRemoteProjectCommand(
       {
@@ -374,23 +614,29 @@ describe("applyRemoteProjectCommand", () => {
       deps,
     );
 
-    expect(updateProject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: "p1",
-        name: "After",
-        location: { kind: "posix", path: "/work/app" },
-        disabled: true,
-      }),
-    );
-    expect(result.response.project?.scripts?.setupScript).toBe("pnpm install");
-    expect(result.response.project?.ghAccount).toEqual({ host: "github.com", login: "octocat" });
-    expect(result.response.project?.worktreeBaseBranch).toBe("origin/main");
-    expect(result.response.project?.pinnedBranches).toEqual(["release"]);
+    const updated: Project = {
+      id: "p1",
+      name: "After",
+      location: { kind: "posix", path: "/work/app" },
+      createdAt: NOW,
+      scripts: { actions: [], setupScript: "pnpm install" },
+      ghAccount: { host: "github.com", login: "octocat" },
+      worktreeBaseBranch: "origin/main",
+      pinnedBranches: ["release"],
+      disabled: true,
+    };
+    expect(updateProject).toEqual([[updated]]);
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [updated],
+      response: { projects: [updated], project: updated },
+    });
+    expect(projects).toEqual([updated]);
   });
 
   it("clears optional project settings when the patch uses null", async () => {
-    const { deps, projects, updateProject } = makeDeps();
-    projects.push({
+    const { deps, projects, updateProject } = setupProjectCommands();
+    const seeded: Project = {
       id: "p1",
       name: "App",
       icon: "lucide:rocket",
@@ -403,7 +649,8 @@ describe("applyRemoteProjectCommand", () => {
       pinnedBranches: ["release"],
       pluginOverrides: { sentry: true },
       createdAt: NOW,
-    });
+    };
+    projects.push(seeded);
 
     const result = await applyRemoteProjectCommand(
       {
@@ -423,64 +670,114 @@ describe("applyRemoteProjectCommand", () => {
       deps,
     );
 
-    expect(updateProject).toHaveBeenCalledWith({
+    const updated: Project = {
       id: "p1",
       name: "App",
       location: { kind: "posix", path: "/work/app" },
       createdAt: NOW,
+    };
+    expect(updateProject).toStrictEqual([[updated]]);
+    expect(result).toStrictEqual({
+      kind: "complete",
+      projects: [updated],
+      response: { projects: [updated], project: updated },
     });
-    expect(result.response.project).not.toHaveProperty("icon");
-    expect(result.response.project).not.toHaveProperty("scripts");
-    expect(result.response.project).not.toHaveProperty("searchSettings");
-    expect(result.response.project).not.toHaveProperty("mcpServers");
-    expect(result.response.project).not.toHaveProperty("ghAccount");
-    expect(result.response.project).not.toHaveProperty("worktreeBaseBranch");
-    expect(result.response.project).not.toHaveProperty("pinnedBranches");
-    expect(result.response.project).not.toHaveProperty("pluginOverrides");
+    expect(projects).toStrictEqual([updated]);
   });
 
   it("replaces project plugin switches through the patch", async () => {
-    const { deps, projects, updateProject } = makeDeps();
-    projects.push({
+    const { deps, projects, updateProject } = setupProjectCommands();
+    const seeded: Project = {
       id: "p1",
       name: "App",
       location: { kind: "posix", path: "/work/app" },
       pluginOverrides: { sentry: true, linear: false },
       createdAt: NOW,
-    });
+    };
+    projects.push(seeded);
 
-    await applyRemoteProjectCommand(
+    const result = await applyRemoteProjectCommand(
       { kind: "update", projectId: "p1", patch: { pluginOverrides: { linear: true } } },
       deps,
     );
 
-    expect(updateProject).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "p1", pluginOverrides: { linear: true } }),
-    );
+    const updated: Project = {
+      id: "p1",
+      name: "App",
+      location: { kind: "posix", path: "/work/app" },
+      pluginOverrides: { linear: true },
+      createdAt: NOW,
+    };
+    expect(updateProject).toEqual([[updated]]);
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [updated],
+      response: { projects: [updated], project: updated },
+    });
+    expect(projects).toEqual([updated]);
   });
 
-  it("sets and updates the project icon through the patch", async () => {
-    const { deps, projects, updateProject } = makeDeps();
-    projects.push({
+  it("sets the project icon through the patch", async () => {
+    const { deps, projects, updateProject } = setupProjectCommands();
+    const seeded: Project = {
       id: "p1",
       name: "App",
       location: { kind: "posix", path: "/work/app" },
       createdAt: NOW,
-    });
+    };
+    projects.push(seeded);
 
-    await applyRemoteProjectCommand(
+    const result = await applyRemoteProjectCommand(
       { kind: "update", projectId: "p1", patch: { icon: "lucide:rocket" } },
       deps,
     );
-    expect(updateProject).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "p1", icon: "lucide:rocket" }),
-    );
 
-    await applyRemoteProjectCommand(
+    const updated: Project = {
+      id: "p1",
+      name: "App",
+      location: { kind: "posix", path: "/work/app" },
+      icon: "lucide:rocket",
+      createdAt: NOW,
+    };
+    expect(updateProject).toEqual([[updated]]);
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [updated],
+      response: { projects: [updated], project: updated },
+    });
+    expect(projects).toEqual([updated]);
+  });
+
+  it("updates an existing project icon to auto through the patch", async () => {
+    const { deps, projects, updateProject } = setupProjectCommands();
+    const seeded: Project = {
+      id: "p1",
+      name: "App",
+      icon: "lucide:rocket",
+      location: { kind: "posix", path: "/work/app" },
+      createdAt: NOW,
+    };
+    projects.push(seeded);
+
+    const result = await applyRemoteProjectCommand(
       { kind: "update", projectId: "p1", patch: { icon: "auto" } },
       deps,
     );
-    expect(updateProject).toHaveBeenCalledWith(expect.objectContaining({ id: "p1", icon: "auto" }));
+
+    const updated: Project = {
+      id: "p1",
+      name: "App",
+      icon: "auto",
+      location: { kind: "posix", path: "/work/app" },
+      createdAt: NOW,
+    };
+    expect(updateProject).toEqual([[updated]]);
+    expect(result).toEqual({
+      kind: "complete",
+      projects: [updated],
+      response: { projects: [updated], project: updated },
+    });
+    expect(projects).toEqual([updated]);
   });
 
   it("rejects icon values that would escape the project folder", async () => {

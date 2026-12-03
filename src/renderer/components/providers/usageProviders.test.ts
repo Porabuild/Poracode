@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { UsageSnapshot, UsageStatus, UsageWindow } from "@poracode/agents-usage";
 import type { AgentInstanceConfigMap } from "@/shared/contracts";
@@ -90,11 +92,18 @@ describe("usageProviders", () => {
     expect(supportsBrowserLogin("qoder")).toBe(true);
   });
 
-  it("no longer flags OpenCode as needing a browser session for usage", () => {
-    // OpenCode Go meters come from the direct /zen/go/v1/usage API-key
-    // endpoint now; the cookie session is only a fallback / Zen balance source.
-    expect(needsBrowserSessionForUsage("opencode")).toBe(false);
-    expect(needsBrowserSessionForUsage("grok")).toBe(false);
+  describe("needsBrowserSessionForUsage", () => {
+    describe("no longer flags OpenCode as needing a browser session for usage", () => {
+      it('"opencode"', () => {
+        // OpenCode Go meters come from the direct /zen/go/v1/usage API-key
+        // endpoint now; the cookie session is only a fallback / Zen balance source.
+        expect(needsBrowserSessionForUsage("opencode")).toBe(false);
+      });
+
+      it('"grok"', () => {
+        expect(needsBrowserSessionForUsage("grok")).toBe(false);
+      });
+    });
   });
 
   it("adds Claude profile providers after the base Claude provider", () => {

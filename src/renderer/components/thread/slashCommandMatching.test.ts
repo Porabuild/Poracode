@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { AgentSlashCommand } from "@/shared/contracts";
 import { slashCommandMatch } from "./slashCommandMatching";

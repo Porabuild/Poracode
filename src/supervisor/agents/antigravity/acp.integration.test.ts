@@ -59,7 +59,7 @@ afterEach(async () => {
 });
 
 describe("Antigravity official ACP runtime", () => {
-  it("preserves ACP 1.4 base models and native reasoning efforts", async () => {
+  it.concurrent("preserves ACP 1.4 base models and native reasoning efforts", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-4-argon,gemini-3.8-flash",
@@ -84,7 +84,7 @@ describe("Antigravity official ACP runtime", () => {
     });
   }, 100_000);
 
-  it("keeps collapsing legacy ACP model-per-effort catalogs", async () => {
+  it.concurrent("keeps collapsing legacy ACP model-per-effort catalogs", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({ FAKE_MODELS: "gemini-3.7-flash-high,gemini-3.7-flash-low" }),
     )!;
@@ -99,7 +99,7 @@ describe("Antigravity official ACP runtime", () => {
     });
   }, 100_000);
 
-  it("probes server-owned modes/models/resume without synthesizing a permission picker", async () => {
+  it.concurrent("probes server-owned modes/models/resume without synthesizing a permission picker", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-pro,gemini-flash",
@@ -122,57 +122,60 @@ describe("Antigravity official ACP runtime", () => {
     expect(gui?.supportsResume).toBe(true);
   }, 70_000);
 
-  it("creates, resumes, cancels, and cleans up Chat through the shared ACP session", async () => {
+  it.concurrent("creates, resumes, cancels, and cleans up Chat through the shared ACP session", async () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-acp-session-"));
-    roots.push(root);
-    const resumeMarker = join(root, "resume.txt");
-    const promptMarker = join(root, "prompt.txt");
-    const cancelMarker = join(root, "cancel.txt");
-    const adapter = createAntigravityAdapter(
-      acpInstance({
-        FAKE_SESSION_RESUME_CAPABILITY: "1",
-        FAKE_SESSION_OPEN_MARKER: resumeMarker,
-        FAKE_HANG_PROMPT: "1",
-        FAKE_PROMPT_MARKER: promptMarker,
-        FAKE_CANCEL_MARKER: cancelMarker,
-      }),
-    );
-    const sessionRef = {
-      providerSessionId: "existing-antigravity-session",
-      discoveredAt: new Date().toISOString(),
-    };
-    const session = await adapter.createStructuredSession?.({
-      threadId: "antigravity-thread",
-      projectLocation: projectLocation(),
-      config: { model: "gemini-pro" },
-      sessionRef,
-      presentationMode: "gui",
-      baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
-    });
-    expect(session).toBeDefined();
-    expect((session as unknown as { behavior: unknown }).behavior).toEqual(
-      ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
-    );
-    session!.setListener(listener());
-
     try {
-      await session!.activate?.();
-      await expect(session!.openThread?.({ model: "gemini-pro" }, sessionRef)).resolves.toBe(
-        sessionRef.providerSessionId,
+      const resumeMarker = join(root, "resume.txt");
+      const promptMarker = join(root, "prompt.txt");
+      const cancelMarker = join(root, "cancel.txt");
+      const adapter = createAntigravityAdapter(
+        acpInstance({
+          FAKE_SESSION_RESUME_CAPABILITY: "1",
+          FAKE_SESSION_OPEN_MARKER: resumeMarker,
+          FAKE_HANG_PROMPT: "1",
+          FAKE_PROMPT_MARKER: promptMarker,
+          FAKE_CANCEL_MARKER: cancelMarker,
+        }),
       );
-      expect(await readFile(resumeMarker, "utf8")).toBe("session/resume");
+      const sessionRef = {
+        providerSessionId: "existing-antigravity-session",
+        discoveredAt: new Date().toISOString(),
+      };
+      const session = await adapter.createStructuredSession?.({
+        threadId: "antigravity-thread",
+        projectLocation: projectLocation(),
+        config: { model: "gemini-pro" },
+        sessionRef,
+        presentationMode: "gui",
+        baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
+      });
+      expect(session).toBeDefined();
+      expect((session as unknown as { behavior: unknown }).behavior).toEqual(
+        ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
+      );
+      session!.setListener(listener());
 
-      const turn = session!.startTurn?.("hello", { model: "gemini-pro" });
-      await waitForFile(promptMarker);
-      await session!.interruptTurn?.();
-      await turn;
-      expect(await readFile(cancelMarker, "utf8")).toBe("fake-session-1");
+      try {
+        await session!.activate?.();
+        await expect(session!.openThread?.({ model: "gemini-pro" }, sessionRef)).resolves.toBe(
+          sessionRef.providerSessionId,
+        );
+        expect(await readFile(resumeMarker, "utf8")).toBe("session/resume");
+
+        const turn = session!.startTurn?.("hello", { model: "gemini-pro" });
+        await waitForFile(promptMarker);
+        await session!.interruptTurn?.();
+        await turn;
+        expect(await readFile(cancelMarker, "utf8")).toBe("fake-session-1");
+      } finally {
+        await session!.dispose();
+      }
     } finally {
-      await session!.dispose();
+      await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
 
-  it("goes idle at the background-wait stderr signal while the prompt stays held", async () => {
+  it.concurrent("goes idle at the background-wait stderr signal while the prompt stays held", async () => {
     // agy_acp_server keeps session/prompt unresolved while background tasks
     // run (STATE_WAITING_FOR_TASKS); the fixture reproduces the captured wire:
     // background command + reply + stderr diagnostic, then a late terminal

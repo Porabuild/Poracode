@@ -85,6 +85,32 @@ function agentWith(overrides?: Partial<AgentCapability>): AgentStatus {
   } as unknown as AgentStatus;
 }
 
+const binding = {
+  version: 1 as const,
+  kind: "family-member" as const,
+  owner: { agentKind: "codex", presentationMode: "terminal" as const },
+  model: "fusion-a-b",
+  inertValues: { effort: "", fast: false },
+};
+
+const fastCapableDraft = {
+  model: "fast-capable",
+  effort: "low",
+  fast: true,
+  mode: "agent",
+  approvalPolicy: "",
+  sandboxMode: "",
+};
+
+const permissionTupleDraft = {
+  model: "plain",
+  effort: "high",
+  mode: "agent",
+  approvalPolicy: "never",
+  approvalsReviewer: "auto_review",
+  sandboxMode: "danger-full-access",
+};
+
 describe("shared native/client preference restoration fixtures", () => {
   it.each(preferenceFixtures.cases)("$id", (entry) => {
     const project = "project" in entry ? projectDraftConfigSchema.parse(entry.project) : undefined;
@@ -101,125 +127,246 @@ describe("shared native/client preference restoration fixtures", () => {
   });
 });
 
-describe("resolveProviderDraftConfig fast mode", () => {
-  it.each([false, true])("ignores legacy saved Plan mode (family: %s)", (family) => {
-    const model = family ? "fusion-a-b" : "plain";
-    const saved = { model, mode: "plan" as const, contextSize: "1m", approvalPolicy: "never" };
-    const caps = family ? familyCaps : capabilities;
-    const projectDraft = { ...saved, agentKind: "test" };
-    expect(resolveSavedProviderDraftConfig("test", projectDraft, {}, {}, caps)).toMatchObject({
-      ...saved,
-      mode: "agent",
+describe("resolveProviderDraftConfig", () => {
+  describe("fast mode", () => {
+    it("turns Fast on for a supported model when nothing was saved", () => {
+      expect(resolveProviderDraftConfig(agentWith(), { model: "fast-capable" })).toStrictEqual(
+        fastCapableDraft,
+      );
     });
-    expect(
-      resolveSavedProviderDraftConfig("test", undefined, { test: saved }, {}, caps),
-    ).toMatchObject({
-      ...saved,
-      mode: "agent",
+
+    it("keeps Fast off when the saved draft explicitly disabled it", () => {
+      expect(
+        resolveProviderDraftConfig(agentWith(), { model: "fast-capable", fast: false }),
+      ).toStrictEqual({
+        model: "fast-capable",
+        effort: "low",
+        fast: false,
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
     });
-    expect(projectDraft.mode).toBe("plan");
-    expect(saved.mode).toBe("plan");
-  });
 
-  it("turns Fast on for a supported model when nothing was saved", () => {
-    expect(resolveProviderDraftConfig(agentWith(), { model: "fast-capable" }).fast).toBe(true);
-  });
-
-  it("keeps Fast off when the saved draft explicitly disabled it", () => {
-    expect(
-      resolveProviderDraftConfig(agentWith(), { model: "fast-capable", fast: false }).fast,
-    ).toBe(false);
-  });
-
-  it("leaves Fast off for a model that does not support it", () => {
-    expect(resolveProviderDraftConfig(agentWith(), { model: "plain" }).fast).toBeUndefined();
-  });
-
-  it("leaves Fast off when the account cannot use it", () => {
-    const gated = agentWith({ fastDisabledReason: "Fast requests are disabled for this account." });
-    expect(resolveProviderDraftConfig(gated, { model: "fast-capable" }).fast).toBeUndefined();
-  });
-
-  it("clears a saved Fast=true when the selected family member cannot carry it", () => {
-    // A config-bound family: Fast is an independent carrier, so a member the
-    // declared fastModels list does not name (for example a Fable 5.1 pair
-    // with no Fast sibling) must never keep a stale true.
-    const configBound = {
-      ...capabilities,
-      models: [...capabilities.models, { id: "fusion-a-b", label: "Fusion A B" }],
-      fastModels: [] as string[],
-      modelFamilies: [
-        {
-          model: "fusion-a-b",
-          label: "Fusion",
-          selectors: [
-            { id: "lead", labelKey: "modelSelection.lead", options: [{ id: "a", label: "A" }] },
-            {
-              id: "sidekick",
-              labelKey: "modelSelection.sidekick",
-              options: [{ id: "b", label: "B" }],
-            },
-          ],
-          bindings: { effort: "config", fast: "config" },
-          members: [{ model: "fusion-a-b", selections: { lead: "a", sidekick: "b" } }],
-        },
-      ],
-    } as unknown as AgentCapability;
-    expect(
-      resolveProviderDraftConfig(agentWith({ ...configBound }), { model: "fusion-a-b", fast: true })
-        .fast,
-    ).toBe(false);
-  });
-
-  it("normalizes Cursor profile bracket models before resolving draft controls", () => {
-    expect(
-      resolveProviderDraftConfig(
-        {
-          ...agentWith(),
-          kind: "cursor:work",
-          label: "Cursor Work",
-          capabilities: {
-            ...capabilities,
-            models: [{ id: "gpt-5.1-codex-max", label: "Codex 5.1 Max" }],
-            modelEfforts: { "gpt-5.1-codex-max": ["high"] },
-            fastModels: ["gpt-5.1-codex-max"],
-            thinkingModels: ["gpt-5.1-codex-max"],
-          },
-        },
-        { model: "gpt-5.1-codex-high-thinking-fast" },
-      ),
-    ).toMatchObject({
-      model: "gpt-5.1-codex-max",
-      effort: "high",
-      fast: true,
-      thinking: true,
+    it("leaves Fast off for a model that does not support it", () => {
+      expect(resolveProviderDraftConfig(agentWith(), { model: "plain" })).toStrictEqual({
+        model: "plain",
+        effort: "high",
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
     });
-  });
 
-  it("lifts context size from a Cursor ACP bracket model id", () => {
-    expect(
-      resolveProviderDraftConfig(
-        {
-          ...agentWith(),
-          kind: "cursor",
-          label: "Cursor",
-          capabilities: {
-            ...capabilities,
-            models: [{ id: "gpt-5.5", label: "GPT-5.5" }],
-            modelEfforts: { "gpt-5.5": ["medium", "high"] },
-            contextSizes: [
-              { id: "272k", label: "272K" },
-              { id: "1m", label: "1M" },
+    it("leaves Fast off when the account cannot use it", () => {
+      const gated = agentWith({
+        fastDisabledReason: "Fast requests are disabled for this account.",
+      });
+      expect(resolveProviderDraftConfig(gated, { model: "fast-capable" })).toStrictEqual({
+        model: "fast-capable",
+        effort: "low",
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
+    });
+
+    it("clears a saved Fast=true when the selected family member cannot carry it", () => {
+      // A config-bound family: Fast is an independent carrier, so a member the
+      // declared fastModels list does not name (for example a Fable 5.1 pair
+      // with no Fast sibling) must never keep a stale true.
+      const configBound = {
+        ...capabilities,
+        models: [...capabilities.models, { id: "fusion-a-b", label: "Fusion A B" }],
+        fastModels: [] as string[],
+        modelFamilies: [
+          {
+            model: "fusion-a-b",
+            label: "Fusion",
+            selectors: [
+              { id: "lead", labelKey: "modelSelection.lead", options: [{ id: "a", label: "A" }] },
+              {
+                id: "sidekick",
+                labelKey: "modelSelection.sidekick",
+                options: [{ id: "b", label: "B" }],
+              },
             ],
-            modelContextSizes: { "gpt-5.5": ["272k", "1m"] },
+            bindings: { effort: "config", fast: "config" },
+            members: [{ model: "fusion-a-b", selections: { lead: "a", sidekick: "b" } }],
           },
-        },
-        { model: "gpt-5.5[context=1m,reasoning=medium]" },
-      ),
-    ).toMatchObject({
-      model: "gpt-5.5",
-      effort: "medium",
-      contextSize: "1m",
+        ],
+      } as unknown as AgentCapability;
+      expect(
+        resolveProviderDraftConfig(agentWith({ ...configBound }), {
+          model: "fusion-a-b",
+          fast: true,
+        }),
+      ).toStrictEqual({
+        model: "fusion-a-b",
+        effort: "low",
+        fast: false,
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
+    });
+
+    it("normalizes Cursor profile bracket models before resolving draft controls", () => {
+      expect(
+        resolveProviderDraftConfig(
+          {
+            ...agentWith(),
+            kind: "cursor:work",
+            label: "Cursor Work",
+            capabilities: {
+              ...capabilities,
+              models: [{ id: "gpt-5.1-codex-max", label: "Codex 5.1 Max" }],
+              modelEfforts: { "gpt-5.1-codex-max": ["high"] },
+              fastModels: ["gpt-5.1-codex-max"],
+              thinkingModels: ["gpt-5.1-codex-max"],
+            },
+          },
+          { model: "gpt-5.1-codex-high-thinking-fast" },
+        ),
+      ).toStrictEqual({
+        model: "gpt-5.1-codex-max",
+        effort: "high",
+        fast: true,
+        thinking: true,
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
+    });
+
+    it("lifts context size from a Cursor ACP bracket model id", () => {
+      expect(
+        resolveProviderDraftConfig(
+          {
+            ...agentWith(),
+            kind: "cursor",
+            label: "Cursor",
+            capabilities: {
+              ...capabilities,
+              models: [{ id: "gpt-5.5", label: "GPT-5.5" }],
+              modelEfforts: { "gpt-5.5": ["medium", "high"] },
+              contextSizes: [
+                { id: "272k", label: "272K" },
+                { id: "1m", label: "1M" },
+              ],
+              modelContextSizes: { "gpt-5.5": ["272k", "1m"] },
+            },
+          },
+          { model: "gpt-5.5[context=1m,reasoning=medium]" },
+        ),
+      ).toStrictEqual({
+        model: "gpt-5.5",
+        effort: "medium",
+        contextSize: "1m",
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
+    });
+  });
+
+  describe("thinking mode", () => {
+    const thinkingAgent = () => agentWith({ thinkingModels: ["plain"] });
+
+    it("turns Thinking on for a supported model when nothing was saved", () => {
+      expect(resolveProviderDraftConfig(thinkingAgent(), { model: "plain" })).toStrictEqual({
+        model: "plain",
+        effort: "high",
+        thinking: true,
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
+    });
+
+    it("keeps Thinking off when the saved draft explicitly disabled it", () => {
+      expect(
+        resolveProviderDraftConfig(thinkingAgent(), { model: "plain", thinking: false }),
+      ).toStrictEqual({
+        model: "plain",
+        effort: "high",
+        thinking: false,
+        mode: "agent",
+        approvalPolicy: "",
+        sandboxMode: "",
+      });
+    });
+
+    it("leaves Thinking absent for a model that does not support it", () => {
+      expect(resolveProviderDraftConfig(thinkingAgent(), { model: "fast-capable" })).toStrictEqual(
+        fastCapableDraft,
+      );
+    });
+  });
+
+  it("keeps a saved permission tuple while capability lists are pending", () => {
+    const pending = agentWith({
+      defaultApprovalPolicy: "on-request",
+      defaultApprovalsReviewer: "auto_review",
+      defaultSandboxMode: "workspace-write",
+      bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
+    });
+    const saved = {
+      model: "plain",
+      approvalPolicy: "never",
+      approvalsReviewer: "auto_review",
+      sandboxMode: "danger-full-access",
+    };
+
+    expect(resolveProviderDraftConfig(pending, saved)).toStrictEqual(permissionTupleDraft);
+  });
+
+  it("keeps a saved permission tuple when capability lists arrive", () => {
+    const ready = agentWith({
+      defaultApprovalPolicy: "on-request",
+      defaultApprovalsReviewer: "auto_review",
+      defaultSandboxMode: "workspace-write",
+      bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
+      approvalPolicies: [
+        { id: "on-request", label: "On Request" },
+        { id: "never", label: "Full Access" },
+      ],
+      sandboxModes: [
+        { id: "workspace-write", label: "Workspace Write" },
+        { id: "danger-full-access", label: "Full Access" },
+      ],
+    });
+
+    expect(
+      resolveProviderDraftConfig(ready, {
+        model: "plain",
+        effort: "high",
+        mode: "agent",
+        approvalPolicy: "never",
+        approvalsReviewer: "auto_review",
+        sandboxMode: "danger-full-access",
+      }),
+    ).toStrictEqual(permissionTupleDraft);
+  });
+
+  it("restores a family member's empty context and recorded binding verbatim", () => {
+    expect(
+      resolveProviderDraftConfig(agentWith(familyCaps), {
+        model: "fusion-a-b",
+        effort: "",
+        fast: false,
+        contextSize: "",
+        selectionBinding: binding,
+      }),
+    ).toStrictEqual({
+      model: "fusion-a-b",
+      effort: "",
+      contextSize: "",
+      fast: false,
+      mode: "agent",
+      approvalPolicy: "",
+      sandboxMode: "",
+      selectionBinding: binding,
     });
   });
 });
@@ -240,26 +387,6 @@ describe("resolveFastValue", () => {
   });
 });
 
-describe("resolveProviderDraftConfig thinking mode", () => {
-  const thinkingAgent = () => agentWith({ thinkingModels: ["plain"] });
-
-  it("turns Thinking on for a supported model when nothing was saved", () => {
-    expect(resolveProviderDraftConfig(thinkingAgent(), { model: "plain" }).thinking).toBe(true);
-  });
-
-  it("keeps Thinking off when the saved draft explicitly disabled it", () => {
-    expect(
-      resolveProviderDraftConfig(thinkingAgent(), { model: "plain", thinking: false }).thinking,
-    ).toBe(false);
-  });
-
-  it("leaves Thinking absent for a model that does not support it", () => {
-    expect(
-      resolveProviderDraftConfig(thinkingAgent(), { model: "fast-capable" }).thinking,
-    ).toBeUndefined();
-  });
-});
-
 describe("resolveThinkingValue", () => {
   it("stays off without an explicit preference outside composer default resolution", () => {
     expect(resolveThinkingValue(agentWith({ thinkingModels: ["plain"] }), "plain")).toBe(false);
@@ -268,23 +395,24 @@ describe("resolveThinkingValue", () => {
 
 describe("resolveSavedProviderDraftConfig", () => {
   it("fills an omitted context window and model controls from app-wide preferences", () => {
-    const resolved = resolveSavedProviderDraftConfig(
-      "codex",
-      { agentKind: "codex", model: "gpt-5.6-sol", effort: "high" },
-      {
-        codex: {
-          model: "gpt-5.6-sol",
-          contextSize: "400k",
-          effort: "medium",
-          fast: false,
+    expect(
+      resolveSavedProviderDraftConfig(
+        "codex",
+        { agentKind: "codex", model: "gpt-5.6-sol", effort: "high" },
+        {
+          codex: {
+            model: "gpt-5.6-sol",
+            contextSize: "400k",
+            effort: "medium",
+            fast: false,
+          },
         },
-      },
-    );
-
-    expect(resolved).toMatchObject({
+      ),
+    ).toStrictEqual({
+      agentKind: "codex",
       model: "gpt-5.6-sol",
-      effort: "medium",
       contextSize: "400k",
+      effort: "medium",
       fast: false,
     });
   });
@@ -307,7 +435,12 @@ describe("resolveSavedProviderDraftConfig", () => {
           },
         },
       ),
-    ).toMatchObject({ model: "gpt-5.6-luna", effort: "max", fast: true });
+    ).toStrictEqual({
+      agentKind: "codex",
+      model: "gpt-5.6-luna",
+      effort: "max",
+      fast: true,
+    });
   });
 
   it("keeps an explicit last-draft context size over the provider preset", () => {
@@ -317,24 +450,36 @@ describe("resolveSavedProviderDraftConfig", () => {
         { agentKind: "codex", model: "gpt-5.6-sol", contextSize: "1m" },
         { codex: { model: "gpt-5.6-sol", contextSize: "400k" } },
       ),
-    ).toMatchObject({ contextSize: "1m" });
+    ).toStrictEqual({
+      agentKind: "codex",
+      model: "gpt-5.6-sol",
+      contextSize: "1m",
+    });
   });
 
   it("keeps a saved family member's own carriers instead of the preference overlay", () => {
     // A Terminal-side draft saved a family member with inert seeds. The same
     // UID carries an app-wide GUI preference (high + Fast) — replaying it onto
     // the encoded axes would turn the valid draft into a rejected state.
-    const fromProjectDraft = resolveSavedProviderDraftConfig(
-      "codex",
-      { agentKind: "codex", model: "fusion-a-b", effort: "", fast: false },
-      { codex: { model: "fusion-a-b", contextSize: "400k" } },
-      { codex: { "fusion-a-b": { effort: "high", fast: true } } },
-      familyCaps,
-    );
-    expect(fromProjectDraft).toMatchObject({ model: "fusion-a-b", effort: "", fast: false });
     // The provider preset still fills a missing context window.
-    expect(fromProjectDraft).toMatchObject({ contextSize: "400k" });
+    expect(
+      resolveSavedProviderDraftConfig(
+        "codex",
+        { agentKind: "codex", model: "fusion-a-b", effort: "", fast: false },
+        { codex: { model: "fusion-a-b", contextSize: "400k" } },
+        { codex: { "fusion-a-b": { effort: "high", fast: true } } },
+        familyCaps,
+      ),
+    ).toStrictEqual({
+      agentKind: "codex",
+      model: "fusion-a-b",
+      contextSize: "400k",
+      effort: "",
+      fast: false,
+    });
+  });
 
+  it("keeps a saved family member's own carriers on the provider-config branch", () => {
     // Same rule for the provider-config branch: the saved pair plus its
     // independent carriers stays exactly as saved.
     expect(
@@ -345,10 +490,16 @@ describe("resolveSavedProviderDraftConfig", () => {
         { codex: { "fusion-a-b": { effort: "high", fast: true } } },
         familyCaps,
       ),
-    ).toMatchObject({ model: "fusion-a-b", effort: "", fast: false });
+    ).toStrictEqual({
+      model: "fusion-a-b",
+      effort: "",
+      fast: false,
+    });
+  });
 
+  it("keeps the app-wide preference overlay when surface capabilities are absent", () => {
     // Without the surface capabilities the historical preference overlay is
-    // unchanged (both branches keep their previous behavior).
+    // unchanged.
     expect(
       resolveSavedProviderDraftConfig(
         "codex",
@@ -356,7 +507,108 @@ describe("resolveSavedProviderDraftConfig", () => {
         {},
         { codex: { "fusion-a-b": { effort: "high", fast: true } } },
       ),
-    ).toMatchObject({ model: "fusion-a-b", effort: "high", fast: true });
+    ).toStrictEqual({
+      agentKind: "codex",
+      model: "fusion-a-b",
+      effort: "high",
+      fast: true,
+    });
+  });
+
+  it("keeps a saved family member's own empty context instead of the provider preset", () => {
+    expect(
+      resolveSavedProviderDraftConfig(
+        "codex",
+        {
+          agentKind: "codex",
+          model: "fusion-a-b",
+          effort: "",
+          fast: false,
+          contextSize: "",
+        },
+        { codex: { model: "fusion-a-b", contextSize: "400k" } },
+        {},
+        familyCaps,
+      ),
+    ).toStrictEqual({
+      agentKind: "codex",
+      model: "fusion-a-b",
+      contextSize: "",
+      effort: "",
+      fast: false,
+    });
+  });
+
+  it("normalizes Plan mode in a plain project draft", () => {
+    const draft = {
+      agentKind: "test",
+      model: "plain",
+      mode: "plan" as const,
+      contextSize: "1m",
+      approvalPolicy: "never",
+    };
+    expect(resolveSavedProviderDraftConfig("test", draft, {}, {}, capabilities)).toStrictEqual({
+      agentKind: "test",
+      model: "plain",
+      mode: "agent",
+      contextSize: "1m",
+      approvalPolicy: "never",
+    });
+    expect(draft.mode).toBe("plan");
+  });
+
+  it("normalizes Plan mode in a family member's project draft", () => {
+    const draft = {
+      agentKind: "test",
+      model: "fusion-a-b",
+      mode: "plan" as const,
+      contextSize: "1m",
+      approvalPolicy: "never",
+    };
+    expect(resolveSavedProviderDraftConfig("test", draft, {}, {}, familyCaps)).toStrictEqual({
+      agentKind: "test",
+      model: "fusion-a-b",
+      mode: "agent",
+      contextSize: "1m",
+      approvalPolicy: "never",
+    });
+    expect(draft.mode).toBe("plan");
+  });
+
+  it("normalizes Plan mode in a plain provider config", () => {
+    const saved = {
+      model: "plain",
+      mode: "plan" as const,
+      contextSize: "1m",
+      approvalPolicy: "never",
+    };
+    expect(
+      resolveSavedProviderDraftConfig("test", undefined, { test: saved }, {}, capabilities),
+    ).toStrictEqual({
+      model: "plain",
+      mode: "agent",
+      contextSize: "1m",
+      approvalPolicy: "never",
+    });
+    expect(saved.mode).toBe("plan");
+  });
+
+  it("normalizes Plan mode in a family member's provider config", () => {
+    const saved = {
+      model: "fusion-a-b",
+      mode: "plan" as const,
+      contextSize: "1m",
+      approvalPolicy: "never",
+    };
+    expect(
+      resolveSavedProviderDraftConfig("test", undefined, { test: saved }, {}, familyCaps),
+    ).toStrictEqual({
+      model: "fusion-a-b",
+      mode: "agent",
+      contextSize: "1m",
+      approvalPolicy: "never",
+    });
+    expect(saved.mode).toBe("plan");
   });
 });
 
@@ -372,21 +624,32 @@ describe("resolveApprovalPolicyValue", () => {
     expect(resolveApprovalPolicyValue(agent, "auto_edit")).toBe("auto_edit");
   });
 
-  it("preserves an explicit read-only selection when the catalog stops advertising it", () => {
+  it("preserves an explicit read-only selection the populated catalog stops advertising", () => {
     const agent = agentWith({ approvalPolicies: guiPolicies, defaultApprovalPolicy: "never" });
     expect(resolveApprovalPolicyValue(agent, "read-only")).toBe("read-only");
+  });
+
+  it("preserves an explicit read-only selection with an empty catalog", () => {
     expect(resolveApprovalPolicyValue(agentWith({ approvalPolicies: [] }), "read-only")).toBe(
       "read-only",
     );
   });
 
-  it("falls back to the declared default when the saved policy belongs to another runtime", () => {
+  it("falls back to the declared default for a foreign-runtime policy", () => {
     // Antigravity's `agy` CLI names full bypass `yolo`; its Chat runtime calls
     // the same posture `never`. Carrying `yolo` through left the composer with
     // nothing selected.
     const agent = agentWith({ approvalPolicies: guiPolicies, defaultApprovalPolicy: "never" });
     expect(resolveApprovalPolicyValue(agent, "yolo")).toBe("never");
+  });
+
+  it("falls back to the declared default for an empty saved policy", () => {
+    const agent = agentWith({ approvalPolicies: guiPolicies, defaultApprovalPolicy: "never" });
     expect(resolveApprovalPolicyValue(agent, "")).toBe("never");
+  });
+
+  it("falls back to the declared default when nothing was saved", () => {
+    const agent = agentWith({ approvalPolicies: guiPolicies, defaultApprovalPolicy: "never" });
     expect(resolveApprovalPolicyValue(agent, undefined)).toBe("never");
   });
 
@@ -399,24 +662,28 @@ describe("resolveApprovalPolicyValue", () => {
     expect(resolveApprovalPolicyValue(agentWith(), "yolo")).toBe("");
   });
 
-  it("preserves a provider-declared default or bypass while the catalog is empty", () => {
+  it("preserves the provider-declared default while the catalog is empty", () => {
     const agent = agentWith({
       defaultApprovalPolicy: "on-request",
       bypassPermissions: { approvalPolicy: "never" },
     });
     expect(resolveApprovalPolicyValue(agent, "on-request")).toBe("on-request");
-    expect(resolveApprovalPolicyValue(agent, "never")).toBe("never");
-    expect(resolveApprovalPolicyValue(agent, "other")).toBe("");
   });
 
-  it("preserves only provider-declared sandbox values while the catalog is empty", () => {
+  it("preserves the provider-declared bypass while the catalog is empty", () => {
     const agent = agentWith({
-      defaultSandboxMode: "workspace-write",
-      bypassPermissions: { sandboxMode: "danger-full-access" },
+      defaultApprovalPolicy: "on-request",
+      bypassPermissions: { approvalPolicy: "never" },
     });
-    expect(resolveSandboxModeValue(agent, "workspace-write")).toBe("workspace-write");
-    expect(resolveSandboxModeValue(agent, "danger-full-access")).toBe("danger-full-access");
-    expect(resolveSandboxModeValue(agent, "other")).toBe("");
+    expect(resolveApprovalPolicyValue(agent, "never")).toBe("never");
+  });
+
+  it("returns empty for an undeclared policy while the catalog is empty", () => {
+    const agent = agentWith({
+      defaultApprovalPolicy: "on-request",
+      bypassPermissions: { approvalPolicy: "never" },
+    });
+    expect(resolveApprovalPolicyValue(agent, "other")).toBe("");
   });
 
   it("does not retain a declared bypass excluded by a populated catalog", () => {
@@ -427,74 +694,46 @@ describe("resolveApprovalPolicyValue", () => {
       bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
     });
     expect(resolveApprovalPolicyValue(agent, "never")).toBe("on-request");
-    expect(resolveSandboxModeValue(agent, "danger-full-access")).toBe("");
-  });
-
-  it("keeps a saved permission tuple when capability lists arrive later", () => {
-    const pending = agentWith({
-      defaultApprovalPolicy: "on-request",
-      defaultApprovalsReviewer: "auto_review",
-      defaultSandboxMode: "workspace-write",
-      bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
-    });
-    const ready = agentWith({
-      ...pending.capabilities,
-      approvalPolicies: [
-        { id: "on-request", label: "On Request" },
-        { id: "never", label: "Full Access" },
-      ],
-      sandboxModes: [
-        { id: "workspace-write", label: "Workspace Write" },
-        { id: "danger-full-access", label: "Full Access" },
-      ],
-    });
-    const saved = {
-      model: "plain",
-      approvalPolicy: "never",
-      approvalsReviewer: "auto_review",
-      sandboxMode: "danger-full-access",
-    };
-
-    const whilePending = resolveProviderDraftConfig(pending, saved);
-    expect(whilePending).toMatchObject(saved);
-    expect(resolveProviderDraftConfig(ready, whilePending)).toMatchObject(saved);
   });
 });
 
-describe("family draft carrier presence", () => {
-  const binding = {
-    version: 1 as const,
-    kind: "family-member" as const,
-    owner: { agentKind: "codex", presentationMode: "terminal" as const },
-    model: "fusion-a-b",
-    inertValues: { effort: "", fast: false },
-  };
-
-  it("keeps a saved family member's own empty context instead of the provider preset", () => {
-    expect(
-      resolveSavedProviderDraftConfig(
-        "codex",
-        { agentKind: "codex", model: "fusion-a-b", effort: "", fast: false, contextSize: "" },
-        { codex: { model: "fusion-a-b", contextSize: "400k" } },
-        {},
-        familyCaps,
-      ),
-    ).toMatchObject({ contextSize: "" });
-  });
-
-  it("restores a family member's empty context and recorded binding verbatim", () => {
-    const resolved = resolveProviderDraftConfig(agentWith(familyCaps), {
-      model: "fusion-a-b",
-      effort: "",
-      fast: false,
-      contextSize: "",
-      selectionBinding: binding,
+describe("resolveSandboxModeValue", () => {
+  it("preserves the provider-declared default while the catalog is empty", () => {
+    const agent = agentWith({
+      defaultSandboxMode: "workspace-write",
+      bypassPermissions: { sandboxMode: "danger-full-access" },
     });
-    expect(resolved).toMatchObject({ model: "fusion-a-b", effort: "", fast: false });
-    expect(resolved.contextSize).toBe("");
-    expect(resolved.selectionBinding).toEqual(binding);
+    expect(resolveSandboxModeValue(agent, "workspace-write")).toBe("workspace-write");
   });
 
+  it("preserves the provider-declared bypass while the catalog is empty", () => {
+    const agent = agentWith({
+      defaultSandboxMode: "workspace-write",
+      bypassPermissions: { sandboxMode: "danger-full-access" },
+    });
+    expect(resolveSandboxModeValue(agent, "danger-full-access")).toBe("danger-full-access");
+  });
+
+  it("returns empty for an undeclared mode while the catalog is empty", () => {
+    const agent = agentWith({
+      defaultSandboxMode: "workspace-write",
+      bypassPermissions: { sandboxMode: "danger-full-access" },
+    });
+    expect(resolveSandboxModeValue(agent, "other")).toBe("");
+  });
+
+  it("does not retain a declared sandbox bypass excluded by a populated catalog", () => {
+    const agent = agentWith({
+      defaultApprovalPolicy: "on-request",
+      approvalPolicies: [{ id: "on-request", label: "On Request" }],
+      sandboxModes: [{ id: "workspace-write", label: "Workspace Write" }],
+      bypassPermissions: { approvalPolicy: "never", sandboxMode: "danger-full-access" },
+    });
+    expect(resolveSandboxModeValue(agent, "danger-full-access")).toBe("");
+  });
+});
+
+describe("launchSelectionFields", () => {
   it("launches a family member's exact own carriers and binding", () => {
     expect(
       launchSelectionFields(
@@ -516,6 +755,9 @@ describe("family draft carrier presence", () => {
       thinking: false,
       selectionBinding: binding,
     });
+  });
+
+  it("keeps carrier absence as absence for a family member", () => {
     // Absence stays absence.
     expect(launchSelectionFields({ model: "fusion-a-b", fast: false }, familyCaps)).toStrictEqual({
       model: "fusion-a-b",
@@ -523,7 +765,7 @@ describe("family draft carrier presence", () => {
     });
   });
 
-  it("keeps the ordinary projection for models outside a family", () => {
+  it("keeps the ordinary projection for a model outside a family", () => {
     expect(
       launchSelectionFields(
         {
@@ -537,6 +779,9 @@ describe("family draft carrier presence", () => {
         familyCaps,
       ),
     ).toStrictEqual({ model: "plain" });
+  });
+
+  it("keeps the ordinary projection for a supported model's saved carriers", () => {
     expect(
       launchSelectionFields({ model: "fast-capable", effort: "high", fast: false }, familyCaps),
     ).toStrictEqual({ model: "fast-capable", effort: "high", fast: false });

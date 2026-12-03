@@ -318,13 +318,25 @@ describe("Windows shell preference", () => {
     ).toMatchObject({ kind: "cmd", args: ["/q"] });
   });
 
-  it("parses quoted and escaped arguments without invoking a shell", () => {
+  it('parseWindowsShellArguments maps `-NoProfile "two words" \'three words\' "say \\"hi\\""`', () => {
     expect(
       parseWindowsShellArguments(`-NoProfile "two words" 'three words' "say \\"hi\\""`),
     ).toEqual(["-NoProfile", "two words", "three words", 'say "hi"']);
+  });
+
+  it('parseWindowsShellArguments maps ""', () => {
     expect(parseWindowsShellArguments("")).toEqual([]);
+  });
+
+  it('parseWindowsShellArguments maps "   \\t  "', () => {
     expect(parseWindowsShellArguments("   \t  ")).toEqual([]);
+  });
+
+  it('parseWindowsShellArguments maps `-Flag\t"unclosed`', () => {
     expect(parseWindowsShellArguments(`-Flag\t"unclosed`)).toEqual(["-Flag", "unclosed"]);
+  });
+
+  it('parseWindowsShellArguments maps `""`', () => {
     expect(parseWindowsShellArguments(`""`)).toEqual([""]);
   });
 

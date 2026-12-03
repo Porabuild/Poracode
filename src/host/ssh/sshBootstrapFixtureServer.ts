@@ -1,3 +1,5 @@
+import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol/core";
+
 /**
  * Test-only fixture used by the SSH bootstrap suites.
  *
@@ -9,8 +11,15 @@
  * instead of mocking the script text.
  */
 export const SSH_FIXTURE_SERVER_SOURCE = String.raw`"use strict";
-const http = require("node:http");
 const fs = require("node:fs");
+
+const phaseFile = process.env.PORACODE_FIXTURE_PHASE_FILE;
+function recordPhase(phase) {
+  if (phaseFile) {
+    const now = process.hrtime.bigint() / 1000000n;
+    fs.appendFileSync(phaseFile, phase + " " + now + "\n");
+  }
+}
 
 const args = process.argv.slice(2);
 const statusFile = process.env.PORACODE_FIXTURE_STATUS_FILE;
@@ -33,7 +42,9 @@ function statusPayload() {
     // this process instead of stalling the launch.
     const hangMs = Number(process.env.PORACODE_FIXTURE_STATUS_HANG_MS || "0");
     if (hangMs > 0) {
+      recordPhase("status-delay-entered");
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, hangMs);
+      recordPhase("status-delay-resumed");
     }
   }
   if (!statusFile || !fs.existsSync(statusFile)) process.exit(1);
@@ -41,7 +52,7 @@ function statusPayload() {
   try { live = JSON.parse(fs.readFileSync(statusFile, "utf8")); } catch { live = null; }
   if (!live) process.exit(1);
   const base = process.env.PORACODE_BASE_DIR || "";
-  const protocol = Number(process.env.PORACODE_FIXTURE_PROTOCOL || "12");
+  const protocol = Number(process.env.PORACODE_FIXTURE_PROTOCOL || "${PORACODE_REMOTE_PROTOCOL_VERSION}");
   process.stdout.write(JSON.stringify({
     requestId: "00000000-0000-4000-8000-000000000000",
     ownerGeneration: live.generation || generation,
@@ -73,16 +84,35 @@ function log(line) {
 }
 // Owners started by the launch script are detached, so the harness keeps a
 // guard file in its temp home; removing it (including after failed assertions)
-// ends the fixture instead of leaking a process.
+// ends the fixture instead of leaking a process. The harness also precreates a
+// per-home registration directory and closes the gate by renaming it during
+// teardown: registering is an atomic mkdir named by this pid, taken before the
+// lease or listener exist, and a missing or renamed directory means the gate
+// is closed, so the fixture exits rather than run unregistered.
 const lifetimeGuard = process.env.PORACODE_FIXTURE_LIFETIME_GUARD;
-if (lifetimeGuard) {
+const registrationDir = process.env.PORACODE_FIXTURE_REGISTRATION_DIR;
+let registrationMarker = null;
+if (registrationDir) {
+  // Markers are never removed by the fixture: they stay until the harness
+  // deletes the home, so teardown can prove each registered pid actually
+  // exited instead of trusting that the marker is already gone.
+  registrationMarker = registrationDir + "/" + process.pid;
+  try {
+    fs.mkdirSync(registrationMarker);
+  } catch {
+    process.exit(0);
+  }
+}
+if (lifetimeGuard || registrationMarker) {
   setInterval(() => {
-    if (!fs.existsSync(lifetimeGuard)) process.exit(0);
-  }, 300);
+    if (lifetimeGuard && !fs.existsSync(lifetimeGuard)) process.exit(0);
+    if (registrationMarker && !fs.existsSync(registrationMarker)) process.exit(0);
+  }, 50);
 }
 const leasePath = process.env.PORACODE_FIXTURE_LEASE_PATH;
-const port = Number(process.env.PORACODE_REMOTE_ACCESS_PORT || "0");
-const protocol = Number(process.env.PORACODE_FIXTURE_PROTOCOL || "12");
+const requestedPort = Number(process.env.PORACODE_REMOTE_ACCESS_PORT || "0");
+let port = requestedPort;
+const protocol = Number(process.env.PORACODE_FIXTURE_PROTOCOL || "${PORACODE_REMOTE_PROTOCOL_VERSION}");
 // The real owner's data-root lease is a process-lifetime kernel lock: it is
 // held exactly while the owner lives, and any exit — graceful shutdown, a
 // crash, SIGKILL — releases it at once. A lease file cannot borrow that
@@ -111,7 +141,8 @@ if (leaseHolderLives()) {
 }
 if (leasePath) fs.writeFileSync(leasePath, String(process.pid));
 
-const server = http.createServer((req, res) => {
+const { createServer } = require("node:http");
+const server = createServer((req, res) => {
   if (req.url === "/.well-known/poracode/environment") {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({
@@ -154,14 +185,37 @@ process.on("SIGINT", stop);
 // only readiness publication — the status file and the started log line —
 // waits for it.
 server.on("error", (error) => {
+  if (requestedPort === 0 && error.code === "EADDRINUSE" && attempts < portCount) {
+    listen();
+    return;
+  }
   process.stderr.write("Poracode fixture could not listen on " + port + ": " + error.code + "\n");
   if (leasePath) { try { fs.unlinkSync(leasePath); } catch {} }
   process.exit(3);
 });
-server.listen(port, "127.0.0.1", () => {
-  setTimeout(() => {
+// Directly spawned fixtures bind and hold a port between the live SSH suite's
+// 47200-series ports and the launcher's 49152–65535 scan range.
+const firstPort = 48000;
+const portCount = 49152 - firstPort;
+const offset = requestedPort === 0 ? Math.floor(Math.random() * portCount) : 0;
+let attempts = 0;
+
+function listen() {
+  if (requestedPort === 0) port = firstPort + ((offset + attempts++) % portCount);
+  server.listen(port, "127.0.0.1");
+}
+
+server.once("listening", () => {
+  port = server.address().port;
+  function publishReady() {
     if (statusFile) fs.writeFileSync(statusFile, JSON.stringify({ generation, port }));
     log("started pid=" + process.pid + " port=" + port);
-  }, startDelay);
+    recordPhase("owner-ready");
+  }
+  if (requestedPort !== 0 || startDelay > 0) setTimeout(publishReady, startDelay);
+  else publishReady();
+  // Delayed-boot tests need the socket and lease before status is published.
+  if (process.send) process.send(port);
 });
+listen();
 `;

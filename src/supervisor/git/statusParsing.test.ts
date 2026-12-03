@@ -57,23 +57,6 @@ describe("isInheritedStartPointUpstream", () => {
 });
 
 describe("parseStatusPorcelainV2", () => {
-  it("captures branch, upstream, ahead/behind from the header lines", () => {
-    const output = [
-      "# branch.oid abc123",
-      "# branch.head feature/x",
-      "# branch.upstream origin/feature/x",
-      "# branch.ab +3 -1",
-    ].join("\n");
-
-    const result = parseStatusPorcelainV2(output);
-    expect(result.branch).toBe("feature/x");
-    expect(result.headSha).toBe("abc123");
-    expect(result.tracking).toBe("origin/feature/x");
-    expect(result.ahead).toBe(3);
-    expect(result.behind).toBe(1);
-    expect(result.mergeInProgress).toBe(false);
-  });
-
   it("returns defaults when no header lines are present", () => {
     expect(parseStatusPorcelainV2("")).toEqual({
       branch: "",
@@ -96,70 +79,55 @@ describe("parseStatusPorcelainV2", () => {
       "1 MM N... 100644 100644 100644 ccc ccc src/both.ts",
     ].join("\n");
 
-    const { staged, unstaged } = parseStatusPorcelainV2(output);
-    expect(staged.map((s) => s.path)).toEqual(["src/changed.ts", "src/both.ts"]);
-    expect(unstaged.map((s) => s.path)).toEqual(["src/dirty.ts", "src/both.ts"]);
-    expect(staged.every((s) => s.staged)).toBe(true);
-    expect(unstaged.every((s) => !s.staged)).toBe(true);
-  });
-
-  it("captures renames as kind-2 entries with oldPath", () => {
-    // Porcelain v2 rename line: `2 XY ... R100 <new-path>\t<old-path>` —
-    // new path is space-separated within the first tab-delimited segment.
-    const output = [
-      "# branch.head main",
-      "2 R. N... 100644 100644 100644 aaa aaa R100 src/new.ts\tsrc/old.ts",
-    ].join("\n");
-
-    const { staged } = parseStatusPorcelainV2(output);
-    expect(staged).toHaveLength(1);
-    expect(staged[0]!.path).toBe("src/new.ts");
-    expect(staged[0]!.oldPath).toBe("src/old.ts");
-    expect(staged[0]!.status).toBe("R");
-  });
-
-  it("captures untracked files as `? ` records on the unstaged side", () => {
-    const output = ["# branch.head main", "? new-untracked.txt"].join("\n");
-    const { unstaged, staged } = parseStatusPorcelainV2(output);
-    expect(staged).toEqual([]);
-    expect(unstaged).toHaveLength(1);
-    expect(unstaged[0]!.path).toBe("new-untracked.txt");
-    expect(unstaged[0]!.status).toBe("?");
-  });
-
-  it("captures `u ` conflict records and flags mergeInProgress", () => {
-    const output = [
-      "# branch.head main",
-      "u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.ts",
-    ].join("\n");
-
-    const { conflictFiles, mergeInProgress } = parseStatusPorcelainV2(output);
-    expect(mergeInProgress).toBe(true);
-    expect(conflictFiles).toEqual(["src/conflict.ts"]);
-  });
-
-  it("normalizes Windows-style backslashes in paths to forward slashes", () => {
-    const output = [
-      "# branch.head main",
-      "1 M. N... 100644 100644 100644 aaa aaa src\\nested\\file.ts",
-    ].join("\n");
-    const { staged } = parseStatusPorcelainV2(output);
-    expect(staged[0]!.path).toBe("src/nested/file.ts");
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [
+        { path: "src/changed.ts", status: "M", staged: true, insertions: 0, deletions: 0 },
+        { path: "src/both.ts", status: "M", staged: true, insertions: 0, deletions: 0 },
+      ],
+      unstaged: [
+        { path: "src/dirty.ts", status: "M", staged: false, insertions: 0, deletions: 0 },
+        { path: "src/both.ts", status: "M", staged: false, insertions: 0, deletions: 0 },
+      ],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 
   it("ignores blank lines and unrecognised line kinds", () => {
     const output = ["# branch.head main", "", "x weird-line-not-real", "  ", "? real.txt"].join(
       "\n",
     );
-    const { unstaged } = parseStatusPorcelainV2(output);
-    expect(unstaged.map((u) => u.path)).toEqual(["real.txt"]);
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [{ path: "real.txt", status: "?", staged: false, insertions: 0, deletions: 0 }],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 
   it("treats malformed branch.ab line as 0/0", () => {
     const output = ["# branch.head main", "# branch.ab garbage"].join("\n");
-    const { ahead, behind } = parseStatusPorcelainV2(output);
-    expect(ahead).toBe(0);
-    expect(behind).toBe(0);
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 
   it("decodes a C-quoted non-ASCII path back to real UTF-8", () => {
@@ -167,8 +135,17 @@ describe("parseStatusPorcelainV2", () => {
       "# branch.head main",
       `1 M. N... 100644 100644 100644 aaa aaa ${QUOTED_CYRILLIC}`,
     ].join("\n");
-    const { staged } = parseStatusPorcelainV2(output);
-    expect(staged[0]!.path).toBe(DECODED_CYRILLIC);
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [{ path: "файл.txt", status: "M", staged: true, insertions: 0, deletions: 0 }],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 
   it("decodes a C-quoted path containing a literal double quote", () => {
@@ -178,8 +155,17 @@ describe("parseStatusPorcelainV2", () => {
       "# branch.head main",
       '1 M. N... 100644 100644 100644 aaa aaa "a\\"b.txt"',
     ].join("\n");
-    const { staged } = parseStatusPorcelainV2(output);
-    expect(staged[0]!.path).toBe('a"b.txt');
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [{ path: 'a"b.txt', status: "M", staged: true, insertions: 0, deletions: 0 }],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 
   it("decodes both the new and old quoted paths of a rename", () => {
@@ -187,9 +173,26 @@ describe("parseStatusPorcelainV2", () => {
       "# branch.head main",
       `2 R. N... 100644 100644 100644 aaa aaa R100 ${QUOTED_CYRILLIC}\t"\\320\\261.txt"`,
     ].join("\n");
-    const { staged } = parseStatusPorcelainV2(output);
-    expect(staged[0]!.path).toBe(DECODED_CYRILLIC);
-    expect(staged[0]!.oldPath).toBe("б.txt");
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [
+        {
+          path: "файл.txt",
+          oldPath: "б.txt",
+          status: "R",
+          staged: true,
+          insertions: 0,
+          deletions: 0,
+        },
+      ],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 
   it("decodes a C-quoted `u ` conflict path", () => {
@@ -197,14 +200,407 @@ describe("parseStatusPorcelainV2", () => {
       "# branch.head main",
       `u UU N... 100644 100644 100644 100644 aaa bbb ccc ${QUOTED_CYRILLIC}`,
     ].join("\n");
-    const { conflictFiles } = parseStatusPorcelainV2(output);
-    expect(conflictFiles).toEqual([DECODED_CYRILLIC]);
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      conflictFiles: ["файл.txt"],
+      mergeInProgress: true,
+    });
   });
 
   it("leaves an unquoted (raw UTF-8) path untouched", () => {
     const output = ["# branch.head main", `? ${DECODED_CYRILLIC}`].join("\n");
-    const { unstaged } = parseStatusPorcelainV2(output);
-    expect(unstaged[0]!.path).toBe(DECODED_CYRILLIC);
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [{ path: "файл.txt", status: "?", staged: false, insertions: 0, deletions: 0 }],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses branch header with tracking and ahead/behind", () => {
+    const output = [
+      "# branch.oid abc123def456",
+      "# branch.head main",
+      "# branch.upstream origin/main",
+      "# branch.ab +3 -1",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123def456",
+      tracking: "origin/main",
+      ahead: 3,
+      behind: 1,
+      staged: [],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses branch with no upstream", () => {
+    const output = ["# branch.oid abc123def456", "# branch.head feature/new"].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "feature/new",
+      headSha: "abc123def456",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("handles detached HEAD", () => {
+    const output = ["# branch.oid abc123def456", "# branch.head (detached)"].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "(detached)",
+      headSha: "abc123def456",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses staged modified file (index changed, worktree clean)", () => {
+    // XY=M. sub=N... mH mI mW hH hI path
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "1 M. N... 100644 100644 100644 aaa bbb src/app.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [{ path: "src/app.ts", status: "M", staged: true, insertions: 0, deletions: 0 }],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses unstaged modified file (index clean, worktree changed)", () => {
+    // XY=.M
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "1 .M N... 100644 100644 100644 aaa bbb src/app.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [{ path: "src/app.ts", status: "M", staged: false, insertions: 0, deletions: 0 }],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses file that is both staged and unstaged (MM)", () => {
+    // XY=MM → staged M + unstaged M
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "1 MM N... 100644 100644 100644 aaa bbb src/both.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [{ path: "src/both.ts", status: "M", staged: true, insertions: 0, deletions: 0 }],
+      unstaged: [{ path: "src/both.ts", status: "M", staged: false, insertions: 0, deletions: 0 }],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses staged added file", () => {
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "1 A. N... 000000 100644 100644 0000000 aaa src/new.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [{ path: "src/new.ts", status: "A", staged: true, insertions: 0, deletions: 0 }],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses staged deleted file", () => {
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "1 D. N... 100644 000000 000000 aaa 0000000 src/removed.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [{ path: "src/removed.ts", status: "D", staged: true, insertions: 0, deletions: 0 }],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses renamed file (porcelain v2 type 2)", () => {
+    // 2 R. N... 100644 100644 100644 aaa bbb R100 new-name.ts\told-name.ts
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "2 R. N... 100644 100644 100644 aaa bbb R100 src/new-name.ts\tsrc/old-name.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [
+        {
+          path: "src/new-name.ts",
+          oldPath: "src/old-name.ts",
+          status: "R",
+          staged: true,
+          insertions: 0,
+          deletions: 0,
+        },
+      ],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses untracked files", () => {
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "? src/untracked.ts",
+      "? docs/readme.md",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [
+        { path: "src/untracked.ts", status: "?", staged: false, insertions: 0, deletions: 0 },
+        { path: "docs/readme.md", status: "?", staged: false, insertions: 0, deletions: 0 },
+      ],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("parses unmerged (conflict) entries", () => {
+    // u XX N... mode mode mode mode h1 h2 h3 path
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head feature-a",
+      "u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.ts",
+      "u AA N... 100644 100644 100644 100644 aaa bbb ccc src/both-added.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "feature-a",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [],
+      conflictFiles: ["src/conflict.ts", "src/both-added.ts"],
+      mergeInProgress: true,
+    });
+  });
+
+  it("handles a complex mix of file states", () => {
+    const output = [
+      "# branch.oid abc123def456789",
+      "# branch.head feature/complex",
+      "# branch.upstream origin/feature/complex",
+      "# branch.ab +1 -0",
+      "1 M. N... 100644 100644 100644 aaa bbb src/modified-staged.ts",
+      "1 .M N... 100644 100644 100644 aaa bbb src/modified-unstaged.ts",
+      "1 A. N... 000000 100644 100644 000 aaa src/added.ts",
+      "1 D. N... 100644 000000 000000 aaa 000 src/deleted.ts",
+      "2 R. N... 100644 100644 100644 aaa bbb R100 src/renamed.ts\tsrc/old.ts",
+      "? src/untracked.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "feature/complex",
+      headSha: "abc123def456789",
+      tracking: "origin/feature/complex",
+      ahead: 1,
+      behind: 0,
+      staged: [
+        { path: "src/modified-staged.ts", status: "M", staged: true, insertions: 0, deletions: 0 },
+        { path: "src/added.ts", status: "A", staged: true, insertions: 0, deletions: 0 },
+        { path: "src/deleted.ts", status: "D", staged: true, insertions: 0, deletions: 0 },
+        {
+          path: "src/renamed.ts",
+          oldPath: "src/old.ts",
+          status: "R",
+          staged: true,
+          insertions: 0,
+          deletions: 0,
+        },
+      ],
+      unstaged: [
+        {
+          path: "src/modified-unstaged.ts",
+          status: "M",
+          staged: false,
+          insertions: 0,
+          deletions: 0,
+        },
+        { path: "src/untracked.ts", status: "?", staged: false, insertions: 0, deletions: 0 },
+      ],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("normalizes backslash paths to forward slashes", () => {
+    const output = [
+      "# branch.oid abc123",
+      "# branch.head main",
+      "1 M. N... 100644 100644 100644 aaa bbb src\\nested\\file.ts",
+    ].join("\n");
+
+    const result = parseStatusPorcelainV2(output);
+    expect(result).toEqual({
+      branch: "main",
+      headSha: "abc123",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [
+        { path: "src/nested/file.ts", status: "M", staged: true, insertions: 0, deletions: 0 },
+      ],
+      unstaged: [],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("preserves distinct index and worktree statuses for the same file", () => {
+    const output = [
+      "# branch.head main",
+      "1 AM N... 000000 100644 100644 0000000 aaa src/added-then-edited.ts",
+    ].join("\n");
+
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "main",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [
+        {
+          path: "src/added-then-edited.ts",
+          status: "A",
+          staged: true,
+          insertions: 0,
+          deletions: 0,
+        },
+      ],
+      unstaged: [
+        {
+          path: "src/added-then-edited.ts",
+          status: "M",
+          staged: false,
+          insertions: 0,
+          deletions: 0,
+        },
+      ],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
+  });
+
+  it("captures an unstaged rename with its old path", () => {
+    const output = "2 .R N... 100644 100644 100644 aaa aaa R100 new.txt\told.txt";
+
+    expect(parseStatusPorcelainV2(output)).toEqual({
+      branch: "",
+      headSha: "",
+      tracking: "",
+      ahead: 0,
+      behind: 0,
+      staged: [],
+      unstaged: [
+        {
+          path: "new.txt",
+          oldPath: "old.txt",
+          status: "R",
+          staged: false,
+          insertions: 0,
+          deletions: 0,
+        },
+      ],
+      conflictFiles: [],
+      mergeInProgress: false,
+    });
   });
 });
 
@@ -254,9 +650,14 @@ describe("parseDiffNumstat", () => {
     ]);
   });
 
-  it("returns [] for empty output", () => {
-    expect(parseDiffNumstat("")).toEqual([]);
-    expect(parseDiffNumstat("   \n  ")).toEqual([]);
+  describe("returns [] for empty output", () => {
+    it("empty string", () => {
+      expect(parseDiffNumstat("")).toEqual([]);
+    });
+
+    it("whitespace-only string", () => {
+      expect(parseDiffNumstat("   \n  ")).toEqual([]);
+    });
   });
 
   it("skips malformed lines that lack a path", () => {
@@ -275,14 +676,19 @@ describe("parseDiffNumstat", () => {
     ]);
   });
 
-  it("resolves an empty-side brace rename to the new path", () => {
-    expect(parseDiffNumstat("2\t1\tdir/{ => sub}/file.txt")).toEqual([
-      { path: "dir/sub/file.txt", insertions: 2, deletions: 1 },
-    ]);
-    // Reverse (removal) side collapses the adjacent slashes back to the new path.
-    expect(parseDiffNumstat("2\t1\tdir/{sub => }/file.txt")).toEqual([
-      { path: "dir/file.txt", insertions: 2, deletions: 1 },
-    ]);
+  describe("resolves an empty-side brace rename to the new path", () => {
+    it("empty old side adds the new subdirectory", () => {
+      expect(parseDiffNumstat("2\t1\tdir/{ => sub}/file.txt")).toEqual([
+        { path: "dir/sub/file.txt", insertions: 2, deletions: 1 },
+      ]);
+    });
+
+    it("empty new side drops the old subdirectory", () => {
+      // Reverse (removal) side collapses the adjacent slashes back to the new path.
+      expect(parseDiffNumstat("2\t1\tdir/{sub => }/file.txt")).toEqual([
+        { path: "dir/file.txt", insertions: 2, deletions: 1 },
+      ]);
+    });
   });
 
   it("resolves a plain `old => new` rename (no common prefix) to the new path", () => {

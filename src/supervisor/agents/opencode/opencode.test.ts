@@ -4,7 +4,7 @@ import { resolveSharedUpdateCommand } from "@/shared/agents/updateResolver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createOpenCodeAdapter } from ".";
 import { createKnownSessionRef } from "../base";
-import { buildOpenCodeArgs, buildOpenCodeServerCommand } from "./argv";
+import { buildOpenCodeServerCommand } from "./argv";
 import { acquireOpenCodeServer } from "./client";
 import type { V2Event } from "./clientTypes";
 import { clearOpenCodeSessionDatabases, rememberOpenCodeSessionDatabase } from "./database";
@@ -15,7 +15,6 @@ import {
 } from "./detection";
 import { subscribeOpenCodeServerEvents } from "./eventHub";
 import { OpenCodeSession } from "./session";
-import { detectOpenCodeTerminalStatus, opencodeOscHint, opencodeOscTitleHint } from "./terminal";
 
 vi.mock("./binary", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./binary")>()),
@@ -64,42 +63,6 @@ beforeEach(() => {
 });
 
 afterEach(clearOpenCodeSessionDatabases);
-
-describe("buildOpenCodeArgs", () => {
-  it("emits no flags for a fresh launch with no prompt", () => {
-    expect(buildOpenCodeArgs({ model: "" }, "")).toEqual([]);
-  });
-
-  it("encodes initial prompt via --prompt", () => {
-    expect(buildOpenCodeArgs({ model: "" }, "hello world")).toEqual(["--prompt", "hello world"]);
-  });
-
-  it("uses --session for resume", () => {
-    expect(buildOpenCodeArgs({ model: "" }, "", "ses_abc123")).toEqual(["--session", "ses_abc123"]);
-  });
-
-  it("composes session and prompt in order", () => {
-    expect(buildOpenCodeArgs({ model: "" }, "continue please", "ses_abc")).toEqual([
-      "--session",
-      "ses_abc",
-      "--prompt",
-      "continue please",
-    ]);
-  });
-
-  it("ignores whitespace-only prompts", () => {
-    expect(buildOpenCodeArgs({ model: "" }, "   ")).toEqual([]);
-  });
-
-  it("does not forward model, effort, or mode — the V2 TUI has no --model/--agent flags", () => {
-    expect(
-      buildOpenCodeArgs(
-        { model: "opencode-go/deepseek-v4.1-flash", effort: "max", mode: "plan" },
-        "",
-      ),
-    ).toEqual([]);
-  });
-});
 
 describe("buildOpenCodeServerCommand", () => {
   it("serves on loopback with an ephemeral port from the runtime home", () => {
@@ -302,108 +265,6 @@ describe("OpenCode prompt formatting", () => {
       "@wait:60",
       "\r",
     ]);
-  });
-});
-
-describe("opencodeOscTitleHint", () => {
-  it("flips to working when title is prefixed by a braille spinner glyph", () => {
-    expect(opencodeOscTitleHint({ code: 2, text: "⠋ working… (project)" })).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-  });
-
-  it("ignores titles without a braille prefix", () => {
-    expect(opencodeOscTitleHint({ code: 2, text: "OpenCode (project)" })).toBeNull();
-  });
-});
-
-describe("opencodeOscHint", () => {
-  it("treats OSC 9;4;0 (remove progress) as idle", () => {
-    expect(opencodeOscHint({ code: 9, body: "4;0", title: "", payload: undefined })).toEqual({
-      status: "idle",
-      attention: "none",
-      corroborated: true,
-    });
-  });
-
-  it("treats OSC 9;4;1 / 9;4;3 (set / indeterminate) as working", () => {
-    expect(opencodeOscHint({ code: 9, body: "4;1;42", title: "", payload: undefined })).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-    expect(opencodeOscHint({ code: 9, body: "4;3;0", title: "", payload: undefined })).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-  });
-
-  it("falls back to needs_approval on permission keywords in non-progress notifications", () => {
-    expect(
-      opencodeOscHint({
-        code: 9,
-        body: "permission requested",
-        title: "OpenCode",
-        payload: undefined,
-      }),
-    ).toEqual({ status: "needs_approval", attention: "needs_approval", corroborated: true });
-  });
-});
-
-describe("detectOpenCodeTerminalStatus", () => {
-  it("detects working from 'esc to interrupt' line", () => {
-    expect(detectOpenCodeTerminalStatus("Working... (esc to interrupt)")?.status).toBe("working");
-  });
-
-  it("detects working from the V2 TUI's 'esc interrupt' status bar", () => {
-    // Live-verified against 0.0.0-beta-19425: while a turn runs, the status
-    // bar shows "esc interrupt" without the V1 "to".
-    expect(
-      detectOpenCodeTerminalStatus(
-        "Build · DeepSeek V4.1 Flash · 4.9s · 237.6 tok/s — esc interrupt",
-      )?.status,
-    ).toBe("working");
-  });
-
-  it("recognizes completion before a large sidebar redraw", () => {
-    expect(
-      detectOpenCodeTerminalStatus(
-        "Build · Muse Spark 1.3 Free · 2.6s · 77.7 tok/s" + " ".repeat(5000),
-      )?.status,
-    ).toBe("idle");
-  });
-
-  it("detects needs_approval from a [y/n] prompt", () => {
-    expect(detectOpenCodeTerminalStatus("Allow this tool? [y/n]")?.status).toBe("needs_approval");
-  });
-
-  it("falls back to idle on a 'Type a message' footer", () => {
-    expect(detectOpenCodeTerminalStatus("Type a message")).toEqual({
-      status: "idle",
-      attention: "none",
-      corroborated: false,
-    });
-  });
-
-  it("detects idle from the keybind footer painted only in input state", () => {
-    const text = "                                  tab agentsctrl+p commands";
-    expect(detectOpenCodeTerminalStatus(text)).toEqual({
-      status: "idle",
-      attention: "none",
-      corroborated: true,
-    });
-  });
-
-  it("returns null when no pattern matches", () => {
-    expect(detectOpenCodeTerminalStatus("nothing of note here")).toBeNull();
-  });
-
-  it("prefers a tail approval prompt over an earlier working line", () => {
-    const text = "Working... (esc to interrupt)\nfinished step\nAllow tool? [y/n]";
-    expect(detectOpenCodeTerminalStatus(text)?.status).toBe("needs_approval");
   });
 });
 

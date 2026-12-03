@@ -132,20 +132,33 @@ describe("manageFxCredentials", () => {
     });
   });
 
+  it("returns an empty provider list when the status probe fails", async () => {
+    base.readAgentCommandOutput.mockResolvedValueOnce({
+      ok: false,
+      stdout: "",
+      stderr: "boom",
+    });
+
+    await expect(manageFxCredentials({ env: { kind: "native" }, action: "list" })).resolves.toEqual(
+      { providers: [] },
+    );
+    expect(base.readAgentCommandOutput).toHaveBeenCalledOnce();
+  });
+
   it("logs out of the requested backend, then re-lists the rest", async () => {
     base.readAgentCommandOutput
       .mockResolvedValueOnce({ ok: true, stdout: "", stderr: "" })
       .mockResolvedValueOnce({ ok: true, stdout: statusJson(["codex"]), stderr: "" });
 
     await expect(
-      manageFxCredentials({ env: { kind: "native" }, action: "remove", credentialId: "grok" }),
+      manageFxCredentials({ env: { kind: "native" }, action: "remove", credentialId: "vercel" }),
     ).resolves.toEqual({ providers: [{ id: "codex", label: "Codex" }] });
 
     expect(base.readAgentCommandOutput).toHaveBeenNthCalledWith(
       1,
       expect.anything(),
       "fx",
-      ["logout", "grok"],
+      ["logout", "vercel"],
       { timeoutMs: 30_000, env: { FX_AUTO_UPGRADE: "0" } },
     );
     expect(base.readAgentCommandOutput).toHaveBeenNthCalledWith(
@@ -177,6 +190,19 @@ describe("manageFxCredentials", () => {
     await expect(
       manageFxCredentials({ env: { kind: "native" }, action: "remove", credentialId: "grok" }),
     ).rejects.toThrow("fx: not signed in");
+    expect(base.readAgentCommandOutput).toHaveBeenCalledOnce();
+  });
+
+  it("falls back to the first non-empty stdout line when a failed logout writes no stderr", async () => {
+    base.readAgentCommandOutput.mockResolvedValueOnce({
+      ok: false,
+      stdout: "fx logout: permission denied\nstack trace",
+      stderr: "",
+    });
+
+    await expect(
+      manageFxCredentials({ env: { kind: "native" }, action: "remove", credentialId: "grok" }),
+    ).rejects.toThrow("fx logout: permission denied");
     expect(base.readAgentCommandOutput).toHaveBeenCalledOnce();
   });
 });

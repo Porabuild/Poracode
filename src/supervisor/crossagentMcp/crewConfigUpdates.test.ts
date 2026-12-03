@@ -67,12 +67,13 @@ async function setup(complete = true) {
     ctx,
   );
   expect(result.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  const handle = await h.waitForTurn(0, 1);
   const runId = h.manager.listRuns(PARENT)[0]!.run_id;
   if (complete) {
-    h.handles[0]!.completeTurn("completed");
+    handle.completeTurn("completed");
     await h.manager.waitForSettlement(PARENT, runId);
   }
+  expect(handle.startTurns).toHaveLength(1);
   return {
     ...h,
     ctx,
@@ -106,17 +107,18 @@ it.each(["spawn_agent", "steer_agent"] as const)(
         h.ctx,
       );
       expect(response.isError).not.toBe(true);
-      await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+      const handle = await h.waitForTurn(1, 1);
       expect(h.inputs[1]!.sessionRef?.providerSessionId).toBe("helper-session");
-      const turn = h.handles[1]!.startTurns[0]!;
+      const turn = handle.startTurns[0]!;
       expect(turn.config.effort).toBe("low");
       expect(turn.config.fast).not.toBe(true);
       expect(turn.prompt).toContain("Crew role: Reviewer. Review the result.");
       expect(turn.prompt).toContain("This role is told not to edit project files");
       expect(turn.prompt).not.toContain("Implement changes");
       expect(h.inputs[0]!.config).toMatchObject({ effort: "high", fast: true });
-      h.handles[1]!.completeTurn("completed");
+      handle.completeTurn("completed");
       await h.manager.waitForSettlement(PARENT, h.manager.listRuns(PARENT)[1]!.run_id);
+      expect(handle.startTurns).toHaveLength(1);
 
       h.changeRole({
         label: "Builder",
@@ -136,12 +138,15 @@ it.each(["spawn_agent", "steer_agent"] as const)(
         h.ctx,
       );
       expect(cleared.isError).not.toBe(true);
-      await vi.waitFor(() => expect(h.handles[2]?.startTurns).toHaveLength(1));
-      const reset = h.handles[2]!.startTurns[0]!;
+      const resetHandle = await h.waitForTurn(2, 1);
+      const reset = resetHandle.startTurns[0]!;
       expect(reset.config.effort).toBeUndefined();
       expect(reset.config.fast).not.toBe(true);
       expect(reset.prompt).toContain("replaces previous role instructions");
       expect(reset.prompt).not.toContain("This role is told not to edit project files");
+      resetHandle.completeTurn("completed");
+      await h.manager.waitForSettlement(PARENT, h.manager.listRuns(PARENT)[2]!.run_id);
+      expect(resetHandle.startTurns).toHaveLength(1);
     } finally {
       h.manager.cancelAllForThread(PARENT);
       await flush();
@@ -189,7 +194,7 @@ it.each(["model", "context", "fallback"] as const)(
         h.ctx,
       );
       expect(fresh.isError).not.toBe(true);
-      await vi.waitFor(() => expect(h.handles[1]?.startTurns).toHaveLength(1));
+      const handle = await h.waitForTurn(1, 1);
       expect(h.inputs[1]!.sessionRef).toBeUndefined();
       expect(h.inputs[1]!.config).toMatchObject({
         model: change === "context" ? "gpt-5.5" : "other-model",
@@ -197,6 +202,9 @@ it.each(["model", "context", "fallback"] as const)(
       });
       expect(h.inputs[1]!.config.contextSize).toBe(change === "context" ? "1m" : undefined);
       expect(h.manager.getStatus(h.runId).status).toBe("completed");
+      handle.completeTurn("completed");
+      await h.manager.waitForSettlement(PARENT, h.manager.listRuns(PARENT)[1]!.run_id);
+      expect(handle.startTurns).toHaveLength(1);
     } finally {
       h.manager.cancelAllForThread(PARENT);
       await flush();
@@ -238,6 +246,7 @@ it("keeps a failed resumed turn retryable instead of silently starting its fallb
     const failedId = h.manager.listRuns(PARENT)[1]!.run_id;
     await h.manager.waitForSettlement(PARENT, failedId);
     await vi.waitFor(() => expect(h.manager.listRuns(PARENT)[0]?.continued_by).toBeUndefined());
+    expect(h.handles[1]!.startTurns).toHaveLength(0);
     expect(h.inputs).toHaveLength(2);
     expect(h.inputs[1]!.sessionRef?.providerSessionId).toBe("helper-session");
     const retry = await dispatchTool(
@@ -250,8 +259,11 @@ it("keeps a failed resumed turn retryable instead of silently starting its fallb
       h.ctx,
     );
     expect(retry.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[2]?.startTurns).toHaveLength(1));
+    const retryHandle = await h.waitForTurn(2, 1);
     expect(h.inputs[2]!.sessionRef?.providerSessionId).toBe("helper-session");
+    retryHandle.completeTurn("completed");
+    await h.manager.waitForSettlement(PARENT, h.manager.listRuns(PARENT)[2]!.run_id);
+    expect(retryHandle.startTurns).toHaveLength(1);
   } finally {
     h.manager.cancelAllForThread(PARENT);
     await flush();
@@ -279,11 +291,13 @@ it("refreshes config and role instructions when steering opens another provider 
     );
     expect(result.isError).not.toBe(true);
     expect(h.inputs).toHaveLength(1);
-    expect(handle.startTurns).toHaveLength(2);
     expect(handle.startTurns[1]!.config).toMatchObject({ effort: "low", fast: false });
     expect(handle.startTurns[1]!.prompt).toContain("Review only");
     expect(handle.startTurns[1]!.prompt).toContain("This role is told not to edit project files");
     expect(handle.startTurns[0]!.config).toMatchObject({ effort: "high", fast: true });
+    handle.completeTurn("completed");
+    await h.manager.waitForSettlement(PARENT, h.runId);
+    expect(handle.startTurns).toHaveLength(2);
   } finally {
     h.manager.cancelAllForThread(PARENT);
     await flush();
@@ -306,8 +320,10 @@ it("rejects an incompatible active correction before interrupting the original w
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toContain("self-contained task brief");
     expect(h.handles[0]!.interrupted).toBe(false);
-    expect(h.handles[0]!.startTurns).toHaveLength(1);
     expect(h.manager.getStatus(h.runId).status).toBe("running");
+    h.handles[0]!.completeTurn("completed");
+    await h.manager.waitForSettlement(PARENT, h.runId);
+    expect(h.handles[0]!.startTurns).toHaveLength(1);
   } finally {
     h.manager.cancelAllForThread(PARENT);
     await flush();
@@ -334,6 +350,8 @@ it("keeps native steering inside its already-admitted provider turn", async () =
       "Correct current work",
       expect.objectContaining({ model: "gpt-5.5", effort: "high", fast: true }),
     );
+    h.handles[0]!.completeTurn("completed");
+    await h.manager.waitForSettlement(PARENT, h.runId);
     expect(h.handles[0]!.startTurns).toHaveLength(1);
   } finally {
     h.manager.cancelAllForThread(PARENT);

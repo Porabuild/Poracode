@@ -1,107 +1,263 @@
 import { describe, expect, it } from "vitest";
-import { sanitizeCommandCodeCwd, sanitizeCommandCodeMcpCwd } from "./sessionFiles";
+import { commandCodeCwdKey } from "./sessionFiles";
 
 // Compatibility contract for the `cwd → projects/<dir>` mapping.
 //
-// `sanitizeCommandCodeCwd` must byte-match the Command Code CLI (v1.4.1)'s own
+// `commandCodeCwdKey` must byte-match the Command Code CLI (v1.4.1)'s own
 // `@sindresorhus/slugify@2.2.1` slug of the cwd, otherwise Poracode looks for
 // session transcripts in a directory the CLI never writes to. Every expected
 // value below is the literal 2.2.1 output for its input — do NOT regenerate
 // them from a newer slugify without also confirming the CLI moved in lockstep.
-// All fixtures use paths that exist on no machine, so `realpathSync` falls
-// back to the raw path and the mapping stays deterministic across OSes.
-const cases: Array<[cwd: string, slug: string]> = [
+// These literals represent the spelling after path resolution or raw-path fallback.
+const cases = [
   // Fixtures already asserted in commandcode.test.ts.
-  ["/Users/test-fixture-xyz/work/poracode", "users-test-fixture-xyz-work-poracode"],
-  [
-    "/Users/test-fixture-xyz/.poracode/worktrees/lc-bbea/lc-golden-pixel-8f39b4b5",
-    "users-test-fixture-xyz-poracode-worktrees-lc-bbea-lc-golden-pixel-8f39b4b5",
-  ],
-  ["/private/var/T/cc-dbg-ca.ppww", "private-var-t-cc-dbg-ca-ppww"],
-  ["C:\\Users\\demo\\AppData\\Local\\CommandCode", "c-users-demo-app-data-local-command-code"],
+  {
+    name: "a macOS user project",
+    cwd: "/Users/test-fixture-xyz/work/poracode",
+    expected: "users-test-fixture-xyz-work-poracode",
+  },
+  {
+    name: "a managed worktree path",
+    cwd: "/Users/test-fixture-xyz/.poracode/worktrees/lc-bbea/lc-golden-pixel-8f39b4b5",
+    expected: "users-test-fixture-xyz-poracode-worktrees-lc-bbea-lc-golden-pixel-8f39b4b5",
+  },
+  {
+    name: "a resolved macOS temporary directory",
+    cwd: "/private/var/T/cc-dbg-ca.ppww",
+    expected: "private-var-t-cc-dbg-ca-ppww",
+  },
+  {
+    name: "a Windows Command Code profile",
+    cwd: "C:\\Users\\demo\\AppData\\Local\\CommandCode",
+    expected: "c-users-demo-app-data-local-command-code",
+  },
   // Doc-comment examples in sessionFiles.ts.
-  ["C:\\Users\\me\\AppData\\Local\\cc", "c-users-me-app-data-local-cc"],
+  {
+    name: "a Windows app-data directory",
+    cwd: "C:\\Users\\me\\AppData\\Local\\cc",
+    expected: "c-users-me-app-data-local-cc",
+  },
   // Windows drive paths (backslashes, spaces, trailing separators, case).
-  ["C:\\Users\\John Doe\\My Projects\\Poracode", "c-users-john-doe-my-projects-poracode"],
-  [
-    "E:\\work\\lightcode\\.poracode\\worktrees\\lc-test-slug-probe-xyz",
-    "e-work-lightcode-poracode-worktrees-lc-test-slug-probe-xyz",
-  ],
-  ["D:\\a\\b\\c\\", "d-a-b-c"],
-  ["C:\\Users\\demo\\AppData\\", "c-users-demo-app-data"],
-  ["c:\\users\\demo\\lowercase-drive", "c-users-demo-lowercase-drive"],
-  ["c:/users/demo/forward-slash-windows", "c-users-demo-forward-slash-windows"],
-  ["C:\\PROGRA~1\\APP", "c-progra-1-app"],
-  ["C:\\Users\\demo\\MyHTMLParser", "c-users-demo-my-html-parser"],
-  ["C:\\USERS\\DEMO\\APP", "c-users-demo-app"],
-  ["C:\\a1\\b2\\c3", "c-a1-b2-c3"],
-  ["C:\\Users\\démö\\Projéct", "c-users-demoe-project"],
+  {
+    name: "a Windows drive path with spaces",
+    cwd: "C:\\Users\\John Doe\\My Projects\\Poracode",
+    expected: "c-users-john-doe-my-projects-poracode",
+  },
+  {
+    name: "a Windows managed worktree",
+    cwd: "E:\\work\\lightcode\\.poracode\\worktrees\\lc-test-slug-probe-xyz",
+    expected: "e-work-lightcode-poracode-worktrees-lc-test-slug-probe-xyz",
+  },
+  { name: "a trailing Windows separator", cwd: "D:\\a\\b\\c\\", expected: "d-a-b-c" },
+  {
+    name: "a trailing AppData separator",
+    cwd: "C:\\Users\\demo\\AppData\\",
+    expected: "c-users-demo-app-data",
+  },
+  {
+    name: "a lowercase Windows drive",
+    cwd: "c:\\users\\demo\\lowercase-drive",
+    expected: "c-users-demo-lowercase-drive",
+  },
+  {
+    name: "a drive path with forward slashes",
+    cwd: "c:/users/demo/forward-slash-windows",
+    expected: "c-users-demo-forward-slash-windows",
+  },
+  { name: "a short DOS path component", cwd: "C:\\PROGRA~1\\APP", expected: "c-progra-1-app" },
+  {
+    name: "a Windows camel-cased component",
+    cwd: "C:\\Users\\demo\\MyHTMLParser",
+    expected: "c-users-demo-my-html-parser",
+  },
+  { name: "an uppercase Windows path", cwd: "C:\\USERS\\DEMO\\APP", expected: "c-users-demo-app" },
+  { name: "digits in a Windows path", cwd: "C:\\a1\\b2\\c3", expected: "c-a1-b2-c3" },
+  {
+    name: "accents in a Windows path",
+    cwd: "C:\\Users\\démö\\Projéct",
+    expected: "c-users-demoe-project",
+  },
   // UNC paths.
-  ["\\\\SERVER\\share\\project", "server-share-project"],
-  ["\\\\wsl$\\Ubuntu\\home\\user\\proj", "wsl-ubuntu-home-user-proj"],
-  ["//server/share/dir", "server-share-dir"],
+  {
+    name: "a Windows share path",
+    cwd: "\\\\SERVER\\share\\project",
+    expected: "server-share-project",
+  },
+  {
+    name: "a WSL share path",
+    cwd: "\\\\wsl$\\Ubuntu\\home\\user\\proj",
+    expected: "wsl-ubuntu-home-user-proj",
+  },
+  { name: "a forward-slash share path", cwd: "//server/share/dir", expected: "server-share-dir" },
   // WSL /mnt paths.
-  ["/mnt/c/Users/demo/project", "mnt-c-users-demo-project"],
-  ["/mnt/d/work/light code", "mnt-d-work-light-code"],
+  {
+    name: "a mounted WSL drive",
+    cwd: "/mnt/c/Users/demo/project",
+    expected: "mnt-c-users-demo-project",
+  },
+  {
+    name: "spaces in a WSL path",
+    cwd: "/mnt/d/work/light code",
+    expected: "mnt-d-work-light-code",
+  },
   // Dots, underscores, hyphens, consecutive/trailing separators.
-  ["/Users/test-fixture-xyz/a.b/c__d/e--f", "users-test-fixture-xyz-a-b-c-d-e-f"],
-  ["/Users/test-fixture-xyz/foo/.../bar", "users-test-fixture-xyz-foo-bar"],
-  ["/Users/test-fixture-xyz/x/y.tar.gz", "users-test-fixture-xyz-x-y-tar-gz"],
-  ["/Users/test-fixture-xyz/.config/.commandcode", "users-test-fixture-xyz-config-commandcode"],
-  ["/Users/test-fixture-xyz/a//b///c", "users-test-fixture-xyz-a-b-c"],
-  ["C:\\Users\\\\demo", "c-users-demo"],
-  ["/Users/test-fixture-xyz/a/b/", "users-test-fixture-xyz-a-b"],
-  ["my_app.v2-fix", "my-app-v2-fix"],
-  ["--demo--", "demo"],
-  ["My Project", "my-project"],
-  ["Hello, World! (v2)", "hello-world-v2"],
+  {
+    name: "dots, underscores and hyphens",
+    cwd: "/Users/test-fixture-xyz/a.b/c__d/e--f",
+    expected: "users-test-fixture-xyz-a-b-c-d-e-f",
+  },
+  {
+    name: "a dotted path component",
+    cwd: "/Users/test-fixture-xyz/foo/.../bar",
+    expected: "users-test-fixture-xyz-foo-bar",
+  },
+  {
+    name: "a double filename extension",
+    cwd: "/Users/test-fixture-xyz/x/y.tar.gz",
+    expected: "users-test-fixture-xyz-x-y-tar-gz",
+  },
+  {
+    name: "dot-prefixed directories",
+    cwd: "/Users/test-fixture-xyz/.config/.commandcode",
+    expected: "users-test-fixture-xyz-config-commandcode",
+  },
+  {
+    name: "repeated POSIX separators",
+    cwd: "/Users/test-fixture-xyz/a//b///c",
+    expected: "users-test-fixture-xyz-a-b-c",
+  },
+  { name: "repeated Windows separators", cwd: "C:\\Users\\\\demo", expected: "c-users-demo" },
+  {
+    name: "a trailing POSIX separator",
+    cwd: "/Users/test-fixture-xyz/a/b/",
+    expected: "users-test-fixture-xyz-a-b",
+  },
+  { name: "a relative versioned filename", cwd: "my_app.v2-fix", expected: "my-app-v2-fix" },
+  { name: "leading and trailing hyphens", cwd: "--demo--", expected: "demo" },
+  { name: "a relative path with spaces", cwd: "My Project", expected: "my-project" },
+  { name: "punctuation in a relative path", cwd: "Hello, World! (v2)", expected: "hello-world-v2" },
   // Uppercase, decamelize, digits.
-  ["/Users/TEST-FIXTURE-XYZ/UPPER/Proj", "users-test-fixture-xyz-upper-proj"],
-  ["/Users/test-fixture-xyz/APIResponse/v2", "users-test-fixture-xyz-api-response-v2"],
-  ["/Users/test-fixture-xyz/proj123/v2", "users-test-fixture-xyz-proj123-v2"],
+  {
+    name: "an uppercase POSIX path",
+    cwd: "/Users/TEST-FIXTURE-XYZ/UPPER/Proj",
+    expected: "users-test-fixture-xyz-upper-proj",
+  },
+  {
+    name: "a camel-cased POSIX component",
+    cwd: "/Users/test-fixture-xyz/APIResponse/v2",
+    expected: "users-test-fixture-xyz-api-response-v2",
+  },
+  {
+    name: "digits in a POSIX path",
+    cwd: "/Users/test-fixture-xyz/proj123/v2",
+    expected: "users-test-fixture-xyz-proj123-v2",
+  },
   // Unicode: Cyrillic, CJK (dropped), accented Latin, German, macrons, emoji.
-  ["/Users/test-fixture-xyz/пользователь/проект", "users-test-fixture-xyz-polzovatel-proekt"],
-  ["/Users/test-fixture-xyz/用户/项目", "users-test-fixture-xyz"],
-  ["/Users/test-fixture-xyz/café/naïve", "users-test-fixture-xyz-cafe-naive"],
-  ["/Users/test-fixture-xyz/Müller/straße", "users-test-fixture-xyz-mueller-strasse"],
-  ["/Users/test-fixture-xyz/ōsaka/tōkyō", "users-test-fixture-xyz-osaka-tokyo"],
-  ["/Users/test-fixture-xyz/🎉party/🚀rocket", "users-test-fixture-xyz-party-rocket"],
+  {
+    name: "Cyrillic path components",
+    cwd: "/Users/test-fixture-xyz/пользователь/проект",
+    expected: "users-test-fixture-xyz-polzovatel-proekt",
+  },
+  {
+    name: "CJK path components",
+    cwd: "/Users/test-fixture-xyz/用户/项目",
+    expected: "users-test-fixture-xyz",
+  },
+  {
+    name: "accents in a POSIX path",
+    cwd: "/Users/test-fixture-xyz/café/naïve",
+    expected: "users-test-fixture-xyz-cafe-naive",
+  },
+  {
+    name: "German umlauts and sharp S",
+    cwd: "/Users/test-fixture-xyz/Müller/straße",
+    expected: "users-test-fixture-xyz-mueller-strasse",
+  },
+  {
+    name: "Japanese names with macrons",
+    cwd: "/Users/test-fixture-xyz/ōsaka/tōkyō",
+    expected: "users-test-fixture-xyz-osaka-tokyo",
+  },
+  {
+    name: "emoji in directory names",
+    cwd: "/Users/test-fixture-xyz/🎉party/🚀rocket",
+    expected: "users-test-fixture-xyz-party-rocket",
+  },
   // Version-sensitive transliterations: slugify 3.0.0 (transliterate 2.x)
   // renders these differently (Œ→OE, Ə→a, 𝓀→k, 𝕆→O, ⓒ/ⓓ shift). Pinned to the
   // 2.2.1 bytes the v1.4.1 CLI writes; see the slug-diff probe under .tmp/.
-  ["/Users/test-fixture-xyz/Œuvre/æther", "users-test-fixture-xyz-uvre-aether"],
-  ["/Users/test-fixture-xyz/Əli/ǝsgər", "users-test-fixture-xyz-li-sg-r"],
-  ["/Users/test-fixture-xyz/𝓀test", "users-test-fixture-xyz-htest"],
-  ["/Users/test-fixture-xyz/𝕆test", "users-test-fixture-xyz-ntest"],
-  ["/Users/test-fixture-xyz/ⓒdir/ⓓdir", "users-test-fixture-xyz-b-dir-c-dir"],
+  {
+    name: "Latin ligatures in a path",
+    cwd: "/Users/test-fixture-xyz/Œuvre/æther",
+    expected: "users-test-fixture-xyz-uvre-aether",
+  },
+  {
+    name: "schwa characters in a path",
+    cwd: "/Users/test-fixture-xyz/Əli/ǝsgər",
+    expected: "users-test-fixture-xyz-li-sg-r",
+  },
+  {
+    name: "a script character in a path",
+    cwd: "/Users/test-fixture-xyz/𝓀test",
+    expected: "users-test-fixture-xyz-htest",
+  },
+  {
+    name: "a double-struck character",
+    cwd: "/Users/test-fixture-xyz/𝕆test",
+    expected: "users-test-fixture-xyz-ntest",
+  },
+  {
+    name: "circled letters in a path",
+    cwd: "/Users/test-fixture-xyz/ⓒdir/ⓓdir",
+    expected: "users-test-fixture-xyz-b-dir-c-dir",
+  },
   // Apostrophes: 2.2.1 folds straight quotes into contractions but treats the
   // curly U+2019 as a separator; 3.0.0 folds both.
-  ["/Users/test-fixture-xyz/o’brien/don’t", "users-test-fixture-xyz-o-brien-don-t"],
-  ["it's a test", "its-a-test"],
-  ["don’t stop", "don-t-stop"],
+  {
+    name: "curly apostrophes in a POSIX path",
+    cwd: "/Users/test-fixture-xyz/o’brien/don’t",
+    expected: "users-test-fixture-xyz-o-brien-don-t",
+  },
+  { name: "a straight apostrophe", cwd: "it's a test", expected: "its-a-test" },
+  { name: "a curly apostrophe", cwd: "don’t stop", expected: "don-t-stop" },
   // Punctuation, dashes, ampersands.
-  ["/Users/test-fixture-xyz/R&D/A & B", "users-test-fixture-xyz-r-and-d-a-and-b"],
-  ["/Users/test-fixture-xyz/My Project (v2)/dir [1]", "users-test-fixture-xyz-my-project-v2-dir-1"],
-  ["/Users/test-fixture-xyz/a–b/c—d", "users-test-fixture-xyz-a-b-c-d"],
+  {
+    name: "ampersands in path components",
+    cwd: "/Users/test-fixture-xyz/R&D/A & B",
+    expected: "users-test-fixture-xyz-r-and-d-a-and-b",
+  },
+  {
+    name: "brackets and parentheses in a path",
+    cwd: "/Users/test-fixture-xyz/My Project (v2)/dir [1]",
+    expected: "users-test-fixture-xyz-my-project-v2-dir-1",
+  },
+  {
+    name: "en and em dashes in a path",
+    cwd: "/Users/test-fixture-xyz/a–b/c—d",
+    expected: "users-test-fixture-xyz-a-b-c-d",
+  },
   // Very long paths.
-  [`/${"x".repeat(200)}`, "x".repeat(200)],
-  [
-    `/Users/test-fixture-xyz/deep/${"a/".repeat(30)}leaf`,
-    `users-test-fixture-xyz-deep-${"a-".repeat(30)}leaf`,
-  ],
-  [`C:\\${"LongFolderName\\".repeat(10)}`, `c-${"long-folder-name-".repeat(10).slice(0, -1)}`],
+  { name: "a long path component", cwd: `/${"x".repeat(200)}`, expected: "x".repeat(200) },
+  {
+    name: "a deep POSIX path",
+    cwd: `/Users/test-fixture-xyz/deep/${"a/".repeat(30)}leaf`,
+    expected: `users-test-fixture-xyz-deep-${"a-".repeat(30)}leaf`,
+  },
+  {
+    name: "a long Windows path",
+    cwd: `C:\\${"LongFolderName\\".repeat(10)}`,
+    expected: `c-${"long-folder-name-".repeat(10).slice(0, -1)}`,
+  },
   // Empty cwd falls back to "root" for sessions but stays empty for MCP.
-  ["", "root"],
+  { name: "an empty path for a session key", cwd: "", expected: "root" },
 ];
 
-describe("sanitizeCommandCodeCwd slug compatibility (2.2.1 contract)", () => {
-  for (const [cwd, expected] of cases) {
-    it(`maps ${cwd || "(empty)"} to ${expected}`, () => {
-      expect(sanitizeCommandCodeCwd(cwd)).toBe(expected);
-    });
-  }
+describe("commandCodeCwdKey", () => {
+  it.each(cases)("$name", ({ cwd, expected }) => {
+    expect(commandCodeCwdKey(cwd, "session")).toBe(expected);
+  });
 
-  it("keeps the MCP empty-slug fallback distinct from the session fallback", () => {
-    expect(sanitizeCommandCodeMcpCwd("")).toBe("");
+  it("an empty path for an MCP key", () => {
+    expect(commandCodeCwdKey("", "mcp")).toBe("");
   });
 });

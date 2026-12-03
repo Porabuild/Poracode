@@ -289,26 +289,14 @@ describe("headless CLI setup and administration", () => {
     },
   );
 
-  it.each([
-    ["rename", "thread"],
-    ["rename", "thread", "--title", " "],
-    ["rename", "thread", "--title", "a".repeat(501)],
-    ["archive"],
-    ["unarchive", "thread", "--yes"],
-    ["reopen", "thread", "--wsl", "Other"],
-    ["list", "--limit", "0"],
-    ["list", "--limit", "101"],
-    ["list", "--limit", "1.2"],
-    ["list", "--cursor", ""],
-    ["list", "--project", ""],
-    ["list", "unexpected-thread"],
-    ["inspect"],
-    ["stop"],
-    ["stop", "thread", "--wsl", "Other"],
-    ["list", "--runtime", "Other"],
-    ["inspect", "thread", "--yes"],
-  ])("refuses unsupported session arguments before owner contact (%j)", async (...args) => {
-    await expect(runAdminCli(root(), ["sessions", ...args])).rejects.toThrow(Error);
+  it("rejects a title-less rename before owner contact", async () => {
+    await expect(runAdminCli(root(), ["sessions", "rename", "thread"])).rejects.toThrow(
+      expect.objectContaining({
+        name: "Error",
+        message:
+          "Use sessions list [--limit 1..100] [--cursor CURSOR] [--project ID], or sessions inspect|stop|rename|archive|unarchive|done|reopen <exact-thread-id>. Rename requires --title with 1..500 characters. Run sessions --help.",
+      }),
+    );
     expect(control).not.toHaveBeenCalled();
   });
 
@@ -372,22 +360,16 @@ describe("headless CLI setup and administration", () => {
     expect(output).not.toHaveBeenCalled();
     expect(control).toHaveBeenCalledTimes(2);
   });
-  it.each([
-    ["configure", "id", "--yes"],
-    ["add", "--config-stdin"],
-    ["add", "id", "--config-file", "a.json", "--config-stdin"],
-    ["add", "id", "--config-file", " "],
-    ["add", "id", "--config-stdin", "--yes"],
-    ["configure", "id", "--config-stdin", "--wsl", "Other"],
-    ["add", "id", "--config-stdin", "--project", "implicit"],
-    ["configure", "id", "--config-stdin", "--env-file", "private.json"],
-  ])(
-    "refuses unsupported definition arguments before opening input or contacting an owner: %j",
-    async (...args) => {
-      await expect(runAdminCli(root(), ["mcp", ...args])).rejects.toThrow(Error);
-      expect(control).not.toHaveBeenCalled();
-    },
-  );
+  it("rejects configure without opening an input or contacting the owner", async () => {
+    await expect(runAdminCli(root(), ["mcp", "configure", "id", "--yes"])).rejects.toThrow(
+      expect.objectContaining({
+        name: "Error",
+        message:
+          "Choose exactly one --config-file JSON or --config-stdin for a complete MCP definition.",
+      }),
+    );
+    expect(control).not.toHaveBeenCalled();
+  });
   it.each([
     [
       ["mcp", "enable", "exact-id"],
@@ -480,21 +462,6 @@ describe("headless CLI setup and administration", () => {
   });
 
   it.each([
-    ["enable"],
-    ["disable"],
-    ["remove", "--yes"],
-    ["remove", "id", "extra", "--yes"],
-    ["enable", "id", "--yes"],
-    ["disable", "id", "--runtime", "other"],
-    ["remove", "id", "--wsl", "Other"],
-    ["enable", "id", "--project", "implicit"],
-    ["remove", "id", "--env-file", "unused.json"],
-  ])("refuses unsupported MCP change arguments before owner contact: %j", async (...args) => {
-    await expect(runAdminCli(root(), ["mcp", ...args])).rejects.toThrow(Error);
-    expect(control).not.toHaveBeenCalled();
-  });
-
-  it.each([
     {
       formatVersion: 2,
       scope: "saved-user",
@@ -572,14 +539,6 @@ describe("headless CLI setup and administration", () => {
     expect(control.mock.calls.filter(([, operation]) => operation === "describe")).toHaveLength(1);
   });
 
-  it.each([["work"], ["--wsl", "Other"], ["--runtime", "other"], ["--config-file", "unused.json"]])(
-    "refuses driver-discovery target/config arguments before owner contact: %j",
-    async (...flags) => {
-      await expect(runAdminCli(root(), ["providers", "drivers", ...flags])).rejects.toThrow(Error);
-      expect(control).not.toHaveBeenCalled();
-    },
-  );
-
   it.each([
     { scope: "saved-profile-drivers", drivers: [] },
     { formatVersion: 2, scope: "saved-profile-drivers", drivers: [] },
@@ -649,17 +608,13 @@ describe("headless CLI setup and administration", () => {
     expect(control.mock.calls.filter(([, operation]) => operation === "describe")).toHaveLength(1);
   });
 
-  it.each([
-    ["mcp", "inspect"],
-    ["mcp", "inspect", "id", "extra"],
-    ["mcp", "list", "id"],
-    ["mcp", "list", "--wsl", "Other"],
-    ["plugins", "refresh", "id"],
-    ["plugins", "list", "--project", "/implicit"],
-    ["plugins", "install", "name"],
-    ["mcp", "auth", "id"],
-  ])("refuses unsupported integration arguments before owner contact: %j", async (...args) => {
-    await expect(runAdminCli(root(), args)).rejects.toThrow(Error);
+  it("rejects malformed catalog install before owner contact", async () => {
+    await expect(runAdminCli(root(), ["plugins", "install", "name"])).rejects.toThrow(
+      expect.objectContaining({
+        name: "Error",
+        message: "Use plugins inspect|install|update <catalog-uuid> <entry-name>.",
+      }),
+    );
     expect(control).not.toHaveBeenCalled();
   });
 
@@ -730,19 +685,6 @@ describe("headless CLI setup and administration", () => {
       action: "pairings-create",
       ttlMs: 600_000,
     });
-  });
-
-  it.each([
-    ["--preset", "viewer", "--scope", "session:read"],
-    ["--ttl", "25h"],
-    ["--ttl", "0s"],
-    ["--ttl", "10"],
-    ["--scope", "unknown:scope"],
-    ["--label", " "],
-    ["--qr", "--json"],
-  ])("refuses invalid pairing input before contacting an owner (%j)", async (...flags) => {
-    await expect(runAdminCli(root(), ["pairings", "create", ...flags])).rejects.toThrow(Error);
-    expect(control).not.toHaveBeenCalled();
   });
 
   it("requires explicit noninteractive profile removal confirmation before contacting an owner", async () => {

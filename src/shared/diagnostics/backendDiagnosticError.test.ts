@@ -76,29 +76,44 @@ describe("backend diagnostic propagation", () => {
 
   it.each([
     {
-      formatVersion: 1,
-      cause: { "poracode.cause_reason": "unknown" },
-      frames: [],
-      message: "private message",
+      name: "an extra message field",
+      diagnostic: {
+        formatVersion: 1,
+        cause: { "poracode.cause_reason": "unknown" },
+        frames: [],
+        message: "private message",
+      },
     },
-    { formatVersion: 2, cause: {}, frames: [] },
-    { formatVersion: 1, cause: { "poracode.cause_reason": "secret" }, frames: [] },
+    { name: "an unknown format version", diagnostic: { formatVersion: 2, cause: {}, frames: [] } },
     {
-      formatVersion: 1,
-      cause: { "poracode.cause_reason": "unknown", stderr: "secret" },
-      frames: [],
-    },
-    {
-      formatVersion: 1,
-      cause: { "poracode.cause_reason": "unknown" },
-      frames: [{ bundle: "/private/path", line: 1, column: 1 }],
+      name: "an unrecognized cause reason",
+      diagnostic: { formatVersion: 1, cause: { "poracode.cause_reason": "secret" }, frames: [] },
     },
     {
-      formatVersion: 1,
-      cause: { "poracode.cause_reason": "unknown" },
-      frames: [{ bundle: "backendHost.cjs", line: Infinity, column: 1 }],
+      name: "an extra stderr field",
+      diagnostic: {
+        formatVersion: 1,
+        cause: { "poracode.cause_reason": "unknown", stderr: "secret" },
+        frames: [],
+      },
     },
-  ])("rejects future or unsafe details", (diagnostic) => {
+    {
+      name: "an absolute bundle path",
+      diagnostic: {
+        formatVersion: 1,
+        cause: { "poracode.cause_reason": "unknown" },
+        frames: [{ bundle: "/private/path", line: 1, column: 1 }],
+      },
+    },
+    {
+      name: "a nonfinite frame line",
+      diagnostic: {
+        formatVersion: 1,
+        cause: { "poracode.cause_reason": "unknown" },
+        frames: [{ bundle: "backendHost.cjs", line: Infinity, column: 1 }],
+      },
+    },
+  ])("rejects $name in backend diagnostic details", ({ diagnostic }) => {
     expect(
       isBackendHostOutboundMessage({
         version: BACKEND_HOST_PROTOCOL_VERSION,

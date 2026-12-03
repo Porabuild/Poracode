@@ -120,7 +120,7 @@ describe("DeepSeek Harness ACP compatibility", () => {
         ],
       },
     });
-    const events = listener.onRuntimeEvent.mock.calls.map(([event]) => event);
+    const events = listener.onRuntimeEvent.calls.map(([event]) => event);
     expect(events).toContainEqual(
       expect.objectContaining({
         type: "item.started",
@@ -385,7 +385,7 @@ describe("DeepSeek Harness ACP compatibility", () => {
         ],
       };
       const pending = session.handlePermissionRequest(request);
-      const opened = listener.onRuntimeEvent.mock.calls.flatMap(([event]) => {
+      const opened = listener.onRuntimeEvent.calls.flatMap(([event]) => {
         const value = event as { type?: string; requestId?: string };
         return value.type === "request.opened" && value.requestId ? [value.requestId] : [];
       });

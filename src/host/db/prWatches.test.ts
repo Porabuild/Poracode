@@ -2,9 +2,15 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { PrWatch } from "@/shared/contracts";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { ForgeReviewScope, PrWatch } from "@/shared/contracts";
+import type { PrWatchStore } from "@/host/prWatch/PrWatchService";
+import { memoryStore } from "@/host/prWatch/prWatchStore.testFixtures";
 import { closeDatabase, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject } from "./projectsThreads";
 import { dbDeletePrWatch, dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
 
@@ -41,49 +47,157 @@ function watch(overrides: Partial<PrWatch> = {}): PrWatch {
   };
 }
 
-describe.skipIf(!sqliteAvailable)("prWatches (real sqlite round-trip)", () => {
-  let dir: string;
+const reviewScopeFixture: ForgeReviewScope = {
+  version: 1,
+  forge: "gitlab",
+  host: "https://gitlab.example.com",
+  repository: "team/subgroup/app",
+  account: {
+    forge: "gitlab",
+    host: "https://gitlab.example.com",
+    login: "alice",
+  },
+};
 
-  beforeEach(() => {
-    if (nativeBindingEnv) {
-      process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    }
-    dir = mkdtempSync(join(tmpdir(), "poracode-pr-watch-"));
-    initDatabase(join(dir, "state.sqlite"));
-    dbUpsertProject(
-      {
-        id: "project-1",
-        name: "Poracode",
-        location: { kind: "posix", path: "/repo" },
-        createdAt: "2026-07-25T00:00:00.000Z",
-      },
-      0,
-    );
-  });
+describe.each(["real sqlite", "memory"] as const)("prWatches (%s round-trip)", (backend) => {
+  const sqlite = backend === "real sqlite";
+  describe.skipIf(sqlite && !sqliteAvailable)("watch round trip", () => {
+    let dir: string;
+    let template: ClosedDatabaseTemplate;
+    let store: Pick<PrWatchStore, "list" | "get" | "upsert" | "delete">;
 
-  afterEach(() => {
-    closeDatabase();
-    rmSync(dir, { recursive: true, force: true });
-    delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-  });
+    beforeAll(() => {
+      if (!sqlite) return;
+      template = createClosedDatabaseTemplate(nativeBindingEnv);
+      return () => template.cleanup();
+    });
 
-  it("persists, updates, lists, and deletes a PR watch", () => {
-    dbUpsertPrWatch(watch());
-    expect(dbGetPrWatch("project-1", 42)).toEqual(watch());
+    beforeEach(() => {
+      if (!sqlite) {
+        store = memoryStore();
+        return;
+      }
+      if (nativeBindingEnv) {
+        process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+      }
+      dir = mkdtempSync(join(tmpdir(), "poracode-pr-watch-"));
+      initDatabase(template.copyInto(dir));
+      dbUpsertProject(
+        {
+          id: "project-1",
+          name: "Poracode",
+          location: { kind: "posix", path: "/repo" },
+          createdAt: "2026-07-25T00:00:00.000Z",
+        },
+        0,
+      );
+      store = {
+        list: dbGetPrWatches,
+        get: dbGetPrWatch,
+        upsert: dbUpsertPrWatch,
+        delete: dbDeletePrWatch,
+      };
+    });
 
-    dbUpsertPrWatch(watch({ autoMerge: true }));
-    expect(dbGetPrWatches()).toEqual([watch({ autoMerge: true })]);
+    afterEach(() => {
+      if (!sqlite) return;
+      closeDatabase();
+      rmSync(dir, { recursive: true, force: true });
+      delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    });
 
-    dbDeletePrWatch("project-1", 42);
-    expect(dbGetPrWatch("project-1", 42)).toBeNull();
-  });
+    it("a new watch", () => {
+      const item = watch();
+      store.upsert(item);
+      expect(store.get(item.projectId, item.prNumber)).toEqual(item);
+    });
 
-  it("round-trips a blocked reason", () => {
-    dbUpsertPrWatch(watch({ blockedReason: "worktree-unavailable" }));
-    expect(dbGetPrWatch("project-1", 42)?.blockedReason).toBe("worktree-unavailable");
+    it("an existing watch with auto-merge enabled", () => {
+      const item = watch({ prNumber: 43, autoMerge: true });
+      store.upsert({ ...item, autoMerge: false });
+      store.upsert(item);
+      expect(store.list()).toEqual([item]);
+    });
 
-    dbUpsertPrWatch(watch({ blockedReason: null }));
-    expect(dbGetPrWatch("project-1", 42)?.blockedReason).toBeNull();
+    it("a deleted watch", () => {
+      const item = watch({ prNumber: 44, autoMerge: true });
+      store.upsert(item);
+      store.delete(item.projectId, item.prNumber);
+      expect(store.get(item.projectId, item.prNumber)).toBeNull();
+    });
+
+    it("a watch with a blocked reason", () => {
+      const item = watch({ prNumber: 45, blockedReason: "worktree-unavailable" });
+      store.upsert(item);
+      expect(store.get(item.projectId, item.prNumber)).toEqual(item);
+    });
+
+    it("a watch with a cleared blocked reason", () => {
+      const item = watch({ prNumber: 46, blockedReason: null });
+      store.upsert({ ...item, blockedReason: "worktree-unavailable" });
+      store.upsert(item);
+      expect(store.get(item.projectId, item.prNumber)).toEqual(item);
+    });
+
+    it("a watch with every persisted field", () => {
+      const item: PrWatch = {
+        ...watch({ prNumber: 47 }),
+        worktreePath: "/repo/.worktrees/pr-47",
+        lastCommentCursor: "comment-cursor-47",
+        lastReviewCommentCursor: "review-comment-cursor-47",
+        lastReviewCursor: "review-cursor-47",
+        lastCheckKey: "check-key-47",
+        activeThreadId: "thread-47",
+        lastError: "last-error-47",
+        blockedReason: "worktree-unavailable",
+        reviewScope: reviewScopeFixture,
+      };
+      store.upsert(item);
+      expect(store.get(item.projectId, item.prNumber)).toEqual(item);
+    });
+
+    it("a disabled watch without optional fields", () => {
+      const item: PrWatch = {
+        projectId: "project-1",
+        prNumber: 48,
+        headBranch: "feature/pr-watch",
+        watchEnabled: false,
+        autoMerge: false,
+        lastCommentCursor: null,
+        lastReviewCommentCursor: null,
+        lastReviewCursor: null,
+        lastCheckKey: null,
+        activeThreadId: null,
+        lastError: null,
+        blockedReason: null,
+      };
+      store.upsert(item);
+      expect(store.get(item.projectId, item.prNumber)).toStrictEqual(item);
+    });
+
+    it("a watch that keeps its review scope when a save omits it", () => {
+      const seeded = watch({ prNumber: 49, reviewScope: reviewScopeFixture });
+      store.upsert(seeded);
+      const updated = watch({ prNumber: 49, autoMerge: true });
+      store.upsert(updated);
+      expect(store.get(updated.projectId, updated.prNumber)).toEqual({
+        ...updated,
+        reviewScope: reviewScopeFixture,
+      });
+    });
+
+    it("a watch that replaces its review scope when a save provides one", () => {
+      store.upsert(watch({ prNumber: 50, reviewScope: reviewScopeFixture }));
+      const updated = watch({
+        prNumber: 50,
+        reviewScope: {
+          ...reviewScopeFixture,
+          account: { ...reviewScopeFixture.account, login: "bob" },
+        },
+      });
+      store.upsert(updated);
+      expect(store.get(updated.projectId, updated.prNumber)).toEqual(updated);
+    });
   });
 });
 

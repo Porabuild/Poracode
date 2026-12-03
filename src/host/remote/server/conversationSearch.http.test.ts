@@ -1,8 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initDatabase, closeDatabase } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { dbReplaceThreadRuntimeItems } from "@/host/db/runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
@@ -18,10 +22,15 @@ describe.skipIf(!sqliteAvailable)("conversation search HTTP boundary", () => {
   let server: RemoteAccessServer;
   let info: RemoteAccessServerInfo;
   let token: string;
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-search-http-"));
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(template.copyInto(directory), { schemaMode: "validate" });
     dbUpsertProject(
       {
         id: "project-1",

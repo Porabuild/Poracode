@@ -9,33 +9,49 @@ import {
 } from "./worktree";
 
 describe("worktree helpers", () => {
-  it("sanitizes branch names into stable directory segments", () => {
+  it("sanitizeWorktreeBranchName maps origin/feature/test to feature-test", () => {
     expect(sanitizeWorktreeBranchName("origin/feature/test")).toBe("feature-test");
+  });
+
+  it("sanitizeWorktreeBranchName maps feat: windows + wsl to feat-windows-wsl", () => {
     expect(sanitizeWorktreeBranchName("feat: windows + wsl")).toBe("feat-windows-wsl");
   });
 
-  it("falls back to a default branch segment when input becomes empty", () => {
-    expect(sanitizeWorktreeBranchName("////")).toBe("worktree");
+  describe("sanitizeWorktreeBranchName", () => {
+    // falls back to a default branch segment when input becomes empty.
+    it("a branch name of slashes", () => {
+      expect(sanitizeWorktreeBranchName("////")).toBe("worktree");
+    });
   });
 
-  it("sanitizes arbitrary path segments", () => {
+  it("sanitizeWorktreePathSegment maps My Repo to My-Repo", () => {
     expect(sanitizeWorktreePathSegment("My Repo")).toBe("My-Repo");
+  });
+
+  it("sanitizeWorktreePathSegment maps ...repo///name... to repo-name", () => {
     expect(sanitizeWorktreePathSegment("...repo///name...")).toBe("repo-name");
   });
 
-  it("falls back to a default path segment when input becomes empty", () => {
-    expect(sanitizeWorktreePathSegment("   ")).toBe("project");
+  describe("sanitizeWorktreePathSegment", () => {
+    // falls back to a default path segment when input becomes empty.
+    it("a path segment of whitespace", () => {
+      expect(sanitizeWorktreePathSegment("   ")).toBe("project");
+    });
   });
 });
 
 describe("resolveRegisteredWorktree", () => {
   const worktree = { path: "/repo/wt", branch: "new-branch", commit: "abc123", isMain: false };
 
-  it("does not guess between multiple registrations on the saved branch", () => {
+  it("[worktree, duplicate], /repo/old-wt, worktree.branch, false", () => {
     const duplicate = { ...worktree, path: "/repo/another-wt" };
     expect(
       resolveRegisteredWorktree([worktree, duplicate], "/repo/old-wt", worktree.branch, false),
     ).toBeUndefined();
+  });
+
+  it("[worktree, duplicate], worktree.path, worktree.branch, false", () => {
+    const duplicate = { ...worktree, path: "/repo/another-wt" };
     expect(
       resolveRegisteredWorktree([worktree, duplicate], worktree.path, worktree.branch, false),
     ).toBe(worktree);
@@ -52,9 +68,12 @@ describe("resolveRegisteredWorktree", () => {
     ).toBe(worktree);
   });
 
-  it("normalizes Windows paths but preserves case-sensitive paths", () => {
+  it("[windows], c:\\repo\\WT\\, undefined, true", () => {
     const windows = { ...worktree, path: "C:/Repo/wt" };
     expect(resolveRegisteredWorktree([windows], "c:\\repo\\WT\\", undefined, true)).toBe(windows);
+  });
+
+  it("[worktree], /repo/WT, undefined, false", () => {
     expect(resolveRegisteredWorktree([worktree], "/repo/WT", undefined, false)).toBeUndefined();
   });
 
@@ -103,7 +122,7 @@ describe("resolveWorktreePlacement", () => {
     });
   });
 
-  it("uses the WSL base only for WSL projects", () => {
+  it("a WSL project using the configured WSL base", () => {
     const settings = {
       ...globalDefault,
       worktreeBasePath: "D:\\worktrees",
@@ -113,6 +132,14 @@ describe("resolveWorktreePlacement", () => {
       root: "/mnt/wt",
       omitRepoDir: false,
     });
+  });
+
+  it("settings, undefined, posix", () => {
+    const settings = {
+      ...globalDefault,
+      worktreeBasePath: "D:\\worktrees",
+      wslWorktreeBasePath: "/mnt/wt",
+    };
     // A native project ignores the WSL base.
     expect(resolveWorktreePlacement(settings, undefined, posix)).toEqual({
       root: "D:\\worktrees",
@@ -120,7 +147,7 @@ describe("resolveWorktreePlacement", () => {
     });
   });
 
-  it("nests under the project for project-relative global mode", () => {
+  it("settings, undefined, windows", () => {
     const settings: WorktreePlacementSettings = {
       ...globalDefault,
       worktreeStorageMode: "project-relative",
@@ -129,6 +156,13 @@ describe("resolveWorktreePlacement", () => {
       root: "C:\\src\\repo\\.poracode\\worktrees",
       omitRepoDir: true,
     });
+  });
+
+  it("a WSL project using project-relative storage", () => {
+    const settings: WorktreePlacementSettings = {
+      ...globalDefault,
+      worktreeStorageMode: "project-relative",
+    };
     expect(resolveWorktreePlacement(settings, undefined, wsl)).toEqual({
       root: "/home/me/repo/.poracode/worktrees",
       omitRepoDir: true,

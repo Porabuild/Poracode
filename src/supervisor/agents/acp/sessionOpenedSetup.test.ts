@@ -278,12 +278,7 @@ describe("configureOpenedSession — integration through openThread", () => {
           getSessionRef(): { providerSessionId: string } | undefined;
         }
       ).getSessionRef();
-    const runtimeEventTypes = () =>
-      (
-        listener.onRuntimeEvent as unknown as {
-          mock: { calls: Array<[event: { type?: string }]> };
-        }
-      ).mock.calls.map(([event]) => event?.type);
+    const runtimeEventTypes = () => listener.onRuntimeEvent.calls.map(([event]) => event?.type);
     const writtenValues = () =>
       (
         connection.setSessionConfigOption as unknown as {
@@ -746,9 +741,7 @@ describe("configureOpenedSession — integration through openThread", () => {
     expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
     expect(connection.prompt).not.toHaveBeenCalled();
     // The open inventory still publishes through the normal listener path.
-    const updates = (
-      listener.onUpdate as unknown as { mock: { calls: Array<[update: Record<string, unknown>]> } }
-    ).mock.calls.map(([update]) => update);
+    const updates = listener.onUpdate.calls.map(([update]) => update);
     expect(
       updates.some((update) =>
         JSON.stringify(update.sessionConfigOptions ?? []).includes("picker"),

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteImageRefValue } from "@/shared/remote";
 import { environmentImageRefKey } from "@/shared/remote/clientEnvironmentImages";
@@ -46,13 +47,37 @@ describe("owned gallery snapshot admission", () => {
   it("owns immutable nested records while preserving fields, ordering, UTF16 and readiness keys", () => {
     const value = fixture();
     Object.defineProperty(value.result.images[0], "alt", { value: undefined, enumerable: true });
-    const admitted = value.admit();
+    const result: ThreadGalleryCollection = {
+      images: [...value.result.images, { src: "second-image", alt: "Second" }],
+      pendingRemoteRefs: [
+        value.ref,
+        { ...value.ref, itemId: "pending-second", path: ["pending", 2] },
+      ],
+      pendingRemotePaths: ["/project/image.png", "/project/pending-second.png"],
+      readyRemoteRefs: [
+        { ...value.ref, itemId: "ready-first", path: ["ready", 1] },
+        { ...value.ref, itemId: "ready-second", path: ["ready", 2] },
+      ],
+      readyRemotePaths: ["/project/ready-first.png", "/project/ready-second.png"],
+    };
+    const admitted = admitGalleryCacheSnapshot("thread", "roots", value.revision, result);
     expect(admitted?.kind).toBe("owned");
     if (admitted?.kind !== "owned") throw new Error("Expected owned gallery");
     const owned = admitted.result;
-    expect(owned).toEqual(value.result);
-    expect(Object.keys(owned)).toEqual(Object.keys(value.result));
-    expect(Object.keys(owned.images[0]!)).toEqual(Object.keys(value.result.images[0]!));
+    expect(owned).toEqual(result);
+    expect(owned.images.map((image) => image.src)).toEqual([
+      "data:image/png;base64,eA==",
+      "second-image",
+    ]);
+    expect(owned.pendingRemoteRefs.map((ref) => ref.itemId)).toEqual(["item", "pending-second"]);
+    expect(owned.pendingRemotePaths).toEqual(["/project/image.png", "/project/pending-second.png"]);
+    expect(owned.readyRemoteRefs.map((ref) => ref.itemId)).toEqual(["ready-first", "ready-second"]);
+    expect(owned.readyRemotePaths).toEqual([
+      "/project/ready-first.png",
+      "/project/ready-second.png",
+    ]);
+    expect(Object.keys(owned)).toEqual(Object.keys(result));
+    expect(Object.keys(owned.images[0]!)).toEqual(Object.keys(result.images[0]!));
     expect(Object.keys(owned.pendingRemoteRefs[0]!)).toEqual(Object.keys(value.ref));
     expect(Object.hasOwn(owned.images[0]!, "alt")).toBe(true);
     expect(environmentImageRefKey(owned.pendingRemoteRefs[0]!)).toBe(
@@ -61,17 +86,18 @@ describe("owned gallery snapshot admission", () => {
     for (const object of [
       owned,
       owned.images,
-      owned.images[0],
       owned.pendingRemoteRefs,
-      owned.pendingRemoteRefs[0],
-      owned.pendingRemoteRefs[0]!.path,
       owned.pendingRemotePaths,
+      owned.readyRemoteRefs,
+      owned.readyRemotePaths,
+      ...owned.images,
+      ...[...owned.pendingRemoteRefs, ...owned.readyRemoteRefs].flatMap((ref) => [ref, ref.path]),
     ])
       expect(Object.isFrozen(object)).toBe(true);
-    expect(owned.images).not.toBe(value.result.images);
-    expect(owned.images[0]).not.toBe(value.result.images[0]);
+    expect(owned.images).not.toBe(result.images);
+    expect(owned.images[0]).not.toBe(result.images[0]);
     expect(owned.pendingRemoteRefs[0]).not.toBe(value.ref);
-    value.result.images[0]!.src = "Changed";
+    result.images[0]!.src = "Changed";
     (value.ref.path as Array<string | number>)[0] = "Changed";
     expect(owned.images[0]!.src).toBe("data:image/png;base64,eA==");
     expect(owned.pendingRemoteRefs[0]!.path[0]).toBe("images");

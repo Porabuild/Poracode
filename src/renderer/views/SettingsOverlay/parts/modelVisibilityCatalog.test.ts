@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 import {
@@ -10,6 +11,26 @@ import {
   modelRowCheckState,
   resolveEffectiveHiddenIdsByKey,
 } from "./modelVisibilityCatalog";
+
+// The catalog reaches `buildProviderModelItems` through the ProviderModelMenu
+// barrel, whose `export *` also evaluates the React menu component and its
+// store/UI subtree. These tests exercise only the pure `parts/` helpers, so
+// resolve the barrel to the same named runtime exports it re-exports from
+// `parts/` and skip the component graph.
+vi.mock("@/renderer/components/common/ProviderModelMenu", async () => {
+  const { buildProviderModelItems, statusToMenuProvider } = await vi.importActual<
+    typeof import("@/renderer/components/common/ProviderModelMenu/parts/buildItems")
+  >("@/renderer/components/common/ProviderModelMenu/parts/buildItems");
+  const { deriveSubProvider, distinctSubProviderLabel } = await vi.importActual<
+    typeof import("@/renderer/components/common/ProviderModelMenu/parts/deriveSubProvider")
+  >("@/renderer/components/common/ProviderModelMenu/parts/deriveSubProvider");
+  return {
+    buildProviderModelItems,
+    statusToMenuProvider,
+    deriveSubProvider,
+    distinctSubProviderLabel,
+  };
+});
 
 function makeCapabilities(overrides: Partial<AgentCapability> = {}): AgentCapability {
   return {

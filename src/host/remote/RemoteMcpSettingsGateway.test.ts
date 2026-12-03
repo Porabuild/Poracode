@@ -19,6 +19,15 @@ const secretServer: McpServer = {
   },
 };
 
+const otherServer: McpServer = {
+  id: "project-other",
+  name: "other_tool",
+  description: "",
+  enabled: true,
+  timeoutMs: 30_000,
+  transport: { type: "stdio", command: "fixture", args: [], env: {} },
+};
+
 function project(servers: McpServer[] = []): Project {
   return {
     id: "project-1",
@@ -34,6 +43,7 @@ function harness(
     global?: McpServer[];
     project?: McpServer[];
     beforeGlobalCommit?: () => Promise<void>;
+    onProjectWrite?: (replaceGlobalServers: (servers: McpServer[]) => void) => void;
   } = {},
 ) {
   let settings: SharedSettings = {
@@ -55,6 +65,9 @@ function harness(
     writeProject: (next) => {
       writes.push("project");
       storedProject = next;
+      options.onProjectWrite?.((servers) => {
+        settings = { ...settings, mcpServers: servers };
+      });
     },
     projectsChanged,
   };
@@ -112,32 +125,35 @@ describe("RemoteMcpSettingsGateway", () => {
 
   it("rejects redaction markers when creating a server with no stored secret", async () => {
     const state = harness({ global: [] });
-    await expect(
-      state.gateway.command({
-        kind: "upsert",
-        scope: { kind: "global" },
-        server: {
-          ...secretServer,
-          transport: {
-            type: "http",
-            url: "https://example.test/mcp",
-            headers: { Authorization: "«redacted»" },
-          },
+    const attempt = state.gateway.command({
+      kind: "upsert",
+      scope: { kind: "global" },
+      server: {
+        ...secretServer,
+        transport: {
+          type: "http",
+          url: "https://example.test/mcp",
+          headers: { Authorization: "«redacted»" },
         },
-      }),
-    ).rejects.toThrow("The MCP server change is invalid.");
+      },
+    });
+    await expect(attempt).rejects.toThrow("The MCP server change is invalid.");
+    await expect(attempt).rejects.toMatchObject({
+      code: "mcp_redaction_without_existing_secret",
+      status: 400,
+    });
     expect(state.settings().mcpServers).toEqual([]);
   });
 
   it("preserves duplicate-name refusal and canonical defaults through the shared definition writer", async () => {
     const state = harness();
-    await expect(
-      state.gateway.command({
-        kind: "upsert",
-        scope: { kind: "global" },
-        server: { ...secretServer, id: "another-id", name: "PRIVATE_API" },
-      }),
-    ).rejects.toThrow("The MCP server change is invalid.");
+    const duplicate = state.gateway.command({
+      kind: "upsert",
+      scope: { kind: "global" },
+      server: { ...secretServer, id: "another-id", name: "PRIVATE_API" },
+    });
+    await expect(duplicate).rejects.toThrow("The MCP server change is invalid.");
+    await expect(duplicate).rejects.toMatchObject({ code: "mcp_duplicate_name", status: 400 });
     expect(state.writes).toEqual([]);
     expect(state.settings().mcpServers).toEqual([secretServer]);
     await state.gateway.command({
@@ -189,6 +205,61 @@ describe("RemoteMcpSettingsGateway", () => {
     expect(state.writes).toEqual(["global"]);
     expect(state.project().mcpServers).toEqual([secretServer]);
     expect(state.settings().mcpServers).toEqual([]);
+    expect(state.projectsChanged).not.toHaveBeenCalled();
+  });
+
+  it("reports a source conflict after the destination commit", async () => {
+    const changed: McpServer = { ...secretServer, description: "Changed mid-move" };
+    const state = harness({
+      project: [],
+      onProjectWrite: (replaceGlobalServers) => replaceGlobalServers([changed]),
+    });
+
+    await expect(
+      state.gateway.command({
+        kind: "move",
+        source: { kind: "global" },
+        destination: { kind: "project", projectId: "project-1" },
+        serverId: secretServer.id,
+      }),
+    ).rejects.toMatchObject({ code: "mcp_move_conflict", status: 409 });
+
+    expect(state.project().mcpServers).toEqual([secretServer]);
+    expect(state.settings().mcpServers).toEqual([changed]);
+    expect(state.writes).toEqual(["project"]);
+    expect(state.projectsChanged).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a move within the same project scope", async () => {
+    const state = harness({ project: [secretServer] });
+
+    await expect(
+      state.gateway.command({
+        kind: "move",
+        source: { kind: "project", projectId: "project-1" },
+        destination: { kind: "project", projectId: "project-1" },
+        serverId: secretServer.id,
+      }),
+    ).rejects.toMatchObject({ code: "mcp_same_scope", status: 400 });
+
+    expect(state.project().mcpServers).toEqual([secretServer]);
+    expect(state.writes).toEqual([]);
+    expect(state.projectsChanged).not.toHaveBeenCalled();
+  });
+
+  it("removes one of several project servers and emits project state", async () => {
+    const state = harness({ global: [], project: [secretServer, otherServer] });
+
+    const response = await state.gateway.command({
+      kind: "remove",
+      scope: { kind: "project", projectId: "project-1" },
+      serverId: secretServer.id,
+    });
+
+    expect(response).toEqual({ servers: [] });
+    expect(state.project().mcpServers).toEqual([otherServer]);
+    expect(state.writes).toEqual(["project"]);
+    expect(state.projectsChanged).toHaveBeenCalledOnce();
   });
 
   it("returns the committed, redacted list after a global write", async () => {
@@ -207,7 +278,12 @@ describe("RemoteMcpSettingsGateway", () => {
   });
 
   it("keeps the project source if a global destination cannot commit", async () => {
-    const { gateway, project: readProject } = harness({
+    const {
+      gateway,
+      project: readProject,
+      settings: readSettings,
+      writes,
+    } = harness({
       global: [],
       project: [secretServer],
       beforeGlobalCommit: () => Promise.reject(new Error("Write refused")),
@@ -221,5 +297,7 @@ describe("RemoteMcpSettingsGateway", () => {
       }),
     ).rejects.toThrow("Write refused");
     expect(readProject().mcpServers).toEqual([secretServer]);
+    expect(readSettings().mcpServers).toEqual([]);
+    expect(writes).toEqual([]);
   });
 });

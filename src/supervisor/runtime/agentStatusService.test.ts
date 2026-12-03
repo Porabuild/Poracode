@@ -82,6 +82,7 @@ function makeAdapter(
 function makeService(
   detectInstall: AgentAdapter["detectInstall"],
   onStartupDetectionComplete?: AgentStatusServiceOptions["onStartupDetectionComplete"],
+  initialCacheVersion?: number,
 ): {
   service: AgentStatusService;
   statusCachePath: string;
@@ -89,6 +90,16 @@ function makeService(
   const dir = makeTempDir();
   const statusCachePath = join(dir, "agent-statuses.json");
   const adapter = makeAdapter("codex", "Codex", detectInstall);
+  if (initialCacheVersion !== undefined) {
+    writeFileSync(
+      statusCachePath,
+      JSON.stringify({
+        version: initialCacheVersion,
+        windows: [makeStatus()],
+        wsl: [],
+      }),
+    );
+  }
 
   return {
     service: new AgentStatusService({
@@ -337,20 +348,21 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
 
   it.each([35, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66])(
     "invalidates the previous model catalog cache generation v%i",
-    (version) => {
-      const { service, statusCachePath } = makeService(vi.fn<AgentAdapter["detectInstall"]>());
-      writeFileSync(
-        statusCachePath,
-        JSON.stringify({
-          version,
-          windows: [makeStatus()],
-          wsl: [],
-        }),
-      );
-      expect(STATUS_CACHE_VERSION).toBe(84);
+    async (version) => {
+      const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
+      const { service } = makeService(detectInstall, undefined, version);
+      await service.ready;
       expect(service.getCachedCapabilities("codex")).toBeUndefined();
     },
   );
+
+  it("accepts the current model catalog cache generation v84", async () => {
+    const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
+    const { service } = makeService(detectInstall, undefined, 84);
+    await service.ready;
+    expect(STATUS_CACHE_VERSION).toBe(84);
+    expect(service.getCachedCapabilities("codex")).toEqual(capabilities);
+  });
 
   it("keeps serving the last-known inventory while rewriting the disk cache during a full refresh", async () => {
     const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue({

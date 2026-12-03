@@ -13,6 +13,8 @@ import {
   type Project,
   type ProjectLocation,
   type RemoteThreadCommand,
+  type StartThreadPayload,
+  type StartThreadResult,
 } from "@/shared/contracts";
 import type { RemoteAccessServerOptions } from "../remoteAccessServerTypes";
 import { startPersistedThread } from "./threadCommands";
@@ -197,5 +199,51 @@ describe("host-owned launch admission with real persisted history", () => {
       status: "launching",
     });
     expect(f.call).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an unknown project before any row or supervisor call", async () => {
+    const f = fixture();
+    await expect(
+      startPersistedThread(
+        { callSupervisor: f.call },
+        { ...f.command, projectId: "missing-project" },
+        f.admit,
+      ),
+    ).rejects.toMatchObject({
+      name: "RemoteHttpError",
+      code: "project_not_found",
+      status: 404,
+    });
+    expect(dbGetThread("thread")).toBeNull();
+    expect(f.call).not.toHaveBeenCalled();
+  });
+
+  it("dispatches through the caller's launch hook only after the durable row commits", async () => {
+    const f = fixture();
+    const dispatchLaunch = vi.fn<(payload: StartThreadPayload) => Promise<StartThreadResult>>(
+      async () => {
+        expect(dbGetThread("thread")).toMatchObject({
+          id: "thread",
+          projectId: "project",
+          status: "launching",
+        });
+        return { threadId: "thread" };
+      },
+    );
+    await startPersistedThread({ callSupervisor: f.call }, f.command, f.admit, dispatchLaunch);
+    expect(dispatchLaunch).toHaveBeenCalledExactlyOnceWith({
+      threadId: "thread",
+      projectLocation: project.location,
+      agentKind: "fixture:work",
+      agentInstanceId: "work",
+      config: f.command.config,
+      prompt: "Summarize the repository",
+      initialSize: { cols: 96, rows: 42 },
+      presentationMode: "gui",
+      mcpServers: [],
+      disabledBuiltInMcpServerIds: [],
+      disabledBuiltInMcpTools: {},
+    });
+    expect(f.call).not.toHaveBeenCalled();
   });
 });

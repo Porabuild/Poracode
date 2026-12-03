@@ -7,7 +7,7 @@ import { SubagentRunManager } from "./SubagentRunManager";
 import type { SubagentToolContext } from "./toolRegistry";
 import { resolveSelectionArgs } from "./toolSpawn";
 import { parseSpawnRequest } from "./toolRequests";
-import { FakeHandle } from "./testHarness";
+import { FakeHandle, makeTestAttemptEnvironment } from "./testHarness";
 import type { McpToolResult, SpawnableAgent, SpawnAgentRequest, SubagentWaitResult } from "./types";
 
 export const PARENT = "trace-parent";
@@ -118,6 +118,7 @@ export function harness(options: { failStartup?: boolean; resume?: boolean } = {
   };
   const manager = new SubagentRunManager({
     adapters,
+    environment: makeTestAttemptEnvironment(),
     host: { getParentContext: () => parent, appendRuntimeEvent: () => {} },
   });
   const roster = [provider(), provider("fixture-fallback")];

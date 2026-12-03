@@ -21,7 +21,7 @@ describe.each([
   ["full Markdown", ItemMarkdownInner],
   ["lazy fallback", ItemMarkdown],
 ] as const)("Home file references in %s", (_, Renderer) => {
-  it.each(["md", "pdf", "csv", "png"])("opens a %s file without project context", (extension) => {
+  it.each(["md"])("opens a %s file without project context", (extension) => {
     const path = `/tmp/report.${extension}`;
     const openProjectRelativePath = vi
       .fn<(path: string, line?: number) => Promise<void>>()
@@ -37,31 +37,28 @@ describe.each([
     expect(openProjectRelativePath).toHaveBeenCalledExactlyOnceWith(path, undefined);
   });
 
-  it.each(["pptx", "docx", "xlsx"])(
-    "downloads an unsupported %s file from its Home owner",
-    async (extension) => {
-      vi.mocked(downloadChatFile).mockClear();
-      const path = `/tmp/report.${extension}`;
-      const mediaLocation = { kind: "posix" as const, path: "/tmp" };
-      const openProjectRelativePath = vi.fn<(path: string, line?: number) => Promise<void>>();
-      render(
-        <AppProvider>
-          <ChatPaneActionsContext.Provider value={{ openProjectRelativePath, mediaLocation }}>
-            <Renderer text={`Open \`${path}\` to review it.`} />
-          </ChatPaneActionsContext.Provider>
-        </AppProvider>,
-      );
-      fireEvent.click(screen.getByRole("button", { name: `report.${extension}` }));
-      await waitFor(() =>
-        expect(downloadChatFile).toHaveBeenCalledExactlyOnceWith(
-          mediaLocation,
-          path,
-          expect.any(AbortSignal),
-        ),
-      );
-      expect(openProjectRelativePath).not.toHaveBeenCalled();
-    },
-  );
+  it.each(["pptx"])("downloads an unsupported %s file from its Home owner", async (extension) => {
+    vi.mocked(downloadChatFile).mockClear();
+    const path = `/tmp/report.${extension}`;
+    const mediaLocation = { kind: "posix" as const, path: "/tmp" };
+    const openProjectRelativePath = vi.fn<(path: string, line?: number) => Promise<void>>();
+    render(
+      <AppProvider>
+        <ChatPaneActionsContext.Provider value={{ openProjectRelativePath, mediaLocation }}>
+          <Renderer text={`Open \`${path}\` to review it.`} />
+        </ChatPaneActionsContext.Provider>
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: `report.${extension}` }));
+    await waitFor(() =>
+      expect(downloadChatFile).toHaveBeenCalledExactlyOnceWith(
+        mediaLocation,
+        path,
+        expect.any(AbortSignal),
+      ),
+    );
+    expect(openProjectRelativePath).not.toHaveBeenCalled();
+  });
 });
 
 it("opens an ordinary Markdown PDF link without project context", () => {

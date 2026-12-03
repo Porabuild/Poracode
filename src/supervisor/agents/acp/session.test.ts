@@ -43,8 +43,8 @@ function makeInput(
 }
 
 /** Request ids are nonce-based and opaque, so tests read them from the emitted events. */
-function openedRequestIds(onRuntimeEvent: { mock: { calls: unknown[][] } }): string[] {
-  return onRuntimeEvent.mock.calls.flatMap(([event]) => {
+function openedRequestIds(onRuntimeEvent: { calls: unknown[][] }): string[] {
+  return onRuntimeEvent.calls.flatMap(([event]) => {
     const opened = event as { type?: string; requestId?: string };
     return opened.type === "request.opened" && opened.requestId ? [opened.requestId] : [];
   });
@@ -128,8 +128,8 @@ describe("ACP async extension updates", () => {
       await recovered;
       await Promise.resolve();
 
-      expect(listener.onRuntimeEvent).not.toHaveBeenCalled();
-      expect(listener.onUpdate).not.toHaveBeenCalled();
+      expect(listener.onRuntimeEvent.calls).toEqual([]);
+      expect(listener.onUpdate.calls).toEqual([]);
     },
   );
 });
@@ -193,13 +193,13 @@ describe("ACP external session update sources", () => {
 
     session.handleSessionUpdate(notification);
     expect(onSessionUpdate).toHaveBeenCalledOnce();
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalled();
+    expect(listener.onRuntimeEvent.calls).toEqual([]);
 
     session.ingestExternalSessionUpdate(notification);
     expect(onSessionUpdate).toHaveBeenCalledOnce();
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "content.delta", delta: "Recovered child output" }),
-    );
+    ]);
   });
 
   it("notifies sources when a prompt turn ends", async () => {
@@ -245,12 +245,14 @@ describe("ACP external session update sources", () => {
     await session.startTurn("hello", { model: "model-a" });
 
     expect(resolver).toHaveBeenCalledWith(error);
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith({
-      type: "error",
-      threadId: "thread-1",
-      message: "POST /generate → 401 error: Invalid token.",
-      reason: "auth_required",
-    });
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      {
+        type: "error",
+        threadId: "thread-1",
+        message: "POST /generate → 401 error: Invalid token.",
+        reason: "auth_required",
+      },
+    ]);
   });
 
   it("tags the ACP-standard auth_required prompt error without a provider resolver", async () => {
@@ -259,9 +261,9 @@ describe("ACP external session update sources", () => {
 
     await session.startTurn("hello", { model: "model-a" });
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "error", reason: "auth_required" }),
-    );
+    ]);
   });
 
   it("leaves other rejected prompts without a reason", async () => {
@@ -270,11 +272,13 @@ describe("ACP external session update sources", () => {
 
     await session.startTurn("hello", { model: "model-a" });
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith({
-      type: "error",
-      threadId: "thread-1",
-      message: "transport exploded",
-    });
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      {
+        type: "error",
+        threadId: "thread-1",
+        message: "transport exploded",
+      },
+    ]);
   });
 
   it("signals turn end while the turn stays open awaiting detached subagent reports", async () => {
@@ -314,9 +318,9 @@ describe("ACP external session update sources", () => {
     // The agent's turn ended, sources heard it, and the runtime turn stays
     // open for the detached subagent's late report.
     expect(onTurnEnd).toHaveBeenCalledWith("completed");
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "turn.completed" }),
-    );
+    ]);
   });
 });
 
@@ -382,7 +386,7 @@ describe("strict session configuration admission", () => {
     ).rejects.toMatchObject({ name: "AcpConfigSelectionError" });
     expect(connection.prompt).not.toHaveBeenCalled();
     expect(connection.request).not.toHaveBeenCalled();
-    expect(listener.onUpdate).toHaveBeenCalledWith(expect.objectContaining({ config: previous }));
+    expect(listener.onUpdate.calls).toContainEqual([expect.objectContaining({ config: previous })]);
   });
 });
 
@@ -469,19 +473,23 @@ describe("ACP empty-response provider guard", () => {
       stopReason: "end_turn",
       stderr: ["EPERM rename kimi-code.json"],
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({
-      status: "error",
-      attention: "error",
-      errorMessage: "credential file is locked",
-    });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith({
-      type: "error",
-      threadId: "thread-1",
-      message: "credential file is locked",
-    });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
+        status: "error",
+        attention: "error",
+        errorMessage: "credential file is locked",
+      },
+    ]);
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      {
+        type: "error",
+        threadId: "thread-1",
+        message: "credential file is locked",
+      },
+    ]);
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "turn.completed", state: "failed" }),
-    );
+    ]);
   });
 
   it("does not invoke the guard after agent activity", async () => {
@@ -530,8 +538,8 @@ describe("ACP transport close lifecycle", () => {
     internal.reportTransportOutcome("ACP connection closed unexpectedly.");
     internal.reportTransportOutcome("duplicate");
 
-    expect(listener.onError).toHaveBeenCalledExactlyOnceWith("ACP connection closed unexpectedly.");
-    expect(listener.onClose).toHaveBeenCalledTimes(1);
+    expect(listener.onError.calls).toEqual([["ACP connection closed unexpectedly."]]);
+    expect(listener.onClose.calls).toHaveLength(1);
   });
 
   it("cancels pending requests when the transport closes", async () => {
@@ -542,7 +550,7 @@ describe("ACP transport close lifecycle", () => {
       options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }],
     });
     const requestId = openedRequestIds(listener.onRuntimeEvent)[0];
-    listener.onRuntimeEvent.mockClear();
+    listener.onRuntimeEvent.clear();
     const internal = session as unknown as {
       reportTransportOutcome(message: string | undefined): void;
     };
@@ -550,12 +558,16 @@ describe("ACP transport close lifecycle", () => {
     internal.reportTransportOutcome("ACP connection closed unexpectedly.");
 
     await expect(pending).resolves.toEqual({ outcome: { outcome: "cancelled" } });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledExactlyOnceWith({
-      type: "request.resolved",
-      threadId: "thread-1",
-      requestId,
-      outcome: "cancelled",
-    });
+    expect(listener.onRuntimeEvent.calls).toEqual([
+      [
+        {
+          type: "request.resolved",
+          threadId: "thread-1",
+          requestId,
+          outcome: "cancelled",
+        },
+      ],
+    ]);
   });
 
   it("treats a clean transport close as expected", () => {
@@ -566,8 +578,8 @@ describe("ACP transport close lifecycle", () => {
 
     internal.reportTransportOutcome(undefined);
 
-    expect(listener.onError).not.toHaveBeenCalled();
-    expect(listener.onClose).toHaveBeenCalledTimes(1);
+    expect(listener.onError.calls).toEqual([]);
+    expect(listener.onClose.calls).toHaveLength(1);
   });
 
   it("suppresses cancel rejection only after the close boundary won the race", async () => {
@@ -592,23 +604,19 @@ describe("ACP prompt-response usage → usage.spent", () => {
       } as { stopReason: string });
       await session.startTurn("next", { model: "model-a" });
     }
-    const spent = listener.onRuntimeEvent.mock.calls
+    const spent = listener.onRuntimeEvent.calls
       .map(([event]) => event)
-      .filter(
-        (
-          event,
-        ): event is {
-          type: "usage.spent";
-          usage: { counterKind: string; counter: number; sampleId: string; turnId: string };
-        } =>
-          !!event && typeof event === "object" && "type" in event && event.type === "usage.spent",
-      );
+      .filter((event) => event.type === "usage.spent");
     expect(spent.map((event) => event.usage.counter)).toEqual([1200, 1200, 900]);
     expect(spent.every((event) => event.usage.counterKind === "per-call")).toBe(true);
     expect(new Set(spent.map((event) => event.usage.sampleId)).size).toBe(3);
-    expect(spent.every((event) => event.usage.sampleId.endsWith(event.usage.turnId))).toBe(true);
     expect(
-      listener.onRuntimeEvent.mock.calls.some(
+      spent.every(
+        ({ usage }) => usage.turnId !== undefined && usage.sampleId.endsWith(usage.turnId),
+      ),
+    ).toBe(true);
+    expect(
+      listener.onRuntimeEvent.calls.some(
         ([event]) =>
           !!event &&
           typeof event === "object" &&
@@ -628,29 +636,31 @@ describe("ACP prompt-response usage → usage.spent", () => {
     } as { stopReason: string });
     await session.startTurn("hello", { model: "model-a" });
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith({
-      type: "usage.spent",
-      threadId: "thread-1",
-      usage: {
-        counterKind: "cumulative",
-        counter: 1200,
-        tokens: {
-          input: 1000,
-          output: 200,
-          cacheRead: 0,
-          cacheWrite: 0,
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      {
+        type: "usage.spent",
+        threadId: "thread-1",
+        usage: {
+          counterKind: "cumulative",
+          counter: 1200,
+          tokens: {
+            input: 1000,
+            output: 200,
+            cacheRead: 0,
+            cacheWrite: 0,
+          },
+          model: "model-a",
+          scopeId: "session-1",
+          epoch: 0,
+          fresh: true,
+          sampleId: "session-1:0:1200",
         },
-        model: "model-a",
-        scopeId: "session-1",
-        epoch: 0,
-        fresh: true,
-        sampleId: "session-1:0:1200",
       },
-    });
+    ]);
     // The dock's context.updated is still emitted from the same payload.
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "context.updated" }),
-    );
+    ]);
 
     // Second turn: same scope, `fresh` consumed by the first sample.
     connection.prompt.mockResolvedValueOnce({
@@ -659,18 +669,20 @@ describe("ACP prompt-response usage → usage.spent", () => {
     } as { stopReason: string });
     await session.startTurn("again", { model: "model-a" });
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith({
-      type: "usage.spent",
-      threadId: "thread-1",
-      usage: {
-        counterKind: "cumulative",
-        counter: 1500,
-        model: "model-a",
-        scopeId: "session-1",
-        epoch: 0,
-        sampleId: "session-1:0:1500",
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      {
+        type: "usage.spent",
+        threadId: "thread-1",
+        usage: {
+          counterKind: "cumulative",
+          counter: 1500,
+          model: "model-a",
+          scopeId: "session-1",
+          epoch: 0,
+          sampleId: "session-1:0:1500",
+        },
       },
-    });
+    ]);
   });
 
   it("includes ACP usage categories only when they reconcile to totalTokens", () => {
@@ -816,15 +828,9 @@ describe("ACP prompt-response usage → usage.spent", () => {
     await session.startTurn("hello", { model: "model-a" });
 
     const spentEvents = () =>
-      listener.onRuntimeEvent.mock.calls
+      listener.onRuntimeEvent.calls
         .map(([event]) => event)
-        .filter((event): event is Record<string, unknown> => {
-          return (
-            typeof event === "object" &&
-            event !== null &&
-            (event as { type?: string }).type === "usage.spent"
-          );
-        });
+        .filter((event) => event.type === "usage.spent");
     expect(spentEvents()).toHaveLength(1);
     expect(spentEvents()[0]).toMatchObject({
       usage: {
@@ -839,7 +845,7 @@ describe("ACP prompt-response usage → usage.spent", () => {
     expect(spentEvents()[0]).not.toMatchObject({ usage: { fresh: true } });
 
     // Bridges without prompt-response usage emit no spend event at all.
-    listener.onRuntimeEvent.mockClear();
+    listener.onRuntimeEvent.clear();
     connection.prompt.mockResolvedValueOnce({ stopReason: "end_turn" });
     await session.startTurn("hello again", { model: "model-a" });
     expect(spentEvents()).toHaveLength(0);
@@ -1411,9 +1417,9 @@ describe("ACP client protocol helpers", () => {
   );
 
   function completedPayloads(listener: {
-    onRuntimeEvent: { mock: { calls: unknown[][] } };
+    onRuntimeEvent: { calls: unknown[][] };
   }): Array<Record<string, unknown>> {
-    return listener.onRuntimeEvent.mock.calls.flatMap(([event]) => {
+    return listener.onRuntimeEvent.calls.flatMap(([event]) => {
       const item = event as { type?: string; payload?: Record<string, unknown> };
       return item.type === "item.completed" && item.payload ? [item.payload] : [];
     });
@@ -1936,7 +1942,7 @@ describe("ACP client protocol helpers", () => {
     );
     session.handleSessionUpdate({ update: completed.update });
 
-    const runtimeEvents = listener.onRuntimeEvent.mock.calls.map(
+    const runtimeEvents = listener.onRuntimeEvent.calls.map(
       ([event]) => event as { type?: string; itemId?: string; payload?: Record<string, unknown> },
     );
     const started = runtimeEvents.find(
@@ -2028,7 +2034,7 @@ describe("ACP client protocol helpers", () => {
     );
     session.handleSessionUpdate({ update: completed.update });
 
-    const events = listener.onRuntimeEvent.mock.calls.map(
+    const events = listener.onRuntimeEvent.calls.map(
       ([event]) => event as { type?: string; itemId?: string; payload?: Record<string, unknown> },
     );
     const started = events.find(
@@ -2124,7 +2130,7 @@ describe("ACP client protocol helpers", () => {
       release({ sessionId: "session-1", terminalId });
     }
 
-    const events = listener.onRuntimeEvent.mock.calls.map(
+    const events = listener.onRuntimeEvent.calls.map(
       ([event]) => event as { type?: string; itemId?: string; payload?: Record<string, unknown> },
     );
     const startedItems = events.filter(
@@ -2198,7 +2204,7 @@ describe("ACP client protocol helpers", () => {
     );
     session.handleSessionUpdate({ update: completed.update });
 
-    const events = listener.onRuntimeEvent.mock.calls.map(
+    const events = listener.onRuntimeEvent.calls.map(
       ([event]) => event as { type?: string; itemId?: string; payload?: Record<string, unknown> },
     );
     const started = events.find((event) => event.type === "item.started");
@@ -2344,11 +2350,13 @@ describe("ACP client protocol helpers", () => {
 
     await session.openThread({ model: "model-a" }, sessionRef);
 
-    expect(listener.onUpdate).not.toHaveBeenCalledWith({
-      status: "working",
-      attention: "working",
-    });
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalled();
+    expect(listener.onUpdate.calls).not.toContainEqual([
+      {
+        status: "working",
+        attention: "working",
+      },
+    ]);
+    expect(listener.onRuntimeEvent.calls).toEqual([]);
   });
 
   it("retains replayed config options when session/resume omits them", async () => {
@@ -3194,12 +3202,12 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         status: "working",
         attention: "working",
       }),
-    );
+    ]);
   });
 
   it("preserves the live status when a config_option_update arrives mid-turn", () => {
@@ -3228,13 +3236,13 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         status: "working",
         attention: "working",
         config: expect.objectContaining({ effort: "high" }),
       }),
-    );
+    ]);
   });
 
   it("does not re-push a resumed session's mode back at the agent", async () => {
@@ -3272,22 +3280,22 @@ describe("ACP turn config sync", () => {
         status: "pending",
       },
     });
-    expect(listener.onUpdate).not.toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).not.toContainEqual([
       expect.objectContaining({ config: expect.objectContaining({ mode: "plan" }) }),
-    );
+    ]);
 
     // The completed update carries no title — correlation is by tool call id.
     session.handleSessionUpdate({
       update: { sessionUpdate: "tool_call_update", toolCallId: "0:tool_x", status: "completed" },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         status: "working",
         attention: "working",
         config: expect.objectContaining({ mode: "plan" }),
       }),
-    );
+    ]);
   });
 
   it("returns to agent mode when the agent leaves plan mode, keeping the approval policy", () => {
@@ -3321,11 +3329,11 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         config: expect.objectContaining({ mode: "agent", approvalPolicy: "auto" }),
       }),
-    );
+    ]);
   });
 
   it("stays in plan mode when the plan review only asks for revisions", () => {
@@ -3355,9 +3363,9 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).not.toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).not.toContainEqual([
       expect.objectContaining({ config: expect.objectContaining({ mode: "agent" }) }),
-    );
+    ]);
   });
 
   it("keeps the mode unchanged when EnterPlanMode fails", () => {
@@ -3375,9 +3383,9 @@ describe("ACP turn config sync", () => {
       update: { sessionUpdate: "tool_call_update", toolCallId: "0:tool_x", status: "failed" },
     });
 
-    expect(listener.onUpdate).not.toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).not.toContainEqual([
       expect.objectContaining({ config: expect.objectContaining({ mode: "plan" }) }),
-    );
+    ]);
   });
 
   it("ignores EnterPlanMode tool calls replayed from a loaded session's history", () => {
@@ -3398,9 +3406,9 @@ describe("ACP turn config sync", () => {
       update: { sessionUpdate: "tool_call_update", toolCallId: "0:tool_x", status: "completed" },
     });
 
-    expect(listener.onUpdate).not.toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).not.toContainEqual([
       expect.objectContaining({ config: expect.objectContaining({ mode: "plan" }) }),
-    );
+    ]);
   });
 
   it("does not reopen a settled turn for an out-of-band ACP tool notification", () => {
@@ -3416,13 +3424,15 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "item.started", itemType: "tool_call" }),
-    );
-    expect(listener.onUpdate).not.toHaveBeenCalledWith({
-      status: "working",
-      attention: "working",
-    });
+    ]);
+    expect(listener.onUpdate.calls).not.toContainEqual([
+      {
+        status: "working",
+        attention: "working",
+      },
+    ]);
   });
 
   it("keeps the foreground runtime turn open until its background subagent finishes", async () => {
@@ -3459,20 +3469,20 @@ describe("ACP turn config sync", () => {
     resolvePrompt({ stopReason: "end_turn" });
     await turn;
 
-    const parentStart = listener.onRuntimeEvent.mock.calls
+    const parentStart = listener.onRuntimeEvent.calls
       .map(([event]) => event as { type?: string; itemType?: string; itemId?: string })
       .find((event) => event.type === "item.started" && event.itemType === "tool_call");
     expect(parentStart?.itemId).toBeTruthy();
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "item.completed", itemId: parentStart?.itemId }),
-    );
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    ]);
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "turn.completed" }),
-    );
-    expect(listener.onUpdate).not.toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+    ]);
+    expect(listener.onUpdate.calls.at(-1)).not.toEqual([{ status: "idle", attention: "none" }]);
 
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
     session.handleSessionUpdate({
       update: {
         sessionUpdate: "agent_message_chunk",
@@ -3481,20 +3491,20 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "turn.started" }),
-    );
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    ]);
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "item.started",
         itemType: "assistant_message",
         parentItemId: parentStart?.itemId,
       }),
-    );
-    expect(listener.onUpdate).not.toHaveBeenCalledWith({ status: "idle", attention: "none" });
+    ]);
+    expect(listener.onUpdate.calls).not.toContainEqual([{ status: "idle", attention: "none" }]);
 
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
     session.handleSessionUpdate({
       update: {
         sessionUpdate: "tool_call_update",
@@ -3510,17 +3520,19 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    const terminalEvents = listener.onRuntimeEvent.mock.calls.map(([event]) => event);
+    const terminalEvents = listener.onRuntimeEvent.calls.map(([event]) => event);
     expect(terminalEvents).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "item.completed", itemId: parentStart?.itemId }),
         expect.objectContaining({ type: "turn.completed", state: "completed" }),
       ]),
     );
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({
-      status: "idle",
-      attention: "none",
-    });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
+        status: "idle",
+        attention: "none",
+      },
+    ]);
   });
 
   it("keeps one continuous foreground turn across concurrent background completions", async () => {
@@ -3565,14 +3577,14 @@ describe("ACP turn config sync", () => {
       });
     }
 
-    const events = listener.onRuntimeEvent.mock.calls.map(([event]) => event as { type?: string });
+    const events = listener.onRuntimeEvent.calls.map(([event]) => event as { type?: string });
     expect(events.filter((event) => event.type === "turn.started")).toHaveLength(1);
     expect(events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
-    const updates = listener.onUpdate.mock.calls.map(([update]) => update);
+    const updates = listener.onUpdate.calls.map(([update]) => update);
     expect(
       updates.filter((update) => JSON.stringify(update).includes('"status":"idle"')),
     ).toHaveLength(1);
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
   });
 
   it("completes the turn when end_turn arrives with a never-completed foreground subagent tool call", async () => {
@@ -3607,13 +3619,13 @@ describe("ACP turn config sync", () => {
     resolvePrompt({ stopReason: "end_turn" });
     await turn;
 
-    const events = listener.onRuntimeEvent.mock.calls.map(([event]) => event as { type?: string });
+    const events = listener.onRuntimeEvent.calls.map(([event]) => event as { type?: string });
     expect(events.filter((event) => event.type === "turn.completed")).toHaveLength(1);
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "completed",
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
   });
 
   it("keeps an awaiting foreground turn open through silence until the terminal report lands", async () => {
@@ -3651,7 +3663,7 @@ describe("ACP turn config sync", () => {
       // terminal report (or the user) does.
       vi.advanceTimersByTime(10 * 60_000);
       expect(
-        listener.onRuntimeEvent.mock.calls
+        listener.onRuntimeEvent.calls
           .map(([event]) => event as { type?: string })
           .filter((event) => event.type === "turn.completed"),
       ).toHaveLength(0);
@@ -3665,7 +3677,7 @@ describe("ACP turn config sync", () => {
         },
       });
 
-      expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+      expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
         type: "turn.completed",
         state: "completed",
       });
@@ -3706,11 +3718,11 @@ describe("ACP turn config sync", () => {
     await session.interruptTurn();
 
     expect(connection.cancel).toHaveBeenCalledWith({ sessionId: "session-1" });
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "cancelled",
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
   });
 
   it("Stop closes an awaiting foreground turn when the provider rejects cancel", async () => {
@@ -3744,11 +3756,11 @@ describe("ACP turn config sync", () => {
 
     await expect(session.interruptTurn()).resolves.toBeUndefined();
 
-    const completed = listener.onRuntimeEvent.mock.calls
+    const completed = listener.onRuntimeEvent.calls
       .map(([event]) => event as { type?: string; state?: string })
       .filter((event) => event.type === "turn.completed");
     expect(completed).toEqual([expect.objectContaining({ state: "cancelled" })]);
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
   });
 
   // Antigravity's agy_acp_server holds `session/prompt` open in
@@ -3805,9 +3817,9 @@ describe("ACP turn config sync", () => {
       });
       session.handleStderrTurnSignalLine(WAITING_LINE);
 
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
       const events = () =>
-        listener.onRuntimeEvent.mock.calls.map(
+        listener.onRuntimeEvent.calls.map(
           ([event]) => event as { type?: string; state?: string; itemId?: string },
         );
       expect(events().filter((event) => event.type === "turn.completed")).toEqual([
@@ -3815,7 +3827,7 @@ describe("ACP turn config sync", () => {
       ]);
       // The still-running background command row stays open as a detached
       // item — the turn close must not seal it with a stale payload.
-      const commandItemId = listener.onRuntimeEvent.mock.calls
+      const commandItemId = listener.onRuntimeEvent.calls
         .map(([event]) => event as { type?: string; itemType?: string; itemId?: string })
         .find(
           (event) => event.type === "item.started" && event.itemType === "command_execution",
@@ -3838,14 +3850,14 @@ describe("ACP turn config sync", () => {
       expect(
         events().some((event) => event.type === "item.completed" && event.itemId === commandItemId),
       ).toBe(true);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
 
       // The held prompt finally resolves once the task exits; the turn must
       // not be closed a second time.
       resolvePrompt({ stopReason: "end_turn" });
       await turn;
       expect(events().filter((event) => event.type === "turn.completed")).toHaveLength(1);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
     });
 
     it("wraps the post-task report in a synthetic turn closed by the late resolution", async () => {
@@ -3859,7 +3871,7 @@ describe("ACP turn config sync", () => {
         },
       });
       session.handleStderrTurnSignalLine(WAITING_LINE);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
 
       // The task ends; the agent streams its report inside the still-held
       // prompt. That activity gets its own synthetic turn.
@@ -3869,21 +3881,23 @@ describe("ACP turn config sync", () => {
           content: { type: "text", text: "The background task has finished." },
         },
       });
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({
-        status: "working",
-        attention: "working",
-      });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([
+        {
+          status: "working",
+          attention: "working",
+        },
+      ]);
 
       resolvePrompt({ stopReason: "end_turn" });
       await turn;
-      const completed = listener.onRuntimeEvent.mock.calls
+      const completed = listener.onRuntimeEvent.calls
         .map(([event]) => event as { type?: string; state?: string })
         .filter((event) => event.type === "turn.completed");
       expect(completed).toEqual([
         expect.objectContaining({ state: "completed" }),
         expect.objectContaining({ state: "completed" }),
       ]);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
     });
 
     it("queues a follow-up startTurn behind the held prompt", async () => {
@@ -3906,7 +3920,7 @@ describe("ACP turn config sync", () => {
       resolvePrompt({ stopReason: "end_turn" });
       await secondTurn;
       expect(connection.prompt).toHaveBeenCalledTimes(2);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
     });
   });
 
@@ -3955,15 +3969,15 @@ describe("ACP turn config sync", () => {
       });
       session.holdTurnForBackgroundWork();
 
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
       const events = () =>
-        listener.onRuntimeEvent.mock.calls.map(
+        listener.onRuntimeEvent.calls.map(
           ([event]) => event as { type?: string; state?: string; itemId?: string },
         );
       expect(events().filter((event) => event.type === "turn.completed")).toEqual([
         expect.objectContaining({ state: "completed" }),
       ]);
-      const commandItemId = listener.onRuntimeEvent.mock.calls
+      const commandItemId = listener.onRuntimeEvent.calls
         .map(([event]) => event as { type?: string; itemType?: string; itemId?: string })
         .find(
           (event) => event.type === "item.started" && event.itemType === "command_execution",
@@ -3986,23 +4000,23 @@ describe("ACP turn config sync", () => {
       expect(
         events().some((event) => event.type === "item.completed" && event.itemId === commandItemId),
       ).toBe(true);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
 
       resolvePrompt({ stopReason: "end_turn" });
       await turn;
       expect(events().filter((event) => event.type === "turn.completed")).toHaveLength(1);
-      expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+      expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
     });
 
     it("ignores the hold when no runtime turn is open", () => {
       const { listener, session } = makeConfigSyncSession();
-      listener.onUpdate.mockClear();
-      listener.onRuntimeEvent.mockClear();
+      listener.onUpdate.clear();
+      listener.onRuntimeEvent.clear();
 
       session.holdTurnForBackgroundWork();
 
-      expect(listener.onUpdate).not.toHaveBeenCalled();
-      const completed = listener.onRuntimeEvent.mock.calls
+      expect(listener.onUpdate.calls).toEqual([]);
+      const completed = listener.onRuntimeEvent.calls
         .map(([event]) => event as { type?: string })
         .filter((event) => event.type === "turn.completed");
       expect(completed).toHaveLength(0);
@@ -4026,8 +4040,8 @@ describe("ACP turn config sync", () => {
         },
       });
     }
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     for (const toolCallId of ["detached-a", "detached-b"]) {
       session.handleSessionUpdate({
@@ -4042,17 +4056,19 @@ describe("ACP turn config sync", () => {
       });
     }
     expect(
-      listener.onRuntimeEvent.mock.calls
+      listener.onRuntimeEvent.calls
         .map(([event]) => event as { type?: string })
         .filter((event) => event.type === "turn.started"),
     ).toHaveLength(1);
-    expect(listener.onUpdate).toHaveBeenCalledWith({
-      status: "working",
-      attention: "working",
-    });
+    expect(listener.onUpdate.calls).toContainEqual([
+      {
+        status: "working",
+        attention: "working",
+      },
+    ]);
 
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
     session.handleSessionUpdate({
       update: {
         sessionUpdate: "tool_call_update",
@@ -4062,10 +4078,10 @@ describe("ACP turn config sync", () => {
         _meta: { poracodeDetachedSubAgentActivity: "detached-a" },
       },
     });
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "turn.completed" }),
-    );
-    expect(listener.onUpdate).not.toHaveBeenCalledWith({ status: "idle", attention: "none" });
+    ]);
+    expect(listener.onUpdate.calls).not.toContainEqual([{ status: "idle", attention: "none" }]);
 
     session.handleSessionUpdate({
       update: {
@@ -4076,10 +4092,10 @@ describe("ACP turn config sync", () => {
         _meta: { poracodeDetachedSubAgentActivity: "detached-b" },
       },
     });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "turn.completed", state: "completed" }),
-    );
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({ status: "idle", attention: "none" });
+    ]);
+    expect(listener.onUpdate.calls.at(-1)).toEqual([{ status: "idle", attention: "none" }]);
   });
 
   it("keeps an in-flight turn working when its ACP tool call starts", () => {
@@ -4096,10 +4112,12 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith({
-      status: "working",
-      attention: "working",
-    });
+    expect(listener.onUpdate.calls).toContainEqual([
+      {
+        status: "working",
+        attention: "working",
+      },
+    ]);
   });
 
   it("retains config-option metadata during replay suppression without emitting it", async () => {
@@ -4129,7 +4147,7 @@ describe("ACP turn config sync", () => {
       update: { sessionUpdate: "config_option_update", configOptions: updatedOptions },
     });
 
-    expect(listener.onUpdate).not.toHaveBeenCalled();
+    expect(listener.onUpdate.calls).toEqual([]);
     connection.setSessionConfigOption.mockResolvedValueOnce({ configOptions: updatedOptions });
     await session.startTurn("continue", {
       model: "model-a",
@@ -4256,7 +4274,7 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).not.toHaveBeenCalled();
+    expect(listener.onUpdate.calls).toEqual([]);
   });
 
   it("continues suppressing late Gemini loadSession history replay after the RPC resolves", () => {
@@ -4270,8 +4288,8 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalled();
-    expect(listener.onUpdate).not.toHaveBeenCalled();
+    expect(listener.onRuntimeEvent.calls).toEqual([]);
+    expect(listener.onUpdate.calls).toEqual([]);
   });
 
   it("surfaces available ACP slash commands from session updates", () => {
@@ -4290,7 +4308,7 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         slashCommands: [
           {
@@ -4301,7 +4319,7 @@ describe("ACP turn config sync", () => {
           },
         ],
       }),
-    );
+    ]);
   });
 
   it("replays slash commands that arrive before the listener is attached", () => {
@@ -4318,7 +4336,7 @@ describe("ACP turn config sync", () => {
 
     session.setListener(listener);
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         slashCommands: [
           {
@@ -4328,7 +4346,7 @@ describe("ACP turn config sync", () => {
           },
         ],
       }),
-    );
+    ]);
   });
 
   it("does not treat session metadata updates as working", () => {
@@ -4341,7 +4359,7 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    expect(listener.onUpdate).not.toHaveBeenCalled();
+    expect(listener.onUpdate.calls).toEqual([]);
   });
 
   it("cancels active ACP turns immediately when a prompt is in flight", async () => {
@@ -4373,21 +4391,25 @@ describe("ACP turn config sync", () => {
     await expect(selected).resolves.toEqual({
       outcome: { outcome: "selected", optionId: "once" },
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({
-      status: "working",
-      attention: "working",
-    });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
+        status: "working",
+        attention: "working",
+      },
+    ]);
 
     const cancelled = session.handlePermissionRequest(request);
     const cancelledRequestId = openedRequestIds(listener.onRuntimeEvent)[1];
     await session.interruptTurn();
     await expect(cancelled).resolves.toEqual({ outcome: { outcome: "cancelled" } });
-    expect(listener.onRuntimeEvent).toHaveBeenLastCalledWith({
-      type: "request.resolved",
-      threadId: "thread-1",
-      requestId: cancelledRequestId,
-      outcome: "cancelled",
-    });
+    expect(listener.onRuntimeEvent.calls.at(-1)).toEqual([
+      {
+        type: "request.resolved",
+        threadId: "thread-1",
+        requestId: cancelledRequestId,
+        outcome: "cancelled",
+      },
+    ]);
   });
 
   it("keeps ordinary end_turn results completed when no interrupt was requested", async () => {
@@ -4400,7 +4422,7 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
 
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "completed",
     });
@@ -4417,7 +4439,7 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
 
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "cancelled",
     });
@@ -4451,25 +4473,27 @@ describe("ACP turn config sync", () => {
         content: { type: "text", text: "Info: Operation cancelled by user" },
       },
     });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "content.delta",
         stream: "assistant_text",
         delta: "Info: Operation cancelled by user",
       }),
-    );
+    ]);
 
     resolvePrompt?.({ stopReason: "end_turn" });
     await turnPromise;
 
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "cancelled",
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({
-      status: "idle",
-      attention: "none",
-    });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
+        status: "idle",
+        attention: "none",
+      },
+    ]);
   });
 
   it("stops painting agent output immediately after interrupt when the provider opts in", async () => {
@@ -4496,7 +4520,7 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
     await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
-    listener.onRuntimeEvent.mockClear();
+    listener.onRuntimeEvent.clear();
 
     const interruptPromise = session.interruptTurn();
     session.handleSessionUpdate({
@@ -4512,7 +4536,7 @@ describe("ACP turn config sync", () => {
       },
     });
 
-    const postInterruptEvents = listener.onRuntimeEvent.mock.calls.map(
+    const postInterruptEvents = listener.onRuntimeEvent.calls.map(
       ([event]) => event as { type: string; stream?: string; itemId?: string },
     );
     expect(postInterruptEvents).not.toEqual(
@@ -4527,8 +4551,8 @@ describe("ACP turn config sync", () => {
     await interruptPromise;
     resolvePrompt({ stopReason: "end_turn" });
     await turnPromise;
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
     session.handleSessionUpdate({
       update: {
         sessionUpdate: "agent_message_chunk",
@@ -4542,9 +4566,7 @@ describe("ACP turn config sync", () => {
       },
     });
     expect(
-      listener.onRuntimeEvent.mock.calls.map(
-        ([event]) => event as { type: string; stream?: string },
-      ),
+      listener.onRuntimeEvent.calls.map(([event]) => event as { type: string; stream?: string }),
     ).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -4553,13 +4575,15 @@ describe("ACP turn config sync", () => {
         }),
       ]),
     );
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "turn.started" }),
-    );
-    expect(listener.onUpdate).not.toHaveBeenCalledWith({
-      status: "working",
-      attention: "working",
-    });
+    ]);
+    expect(listener.onUpdate.calls).not.toContainEqual([
+      {
+        status: "working",
+        attention: "working",
+      },
+    ]);
 
     let resolveNextPrompt!: (value: { stopReason: string }) => void;
     connection.prompt.mockReturnValueOnce(
@@ -4574,20 +4598,20 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
     await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(2));
-    listener.onRuntimeEvent.mockClear();
+    listener.onRuntimeEvent.clear();
     session.handleSessionUpdate({
       update: {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "next turn output" },
       },
     });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "content.delta",
         stream: "assistant_text",
         delta: "next turn output",
       }),
-    );
+    ]);
     resolveNextPrompt({ stopReason: "end_turn" });
     await nextTurn;
   });
@@ -4615,7 +4639,7 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
     await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
-    listener.onRuntimeEvent.mockClear();
+    listener.onRuntimeEvent.clear();
 
     session.handleSessionUpdate({
       update: {
@@ -4623,13 +4647,13 @@ describe("ACP turn config sync", () => {
         content: { type: "text", text: "fresh answer" },
       },
     });
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "content.delta",
         stream: "assistant_text",
         delta: "fresh answer",
       }),
-    );
+    ]);
 
     resolvePrompt({ stopReason: "end_turn" });
     await turn;
@@ -4656,7 +4680,7 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
     await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
-    listener.onRuntimeEvent.mockClear();
+    listener.onRuntimeEvent.clear();
 
     session.handleSessionUpdate({
       update: {
@@ -4668,13 +4692,13 @@ describe("ACP turn config sync", () => {
     expect(handleAgentText).toHaveBeenCalledWith(
       expect.objectContaining({ text: "mapped text", parentToolCallId: undefined }),
     );
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "content.delta",
         stream: "assistant_text",
         delta: "MAPPED TEXT",
       }),
-    );
+    ]);
 
     resolvePrompt({ stopReason: "end_turn" });
     await turn;
@@ -4710,12 +4734,12 @@ describe("ACP turn config sync", () => {
     expect(session.getBackgroundTasks()).toEqual([
       { taskId: "task-1", kind: "command", description: "cargo test" },
     ]);
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "background_tasks.changed",
         tasks: [{ taskId: "task-1", kind: "command", description: "cargo test" }],
       }),
-    );
+    ]);
   });
 
   it("treats an interrupt-triggered prompt abort as a cancelled turn", async () => {
@@ -4739,17 +4763,19 @@ describe("ACP turn config sync", () => {
     rejectPrompt?.(new Error("Request was aborted."));
     await turnPromise;
 
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "error" }),
-    );
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    ]);
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "cancelled",
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({
-      status: "idle",
-      attention: "none",
-    });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
+        status: "idle",
+        attention: "none",
+      },
+    ]);
   });
 
   it("keeps prompt abort errors as failures when no interrupt was requested", async () => {
@@ -4763,20 +4789,24 @@ describe("ACP turn config sync", () => {
       approvalPolicy: "default",
     });
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith({
-      type: "error",
-      threadId: "thread-1",
-      message: "Request was aborted.",
-    });
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
+      {
+        type: "error",
+        threadId: "thread-1",
+        message: "Request was aborted.",
+      },
+    ]);
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "failed",
     });
-    expect(listener.onUpdate).toHaveBeenLastCalledWith({
-      status: "error",
-      attention: "error",
-      errorMessage: "Request was aborted.",
-    });
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
+        status: "error",
+        attention: "error",
+        errorMessage: "Request was aborted.",
+      },
+    ]);
   });
 
   it("closes open canonical items when a stuck turn is force-completed", () => {
@@ -4794,14 +4824,14 @@ describe("ACP turn config sync", () => {
 
     session.forceCompleteTurn();
 
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({
         type: "item.completed",
         threadId: "thread-1",
         itemId: expect.any(String),
       }),
-    );
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toEqual({
+    ]);
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toEqual({
       type: "turn.completed",
       threadId: "thread-1",
       turnId: "turn-force",
@@ -4817,12 +4847,12 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
     vi.useRealTimers();
   });
 
-  function statusUpdates(listener: { onUpdate: { mock: { calls: unknown[][] } } }) {
-    return listener.onUpdate.mock.calls.map((call) => (call[0] as { status: string }).status);
+  function statusUpdates(listener: { onUpdate: { calls: unknown[][] } }) {
+    return listener.onUpdate.calls.map((call) => (call[0] as { status: string }).status);
   }
 
-  function runtimeEventTypes(listener: { onRuntimeEvent: { mock: { calls: unknown[][] } } }) {
-    return listener.onRuntimeEvent.mock.calls.map((call) => (call[0] as { type: string }).type);
+  function runtimeEventTypes(listener: { onRuntimeEvent: { calls: unknown[][] } }) {
+    return listener.onRuntimeEvent.calls.map((call) => (call[0] as { type: string }).type);
   }
 
   function thoughtChunk(text: string) {
@@ -4867,7 +4897,7 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
     expect(statusUpdates(listener)).toEqual(["working", "idle"]);
     // The streaming assistant item must not be left dangling in `updated`.
     expect(runtimeEventTypes(listener)).toContain("item.completed");
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "completed",
     });
@@ -4892,7 +4922,7 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
     vi.advanceTimersByTime(ORPHAN_TURN_IDLE_MS + 1);
 
     expect(statusUpdates(listener).at(-1)).toBe("idle");
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "completed",
     });
@@ -4934,11 +4964,11 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
       },
     });
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({ status: "error", attention: "error" }),
-    );
+    ]);
     expect(connection.cancel).toHaveBeenCalledWith({ sessionId: "session-1" });
-    expect(listener.onRuntimeEvent.mock.calls.at(-1)?.[0]).toMatchObject({
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
       type: "turn.completed",
       state: "failed",
     });
@@ -4987,8 +5017,8 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
   it("lets a real prompt supersede an orphan turn without an idle flicker", async () => {
     const { listener, session } = makeConfigSyncSession();
     session.handleSessionUpdate(thoughtChunk("leftover work"));
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     await session.startTurn("next question", { model: "model-a" });
 
@@ -5005,8 +5035,8 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
 
     await session.startTurn("investigate this", { model: "model-a" });
     expect(statusUpdates(listener).at(-1)).toBe("idle");
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     // Qwen settles our prompt and immediately opens a turn of its own to
     // process a backgrounded subagent's report. Nothing tags these updates.
@@ -5058,9 +5088,9 @@ describe("ACP extension request handling", () => {
     });
 
     expect(result).toEqual({});
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "content.delta", delta: "carried update" }),
-    );
+    ]);
   });
 
   it("answers a claimed request with the handler's typed result without touching the notification pipeline", async () => {
@@ -5076,7 +5106,7 @@ describe("ACP extension request handling", () => {
       reply: "fixture/ping",
       threadId: "thread-1",
     });
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalled();
+    expect(listener.onRuntimeEvent.calls).toEqual([]);
   });
 
   it("falls back to method-not-found when the handler declines a non-notification request", async () => {
@@ -5266,13 +5296,13 @@ describe("ACP live config transport for session-action builders", () => {
 
     await transport()?.setConfigOption?.("autonomy", "default");
 
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         status: "idle",
         attention: "none",
         config: expect.objectContaining({ approvalPolicy: "default" }),
       }),
-    );
+    ]);
   });
 });
 

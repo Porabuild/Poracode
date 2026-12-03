@@ -14,6 +14,41 @@ import { isDiscoverableFeatureId } from "./featureDiscovery";
 const rawDocument = JSON.parse(readFileSync("website/public/changelog.json", "utf8")) as unknown;
 const releases = parseChangelogDocument(rawDocument) ?? [];
 
+// Distinct content makes ordering and filtering assertions cover the whole release.
+const firstRelease = {
+  version: "1.0.0",
+  date: "2026-01-01",
+  title: "First",
+  tagline: "First Steps",
+  summary: "The first release.",
+  changes: [{ kind: "added" as const, label: "Start", text: "Start here." }],
+};
+const secondRelease = {
+  version: "1.1.0",
+  date: "2026-02-01",
+  title: "Second",
+  tagline: "Next Steps",
+  summary: "The second release.",
+  changes: [{ kind: "improved" as const, label: "Middle", text: "Continue here." }],
+};
+const thirdRelease = {
+  version: "1.2.0",
+  date: "2026-03-01",
+  title: "Third",
+  tagline: "More Steps",
+  summary: "The third release.",
+  changes: [{ kind: "fixed" as const, label: "Finish", text: "Finish here." }],
+};
+const futureRelease = {
+  version: "1.3.0",
+  date: "2026-04-01",
+  title: "Fourth",
+  tagline: "Future Steps",
+  summary: "The future release.",
+  changes: [{ kind: "added" as const, label: "Future", text: "Coming later." }],
+};
+const fixedReleases = [futureRelease, thirdRelease, secondRelease, firstRelease];
+
 describe("native client changelog parity fixture", () => {
   const fixture = JSON.parse(
     readFileSync("protocol/remote/v3/fixtures/client-changelog.json", "utf8"),
@@ -45,15 +80,28 @@ describe("native client changelog parity fixture", () => {
 });
 
 describe("compareVersions", () => {
-  it("orders by major, minor, then patch", () => {
-    expect(compareVersions("1.3.0", "1.2.9")).toBe(1);
-    expect(compareVersions("2.0.0", "1.9.9")).toBe(1);
-    expect(compareVersions("1.2.3", "1.2.4")).toBe(-1);
+  describe("orders by major, minor, then patch", () => {
+    it("1.3.0 ranks after 1.2.9 by minor", () => {
+      expect(compareVersions("1.3.0", "1.2.9")).toBe(1);
+    });
+
+    it("2.0.0 ranks after 1.9.9 by major", () => {
+      expect(compareVersions("2.0.0", "1.9.9")).toBe(1);
+    });
+
+    it("1.2.3 ranks before 1.2.4 by patch", () => {
+      expect(compareVersions("1.2.3", "1.2.4")).toBe(-1);
+    });
   });
 
-  it("treats missing segments and a leading v as zero / ignorable", () => {
-    expect(compareVersions("1.3", "1.3.0")).toBe(0);
-    expect(compareVersions("v1.3.0", "1.3.0")).toBe(0);
+  describe("treats missing segments and a leading v as zero / ignorable", () => {
+    it("string (3 chars), string (5 chars)", () => {
+      expect(compareVersions("1.3", "1.3.0")).toBe(0);
+    });
+
+    it("string (6 chars), string (5 chars)", () => {
+      expect(compareVersions("v1.3.0", "1.3.0")).toBe(0);
+    });
   });
 
   it("ignores pre-release suffixes when comparing the core version", () => {
@@ -62,10 +110,18 @@ describe("compareVersions", () => {
 });
 
 describe("parseChangelogDocument", () => {
-  it("rejects malformed payloads", () => {
-    expect(parseChangelogDocument(null)).toBeNull();
-    expect(parseChangelogDocument({ releases: [{ version: 1 }] })).toBeNull();
-    expect(parseChangelogDocument({})).toBeNull();
+  describe("rejects malformed payloads", () => {
+    it("null", () => {
+      expect(parseChangelogDocument(null)).toBeNull();
+    });
+
+    it("object with releases", () => {
+      expect(parseChangelogDocument({ releases: [{ version: 1 }] })).toBeNull();
+    });
+
+    it("empty object", () => {
+      expect(parseChangelogDocument({})).toBeNull();
+    });
   });
 
   it("preserves release taglines while accepting older cached documents without them", () => {
@@ -79,68 +135,63 @@ describe("parseChangelogDocument", () => {
   });
 
   it("returns releases sorted newest-first regardless of input order", () => {
-    const parsed = parseChangelogDocument({
-      releases: [
-        { version: "1.0.0", date: "2026-01-01", title: "a", summary: "s", changes: [] },
-        { version: "1.2.0", date: "2026-03-01", title: "c", summary: "s", changes: [] },
-        { version: "1.1.0", date: "2026-02-01", title: "b", summary: "s", changes: [] },
-      ],
-    });
-    expect(parsed?.map((r) => r.version)).toEqual(["1.2.0", "1.1.0", "1.0.0"]);
+    expect(
+      parseChangelogDocument({
+        releases: structuredClone([secondRelease, futureRelease, firstRelease, thirdRelease]),
+      }),
+    ).toEqual([futureRelease, thirdRelease, secondRelease, firstRelease]);
+  });
+});
+
+describe("latestChangelogVersion", () => {
+  it("returns the first version or null for an empty list", () => {
+    expect(latestChangelogVersion(fixedReleases)).toBe("1.3.0");
+    expect(latestChangelogVersion([])).toBeNull();
   });
 });
 
 describe("releasesSince", () => {
   it("returns nothing for a fresh install (no last-seen version)", () => {
-    expect(releasesSince(releases, null)).toEqual([]);
+    expect(releasesSince(fixedReleases, null)).toEqual([]);
   });
 
   it("returns only releases strictly newer than the given version", () => {
-    expect(releases.length).toBeGreaterThanOrEqual(2);
-    // Everything newer than the second-newest release is exactly the newest one.
-    const since = releasesSince(releases, releases[1]!.version);
-    expect(since.map((r) => r.version)).toEqual([releases[0]!.version]);
+    expect(releasesSince(structuredClone(fixedReleases), "1.1.0")).toEqual([
+      futureRelease,
+      thirdRelease,
+    ]);
   });
 
   it("returns an empty list when already on the newest version", () => {
-    expect(releasesSince(releases, latestChangelogVersion(releases))).toEqual([]);
+    expect(releasesSince(fixedReleases, "1.3.0")).toEqual([]);
   });
 });
 
 describe("hasUnseenChangelog", () => {
-  const newest = () => releases[0]!.version;
-  const prior = () => releases[1]!.version;
-
   it("never fires on a not-yet-initialized profile", () => {
-    expect(hasUnseenChangelog(releases, newest(), null, null)).toBe(false);
-    expect(hasUnseenChangelog(releases, newest(), newest(), null)).toBe(false);
-    expect(hasUnseenChangelog(releases, newest(), null, newest())).toBe(false);
+    expect(hasUnseenChangelog(fixedReleases, "1.2.0", null, null)).toBe(false);
+    expect(hasUnseenChangelog(fixedReleases, "1.2.0", "1.2.0", null)).toBe(false);
+    expect(hasUnseenChangelog(fixedReleases, "1.2.0", null, "1.2.0")).toBe(false);
   });
 
   it("fires when the current version moved past the acknowledged version", () => {
-    expect(hasUnseenChangelog(releases, newest(), prior(), prior())).toBe(true);
+    expect(hasUnseenChangelog(fixedReleases, "1.2.0", "1.1.0", "1.1.0")).toBe(true);
   });
 
   it("fires on a version bump even when no changelog entry for it has landed yet", () => {
-    // The binary updated ahead of its notes — the badge still appears.
-    expect(hasUnseenChangelog(releases, "999.0.0", prior(), prior())).toBe(true);
+    expect(hasUnseenChangelog([secondRelease, firstRelease], "1.2.0", "1.1.0", "1.1.0")).toBe(true);
   });
 
   it("does not fire when the user is caught up to the current version", () => {
-    expect(hasUnseenChangelog(releases, newest(), newest(), newest())).toBe(false);
+    expect(hasUnseenChangelog(fixedReleases, "1.3.0", "1.3.0", "1.3.0")).toBe(false);
   });
 
   it("re-fires when notes land after the version was already acknowledged", () => {
-    // Acknowledged at the current version, but `seen` lagged because the notes
-    // for it had not been published yet; now that the entry is present (≤
-    // current and newer than seen), the badge returns.
-    expect(hasUnseenChangelog(releases, newest(), prior(), newest())).toBe(true);
+    expect(hasUnseenChangelog(fixedReleases, "1.2.0", "1.1.0", "1.2.0")).toBe(true);
   });
 
   it("ignores notes for versions newer than the running version", () => {
-    // Running `prior` and caught up; the newer `newest` entry is a release
-    // announced ahead of its build and must not light the badge.
-    expect(hasUnseenChangelog(releases, prior(), prior(), prior())).toBe(false);
+    expect(hasUnseenChangelog(fixedReleases, "1.2.0", "1.2.0", "1.2.0")).toBe(false);
   });
 });
 

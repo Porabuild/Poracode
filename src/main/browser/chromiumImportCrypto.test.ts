@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const command = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 vi.mock("node:child_process", () => ({ execFile: command }));
 import {
+  decryptChromiumCbc,
+  decryptChromiumGcm,
   decryptChromiumLinuxCbc,
   deriveChromiumCbcKey,
   readChromiumKeychainPassword,
@@ -90,5 +92,62 @@ describe("Chromium native secret readers", () => {
       decryptChromiumLinuxCbc(encrypted, deriveChromiumCbcKey("wrong-key", "linux")).toString(),
     ).toBe("legacy-value");
     expect(decryptChromiumLinuxCbc(encrypted, null).toString()).toBe("legacy-value");
+  });
+});
+
+describe("decryptChromiumGcm", () => {
+  const key = Buffer.from(
+    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+    "hex",
+  );
+  const nonce = Buffer.from("000102030405060708090a0b", "hex");
+
+  function sealed(plaintext: string): Buffer {
+    const cipher = createCipheriv("aes-256-gcm", key, nonce);
+    return Buffer.concat([
+      nonce,
+      cipher.update(plaintext, "utf8"),
+      cipher.final(),
+      cipher.getAuthTag(),
+    ]);
+  }
+
+  it("decrypts a payload sealed with the same AES-256-GCM key and nonce", () => {
+    expect(decryptChromiumGcm(sealed("synthetic-gcm-value"), key)).toEqual(
+      Buffer.from("synthetic-gcm-value", "utf8"),
+    );
+  });
+
+  it("decrypts an empty plaintext at the minimum payload size", () => {
+    expect(decryptChromiumGcm(sealed(""), key)).toEqual(Buffer.alloc(0));
+  });
+
+  it("rejects a payload shorter than nonce plus tag", () => {
+    const payload = sealed("synthetic-gcm-value");
+    expect(() => decryptChromiumGcm(payload.subarray(0, 12 + 16 - 1), key)).toThrow(
+      "Invalid Chromium AES-GCM payload",
+    );
+  });
+
+  it("rejects a tampered authentication tag", () => {
+    const payload = sealed("synthetic-gcm-value");
+    payload[payload.length - 1] = (payload[payload.length - 1] ?? 0) ^ 0xff;
+    expect(() => decryptChromiumGcm(payload, key)).toThrow(
+      /unable to authenticate data|bad decrypt/i,
+    );
+  });
+});
+
+describe("decryptChromiumCbc", () => {
+  it("rejects an empty payload", () => {
+    expect(() => decryptChromiumCbc(Buffer.alloc(0), Buffer.alloc(16, 0x20))).toThrow(
+      "Invalid Chromium CBC payload",
+    );
+  });
+
+  it("rejects a payload that is not a whole number of AES blocks", () => {
+    expect(() => decryptChromiumCbc(Buffer.alloc(20, 0x11), Buffer.alloc(16, 0x20))).toThrow(
+      "Invalid Chromium CBC payload",
+    );
   });
 });

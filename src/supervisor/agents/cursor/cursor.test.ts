@@ -21,18 +21,15 @@ import {
   buildCursorModelPickerCapabilities,
   buildCursorTerminalAuthMethod,
   cursorDetectionSpec,
-  isCursorSemverSupportedForHooks,
   mergeCursorAcpPickerControlsFromCli,
   parseCursorAboutOutput,
   parseCursorLogoutHelpOutput,
-  parseCursorVersionLine,
   parseCursorWhoamiOutput,
 } from "./detection";
 import {
   buildCursorProbeSpec,
   createCursorAdapter,
   createCursorProfileAdapter,
-  detectCursorTerminalStatus,
   rewriteCursorLoadSessionError,
   sortCursorModels,
 } from "./index";
@@ -282,74 +279,6 @@ describe("rewriteCursorLoadSessionError", () => {
       failureClass: "unknown",
       treatment: "capture",
     });
-  });
-});
-
-describe("detectCursorTerminalStatus", () => {
-  it("detects working from ctrl+c to stop", () => {
-    expect(
-      detectCursorTerminalStatus("○ Generating.\n→ Add a follow-up                ctrl+c to stop"),
-    ).toEqual({ status: "working", attention: "working", corroborated: true });
-  });
-
-  it("detects working from Generating", () => {
-    expect(detectCursorTerminalStatus("Generating...")).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-  });
-
-  it("detects working from Reading", () => {
-    expect(detectCursorTerminalStatus("Reading files...")).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-  });
-
-  it("detects working from Thinking", () => {
-    expect(detectCursorTerminalStatus("Thinking...")).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-  });
-
-  it("detects attention from Run this command?", () => {
-    expect(
-      detectCursorTerminalStatus(
-        "Run this command?\nNot in allowlist: git status\n  → Run (once) (y)",
-      ),
-    ).toEqual({ status: "needs_approval", attention: "needs_approval", corroborated: true });
-  });
-
-  it("detects attention from Suggested Plan", () => {
-    expect(detectCursorTerminalStatus("Suggested Plan\n→ Accept (y)")).toEqual({
-      status: "needs_approval",
-      attention: "needs_approval",
-      corroborated: true,
-    });
-  });
-
-  it("detects attention from Waiting for approval", () => {
-    expect(detectCursorTerminalStatus("Waiting for approval...")).toEqual({
-      status: "needs_approval",
-      attention: "needs_approval",
-      corroborated: true,
-    });
-  });
-
-  it("detects idle from Add a follow-up without working indicators", () => {
-    expect(detectCursorTerminalStatus("→ Add a follow-up\n/ commands · @ files")).toEqual({
-      status: "idle",
-      attention: "none",
-      corroborated: true,
-    });
-  });
-
-  it("returns null for unrecognized output", () => {
-    expect(detectCursorTerminalStatus("some random text")).toBeNull();
   });
 });
 
@@ -820,35 +749,6 @@ describe("buildCursorArgs", () => {
     expect(
       buildCursorArgs({ model: "claude-opus-4-7", effort: "high", thinking: true }, "", undefined),
     ).toContain("claude-opus-4-7-thinking-high");
-  });
-});
-
-describe("parseCursorVersionLine", () => {
-  it("extracts semver from common cursor-agent --version output shapes", () => {
-    expect(parseCursorVersionLine("1.7.0")).toEqual([1, 7, 0]);
-    expect(parseCursorVersionLine("cursor-agent 1.7.2")).toEqual([1, 7, 2]);
-    expect(parseCursorVersionLine("Cursor CLI v2.0.10\n")).toEqual([2, 0, 10]);
-    expect(parseCursorVersionLine("[32m1.8.3[0m")).toEqual([1, 8, 3]);
-  });
-
-  it("returns null for unparseable output", () => {
-    expect(parseCursorVersionLine("")).toBeNull();
-    expect(parseCursorVersionLine("not a version")).toBeNull();
-    expect(parseCursorVersionLine("v1.7")).toBeNull();
-  });
-});
-
-describe("isCursorSemverSupportedForHooks", () => {
-  it("requires >= 1.7.0", () => {
-    expect(isCursorSemverSupportedForHooks([1, 7, 0])).toBe(true);
-    expect(isCursorSemverSupportedForHooks([1, 7, 5])).toBe(true);
-    expect(isCursorSemverSupportedForHooks([2, 0, 0])).toBe(true);
-    expect(isCursorSemverSupportedForHooks([1, 6, 999])).toBe(false);
-    expect(isCursorSemverSupportedForHooks([0, 99, 99])).toBe(false);
-  });
-
-  it("returns false for null", () => {
-    expect(isCursorSemverSupportedForHooks(null)).toBe(false);
   });
 });
 

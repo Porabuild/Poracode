@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { findStickyPromptIndex, findVisibleRowRange } from "./stickyPromptTarget";
 
@@ -21,9 +23,14 @@ describe("findVisibleRowRange", () => {
     expect(findVisibleRowRange(rows, 100, 300)).toEqual({ first: 1, last: 1 });
   });
 
-  it("returns null when nothing overlaps the viewport", () => {
-    expect(findVisibleRowRange([{ index: 0, top: 0, bottom: 50 }], 100, 300)).toBeNull();
-    expect(findVisibleRowRange([], 0, 300)).toBeNull();
+  describe("returns null when nothing overlaps the viewport", () => {
+    it("array with 1 element, 100, 300", () => {
+      expect(findVisibleRowRange([{ index: 0, top: 0, bottom: 50 }], 100, 300)).toBeNull();
+    });
+
+    it("empty array, 0, 300", () => {
+      expect(findVisibleRowRange([], 0, 300)).toBeNull();
+    });
   });
 });
 

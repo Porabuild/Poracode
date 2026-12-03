@@ -1,9 +1,39 @@
-import sharp from "sharp";
+import fixtures from "./fixtures/image-dimensions.json";
 import { describe, expect, it } from "vitest";
 import { readImageDimensions } from "./imageDimensions";
 
-function toDataUrl(mime: string, buffer: Buffer): string {
-  return `data:${mime};base64,${buffer.toString("base64")}`;
+const PORTRAIT_DIMS = { width: 164, height: 236 };
+const LANDSCAPE_DIMS = { width: 236, height: 164 };
+
+const pngExifFixtures: Record<string, string> = fixtures.pngExifOrientation;
+const jpegExifFixtures: Record<string, string> = fixtures.jpegExifOrientation;
+const webpExifFixtures: Record<string, string> = fixtures.webpExifOrientation;
+
+const PNG_EXIF_ROWS = [
+  [1, PORTRAIT_DIMS],
+  [3, PORTRAIT_DIMS],
+  [5, LANDSCAPE_DIMS],
+  [6, LANDSCAPE_DIMS],
+  [7, LANDSCAPE_DIMS],
+  [8, LANDSCAPE_DIMS],
+] as const;
+const JPEG_EXIF_ROWS = [
+  [1, PORTRAIT_DIMS],
+  [4, PORTRAIT_DIMS],
+  [6, LANDSCAPE_DIMS],
+  [8, LANDSCAPE_DIMS],
+] as const;
+const WEBP_EXIF_ROWS = [
+  [2, PORTRAIT_DIMS],
+  [6, LANDSCAPE_DIMS],
+] as const;
+
+function fixtureDataUrl(group: Record<string, string>, orientation: number): string {
+  const dataUrl = group[String(orientation)];
+  if (dataUrl === undefined) {
+    throw new Error(`missing image fixture for orientation ${orientation}`);
+  }
+  return dataUrl;
 }
 
 function buildBigEndianJpegWithXmpAndExif(
@@ -62,41 +92,21 @@ function buildBigEndianJpegWithXmpAndExif(
 }
 
 describe("readImageDimensions", () => {
-  it.each([
-    [1, { width: 164, height: 236 }],
-    [3, { width: 164, height: 236 }],
-    [5, { width: 236, height: 164 }],
-    [6, { width: 236, height: 164 }],
-    [7, { width: 236, height: 164 }],
-    [8, { width: 236, height: 164 }],
-  ])("applies PNG eXIf orientation %i", async (orientation, expected) => {
-    const png = await sharp({
-      create: { width: 164, height: 236, channels: 3, background: "blue" },
-    })
-      .png()
-      .withMetadata({ orientation })
-      .toBuffer();
-
+  it.each(PNG_EXIF_ROWS)("applies PNG eXIf orientation %i", (orientation, expected) => {
     expect(
-      readImageDimensions(toDataUrl("image/png", png), { kind: "dataUrl", mime: "image/png" }),
+      readImageDimensions(fixtureDataUrl(pngExifFixtures, orientation), {
+        kind: "dataUrl",
+        mime: "image/png",
+      }),
     ).toEqual(expected);
   });
 
-  it.each([
-    [1, { width: 164, height: 236 }],
-    [4, { width: 164, height: 236 }],
-    [6, { width: 236, height: 164 }],
-    [8, { width: 236, height: 164 }],
-  ])("applies JPEG EXIF orientation %i", async (orientation, expected) => {
-    const jpeg = await sharp({
-      create: { width: 164, height: 236, channels: 3, background: "red" },
-    })
-      .jpeg()
-      .withMetadata({ orientation })
-      .toBuffer();
-
+  it.each(JPEG_EXIF_ROWS)("applies JPEG EXIF orientation %i", (orientation, expected) => {
     expect(
-      readImageDimensions(toDataUrl("image/jpeg", jpeg), { kind: "dataUrl", mime: "image/jpeg" }),
+      readImageDimensions(fixtureDataUrl(jpegExifFixtures, orientation), {
+        kind: "dataUrl",
+        mime: "image/jpeg",
+      }),
     ).toEqual(expected);
   });
 
@@ -107,43 +117,29 @@ describe("readImageDimensions", () => {
     ).toEqual({ width: 2360, height: 1640 });
   });
 
-  it.each([
-    [2, { width: 164, height: 236 }],
-    [6, { width: 236, height: 164 }],
-  ])("applies WebP VP8X EXIF orientation %i", async (orientation, expected) => {
-    const webp = await sharp({
-      create: { width: 164, height: 236, channels: 3, background: "green" },
-    })
-      .webp()
-      .withMetadata({ orientation })
-      .toBuffer();
-
+  it.each(WEBP_EXIF_ROWS)("applies WebP VP8X EXIF orientation %i", (orientation, expected) => {
     expect(
-      readImageDimensions(toDataUrl("image/webp", webp), { kind: "dataUrl", mime: "image/webp" }),
-    ).toEqual(expected);
-  });
-
-  it("reads unoriented PNG, GIF, lossless WebP, and SVG dimensions", async () => {
-    const losslessWebp = await sharp({
-      create: { width: 90, height: 40, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
-    })
-      .webp({ lossless: true })
-      .toBuffer();
-    const gif = await sharp({
-      create: { width: 50, height: 30, channels: 4, background: { r: 10, g: 20, b: 30, alpha: 1 } },
-    })
-      .gif()
-      .toBuffer();
-
-    expect(
-      readImageDimensions(toDataUrl("image/webp", losslessWebp), {
+      readImageDimensions(fixtureDataUrl(webpExifFixtures, orientation), {
         kind: "dataUrl",
         mime: "image/webp",
       }),
-    ).toEqual({ width: 90, height: 40 });
+    ).toEqual(expected);
+  });
+
+  it("reads unoriented lossless WebP dimensions", () => {
     expect(
-      readImageDimensions(toDataUrl("image/gif", gif), { kind: "dataUrl", mime: "image/gif" }),
-    ).toEqual({ width: 50, height: 30 });
+      readImageDimensions(fixtures.webpLossless, { kind: "dataUrl", mime: "image/webp" }),
+    ).toEqual({ width: 90, height: 40 });
+  });
+
+  it("reads unoriented GIF dimensions", () => {
+    expect(readImageDimensions(fixtures.gif, { kind: "dataUrl", mime: "image/gif" })).toEqual({
+      width: 50,
+      height: 30,
+    });
+  });
+
+  it("reads raw SVG dimensions", () => {
     expect(
       readImageDimensions('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"/>', {
         kind: "rawSvg",

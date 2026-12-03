@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ScheduledTask, ScheduledTaskInput } from "@/shared/contracts";
-import { ScheduleService, type ScheduleStore } from "./ScheduleService";
+import {
+  DEFAULT_SCHEDULE_AUTOMATION,
+  type ScheduledTask,
+  type ScheduledTaskInput,
+} from "@/shared/contracts";
+import {
+  ScheduleService,
+  type ScheduleServiceOptions,
+  type ScheduleStore,
+} from "./ScheduleService";
 
 function memoryStore(): ScheduleStore {
   const tasks = new Map<string, ScheduledTask>();
@@ -162,6 +170,7 @@ describe("ScheduleService", () => {
 
   it("does not resurrect a task deleted while its run is in flight", async () => {
     const store = memoryStore();
+    const get = vi.spyOn(store, "get");
     let resolveRun!: (output: string) => void;
     const service = new ScheduleService({
       store,
@@ -172,8 +181,12 @@ describe("ScheduleService", () => {
     service.runNow(task.id);
     service.delete(task.id);
     resolveRun("Late result");
-    await Promise.resolve();
+    // Drain microtasks so the in-flight run's settlement actually runs.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Settlement consulted the store after the delete and found no row.
+    expect(get.mock.calls.filter(([id]) => id === task.id)).toHaveLength(2);
     expect(store.get(task.id)).toBeNull();
+    service.dispose();
   });
 
   it("a refused sibling save does not starve healthy due tasks", async () => {
@@ -300,6 +313,68 @@ describe("ScheduleService", () => {
     // The running ID was released: a retry launches instead of bouncing off
     // the coalescing guard.
     expect(service.runNow(task.id).lastStatus).toBe("running");
+    service.dispose();
+  });
+
+  it("skips a due run left past the misfire grace instead of launching it", () => {
+    const store = memoryStore();
+    let now = Date.parse("2026-07-10T12:00:00.000Z");
+    const recordSkipped = vi.fn<NonNullable<ScheduleServiceOptions["recordSkipped"]>>();
+    const runTask = vi.fn<() => Promise<string>>().mockResolvedValue("Done");
+    const service = new ScheduleService({
+      store,
+      runTask,
+      recordSkipped,
+      now: () => now,
+    });
+    const task = service.create({
+      ...input,
+      recurrence: { kind: "interval", every: 30, unit: "minutes" },
+      automation: { ...DEFAULT_SCHEDULE_AUTOMATION, misfirePolicy: "skip" },
+    });
+
+    now = Date.parse("2026-07-10T12:31:00.500Z");
+    service.tick();
+
+    expect(runTask).not.toHaveBeenCalled();
+    expect(recordSkipped).toHaveBeenCalledWith(expect.objectContaining({ id: task.id }), {
+      scheduledFor: "2026-07-10T12:30:00.000Z",
+      trigger: "scheduled",
+      attempt: 1,
+      iteration: 1,
+    });
+    const settled = store.get(task.id);
+    expect(settled?.lastStatus).toBe("skipped");
+    expect(settled?.lastRunAt).toBe("2026-07-10T12:31:00.500Z");
+    expect(settled?.lastCompletedAt).toBe("2026-07-10T12:31:00.500Z");
+    expect(settled?.nextRunAt).toBe("2026-07-10T13:00:00.000Z");
+    expect(settled?.lastResult).toBeNull();
+    expect(settled?.lastError).toBeNull();
+    expect(settled?.enabled).toBe(true);
+  });
+
+  it("a manual run leaves the scheduled next run in place and coalesces overlap", async () => {
+    const store = memoryStore();
+    const now = new Date(2026, 6, 6, 7, 0).getTime();
+    let resolveRun!: (output: string) => void;
+    const runTask = vi.fn<() => Promise<string>>(
+      () => new Promise<string>((resolve) => (resolveRun = resolve)),
+    );
+    const service = new ScheduleService({ store, runTask, now: () => now });
+    const task = service.create(input);
+    const scheduledNextRunAt = new Date(2026, 6, 6, 8, 0).toISOString();
+
+    const first = service.runNow(task.id);
+    expect(first.lastStatus).toBe("running");
+    expect(first.nextRunAt).toBe(scheduledNextRunAt);
+
+    const second = service.runNow(task.id);
+    expect(second.lastStatus).toBe("running");
+    expect(runTask).toHaveBeenCalledTimes(1);
+
+    resolveRun("Done");
+    await vi.waitFor(() => expect(store.get(task.id)?.lastStatus).toBe("succeeded"));
+    expect(store.get(task.id)?.nextRunAt).toBe(scheduledNextRunAt);
     service.dispose();
   });
 });

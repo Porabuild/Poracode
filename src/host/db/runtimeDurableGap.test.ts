@@ -2,8 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import {
@@ -57,10 +61,17 @@ describe.skipIf(!sqliteAvailable)("runtime durable-gap store (production schema)
   let dir: string;
   let dbPath: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-durable-gap-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
     initDatabase(dbPath);
     dbUpsertProject(
       {
@@ -221,7 +232,7 @@ describe.skipIf(!sqliteAvailable)("runtime durable-gap store (production schema)
       throw new Error("interrupted rebase");
     });
     expect(() => interrupted()).toThrow("interrupted rebase");
-    expect(gapRow(A)).toMatchObject({ reason: "age" });
+    expect(gapRow(A)).toMatchObject({ reason: "age", refused_events: 1, refused_bytes: 98 });
     expect(touchEpochs(A)).toEqual([0, 1]);
 
     // Committed rebase: the older touch and the exact gap go, the current
@@ -271,10 +282,17 @@ describe.skipIf(!sqliteAvailable)(
     let dbPath: string;
     let otherPath: string;
 
+    let template: ClosedDatabaseTemplate;
+
+    beforeAll(() => {
+      template = createClosedDatabaseTemplate(nativeBindingEnv);
+      return () => template.cleanup();
+    });
+
     beforeEach(() => {
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
       dir = mkdtempSync(join(tmpdir(), "poracode-durable-gap-coordinator-"));
-      dbPath = join(dir, "state.sqlite");
+      dbPath = template.copyInto(dir);
       otherPath = join(dir, "other.sqlite");
       initDatabase(dbPath);
       dbUpsertProject(
@@ -353,8 +371,8 @@ describe.skipIf(!sqliteAvailable)(
       expect(() => c.flushPendingGaps()).toThrow(/overflowed/);
       expect(c.pendingThreadIds()).toEqual([]);
       expect(c.isReserveLatched()).toBe(true);
-      expect(gapRow(A)).toMatchObject({ reason: "degraded" });
-      expect(gapRow(B)).toMatchObject({ reason: "degraded" });
+      expect(gapRow(A)).toMatchObject({ reason: "degraded", refused_events: 1, refused_bytes: 1 });
+      expect(gapRow(B)).toMatchObject({ reason: "degraded", refused_events: 1, refused_bytes: 1 });
     });
 
     it("never writes another root's pending obligation into a rebound database", () => {

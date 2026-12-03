@@ -30,17 +30,36 @@ const FIXTURE = {
 };
 
 describe("formatClaudePlan", () => {
-  it("title-cases and appends Subscription when absent", () => {
-    expect(formatClaudePlan("claude_pro")).toBe("Claude Pro Subscription");
-    expect(formatClaudePlan(undefined)).toBeUndefined();
+  describe("title-cases and appends Subscription when absent", () => {
+    it("string (10 chars)", () => {
+      expect(formatClaudePlan("claude_pro")).toBe("Claude Pro Subscription");
+    });
+
+    it("undefined", () => {
+      expect(formatClaudePlan(undefined)).toBeUndefined();
+    });
   });
 
-  it("labels Max 20x as Ultra and keeps Max 5x as Max", () => {
-    expect(formatClaudePlan("max", "default_claude_max_20x")).toBe("Ultra");
-    expect(formatClaudePlan("max", "default_claude_max_5x")).toBe("Max");
-    expect(formatClaudePlan("max")).toBe("Max");
-    expect(formatClaudePlan("Max Subscription")).toBe("Max");
-    expect(formatClaudePlan("ultra")).toBe("Ultra");
+  describe("labels Max 20x as Ultra and keeps Max 5x as Max", () => {
+    it("lowercase token (3 chars), string (22 chars)", () => {
+      expect(formatClaudePlan("max", "default_claude_max_20x")).toBe("Ultra");
+    });
+
+    it("lowercase token (3 chars), string (21 chars)", () => {
+      expect(formatClaudePlan("max", "default_claude_max_5x")).toBe("Max");
+    });
+
+    it("lowercase token (3 chars)", () => {
+      expect(formatClaudePlan("max")).toBe("Max");
+    });
+
+    it("string (16 chars)", () => {
+      expect(formatClaudePlan("Max Subscription")).toBe("Max");
+    });
+
+    it("lowercase token (5 chars)", () => {
+      expect(formatClaudePlan("ultra")).toBe("Ultra");
+    });
   });
 });
 

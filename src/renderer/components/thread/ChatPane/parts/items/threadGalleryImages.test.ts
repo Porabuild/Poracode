@@ -44,11 +44,12 @@ function attachmentImage(path: string, name: string): unknown {
 }
 
 describe("threadGalleryImages", () => {
-  it.each(["image_view", "tool_call", "mcp_tool_call", "dynamic_tool_call"] as const)(
-    "collects all distinct images within a %s row newest-first",
-    (type) => {
-      const first = "data:image/png;base64,AAAA";
-      const second = "data:image/png;base64,BBBB";
+  describe("collectThreadGalleryImages", () => {
+    const toolRowTypes = ["image_view", "tool_call", "mcp_tool_call", "dynamic_tool_call"] as const;
+    const first = "data:image/png;base64,AAAA";
+    const second = "data:image/png;base64,BBBB";
+
+    it.each(toolRowTypes)("collects all distinct images within a %s row newest-first", (type) => {
       const item: RuntimeChatItem = {
         id: "multiple",
         type,
@@ -56,184 +57,878 @@ describe("threadGalleryImages", () => {
         streams: {},
         payload: { status: "success", images: [first, second, first] },
       };
-      expect(collectThreadGalleryImages([item]).map((image) => image.src)).toEqual([first, second]);
-      item.payload = { status: "success", images: [first, second] };
-      expect(collectThreadGalleryImages([item]).map((image) => image.src)).toEqual([second, first]);
-    },
-  );
-
-  it("tracks all pending and ready tool coordinates before URL deduplication", () => {
-    const refs: RemoteImageRefValue[] = [0, 1, 2].map((index) => ({
-      threadId: "thread",
-      itemId: "multiple",
-      path: ["images", index],
-      mime: "image/png",
-      bytes: 100,
-    }));
-    const item: RuntimeChatItem = {
-      id: "multiple",
-      type: "tool_call",
-      state: "completed",
-      streams: {},
-      payload: { images: refs.map(remoteImageRef) },
-    };
-    const collection = collectThreadGallery([item], {
-      remoteImageRefUrl: (ref) => (ref.path[1] === 0 ? "" : "blob:shared"),
+      expect(collectThreadGalleryImages([item])).toEqual([
+        {
+          alt: "Generated image",
+          fileName: "generated-image.png",
+          mime: "image/png",
+          src: "data:image/png;base64,AAAA",
+        },
+        {
+          alt: "Generated image",
+          fileName: "generated-image.png",
+          mime: "image/png",
+          src: "data:image/png;base64,BBBB",
+        },
+      ]);
     });
-    expect(collection.images.map((image) => image.src)).toEqual(["blob:shared"]);
-    expect(collection.pendingRemoteRefs).toEqual([refs[0]]);
-    expect(collection.readyRemoteRefs).toEqual([refs[2], refs[1]]);
-  });
 
-  it("collects user attachment images newest-first", () => {
-    const items = [
-      userItem("u1", [
-        attachmentImage("/tmp/a.png", "a.png"),
-        { kind: "file", source: "attachment", path: "/tmp/b.jpg", name: "b.jpg" },
-        { kind: "file", source: "attachment", path: "/tmp/c.txt", name: "c.txt" },
-      ]),
-    ];
-    const gallery = collectThreadGalleryImages(items, {});
-    expect(gallery.length).toBe(2);
-    expect(gallery[0]!.alt).toBe("b.jpg");
-    expect(gallery[1]!.alt).toBe("a.png");
-    expect(gallery[0]!.src).toContain("poracode-local://");
-  });
-
-  it("collects later thread items before earlier items", () => {
-    const gallery = collectThreadGalleryImages(
-      [
-        userItem("older", [attachmentImage("/tmp/older.png", "older.png")]),
-        userItem("newer", [attachmentImage("/tmp/newer.png", "newer.png")]),
-      ],
-      {},
-    );
-
-    expect(gallery.map((image) => image.alt)).toEqual(["newer.png", "older.png"]);
-  });
-
-  it("resolves remote attachment paths through the desktop endpoint", () => {
-    const items = [userItem("u1", [attachmentImage("/tmp/a.png", "a.png")])];
-    const gallery = collectThreadGalleryImages(items, {
-      imageUrlForPath: (p) => `https://desktop/images?path=${encodeURIComponent(p)}`,
+    it.each(toolRowTypes)("collects all images within a %s row newest-first", (type) => {
+      const item: RuntimeChatItem = {
+        id: "multiple",
+        type,
+        state: "completed",
+        streams: {},
+        payload: { status: "success", images: [first, second] },
+      };
+      expect(collectThreadGalleryImages([item])).toEqual([
+        {
+          alt: "Generated image",
+          fileName: "generated-image.png",
+          mime: "image/png",
+          src: "data:image/png;base64,BBBB",
+        },
+        {
+          alt: "Generated image",
+          fileName: "generated-image.png",
+          mime: "image/png",
+          src: "data:image/png;base64,AAAA",
+        },
+      ]);
     });
-    expect(gallery[0]!.src).toBe("https://desktop/images?path=%2Ftmp%2Fa.png");
-    expect(gallery[0]).toMatchObject({ fileName: "a.png", mime: "image/png" });
-  });
 
-  it("retains a pending remote attachment path until its image bytes are ready", () => {
-    const items = [userItem("u1", [attachmentImage("/tmp/a.png", "a.png")])];
-    const pending = collectThreadGallery(items, { imageUrlForPath: () => "" });
-    expect(pending.images).toEqual([]);
-    expect(pending.pendingRemotePaths).toEqual(["/tmp/a.png"]);
+    it("collects user attachment images newest-first", () => {
+      const items = [
+        userItem("u1", [
+          attachmentImage("/tmp/a.png", "a.png"),
+          { kind: "file", source: "attachment", path: "/tmp/b.jpg", name: "b.jpg" },
+          { kind: "file", source: "attachment", path: "/tmp/c.txt", name: "c.txt" },
+        ]),
+      ];
+      expect(collectThreadGalleryImages(items, {})).toEqual([
+        {
+          alt: "b.jpg",
+          fileName: "b.jpg",
+          mime: "image/jpeg",
+          src: "poracode-local://local/tmp/b.jpg",
+        },
+        {
+          alt: "a.png",
+          fileName: "a.png",
+          mime: "image/png",
+          src: "poracode-local://local/tmp/a.png",
+        },
+      ]);
+    });
 
-    const ready = collectThreadGallery(items, { imageUrlForPath: () => "blob:attachment" });
-    expect(ready.pendingRemotePaths).toEqual([]);
-    expect(ready.images[0]?.src).toBe("blob:attachment");
-  });
+    it("collects later thread items before earlier items", () => {
+      expect(
+        collectThreadGalleryImages(
+          [
+            userItem("older", [attachmentImage("/tmp/older.png", "older.png")]),
+            userItem("newer", [attachmentImage("/tmp/newer.png", "newer.png")]),
+          ],
+          {},
+        ),
+      ).toEqual([
+        {
+          alt: "newer.png",
+          fileName: "newer.png",
+          mime: "image/png",
+          src: "poracode-local://local/tmp/newer.png",
+        },
+        {
+          alt: "older.png",
+          fileName: "older.png",
+          mime: "image/png",
+          src: "poracode-local://local/tmp/older.png",
+        },
+      ]);
+    });
 
-  it("collects assistant image blocks and markdown images newest-first", () => {
-    const items = [
-      assistantItem(
-        "a1",
-        [
-          {
-            kind: "image",
-            dataUrl: "data:image/png;base64,AAAA",
-            mimeType: "image/png",
-            name: "gen.png",
-          },
-        ],
-        "Here ![alt](https://example.test/x.png) done",
-      ),
-    ];
-    const gallery = collectThreadGalleryImages(items, {});
-    expect(gallery.length).toBe(2);
-    // Newest display position first: structured blocks paint after inline
-    // markdown, so the block leads when iterating newest-first.
-    expect(gallery[0]!.src).toBe("data:image/png;base64,AAAA");
-    expect(gallery[0]).toMatchObject({ fileName: "gen-png.png", mime: "image/png" });
-    expect(gallery[1]!.src).toBe("https://example.test/x.png");
-  });
+    it("resolves remote attachment paths through the desktop endpoint", () => {
+      const items = [userItem("u1", [attachmentImage("/tmp/a.png", "a.png")])];
+      expect(
+        collectThreadGalleryImages(items, {
+          imageUrlForPath: (p) => `https://desktop/images?path=${encodeURIComponent(p)}`,
+        }),
+      ).toEqual([
+        {
+          alt: "a.png",
+          fileName: "a.png",
+          mime: "image/png",
+          src: "https://desktop/images?path=%2Ftmp%2Fa.png",
+        },
+      ]);
+    });
 
-  it("collects generated image_view tool images", () => {
-    const tool: RuntimeChatItem = {
-      id: "t1",
-      type: "image_view",
-      state: "completed",
-      payload: {
-        name: "imageGeneration",
-        status: "success",
-        result: { image: "data:image/png;base64,BBBB" },
-      },
-      streams: {},
-    };
-    const gallery = collectThreadGalleryImages([tool], {});
-    expect(gallery.length).toBe(1);
-    expect(gallery[0]!.src).toBe("data:image/png;base64,BBBB");
-  });
+    it("collects assistant image blocks and markdown images newest-first", () => {
+      const items = [
+        assistantItem(
+          "a1",
+          [
+            {
+              kind: "image",
+              dataUrl: "data:image/png;base64,AAAA",
+              mimeType: "image/png",
+              name: "gen.png",
+            },
+          ],
+          "Here ![alt](https://example.test/x.png) done",
+        ),
+      ];
+      // Newest display position first: structured blocks paint after inline
+      // markdown, so the block leads when iterating newest-first.
+      expect(collectThreadGalleryImages(items, {})).toEqual([
+        {
+          alt: "gen.png",
+          fileName: "gen-png.png",
+          mime: "image/png",
+          src: "data:image/png;base64,AAAA",
+        },
+        {
+          alt: "alt",
+          fileName: "x.png",
+          mime: "image/png",
+          src: "https://example.test/x.png",
+        },
+      ]);
+    });
 
-  it("skips errored image_view rows like the transcript does", () => {
-    const tool: RuntimeChatItem = {
-      id: "t1",
-      type: "image_view",
-      state: "completed",
-      payload: {
-        name: "imageGeneration",
-        status: "error",
-        result: { image: "data:image/png;base64,BBB" },
-      },
-      streams: {},
-    };
-    expect(collectThreadGalleryImages([tool], {}).length).toBe(0);
-  });
+    it("collects generated image_view tool images", () => {
+      const tool: RuntimeChatItem = {
+        id: "t1",
+        type: "image_view",
+        state: "completed",
+        payload: {
+          name: "imageGeneration",
+          status: "success",
+          result: { image: "data:image/png;base64,BBBB" },
+        },
+        streams: {},
+      };
+      expect(collectThreadGalleryImages([tool], {})).toEqual([
+        {
+          alt: "Generated image",
+          fileName: "generated-image.png",
+          mime: "image/png",
+          src: "data:image/png;base64,BBBB",
+        },
+      ]);
+    });
 
-  it("skips sub-agent children that render in the overlay", () => {
-    const child: RuntimeChatItem = {
-      ...assistantItem(
-        "child-1",
-        [
-          {
-            kind: "image",
-            dataUrl: "data:image/png;base64,AAA",
-            mimeType: "image/png",
-            name: "gen.png",
-          },
-        ],
-        "",
-      ),
-      parentItemId: "agent-1",
-    };
-    expect(collectThreadGalleryImages([child], {}).length).toBe(0);
-  });
+    it("skips errored image_view rows like the transcript does", () => {
+      const tool: RuntimeChatItem = {
+        id: "t1",
+        type: "image_view",
+        state: "completed",
+        payload: {
+          name: "imageGeneration",
+          status: "error",
+          result: { image: "data:image/png;base64,BBB" },
+        },
+        streams: {},
+      };
+      expect(collectThreadGalleryImages([tool], {})).toEqual([]);
+    });
 
-  it("skips host-held refs without a resolver (remote, no session)", () => {
-    const tool: RuntimeChatItem = {
-      id: "t1",
-      type: "image_view",
-      state: "completed",
-      payload: {
-        name: "imageView",
-        status: "success",
-        result: {
-          image: {
-            __poracodeImageRef: {
-              threadId: "t",
-              itemId: "t1",
-              path: ["result", "image"],
-              mime: "image/png",
-              bytes: 1234,
-              width: 8,
-              height: 8,
+    it("skips sub-agent children that render in the overlay", () => {
+      const child: RuntimeChatItem = {
+        ...assistantItem(
+          "child-1",
+          [
+            {
+              kind: "image",
+              dataUrl: "data:image/png;base64,AAA",
+              mimeType: "image/png",
+              name: "gen.png",
+            },
+          ],
+          "",
+        ),
+        parentItemId: "agent-1",
+      };
+      expect(collectThreadGalleryImages([child], {})).toEqual([]);
+    });
+
+    it("skips host-held refs without a resolver (remote, no session)", () => {
+      const tool: RuntimeChatItem = {
+        id: "t1",
+        type: "image_view",
+        state: "completed",
+        payload: {
+          name: "imageView",
+          status: "success",
+          result: {
+            image: {
+              __poracodeImageRef: {
+                threadId: "t",
+                itemId: "t1",
+                path: ["result", "image"],
+                mime: "image/png",
+                bytes: 1234,
+                width: 8,
+                height: 8,
+              },
             },
           },
         },
+        streams: {},
+      };
+      // Without remoteImageRefUrl (and no global bridge resolver in jsdom) the
+      // row falls back to the inert accordion — the gallery must agree.
+      expect(collectThreadGalleryImages([tool], {})).toEqual([]);
+    });
+
+    it("deduplicates identical URLs while preserving order", () => {
+      const items = [
+        assistantItem(
+          "a1",
+          [],
+          "![one](https://example.test/x.png) ![two](https://example.test/x.png)",
+        ),
+      ];
+      expect(collectThreadGalleryImages(items, {})).toEqual([
+        {
+          alt: "two",
+          fileName: "x.png",
+          mime: "image/png",
+          src: "https://example.test/x.png",
+        },
+      ]);
+    });
+  });
+
+  describe("collectThreadGallery", () => {
+    it("tracks all pending and ready tool coordinates before URL deduplication", () => {
+      const refs: RemoteImageRefValue[] = [0, 1, 2].map((index) => ({
+        threadId: "thread",
+        itemId: "multiple",
+        path: ["images", index],
+        mime: "image/png",
+        bytes: 100,
+      }));
+      const item: RuntimeChatItem = {
+        id: "multiple",
+        type: "tool_call",
+        state: "completed",
+        streams: {},
+        payload: { images: refs.map(remoteImageRef) },
+      };
+      expect(
+        collectThreadGallery([item], {
+          remoteImageRefUrl: (ref) => (ref.path[1] === 0 ? "" : "blob:shared"),
+        }),
+      ).toEqual({
+        images: [
+          {
+            alt: "Generated image",
+            fileName: "generated-image.png",
+            mime: "image/png",
+            src: "blob:shared",
+          },
+        ],
+        pendingRemoteRefs: [
+          {
+            bytes: 100,
+            itemId: "multiple",
+            mime: "image/png",
+            path: ["images", 0],
+            threadId: "thread",
+          },
+        ],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [
+          {
+            bytes: 100,
+            itemId: "multiple",
+            mime: "image/png",
+            path: ["images", 2],
+            threadId: "thread",
+          },
+          {
+            bytes: 100,
+            itemId: "multiple",
+            mime: "image/png",
+            path: ["images", 1],
+            threadId: "thread",
+          },
+        ],
+        readyRemotePaths: [],
+      });
+    });
+
+    it("retains a pending remote attachment path while its resolver returns an empty URL", () => {
+      const items = [userItem("u1", [attachmentImage("/tmp/a.png", "a.png")])];
+      expect(collectThreadGallery(items, { imageUrlForPath: () => "" })).toEqual({
+        images: [],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: ["/tmp/a.png"],
+        readyRemoteRefs: [],
+        readyRemotePaths: [],
+      });
+    });
+
+    it("retains a remote attachment path as ready once its resolver returns a blob URL", () => {
+      const items = [userItem("u1", [attachmentImage("/tmp/a.png", "a.png")])];
+      expect(collectThreadGallery(items, { imageUrlForPath: () => "blob:attachment" })).toEqual({
+        images: [
+          {
+            alt: "a.png",
+            fileName: "a.png",
+            mime: "image/png",
+            src: "blob:attachment",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [],
+        readyRemotePaths: ["/tmp/a.png"],
+      });
+    });
+
+    it("retains both ready coordinates when identical resolved URLs collapse to one gallery entry", () => {
+      const refs = ["older", "newer"].map((itemId) => ({
+        threadId: "thread",
+        itemId,
+        path: ["images", 0],
+        mime: "image/png",
+        bytes: 4,
+      }));
+      const items = refs.map(
+        (ref) =>
+          ({
+            id: ref.itemId,
+            type: "image_view",
+            state: "completed",
+            streams: {},
+            payload: { images: [remoteImageRef(ref)] },
+          }) as RuntimeChatItem,
+      );
+      expect(collectThreadGallery(items, { remoteImageRefUrl: () => "blob:shared" })).toEqual({
+        images: [
+          {
+            alt: "Generated image",
+            fileName: "generated-image.png",
+            mime: "image/png",
+            src: "blob:shared",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [
+          {
+            bytes: 4,
+            itemId: "newer",
+            mime: "image/png",
+            path: ["images", 0],
+            threadId: "thread",
+          },
+          {
+            bytes: 4,
+            itemId: "older",
+            mime: "image/png",
+            path: ["images", 0],
+            threadId: "thread",
+          },
+        ],
+        readyRemotePaths: [],
+      });
+    });
+
+    it("tracks ready and pending remote Markdown paths", () => {
+      const item = assistantItem(
+        "image",
+        [],
+        "![first](images/ready.png) ![second](images/pending.png)",
+      );
+      expect(
+        collectThreadGallery([item], {
+          projectRoot: "/project",
+          remoteLocalImageUrl: (url) => (url.endsWith("/ready.png") ? "blob:ready" : ""),
+        }),
+      ).toEqual({
+        images: [
+          {
+            alt: "first",
+            fileName: "ready.png",
+            mime: "image/png",
+            src: "blob:ready",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: ["/project/images/pending.png"],
+        readyRemoteRefs: [],
+        readyRemotePaths: ["/project/images/ready.png"],
+      });
+    });
+
+    it("keeps native Markdown paths outside byte-cache readiness", () => {
+      const item = assistantItem(
+        "image",
+        [],
+        "![first](images/ready.png) ![second](images/pending.png)",
+      );
+      expect(
+        collectThreadGallery([item], {
+          projectRoot: "/project",
+          remoteLocalImageUrl: (url) => url,
+        }),
+      ).toEqual({
+        images: [
+          {
+            alt: "second",
+            fileName: "pending.png",
+            mime: "image/png",
+            src: "poracode-local://local/project/images/pending.png",
+          },
+          {
+            alt: "first",
+            fileName: "ready.png",
+            mime: "image/png",
+            src: "poracode-local://local/project/images/ready.png",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [],
+        readyRemotePaths: [],
+      });
+    });
+
+    it("uses the host path decoder for ready Windows Markdown provenance", () => {
+      expect(
+        collectThreadGallery([assistantItem("image", [], "![win](/images/ready.png)")], {
+          projectRoot: "/project",
+          remoteLocalImageUrl: () => "blob:windows",
+          localImagePathForUrl: () => "C:/project/ready.png",
+        }),
+      ).toEqual({
+        images: [
+          {
+            alt: "win",
+            fileName: "ready.png",
+            mime: "image/png",
+            src: "blob:windows",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [],
+        readyRemotePaths: ["C:/project/ready.png"],
+      });
+    });
+
+    it("does not duplicate user-attached images when a tool call reads them back", () => {
+      const userPath = "/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png";
+      const droppedPath = "/Users/me/Desktop/bug.png";
+      const items: RuntimeChatItem[] = [
+        {
+          id: "user-1",
+          type: "user_message",
+          state: "completed",
+          streams: {},
+          payload: {
+            content: [
+              {
+                kind: "image",
+                source: "attachment",
+                path: userPath,
+                mimeType: "image/png",
+                name: "Image 1.png",
+              },
+              {
+                kind: "image",
+                source: "attachment",
+                path: droppedPath,
+                mimeType: "image/png",
+                name: "bug.png",
+              },
+            ],
+          },
+        },
+        {
+          id: "read-managed",
+          type: "tool_call",
+          state: "completed",
+          streams: {},
+          payload: {
+            name: "read_file",
+            kind: "read",
+            args: { path: userPath },
+            status: "success",
+            images: [
+              "data:image/webp;base64,UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoCAAEAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA",
+            ],
+          },
+        },
+        {
+          id: "read-dropped",
+          type: "tool_call",
+          state: "completed",
+          streams: {},
+          payload: {
+            name: "Read",
+            args: { file_path: droppedPath },
+            status: "success",
+            images: [
+              "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+            ],
+          },
+        },
+        {
+          id: "read-agent-screenshot",
+          type: "tool_call",
+          state: "completed",
+          streams: {},
+          payload: {
+            name: "read_file",
+            kind: "read",
+            args: { path: "/tmp/agent-shot.png" },
+            status: "success",
+            images: [
+              "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
+            ],
+          },
+        },
+      ];
+      // 2 user attachments + 1 agent-captured screenshot read = 3 total (no echoes).
+      expect(collectThreadGallery(items)).toEqual({
+        images: [
+          {
+            alt: "Generated image",
+            fileName: "generated-image.png",
+            mime: "image/png",
+            src: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
+          },
+          {
+            alt: "bug.png",
+            fileName: "bug.png",
+            mime: "image/png",
+            src: "poracode-local://local/Users/me/Desktop/bug.png",
+          },
+          {
+            alt: "Image 1.png",
+            fileName: "Image 1.png",
+            mime: "image/png",
+            src: "poracode-local://local/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image%201.png",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [],
+        readyRemotePaths: [],
+      });
+    });
+
+    function hostRef(): RemoteImageRefValue {
+      return {
+        threadId: "t",
+        itemId: "i",
+        path: ["images", 0],
+        mime: "image/png",
+        bytes: 1,
+        width: 4,
+        height: 4,
+      };
+    }
+
+    function refBlock(): unknown {
+      return { kind: "image", dataUrl: remoteImageRef(hostRef()), name: "host.png" };
+    }
+
+    it("reports a pending host-held ref separately instead of dropping or painting it", () => {
+      expect(
+        collectThreadGallery([assistantItem("a1", [refBlock()])], {
+          remoteImageRefUrl: () => "",
+        }),
+      ).toEqual({
+        images: [],
+        pendingRemoteRefs: [
+          {
+            bytes: 1,
+            height: 4,
+            itemId: "i",
+            mime: "image/png",
+            path: ["images", 0],
+            threadId: "t",
+            width: 4,
+          },
+        ],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [],
+        readyRemotePaths: [],
+      });
+    });
+
+    it("includes the host-held ref once its resolver is ready", () => {
+      expect(
+        collectThreadGallery([assistantItem("a1", [refBlock()])], {
+          remoteImageRefUrl: () => "blob:ready",
+        }),
+      ).toEqual({
+        images: [
+          {
+            alt: "host.png",
+            fileName: "host-png.png",
+            mime: "image/png",
+            src: "blob:ready",
+          },
+        ],
+        pendingRemoteRefs: [],
+        pendingRemotePaths: [],
+        readyRemoteRefs: [
+          {
+            bytes: 1,
+            height: 4,
+            itemId: "i",
+            mime: "image/png",
+            path: ["images", 0],
+            threadId: "t",
+            width: 4,
+          },
+        ],
+        readyRemotePaths: [],
+      });
+    });
+  });
+
+  describe("extractMarkdownGalleryImages", () => {
+    it("extracts markdown images and resolves project-relative targets", () => {
+      expect(
+        extractMarkdownGalleryImages("See ![shot](images/a.png)", {
+          projectRoot: "/proj",
+        }),
+      ).toEqual([
+        {
+          alt: "shot",
+          fileName: "a.png",
+          mime: "image/png",
+          src: "poracode-local://local/proj/images/a.png",
+        },
+      ]);
+    });
+
+    it("does not hide remote image resolver failures", () => {
+      expect(() =>
+        extractMarkdownGalleryImages("![shot](images/a.png)", {
+          projectRoot: "/proj",
+          remoteLocalImageUrl: () => {
+            throw new Error("resolver failed");
+          },
+        }),
+      ).toThrow("resolver failed");
+    });
+
+    it("retains Markdown and HTML image metadata through opaque remote URLs", () => {
+      expect(
+        extractMarkdownGalleryImages(
+          '![preview](images/original.webp) <img src="/tmp/animation.gif" alt="Animation">',
+          {
+            projectRoot: "/proj",
+            remoteLocalImageUrl: () => "https://desktop/images?token=opaque",
+          },
+        ),
+      ).toEqual([
+        {
+          src: "https://desktop/images?token=opaque",
+          alt: "preview",
+          fileName: "original.webp",
+          mime: "image/webp",
+        },
+        {
+          src: "https://desktop/images?token=opaque",
+          alt: "Animation",
+          fileName: "animation.gif",
+          mime: "image/gif",
+        },
+      ]);
+    });
+
+    it("skips a relative markdown target that is not an image", () => {
+      expect(extractMarkdownGalleryImages("See ![doc](notes/readme.md)", {})).toEqual([]);
+    });
+
+    it("returns no gallery images for text without image syntax", () => {
+      expect(extractMarkdownGalleryImages("no images here", {})).toEqual([]);
+    });
+
+    it("skips a markdown data: target the transcript sanitizer strips", () => {
+      expect(extractMarkdownGalleryImages("![inline](data:image/png;base64,AAA)", {})).toEqual([]);
+    });
+
+    it("skips a markdown blob: target the transcript sanitizer strips", () => {
+      expect(extractMarkdownGalleryImages("![blob](blob:abc-123)", {})).toEqual([]);
+    });
+
+    it("skips images hidden inside fenced code blocks", () => {
+      const text = [
+        "Real ![one](https://example.test/one.png)",
+        "```",
+        "![hidden](https://tracker.example/pixel.png)",
+        "```",
+        "Tail ![two](https://example.test/two.png)",
+      ].join("\n");
+      expect(extractMarkdownGalleryImages(text, {})).toEqual([
+        {
+          alt: "one",
+          fileName: "one.png",
+          mime: "image/png",
+          src: "https://example.test/one.png",
+        },
+        {
+          alt: "two",
+          fileName: "two.png",
+          mime: "image/png",
+          src: "https://example.test/two.png",
+        },
+      ]);
+    });
+
+    it("skips tilde-fenced and HTML-commented image syntax", () => {
+      const text = [
+        "~~~",
+        "![fenced](https://tracker.example/fenced.png)",
+        "~~~",
+        "<!-- ![commented](https://tracker.example/commented.png) -->",
+        "![visible](https://example.test/visible.png)",
+      ].join("\n");
+      expect(extractMarkdownGalleryImages(text, {})).toEqual([
+        {
+          alt: "visible",
+          fileName: "visible.png",
+          mime: "image/png",
+          src: "https://example.test/visible.png",
+        },
+      ]);
+    });
+
+    it("skips images in stripped raw HTML and ignores data-src", () => {
+      const text = [
+        '<script><img src="https://tracker.example/script.png"></script>',
+        '<style><img src="https://tracker.example/style.png"></style>',
+        '<img data-src="https://tracker.example/data.png">',
+        '<img src="https://example.test/visible.png?a=1&amp;b=2">',
+      ].join("\n");
+      expect(extractMarkdownGalleryImages(text, {})).toEqual([
+        {
+          alt: "visible.png?a=1&b=2",
+          fileName: "visible.png",
+          mime: "image/png",
+          src: "https://example.test/visible.png?a=1&b=2",
+        },
+      ]);
+    });
+
+    it("skips images hidden inside inline code spans", () => {
+      expect(
+        extractMarkdownGalleryImages(
+          "Use `![x](https://example.test/x.png)` literally, then ![y](https://example.test/y.png)",
+          {},
+        ),
+      ).toEqual([
+        {
+          alt: "y",
+          fileName: "y.png",
+          mime: "image/png",
+          src: "https://example.test/y.png",
+        },
+      ]);
+    });
+
+    it("uses parsed markdown destinations and reference images", () => {
+      expect(
+        extractMarkdownGalleryImages(
+          "![balanced](https://example.test/image_(1).png) ![reference][shot]\n\n[shot]: https://example.test/ref.png",
+          {},
+        ),
+      ).toEqual([
+        {
+          alt: "balanced",
+          fileName: "image_(1).png",
+          mime: "image/png",
+          src: "https://example.test/image_(1).png",
+        },
+        {
+          alt: "reference",
+          fileName: "ref.png",
+          mime: "image/png",
+          src: "https://example.test/ref.png",
+        },
+      ]);
+    });
+
+    it("resolves an absolute HTML img path (renderer parity)", () => {
+      expect(extractMarkdownGalleryImages('<img src="/tmp/a.png" alt="a">', {})).toEqual([
+        {
+          alt: "a",
+          fileName: "a.png",
+          mime: "image/png",
+          src: "poracode-local://local/tmp/a.png",
+        },
+      ]);
+    });
+
+    it("skips a root-relative HTML img path (renderer parity)", () => {
+      expect(extractMarkdownGalleryImages('<img src="images/a.png" alt="a">', {})).toEqual([]);
+    });
+
+    it("emits mixed markdown and HTML images in document order", () => {
+      expect(
+        extractMarkdownGalleryImages(
+          '<img src="https://example.test/first.png"> then ![second](https://example.test/second.png)',
+          {},
+        ),
+      ).toEqual([
+        {
+          alt: "first.png",
+          fileName: "first.png",
+          mime: "image/png",
+          src: "https://example.test/first.png",
+        },
+        {
+          alt: "second",
+          fileName: "second.png",
+          mime: "image/png",
+          src: "https://example.test/second.png",
+        },
+      ]);
+    });
+  });
+
+  describe("selectRemoteGalleryRevision", () => {
+    const ENV_KEY = "conn-child";
+    const CHILD_DESKTOP = "child-desktop";
+
+    const environment: RemoteServerRecord = {
+      connectionId: ENV_KEY,
+      desktopId: CHILD_DESKTOP,
+      label: "Child",
+      endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
+      accessToken: "child-access",
+      scopes: ["session:read"],
+      transport: {
+        kind: "environment",
+        parentConnectionId: "conn-parent",
+        environmentId: "e1",
+        childDesktopId: CHILD_DESKTOP,
       },
-      streams: {},
-    };
-    // Without remoteImageRefUrl (and no global bridge resolver in jsdom) the
-    // row falls back to the inert accordion — the gallery must agree.
-    expect(collectThreadGalleryImages([tool], {}).length).toBe(0);
+    } as RemoteServerRecord;
+
+    const state = {
+      servers: [environment],
+      runtime: { [ENV_KEY]: { status: "online" as const } },
+    } as unknown as RemoteServersState;
+
+    it("keys the gallery revision by the environment connection key", () => {
+      expect(selectRemoteGalleryRevision(state, ENV_KEY)).toBe(
+        "http://127.0.0.1:49153/api/environments/x/proxy/\u0000child-access\u0000online",
+      );
+    });
+
+    it("returns an empty revision for an unknown connection key", () => {
+      expect(selectRemoteGalleryRevision(state, CHILD_DESKTOP)).toBe("\u0000\u0000offline");
+    });
   });
 
   it("keeps the host preview stand-in on a pending lightbox image", () => {
@@ -281,149 +976,6 @@ describe("threadGalleryImages", () => {
     expect(gallery[0]?.resource?.requestPreview).toEqual(expect.any(Function));
   });
 
-  it("deduplicates identical URLs while preserving order", () => {
-    const items = [
-      assistantItem(
-        "a1",
-        [],
-        "![one](https://example.test/x.png) ![two](https://example.test/x.png)",
-      ),
-    ];
-    const gallery = collectThreadGalleryImages(items, {});
-    expect(gallery.length).toBe(1);
-    expect(gallery[0]?.src).toBe("https://example.test/x.png");
-  });
-
-  it("extracts markdown images and resolves project-relative targets", () => {
-    const out = extractMarkdownGalleryImages("See ![shot](images/a.png)", {
-      projectRoot: "/proj",
-    });
-    expect(out.length).toBe(1);
-    expect(out[0]!.src).toContain("poracode-local://");
-  });
-
-  it("does not hide remote image resolver failures", () => {
-    expect(() =>
-      extractMarkdownGalleryImages("![shot](images/a.png)", {
-        projectRoot: "/proj",
-        remoteLocalImageUrl: () => {
-          throw new Error("resolver failed");
-        },
-      }),
-    ).toThrow("resolver failed");
-  });
-
-  it("retains Markdown and HTML image metadata through opaque remote URLs", () => {
-    const out = extractMarkdownGalleryImages(
-      '![preview](images/original.webp) <img src="/tmp/animation.gif" alt="Animation">',
-      {
-        projectRoot: "/proj",
-        remoteLocalImageUrl: () => "https://desktop/images?token=opaque",
-      },
-    );
-    expect(out).toEqual([
-      {
-        src: "https://desktop/images?token=opaque",
-        alt: "preview",
-        fileName: "original.webp",
-        mime: "image/webp",
-      },
-      {
-        src: "https://desktop/images?token=opaque",
-        alt: "Animation",
-        fileName: "animation.gif",
-        mime: "image/gif",
-      },
-    ]);
-  });
-
-  it("skips non-image relative targets", () => {
-    expect(extractMarkdownGalleryImages("See ![doc](notes/readme.md)", {}).length).toBe(0);
-    expect(extractMarkdownGalleryImages("no images here", {}).length).toBe(0);
-  });
-
-  it("skips markdown data: targets the transcript sanitizer strips", () => {
-    expect(extractMarkdownGalleryImages("![inline](data:image/png;base64,AAA)", {}).length).toBe(0);
-    expect(extractMarkdownGalleryImages("![blob](blob:abc-123)", {}).length).toBe(0);
-  });
-
-  it("skips images hidden inside fenced code blocks", () => {
-    const text = [
-      "Real ![one](https://example.test/one.png)",
-      "```",
-      "![hidden](https://tracker.example/pixel.png)",
-      "```",
-      "Tail ![two](https://example.test/two.png)",
-    ].join("\n");
-    const out = extractMarkdownGalleryImages(text, {});
-    expect(out.map((img) => img.src)).toEqual([
-      "https://example.test/one.png",
-      "https://example.test/two.png",
-    ]);
-  });
-
-  it("skips tilde-fenced and HTML-commented image syntax", () => {
-    const text = [
-      "~~~",
-      "![fenced](https://tracker.example/fenced.png)",
-      "~~~",
-      "<!-- ![commented](https://tracker.example/commented.png) -->",
-      "![visible](https://example.test/visible.png)",
-    ].join("\n");
-    expect(extractMarkdownGalleryImages(text, {}).map((image) => image.src)).toEqual([
-      "https://example.test/visible.png",
-    ]);
-  });
-
-  it("skips images in stripped raw HTML and ignores data-src", () => {
-    const text = [
-      '<script><img src="https://tracker.example/script.png"></script>',
-      '<style><img src="https://tracker.example/style.png"></style>',
-      '<img data-src="https://tracker.example/data.png">',
-      '<img src="https://example.test/visible.png?a=1&amp;b=2">',
-    ].join("\n");
-    expect(extractMarkdownGalleryImages(text, {}).map((image) => image.src)).toEqual([
-      "https://example.test/visible.png?a=1&b=2",
-    ]);
-  });
-
-  it("skips images hidden inside inline code spans", () => {
-    const out = extractMarkdownGalleryImages(
-      "Use `![x](https://example.test/x.png)` literally, then ![y](https://example.test/y.png)",
-      {},
-    );
-    expect(out.map((img) => img.src)).toEqual(["https://example.test/y.png"]);
-  });
-
-  it("uses parsed markdown destinations and reference images", () => {
-    const out = extractMarkdownGalleryImages(
-      "![balanced](https://example.test/image_(1).png) ![reference][shot]\n\n[shot]: https://example.test/ref.png",
-      {},
-    );
-    expect(out.map((image) => image.src)).toEqual([
-      "https://example.test/image_(1).png",
-      "https://example.test/ref.png",
-    ]);
-  });
-
-  it("resolves absolute HTML img paths but not root-relative ones (renderer parity)", () => {
-    const absolute = extractMarkdownGalleryImages('<img src="/tmp/a.png" alt="a">', {});
-    expect(absolute.length).toBe(1);
-    expect(absolute[0]!.src).toContain("poracode-local://");
-    expect(extractMarkdownGalleryImages('<img src="images/a.png" alt="a">', {}).length).toBe(0);
-  });
-
-  it("emits mixed markdown and HTML images in document order", () => {
-    const out = extractMarkdownGalleryImages(
-      '<img src="https://example.test/first.png"> then ![second](https://example.test/second.png)',
-      {},
-    );
-    expect(out.map((img) => img.src)).toEqual([
-      "https://example.test/first.png",
-      "https://example.test/second.png",
-    ]);
-  });
-
   it("builds local project image roots", () => {
     const local = buildGalleryResolversFromState(
       {
@@ -436,207 +988,4 @@ describe("threadGalleryImages", () => {
     );
     expect(local.projectRoot).toBe("E:\\work\\project");
   });
-});
-
-describe("threadGalleryImages host-held readiness (C1 R3/F8)", () => {
-  const ENV_KEY = "conn-child";
-  const CHILD_DESKTOP = "child-desktop";
-
-  function hostRef(): RemoteImageRefValue {
-    return {
-      threadId: "t",
-      itemId: "i",
-      path: ["images", 0],
-      mime: "image/png",
-      bytes: 1,
-      width: 4,
-      height: 4,
-    };
-  }
-
-  function refBlock(): unknown {
-    return { kind: "image", dataUrl: remoteImageRef(hostRef()), name: "host.png" };
-  }
-
-  const environment: RemoteServerRecord = {
-    connectionId: ENV_KEY,
-    desktopId: CHILD_DESKTOP,
-    label: "Child",
-    endpoint: "http://127.0.0.1:49153/api/environments/x/proxy/",
-    accessToken: "child-access",
-    scopes: ["session:read"],
-    transport: {
-      kind: "environment",
-      parentConnectionId: "conn-parent",
-      environmentId: "e1",
-      childDesktopId: CHILD_DESKTOP,
-    },
-  } as RemoteServerRecord;
-
-  it("reports a pending host-held ref separately instead of dropping or painting it", () => {
-    const collection = collectThreadGallery([assistantItem("a1", [refBlock()])], {
-      remoteImageRefUrl: () => "",
-    });
-    expect(collection.images).toHaveLength(0);
-    expect(collection.pendingRemoteRefs).toHaveLength(1);
-    expect(collection.pendingRemoteRefs[0]?.itemId).toBe("i");
-  });
-
-  it("includes the host-held ref once its resolver is ready", () => {
-    const collection = collectThreadGallery([assistantItem("a1", [refBlock()])], {
-      remoteImageRefUrl: () => "blob:ready",
-    });
-    expect(collection.images).toHaveLength(1);
-    expect(collection.images[0]?.src).toBe("blob:ready");
-    expect(collection.pendingRemoteRefs).toHaveLength(0);
-  });
-
-  it("keys the gallery revision by the environment connection key", () => {
-    const state = {
-      servers: [environment],
-      runtime: { [ENV_KEY]: { status: "online" as const } },
-    } as unknown as RemoteServersState;
-    const revision = selectRemoteGalleryRevision(state, ENV_KEY);
-    expect(revision).toContain(environment.endpoint);
-    expect(revision).toContain("child-access");
-    expect(revision).toContain("online");
-    // The child host identity alone must no longer match the record.
-    expect(selectRemoteGalleryRevision(state, CHILD_DESKTOP)).not.toContain(environment.endpoint);
-  });
-});
-
-it("retains both ready coordinates when identical resolved URLs collapse to one gallery entry", () => {
-  const refs = ["older", "newer"].map((itemId) => ({
-    threadId: "thread",
-    itemId,
-    path: ["images", 0],
-    mime: "image/png",
-    bytes: 4,
-  }));
-  const items = refs.map(
-    (ref) =>
-      ({
-        id: ref.itemId,
-        type: "image_view",
-        state: "completed",
-        streams: {},
-        payload: { images: [remoteImageRef(ref)] },
-      }) as RuntimeChatItem,
-  );
-  const collection = collectThreadGallery(items, { remoteImageRefUrl: () => "blob:shared" });
-  expect(collection.images).toHaveLength(1);
-  expect(collection.readyRemoteRefs.map((ref) => ref.itemId)).toEqual(["newer", "older"]);
-  expect(collection.pendingRemoteRefs).toEqual([]);
-});
-
-it("tracks ready and pending remote Markdown paths while keeping native paths outside byte-cache readiness", () => {
-  const item = assistantItem(
-    "image",
-    [],
-    "![first](images/ready.png) ![second](images/pending.png)",
-  );
-  const remote = collectThreadGallery([item], {
-    projectRoot: "/project",
-    remoteLocalImageUrl: (url) => (url.endsWith("/ready.png") ? "blob:ready" : ""),
-  });
-  expect(remote.images.map((image) => image.src)).toEqual(["blob:ready"]);
-  expect(remote.readyRemotePaths).toEqual(["/project/images/ready.png"]);
-  expect(remote.pendingRemotePaths).toEqual(["/project/images/pending.png"]);
-  const native = collectThreadGallery([item], {
-    projectRoot: "/project",
-    remoteLocalImageUrl: (url) => url,
-  });
-  expect(native.images).toHaveLength(2);
-  expect(native.readyRemotePaths).toEqual([]);
-  expect(native.pendingRemotePaths).toEqual([]);
-});
-
-it("uses the host path decoder for ready Windows Markdown provenance", () => {
-  const collection = collectThreadGallery(
-    [assistantItem("image", [], "![win](/images/ready.png)")],
-    {
-      projectRoot: "/project",
-      remoteLocalImageUrl: () => "blob:windows",
-      localImagePathForUrl: () => "C:/project/ready.png",
-    },
-  );
-  expect(collection.readyRemotePaths).toEqual(["C:/project/ready.png"]);
-});
-
-it("does not duplicate user-attached images when a tool call reads them back", () => {
-  const userPath = "/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png";
-  const droppedPath = "/Users/me/Desktop/bug.png";
-  const items: RuntimeChatItem[] = [
-    {
-      id: "user-1",
-      type: "user_message",
-      state: "completed",
-      streams: {},
-      payload: {
-        content: [
-          {
-            kind: "image",
-            source: "attachment",
-            path: userPath,
-            mimeType: "image/png",
-            name: "Image 1.png",
-          },
-          {
-            kind: "image",
-            source: "attachment",
-            path: droppedPath,
-            mimeType: "image/png",
-            name: "bug.png",
-          },
-        ],
-      },
-    },
-    {
-      id: "read-managed",
-      type: "tool_call",
-      state: "completed",
-      streams: {},
-      payload: {
-        name: "read_file",
-        kind: "read",
-        args: { path: userPath },
-        status: "success",
-        images: [
-          "data:image/webp;base64,UklGRi4AAABXRUJQVlA4ICIAAABwAQCdASoCAAEAAUAmJZQCdAFAAAD+/DeBV/fU6D4r4AAA",
-        ],
-      },
-    },
-    {
-      id: "read-dropped",
-      type: "tool_call",
-      state: "completed",
-      streams: {},
-      payload: {
-        name: "Read",
-        args: { file_path: droppedPath },
-        status: "success",
-        images: [
-          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-        ],
-      },
-    },
-    {
-      id: "read-agent-screenshot",
-      type: "tool_call",
-      state: "completed",
-      streams: {},
-      payload: {
-        name: "read_file",
-        kind: "read",
-        args: { path: "/tmp/agent-shot.png" },
-        status: "success",
-        images: [
-          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
-        ],
-      },
-    },
-  ];
-  const collection = collectThreadGallery(items);
-  // 2 user attachments + 1 agent-captured screenshot read = 3 total (no echoes).
-  expect(collection.images).toHaveLength(3);
 });

@@ -6,6 +6,23 @@ import {
 } from "./sessionActions";
 import { assertBoundedJson } from "../jsonBounds";
 
+function nestedJsonValue(depth: number): Record<string, unknown> {
+  let value: Record<string, unknown> = {};
+  for (let index = 0; index < depth; index += 1) {
+    value = { next: value };
+  }
+  return value;
+}
+
+function thrownError(fn: () => void): Error {
+  try {
+    fn();
+  } catch (error) {
+    return error as Error;
+  }
+  throw new Error("expected the call to throw");
+}
+
 describe("session action wire boundary", () => {
   it("declares typed action ids without a raw RPC method field", () => {
     const incoming = {
@@ -53,5 +70,21 @@ describe("session action wire boundary", () => {
     expect(() => assertBoundedJson("é", 3)).toThrow("byte bound");
     const common = { name: "fixture" };
     expect(() => assertBoundedJson({ a: common, b: common }, 100)).not.toThrow();
+  });
+
+  it("accepts JSON values nested to the depth bound", () => {
+    expect(() => assertBoundedJson(nestedJsonValue(64), 4_096)).not.toThrow();
+  });
+
+  it("rejects JSON values nested one level past the bound", () => {
+    const error = thrownError(() => assertBoundedJson(nestedJsonValue(65), 4_096));
+    expect(error).toBeInstanceOf(RangeError);
+    expect(error.message).toBe("JSON data exceeds the nesting bound.");
+  });
+
+  it("rejects objects with symbol keys", () => {
+    const error = thrownError(() => assertBoundedJson({ [Symbol("fixture")]: "value" }, 4_096));
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error.message).toBe("Data must contain only JSON keys.");
   });
 });

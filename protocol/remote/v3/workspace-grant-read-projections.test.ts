@@ -14,6 +14,36 @@ const fixture = JSON.parse(
 };
 const legacy = fixture.valid[0]!.thread;
 
+const expectedIssues: Record<
+  string,
+  { code: string; path: (string | number)[]; discriminator?: string }[]
+> = {
+  "null-roots": [{ code: "invalid_type", path: ["additionalDirectories"] }],
+  "object-roots": [{ code: "invalid_type", path: ["additionalDirectories"] }],
+  "null-location": [{ code: "invalid_type", path: ["additionalDirectories", 0] }],
+  "unknown-kind": [
+    {
+      code: "invalid_union",
+      path: ["additionalDirectories", 0, "kind"],
+      discriminator: "kind",
+    },
+  ],
+  "empty-path": [{ code: "too_small", path: ["additionalDirectories", 0, "path"] }],
+  "numeric-path": [{ code: "invalid_type", path: ["additionalDirectories", 0, "path"] }],
+  "missing-wsl-unc": [{ code: "invalid_type", path: ["additionalDirectories", 0, "uncPath"] }],
+  "null-host-id": [{ code: "invalid_type", path: ["additionalDirectories", 0, "remoteServerId"] }],
+  "empty-host-id": [{ code: "too_small", path: ["additionalDirectories", 0, "remoteServerId"] }],
+  "null-revision": [{ code: "invalid_type", path: ["workspaceGrantRevision"] }],
+  "negative-revision": [{ code: "too_small", path: ["workspaceGrantRevision"] }],
+  "fractional-revision": [{ code: "invalid_type", path: ["workspaceGrantRevision"] }],
+  "unsafe-revision": [
+    { code: "too_big", path: ["workspaceGrantRevision"] },
+    { code: "too_big", path: ["workspaceGrantRevision"] },
+  ],
+  "string-revision": [{ code: "invalid_type", path: ["workspaceGrantRevision"] }],
+  "bool-revision": [{ code: "invalid_type", path: ["workspaceGrantRevision"] }],
+};
+
 describe("readonly workspace grant projections", () => {
   it.each(fixture.valid)("retains $id without inferring absent authorization", ({ thread }) => {
     const parsed = threadSchema.parse(thread);
@@ -22,8 +52,17 @@ describe("readonly workspace grant projections", () => {
     expect(threadSchema.parse(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
   });
 
-  it.each(fixture.invalid)("rejects malformed present $id", ({ fields }) => {
-    expect(threadSchema.safeParse({ ...legacy, ...fields }).success).toBe(false);
+  it.each(fixture.invalid)("rejects malformed present $id", ({ id, fields }) => {
+    const expected = expectedIssues[id];
+    if (!expected) throw new Error(`missing pinned diagnostics for fixture ${id}`);
+    const parsed = threadSchema.safeParse({ ...legacy, ...fields });
+    expect(
+      parsed.error?.issues.map((issue) => ({
+        code: issue.code,
+        path: issue.path,
+        ...(issue.code === "invalid_union" ? { discriminator: issue.discriminator } : {}),
+      })),
+    ).toEqual(expected);
   });
 
   it("enforces entry and source execution-path limits before deduplication", () => {

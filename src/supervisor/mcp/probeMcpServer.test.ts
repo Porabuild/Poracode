@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -398,6 +399,31 @@ describe("probeMcpServer", () => {
     });
   });
 
+  it("classifies an unchallenged 401 as auth-required with an unknown scheme", async () => {
+    const baseUrl = await listen(
+      createServer((_request, response) => {
+        response.statusCode = 401;
+        response.end();
+      }),
+    );
+    const server: McpServer = {
+      id: "unchallenged-auth-test",
+      name: "unchallenged-auth-test",
+      description: "",
+      enabled: true,
+      timeoutMs: 2_000,
+      transport: { type: "http", url: `${baseUrl}/mcp`, headers: {} },
+    };
+
+    const result = await probeMcpServer(server, environment);
+
+    expect(result).toMatchObject({
+      status: "auth-required",
+      toolCount: 0,
+      error: { code: "auth-required", authScheme: "unknown" },
+    });
+  });
+
   it("times out and terminates an unresponsive stdio server", async () => {
     const start = vi.spyOn(StdioClientTransport.prototype, "start");
     try {
@@ -425,4 +451,55 @@ describe("probeMcpServer", () => {
       start.mockRestore();
     }
   });
+
+  // The finally-block reap verifies the child's command line with POSIX `ps`;
+  // without it a regression could leak the fixture on Windows.
+  it.skipIf(process.platform === "win32")(
+    "terminates a stdio server that keeps running after stdin ends",
+    async () => {
+      const start = vi.spyOn(StdioClientTransport.prototype, "start");
+      // Unique marker embedded in the child's `node -e` command line so the
+      // finally-block reap can confirm the pid still belongs to this fixture
+      // before signalling it (a dead child's pid may already be reused).
+      const marker = `probe-cleanup-${process.pid}-${Date.now().toString(36)}`;
+      let childPid: number | undefined;
+      try {
+        // The interval keeps the child's event loop alive after stdin EOF, so
+        // only the probe's own process-tree kill can reap it.
+        const script = `// ${marker}\n${STDIO_FIXTURE}\nsetInterval(() => {}, 60_000);`;
+        const pending = probeMcpServer(stdioServer(script), environment);
+        const transport = start.mock.contexts[0] as StdioClientTransport | undefined;
+        childPid = transport?.pid ?? undefined;
+        const result = await pending;
+        expect(result).toMatchObject({ status: "available", toolCount: 2 });
+        expect(childPid).toEqual(expect.any(Number));
+        let alive = true;
+        try {
+          process.kill(childPid!, 0);
+        } catch {
+          alive = false;
+        }
+        expect(alive).toBe(false);
+      } finally {
+        start.mockRestore();
+        if (childPid !== undefined) {
+          let ours = false;
+          try {
+            ours = execFileSync("ps", ["-p", String(childPid), "-o", "command="], {
+              encoding: "utf8",
+            }).includes(marker);
+          } catch {
+            ours = false;
+          }
+          if (ours) {
+            try {
+              process.kill(childPid, "SIGKILL");
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+      }
+    },
+  );
 });

@@ -21,15 +21,23 @@ describe("parseQwenUsageEnv", () => {
     });
   });
 
-  it("supports Qwen Code's native key name and the DashScope alias", () => {
-    expect(parseQwenUsageEnv({ BAILIAN_CODING_PLAN_API_KEY: "qwen-key" })).toEqual({
-      accessToken: "qwen-key",
+  describe("supports Qwen Code's native key name and the DashScope alias", () => {
+    it("BAILIAN_CODING_PLAN_API_KEY", () => {
+      expect(parseQwenUsageEnv({ BAILIAN_CODING_PLAN_API_KEY: "qwen-key" })).toEqual({
+        accessToken: "qwen-key",
+      });
     });
-    expect(parseQwenUsageEnv({ DASHSCOPE_API_KEY: "dashscope-key" })).toEqual({
-      accessToken: "dashscope-key",
+
+    it("DASHSCOPE_API_KEY", () => {
+      expect(parseQwenUsageEnv({ DASHSCOPE_API_KEY: "dashscope-key" })).toEqual({
+        accessToken: "dashscope-key",
+      });
     });
-    expect(parseQwenUsageEnv({ BAILIAN_TOKEN_PLAN_API_KEY: "token-plan-key" })).toEqual({
-      accessToken: "token-plan-key",
+
+    it("BAILIAN_TOKEN_PLAN_API_KEY", () => {
+      expect(parseQwenUsageEnv({ BAILIAN_TOKEN_PLAN_API_KEY: "token-plan-key" })).toEqual({
+        accessToken: "token-plan-key",
+      });
     });
   });
 });

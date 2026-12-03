@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { SavedCrew } from "@/shared/crew";
 import { withCrewPickerItems } from "./crewPickerItems";

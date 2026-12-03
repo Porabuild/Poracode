@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   EXPERIMENT_STORE_KEY,
   type Experiment,
@@ -11,6 +11,10 @@ import {
   type Thread,
 } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import {
   removeReviewScopeFixtureSchema,
@@ -101,13 +105,19 @@ function testThread(overrides: Partial<Thread> = {}): Thread {
 
 describe("projectsThreads (real sqlite round-trip)", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "lc-db-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",
@@ -285,15 +295,97 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(dbGetThreadsPage({ limit: 10 }).threads).toHaveLength(1);
   });
 
-  it("round-trips threadStatusSource through the threads table", () => {
-    dbUpsertThread(testThread({ threadStatusSource: "server" }), 0);
-    expect(dbGetThread("thread-1")?.threadStatusSource).toBe("server");
+  describe("thread round trip", () => {
+    it("a thread with server status source", () => {
+      const item = testThread({ id: "server-source", threadStatusSource: "server" });
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
 
-    dbUpsertThread(testThread({ threadStatusSource: "cli_hook" }), 0);
-    expect(dbGetThread("thread-1")?.threadStatusSource).toBe("cli_hook");
+    it("a thread whose source changes to a CLI hook", () => {
+      const item = testThread({ id: "cli-source", threadStatusSource: "cli_hook" });
+      dbUpsertThread({ ...item, threadStatusSource: "server" }, 0);
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
 
-    dbUpsertThread(testThread(), 0);
-    expect(dbGetThread("thread-1")?.threadStatusSource).toBeUndefined();
+    it("a thread whose status source is cleared", () => {
+      const item = testThread({ id: "cleared-source" });
+      dbUpsertThread({ ...item, threadStatusSource: "cli_hook" }, 0);
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
+
+    it("an archived thread with its timestamp", () => {
+      const item = testThread({
+        id: "archived-with-date",
+        archived: true,
+        archivedAt: "2026-02-02T03:04:05.000Z",
+      });
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
+
+    it("an unarchived thread with its timestamp cleared", () => {
+      const item = testThread({ id: "archive-cleared" });
+      dbUpsertThread({ ...item, archived: true, archivedAt: "2026-02-02T03:04:05.000Z" }, 0);
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
+
+    it("a thread filed in a workspace", () => {
+      const item = testThread({ id: "workspace-filed", workspaceId: "ws-work" });
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
+
+    it("a thread moved to another workspace", () => {
+      // Conflict-update path: "Move to Workspace" must survive a full re-sync.
+      const item = testThread({ id: "workspace-moved", workspaceId: "ws-side" });
+      dbUpsertThread({ ...item, workspaceId: "ws-work" }, 0);
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
+
+    it("a thread removed from its workspace", () => {
+      // Un-filing ("All workspaces") clears the column rather than leaving the previous value behind.
+      const item = testThread({ id: "workspace-cleared" });
+      dbUpsertThread({ ...item, workspaceId: "ws-side" }, 0);
+      dbUpsertThread(item, 0);
+      expect(dbGetThread(item.id)).toEqual({
+        ...item,
+        additionalDirectories: [],
+        workspaceGrantRevision: 0,
+      });
+    });
   });
 
   it("persists bounded terminal scrollback across output batches", () => {
@@ -363,20 +455,6 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(dbGetState("schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
   });
 
-  it("round-trips and clears the thread archive timestamp", () => {
-    dbUpsertThread(
-      testThread({
-        archived: true,
-        archivedAt: "2026-02-02T03:04:05.000Z",
-      }),
-      0,
-    );
-    expect(dbGetThread("thread-1")?.archivedAt).toBe("2026-02-02T03:04:05.000Z");
-
-    dbUpsertThread(testThread(), 0);
-    expect(dbGetThread("thread-1")?.archivedAt).toBeUndefined();
-  });
-
   it("backfills archive timestamps when upgrading schema v34", () => {
     dbUpsertThread(
       testThread({
@@ -397,22 +475,9 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(dbGetState("schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
   });
 
-  it("round-trips the thread workspace through the threads table", () => {
-    dbUpsertThread(testThread({ workspaceId: "ws-work" }), 0);
-    expect(dbGetThread("thread-1")?.workspaceId).toBe("ws-work");
-
-    // Conflict-update path: "Move to Workspace" must survive a full re-sync.
-    dbUpsertThread(testThread({ workspaceId: "ws-side" }), 0);
-    expect(dbGetThread("thread-1")?.workspaceId).toBe("ws-side");
-
-    // Un-filing ("All workspaces") clears the column rather than leaving the
-    // previous value behind.
-    dbUpsertThread(testThread(), 0);
-    expect(dbGetThread("thread-1")?.workspaceId).toBeUndefined();
-  });
-
   it("keeps pre-upgrade threads untagged after the v37 workspace migration", () => {
-    dbUpsertThread(testThread(), 0);
+    const thread = testThread();
+    dbUpsertThread(structuredClone(thread), 0);
     // Simulate a pre-v37 database: the column absent, the version rewound.
     getSqlite().exec("ALTER TABLE threads DROP COLUMN workspace_id");
     removeReviewScopeFixtureSchema(getSqlite());
@@ -430,7 +495,11 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(columns.some((column) => column.name === "workspace_id")).toBe(true);
     // Untagged = visible in every workspace, so upgraded threads keep today's
     // behavior instead of vanishing from sidebars.
-    expect(dbGetThread("thread-1")?.workspaceId).toBeUndefined();
+    expect(dbGetThread(thread.id)).toStrictEqual({
+      ...thread,
+      additionalDirectories: [],
+      workspaceGrantRevision: 0,
+    });
   });
 
   it("adopts generic Antigravity ACP threads during the v39 migration", () => {
@@ -789,12 +858,17 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     expect(dbGetState("schema_version")).toBe(String(LATEST_SCHEMA_VERSION));
   });
 
-  it("round-trips project MCP servers through the projects table", () => {
-    dbUpsertProject(
-      {
-        id: "project-1",
-        name: "Test project",
-        location: { kind: "posix", path: "/tmp/project" },
+  describe("project round trip", () => {
+    const projectRow = (id: string) => ({
+      id,
+      name: "Test project",
+      location: { kind: "posix" as const, path: `/tmp/${id}` },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    it("a project with its MCP server", () => {
+      const item = {
+        ...projectRow("stored-mcp"),
         mcpServers: [
           {
             id: "memory-id",
@@ -802,85 +876,69 @@ describe("projectsThreads (real sqlite round-trip)", () => {
             description: "Memory tools",
             enabled: true,
             timeoutMs: 30_000,
-            transport: { type: "stdio", command: "node", args: ["server.js"], env: {} },
+            transport: { type: "stdio" as const, command: "node", args: ["server.js"], env: {} },
           },
         ],
-        createdAt: "2026-01-01T00:00:00.000Z",
-      },
-      0,
-    );
-
-    expect(dbGetProject("project-1")?.mcpServers?.[0]).toMatchObject({
-      id: "memory-id",
-      name: "memory",
+      };
+      dbUpsertProject(projectRow(item.id), 0);
+      dbUpsertProject(item, 0);
+      expect(dbGetProject(item.id)).toEqual(item);
     });
-  });
 
-  it("round-trips the project worktree location through the projects table", () => {
-    dbUpsertProject(
-      {
-        id: "project-1",
-        name: "Test project",
-        location: { kind: "posix", path: "/tmp/project" },
-        worktreeLocation: { mode: "global", basePath: "/tmp/worktrees" },
-        createdAt: "2026-01-01T00:00:00.000Z",
-      },
-      0,
-    );
-
-    expect(dbGetProject("project-1")?.worktreeLocation).toEqual({
-      mode: "global",
-      basePath: "/tmp/worktrees",
+    it("a project with a global worktree base", () => {
+      const item = {
+        ...projectRow("stored-worktree-location"),
+        worktreeLocation: { mode: "global" as const, basePath: "/tmp/worktrees" },
+      };
+      dbUpsertProject(projectRow(item.id), 0);
+      dbUpsertProject(item, 0);
+      expect(dbGetProject(item.id)).toEqual(item);
     });
-  });
 
-  it("round-trips the project GitHub account through the projects table", () => {
-    dbUpsertProject(
-      {
-        id: "project-1",
-        name: "Test project",
-        location: { kind: "posix", path: "/tmp/project" },
+    it("a project with a GitHub account", () => {
+      const item = {
+        ...projectRow("stored-account"),
         ghAccount: { host: "github.com", login: "octocat" },
-        createdAt: "2026-01-01T00:00:00.000Z",
-      },
-      0,
-    );
-
-    expect(dbGetProject("project-1")?.ghAccount).toEqual({
-      host: "github.com",
-      login: "octocat",
+      };
+      dbUpsertProject(projectRow(item.id), 0);
+      dbUpsertProject(item, 0);
+      expect(dbGetProject(item.id)).toEqual(item);
     });
-  });
 
-  it("round-trips and clears the pinned worktree base branch", () => {
-    const project = {
-      id: "project-1",
-      name: "Test project",
-      location: { kind: "posix" as const, path: "/tmp/project" },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    };
-    dbUpsertProject({ ...project, worktreeBaseBranch: "origin/main" }, 0);
-    expect(dbGetProject("project-1")?.worktreeBaseBranch).toBe("origin/main");
+    it("a project with an initial pinned base", () => {
+      const item = { ...projectRow("pinned-base"), worktreeBaseBranch: "origin/main" };
+      dbUpsertProject(projectRow(item.id), 0);
+      dbUpsertProject(item, 0);
+      expect(dbGetProject(item.id)).toEqual(item);
+    });
 
-    dbUpdateProject({ ...project, worktreeBaseBranch: "develop" });
-    expect(dbGetProject("project-1")?.worktreeBaseBranch).toBe("develop");
+    it("a project whose pinned base is replaced", () => {
+      const item = { ...projectRow("pinned-base-updated"), worktreeBaseBranch: "develop" };
+      dbUpsertProject({ ...projectRow(item.id), worktreeBaseBranch: "origin/main" }, 0);
+      dbUpdateProject(item);
+      expect(dbGetProject(item.id)).toEqual(item);
+    });
 
-    dbUpdateProject(project);
-    expect(dbGetProject("project-1")).not.toHaveProperty("worktreeBaseBranch");
-  });
+    it("a project whose pinned base is cleared", () => {
+      const item = projectRow("pinned-base-cleared");
+      dbUpsertProject({ ...projectRow(item.id), worktreeBaseBranch: "develop" }, 0);
+      dbUpdateProject(item);
+      expect(dbGetProject(item.id)).toStrictEqual(item);
+    });
 
-  it("round-trips and clears pinned branches in order", () => {
-    const project = {
-      id: "project-1",
-      name: "Test project",
-      location: { kind: "posix" as const, path: "/tmp/project" },
-      createdAt: "2026-01-01T00:00:00.000Z",
-    };
-    dbUpsertProject({ ...project, pinnedBranches: ["release", "develop"] }, 0);
-    expect(dbGetProject("project-1")?.pinnedBranches).toEqual(["release", "develop"]);
+    it("a project with ordered pinned branches", () => {
+      const item = { ...projectRow("pinned-branches"), pinnedBranches: ["release", "develop"] };
+      dbUpsertProject(projectRow(item.id), 0);
+      dbUpsertProject(item, 0);
+      expect(dbGetProject(item.id)).toEqual(item);
+    });
 
-    dbUpdateProject({ ...project, pinnedBranches: [] });
-    expect(dbGetProject("project-1")).not.toHaveProperty("pinnedBranches");
+    it("a project whose pinned branches are cleared", () => {
+      const item = projectRow("pinned-branches-cleared");
+      dbUpsertProject({ ...projectRow(item.id), pinnedBranches: ["release", "develop"] }, 0);
+      dbUpdateProject({ ...item, pinnedBranches: [] });
+      expect(dbGetProject(item.id)).toStrictEqual(item);
+    });
   });
 
   it("upgrades a schema-68 database by adding the branch pin columns", () => {
@@ -984,17 +1042,19 @@ describe("projectsThreads (real sqlite round-trip)", () => {
 
     // Unfiled by default — a project created before workspaces existed must not
     // come back pinned to some arbitrary group.
-    expect(dbGetProject("project-1")?.workspaceId).toBeUndefined();
+    expect(dbGetProject(project.id)).toStrictEqual(project);
 
-    dbUpsertProject({ ...project, workspaceId: "ws-work" }, 0);
-    expect(dbGetProject("project-1")?.workspaceId).toBe("ws-work");
+    const filed = { ...project, workspaceId: "ws-work" };
+    dbUpsertProject(structuredClone(filed), 0);
+    expect(dbGetProject(project.id)).toStrictEqual(filed);
 
-    dbUpsertProject({ ...project, workspaceId: "ws-side" }, 0);
-    expect(dbGetProject("project-1")?.workspaceId).toBe("ws-side");
+    const moved = { ...project, workspaceId: "ws-side" };
+    dbUpsertProject(structuredClone(moved), 0);
+    expect(dbGetProject(project.id)).toStrictEqual(moved);
 
     // Unfiling clears the column rather than leaving the previous value behind.
-    dbUpsertProject(project, 0);
-    expect(dbGetProject("project-1")?.workspaceId).toBeUndefined();
+    dbUpsertProject(structuredClone(project), 0);
+    expect(dbGetProject(project.id)).toStrictEqual(project);
   });
 
   it("round-trips the project icon through the projects table", () => {
@@ -1006,17 +1066,17 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     };
 
     // Projects created before icons existed keep the default glyph.
-    expect(dbGetProject("project-1")?.icon).toBeUndefined();
+    expect(dbGetProject(project.id)).toStrictEqual(project);
 
-    dbUpsertProject({ ...project, icon: "lucide:rocket" }, 0);
-    expect(dbGetProject("project-1")?.icon).toBe("lucide:rocket");
+    dbUpsertProject({ ...structuredClone(project), icon: "lucide:rocket" }, 0);
+    expect(dbGetProject(project.id)).toStrictEqual({ ...project, icon: "lucide:rocket" });
 
-    dbUpsertProject({ ...project, icon: "auto" }, 0);
-    expect(dbGetProject("project-1")?.icon).toBe("auto");
+    dbUpsertProject({ ...structuredClone(project), icon: "auto" }, 0);
+    expect(dbGetProject(project.id)).toStrictEqual({ ...project, icon: "auto" });
 
     // Clearing the icon removes the field rather than leaving the old value.
-    dbUpsertProject(project, 0);
-    expect(dbGetProject("project-1")?.icon).toBeUndefined();
+    dbUpsertProject(structuredClone(project), 0);
+    expect(dbGetProject(project.id)).toStrictEqual(project);
   });
 
   it("migrates a schema-v32 project before persisting its GitHub account", () => {
@@ -1302,29 +1362,20 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     };
     const viewJson = JSON.stringify({ kind: "home" });
 
-    dbSyncAll(
-      [
-        {
-          ...project,
-          workspaceId: "ws-work",
-          ghAccount: { host: "github.com", login: "octocat" },
-        },
-      ],
-      [],
-      viewJson,
-    );
-    expect(dbGetProject(project.id)?.workspaceId).toBe("ws-work");
-    expect(dbGetProject(project.id)?.ghAccount).toEqual({
-      host: "github.com",
-      login: "octocat",
-    });
+    const filed = {
+      ...project,
+      workspaceId: "ws-work",
+      ghAccount: { host: "github.com", login: "octocat" },
+    };
+    dbSyncAll([structuredClone(filed)], [], viewJson);
+    expect(dbGetProject(project.id)).toStrictEqual(filed);
 
-    dbSyncAll([{ ...project, workspaceId: "ws-side" }], [], viewJson);
-    expect(dbGetProject(project.id)?.workspaceId).toBe("ws-side");
-    expect(dbGetProject(project.id)?.ghAccount).toBeUndefined();
+    const moved = { ...project, workspaceId: "ws-side" };
+    dbSyncAll([structuredClone(moved)], [], viewJson);
+    expect(dbGetProject(project.id)).toStrictEqual(moved);
 
-    dbSyncAll([project], [], viewJson);
-    expect(dbGetProject(project.id)?.workspaceId).toBeUndefined();
+    dbSyncAll([structuredClone(project)], [], viewJson);
+    expect(dbGetProject(project.id)).toStrictEqual(project);
   });
 
   it("round-trips the project icon through the bulk renderer sync", () => {
@@ -1336,14 +1387,14 @@ describe("projectsThreads (real sqlite round-trip)", () => {
     };
     const viewJson = JSON.stringify({ kind: "home" });
 
-    dbSyncAll([{ ...project, icon: "lucide:rocket" }], [], viewJson);
-    expect(dbGetProject(project.id)?.icon).toBe("lucide:rocket");
+    dbSyncAll([{ ...structuredClone(project), icon: "lucide:rocket" }], [], viewJson);
+    expect(dbGetProject(project.id)).toStrictEqual({ ...project, icon: "lucide:rocket" });
 
-    dbSyncAll([{ ...project, icon: "auto" }], [], viewJson);
-    expect(dbGetProject(project.id)?.icon).toBe("auto");
+    dbSyncAll([{ ...structuredClone(project), icon: "auto" }], [], viewJson);
+    expect(dbGetProject(project.id)).toStrictEqual({ ...project, icon: "auto" });
 
-    dbSyncAll([project], [], viewJson);
-    expect(dbGetProject(project.id)?.icon).toBeUndefined();
+    dbSyncAll([structuredClone(project)], [], viewJson);
+    expect(dbGetProject(project.id)).toStrictEqual(project);
   });
 
   it("upgrades a schema-v32 database to carry the projects.icon column", () => {

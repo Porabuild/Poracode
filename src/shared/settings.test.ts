@@ -33,17 +33,33 @@ describe("shared settings privacy consent", () => {
       nativeCrashDumps: false,
       consentDecided: false,
     });
-    expect(defaultSharedSettings.privacy).toEqual(normalized.privacy);
+    expect(defaultSharedSettings.privacy).toEqual({
+      productAnalytics: false,
+      crashReports: false,
+      nativeCrashDumps: false,
+      consentDecided: false,
+    });
   });
 
-  it("round-trips an explicit opt-in and fails closed on malformed values", () => {
-    const optedIn = {
+  it("round-trips an explicit opt-in", () => {
+    expect(
+      normalizeSharedSettings({
+        privacy: {
+          productAnalytics: true,
+          crashReports: true,
+          nativeCrashDumps: true,
+          consentDecided: true,
+        },
+      }).privacy,
+    ).toEqual({
       productAnalytics: true,
       crashReports: true,
       nativeCrashDumps: true,
       consentDecided: true,
-    };
-    expect(normalizeSharedSettings({ privacy: optedIn }).privacy).toEqual(optedIn);
+    });
+  });
+
+  it("fails closed on malformed values", () => {
     expect(
       normalizeSharedSettings({ privacy: { productAnalytics: "yes", crashReports: 1 } }).privacy,
     ).toEqual({
@@ -52,11 +68,50 @@ describe("shared settings privacy consent", () => {
       nativeCrashDumps: false,
       consentDecided: false,
     });
+  });
+
+  it("retains standalone crash-report consent", () => {
     expect(normalizeSharedSettings({ privacy: { crashReports: true } }).privacy).toEqual({
       productAnalytics: false,
       crashReports: true,
       nativeCrashDumps: false,
       consentDecided: false,
+    });
+  });
+
+  it("retains analytics consent without granting crash reports", () => {
+    expect(
+      normalizeSharedSettings({
+        privacy: {
+          productAnalytics: true,
+          crashReports: false,
+          nativeCrashDumps: false,
+          consentDecided: true,
+        },
+      }).privacy,
+    ).toEqual({
+      productAnalytics: true,
+      crashReports: false,
+      nativeCrashDumps: false,
+      consentDecided: true,
+    });
+  });
+
+  it("retains an answered decline without granting permissions", () => {
+    expect(
+      normalizeSharedSettings({
+        privacy: {
+          productAnalytics: false,
+          crashReports: false,
+          nativeCrashDumps: false,
+          consentDecided: true,
+        },
+      }).privacy,
+    ).toEqual({
+      productAnalytics: false,
+      crashReports: false,
+      nativeCrashDumps: false,
+      consentDecided: true,
     });
   });
 
@@ -367,84 +422,102 @@ describe("shared settings defaults", () => {
     ]);
   });
 
-  it("inserts split info and artifacts docks beside their prior combined slots without moving saved positions", () => {
-    // Orders saved before the unversioned "info" and "artifacts" docks existed remain valid:
-    // each new dock lands next to the old combined section.
-    const priorOrder = [
-      "vision",
-      "goal",
-      "plan",
-      "agents",
-      "backgroundTasks",
-      "images",
-      "context",
-      "usage",
-    ] as const;
-    expect(normalizeThreadDocksOrder(priorOrder)).toEqual([
-      "vision",
-      "goal",
-      "plan",
-      "agents",
-      "backgroundTasks",
-      "images",
-      "files",
-      "artifacts",
-      "info",
-      "context",
-      "usage",
-    ]);
-    // A legacy order without context/usage keeps its relative order and inserts
-    // files and artifacts right after images while appending remaining defaults.
-    expect(normalizeThreadDocksOrder(["usage", "images", "plan"])).toEqual([
-      "usage",
-      "images",
-      "files",
-      "artifacts",
-      "plan",
-      "vision",
-      "goal",
-      "agents",
-      "backgroundTasks",
-      "info",
-      "context",
-    ]);
-    // Orders saved with artifacts before the files split insert files right before artifacts.
-    expect(normalizeThreadDocksOrder(["artifacts", "info", "context", "images"])).toEqual([
-      "files",
-      "artifacts",
-      "info",
-      "context",
-      "images",
-      "vision",
-      "goal",
-      "plan",
-      "agents",
-      "backgroundTasks",
-      "usage",
-    ]);
-    // Explicitly saved files and artifacts positions are never rewritten.
-    expect(normalizeThreadDocksOrder(["artifacts", "info", "files", "context", "images"])).toEqual([
-      "artifacts",
-      "info",
-      "files",
-      "context",
-      "images",
-      "vision",
-      "goal",
-      "plan",
-      "agents",
-      "backgroundTasks",
-      "usage",
-    ]);
-    // Reordering context or info does not move hidden slot positions.
-    expect(
-      reorderVisibleThreadDocks(
-        ["vision", "info", "context", "usage", "goal"],
-        ["info", "context"],
-        0,
-        1,
-      ),
-    ).toEqual(["vision", "context", "info", "usage", "goal"]);
+  describe("normalizeThreadDocksOrder", () => {
+    it("priorOrder", () => {
+      // Orders saved before the unversioned "info" and "artifacts" docks existed remain valid:
+      // each new dock lands next to the old combined section.
+      const priorOrder = [
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "images",
+        "context",
+        "usage",
+      ] as const;
+      expect(normalizeThreadDocksOrder(priorOrder)).toEqual([
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "images",
+        "files",
+        "artifacts",
+        "info",
+        "context",
+        "usage",
+      ]);
+    });
+
+    it('["usage", "images", "plan"]', () => {
+      // A legacy order without context/usage keeps its relative order and inserts
+      // files and artifacts right after images while appending remaining defaults.
+      expect(normalizeThreadDocksOrder(["usage", "images", "plan"])).toEqual([
+        "usage",
+        "images",
+        "files",
+        "artifacts",
+        "plan",
+        "vision",
+        "goal",
+        "agents",
+        "backgroundTasks",
+        "info",
+        "context",
+      ]);
+    });
+
+    it('["artifacts", "info", "context", "images"]', () => {
+      // Orders saved with artifacts before the files split insert files right before artifacts.
+      expect(normalizeThreadDocksOrder(["artifacts", "info", "context", "images"])).toEqual([
+        "files",
+        "artifacts",
+        "info",
+        "context",
+        "images",
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "usage",
+      ]);
+    });
+
+    it('["artifacts", "info", "files", "context", "images"]', () => {
+      // Explicitly saved files and artifacts positions are never rewritten.
+      expect(
+        normalizeThreadDocksOrder(["artifacts", "info", "files", "context", "images"]),
+      ).toEqual([
+        "artifacts",
+        "info",
+        "files",
+        "context",
+        "images",
+        "vision",
+        "goal",
+        "plan",
+        "agents",
+        "backgroundTasks",
+        "usage",
+      ]);
+    });
+  });
+
+  describe("reorderVisibleThreadDocks", () => {
+    it('["vision", "info", "context", "usage", "goal"], ["info", "context"], 0, 1', () => {
+      // Reordering context or info does not move hidden slot positions.
+      expect(
+        reorderVisibleThreadDocks(
+          ["vision", "info", "context", "usage", "goal"],
+          ["info", "context"],
+          0,
+          1,
+        ),
+      ).toEqual(["vision", "context", "info", "usage", "goal"]);
+    });
   });
 
   it("enables notifications and displays them for visible threads by default", () => {
@@ -959,8 +1032,10 @@ describe("machine-scoped settings normalization", () => {
         "local/wsl:Debian": { providerOrder: "corrupt" },
       },
     });
-    expect(Object.keys(normalized.machineSettings).sort()).toEqual(["local", "local/wsl:Ubuntu"]);
-    expect(normalized.machineSettings["local/wsl:Ubuntu"]).toEqual({ providerOrder: ["codex"] });
+    expect(normalized.machineSettings).toStrictEqual({
+      "local/wsl:Ubuntu": { providerOrder: ["codex"] },
+      local: { agentSettings: { cursor: { structuredRuntime: "acp" } } },
+    });
   });
 
   it("recovers an entirely corrupt machineSettings value", () => {
@@ -1013,16 +1088,25 @@ describe("canonical AI-utility selection settings", () => {
     expect(Object.hasOwn(normalized, "commitGenSelection")).toBe(false);
     expect(Object.hasOwn(normalized, "wslTitleGenSelection")).toBe(false);
     expect(Object.hasOwn(normalized, "experimentJudgeSelection")).toBe(false);
+    expect(normalized.commitGenProvider).toBe("claude");
+    expect(normalized.commitGenModel).toBe("opus");
+    expect(normalized.commitGenEffort).toBe("high");
+    expect(normalized.commitGenFast).toBe(true);
+    expect(normalized.wslTitleGenModel).toBe("sonnet");
+    expect(normalized.experimentJudgeModel).toBe("glm");
   });
 
   it("preserves a present canonical object exactly, including falsy carriers and binding", () => {
-    const normalized = normalizeSharedSettings({
-      commitGenSelection: fullSelection,
+    const input = {
+      commitGenSelection: structuredClone(fullSelection),
       wslConflictResolverSelection: { model: "" },
-    });
-    expect(normalized.commitGenSelection).toEqual(fullSelection);
+    };
+    const expected = structuredClone(input);
+    const normalized = normalizeSharedSettings(input);
+    expect(normalized.commitGenSelection).toStrictEqual(expected.commitGenSelection);
     // Empty model stays the implicit/default convention, never rewritten.
-    expect(normalized.wslConflictResolverSelection).toEqual({ model: "" });
+    expect(normalized.wslConflictResolverSelection).toStrictEqual({ model: "" });
+    expect(input).toStrictEqual(expected);
   });
 
   it("keeps absent fields absent while sibling selections are present", () => {
@@ -1055,7 +1139,7 @@ describe("canonical AI-utility selection settings", () => {
     const malformed = normalizeSharedSettings({
       commitGenSelection: { ...fullSelection, selectionBinding: { ...binding, version: 2 } },
     });
-    expect(Object.hasOwn(normalized, "commitGenSelection")).toBe(false);
+    expect(Object.hasOwn(malformed, "commitGenSelection")).toBe(false);
     expect(malformed.commitGenModel).toBe("");
   });
 
@@ -1238,7 +1322,16 @@ describe("opencode2 -> opencode settings migration", () => {
     expect(migrated.crews[0]?.roles[0]?.fallbacks?.[0]?.agentKind).toBe("opencode");
     expect(migrated.wslCrews.Ubuntu?.[0]?.lead.agentKind).toBe("opencode");
     expect(migrated.commitGenProvider).toBe("opencode");
-    expect(migrated.commitGenSelection?.selectionBinding?.owner.agentKind).toBe("opencode");
+    expect(migrated.commitGenSelection).toStrictEqual({
+      model: "opencode-go/deepseek-v4.1-flash",
+      selectionBinding: {
+        version: 1,
+        kind: "family-member",
+        owner: { agentKind: "opencode", presentationMode: "gui" },
+        model: "opencode-go/deepseek-v4.1-flash",
+        inertValues: { effort: "", fast: false },
+      },
+    });
     expect(migrated.titleGenProvider).toBe("opencode");
     expect(migrated.conflictResolverProvider).toBe("opencode");
     expect(migrated.experimentJudgeProvider).toBe("opencode");

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { MANAGED_LOOPBACK_DESKTOP_ID, managedLoopbackNoticeAuthority } from "./managedIdentity";

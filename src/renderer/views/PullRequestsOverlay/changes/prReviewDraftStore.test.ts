@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { beforeEach, describe, expect, it } from "vitest";
 import { currentDrafts, NO_REVIEW_DRAFTS, useReviewDraftStore } from "./prReviewDraftStore";
 

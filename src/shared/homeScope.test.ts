@@ -30,10 +30,19 @@ describe("isHomeProjectId", () => {
     expect(isHomeProjectId(undefined)).toBe(false);
   });
 
-  it("recognizes a browser client's mirrored host Home row id", () => {
+  it("recognizes a mirrored remote host project Home row id", () => {
     expect(isHomeProjectId("remote:host:project:__lightcode_home__")).toBe(true);
+  });
+
+  it("rejects a mirrored remote host project id for a regular repo", () => {
     expect(isHomeProjectId("remote:host:project:repo")).toBe(false);
+  });
+
+  it("rejects a mirrored remote host thread row id", () => {
     expect(isHomeProjectId("remote:host:thread:__lightcode_home__")).toBe(false);
+  });
+
+  it("rejects a Home row id with the local:project: prefix", () => {
     expect(isHomeProjectId("local:project:__lightcode_home__")).toBe(false);
   });
 });
@@ -59,9 +68,15 @@ describe("isHomeProject", () => {
 });
 
 describe("isHomeScopeLocation", () => {
-  it("treats the user home directory as Home scope", () => {
+  it("treats a Windows user home directory as Home scope", () => {
     expect(isHomeScopeLocation({ kind: "windows", path: "C:\\Users\\me" })).toBe(true);
+  });
+
+  it("treats a POSIX user home directory as Home scope", () => {
     expect(isHomeScopeLocation({ kind: "posix", path: "/home/me" })).toBe(true);
+  });
+
+  it("treats a WSL user home directory as Home scope", () => {
     expect(
       isHomeScopeLocation({
         kind: "wsl",
@@ -72,9 +87,15 @@ describe("isHomeScopeLocation", () => {
     ).toBe(true);
   });
 
-  it("does not treat a repo under home as Home scope", () => {
+  it("rejects a Windows Documents folder under the user home", () => {
     expect(isHomeScopeLocation({ kind: "windows", path: "C:\\Users\\me\\Documents" })).toBe(false);
+  });
+
+  it("rejects a Windows repo outside the user home", () => {
     expect(isHomeScopeLocation({ kind: "windows", path: "C:\\repo" })).toBe(false);
+  });
+
+  it("rejects a POSIX repo under the user home", () => {
     expect(isHomeScopeLocation({ kind: "posix", path: "/home/me/src/app" })).toBe(false);
   });
 });

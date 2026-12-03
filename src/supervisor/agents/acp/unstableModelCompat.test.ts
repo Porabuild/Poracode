@@ -1,5 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
-import type { AcpClientConnection } from "./clientConnection";
+import { describe, expect, it } from "vitest";
 import {
   readUnstableInitializeModels,
   readUnstableSessionModels,
@@ -47,12 +46,26 @@ describe("readUnstableSessionModels", () => {
     expect(result?.availableModels).toEqual([{ modelId: "m-1", name: "One" }]);
   });
 
-  it("returns undefined for responses without the unstable field", () => {
-    expect(readUnstableSessionModels({ sessionId: "s-1" })).toBeUndefined();
-    expect(readUnstableSessionModels({ models: {} })).toBeUndefined();
-    expect(readUnstableSessionModels({ models: { availableModels: "nope" } })).toBeUndefined();
-    expect(readUnstableSessionModels(undefined)).toBeUndefined();
-    expect(readUnstableSessionModels(null)).toBeUndefined();
+  describe("returns undefined for responses without the unstable field", () => {
+    it('{ sessionId: "s-1" }', () => {
+      expect(readUnstableSessionModels({ sessionId: "s-1" })).toBeUndefined();
+    });
+
+    it("{ models: {} }", () => {
+      expect(readUnstableSessionModels({ models: {} })).toBeUndefined();
+    });
+
+    it('{ models: { availableModels: "nope" } }', () => {
+      expect(readUnstableSessionModels({ models: { availableModels: "nope" } })).toBeUndefined();
+    });
+
+    it("undefined", () => {
+      expect(readUnstableSessionModels(undefined)).toBeUndefined();
+    });
+
+    it("null", () => {
+      expect(readUnstableSessionModels(null)).toBeUndefined();
+    });
   });
 });
 
@@ -86,16 +99,20 @@ describe("readUnstableInitializeModels", () => {
 
 describe("setUnstableSessionModel", () => {
   it("sends the removed session/set_model request through the raw escape hatch", async () => {
-    const request = vi
-      .fn<(method: string, params: { sessionId: string; modelId: string }) => Promise<unknown>>()
-      .mockResolvedValue({});
-    const connection = { request } as unknown as AcpClientConnection;
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const connection: Parameters<typeof setUnstableSessionModel>[0] = {
+      request: async (method, params) => {
+        calls.push({ method, params });
+      },
+    };
 
     await setUnstableSessionModel(connection, { sessionId: "s-1", modelId: "m-2" });
 
-    expect(request).toHaveBeenCalledWith("session/set_model", {
-      sessionId: "s-1",
-      modelId: "m-2",
-    });
+    expect(calls).toEqual([
+      {
+        method: "session/set_model",
+        params: { sessionId: "s-1", modelId: "m-2" },
+      },
+    ]);
   });
 });

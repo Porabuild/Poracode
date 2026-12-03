@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { DATABASE_MIGRATIONS, LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbGetThread, dbMarkLiveThreadsInactive } from "./projectsThreads";
@@ -12,8 +13,34 @@ import {
 
 describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
   let root: string;
+  let template: { directory: string; path: string } | undefined;
   const previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+
+  beforeAll(() => {
+    mkdirSync("tmp", { recursive: true });
+    const templateDirectory = mkdtempSync(join("tmp", "interrupted-turn-template-"));
+    const templatePath = join(templateDirectory, "state.sqlite");
+    try {
+      createSchema53PayloadOriginDatabase(templatePath).close();
+      // The per-test copy carries only state.sqlite, so the closed template
+      // must have checkpointed every committed byte into it.
+      const leftovers = readdirSync(templateDirectory).filter((name) => name !== "state.sqlite");
+      if (leftovers.length > 0) {
+        throw new Error(`interrupted-turn template left side files: ${leftovers.join(", ")}`);
+      }
+      template = { directory: templateDirectory, path: templatePath };
+    } catch (error) {
+      rmSync(templateDirectory, { recursive: true, force: true });
+      throw error;
+    }
+  });
+
+  afterAll(() => {
+    if (template) rmSync(template.directory, { recursive: true, force: true });
+  });
+
   beforeEach(() => {
+    if (!template) throw new Error("interrupted-turn template was not built");
     mkdirSync("tmp", { recursive: true });
     root = mkdtempSync(join("tmp", "interrupted-turn-"));
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -25,10 +52,24 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
     else process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousBinding;
   });
 
+  /** Copy the once-built closed schema-53 fixture into this test's directory. */
+  function schema53Fixture(name: string): {
+    path: string;
+    sqlite: InstanceType<typeof Database>;
+  } {
+    if (!template) throw new Error("interrupted-turn template was not built");
+    const path = join(root, name);
+    copyFileSync(template.path, path, constants.COPYFILE_EXCL);
+    const sqlite = new Database(path, {
+      ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+    });
+    sqlite.pragma("foreign_keys = ON");
+    return { path, sqlite };
+  }
+
   /** A real schema 68 artifact with one thread caught mid-turn. */
   function upgradeSchema68(): unknown[] {
-    const path = join(root, "legacy.sqlite");
-    const old = createSchema53PayloadOriginDatabase(path);
+    const { path, sqlite: old } = schema53Fixture("legacy.sqlite");
     migrateSchema53FixtureThrough(old, 68);
     expect(old.prepare("PRAGMA table_info(threads)").all()).not.toContainEqual(
       expect.objectContaining({ name: "interrupted_turn" }),
@@ -68,8 +109,7 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
   });
 
   it("preserves markers from the unpublished schema66 PR when applying migration70", () => {
-    const path = join(root, "pr-build.sqlite");
-    const old = createSchema53PayloadOriginDatabase(path);
+    const { path, sqlite: old } = schema53Fixture("pr-build.sqlite");
     migrateSchema53FixtureThrough(old, 65);
     old.exec("ALTER TABLE threads ADD COLUMN interrupted_turn TEXT");
     old.prepare("UPDATE threads SET interrupted_turn = 'error' WHERE id = 'thread-1'").run();
@@ -85,8 +125,7 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
   });
 
   it("upgrades released schema69 without changing branch pins or inventing a marker", () => {
-    const path = join(root, "released-69.sqlite");
-    const old = createSchema53PayloadOriginDatabase(path);
+    const { path, sqlite: old } = schema53Fixture("released-69.sqlite");
     migrateSchema53FixtureThrough(old, 69);
     old
       .prepare("UPDATE projects SET worktree_base_branch = ?, pinned_branches = ?")
@@ -102,8 +141,7 @@ describe.skipIf(!sqliteAvailable)("cut-off turn marker schema70", () => {
   });
 
   it("preserves PR schema69 markers and installs the released branch-pin columns", () => {
-    const path = join(root, "pr-69.sqlite");
-    const old = createSchema53PayloadOriginDatabase(path);
+    const { path, sqlite: old } = schema53Fixture("pr-69.sqlite");
     migrateSchema53FixtureThrough(old, 68);
     old.exec("ALTER TABLE threads ADD COLUMN interrupted_turn TEXT");
     old.prepare("UPDATE threads SET interrupted_turn = 'error' WHERE id = 'thread-1'").run();

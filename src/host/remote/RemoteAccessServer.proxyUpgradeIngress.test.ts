@@ -243,7 +243,7 @@ const TEST_POLICY = new ForwardOriginPolicy(TEST_BASE);
 const TEST_OWNER = deriveForwardOwner(TEST_ORIGIN_SECRET, TEST_SERVER_ID);
 
 /** A forward-origin host with the per-address bound, plus the two-hop entry. */
-async function startForwardHost(upstreamPort: number) {
+async function startForwardHost(upstreamPort: number, graceMs?: number) {
   const forwardOrigin = createForwardOriginIdentity({
     baseUrl: TEST_BASE,
     originSecret: TEST_ORIGIN_SECRET,
@@ -265,6 +265,9 @@ async function startForwardHost(upstreamPort: number) {
     portProxy,
     forwardOrigin,
     maxConcurrentIngressWorkPerAddress: PER_ADDRESS,
+    // Only the upgraded-socket shutdown fixture passes a grace: a short test
+    // deadline replaces the default 5 s without changing real closure/counters.
+    ...(graceMs === undefined ? {} : { shutdownConnectionGraceMs: graceMs }),
   });
   cleanup.push(async () => {
     gateway.dispose();
@@ -330,7 +333,7 @@ describe("forward child-origin upgrades", () => {
       for (const peer of upstream.clients) peer.terminate();
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     });
-    const host = await startForwardHost((upstream.address() as AddressInfo).port);
+    const host = await startForwardHost((upstream.address() as AddressInfo).port, 20);
 
     const sockets: WebSocket[] = [];
     for (let index = 0; index < SOCKETS; index += 1) {

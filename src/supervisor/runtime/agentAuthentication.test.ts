@@ -62,6 +62,15 @@ const dispatchAcpAuthenticateMock = vi.hoisted(() =>
     }) => Promise<void>
   >(),
 );
+const dispatchAcpLogoutMock = vi.hoisted(() =>
+  vi.fn<
+    (input: {
+      adapter: unknown;
+      envKind?: "windows" | "wsl" | "posix";
+      wslDistro?: string;
+    }) => Promise<unknown>
+  >(),
+);
 const verifyAcpGenericAuthenticationMock = vi.hoisted(() =>
   vi.fn<(instance: unknown, ctx?: unknown) => Promise<boolean>>(),
 );
@@ -71,6 +80,7 @@ vi.mock("../agents/acp", async (importActual) => {
   return {
     ...actual,
     dispatchAcpAuthenticate: dispatchAcpAuthenticateMock,
+    dispatchAcpLogout: dispatchAcpLogoutMock,
   };
 });
 
@@ -120,6 +130,7 @@ afterEach(() => {
   const attempts = nativeAttempts.splice(0);
   if (attempts.length > 0) throw new Error(`Native dispatch attempted: ${attempts.join(", ")}`);
   dispatchAcpAuthenticateMock.mockReset();
+  dispatchAcpLogoutMock.mockReset();
   verifyAcpGenericAuthenticationMock.mockReset();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
@@ -502,5 +513,70 @@ describe("authenticateAcpAgent", () => {
       agentInstances: Record<string, { authAcknowledged?: { native?: boolean } }>;
     };
     expect(settings.agentInstances["my-acp"]?.authAcknowledged).toBeUndefined();
+  });
+
+  it("scopes a WSL login acknowledgement to the selected distro", async () => {
+    const { root, settingsPath } = writeGenericAcpSettings();
+    dispatchAcpAuthenticateMock.mockResolvedValue(undefined);
+    verifyAcpGenericAuthenticationMock.mockResolvedValueOnce(true);
+
+    await makeService(settingsPath, root).authenticateAcpAgent({
+      agentKind: "acp-generic:my-acp",
+      methodId: "browser-login",
+      envKind: "wsl",
+      wslDistro: "Ubuntu",
+    });
+
+    expect(dispatchAcpAuthenticateMock).toHaveBeenCalledWith(
+      expect.objectContaining({ envKind: "wsl", wslDistro: "Ubuntu" }),
+    );
+    expect(verifyAcpGenericAuthenticationMock).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "my-acp" }),
+      { envKind: "wsl", wslDistro: "Ubuntu" },
+    );
+    expect(
+      JSON.parse(readFileSync(settingsPath, "utf8")).agentInstances["my-acp"].authAcknowledged,
+    ).toEqual({ wsl: { Ubuntu: true } });
+  });
+});
+
+describe("logoutAcpAgent", () => {
+  it("clears the persisted login acknowledgement after ACP logout", async () => {
+    const { root, settingsPath } = writeGenericAcpSettings({ native: true });
+    dispatchAcpLogoutMock.mockResolvedValue(undefined);
+
+    await makeService(settingsPath, root).logoutAcpAgent({
+      agentKind: "acp-generic:my-acp",
+    });
+
+    expect(dispatchAcpLogoutMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        adapter: expect.objectContaining({ kind: "acp-generic:my-acp" }),
+      }),
+    );
+    expect(
+      JSON.parse(readFileSync(settingsPath, "utf8")).agentInstances["my-acp"].authAcknowledged,
+    ).toBeUndefined();
+  });
+
+  it("clears only the WSL distro acknowledgement the dispatch reports", async () => {
+    const { root, settingsPath } = writeGenericAcpSettings({
+      native: true,
+      wsl: { Ubuntu: true },
+    });
+    // dispatchAcpLogout resolves the env it ran against (AgentEnvContext); the
+    // payload selects none, so only the returned context can scope the clear.
+    dispatchAcpLogoutMock.mockResolvedValue({ envKind: "wsl", wslDistro: "Ubuntu" });
+
+    await makeService(settingsPath, root).logoutAcpAgent({
+      agentKind: "acp-generic:my-acp",
+    });
+
+    expect(dispatchAcpLogoutMock).toHaveBeenCalledWith({
+      adapter: expect.objectContaining({ kind: "acp-generic:my-acp" }),
+    });
+    expect(
+      JSON.parse(readFileSync(settingsPath, "utf8")).agentInstances["my-acp"].authAcknowledged,
+    ).toEqual({ native: true });
   });
 });

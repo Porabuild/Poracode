@@ -53,6 +53,15 @@ function fakeActivation(options: {
           command: command as { kind: string },
           options: commandOptions as ProjectCommandCall["options"],
         });
+        if (commandOptions === undefined) {
+          const project = {
+            id: "p-1",
+            name: "Renamed",
+            location: { kind: "posix", path: "/projects/p-1" },
+            createdAt: "2026-01-01T00:00:00.000Z",
+          };
+          return { projects: [project], project };
+        }
         return { ok: true, project: { id: "p-1" } };
       },
     } as unknown as RemoteDesktopClient,
@@ -82,35 +91,39 @@ describe("managed project-command bounded result adoption", () => {
     expect("projects" in response).toBe(false);
   });
 
-  it("keeps the complete legacy request for a host that does not advertise it", async () => {
-    const { calls } = fakeActivation({ capability: false });
-    await sendManagedRootProjectCommand({
+  it.each([
+    [
+      "keeps the complete legacy request for a host that does not advertise it",
+      { capability: false },
+    ],
+    [
+      "keeps the complete legacy request when the descriptor read fails",
+      { rejectDescriptor: true },
+    ],
+    [
+      "keeps the complete legacy request when the client has no descriptor entry",
+      { environmentMissing: true },
+    ],
+  ])("%s", async (_name, activationOptions) => {
+    const { calls } = fakeActivation(activationOptions);
+    const response = await sendManagedRootProjectCommand({
       kind: "update",
       projectId: "p-1",
       patch: { name: "Renamed" },
     });
-    expect(calls[0]?.options).toBeUndefined();
-    expect(calls[0]?.options?.result).toBeUndefined();
-  });
-
-  it("keeps the complete legacy request when the descriptor read fails", async () => {
-    const { calls } = fakeActivation({ rejectDescriptor: true });
-    await sendManagedRootProjectCommand({
-      kind: "update",
-      projectId: "p-1",
-      patch: { name: "Renamed" },
-    });
-    expect(calls[0]?.options).toBeUndefined();
-  });
-
-  it("keeps the complete legacy request when the client has no descriptor entry", async () => {
-    const { calls } = fakeActivation({ environmentMissing: true });
-    await sendManagedRootProjectCommand({
-      kind: "update",
-      projectId: "p-1",
-      patch: { name: "Renamed" },
-    });
-    expect(calls[0]?.options).toBeUndefined();
+    expect(calls).toEqual([
+      {
+        command: { kind: "update", projectId: "p-1", patch: { name: "Renamed" } },
+        options: undefined,
+      },
+    ]);
+    const project = {
+      id: "p-1",
+      name: "Renamed",
+      location: { kind: "posix", path: "/projects/p-1" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    expect(response).toEqual({ projects: [project], project });
   });
 
   it("always gives a catalog kind its receipt identity, declared or not", async () => {

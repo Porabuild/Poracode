@@ -46,53 +46,69 @@ The command exited with code 0.
 Output:
    Compiling herogpui-components
 test result: ok. 43 passed`);
-    expect(parsed).toMatchObject({
+    expect(parsed).toEqual({
       taskId: "286e9bdd-4a17-46e8-92a9-1736a13640e3/task-890",
       exitCode: 0,
       failed: false,
+      output: "Compiling herogpui-components\ntest result: ok. 43 passed",
       phase: "finish",
     });
-    expect(parsed.output).toContain("43 passed");
   });
 
-  it("parses start and progress classic headers", () => {
-    expect(parseTaskNotificationBody("Task task-1 started.")).toMatchObject({
+  it("Task task-1 started.", () => {
+    expect(parseTaskNotificationBody("Task task-1 started.")).toEqual({
       taskId: "task-1",
+      failed: false,
+      output: "",
       phase: "start",
     });
+  });
+
+  it("Task task-1 updated with the following output:\nOutput:\ncompiling", () => {
     expect(
       parseTaskNotificationBody(
         "Task task-1 updated with the following output:\nOutput:\ncompiling",
       ),
-    ).toMatchObject({
+    ).toEqual({
       taskId: "task-1",
-      phase: "progress",
+      failed: false,
       output: "compiling",
+      phase: "progress",
     });
   });
 });
 
 describe("looksLikeClassicTaskReport", () => {
-  it("accepts Task finished/started headers and rejects ordinary prose", () => {
-    expect(
-      looksLikeClassicTaskReport(
-        "Task 286e9bdd-4a17-46e8-92a9-1736a13640e3/task-890 finished with the following output:",
-      ),
-    ).toBe(true);
-    expect(looksLikeClassicTaskReport("Task task-1 started.")).toBe(true);
-    expect(looksLikeClassicTaskReport("I mentioned Task the user asked about.")).toBe(false);
+  describe("accepts Task finished/started headers and rejects ordinary prose", () => {
+    it("path-like string (86 chars)", () => {
+      expect(
+        looksLikeClassicTaskReport(
+          "Task 286e9bdd-4a17-46e8-92a9-1736a13640e3/task-890 finished with the following output:",
+        ),
+      ).toBe(true);
+    });
+
+    it("string (20 chars)", () => {
+      expect(looksLikeClassicTaskReport("Task task-1 started.")).toBe(true);
+    });
+
+    it("string (38 chars)", () => {
+      expect(looksLikeClassicTaskReport("I mentioned Task the user asked about.")).toBe(false);
+    });
   });
 });
 
 describe("parseBackgroundTaskUpdateBlock", () => {
   it("parses Antigravity markdown background task updates with task_metadata", () => {
     const parsed = parseBackgroundTaskUpdateBlock(MARKDOWN_UPDATE);
-    expect(parsed.taskId).toBe("442d457c-fbe7-4201-8f05-53f7c69bb351/task-32");
-    expect(parsed.exitCode).toBe(0);
-    expect(parsed.failed).toBe(false);
-    expect(parsed.output).toContain("RUN  v4.0.18");
-    expect(parsed.output).toContain("Test Files  1 passed (1)");
-    expect(parsed.output).not.toContain("<task_metadata>");
+    expect(parsed).toEqual({
+      taskId: "442d457c-fbe7-4201-8f05-53f7c69bb351/task-32",
+      exitCode: 0,
+      failed: false,
+      output:
+        "RUN  v4.0.18 E:/work/lightcode/.poracode/worktrees/fix-pnpm-global-shims-windows\n\n ✓ src/supervisor/agents/codex/windowsExecutable.test.ts (1 test) 8ms\n\n Test Files  1 passed (1)\n      Tests  1 passed (1)",
+      phase: "finish",
+    });
   });
 
   it("prefers task_metadata over the heading id and maps failed status", () => {
@@ -108,10 +124,13 @@ task_id: meta-id
 status: failed
 exit_code: 2
 </task_metadata>`);
-    expect(parsed.taskId).toBe("meta-id");
-    expect(parsed.exitCode).toBe(2);
-    expect(parsed.failed).toBe(true);
-    expect(parsed.output).toBe("boom");
+    expect(parsed).toEqual({
+      taskId: "meta-id",
+      exitCode: 2,
+      failed: true,
+      output: "boom",
+      phase: "finish",
+    });
   });
 
   it("derives exit code from success status when exit_code is missing", () => {
@@ -121,9 +140,13 @@ exit_code: 2
 task_id: t-1
 status: exited
 </task_metadata>`);
-    expect(parsed.taskId).toBe("t-1");
-    expect(parsed.exitCode).toBe(0);
-    expect(parsed.failed).toBe(false);
+    expect(parsed).toEqual({
+      taskId: "t-1",
+      exitCode: 0,
+      failed: false,
+      output: "",
+      phase: "finish",
+    });
   });
 
   it("marks cancelled metadata as failed without synthesizing an exit code", () => {
@@ -133,9 +156,12 @@ status: exited
 task_id: t-1
 status: cancelled
 </task_metadata>`);
-    expect(parsed.taskId).toBe("t-1");
-    expect(parsed.exitCode).toBeUndefined();
-    expect(parsed.failed).toBe(true);
+    expect(parsed).toEqual({
+      taskId: "t-1",
+      failed: true,
+      output: "",
+      phase: "finish",
+    });
   });
 
   it("reads the heading id when metadata is truncated", () => {
@@ -143,9 +169,12 @@ status: cancelled
 
 The task exited with the following message:
 partial out`);
-    expect(parsed.taskId).toBe("t-trunc");
-    expect(parsed.output).toBe("partial out");
-    expect(parsed.phase).toBe("finish");
+    expect(parsed).toEqual({
+      taskId: "t-trunc",
+      failed: false,
+      output: "partial out",
+      phase: "finish",
+    });
   });
 
   it("reads exit_code from unterminated task_metadata at a turn boundary", () => {
@@ -160,10 +189,13 @@ task_id: t-1
 status: failed
 exit_code: 2
 `);
-    expect(parsed.taskId).toBe("t-1");
-    expect(parsed.exitCode).toBe(2);
-    expect(parsed.failed).toBe(true);
-    expect(parsed.output).toBe("boom");
+    expect(parsed).toEqual({
+      taskId: "t-1",
+      exitCode: 2,
+      failed: true,
+      output: "boom",
+      phase: "finish",
+    });
   });
 
   it("keeps inner markdown fences inside wrapped command output", () => {
@@ -182,7 +214,13 @@ task_id: t-1
 status: exited
 exit_code: 0
 </task_metadata>`);
-    expect(parsed.output).toBe("Docs:\n```md\n# Title\n```");
+    expect(parsed).toEqual({
+      taskId: "t-1",
+      exitCode: 0,
+      failed: false,
+      output: "Docs:\n```md\n# Title\n```",
+      phase: "finish",
+    });
   });
 
   it("strips an unclosed wrapping fence from truncated output", () => {
@@ -191,8 +229,12 @@ exit_code: 0
 The task exited with the following message:
 \`\`\`text
 partial out`);
-    expect(parsed.taskId).toBe("t-5");
-    expect(parsed.output).toBe("partial out");
+    expect(parsed).toEqual({
+      taskId: "t-5",
+      failed: false,
+      output: "partial out",
+      phase: "finish",
+    });
   });
 
   it("keeps a truncated inner fence that is not a wrapping closer", () => {
@@ -202,7 +244,12 @@ The task exited with the following message:
 \`\`\`text
 Docs:
 \`\`\``);
-    expect(parsed.output).toBe("Docs:\n```");
+    expect(parsed).toEqual({
+      taskId: "t-5",
+      failed: false,
+      output: "Docs:\n```",
+      phase: "finish",
+    });
   });
 
   it("keeps unfenced output that ends with backticks", () => {
@@ -216,7 +263,13 @@ task_id: t-1
 status: exited
 exit_code: 0
 </task_metadata>`);
-    expect(parsed.output).toBe("use ``` in docs\n```");
+    expect(parsed).toEqual({
+      taskId: "t-1",
+      exitCode: 0,
+      failed: false,
+      output: "use ``` in docs\n```",
+      phase: "finish",
+    });
   });
 });
 
@@ -239,23 +292,40 @@ test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 describe("extractBackgroundTaskCompletedBlock", () => {
   it("parses the current Antigravity ACP completed-report format", () => {
     const extracted = extractBackgroundTaskCompletedBlock(COMPLETED_REPORT);
-    expect(extracted.complete).toBe(true);
-    expect(extracted.parsed).toMatchObject({
-      taskId: "286e9bdd-4a17-46e8-92a9-1736a13640e3/task-688",
-      command: "cargo test -p herogpui-components",
-      exitCode: 0,
-      durationMs: 13910,
-      failed: false,
+    expect(extracted).toEqual({
+      parsed: {
+        taskId: "286e9bdd-4a17-46e8-92a9-1736a13640e3/task-688",
+        command: "cargo test -p herogpui-components",
+        exitCode: 0,
+        durationMs: 13910,
+        failed: false,
+        output:
+          "   Compiling herogpui-components v0.1.0\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.60s\n     Running unittests src\\lib.rs\n\nrunning 43 tests\n...........................................\ntest result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s",
+        phase: "finish",
+      },
+      end: COMPLETED_REPORT.length,
+      complete: true,
     });
-    expect(extracted.parsed.output).toContain("running 43 tests");
-    expect(extracted.parsed.output).toContain("43 passed");
     expect(COMPLETED_REPORT.slice(extracted.end).trim()).toBe("");
   });
 
   it("preserves trailing assistant prose after the output fence", () => {
     const raw = `${COMPLETED_REPORT}\nAll 127 tests passed cleanly!\nNow let's check ToggleButton.`;
     const extracted = extractBackgroundTaskCompletedBlock(raw);
-    expect(extracted.complete).toBe(true);
+    expect(extracted).toEqual({
+      parsed: {
+        taskId: "286e9bdd-4a17-46e8-92a9-1736a13640e3/task-688",
+        command: "cargo test -p herogpui-components",
+        exitCode: 0,
+        durationMs: 13910,
+        failed: false,
+        output:
+          "   Compiling herogpui-components v0.1.0\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.60s\n     Running unittests src\\lib.rs\n\nrunning 43 tests\n...........................................\ntest result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s",
+        phase: "finish",
+      },
+      end: COMPLETED_REPORT.length,
+      complete: true,
+    });
     expect(raw.slice(extracted.end)).toBe(
       "\nAll 127 tests passed cleanly!\nNow let's check ToggleButton.",
     );
@@ -267,9 +337,19 @@ Exit code: 0.
 Duration: 1.25 seconds.
 `;
     const extracted = extractBackgroundTaskCompletedBlock(prefix);
-    expect(extracted.complete).toBe(false);
-    expect(extracted.parsed.taskId).toBe("task-746");
-    expect(extracted.parsed.command).toBe("cargo check --workspace");
+    expect(extracted).toEqual({
+      parsed: {
+        taskId: "task-746",
+        command: "cargo check --workspace",
+        exitCode: 0,
+        durationMs: 1250,
+        failed: false,
+        output: "",
+        phase: "finish",
+      },
+      end: prefix.length,
+      complete: false,
+    });
   });
 
   it("completes without output when later prose is not an Output section", () => {
@@ -279,38 +359,68 @@ Duration: 1.00 seconds.
 
 The workspace is clean.`;
     const extracted = extractBackgroundTaskCompletedBlock(raw);
-    expect(extracted.complete).toBe(true);
-    expect(extracted.parsed.output).toBe("");
+    expect(extracted).toEqual({
+      parsed: {
+        taskId: "task-1",
+        command: "cargo check",
+        exitCode: 0,
+        durationMs: 1000,
+        failed: false,
+        output: "",
+        phase: "finish",
+      },
+      end: raw.length - "The workspace is clean.".length,
+      complete: true,
+    });
     expect(raw.slice(extracted.end)).toBe("The workspace is clean.");
   });
 
-  it("parses start and update reports as live phases", () => {
-    const started = extractBackgroundTaskCompletedBlock(
-      "**Background task started:** cargo test (task id: task-1).\n",
-    );
-    expect(started.complete).toBe(true);
-    expect(started.parsed.phase).toBe("start");
-    expect(started.parsed.taskId).toBe("task-1");
-    expect(started.parsed.command).toBe("cargo test");
+  it("parses a started report as a live start phase", () => {
+    const raw = "**Background task started:** cargo test (task id: task-1).\n";
+    expect(extractBackgroundTaskCompletedBlock(raw)).toEqual({
+      parsed: {
+        taskId: "task-1",
+        command: "cargo test",
+        failed: false,
+        output: "",
+        phase: "start",
+      },
+      end: raw.length,
+      complete: true,
+    });
+  });
 
-    const update =
-      extractBackgroundTaskCompletedBlock(`**Background task update:** cargo test (task id: task-1).
+  it("parses an update report as a live progress phase", () => {
+    const raw = `**Background task update:** cargo test (task id: task-1).
 
 Output:
 \`\`\`
 running 9 tests
 \`\`\`
-`);
-    expect(update.complete).toBe(true);
-    expect(update.parsed.phase).toBe("progress");
-    expect(update.parsed.output).toContain("running 9 tests");
+`;
+    expect(extractBackgroundTaskCompletedBlock(raw)).toEqual({
+      parsed: {
+        taskId: "task-1",
+        command: "cargo test",
+        failed: false,
+        output: "running 9 tests",
+        phase: "progress",
+      },
+      end: raw.length,
+      complete: true,
+    });
   });
 
-  it("finds a line-start heading after surrounding prose", () => {
-    const raw = `Before.\n${COMPLETED_REPORT}`;
-    expect(findBackgroundTaskCompletedStart(raw, 0)).toBe("Before.\n".length);
-    expect(
-      findBackgroundTaskCompletedStart("Let's talk about a background task completed later.", 0),
-    ).toBe(-1);
+  describe("findBackgroundTaskCompletedStart", () => {
+    it("raw, 0", () => {
+      const raw = `Before.\n${COMPLETED_REPORT}`;
+      expect(findBackgroundTaskCompletedStart(raw, 0)).toBe(8);
+    });
+
+    it("Let's talk about a background task completed later., 0", () => {
+      expect(
+        findBackgroundTaskCompletedStart("Let's talk about a background task completed later.", 0),
+      ).toBe(-1);
+    });
   });
 });

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { themeTextContrast, TEXT_CONTRAST_MINIMUM } from "./themeContrast";
 const palette = {

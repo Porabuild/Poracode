@@ -33,8 +33,10 @@ import {
   mapGitHubActionsWorkflow,
   mapPrData,
   mapPrDetails,
+  mapPrsByHeadBranch,
   mapPullRequestSummary,
   parseGhAuthAccounts,
+  selectLatestPr,
 } from "./githubMappers";
 import { parseGitHubActionsWorkflowYaml } from "./githubWorkflowDefinition";
 import { parsePrReviewThreads, PR_REVIEW_THREADS_QUERY } from "./githubReviewThreads";
@@ -114,16 +116,6 @@ const RUN_LIST_JSON_FIELDS = [
   "workflowName",
 ];
 const RUN_VIEW_JSON_FIELDS = [...RUN_LIST_JSON_FIELDS, "jobs"];
-
-function selectLatestPr(items: unknown[]): Record<string, unknown> | null {
-  return items.reduce<Record<string, unknown> | null>((latest, item) => {
-    if (!item || typeof item !== "object") return latest;
-    const pr = item as Record<string, unknown>;
-    const number = typeof pr.number === "number" ? pr.number : 0;
-    const latestNumber = typeof latest?.number === "number" ? latest.number : 0;
-    return number > latestNumber ? pr : latest;
-  }, null);
-}
 
 function mapGhPrCheck(item: unknown): PrCheck {
   const check = item !== null && typeof item === "object" ? (item as Record<string, unknown>) : {};
@@ -282,12 +274,21 @@ export function classifyError(error: unknown, operation: string): Error {
 
 type GhScope = "project" | "runtime";
 
-interface RunGhOptions {
+export interface RunGhOptions {
   /** Extra env (e.g. `GH_TOKEN`) merged into the gh invocation. */
   env?: Record<string, string>;
   scope?: GhScope;
   maxBufferBytes?: number;
   timeoutMs?: number;
+}
+
+export interface GitHubCommandRunner {
+  run(
+    location: ProjectLocation,
+    args: string[],
+    wslClient: WslBridgeClient | undefined,
+    options?: RunGhOptions,
+  ): Promise<string>;
 }
 
 function isMachineReadableGhCommand(args: readonly string[]): boolean {
@@ -439,6 +440,8 @@ async function runGh(
   return stdout;
 }
 
+const defaultGitHubCommandRunner: GitHubCommandRunner = { run: runGh };
+
 async function runGhBatch(
   location: ProjectLocation & { kind: "wsl" },
   commands: string[][],
@@ -578,6 +581,8 @@ export class GitHubService {
   >();
   private wslClient: WslBridgeClient | undefined;
 
+  constructor(private readonly commandRunner: GitHubCommandRunner = defaultGitHubCommandRunner) {}
+
   setWslClient(client: WslBridgeClient | undefined): void {
     this.wslClient = client;
     this.invalidateReviewRepositoryCache();
@@ -659,7 +664,7 @@ export class GitHubService {
     location: ProjectLocation,
     account?: GitHubAccountRef,
   ): Promise<ReviewRepositorySelection> {
-    const service = new GitHubService();
+    const service = new GitHubService(this.commandRunner);
     service.wslClient = this.wslClient;
     let selectedToken: string | undefined;
     if (account) {
@@ -752,7 +757,7 @@ export class GitHubService {
     args: string[],
     options?: RunGhOptions,
   ): Promise<string> {
-    return runGh(
+    return this.commandRunner.run(
       location,
       args,
       this.wslClient,
@@ -1227,25 +1232,7 @@ export class GitHubService {
     const args = ["pr", "list", "--state", "all", "--limit", "100", "--json", PR_LIST_FIELDS];
     try {
       const stdout = await this.runGh(location, args);
-      const items = JSON.parse(stdout);
-      if (!Array.isArray(items)) return {};
-      // Group PRs by head branch, then reuse the single-branch "highest PR number
-      // wins" rule (selectLatestPr) to pick one per branch.
-      const byBranch = new Map<string, unknown[]>();
-      for (const item of items) {
-        if (!item || typeof item !== "object") continue;
-        const branch = (item as Record<string, unknown>).headRefName;
-        if (typeof branch !== "string" || !branch) continue;
-        const group = byBranch.get(branch);
-        if (group) group.push(item);
-        else byBranch.set(branch, [item]);
-      }
-      const result: Record<string, PrData> = {};
-      for (const [branch, group] of byBranch) {
-        const latest = selectLatestPr(group);
-        if (latest) result[branch] = mapPrData(latest);
-      }
-      return result;
+      return mapPrsByHeadBranch(JSON.parse(stdout));
     } catch (err) {
       if (isNoGitHubRepositoryError(err)) return {};
       const classified = classifyError(err, "pr list");

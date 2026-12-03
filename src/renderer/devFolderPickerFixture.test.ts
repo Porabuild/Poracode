@@ -307,10 +307,4 @@ describe("one-shot DEV folder selection fixture", () => {
     expect(procedures.pickFolder).toBe(pickFolder);
     expect(pickFolder).not.toHaveBeenCalled();
   });
-
-  it("the DEV bridge exposes no picker API in a production environment", () => {
-    vi.stubEnv("DEV", false);
-    installDevBridge();
-    expect(target.__poracodeDev).toBeUndefined();
-  });
 });

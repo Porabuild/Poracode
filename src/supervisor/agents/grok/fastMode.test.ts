@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AcpClientConnection } from "../acp/clientConnection";
 import type { ThreadConfig } from "@/shared/contracts";
 import { AcpSessionConfigSync } from "../acp/sessionConfigSync";
 import { GROK_AUTOMATION_RULES, buildGrokAcpArgs, buildGrokArgs } from "./argv";
@@ -132,12 +131,8 @@ describe("resolveGrokAcpModel", () => {
       setSessionMode: vi.fn<() => Promise<void>>(async () => undefined),
       setSessionConfigOption,
       request: vi.fn<() => Promise<void>>(async () => undefined),
-    };
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      resolveGrokAcpModel,
-    );
+    } satisfies ConstructorParameters<typeof AcpSessionConfigSync>[0];
+    const sync = new AcpSessionConfigSync(connection, undefined, resolveGrokAcpModel);
     sync.rememberOptions([], optionsFor("grok-4.7"));
     const standard = { model: "grok-4.7", effort: "high" } as ThreadConfig;
 

@@ -184,26 +184,37 @@ describe("CloneProjectModal", () => {
   });
 
   test("shows a loading view with the target while the clone is in flight", async () => {
-    let resolveClone: () => void = () => {};
-    mocks.commitCloneProject.mockReturnValue(
-      new Promise<void>((resolve) => {
-        resolveClone = resolve;
-      }),
-    );
+    const clone = Promise.withResolvers<void>();
+    mocks.commitCloneProject.mockReturnValueOnce(clone.promise);
 
     usePanelStore.getState().openCloneProjectModal();
     render(<CloneProjectModal />);
 
     fireEvent.click(await screen.findByText("poracode/poracode"));
+    fireEvent.change(screen.getByLabelText("Folder name"), { target: { value: "poracode-dev" } });
     fireEvent.click(await screen.findByRole("button", { name: "Clone" }));
 
     // The form is replaced by a loading view naming what's being cloned.
-    await waitFor(() => expect(screen.getByText(/Cloning poracode\/poracode/)).toBeInTheDocument());
+    expect(await screen.findByText("Cloning poracode/poracode")).toBeVisible();
+    expect(screen.getByText(/Downloading into “poracode-dev”/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Cloning…" })).toBeDisabled();
     expect(screen.queryByLabelText("Folder name")).not.toBeInTheDocument();
+    expect(usePanelStore.getState().cloneProjectModalOpen).toBe(true);
 
-    resolveClone();
+    clone.resolve();
     await waitFor(() => expect(usePanelStore.getState().cloneProjectModalOpen).toBe(false));
+    expect(screen.queryByText("Cloning poracode/poracode")).not.toBeInTheDocument();
+    expect(mocks.commitCloneProject).toHaveBeenCalledExactlyOnceWith({
+      choice: { kind: "native" },
+      parentDir: "/Users/me",
+      name: "poracode-dev",
+      source: {
+        kind: "github",
+        nameWithOwner: "poracode/poracode",
+        account: { host: "github.com", login: "poracode" },
+      },
+    });
+    expect(mocks.commitRemoteCloneProject).not.toHaveBeenCalled();
   });
 
   test("hides the runtime picker when this computer is the only place to clone to", async () => {
@@ -239,22 +250,20 @@ describe("CloneProjectModal", () => {
     await waitFor(() => expect(cloneButton).toBeEnabled());
     fireEvent.click(cloneButton);
 
-    await waitFor(() =>
-      expect(mocks.commitRemoteCloneProject).toHaveBeenCalledWith({
-        connectionKey: "mac",
-        parentDir: "/Users/remote",
-        name: "poracode",
-        source: {
-          kind: "github",
-          nameWithOwner: "poracode/poracode",
-          account: { host: "github.com", login: "poracode" },
-        },
-      }),
-    );
+    await waitFor(() => expect(usePanelStore.getState().cloneProjectModalOpen).toBe(false));
+    expect(mocks.commitRemoteCloneProject).toHaveBeenCalledExactlyOnceWith({
+      connectionKey: "mac",
+      parentDir: "/Users/remote",
+      name: "poracode",
+      source: {
+        kind: "github",
+        nameWithOwner: "poracode/poracode",
+        account: { host: "github.com", login: "poracode" },
+      },
+    });
     expect(mocks.commitCloneProject).not.toHaveBeenCalled();
     // One round trip resolves the machine's home for both browsing and GitHub.
     expect(mocks.resolveMachineHomeLocation).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(usePanelStore.getState().cloneProjectModalOpen).toBe(false));
   });
 
   test("browses a connected machine's folders with its own folder picker", async () => {
@@ -276,5 +285,39 @@ describe("CloneProjectModal", () => {
       ),
     );
     expect(mocks.pickFolder).not.toHaveBeenCalled();
+  });
+
+  test("shows a remote clone error and keeps the populated dialog ready to retry", async () => {
+    const url = "https://github.com/owner/repo.git";
+    const error = "Permission denied by the connected machine";
+    mocks.commitRemoteCloneProject.mockRejectedValueOnce(new Error(error));
+    pairMachine();
+    usePanelStore.getState().openCloneProjectModal();
+    render(<CloneProjectModal />);
+
+    await chooseMachineRuntime();
+    fireEvent.click(await screen.findByRole("button", { name: "Clone URL" }));
+    fireEvent.change(screen.getByLabelText("Repository URL"), { target: { value: url } });
+    const cloneButton = screen.getByRole("button", { name: "Clone" });
+    await waitFor(() => expect(cloneButton).toBeEnabled());
+    fireEvent.click(cloneButton);
+
+    expect(await screen.findByText(error)).toBeVisible();
+    expect(mocks.commitRemoteCloneProject).toHaveBeenCalledExactlyOnceWith({
+      connectionKey: "mac",
+      parentDir: "/Users/remote",
+      name: "repo",
+      source: { kind: "url", url },
+    });
+    expect(mocks.commitCloneProject).not.toHaveBeenCalled();
+    expect(usePanelStore.getState().cloneProjectModalOpen).toBe(true);
+    expect(screen.getByRole("dialog")).toBeVisible();
+    expect(screen.getByLabelText("Repository URL")).toHaveValue(url);
+    expect(screen.getByLabelText("Folder name")).toHaveValue("repo");
+    expect(screen.getByRole("button", { name: "Browse for parent folder" })).toHaveTextContent(
+      "/Users/remote",
+    );
+    expect(screen.getByRole("button", { name: "Runtime" })).toHaveTextContent("MacBook");
+    expect(screen.getByRole("button", { name: "Clone" })).toBeEnabled();
   });
 });

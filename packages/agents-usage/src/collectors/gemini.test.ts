@@ -159,19 +159,39 @@ describe("collectGemini", () => {
 });
 
 describe("geminiQuotaGroup", () => {
-  it("maps every model version and the preview channel to its broad family tier", () => {
-    expect(geminiQuotaGroup("gemini-2.5-flash")).toEqual({ id: "flash", label: "Flash" });
-    expect(geminiQuotaGroup("gemini-3-flash")).toEqual({ id: "flash", label: "Flash" });
-    expect(geminiQuotaGroup("gemini-2.5-flash-lite")).toEqual({
-      id: "flash-lite",
-      label: "Flash Lite",
+  describe("maps every model version and the preview channel to its broad family tier", () => {
+    it('"gemini-2.5-flash"', () => {
+      expect(geminiQuotaGroup("gemini-2.5-flash")).toEqual({ id: "flash", label: "Flash" });
     });
-    expect(geminiQuotaGroup("gemini-3.1-flash-lite")).toEqual({
-      id: "flash-lite",
-      label: "Flash Lite",
+
+    it('"gemini-3-flash"', () => {
+      expect(geminiQuotaGroup("gemini-3-flash")).toEqual({ id: "flash", label: "Flash" });
     });
-    expect(geminiQuotaGroup("gemini-2.5-pro")).toEqual({ id: "pro", label: "Pro" });
-    expect(geminiQuotaGroup("gemini-3-pro")).toEqual({ id: "pro", label: "Pro" });
-    expect(geminiQuotaGroup("gemini-3.1-pro-preview")).toEqual({ id: "pro", label: "Pro" });
+
+    it('"gemini-2.5-flash-lite"', () => {
+      expect(geminiQuotaGroup("gemini-2.5-flash-lite")).toEqual({
+        id: "flash-lite",
+        label: "Flash Lite",
+      });
+    });
+
+    it('"gemini-3.1-flash-lite"', () => {
+      expect(geminiQuotaGroup("gemini-3.1-flash-lite")).toEqual({
+        id: "flash-lite",
+        label: "Flash Lite",
+      });
+    });
+
+    it('"gemini-2.5-pro"', () => {
+      expect(geminiQuotaGroup("gemini-2.5-pro")).toEqual({ id: "pro", label: "Pro" });
+    });
+
+    it('"gemini-3-pro"', () => {
+      expect(geminiQuotaGroup("gemini-3-pro")).toEqual({ id: "pro", label: "Pro" });
+    });
+
+    it('"gemini-3.1-pro-preview"', () => {
+      expect(geminiQuotaGroup("gemini-3.1-pro-preview")).toEqual({ id: "pro", label: "Pro" });
+    });
   });
 });

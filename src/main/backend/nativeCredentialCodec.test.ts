@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NativeSecretValue } from "@/shared/hostCredentialProtocol";
+import type { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
 import { resetSafeStorageHealthForTests } from "../safeStorageHealth";
-import { resolveNativeCredentialMode, transformNativeCredentialKey } from "./nativeCredentialCodec";
+import {
+  createNativeCredentialUnsealer,
+  resolveNativeCredentialMode,
+  transformNativeCredentialKey,
+} from "./nativeCredentialCodec";
 
 const native = vi.hoisted(() => ({
   available: vi.fn<() => boolean>(),
@@ -73,15 +78,16 @@ describe("native credential byte codec", () => {
     },
   );
 
-  it.each(["", "not-base64", Buffer.alloc(31).toString("base64")])(
-    "rejects malformed unsealed key bytes without calling native storage",
-    (value) => {
-      expect(() =>
-        transformNativeCredentialKey("seal", { ownerGeneration: generation, value }, generation),
-      ).toThrow("Invalid credential callback bytes");
-      expect(native.seal).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    { name: "rejects empty unsealed key bytes", value: "" },
+    { name: "rejects non-base64 unsealed key bytes", value: "not-base64" },
+    { name: "rejects a short decoded unsealed key", value: Buffer.alloc(31).toString("base64") },
+  ])("$name", ({ value }) => {
+    expect(() =>
+      transformNativeCredentialKey("seal", { ownerGeneration: generation, value }, generation),
+    ).toThrow("Invalid credential callback bytes");
+    expect(native.seal).not.toHaveBeenCalled();
+  });
 
   it("does not use Linux basic_text as persistent OS encryption", () => {
     native.backend.mockReturnValue("basic_text");
@@ -133,5 +139,42 @@ describe("native credential byte codec", () => {
       ),
     ).toThrow(/^OS-backed credential key operation failed\.$/);
     expect(native.seal).not.toHaveBeenCalled();
+  });
+
+  describe("createNativeCredentialUnsealer", () => {
+    function stubLease() {
+      const assertedGenerations: string[] = [];
+      const lease = {
+        generation,
+        assertActive(expected: string = generation) {
+          assertedGenerations.push(expected);
+          if (expected !== generation) {
+            throw new Error("The Poracode owner generation is no longer active.");
+          }
+        },
+      } as unknown as HostOwnerLease;
+      return { lease, assertedGenerations };
+    }
+
+    it("unseals a staged key for the owning generation", async () => {
+      const { lease, assertedGenerations } = stubLease();
+      const unseal = createNativeCredentialUnsealer(lease, "darwin");
+
+      await expect(unseal(sealed.toString("base64"), generation)).resolves.toBe(key);
+
+      expect(native.unseal).toHaveBeenCalledExactlyOnceWith(sealed);
+      expect(assertedGenerations).toEqual([generation, generation]);
+    });
+
+    it("refuses a staged key tagged for another owner generation", async () => {
+      const { lease } = stubLease();
+      const unseal = createNativeCredentialUnsealer(lease, "darwin");
+
+      await expect(unseal(sealed.toString("base64"), "another-generation")).rejects.toThrow(
+        "The credential callback belongs to another owner generation.",
+      );
+
+      expect(native.unseal).not.toHaveBeenCalled();
+    });
   });
 });

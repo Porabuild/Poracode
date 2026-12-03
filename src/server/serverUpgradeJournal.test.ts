@@ -89,25 +89,43 @@ describe("server upgrade journal (D4)", () => {
 
   it("round-trips every phase and classifies terminal phases", () => {
     const { prefix, releaseDir } = prefixFixture();
-    for (const phase of ["staging", "staged", "swapped", "recovery-required"] as const) {
-      writeServerUpgradeJournal(prefix, {
+    const previousTarget = join(prefix, "releases", "release-previous");
+    const backupPath = join(prefix, "backups", "pre-upgrade");
+    for (const phase of [
+      "staging",
+      "staged",
+      "draining",
+      "drained",
+      "backup-captured",
+      "swapped",
+      "candidate-started",
+      "qualified",
+      "complete",
+      "failed",
+      "recovery-required",
+    ] as const) {
+      const input = {
         prefix,
         releaseId: "release-fixture",
         releaseDir,
-        previousTarget: null,
+        previousTarget,
         phase,
         detail: phase === "staging" ? null : "detail",
-        backupPath: null,
+        backupPath,
         expectedVersion: "1.0.0",
         expectedEntrypointSha256: "a".repeat(64),
-        forwardOnlyMigration: false,
+        forwardOnlyMigration: phase === "qualified",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      };
+      writeServerUpgradeJournal(prefix, input);
+      expect(readServerUpgradeJournal(prefix)).toEqual({
+        formatVersion: 1,
+        ...input,
       });
-      expect(readServerUpgradeJournal(prefix)?.phase).toBe(phase);
+      expect(isTerminalUpgradePhase(phase)).toBe(
+        phase === "complete" || phase === "failed" || phase === "recovery-required",
+      );
     }
-    expect(isTerminalUpgradePhase("complete")).toBe(true);
-    expect(isTerminalUpgradePhase("failed")).toBe(true);
-    expect(isTerminalUpgradePhase("recovery-required")).toBe(true);
-    expect(isTerminalUpgradePhase("swapped")).toBe(false);
     removeServerUpgradeJournal(prefix);
     expect(readServerUpgradeJournal(prefix)).toBeNull();
   });
@@ -163,6 +181,61 @@ describe("server upgrade journal (D4)", () => {
     expect(
       isUpgradeStagingForLayout(resolveServerInstallLayout({ libDir: join(otherDir, "lib") })),
     ).toBe(true);
+  });
+
+  it("rejects a format-1 journal whose fields do not match the shape", () => {
+    const { prefix, releaseDir } = prefixFixture();
+    const layout = resolveServerInstallLayout({ libDir: join(releaseDir, "lib") });
+    const journalPath = serverUpgradeJournalPath(prefix);
+    const valid = {
+      formatVersion: 1,
+      prefix,
+      releaseId: "release-fixture",
+      releaseDir,
+      previousTarget: null,
+      phase: "swapped",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      detail: null,
+      backupPath: null,
+      expectedVersion: "1.0.0",
+      expectedEntrypointSha256: "a".repeat(64),
+      forwardOnlyMigration: false,
+    };
+    // Non-object JSON is invalid, never absent.
+    for (const raw of ["null\n", "[1,2,3]\n", '"swapped"\n']) {
+      writeFileSync(journalPath, raw);
+      expect(readServerUpgradeJournalState(prefix).state).toBe("invalid");
+    }
+    // Every mistyped field fails closed with the same reason.
+    const corruptions: Record<string, unknown>[] = [
+      { ...valid, prefix: 42 },
+      { ...valid, releaseId: null },
+      { ...valid, releaseDir: 7 },
+      { ...valid, previousTarget: 42 },
+      { ...valid, updatedAt: null },
+      { ...valid, detail: 42 },
+      { ...valid, backupPath: false },
+      { ...valid, expectedVersion: 1 },
+      { ...valid, expectedEntrypointSha256: {} },
+      { ...valid, forwardOnlyMigration: "yes" },
+    ];
+    for (const corruption of corruptions) {
+      writeFileSync(journalPath, `${JSON.stringify(corruption)}\n`);
+      const read = readServerUpgradeJournalState(prefix);
+      expect(read.state).toBe("invalid");
+      expect(read.state === "invalid" ? read.reason : "").toContain("fields do not match format 1");
+    }
+    // A missing phase is named separately from a mistyped one.
+    writeFileSync(journalPath, `${JSON.stringify({ ...valid, phase: undefined })}\n`);
+    const missingPhase = readServerUpgradeJournalState(prefix);
+    expect(missingPhase.state).toBe("invalid");
+    expect(missingPhase.state === "invalid" ? missingPhase.reason : "").toContain(
+      "does not declare a phase",
+    );
+    // A malformed record still holds admission for the prefix's releases.
+    writeFileSync(journalPath, `${JSON.stringify({ ...valid, forwardOnlyMigration: "yes" })}\n`);
+    expect(readServerUpgradeJournalState(prefix).state).toBe("invalid");
+    expect(isUpgradeStagingForLayout(layout)).toBe(true);
   });
 
   it("never treats a symlink or a dangling symlink at the journal path as absent (V2)", () => {
@@ -235,7 +308,9 @@ describe("server upgrade journal (D4)", () => {
     vi.mocked(readFileSync).mockImplementation(() => {
       throw Object.assign(new Error("read denied"), { code: "EACCES", path });
     });
-    expect(readServerUpgradeJournalState(prefix).state).toBe("unreadable");
+    const read = readServerUpgradeJournalState(prefix);
+    expect(read.state).toBe("unreadable");
+    expect(read.state === "unreadable" ? read.reason : "").toContain("read denied");
     // The convenience read cannot distinguish unreadable from absent...
     expect(readServerUpgradeJournal(prefix)).toBeNull();
     // ...but the candidate must hold admission, not start openly.
@@ -328,6 +403,29 @@ describe("server upgrade journal (D4)", () => {
       forwardOnlyMigration: true,
     });
     expect(isUpgradeStagingForLayout(layout)).toBe(false);
+  });
+
+  it("releases admission once the journal reaches a terminal phase", () => {
+    const { prefix, releaseDir } = prefixFixture();
+    const layout = resolveServerInstallLayout({ libDir: join(releaseDir, "lib") });
+    for (const phase of ["complete", "failed", "recovery-required"] as const) {
+      writeServerUpgradeJournal(prefix, {
+        prefix,
+        releaseId: "release-fixture",
+        releaseDir,
+        previousTarget: null,
+        phase,
+        detail: null,
+        backupPath: null,
+        expectedVersion: "1.0.0",
+        expectedEntrypointSha256: "a".repeat(64),
+        forwardOnlyMigration: true,
+      });
+      // A terminal journal is history, not an in-flight upgrade: the same
+      // release admits openly again.
+      expect(readServerUpgradeJournalState(prefix).state).toBe("ok");
+      expect(isUpgradeStagingForLayout(layout)).toBe(false);
+    }
   });
 
   it("writes atomically so a reader never observes a partial journal", () => {

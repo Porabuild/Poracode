@@ -11,9 +11,14 @@ function ref(providerSessionId: string): SessionRef {
 }
 
 describe("configuredCursorStructuredRuntime", () => {
-  it("keeps ACP as the backwards-compatible default", () => {
-    expect(configuredCursorStructuredRuntime(undefined)).toBe("acp");
-    expect(configuredCursorStructuredRuntime({ structuredRuntime: "unknown" })).toBe("acp");
+  describe("keeps ACP as the backwards-compatible default", () => {
+    it("undefined", () => {
+      expect(configuredCursorStructuredRuntime(undefined)).toBe("acp");
+    });
+
+    it("object with structuredRuntime", () => {
+      expect(configuredCursorStructuredRuntime({ structuredRuntime: "unknown" })).toBe("acp");
+    });
   });
 
   it("accepts SDK mode", () => {
@@ -45,8 +50,15 @@ describe("resolveCursorStructuredRuntime", () => {
 });
 
 describe("runtime-prefixed Cursor session ids", () => {
-  it("prefixes each runtime id exactly once", () => {
-    expect(cursorSdkSessionId("agent-1")).toBe("sdk:agent-1");
-    expect(cursorSdkSessionId("sdk:agent-1")).toBe("sdk:agent-1");
+  describe("cursorSdkSessionId", () => {
+    describe("prefixes each runtime id exactly once", () => {
+      it('"agent-1"', () => {
+        expect(cursorSdkSessionId("agent-1")).toBe("sdk:agent-1");
+      });
+
+      it('"sdk:agent-1"', () => {
+        expect(cursorSdkSessionId("sdk:agent-1")).toBe("sdk:agent-1");
+      });
+    });
   });
 });

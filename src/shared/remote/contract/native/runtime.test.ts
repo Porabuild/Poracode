@@ -1520,9 +1520,19 @@ application { mainClass.set("HarnessKt") }
           .map((path) => join(directory, path.slice("swift/".length)))
           .sort();
         const executable = join(directory, "native-union-runtime");
+        // Bound Swift frontend parallelism without switching compilation modes.
         await execFileAsync(
           "swiftc",
-          ["-swift-version", "6", ...sources, join(directory, "Harness.swift"), "-o", executable],
+          [
+            "-swift-version",
+            "6",
+            "-j",
+            "2",
+            ...sources,
+            join(directory, "Harness.swift"),
+            "-o",
+            executable,
+          ],
           {
             encoding: "utf8",
             maxBuffer: 16 * 1024 * 1024,

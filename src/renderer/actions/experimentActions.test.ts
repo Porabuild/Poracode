@@ -8,10 +8,14 @@ import {
   type Thread,
 } from "@/shared/contracts";
 import { generatePrSummaryPayloadSchema } from "@/shared/contracts/git";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteClientError } from "@/shared/remote/client";
 import { hydrateManagedExperimentState } from "@/renderer/state/managedRootCatalog/rootExperimentAuthority";
 import { useAppStore } from "@/renderer/state/appStore";
+import {
+  composerDraftStorage,
+  resetComposerDraftStorageForTest,
+} from "@/renderer/state/composerDraftStorage";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadLiveWorkflowStore } from "@/renderer/state/threadLiveWorkflowStore";
@@ -268,7 +272,17 @@ function experiment(): Experiment {
   };
 }
 
+async function finishDraftFixture() {
+  try {
+    await composerDraftStorage()?.flushRequired();
+  } finally {
+    resetComposerDraftStorageForTest();
+  }
+}
+
 describe("experimentActions", () => {
+  afterEach(finishDraftFixture);
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.judgeAgents = [
@@ -307,6 +321,7 @@ describe("experimentActions", () => {
       ],
     });
     mocks.bridge.gitAddWorktree
+      .mockReset()
       .mockResolvedValueOnce({ path: "/repo/one" })
       .mockResolvedValueOnce({ path: "/repo/two" });
     mocks.bridge.createExperimentWorktrees.mockImplementation(async (payload) => ({
@@ -377,7 +392,7 @@ describe("experimentActions", () => {
     __resetManagedRootLaunchMetadataCapabilityForTest();
     mocks.generateTitleWithFallback.mockResolvedValue("AI experiment title");
     mocks.requestGeneratedTitle.mockResolvedValue("AI experiment title");
-    mocks.bridge.getExperimentCandidateDiff.mockResolvedValue({
+    mocks.bridge.getExperimentCandidateDiff.mockReset().mockResolvedValue({
       diff: "",
       headCommit: CANDIDATE_COMMIT,
     });

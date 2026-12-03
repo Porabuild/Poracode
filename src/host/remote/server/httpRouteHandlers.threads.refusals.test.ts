@@ -19,7 +19,6 @@ import {
 } from "@/host/db/runtimePersistenceRuntime";
 import {
   RuntimePersistenceBusyError,
-  RuntimePersistenceContaminatedError,
   RuntimePersistenceDegradedError,
 } from "@/host/db/runtimePersistenceTypes";
 import {
@@ -29,13 +28,9 @@ import {
 } from "../RemoteAccessServer";
 
 /**
- * D1 route regression: every typed B1 persistence refusal that can reach a
- * remote route must be a truthful retryable 503 (with `Retry-After`), never an
- * opaque 500. Read paths (history snapshot and runtime pages) refuse on
- * exhausted fence waiters; mutation routes map busy/degraded/contaminated from
- * the persistence gate. The checkpoint-revert route additionally proves the
- * receipt classification is preserved: the dispatch mark already recorded the
- * command as uncertain before the mapped 503 is written.
+ * These routes expose retryable persistence refusals as HTTP 503. Checkpoint
+ * revert also preserves its receipt outcome. Per-class mapping is covered in
+ * persistenceRefusals.test.ts.
  */
 const THREAD = "thread-refusals";
 
@@ -178,32 +173,23 @@ describe.skipIf(!sqliteAvailable)("thread route persistence-refusal mapping", ()
     }
   });
 
-  it("maps typed truncate refusals to retryable 503s", async () => {
+  it("503: a busy truncate refusal", async () => {
     truncateImpl = () => {
       throw new RuntimePersistenceBusyError(THREAD, "mutation", 250);
     };
-    const busy = await post(`/api/threads/${THREAD}/runtime/truncate`, { itemId: "a" });
+    const busy = await fetch(new URL(`/api/threads/${THREAD}/runtime/truncate`, info.httpBaseUrl), {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ itemId: "a" }),
+    });
     expect(busy.status).toBe(503);
     expect(busy.headers.get("retry-after")).toBe("1");
-    await expect(busy.json()).resolves.toMatchObject({ error: { code: "persistence_busy" } });
-
-    truncateImpl = () => {
-      throw new RuntimePersistenceContaminatedError(THREAD, "thread-bytes", 3, 512, 250);
-    };
-    const contaminated = await post(`/api/threads/${THREAD}/runtime/truncate`, { itemId: "a" });
-    expect(contaminated.status).toBe(503);
-    await expect(contaminated.json()).resolves.toMatchObject({
-      error: { code: "persistence_contaminated" },
-    });
-
-    truncateImpl = () => {
-      throw new RuntimePersistenceDegradedError(THREAD, 1, 64, "storage", 500);
-    };
-    const degraded = await post(`/api/threads/${THREAD}/runtime/truncate`, { itemId: "a" });
-    expect(degraded.status).toBe(503);
-    expect(degraded.headers.get("retry-after")).toBe("1");
-    await expect(degraded.json()).resolves.toMatchObject({
-      error: { code: "persistence_degraded" },
+    await expect(busy.json()).resolves.toEqual({
+      error: {
+        code: "persistence_busy",
+        message:
+          'Host persistence is busy for thread "thread-refusals" (mutation): too many queued waiters. Retry shortly.',
+      },
     });
   });
 

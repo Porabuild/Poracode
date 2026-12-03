@@ -13,7 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostOwnerController } from "./HostOwnerController";
 import { HostRootInUseError, readHostOwnerRecord } from "./hostOwnerLease";
 import { HOST_CREDENTIAL_STATE_FILE } from "./hostCredentialState";
@@ -23,6 +24,35 @@ import type { NativeSecretValue } from "./ownedSecretKey";
 const roots: string[] = [];
 const owners: HostOwnerController[] = [];
 const releases: (() => void)[] = [];
+
+let leaseProcessBundleDir: string | undefined;
+let leaseProcessPath: string;
+
+beforeAll(async () => {
+  // Bundle the lease contender once so each fork skips the per-file TS loader.
+  // The bundle stays inside the repository so externalized packages (for
+  // example better-sqlite3) still resolve through the repository node_modules.
+  const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  mkdirSync(join(repositoryRoot, "tmp"), { recursive: true });
+  leaseProcessBundleDir = mkdtempSync(join(repositoryRoot, "tmp", "lease-process-"));
+  leaseProcessPath = join(leaseProcessBundleDir, "leaseProcess.mjs");
+  await build({
+    entryPoints: [fileURLToPath(new URL("./fixtures/leaseProcess.mjs", import.meta.url))],
+    outfile: leaseProcessPath,
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    packages: "external",
+    alias: { "@": join(repositoryRoot, "src") },
+    logLevel: "silent",
+  });
+});
+
+afterAll(() => {
+  if (leaseProcessBundleDir !== undefined) {
+    rmSync(leaseProcessBundleDir, { recursive: true, force: true });
+  }
+});
 
 function fixture(kind: "desktop" | "headless" = "headless") {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-owner-controller-")));
@@ -69,18 +99,10 @@ function holdBackup() {
 }
 
 async function externalContender(namespace: string) {
-  const child = fork(
-    fileURLToPath(new URL("./fixtures/leaseProcess.mjs", import.meta.url)),
-    [namespace, "desktop"],
-    {
-      execArgv: [
-        "--disable-warning=ExperimentalWarning",
-        "--import",
-        new URL("../../../scripts/remote-v3-ts-register.mjs", import.meta.url).href,
-      ],
-      stdio: ["ignore", "ignore", "pipe", "ipc"],
-    },
-  );
+  const child = fork(leaseProcessPath, [namespace, "desktop"], {
+    execArgv: ["--disable-warning=ExperimentalWarning"],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
   const exited = once(child, "exit");
   const deadline = Promise.withResolvers<never>();
   const replyTimeout = setTimeout(() => {

@@ -1,5 +1,7 @@
 import { useId, useState } from "react";
-import { Button, Dropdown, SearchField } from "@heroui/react";
+import { Button } from "@heroui/react/button";
+import { Dropdown } from "@heroui/react/dropdown";
+import { SearchField } from "@heroui/react/search-field";
 import { useLingui } from "@lingui/react/macro";
 import { ChevronDown, Plus } from "lucide-react";
 import { openThread } from "@/renderer/actions/threadActions";

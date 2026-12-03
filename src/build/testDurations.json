@@ -2622,7 +2622,7 @@
   "src/supervisor/git/mergeService.test.ts": 150,
   "src/supervisor/git/remoteIdentity.test.ts": 50,
   "src/supervisor/git/statusService.files.test.ts": 100,
-  "src/supervisor/git/statusService.parser.test.ts": 50,
+  "src/supervisor/git/statusParsing.test.ts": 50,
   "src/supervisor/git/threadTransferGit.test.ts": 1600,
   "src/supervisor/git/worktreeService.parser.test.ts": 50,
   "src/supervisor/git/worktreeService.test.ts": 150,

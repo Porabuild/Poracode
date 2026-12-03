@@ -22,25 +22,37 @@ describe("buildBranchListArgs", () => {
   });
 
   it("appends -a when includeRemote=true", () => {
-    expect(buildBranchListArgs(true)).toContain("-a");
+    expect(buildBranchListArgs(true)).toEqual([
+      "branch",
+      "--format=%(refname)\t%(objectname)\t%(HEAD)\t%(symref)",
+      "--sort=-HEAD",
+      "-a",
+    ]);
   });
 });
 
 describe("parseBranchListOutput", () => {
-  it("returns empty result for empty output", () => {
-    expect(parseBranchListOutput("")).toEqual({ current: "", branches: [] });
-    expect(parseBranchListOutput("   \n  ")).toEqual({ current: "", branches: [] });
+  describe("returns empty result for empty output", () => {
+    it("empty string", () => {
+      expect(parseBranchListOutput("")).toEqual({ current: "", branches: [] });
+    });
+
+    it("whitespace-only string", () => {
+      expect(parseBranchListOutput("   \n  ")).toEqual({ current: "", branches: [] });
+    });
   });
 
   it("strips refs/heads/ prefix and marks the current branch", () => {
     const output = ["refs/heads/main\tabc123\t*", "refs/heads/feature/x\tdef456\t"].join("\n");
 
     const result = parseBranchListOutput(output);
-    expect(result.current).toBe("main");
-    expect(result.branches).toEqual([
-      { name: "main", current: true, commit: "abc123", isRemote: false },
-      { name: "feature/x", current: false, commit: "def456", isRemote: false },
-    ]);
+    expect(result).toEqual({
+      current: "main",
+      branches: [
+        { name: "main", current: true, commit: "abc123", isRemote: false },
+        { name: "feature/x", current: false, commit: "def456", isRemote: false },
+      ],
+    });
   });
 
   it("classifies refs/remotes/* as remote branches and records the remote name", () => {
@@ -50,16 +62,19 @@ describe("parseBranchListOutput", () => {
     ].join("\n");
 
     const result = parseBranchListOutput(output);
-    expect(result.branches).toEqual([
-      { name: "main", current: false, commit: "abc123", isRemote: true, remote: "origin" },
-      {
-        name: "release/v2",
-        current: false,
-        commit: "def456",
-        isRemote: true,
-        remote: "upstream",
-      },
-    ]);
+    expect(result).toEqual({
+      current: "",
+      branches: [
+        { name: "main", current: false, commit: "abc123", isRemote: true, remote: "origin" },
+        {
+          name: "release/v2",
+          current: false,
+          commit: "def456",
+          isRemote: true,
+          remote: "upstream",
+        },
+      ],
+    });
   });
 
   it("skips refs/remotes/<remote>/HEAD pseudorefs", () => {
@@ -69,7 +84,12 @@ describe("parseBranchListOutput", () => {
     ].join("\n");
 
     const result = parseBranchListOutput(output);
-    expect(result.branches.map((b) => b.name)).toEqual(["main"]);
+    expect(result).toEqual({
+      current: "",
+      branches: [
+        { name: "main", current: false, commit: "abc123", isRemote: true, remote: "origin" },
+      ],
+    });
   });
 
   it("reports the remote HEAD target as the default branch, preferring origin", () => {
@@ -81,8 +101,14 @@ describe("parseBranchListOutput", () => {
     ].join("\n");
 
     const result = parseBranchListOutput(output);
-    expect(result.defaultBranch).toBe("origin/main");
-    expect(result.branches.map((b) => b.name)).toEqual(["feature/x", "main"]);
+    expect(result).toEqual({
+      current: "feature/x",
+      defaultBranch: "origin/main",
+      branches: [
+        { name: "feature/x", current: true, commit: "def456", isRemote: false },
+        { name: "main", current: false, commit: "abc123", isRemote: true, remote: "origin" },
+      ],
+    });
   });
 
   it("ignores another remote's HEAD while origin exists without one", () => {
@@ -90,26 +116,36 @@ describe("parseBranchListOutput", () => {
       "refs/remotes/origin/main\tabc123\t \t",
       "refs/remotes/upstream/HEAD\tabc123\t \trefs/remotes/upstream/trunk",
     ].join("\n");
-    expect(parseBranchListOutput(output)).not.toHaveProperty("defaultBranch");
+    expect(parseBranchListOutput(output)).toStrictEqual({
+      current: "",
+      branches: [
+        { name: "main", current: false, commit: "abc123", isRemote: true, remote: "origin" },
+      ],
+    });
   });
 
   it("uses a non-origin remote's HEAD when the repository has no origin", () => {
     const output = "refs/remotes/upstream/HEAD\tabc123\t \trefs/remotes/upstream/trunk\r\n";
-    expect(parseBranchListOutput(output).defaultBranch).toBe("upstream/trunk");
+    expect(parseBranchListOutput(output)).toEqual({
+      current: "",
+      branches: [],
+      defaultBranch: "upstream/trunk",
+    });
   });
 
   it("omits the default branch when no remote HEAD is known", () => {
     const result = parseBranchListOutput("refs/heads/main\tabc123\t*\t");
-    expect(result).not.toHaveProperty("defaultBranch");
+    expect(result).toStrictEqual({
+      current: "main",
+      branches: [{ name: "main", current: true, commit: "abc123", isRemote: false }],
+    });
   });
 
   it("tolerates missing commit field", () => {
     const result = parseBranchListOutput("refs/heads/orphan\t\t");
-    expect(result.branches[0]).toEqual({
-      name: "orphan",
-      current: false,
-      commit: "",
-      isRemote: false,
+    expect(result).toEqual({
+      current: "",
+      branches: [{ name: "orphan", current: false, commit: "", isRemote: false }],
     });
   });
 });
@@ -122,11 +158,8 @@ describe("parseWorktreeListOutput", () => {
   it("parses a single worktree block and flags it as isMain", () => {
     const raw = ["worktree /repos/proj", "HEAD abc123", "branch refs/heads/main", ""].join("\n");
     const result = parseWorktreeListOutput(raw, "posix");
-    expect(result.worktrees).toHaveLength(1);
-    expect(result.worktrees[0]).toMatchObject({
-      branch: "main",
-      commit: "abc123",
-      isMain: true,
+    expect(result).toEqual({
+      worktrees: [{ path: "/repos/proj", branch: "main", commit: "abc123", isMain: true }],
     });
   });
 
@@ -146,28 +179,38 @@ describe("parseWorktreeListOutput", () => {
     ].join("\n");
 
     const result = parseWorktreeListOutput(raw, "posix");
-    expect(result.worktrees.map((w) => w.isMain)).toEqual([true, false, false]);
-    expect(result.worktrees[2]!.branch).toBe(""); // detached HEAD
-    expect(result.worktrees[2]!.commit).toBe("ccc");
+    expect(result).toEqual({
+      worktrees: [
+        { path: "/repos/proj", branch: "main", commit: "aaa", isMain: true },
+        { path: "/repos/proj-feature", branch: "feature/x", commit: "bbb", isMain: false },
+        { path: "/repos/proj-detached", branch: "", commit: "ccc", isMain: false }, // detached HEAD
+      ],
+    });
   });
 
   it("keeps WSL Linux paths verbatim", () => {
     const raw = ["worktree /home/u/proj", "HEAD aaa", "branch refs/heads/main", ""].join("\n");
     const result = parseWorktreeListOutput(raw, "wsl");
-    expect(result.worktrees[0]!.path).toBe("/home/u/proj");
+    expect(result).toEqual({
+      worktrees: [{ path: "/home/u/proj", branch: "main", commit: "aaa", isMain: true }],
+    });
   });
 
   it("normalizes Windows paths via win32 normalize", () => {
     const raw = ["worktree C:/repos/proj/.", "HEAD aaa", "branch refs/heads/main", ""].join("\n");
     const result = parseWorktreeListOutput(raw, "windows");
     // win32.normalize collapses the trailing `/.`
-    expect(result.worktrees[0]!.path).toBe("C:\\repos\\proj");
+    expect(result).toEqual({
+      worktrees: [{ path: "C:\\repos\\proj", branch: "main", commit: "aaa", isMain: true }],
+    });
   });
 
   it("keeps a non-refs/heads branch ref verbatim", () => {
     const raw = ["worktree /repos/proj", "HEAD aaa", "branch refs/tags/v1.0", ""].join("\n");
     const result = parseWorktreeListOutput(raw, "posix");
-    expect(result.worktrees[0]!.branch).toBe("refs/tags/v1.0");
+    expect(result).toEqual({
+      worktrees: [{ path: "/repos/proj", branch: "refs/tags/v1.0", commit: "aaa", isMain: true }],
+    });
   });
 
   it("tolerates CRLF line endings (Windows git output)", () => {
@@ -183,7 +226,12 @@ describe("parseWorktreeListOutput", () => {
     ].join("\r\n");
 
     const result = parseWorktreeListOutput(raw, "windows");
-    expect(result.worktrees).toHaveLength(2);
+    expect(result).toEqual({
+      worktrees: [
+        { path: "C:\\repos\\proj", branch: "main", commit: "aaa", isMain: true },
+        { path: "C:\\repos\\proj-feature", branch: "feature", commit: "bbb", isMain: false },
+      ],
+    });
   });
 
   it("ignores a block that has no `worktree` line", () => {
@@ -196,7 +244,8 @@ describe("parseWorktreeListOutput", () => {
       "branch refs/heads/main",
     ].join("\n");
     const result = parseWorktreeListOutput(raw, "posix");
-    expect(result.worktrees).toHaveLength(1);
-    expect(result.worktrees[0]!.branch).toBe("main");
+    expect(result).toEqual({
+      worktrees: [{ path: "/repos/proj", branch: "main", commit: "bbb", isMain: true }],
+    });
   });
 });

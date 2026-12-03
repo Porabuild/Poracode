@@ -45,9 +45,9 @@ describe("live session config-option inventory push", () => {
   ] as const;
 
   function inventoryUpdates(listener: {
-    onUpdate: { mock: { calls: Array<[unknown]> } };
+    onUpdate: { calls: Array<[unknown]> };
   }): Array<Record<string, unknown>> {
-    return listener.onUpdate.mock.calls
+    return listener.onUpdate.calls
       .map(([update]) => update)
       .filter(
         (update): update is Record<string, unknown> =>
@@ -374,7 +374,7 @@ describe("live session config-option inventory push", () => {
     expect(lateListener.onUpdate).toHaveBeenCalledTimes(1);
     const update = lateListener.onUpdate.mock.calls[0]![0] as Record<string, unknown>;
     expect(update).not.toHaveProperty("sessionConfigOptions");
-    expect(listener.onUpdate).not.toHaveBeenCalled();
+    expect(listener.onUpdate.calls).toEqual([]);
   });
 
   describe("declared fast binding", () => {

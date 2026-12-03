@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { DEFAULT_SCHEDULE_AUTOMATION } from "@/shared/contracts";
 import {
   deviceTimeZone,

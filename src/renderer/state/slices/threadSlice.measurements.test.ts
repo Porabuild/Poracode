@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { useAppStore } from "../appStore";
+import { composerDraftStorage, resetComposerDraftStorageForTest } from "../composerDraftStorage";
 import {
   clearTimelineMeasurementCache,
   readTimelineMeasurements,
@@ -8,6 +9,17 @@ import {
 
 const signature = "500:14px";
 const measurement = { key: "completed-row", index: 0, size: 184 };
+
+function finishDraftRemovalsAfterTest() {
+  const drafts = composerDraftStorage();
+  onTestFinished(async () => {
+    try {
+      await drafts?.flushRequired();
+    } finally {
+      resetComposerDraftStorageForTest();
+    }
+  });
+}
 
 function createThread(id: string, projectId = "project") {
   return useAppStore.getState().createThread({
@@ -43,6 +55,7 @@ beforeEach(() => {
 
 describe("thread measurement snapshot retirement", () => {
   it("forgets a deleted closed thread and keeps every surviving snapshot", () => {
+    finishDraftRemovalsAfterTest();
     createThread("removed");
     createThread("survivor");
     cache("removed");
@@ -57,6 +70,7 @@ describe("thread measurement snapshot retirement", () => {
   });
 
   it("makes repeated accepted deletion forget a snapshot even when the row is already absent", () => {
+    finishDraftRemovalsAfterTest();
     cache("already-removed");
     createThread("survivor");
     cache("survivor");
@@ -116,6 +130,7 @@ describe("thread measurement snapshot retirement", () => {
   });
 
   it("forgets all threads deleted with their project without touching another project", () => {
+    finishDraftRemovalsAfterTest();
     const removedProject = useAppStore
       .getState()
       .addProject({ kind: "posix", path: "/measurement-removed" });

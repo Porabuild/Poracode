@@ -8,9 +8,10 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acpRegistryListResultSchema, type AcpRegistryListResult } from "@/shared/contracts";
 import { REGISTRY_INSTALL_PROBE_TIMEOUT_MS } from "./acp-generic";
 
@@ -107,6 +108,28 @@ import { PENDING_DELETE_PREFIX, pruneAcpRegistryPendingDeletes } from "./acpRegi
 import { isEncryptedSecret } from "../secretStorage";
 import { fileSettingsTarget } from "../runtime/supervisorSettingsWriter.testFixtures";
 
+const testTempDirs = new Set<string>();
+
+function makeTestDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  testTempDirs.add(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  const dirs = [...testTempDirs];
+  testTempDirs.clear();
+  const results = await Promise.allSettled(
+    dirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })),
+  );
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason as unknown] : [],
+  );
+  if (failures.length > 0) {
+    throw new AggregateError(failures, "Failed to remove test temp directories");
+  }
+});
+
 describe("ACP registry installs", () => {
   beforeEach(() => {
     execFileMock.mockClear();
@@ -116,7 +139,7 @@ describe("ACP registry installs", () => {
   });
 
   it("still removes an agent when a recorded WSL distro can no longer be resolved", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-remove-"));
+    const dir = makeTestDir("poracode-acp-remove-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -214,7 +237,7 @@ describe("ACP registry installs", () => {
   }
 
   it("fresh-installs the official Antigravity ACP artifact as a first-class runtime", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+    const dir = makeTestDir("poracode-antigravity-acp-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -254,7 +277,7 @@ describe("ACP registry installs", () => {
   });
 
   it("installs an archive whose digest matches the registry manifest", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-"));
+    const dir = makeTestDir("poracode-antigravity-acp-sha-");
     const settingsPath = join(dir, "settings.json");
     const digest = createHash("sha256")
       .update(new Uint8Array([1]))
@@ -291,7 +314,7 @@ describe("ACP registry installs", () => {
       );
 
       // An uppercase digest is the same digest.
-      const upperDir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-upper-"));
+      const upperDir = makeTestDir("poracode-antigravity-acp-sha-upper-");
       const upperSettings = join(upperDir, "settings.json");
       const upperInstalled = await installAcpRegistryAgent({
         agentId: "antigravity-acp",
@@ -309,7 +332,7 @@ describe("ACP registry installs", () => {
   });
 
   it("preserves a preexisting same-version install when a staged archive fails verification", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-preserve-"));
+    const dir = makeTestDir("poracode-antigravity-acp-sha-preserve-");
     const settingsPath = join(dir, "settings.json");
     const cmd = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
     const binDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0", "bin");
@@ -349,7 +372,7 @@ describe("ACP registry installs", () => {
   });
 
   it("serializes concurrent installs on the shared version destination", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-install-lock-"));
+    const dir = makeTestDir("poracode-acp-install-lock-");
     const settingsPath = join(dir, "settings.json");
     const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
     mkdirSync(versionDir, { recursive: true });
@@ -359,6 +382,7 @@ describe("ACP registry installs", () => {
     );
     const release = await lock(versionDir, { realpath: false, stale: 120_000 });
     let settled = false;
+    let observed: Promise<unknown> | undefined;
     try {
       const pending = installAcpRegistryAgent({
         agentId: "antigravity-acp",
@@ -371,19 +395,23 @@ describe("ACP registry installs", () => {
       }).finally(() => {
         settled = true;
       });
-      const observed = pending.catch((error: unknown) => error);
+      observed = pending.catch((error: unknown) => error);
       await new Promise((resolve) => setTimeout(resolve, 250));
       expect(settled).toBe(false);
       await release();
       await expect(observed).resolves.toBeInstanceOf(Error);
     } finally {
-      await release().catch(() => {});
-      vi.unstubAllGlobals();
+      try {
+        await release().catch(() => {});
+        await observed;
+      } finally {
+        vi.unstubAllGlobals();
+      }
     }
   });
 
   it("never sweeps active staging or recovery directories", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-scratch-sweep-"));
+    const dir = makeTestDir("poracode-acp-scratch-sweep-");
     const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
     const stagingDir = join(versionDir, `${ACP_REGISTRY_STAGING_PREFIX}active`);
     const recoveryDir = join(versionDir, `${ACP_REGISTRY_RECOVERY_PREFIX}backup-bin-active`);
@@ -400,7 +428,7 @@ describe("ACP registry installs", () => {
   });
 
   it("restores an orphaned newest recovery backup before downloading", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-recovery-"));
+    const dir = makeTestDir("poracode-acp-recovery-");
     const settingsPath = join(dir, "settings.json");
     const cmd = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
     const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
@@ -432,7 +460,7 @@ describe("ACP registry installs", () => {
   });
 
   it("age-sweeps abandoned scratch trees but leaves young ones", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-scratch-age-"));
+    const dir = makeTestDir("poracode-acp-scratch-age-");
     const settingsPath = join(dir, "settings.json");
     const cmd = process.platform === "win32" ? "agy_acp_server.exe" : "agy_acp_server.par";
     const versionDir = join(dir, "acp-registry", "antigravity-acp", "1.0.0");
@@ -475,7 +503,7 @@ describe("ACP registry installs", () => {
   });
 
   it("refuses an archive whose digest does not match the registry manifest", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-bad-"));
+    const dir = makeTestDir("poracode-antigravity-acp-sha-bad-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -501,7 +529,7 @@ describe("ACP registry installs", () => {
   });
 
   it("refuses an archive whose published digest is malformed", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-malformed-"));
+    const dir = makeTestDir("poracode-antigravity-acp-sha-malformed-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -527,7 +555,7 @@ describe("ACP registry installs", () => {
   });
 
   it("verifies only a registry that carried its digests", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-unremembered-"));
+    const dir = makeTestDir("poracode-antigravity-acp-sha-unremembered-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -557,7 +585,7 @@ describe("ACP registry installs", () => {
   });
 
   it("verifies archives installed from fetchAcpRegistry", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-sha-fetch-"));
+    const dir = makeTestDir("poracode-antigravity-acp-sha-fetch-");
     const settingsPath = join(dir, "settings.json");
     const raw = antigravityRegistry("1.0.0") as unknown as {
       agents: [{ distribution: { binary: Record<string, Record<string, unknown>> } }];
@@ -590,7 +618,7 @@ describe("ACP registry installs", () => {
   });
 
   it("records a removal opt-out and clears it on the next install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-optout-"));
+    const dir = makeTestDir("poracode-antigravity-acp-optout-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -628,34 +656,37 @@ describe("ACP registry installs", () => {
   });
 
   it("preserves concurrent settings and honors an opt-out added during auto-install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-race-"));
+    const dir = makeTestDir("poracode-antigravity-acp-race-");
     const settingsPath = join(dir, "settings.json");
+    const probeGate = Promise.withResolvers<{
+      authState: string;
+      authMethods: Array<{ id: string; name: string }>;
+    }>();
     let finishProbe: (() => void) | undefined;
-    probeAcpGenericInstanceMock.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishProbe = () =>
-            resolve({
-              authState: "missing",
-              authMethods: [{ id: "login", name: "Login" }],
-            });
-        }),
-    );
+    probeAcpGenericInstanceMock.mockImplementationOnce(() => {
+      finishProbe = () =>
+        probeGate.resolve({
+          authState: "missing",
+          authMethods: [{ id: "login", name: "Login" }],
+        });
+      return probeGate.promise;
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(new Uint8Array([1]), { status: 200 })),
     );
+    const install = installAcpRegistryAgent({
+      agentId: "antigravity-acp",
+      baseDir: dir,
+      ...fileSettingsTarget(settingsPath),
+      iconsDir: join(dir, "acp-icons"),
+      registry: antigravityRegistry("1.0.0"),
+      adapterKind: "antigravity",
+      installKind: "first-class",
+      respectAutoInstallOptOut: true,
+    });
+    const installSettled = install.catch((error: unknown) => error);
     try {
-      const install = installAcpRegistryAgent({
-        agentId: "antigravity-acp",
-        baseDir: dir,
-        ...fileSettingsTarget(settingsPath),
-        iconsDir: join(dir, "acp-icons"),
-        registry: antigravityRegistry("1.0.0"),
-        adapterKind: "antigravity",
-        installKind: "first-class",
-        respectAutoInstallOptOut: true,
-      });
       await vi.waitFor(() => expect(finishProbe).toBeTypeOf("function"));
       writeFileSync(
         settingsPath,
@@ -674,12 +705,20 @@ describe("ACP registry installs", () => {
       expect(settings.acpRegistryInstalledAgents).toEqual({});
       expect(settings.agentInstances).toEqual({});
     } finally {
-      vi.unstubAllGlobals();
+      try {
+        probeGate.resolve({
+          authState: "missing",
+          authMethods: [{ id: "login", name: "Login" }],
+        });
+        await installSettled;
+      } finally {
+        vi.unstubAllGlobals();
+      }
     }
   });
 
   it("persists adoption of an existing generic Antigravity ACP install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-migration-"));
+    const dir = makeTestDir("poracode-antigravity-acp-migration-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -736,7 +775,7 @@ describe("ACP registry installs", () => {
   });
 
   it("does not persist a schema-collapsed collection when adopting", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-collapse-"));
+    const dir = makeTestDir("poracode-antigravity-acp-collapse-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -780,7 +819,7 @@ describe("ACP registry installs", () => {
   });
 
   it("does not adopt a first-class binary whose ACP initialization probe fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-probe-"));
+    const dir = makeTestDir("poracode-antigravity-acp-probe-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -817,7 +856,7 @@ describe("ACP registry installs", () => {
   });
 
   it("keeps a same-version artifact when the first-class install probe fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-repair-"));
+    const dir = makeTestDir("poracode-antigravity-acp-repair-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -858,10 +897,14 @@ describe("ACP registry installs", () => {
   });
 
   it("installs a WSL-targeted artifact into the distro home and records the installation", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-wsl-"));
+    const dir = makeTestDir("poracode-antigravity-acp-wsl-");
     const settingsPath = join(dir, "settings.json");
-    const distroRoot = mkdtempSync(join(tmpdir(), "poracode-wsl-home-"));
+    const distroRoot = makeTestDir("poracode-wsl-home-");
     const originalPlatform = process.platform;
+    const originalToWslUncPath = toWslUncPathMock.getMockImplementation();
+    if (!originalToWslUncPath) {
+      throw new Error("toWslUncPathMock has no implementation to restore");
+    }
     Object.defineProperty(process, "platform", { value: "win32", configurable: true });
     const registry = antigravityRegistry("1.0.0");
     registry.agents[0]!.distribution.binary!["linux-x86_64"] = {
@@ -873,12 +916,12 @@ describe("ACP registry installs", () => {
       vi.fn(async () => new Response(new Uint8Array([1]), { status: 200 })),
     );
     resolveWslHomeDirectoryAsyncMock.mockResolvedValueOnce("/home/tester");
-    toWslUncPathMock.mockImplementation((_distro: unknown, ...rest: unknown[]) =>
-      join(distroRoot, rest[0] as string),
-    );
     batchWslCommandsAsyncMock.mockResolvedValueOnce([{ ok: true, stdout: "x86_64" }]);
     batchWslCommandsAsyncMock.mockResolvedValueOnce([{ ok: true, stdout: "" }]);
     try {
+      toWslUncPathMock.mockImplementation((_distro: unknown, ...rest: unknown[]) =>
+        join(distroRoot, rest[0] as string),
+      );
       const installed = await installAcpRegistryAgent({
         agentId: "antigravity-acp",
         baseDir: dir,
@@ -914,13 +957,14 @@ describe("ACP registry installs", () => {
         expect.stringContaining("chmod -R 755 '/home/tester/.poracode/acp-registry/"),
       ]);
     } finally {
+      toWslUncPathMock.mockImplementation(originalToWslUncPath);
       Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
       vi.unstubAllGlobals();
     }
   });
 
   it("updates the Antigravity ACP artifact while preserving auth and provider settings", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+    const dir = makeTestDir("poracode-antigravity-acp-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -980,7 +1024,7 @@ describe("ACP registry installs", () => {
   });
 
   it("rejects unsupported-platform Antigravity artifacts without recording an install", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+    const dir = makeTestDir("poracode-antigravity-acp-");
     const settingsPath = join(dir, "settings.json");
     const registry = antigravityRegistry("1.0.0");
     registry.agents[0]!.distribution.binary = {
@@ -1005,7 +1049,7 @@ describe("ACP registry installs", () => {
   });
 
   it("does not record a first-class install when the registry artifact download fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-antigravity-acp-"));
+    const dir = makeTestDir("poracode-antigravity-acp-");
     const settingsPath = join(dir, "settings.json");
     vi.stubGlobal(
       "fetch",
@@ -1031,7 +1075,7 @@ describe("ACP registry installs", () => {
   });
 
   it("installs Factory Droid with direct ACP mode", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     const registry: AcpRegistryListResult = {
       version: "1.0.0",
@@ -1065,7 +1109,7 @@ describe("ACP registry installs", () => {
   });
 
   it("installs known ACP wrappers as generic ACP instances", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     const registry: AcpRegistryListResult = {
       version: "1.0.0",
@@ -1134,7 +1178,7 @@ describe("ACP registry installs", () => {
   it.runIf(process.platform === "win32")(
     "passes Windows binary archive paths to PowerShell through the child environment",
     async () => {
-      const dir = mkdtempSync(join(tmpdir(), "poracode acp registry-"));
+      const dir = makeTestDir("poracode acp registry-");
       const settingsPath = join(dir, "settings.json");
       const registry: AcpRegistryListResult = {
         version: "1.0.0",
@@ -1201,7 +1245,7 @@ describe("ACP registry installs", () => {
   );
 
   it("backfills registry icons into existing generic installs and caches them locally", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     const iconsDir = join(dir, "acp-icons");
     writeFileSync(
@@ -1283,7 +1327,7 @@ describe("ACP registry installs", () => {
   });
 
   it("localizes remote acp-generic icons at launch without a registry fetch", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     const iconsDir = join(dir, "acp-icons");
     const remoteIcon = "https://cdn.agentclientprotocol.com/registry/v1/latest/glm-acp-agent.svg";
@@ -1359,7 +1403,7 @@ describe("ACP registry installs", () => {
   });
 
   it("stores ACP registry auth env vars on the installed generic instance", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -1413,7 +1457,7 @@ describe("ACP registry installs", () => {
   });
 
   it("keeps registered adapters when one stored secret can no longer be decrypted", () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -1458,7 +1502,7 @@ describe("ACP registry installs", () => {
   });
 
   it("updates an installed ACP agent to a new registry version while preserving credentials", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     const initialRegistry: AcpRegistryListResult = {
       version: "1.0.0",
@@ -1526,7 +1570,7 @@ describe("ACP registry installs", () => {
   });
 
   it("rejects updates for agents that are not installed", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     await expect(
       updateAcpRegistryAgent({
@@ -1539,7 +1583,7 @@ describe("ACP registry installs", () => {
   });
 
   it("auto-updates installed agents whose registry version differs", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -1605,7 +1649,7 @@ describe("ACP registry installs", () => {
   });
 
   it("leaves first-class aliases for their built-in update route", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -1652,7 +1696,7 @@ describe("ACP registry installs", () => {
   it.each([{ wslDistros: [] }, { wslDistros: ["Ubuntu"] }])(
     "limits automatic updates to active WSL distros: $wslDistros",
     async ({ wslDistros }) => {
-      const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+      const dir = makeTestDir("poracode-acp-registry-");
       const settingsPath = join(dir, "settings.json");
       writeFileSync(
         settingsPath,
@@ -1749,7 +1793,7 @@ describe("ACP registry installs", () => {
   );
 
   it("auto-update skips installs that are already current", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -1807,7 +1851,7 @@ describe("ACP registry installs", () => {
   });
 
   it("repairs an already-current Factory Droid daemon command", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-registry-"));
+    const dir = makeTestDir("poracode-acp-registry-");
     const settingsPath = join(dir, "settings.json");
     writeFileSync(
       settingsPath,
@@ -1929,7 +1973,7 @@ describe("ACP registry install layout repair", () => {
   });
 
   it("preserves a legacy WSL layout until that distro is requested", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-layout-"));
+    const dir = makeTestDir("poracode-acp-layout-");
     const settingsPath = writeLegacyLayoutSettings(dir);
 
     await expect(
@@ -1964,7 +2008,7 @@ describe("ACP registry install layout repair", () => {
   });
 
   it("marks a pre-layout WSL install executable once and stamps both environments", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-layout-"));
+    const dir = makeTestDir("poracode-acp-layout-");
     const settingsPath = writeLegacyLayoutSettings(dir);
     batchWslCommandsAsyncMock.mockResolvedValueOnce([{ ok: true, stdout: "" }]);
 
@@ -2008,7 +2052,7 @@ describe("ACP registry install layout repair", () => {
   });
 
   it("leaves a WSL install unstamped when the repair command fails so the next launch retries", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-layout-"));
+    const dir = makeTestDir("poracode-acp-layout-");
     const settingsPath = writeLegacyLayoutSettings(dir);
     batchWslCommandsAsyncMock.mockResolvedValueOnce([{ ok: false, stdout: "" }]);
 
@@ -2038,7 +2082,7 @@ describe("ACP registry install layout repair", () => {
   });
 
   it("is a no-op for installs already on the current layout", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "poracode-acp-layout-"));
+    const dir = makeTestDir("poracode-acp-layout-");
     const settingsPath = writeLegacyLayoutSettings(dir, 2);
     const before = readFileSync(settingsPath, "utf8");
 

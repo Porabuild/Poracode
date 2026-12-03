@@ -115,6 +115,23 @@ describe("thread-owned history replay", () => {
     expect(replay.read("a", "hr1.invalid", 10)).toBeNull();
   });
 
+  it("rejects cursors and freshness from an invalidated thread incarnation", () => {
+    const replay = new ThreadHistoryReplay();
+    const cursor = replay.cursor("a", 0);
+    publish(replay, "a", 1);
+    const read = replay.read("a", cursor, 1);
+    expect(read).not.toBeNull();
+    expect(replay.isCurrent("a", read!)).toBe(true);
+    replay.observe({ type: "thread-reset", threadId: "a" }, 2);
+    expect(replay.isCurrent("a", read!)).toBe(false);
+    publish(replay, "a", 3);
+    expect(replay.read("a", cursor, 3)).toBeNull();
+    expect(replay.isCurrent("a", read!)).toBe(false);
+    expect(replay.read("a", replay.cursor("a", 2), 3)?.batches.map((batch) => batch.seq)).toEqual([
+      3,
+    ]);
+  });
+
   it("replays ordered multi-thread subsets above the actual applied sequence", () => {
     const replay = new ThreadHistoryReplay();
     const a = replay.cursor("a", 1),
@@ -190,5 +207,21 @@ describe("thread-owned history replay", () => {
     expect(replay.read("b", b, 2)).toBeNull();
     replay.clear();
     expect(replay.read("d", replay.cursor("d", 3), 3)?.batches).toEqual([]);
+  });
+
+  it("trims a thread's oldest batches when its retained bytes exceed the quota", () => {
+    const replay = new ThreadHistoryReplay({
+      threads: 4,
+      batches: 8,
+      threadBytes: 100,
+      totalBytes: 10000,
+    });
+    const cursor = replay.cursor("a", 0);
+    publish(replay, "a", 1, 60);
+    publish(replay, "a", 2, 60);
+    expect(replay.read("a", cursor, 2)).toBeNull();
+    expect(replay.read("a", replay.cursor("a", 1), 2)?.batches.map((batch) => batch.seq)).toEqual([
+      2,
+    ]);
   });
 });

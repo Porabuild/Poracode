@@ -56,6 +56,7 @@ describe("OpenCode catalog authentication", () => {
 
   it.each([
     {
+      name: "credential connection: models kept",
       connections: [
         {
           type: "credential" as const,
@@ -65,15 +66,15 @@ describe("OpenCode catalog authentication", () => {
         },
       ],
     },
-    { connections: [{ type: "env" as const, name: "OPENROUTER_API_KEY" }] },
-  ])(
-    "retains models when another credential or environment connection remains",
-    ({ connections }) => {
-      expect(
-        availableOpenCodeCatalog([model()], [provider()], [integration(connections)]).models,
-      ).toHaveLength(1);
+    {
+      name: "env connection: models kept",
+      connections: [{ type: "env" as const, name: "OPENROUTER_API_KEY" }],
     },
-  );
+  ])("$name", ({ connections }) => {
+    expect(
+      availableOpenCodeCatalog([model()], [provider()], [integration(connections)]).models,
+    ).toHaveLength(1);
+  });
 
   it("follows integrationID for aliased and gateway providers", () => {
     const providers = [provider({ id: "gateway", integrationID: "openrouter" })];

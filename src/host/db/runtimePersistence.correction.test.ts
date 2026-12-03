@@ -1,11 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
   dbApplyThreadRuntimeEvents,
@@ -74,12 +78,17 @@ async function until(condition: () => boolean, timeoutMs = 4_000): Promise<void>
 describe.skipIf(!sqliteAvailable)("B1 persistence correction (real SQLite)", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-runtime-correction-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",
@@ -478,7 +487,13 @@ describe.skipIf(!sqliteAvailable)("B1 persistence correction (real SQLite)", () 
         controller.admit(THREAD_A, [started(THREAD_A, "1"), started(THREAD_A, "2")]).kind,
       ).toBe("accepted");
       const refused = controller.admit(THREAD_B, [started(THREAD_B, "b")]);
-      expect(refused).toMatchObject({ kind: "refused", scope: "global" });
+      expect(refused).toEqual({
+        kind: "refused",
+        reason: "degraded",
+        scope: "global",
+        refusedEvents: 1,
+        refusedBytes: 89,
+      });
       expect(controller.getState()).toBe("refusing");
       expect(signals.at(-1)).toMatchObject({ kind: "stop", reason: "hard-cap" });
 

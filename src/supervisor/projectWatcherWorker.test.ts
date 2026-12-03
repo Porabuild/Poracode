@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,7 @@ import type { ProjectWatchScope } from "./projectWatcherProtocol";
 
 let artifacts: string;
 let workerPath: string;
+let linkedWorktree: { root: string; main: string; metadata: string };
 const fixtures: string[] = [];
 const clients: ProjectWatcherClient[] = [];
 const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -18,6 +19,18 @@ const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 beforeAll(async () => {
   mkdirSync(resolve("tmp"), { recursive: true });
   artifacts = mkdtempSync(resolve("tmp/project-watcher-worker-"));
+  // Prepare both checkouts before bundling so registration involves no fixture writes.
+  const root = join(artifacts, "linked");
+  const main = join(artifacts, "linked-repository");
+  const common = join(main, ".git");
+  const metadata = join(common, "worktrees/topic");
+  mkdirSync(root);
+  mkdirSync(join(common, "refs/heads"), { recursive: true });
+  mkdirSync(metadata, { recursive: true });
+  writeFileSync(join(metadata, "commondir"), "../..\n");
+  writeFileSync(join(metadata, "HEAD"), "ref: refs/heads/topic\n");
+  writeFileSync(join(root, ".git"), `gitdir: ${metadata}\n`);
+  linkedWorktree = { root, main, metadata };
   workerPath = join(artifacts, "projectWatcherWorker.cjs");
   await build({
     entryPoints: [fileURLToPath(new URL("./projectWatcherWorker.ts", import.meta.url))],
@@ -192,34 +205,77 @@ describe("bundled filesystem worker", () => {
       .toEqual(roots.map(() => ["git", "worktree"]));
   });
 
-  it("discovers late .git and follows linked worktree metadata and common refs", async () => {
-    const root = fixture(),
-      linked = fixture();
+  it("discovers .git created immediately after registration", async () => {
+    const root = fixture();
+    const head = join(root, ".git/HEAD");
+    const initial = "ref: refs/heads/main\n";
     const instance = client();
     const rootChanges: ProjectWatchScope[] = [];
     const main = instance.watch(root, (scope) => rootChanges.push(scope));
     await main.ready;
     mkdirSync(join(root, ".git/refs/heads"), { recursive: true });
-    writeFileSync(join(root, ".git/HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(head, initial);
     await until(() => rootChanges.includes("git"));
-    rootChanges.length = 0;
-    const metadata = join(root, ".git/worktrees/topic");
-    mkdirSync(metadata, { recursive: true });
-    writeFileSync(join(metadata, "commondir"), "../..\n");
-    writeFileSync(join(metadata, "HEAD"), "ref: refs/heads/topic\n");
-    writeFileSync(join(linked, ".git"), `gitdir: ${metadata}\n`);
+    expect(readFileSync(head, "utf8")).toBe(initial);
+  });
+
+  it("follows linked worktree HEAD and common refs and ignores index locks", async ({
+    onTestFailed,
+    signal,
+  }) => {
+    const { root, main, metadata } = linkedWorktree;
+    const head = join(metadata, "HEAD");
+    const commonRef = join(main, ".git/refs/heads/main");
+    const indexLock = join(metadata, "index.lock");
+    const replacement = "ref: refs/heads/replacement\n";
     const changes: ProjectWatchScope[] = [];
-    const subscription = instance.watch(linked, (scope) => changes.push(scope));
+    let phase = "linked HEAD";
+    let target = head;
+    let mainReady = false;
+    let linkedReady = false;
+    onTestFailed(() => {
+      let contents: string | { readError: string };
+      try {
+        contents = readFileSync(target, "utf8");
+      } catch (error) {
+        contents = { readError: String(error) };
+      }
+      // Report a second error even when Vitest times out before until() can assert.
+      throw new Error(
+        `Linked worktree watch failed during ${phase}: ${JSON.stringify({
+          target,
+          contents,
+          callbackScopes: changes,
+          mainReady,
+          linkedReady,
+        })}`,
+      );
+    });
+
+    const instance = client();
+    await instance.watch(main, () => {}).ready;
+    signal.throwIfAborted();
+    mainReady = true;
+    const subscription = instance.watch(root, (scope) => changes.push(scope));
     await subscription.ready;
-    writeFileSync(join(metadata, "HEAD"), "ref: refs/heads/replacement\n");
+    signal.throwIfAborted();
+    linkedReady = true;
+    writeFileSync(head, replacement);
     await until(() => changes.length > 0);
+    signal.throwIfAborted();
+    expect(changes).toEqual(["git"]);
+    expect(readFileSync(head, "utf8")).toBe(replacement);
+    changes.length = 0;
+    phase = "common ref";
+    target = commonRef;
+    writeFileSync(commonRef, "new-ref\n");
+    await until(() => changes.length > 0);
+    signal.throwIfAborted();
     expect(changes).toEqual(["git"]);
     changes.length = 0;
-    writeFileSync(join(root, ".git/refs/heads/main"), "new-ref\n");
-    await until(() => changes.length > 0);
-    expect(changes).toEqual(["git"]);
-    changes.length = 0;
-    writeFileSync(join(metadata, "index.lock"), "noise");
+    phase = "index lock";
+    target = indexLock;
+    writeFileSync(indexLock, "noise");
     await delay(450);
     expect(changes).toEqual([]);
   });

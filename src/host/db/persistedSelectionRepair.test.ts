@@ -1,8 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, PrWatch, Thread } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { dbSyncAll, dbSyncChanges } from "./sync";
@@ -19,11 +23,16 @@ const project: Project = {
 const raw = ' {"model":"opaque-member","selectionBinding":{"version":200,"keep":true}}\n';
 let root: string;
 const priorBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+let template: ClosedDatabaseTemplate;
+beforeAll(() => {
+  template = createClosedDatabaseTemplate(nativeBindingEnv);
+  return () => template.cleanup();
+});
 beforeEach(() => {
   mkdirSync("tmp", { recursive: true });
   root = mkdtempSync(join("tmp", "selection-repair-"));
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(join(root, "state.sqlite"));
+  initDatabase(template.copyInto(root));
   dbUpsertProject(project, 0);
   dbUpsertThread(testThread(), 0);
 });

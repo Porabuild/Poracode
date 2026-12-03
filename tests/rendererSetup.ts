@@ -1,8 +1,15 @@
-import "@testing-library/jest-dom/vitest";
+/// <reference types="@testing-library/jest-dom/vitest" />
+import { createRequire } from "node:module";
+import { expect } from "vitest";
+import type * as JestDomMatchers from "@testing-library/jest-dom/matchers";
 // Side-effect import: loads + activates the source ("en") catalog so Lingui
 // macros resolve in tests. Components rendered under test still need to be
-// wrapped in an I18nProvider — use `renderWithI18n` from ./testUtils/i18n.
+// wrapped in an I18nProvider — use `renderWithI18n` from @/renderer/testUtils/i18n.
 import "@/renderer/i18n/i18n";
+
+const require = createRequire(import.meta.url);
+const matchers = require("@testing-library/jest-dom/matchers") as typeof JestDomMatchers;
+expect.extend(matchers);
 
 // React Aria 3.53 calls the bare global `CSS.escape` when a Modal mounts
 // (meta lookup in runAfterKeyboard). Vitest copies jsdom's CSS namespace

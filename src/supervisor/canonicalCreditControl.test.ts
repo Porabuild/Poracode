@@ -52,15 +52,24 @@ describe("host credit control receiver", () => {
     expect(ledger.remaining()).toBe(96);
   });
 
-  it("leaves ACK-only and ordinary pressure controls on their existing paths", () => {
-    expect(
-      canonicalCreditGrant({
-        control: "set-event-backpressure",
-        paused: false,
-        canonicalAckSeq: 1,
-        canonicalFlowGeneration: "current-boot",
-      }),
-    ).toBeNull();
-    expect(canonicalCreditGrant({ control: "set-event-backpressure", paused: true })).toBeNull();
+  describe("canonicalCreditGrant", () => {
+    describe("leaves ACK-only and ordinary pressure controls on their existing paths", () => {
+      it('paused false, canonicalAckSeq 1, canonicalFlowGeneration "current-boot"', () => {
+        expect(
+          canonicalCreditGrant({
+            control: "set-event-backpressure",
+            paused: false,
+            canonicalAckSeq: 1,
+            canonicalFlowGeneration: "current-boot",
+          }),
+        ).toBeNull();
+      });
+
+      it("paused true", () => {
+        expect(
+          canonicalCreditGrant({ control: "set-event-backpressure", paused: true }),
+        ).toBeNull();
+      });
+    });
   });
 });

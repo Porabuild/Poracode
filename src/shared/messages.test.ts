@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   attachErrorDetails,
   friendlyError,
@@ -6,6 +6,7 @@ import {
   isPullDirtyWorktreeError,
   msg,
   setMessageResolver,
+  type MessageResolver,
 } from "./messages";
 import { RemoteClientError } from "./remote/clientErrors";
 
@@ -109,8 +110,11 @@ describe("friendlyErrorWithDetail", () => {
   it("splits an attached details block out of the message", () => {
     const composed = attachErrorDetails("Git commit failed: stuff", "stderr line 1\nstderr line 2");
     const result = friendlyErrorWithDetail(new Error(composed));
-    expect(result.summary).toBe("Git commit failed: stuff");
-    expect(result.details).toBe("stderr line 1\nstderr line 2");
+    expect(composed).toBe("Git commit failed: stuff\0__LC_DETAILS__\0stderr line 1\nstderr line 2");
+    expect(result).toEqual({
+      summary: "Git commit failed: stuff",
+      details: "stderr line 1\nstderr line 2",
+    });
   });
 
   it("classifies husky output as a pre-commit hook failure", () => {
@@ -120,8 +124,10 @@ describe("friendlyErrorWithDetail", () => {
     ].join("\n");
     const composed = attachErrorDetails("Git commit failed: ...", stderr);
     const result = friendlyErrorWithDetail(new Error(composed));
-    expect(result.summary).toBe("Pre-commit hook failed");
-    expect(result.details).toContain("husky - pre-commit");
+    expect(result).toEqual({
+      summary: "Pre-commit hook failed",
+      details: "running pre-commit\nhusky - pre-commit hook exited with code 1 (error)",
+    });
   });
 
   it("classifies bash hook noise based on .husky/ paths in stderr", () => {
@@ -131,8 +137,11 @@ describe("friendlyErrorWithDetail", () => {
     ].join("\n");
     const composed = attachErrorDetails("Git commit failed: bash exited 2", stderr);
     const result = friendlyErrorWithDetail(new Error(composed));
-    expect(result.summary).toBe("Pre-commit hook failed");
-    expect(result.details).toContain("setSportsMaxSignals");
+    expect(result).toEqual({
+      summary: "Pre-commit hook failed",
+      details:
+        "/bin/bash: line 1: setSportsMaxSignals: command not found\n.husky/pre-commit: line 7: unexpected token",
+    });
   });
 
   it("does not treat unrelated git errors as hook failures", () => {
@@ -141,8 +150,11 @@ describe("friendlyErrorWithDetail", () => {
       "",
     );
     const result = friendlyErrorWithDetail(new Error(composed));
-    expect(result.summary).toContain("nothing to commit");
-    expect(result.details).toBe("");
+    expect(composed).toBe("Git commit failed: nothing to commit, working tree clean");
+    expect(result).toEqual({
+      summary: "Git commit failed: nothing to commit, working tree clean",
+      details: "",
+    });
   });
 
   it("maps remote server error codes to shared messages", () => {
@@ -190,20 +202,35 @@ describe("friendlyErrorWithDetail", () => {
   });
 
   it.each([
-    ["thread_transfer_too_large", "thread.transferTooLarge", { size: "600 MB" }],
-    ["thread_transfer_failed", "thread.transferBranchUnavailable", { branch: "feat" }],
-  ] as const)("re-localizes %s from the English the host sent", (code, key, params) => {
-    // Built from the catalog source, so a reworded message cannot drift from its pattern.
-    const error = Object.assign(new Error(msg(key, params)), { code });
-    setMessageResolver((resolved, values) =>
-      resolved === key ? `localized ${JSON.stringify(values)}` : undefined,
-    );
-    try {
-      expect(friendlyError(error)).toBe(`localized ${JSON.stringify(params)}`);
-    } finally {
-      setMessageResolver(undefined);
-    }
-  });
+    {
+      code: "thread_transfer_too_large",
+      key: "thread.transferTooLarge",
+      params: { size: "600 MB" },
+      expectedCall: ["thread.transferTooLarge", { size: "600 MB" }],
+      localized: "Los cambios son demasiado grandes para moverlos (600 MB).",
+    },
+    {
+      code: "thread_transfer_failed",
+      key: "thread.transferBranchUnavailable",
+      params: { branch: "feat" },
+      expectedCall: ["thread.transferBranchUnavailable", { branch: "feat" }],
+      localized: "No queda un nombre de rama disponible para feat.",
+    },
+  ] as const)(
+    "re-localizes $code from the English the host sent",
+    ({ code, key, params, expectedCall, localized }) => {
+      // Generate the English exactly as the host does, before installing a renderer resolver.
+      const error = Object.assign(new Error(msg(key, { ...params })), { code });
+      const resolve = vi.fn<MessageResolver>(() => localized);
+      setMessageResolver(resolve);
+      try {
+        expect(friendlyError(error)).toBe(localized);
+        expect(resolve.mock.calls).toEqual([expectedCall]);
+      } finally {
+        setMessageResolver(undefined);
+      }
+    },
+  );
 
   it.each([
     "thread_transfer_mismatch",
@@ -227,15 +254,27 @@ describe("friendlyErrorWithDetail", () => {
   });
 
   it("preserves the path when mapping SSH runtime manifest failures", () => {
-    expect(
-      friendlyError(
-        new Error(
-          "Poracode SSH runtime manifest is missing or invalid: C:\\Poracode\\server.ssh-runtime-manifest.json",
-        ),
-      ),
-    ).toBe(
+    const error = new Error(
       "Poracode SSH runtime manifest is missing or invalid: C:\\Poracode\\server.ssh-runtime-manifest.json",
     );
+    expect(friendlyError(error)).toBe(
+      "Poracode SSH runtime manifest is missing or invalid: C:\\Poracode\\server.ssh-runtime-manifest.json",
+    );
+
+    const resolve = vi.fn<MessageResolver>(
+      (_, params) => `Manifiesto SSH no válido: ${params?.path}`,
+    );
+    setMessageResolver(resolve);
+    try {
+      expect(friendlyError(error)).toBe(
+        "Manifiesto SSH no válido: C:\\Poracode\\server.ssh-runtime-manifest.json",
+      );
+      expect(resolve.mock.calls).toEqual([
+        ["ssh.runtimeManifest.invalid", { path: "C:\\Poracode\\server.ssh-runtime-manifest.json" }],
+      ]);
+    } finally {
+      setMessageResolver(undefined);
+    }
   });
 
   it("maps dirty remote pulls to the pull-specific stash message", () => {

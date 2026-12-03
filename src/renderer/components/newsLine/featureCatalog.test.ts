@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment node
+import { describe, expect, it, vi } from "vitest";
 import { BUILT_IN_MCP_SERVER_IDS } from "@/shared/contracts/mcpServer";
 import { DISCOVERABLE_FEATURE_IDS } from "@/shared/featureDiscovery";
 import { SIDEBAR_SHORTCUT_IDS } from "@/shared/settings";
@@ -17,6 +18,28 @@ import {
   newFeaturesFromChangelog,
   pickDiscoveries,
 } from "./featureDiscoveryPicks";
+
+// These modules are only reached through DiscoverableFeature.open callbacks,
+// which no case here invokes; stub them so importing the catalog skips their
+// store and action graphs. Every stub throws if a future test does reach one,
+// so open() can never pass on a no-op.
+const { navigationOutsideTest } = vi.hoisted(() => ({
+  navigationOutsideTest: () => {
+    throw new Error("Navigation is outside this test");
+  },
+}));
+vi.mock("@/renderer/state/appStore", () => ({
+  useAppStore: Object.assign(navigationOutsideTest, {
+    getState: navigationOutsideTest,
+  }),
+}));
+vi.mock("@/renderer/actions/panelActions", () => ({
+  openMcpServersSettings: navigationOutsideTest,
+}));
+vi.mock("./newsActions", () => ({
+  openSettingsSection: navigationOutsideTest,
+  runAppCommand: navigationOutsideTest,
+}));
 
 /**
  * Every product surface needs a decision: promote it through a catalog

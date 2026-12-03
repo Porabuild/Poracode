@@ -1,6 +1,11 @@
+import { execFileSync } from "node:child_process";
 import {
+  closeSync,
+  constants,
   mkdtempSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -111,8 +116,18 @@ it("drains stdout and stderr with intact UTF-8 before returning the exit code", 
 
 it("runs and releases more commands than the concurrent limit without a PTY", async () => {
   const { manager, create, request } = fixture();
+  // node -e pays a full runtime boot per iteration; /bin/sh -c keeps the same
+  // real-process contract at a fraction of the spawn cost on POSIX.
+  const runOk = () =>
+    process.platform === "win32"
+      ? create("process.stdout.write('ok')")
+      : manager.handleCreateTerminal({
+          sessionId: "session-1",
+          command: "/bin/sh",
+          args: ["-c", "printf ok"],
+        });
   for (let index = 0; index < 35; index++) {
-    const { terminalId } = await create("process.stdout.write('ok')");
+    const { terminalId } = await runOk();
     await expect(manager.handleWaitForTerminalExit(request(terminalId))).resolves.toEqual({
       exitCode: 0,
     });
@@ -136,23 +151,70 @@ it("settles spawn errors with diagnostic output", async () => {
   expect(spawnPty).not.toHaveBeenCalled();
 });
 
+function openDescendantFifo(cwd: string) {
+  const path = join(cwd, "descendant-liveness");
+  execFileSync("mkfifo", [path]);
+  const buffer = Buffer.alloc(1);
+  const reader = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  return {
+    path,
+    isWriterClosed() {
+      try {
+        return readSync(reader, buffer) === 0;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EAGAIN") return false;
+        throw error;
+      }
+    },
+    close: () => closeSync(reader),
+  };
+}
+
 it.skipIf(process.platform === "win32")("kills the command's owned process group", async () => {
-  const { manager, create, request } = fixture();
-  const { terminalId } = await create(`
-    const child = require('node:child_process').spawn(process.execPath,
-      ['-e', 'setInterval(() => {}, 1000)'], {stdio: ['ignore', 'inherit', 'inherit']});
-    child.on('spawn', () => process.stdout.write('ready'));
-    setInterval(() => {}, 1000);
-  `);
-  await vi.waitFor(() => {
-    expect(manager.handleTerminalOutput(request(terminalId)).output).toBe("ready");
-  });
-  manager.handleKillTerminal(request(terminalId));
-  // close cannot fire until the descendant also closes its inherited pipes.
-  await expect(manager.handleWaitForTerminalExit(request(terminalId))).resolves.toEqual({
-    signal: "SIGKILL",
-  });
-  expect(spawnPty).not.toHaveBeenCalled();
+  const { manager, request, cwd } = fixture();
+  const fifo = openDescendantFifo(cwd);
+
+  // Only the descendant opens the FIFO for writing. Its descriptor survives
+  // exec, so EOF tracks its exit even if its PID has yet to be reaped.
+  const fallbackSeconds = 5;
+  const startedAt = performance.now();
+  try {
+    const { terminalId } = await manager.handleCreateTerminal({
+      sessionId: "session-1",
+      command: "/bin/sh",
+      args: [
+        "-c",
+        `/bin/sh -c 'exec 3>"$1"; printf ready; exec /bin/sleep "$2"' sh "$1" "$2" & wait "$!"`,
+        "sh",
+        fifo.path,
+        String(fallbackSeconds),
+      ],
+    });
+    await vi.waitFor(() => {
+      expect(manager.handleTerminalOutput(request(terminalId)).output).toBe("ready");
+    });
+    expect(fifo.isWriterClosed(), "descendant should hold the FIFO open before kill").toBe(false);
+
+    manager.handleKillTerminal(request(terminalId));
+    await expect(manager.handleWaitForTerminalExit(request(terminalId))).resolves.toEqual({
+      signal: "SIGKILL",
+    });
+    // The manager can report the leader's exit while its inherited pipes are
+    // still open. Observe the descendant's separate descriptor directly.
+    await vi.waitFor(() => {
+      expect(fifo.isWriterClosed(), "descendant should close the FIFO after group kill").toBe(true);
+    });
+    expect(performance.now() - startedAt).toBeLessThan(fallbackSeconds * 1_000);
+    expect(spawnPty).not.toHaveBeenCalled();
+  } finally {
+    // Use the fixture's normal group cleanup on failure. Sleep also bounds the
+    // descendant's lifetime if group termination itself regresses.
+    try {
+      manager.releaseAllAcpTerminals();
+    } finally {
+      fifo.close();
+    }
+  }
 });
 
 it("release settles pending waiters and retires the command", async () => {
@@ -194,26 +256,85 @@ it("kills running host commands without requiring provider terminal/kill request
 it.skipIf(process.platform === "win32")(
   "reports leader exit while inherited pipes stay open and releases its descendants",
   async () => {
-    const { manager, create, request } = fixture();
-    const { terminalId } = await create(`
-      const child = require('node:child_process').spawn(process.execPath,
-        ['-e', 'setInterval(() => {}, 1000)'], {stdio: ['ignore', 'inherit', 'inherit']});
-      child.on('spawn', () => process.stdout.write(String(child.pid)));
-      child.unref();
-    `);
-    await vi.waitFor(() => {
-      expect(manager.handleTerminalOutput(request(terminalId)).exitStatus).toEqual({ exitCode: 0 });
-    });
-    const descendant = Number(manager.handleTerminalOutput(request(terminalId)).output);
-    expect(descendant).toBeGreaterThan(0);
-    expect(() => process.kill(descendant, 0)).not.toThrow();
-    await expect(manager.handleWaitForTerminalExit(request(terminalId))).resolves.toEqual({
-      exitCode: 0,
-    });
-    manager.handleReleaseTerminal(request(terminalId));
-    await vi.waitFor(() => {
-      expect(() => process.kill(descendant, 0)).toThrow("ESRCH");
-    });
-    expect(spawnPty).not.toHaveBeenCalled();
+    const { manager, request, cwd } = fixture();
+    const fifo = openDescendantFifo(cwd);
+
+    const fallbackSeconds = 5;
+    const startedAt = performance.now();
+    let descendant = 0;
+    const signalDescendant = (signal: 0 | "SIGKILL") => {
+      try {
+        process.kill(descendant, signal);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+        throw error;
+      }
+    };
+    const descendantIsGoneOrZombie = () => {
+      if (!signalDescendant(0)) return true;
+      if (process.platform !== "linux") return false;
+      // Some container init processes leave orphaned children as zombies.
+      try {
+        const stat = readFileSync(`/proc/${descendant}/stat`, "utf8");
+        return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z ");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return !signalDescendant(0);
+        throw error;
+      }
+    };
+    try {
+      // Only the descendant opens the FIFO. Exec preserves that descriptor
+      // and the inherited stdout and stderr until the same PID exits.
+      const { terminalId } = await manager.handleCreateTerminal({
+        sessionId: "session-1",
+        command: "/bin/sh",
+        args: [
+          "-c",
+          String.raw`/bin/sh -c 'exec 3>"$1"; printf "ready\n" >&2; exec /bin/sleep "$2"' sh "$1" "$2" &
+printf 'pid:%s\n' "$!"
+exit 0`,
+          "sh",
+          fifo.path,
+          String(fallbackSeconds),
+        ],
+      });
+      await vi.waitFor(() => {
+        const { output, exitStatus } = manager.handleTerminalOutput(request(terminalId));
+        descendant = Number(/^pid:(\d+)$/m.exec(output)?.[1] ?? 0);
+        expect(descendant).toBeGreaterThan(0);
+        expect(output).toMatch(/^ready$/m);
+        expect(exitStatus).toEqual({ exitCode: 0 });
+      });
+      expect(signalDescendant(0)).toBe(true);
+      expect(
+        fifo.isWriterClosed(),
+        "descendant should hold its descriptors after leader exit",
+      ).toBe(false);
+      await expect(manager.handleWaitForTerminalExit(request(terminalId))).resolves.toEqual({
+        exitCode: 0,
+      });
+
+      manager.handleReleaseTerminal(request(terminalId));
+      await vi.waitFor(() => {
+        expect(fifo.isWriterClosed(), "release should close the descendant's descriptors").toBe(
+          true,
+        );
+        expect(descendantIsGoneOrZombie(), "release should stop the descendant PID").toBe(true);
+      });
+      expect(performance.now() - startedAt).toBeLessThan(fallbackSeconds * 1_000);
+      expect(spawnPty).not.toHaveBeenCalled();
+    } finally {
+      try {
+        manager.releaseAllAcpTerminals();
+      } finally {
+        try {
+          // A broken release can remove the record while leaving the child alive.
+          if (descendant > 0 && !fifo.isWriterClosed()) signalDescendant("SIGKILL");
+        } finally {
+          fifo.close();
+        }
+      }
+    }
   },
 );

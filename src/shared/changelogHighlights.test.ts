@@ -79,7 +79,17 @@ describe("pickChangelogHighlights", () => {
     let history = empty;
     for (const highlight of first) history = recordHighlightShown(history, highlight.id, ids);
     const second = pickChangelogHighlights(pool, history, 3, fixedRandom);
-    expect(second.some((highlight) => first.includes(highlight))).toBe(false);
+
+    expect(first.map((highlight) => highlight.id).toSorted()).toEqual([
+      "1.8.2:15ko09q",
+      "1.8.2:1kh2yby",
+      "1.8.2:5fqe7g",
+    ]);
+    expect(second.map((highlight) => highlight.id).toSorted()).toEqual([
+      "1.8.0:lh5s4p",
+      "1.8.1:1mvj5tj",
+      "1.8.1:xvzlb0",
+    ]);
   });
 
   it("rotates through every point before any repeats, then retires them", () => {
@@ -132,19 +142,33 @@ describe("highlight history storage", () => {
     expect(history).toEqual({ shown: { keep: 2 }, retired: ["keep"] });
   });
 
-  it("starts fresh from malformed storage", () => {
-    expect(parseHighlightHistory("not json")).toEqual(empty);
-    expect(parseHighlightHistory('{"shown":{"a":"x","b":2},"retired":[1,"c"]}')).toEqual({
-      shown: { b: 2 },
-      retired: ["c"],
+  describe("parseHighlightHistory", () => {
+    it("not json", () => {
+      expect(parseHighlightHistory("not json")).toEqual(empty);
+    });
+
+    it('"{\\"shown\\":{\\"a\\":\\"x\\",\\"b\\":2},\\"retired\\":[1,\\"c\\"]}"', () => {
+      expect(parseHighlightHistory('{"shown":{"a":"x","b":2},"retired":[1,"c"]}')).toEqual({
+        shown: { b: 2 },
+        retired: ["c"],
+      });
     });
   });
 });
 
 describe("changelog headline compatibility", () => {
-  it("falls back to the full sentence when a release predates headlines", () => {
-    expect(highlightHeadline({ kind: "added", text: "Full sentence." })).toBe("Full sentence.");
-    expect(highlightHeadline({ kind: "added", text: "Full.", headline: "Short" })).toBe("Short");
+  describe("highlightHeadline", () => {
+    describe("falls back to the full sentence when a release predates headlines", () => {
+      it('text "Full sentence."', () => {
+        expect(highlightHeadline({ kind: "added", text: "Full sentence." })).toBe("Full sentence.");
+      });
+
+      it('text "Full.", headline "Short"', () => {
+        expect(highlightHeadline({ kind: "added", text: "Full.", headline: "Short" })).toBe(
+          "Short",
+        );
+      });
+    });
   });
 
   it("parses documents with and without headlines", () => {

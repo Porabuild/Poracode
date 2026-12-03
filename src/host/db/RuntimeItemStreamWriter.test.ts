@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { dbReplaceThreadRuntimeItems } from "./runtimeItems";
 import { dbGetThreadRuntimeItemCommitted } from "./runtimeItemRead";
@@ -25,10 +29,15 @@ function delta(itemId: string, text: string, replace = false): RuntimeEvent {
 
 describe.skipIf(!sqliteAvailable)("transaction-prefix stream metadata custody", () => {
   let directory: string;
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-stream-prefix-"));
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(template.copyInto(directory));
     dbUpsertProject(
       {
         id: "project-1",

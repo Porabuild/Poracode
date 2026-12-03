@@ -55,6 +55,9 @@ describe("applyRemoteSetGroupCommand", () => {
       groupId: "g1",
       groupName: "Research",
     });
+    const expectedThreads = [first, second].map(
+      ({ groupId: _groupId, groupName: _groupName, ...thread }) => structuredClone(thread),
+    );
     useAppStore.setState({
       view: {
         kind: "thread",
@@ -73,10 +76,11 @@ describe("applyRemoteSetGroupCommand", () => {
 
     applyRemoteSetGroupCommand(first.id, undefined, undefined);
 
-    const threads = useAppStore.getState().threads;
-    expect(threads.find((thread) => thread.id === first.id)?.groupId).toBeUndefined();
-    expect(threads.find((thread) => thread.id === second.id)?.groupId).toBeUndefined();
-    expect(useAppStore.getState().view).toEqual({ kind: "thread", panes: [first.id] });
+    const { threads, view } = useAppStore.getState();
+    for (const expected of expectedThreads) {
+      expect(threads.find((thread) => thread.id === expected.id)).toStrictEqual(expected);
+    }
+    expect(view).toEqual({ kind: "thread", panes: [first.id] });
   });
   it.each([undefined, "other-group"])(
     "preserves experiment source membership and view for target %s",

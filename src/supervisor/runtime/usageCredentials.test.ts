@@ -9,30 +9,60 @@ import { parseCommandCodeAuth, parseCommandCodeEnv } from "./commandCodeCredenti
 import { copilotCredentialTargetFromConfig } from "./copilotCredentials";
 import { createNativeCredentialStore } from "./usageCredentials";
 
-it("retires only the copied Antigravity usage grant from the pre-upgrade store", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "poracode-usage-credential-upgrade-"));
-  try {
-    const path = usageSecretsPath(directory);
-    const preserved = {
-      antigravity: { unrelated: "sealed-sibling" },
-      grok: { cookie: "sealed-cookie" },
-    };
-    writeFileSync(
-      path,
-      JSON.stringify({
-        ...preserved,
-        antigravity: { ...preserved.antigravity, "acp-credentials-v1": "sealed-legacy-grant" },
-      }),
-    );
+describe("createNativeCredentialStore", () => {
+  it("retires only the copied Antigravity usage grant from the pre-upgrade store", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "poracode-usage-credential-upgrade-"));
+    try {
+      const path = usageSecretsPath(directory);
+      const preserved = {
+        antigravity: { unrelated: "sealed-sibling" },
+        grok: { cookie: "sealed-cookie" },
+      };
+      writeFileSync(
+        path,
+        JSON.stringify({
+          ...preserved,
+          antigravity: { ...preserved.antigravity, "acp-credentials-v1": "sealed-legacy-grant" },
+        }),
+      );
 
-    const store = createNativeCredentialStore(directory);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(preserved);
-    await expect(store.getSecret("antigravity", "acp-credentials-v1")).resolves.toBeUndefined();
-    createNativeCredentialStore(directory);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(preserved);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
+      const store = createNativeCredentialStore(directory);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(preserved);
+      await expect(store.getSecret("antigravity", "acp-credentials-v1")).resolves.toBeUndefined();
+      createNativeCredentialStore(directory);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(preserved);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("round-trips a rotated secret through the sealed store", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "poracode-usage-credential-secret-"));
+    try {
+      const store = createNativeCredentialStore(directory);
+      await store.setSecret?.("factory", "refresh-token", "rotated-refresh-token");
+      await expect(store.getSecret("factory", "refresh-token")).resolves.toBe(
+        "rotated-refresh-token",
+      );
+      const reader = createNativeCredentialStore(directory);
+      await expect(reader.getSecret("factory", "refresh-token")).resolves.toBe(
+        "rotated-refresh-token",
+      );
+      expect(readFileSync(usageSecretsPath(directory), "utf8")).not.toContain(
+        "rotated-refresh-token",
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("holds no secrets when built without a cache dir", async () => {
+    const store = createNativeCredentialStore();
+    await expect(store.getSecret("factory", "refresh-token")).resolves.toBeUndefined();
+    await expect(
+      store.setSecret?.("factory", "refresh-token", "rotated-refresh-token"),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe("parseClaudeCredentials", () => {
@@ -50,6 +80,7 @@ describe("parseClaudeCredentials", () => {
     );
     expect(token?.accessToken).toBe("acc");
     expect(token?.refreshToken).toBe("ref");
+    expect(token?.expiresAt).toBe(123);
     expect(token?.subscriptionType).toBe("claude_pro");
     expect(token?.raw?.rateLimitTier).toBe("default_2x");
   });

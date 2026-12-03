@@ -180,6 +180,40 @@ describe("runtime queue capacity authority", () => {
     expect(queue.capacitySnapshot(["a"]).threads[0]?.maxNextEventBytes).toBe(2000);
   });
 
+  it("advertises the lone oversize slot only while the thread is empty", () => {
+    const queue = new RuntimeWriteQueue(() => undefined, {
+      maxPendingBytesPerThread: 1000,
+      maxSingleEventBytes: 2000,
+      maxPendingBytesGlobal: 8000,
+    });
+    const small = delta("a", "x");
+    const smallBytes = estimateRuntimeEventBytes(small);
+
+    expect(queue.capacitySnapshot(["a"]).threads[0]?.maxNextEventBytes).toBe(2000);
+
+    queue.enqueue("a", [small]);
+    const headroom = 1000 - smallBytes;
+    const snapshot = queue.capacitySnapshot(["a"]);
+    expect(snapshot.global.remainingBytes).toBe(8000 - smallBytes);
+    expect(snapshot.threads[0]).toMatchObject({
+      pendingEvents: 1,
+      pendingBytes: smallBytes,
+      remainingBytes: headroom,
+      maxNextEventBytes: headroom,
+    });
+
+    const lone = delta("a", "y".repeat(1100));
+    const loneBytes = estimateRuntimeEventBytes(lone);
+    expect(loneBytes).toBeGreaterThan(headroom);
+    expect(loneBytes).toBeLessThanOrEqual(2000);
+    expect(queue.enqueue("a", [lone])).toMatchObject({
+      kind: "refused",
+      reason: "thread-bytes",
+      scope: "thread",
+      refusedEvents: 1,
+    });
+  });
+
   it("invalidates reset/discard revisions and snapshots do not expose mutable bounds", () => {
     const queue = new RuntimeWriteQueue(() => undefined);
     queue.enqueue("a", [delta("a")]);
@@ -200,18 +234,48 @@ describe("runtime queue capacity authority", () => {
     expect(queue.pendingEvents()).toBe(0);
   });
 
+  it("publishes each capacity change kind with its thread scope and advancing revision", () => {
+    const changes: RuntimeQueueCapacityChange[] = [];
+    const queue = new RuntimeWriteQueue(
+      () => undefined,
+      {},
+      undefined,
+      undefined,
+      (change) => changes.push(change),
+    );
+    queue.enqueue("a", [delta("a")]);
+    queue.pinThread("a");
+    queue.discard("a");
+    queue.clear();
+
+    expect(changes.map((change) => [change.kind, change.threadId])).toEqual([
+      ["admitted", "a"],
+      ["pin", "a"],
+      ["discarded", "a"],
+      ["reset", undefined],
+    ]);
+    expect(changes.map((change) => change.revision)).toEqual([1, 2, 3, 4]);
+    expect(changes.at(-1)).toMatchObject({ generation: 2, throughPersistSeq: 1 });
+  });
+
   it("a failing observer cannot convert a successful commit into a retry", () => {
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
     try {
+      const observerError = new Error("observer failure");
       const writes = vi.fn<() => void>();
       const queue = new RuntimeWriteQueue(writes, {}, undefined, undefined, () => {
-        throw new Error("observer failure");
+        throw observerError;
       });
       queue.enqueue("a", [delta("a")]);
       expect(queue.flushThread("a").kind).toBe("committed");
       expect(queue.flushThread("a").kind).toBe("empty");
       expect(writes).toHaveBeenCalledOnce();
       expect(queue.capacitySnapshot().global.pendingEvents).toBe(0);
+      expect(errorLog).toHaveBeenCalledTimes(2);
+      expect(errorLog).toHaveBeenCalledWith(
+        "[db] runtime queue capacity listener failed:",
+        observerError,
+      );
     } finally {
       errorLog.mockRestore();
     }

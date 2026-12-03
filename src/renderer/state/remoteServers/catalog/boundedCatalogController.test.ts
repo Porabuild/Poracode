@@ -7,6 +7,8 @@ import {
   installBoundedCatalogShellPage,
   noteBoundedCatalogMembershipEvent,
   resetBoundedCatalogForResync,
+  type BoundedCatalogConsumer,
+  type BoundedCatalogDeps,
 } from "./boundedCatalogController";
 import { readBoundedHistoryTail } from "./boundedHistoryRegistry";
 import { remoteThreadId } from "@/renderer/state/remoteProjection";
@@ -39,6 +41,63 @@ const toastDanger = vi.hoisted(() => vi.fn<(message: string) => void>());
 vi.mock("@heroui/react", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return { ...actual, toast: { ...(actual.toast as object), danger: toastDanger } };
+});
+
+/**
+ * The controller's one-shot inventory/paint timers are scheduled through
+ * `deps.schedule` (the existing scheduling seam) but are NOT tracked by
+ * `__resetBoundedCatalogForTest` (see boundedCatalogController.ts:1234): a
+ * stale real timer from a real-timer case survives into the next case and
+ * drives pages on its freshly installed connection. Capture every real handle
+ * the test's scheduler owns and cancel the pending ones across cases. Fake-timer
+ * cases keep their schedules: the injected scheduler delegates to whatever
+ * `setTimeout` is current, so `vi.useFakeTimers()` still drives them.
+ */
+const controllerTimers = vi.hoisted(() => ({
+  handles: new Set<ReturnType<typeof setTimeout>>(),
+  nativeSetTimeout: globalThis.setTimeout,
+  nativeClearTimeout: globalThis.clearTimeout,
+}));
+
+vi.mock("./boundedCatalogController", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./boundedCatalogController")>();
+  return {
+    ...actual,
+    configureBoundedCatalogController: (
+      consumer: BoundedCatalogConsumer,
+      deps: BoundedCatalogDeps,
+    ): void => {
+      // Preserve a caller-provided scheduler: only install our seam when the
+      // consumer relies on the default setTimeout, so real handles are still
+      // captured without overriding an explicitly injected scheduler.
+      const callerSchedule = deps.schedule;
+      const register = callerSchedule
+        ? deps
+        : {
+            ...deps,
+            schedule: (callback: () => void, delayMs: number) => {
+              const isReal = globalThis.setTimeout === controllerTimers.nativeSetTimeout;
+              const handle = globalThis.setTimeout(() => {
+                controllerTimers.handles.delete(handle);
+                callback();
+              }, delayMs);
+              if (isReal) controllerTimers.handles.add(handle);
+              return handle;
+            },
+          };
+      actual.configureBoundedCatalogController(consumer, register);
+    },
+  };
+});
+
+/** Cancel the still-pending real controller timers before the next case. */
+function cancelControllerTimers(): void {
+  for (const handle of controllerTimers.handles) controllerTimers.nativeClearTimeout(handle);
+  controllerTimers.handles.clear();
+}
+
+afterEach(() => {
+  cancelControllerTimers();
 });
 
 const proj: Project = {

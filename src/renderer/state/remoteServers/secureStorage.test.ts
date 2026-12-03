@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { persist, type StorageValue } from "zustand/middleware";
@@ -105,10 +106,10 @@ beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
   __resetTokenVaultForTest();
+  vi.stubGlobal("indexedDB", new IDBFactory());
 });
 
 afterEach(async () => {
-  vi.unstubAllGlobals();
   await Promise.all([
     deleteDesktopToken("web-1"),
     deleteDesktopToken("legacy-1"),
@@ -118,6 +119,8 @@ afterEach(async () => {
     deleteDesktopToken("conn-env-a"),
     deleteDesktopToken("conn-env-b"),
   ]);
+  __resetTokenVaultForTest();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 

@@ -130,6 +130,13 @@ function createServer(overrides: Partial<RemoteAccessServerOptions> = {}): Remot
   return server;
 }
 
+// Explicit close closes each response's socket, making server teardown deterministic.
+function request(url: URL, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("connection", "close");
+  return fetch(url, { ...init, headers });
+}
+
 describe("bundled web client route precedence", () => {
   it("serves the MCP App proxy with HTTP-enforced isolation before SPA fallback", async () => {
     const info = await createServer().start();
@@ -140,7 +147,7 @@ describe("bundled web client route precedence", () => {
         connectDomains: ["https://api.example.com", "https://bad.test; default-src *"],
       }),
     );
-    const response = await fetch(url);
+    const response = await request(url);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-security-policy")).toContain("sandbox allow-scripts;");
     expect(response.headers.get("content-security-policy")).toContain(
@@ -158,41 +165,41 @@ describe("bundled web client route precedence", () => {
   it("serves the bundled build instead of the pairing artifacts", async () => {
     const info = await createServer().start();
 
-    const document = await fetch(new URL("/", info.httpBaseUrl));
+    const document = await request(new URL("/", info.httpBaseUrl));
     expect(document.status).toBe(200);
     expect(document.headers.get("content-type")).toBe("text/html; charset=utf-8");
     expect(await document.text()).toContain(INDEX_MARKER);
 
-    const manifest = await fetch(new URL("/manifest.webmanifest", info.httpBaseUrl));
+    const manifest = await request(new URL("/manifest.webmanifest", info.httpBaseUrl));
     expect(manifest.status).toBe(200);
     expect(await manifest.text()).toContain(MANIFEST_MARKER);
 
-    const worker = await fetch(new URL("/service-worker.js", info.httpBaseUrl));
+    const worker = await request(new URL("/service-worker.js", info.httpBaseUrl));
     expect(worker.status).toBe(200);
     expect(worker.headers.get("cache-control")).toBe("no-cache, no-store, must-revalidate");
     const workerBody = await worker.text();
     expect(workerBody).toContain(WORKER_MARKER);
     expect(workerBody).not.toContain("poracode-remote-local");
 
-    const icon = await fetch(new URL("/app-icon.svg", info.httpBaseUrl));
+    const icon = await request(new URL("/app-icon.svg", info.httpBaseUrl));
     expect(await icon.text()).toContain("bundled-icon");
 
-    const audio = await fetch(new URL("/notification.mp3", info.httpBaseUrl));
+    const audio = await request(new URL("/notification.mp3", info.httpBaseUrl));
     expect(audio.status).toBe(200);
     expect(audio.headers.get("content-type")).toBe("audio/mpeg");
 
-    const asset = await fetch(new URL("/assets/app-abc123.js", info.httpBaseUrl));
+    const asset = await request(new URL("/assets/app-abc123.js", info.httpBaseUrl));
     expect(asset.status).toBe(200);
     expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
 
-    const runtime = await fetch(new URL("/poracode-ssh-runtime/manifest.json", info.httpBaseUrl));
+    const runtime = await request(new URL("/poracode-ssh-runtime/manifest.json", info.httpBaseUrl));
     expect(runtime.status).toBe(200);
     expect(await runtime.json()).toEqual({ archive: "bundled" });
   });
 
   it("answers HEAD for bundled files without a body", async () => {
     const info = await createServer().start();
-    const response = await fetch(new URL("/manifest.webmanifest", info.httpBaseUrl), {
+    const response = await request(new URL("/manifest.webmanifest", info.httpBaseUrl), {
       method: "HEAD",
     });
     expect(response.status).toBe(200);
@@ -202,7 +209,7 @@ describe("bundled web client route precedence", () => {
 
   it("serves byte ranges for bundled media", async () => {
     const info = await createServer().start();
-    const response = await fetch(new URL("/notification.mp3", info.httpBaseUrl), {
+    const response = await request(new URL("/notification.mp3", info.httpBaseUrl), {
       headers: { range: "bytes=0-3" },
     });
     expect(response.status).toBe(206);
@@ -211,7 +218,7 @@ describe("bundled web client route precedence", () => {
 
   it("refreshes deep links through the bundled app shell", async () => {
     const info = await createServer().start();
-    const response = await fetch(
+    const response = await request(
       new URL("/thread/thread-1?host=https%3A%2F%2Fexample", info.httpBaseUrl),
       {
         headers: { accept: "text/html,application/xhtml+xml" },
@@ -237,7 +244,9 @@ describe("bundled web client route precedence", () => {
     const info = await createServer().start();
     for (const path of ["/", "/thread/thread-1?host=https%3A%2F%2Fexample#resume"]) {
       const documentUrl = new URL(path, info.httpBaseUrl);
-      const response = await fetch(documentUrl, { headers: { accept: "text/html" } });
+      const response = await request(documentUrl, {
+        headers: { accept: "text/html" },
+      });
       expect(response.status).toBe(200);
       expect(response.url).toBe(documentUrl.href.replace(/#.*$/u, ""));
       const html = await response.text();
@@ -254,7 +263,7 @@ describe("bundled web client route precedence", () => {
       expect(urls.length).toBeGreaterThan(0);
       expect(urls.some((url) => /\/assets\/index-[^/]+\.js$/u.test(url.pathname))).toBe(true);
       for (const url of urls) {
-        const asset = await fetch(url);
+        const asset = await request(url);
         expect({ path: url.pathname, status: asset.status }).toEqual({
           path: url.pathname,
           status: 200,
@@ -275,7 +284,7 @@ describe("bundled web client route precedence", () => {
         expect([...lazyPaths].some((dependency) => dependency.endsWith(".css"))).toBe(true);
         for (const dependency of lazyPaths) {
           const lazyUrl = new URL(dependency, url);
-          const lazyAsset = await fetch(lazyUrl);
+          const lazyAsset = await request(lazyUrl);
           expect({ path: lazyUrl.pathname, status: lazyAsset.status }).toEqual({
             path: lazyUrl.pathname,
             status: 200,
@@ -288,7 +297,7 @@ describe("bundled web client route precedence", () => {
       }
       // The fix must not turn a nested asset pathname into another asset alias.
       expect(
-        (await fetch(new URL("/thread/assets/index-BelynKyW.js", info.httpBaseUrl))).status,
+        (await request(new URL("/thread/assets/index-BelynKyW.js", info.httpBaseUrl))).status,
       ).toBe(404);
     }
   });
@@ -296,31 +305,31 @@ describe("bundled web client route precedence", () => {
   it("never lets the SPA fallback swallow API errors, auth or files", async () => {
     const info = await createServer().start();
 
-    const unauthorized = await fetch(new URL("/api/snapshot", info.httpBaseUrl), {
+    const unauthorized = await request(new URL("/api/snapshot", info.httpBaseUrl), {
       headers: { accept: "text/html" },
     });
     expect(unauthorized.status).toBe(401);
     expect(unauthorized.headers.get("content-type")).toContain("application/json");
 
-    const unknownApi = await fetch(new URL("/api/does-not-exist", info.httpBaseUrl), {
+    const unknownApi = await request(new URL("/api/does-not-exist", info.httpBaseUrl), {
       headers: { accept: "text/html" },
     });
     expect(unknownApi.status).toBe(404);
     expect(unknownApi.headers.get("content-type")).toContain("application/json");
 
-    const missingAsset = await fetch(new URL("/assets/missing.js", info.httpBaseUrl), {
+    const missingAsset = await request(new URL("/assets/missing.js", info.httpBaseUrl), {
       headers: { accept: "text/html" },
     });
     expect(missingAsset.status).toBe(404);
     expect(missingAsset.headers.get("content-type")).not.toContain("text/html");
 
-    const arbitraryFile = await fetch(new URL("/secrets.json", info.httpBaseUrl), {
+    const arbitraryFile = await request(new URL("/secrets.json", info.httpBaseUrl), {
       headers: { accept: "text/html" },
     });
     expect(arbitraryFile.status).toBe(404);
     expect(arbitraryFile.headers.get("content-type")).not.toContain("text/html");
 
-    const programmatic = await fetch(new URL("/thread/thread-1", info.httpBaseUrl));
+    const programmatic = await request(new URL("/thread/thread-1", info.httpBaseUrl));
     expect(programmatic.status).toBe(404);
     for (const path of [
       "/oauth/missing",
@@ -329,7 +338,7 @@ describe("bundled web client route precedence", () => {
       "/thread/assets/index-BelynKyW.js",
       "/thread/icons/icon-192.png",
     ]) {
-      const refused = await fetch(new URL(path, info.httpBaseUrl), {
+      const refused = await request(new URL(path, info.httpBaseUrl), {
         headers: { accept: "text/html" },
       });
       expect({ path, status: refused.status }).toEqual({ path, status: 404 });
@@ -341,10 +350,10 @@ describe("bundled web client route precedence", () => {
     bundledRoot = templateRoot;
     const info = await createServer().start();
 
-    const document = await fetch(new URL("/", info.httpBaseUrl));
+    const document = await request(new URL("/", info.httpBaseUrl));
     expect(await document.text()).toContain(INDEX_MARKER);
 
-    const worker = await fetch(new URL("/service-worker.js", info.httpBaseUrl));
+    const worker = await request(new URL("/service-worker.js", info.httpBaseUrl));
     expect(worker.status).toBe(200);
     expect(worker.headers.get("cache-control")).toBe("no-cache, no-store, must-revalidate");
     expect(await worker.text()).toContain("poracode-remote-local-1.0.0");
@@ -354,34 +363,34 @@ describe("bundled web client route precedence", () => {
     bundledRoot = missingRoot;
     const info = await createServer().start();
 
-    const document = await fetch(new URL("/", info.httpBaseUrl));
+    const document = await request(new URL("/", info.httpBaseUrl));
     expect(document.status).toBe(200);
     const html = await document.text();
     expect(html).toContain("Poracode");
     expect(html).toContain('rel="manifest"');
     expect(html).not.toContain(INDEX_MARKER);
 
-    const manifest = await fetch(new URL("/manifest.webmanifest", info.httpBaseUrl));
+    const manifest = await request(new URL("/manifest.webmanifest", info.httpBaseUrl));
     expect(manifest.status).toBe(200);
     await expect(manifest.json()).resolves.toMatchObject({ name: "Poracode", start_url: "/" });
 
-    const worker = await fetch(new URL("/service-worker.js", info.httpBaseUrl));
+    const worker = await request(new URL("/service-worker.js", info.httpBaseUrl));
     expect(worker.status).toBe(200);
     expect(worker.headers.get("cache-control")).toBe("no-cache, no-store, must-revalidate");
     expect(await worker.text()).toContain("poracode-remote-local-1.0.0");
 
-    const icon = await fetch(new URL("/app-icon.svg", info.httpBaseUrl));
+    const icon = await request(new URL("/app-icon.svg", info.httpBaseUrl));
     expect(icon.status).toBe(200);
     expect(icon.headers.get("content-type")).toContain("image/svg+xml");
 
     // No pairing equivalent: the bundled-only paths stay truthful 404s.
-    const audio = await fetch(new URL("/notification.mp3", info.httpBaseUrl));
+    const audio = await request(new URL("/notification.mp3", info.httpBaseUrl));
     expect(audio.status).toBe(404);
-    const runtime = await fetch(new URL("/poracode-ssh-runtime/manifest.json", info.httpBaseUrl));
+    const runtime = await request(new URL("/poracode-ssh-runtime/manifest.json", info.httpBaseUrl));
     expect(runtime.status).toBe(404);
 
     // And an unmatched navigation stays a 404 instead of pretending to be the app.
-    const deepLink = await fetch(new URL("/thread/thread-1", info.httpBaseUrl), {
+    const deepLink = await request(new URL("/thread/thread-1", info.httpBaseUrl), {
       headers: { accept: "text/html" },
     });
     expect(deepLink.status).toBe(404);
@@ -401,11 +410,11 @@ describe("bundled web client route precedence", () => {
       // Stop reading: the response is now in flight but cannot finish, so its
       // request lifetime (and the single ingress slot it holds) stays open.
       socket.pause();
-      const blocked = await fetch(new URL("/assets/app-abc123.js", info.httpBaseUrl));
+      const blocked = await request(new URL("/assets/app-abc123.js", info.httpBaseUrl));
       expect(blocked.status).toBe(503);
       socket.destroy();
       await vi.waitFor(async () => {
-        const released = await fetch(new URL("/assets/app-abc123.js", info.httpBaseUrl));
+        const released = await request(new URL("/assets/app-abc123.js", info.httpBaseUrl));
         expect(released.status).toBe(200);
       });
     } finally {
@@ -431,7 +440,7 @@ describe("bundled web client route precedence", () => {
       // Stop reading far beyond any socket buffer: the transfer cannot finish
       // on its own and still holds the only ingress slot.
       socket.pause();
-      const blocked = await fetch(new URL("/assets/app-abc123.js", info.httpBaseUrl));
+      const blocked = await request(new URL("/assets/app-abc123.js", info.httpBaseUrl));
       expect(blocked.status).toBe(503);
       const started = Date.now();
       await expect(server.dispose()).resolves.toBeUndefined();

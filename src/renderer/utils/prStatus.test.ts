@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { PrCheck } from "@/shared/contracts";
 import {
@@ -116,32 +118,38 @@ describe("PR checks summary and sorting", () => {
     });
   });
 
-  it("handles empty and all-skipped check lists cleanly", () => {
-    expect(summarizePrChecks([])).toEqual({
-      total: 0,
-      relevantTotal: 0,
-      passed: 0,
-      failed: 0,
-      active: 0,
-      skipped: 0,
-      completed: 0,
-      progress: null,
-      tone: "neutral",
-    });
+  describe("summarizePrChecks", () => {
+    describe("handles empty and all-skipped check lists cleanly", () => {
+      it("[]", () => {
+        expect(summarizePrChecks([])).toEqual({
+          total: 0,
+          relevantTotal: 0,
+          passed: 0,
+          failed: 0,
+          active: 0,
+          skipped: 0,
+          completed: 0,
+          progress: null,
+          tone: "neutral",
+        });
+      });
 
-    expect(summarizePrChecks([{ name: "iOS", state: "COMPLETED", conclusion: "SKIPPED" }])).toEqual(
-      {
-        total: 1,
-        relevantTotal: 0,
-        passed: 0,
-        failed: 0,
-        active: 0,
-        skipped: 1,
-        completed: 0,
-        progress: 1,
-        tone: "success",
-      },
-    );
+      it('[name "iOS", state "COMPLETED", conclusion "SKIPPED"]', () => {
+        expect(
+          summarizePrChecks([{ name: "iOS", state: "COMPLETED", conclusion: "SKIPPED" }]),
+        ).toEqual({
+          total: 1,
+          relevantTotal: 0,
+          passed: 0,
+          failed: 0,
+          active: 0,
+          skipped: 1,
+          completed: 0,
+          progress: 1,
+          tone: "success",
+        });
+      });
+    });
   });
 
   it("sorts failed, then running, then pending, then passed, then skipped checks", () => {
@@ -154,13 +162,21 @@ describe("PR checks summary and sorting", () => {
       { name: "Passed 2", state: "COMPLETED", conclusion: "SUCCESS" },
     ];
 
-    expect(sortPrChecksForDisplay(checks).map((c) => c.name)).toEqual([
-      "Failed 1",
-      "Running 1",
-      "Pending 1",
-      "Passed 1",
-      "Passed 2",
-      "Skipped 1",
+    expect(sortPrChecksForDisplay(checks)).toEqual([
+      { name: "Failed 1", state: "COMPLETED", conclusion: "FAILURE" },
+      { name: "Running 1", state: "IN_PROGRESS", conclusion: "" },
+      { name: "Pending 1", state: "QUEUED", conclusion: "" },
+      { name: "Passed 1", state: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "Passed 2", state: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "Skipped 1", state: "COMPLETED", conclusion: "SKIPPED" },
+    ]);
+    expect(checks).toEqual([
+      { name: "Passed 1", state: "COMPLETED", conclusion: "SUCCESS" },
+      { name: "Skipped 1", state: "COMPLETED", conclusion: "SKIPPED" },
+      { name: "Pending 1", state: "QUEUED", conclusion: "" },
+      { name: "Running 1", state: "IN_PROGRESS", conclusion: "" },
+      { name: "Failed 1", state: "COMPLETED", conclusion: "FAILURE" },
+      { name: "Passed 2", state: "COMPLETED", conclusion: "SUCCESS" },
     ]);
   });
 });

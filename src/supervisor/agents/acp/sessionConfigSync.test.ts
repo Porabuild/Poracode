@@ -1,5 +1,4 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk/unstable";
-import type { AcpClientConnection } from "./clientConnection";
 import type { ThreadConfig } from "@/shared/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { resolveAcpMode, resolveModelConfigValue } from "./sessionConfig";
@@ -52,6 +51,75 @@ function modelSelectOption(currentValue = "model-a") {
   };
 }
 
+type ConfigSyncConnection = ConstructorParameters<typeof AcpSessionConfigSync>[0];
+type ModeWriteParams = Parameters<ConfigSyncConnection["setSessionMode"]>[0];
+type ConfigWriteParams = Parameters<ConfigSyncConnection["setSessionConfigOption"]>[0];
+type ModelRequestParams = Parameters<ConfigSyncConnection["request"]>;
+type ConfigResponse = ConfigOptionResponse | Promise<ConfigOptionResponse>;
+type ConfigResponseScript = ConfigResponse | (() => ConfigResponse);
+
+function configResponderFor(script: ConfigResponseScript): () => ConfigResponse {
+  return typeof script === "function" ? script : () => script;
+}
+
+/**
+ * Typed stand-in for the three-method connection port `AcpSessionConfigSync`
+ * consumes. Records every attempted write — including ones whose scripted
+ * reply rejects — serves FIFO queued config replies before the replaceable
+ * default, and keeps a cross-port call order for sequencing assertions.
+ */
+class FakeConfigSyncConnection implements ConfigSyncConnection {
+  readonly modeWrites: ModeWriteParams[] = [];
+  readonly configWrites: ConfigWriteParams[] = [];
+  readonly modelRequests: ModelRequestParams[] = [];
+  readonly callOrder: Array<"mode" | "config" | "model"> = [];
+
+  /** One-shot rejection consumed by the next mode write, if set. */
+  modeError: Error | undefined;
+  /** One-shot rejection consumed by the next raw model request, if set. */
+  modelError: Error | undefined;
+
+  private readonly configReplies: Array<() => ConfigResponse> = [];
+  private configResponder: () => ConfigResponse;
+
+  constructor(configOptions: unknown[] = []) {
+    this.configResponder = configResponderFor({ configOptions });
+  }
+
+  queueConfigResponse(script: ConfigResponseScript): void {
+    this.configReplies.push(configResponderFor(script));
+  }
+
+  setDefaultConfigResponse(script: ConfigResponseScript): void {
+    this.configResponder = configResponderFor(script);
+  }
+
+  async setSessionMode(params: ModeWriteParams): Promise<unknown> {
+    this.modeWrites.push(params);
+    this.callOrder.push("mode");
+    const error = this.modeError;
+    this.modeError = undefined;
+    if (error !== undefined) throw error;
+    return undefined;
+  }
+
+  setSessionConfigOption(params: ConfigWriteParams): Promise<unknown> {
+    this.configWrites.push(params);
+    this.callOrder.push("config");
+    const respond = this.configReplies.shift() ?? this.configResponder;
+    return Promise.resolve(respond());
+  }
+
+  async request(...args: ModelRequestParams): Promise<unknown> {
+    this.modelRequests.push(args);
+    this.callOrder.push("model");
+    const error = this.modelError;
+    this.modelError = undefined;
+    if (error !== undefined) throw error;
+    return undefined;
+  }
+}
+
 function makeConfigSync(
   overrides: {
     availableModeIds?: string[];
@@ -59,24 +127,8 @@ function makeConfigSync(
   } = {},
 ) {
   const configOptions = overrides.configOptions ?? [thoughtLevelOption()];
-  const connection = {
-    setSessionMode: vi
-      .fn<(args: { sessionId: string; modeId: string }) => Promise<void>>()
-      .mockResolvedValue(undefined),
-    setSessionConfigOption: vi
-      .fn<
-        (args: {
-          sessionId: string;
-          configId: string;
-          value: string;
-        }) => Promise<ConfigOptionResponse>
-      >()
-      .mockResolvedValue({ configOptions }),
-    request: vi
-      .fn<(method: string, params: { sessionId: string; modelId: string }) => Promise<unknown>>()
-      .mockResolvedValue(undefined),
-  };
-  const sync = new AcpSessionConfigSync(connection as unknown as AcpClientConnection);
+  const connection = new FakeConfigSyncConnection(configOptions);
+  const sync = new AcpSessionConfigSync(connection);
   sync.rememberOptions(
     overrides.availableModeIds ?? ["default", "plan", "yolo", "autoEdit", "autopilot"],
     configOptions,
@@ -106,16 +158,16 @@ describe("queued configuration ownership", () => {
     await expect(rejected).resolves.toEqual(
       expect.objectContaining({ message: "retired config owner" }),
     );
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
-    expect(connection.request).not.toHaveBeenCalled();
+    expect(connection.configWrites).toEqual([]);
+    expect(connection.modeWrites).toEqual([]);
+    expect(connection.modelRequests).toEqual([]);
   });
 
   it("discards a late write echo before it replaces the successor's configuration", async () => {
     const { connection, sync } = makeConfigSync({ configOptions: [modelSelectOption()] });
     let resolveWrite!: (value: ConfigOptionResponse) => void;
-    connection.setSessionConfigOption.mockReturnValueOnce(
-      new Promise((resolve) => {
+    connection.queueConfigResponse(
+      new Promise<ConfigOptionResponse>((resolve) => {
         resolveWrite = resolve;
       }),
     );
@@ -132,7 +184,7 @@ describe("queued configuration ownership", () => {
       () => undefined,
       (error: unknown) => error,
     );
-    await vi.waitFor(() => expect(connection.setSessionConfigOption).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(connection.configWrites).toHaveLength(1));
     live = false;
     sync.rememberOptions([], [modelSelectOption("successor-model")]);
     resolveWrite({ configOptions: [modelSelectOption("model-b"), thoughtLevelOption()] });
@@ -142,19 +194,19 @@ describe("queued configuration ownership", () => {
     expect(sync.listConfigOptionDescriptors()[0]).toMatchObject({
       currentValue: "successor-model",
     });
-    expect(connection.setSessionConfigOption).toHaveBeenCalledOnce();
+    expect(connection.configWrites).toHaveLength(1);
   });
 });
 
 describe("AcpSessionConfigSync", () => {
   it("uses the declared mode resolver for initial and subsequent turns", async () => {
     const { connection } = makeConfigSync();
-    const sync = new AcpSessionConfigSync(connection as unknown as AcpClientConnection, (config) =>
+    const sync = new AcpSessionConfigSync(connection, (config) =>
       config.mode === "plan" ? "planning" : "unrestricted",
     );
     sync.rememberOptions(["planning", "unrestricted"], []);
     await sync.applyTurnConfig("session-1", { model: "", mode: "agent" }, undefined);
-    expect(connection.setSessionMode).toHaveBeenLastCalledWith({
+    expect(connection.modeWrites.at(-1)).toEqual({
       sessionId: "session-1",
       modeId: "unrestricted",
     });
@@ -163,336 +215,347 @@ describe("AcpSessionConfigSync", () => {
       { model: "", mode: "plan" },
       { model: "", mode: "agent" },
     );
-    expect(connection.setSessionMode).toHaveBeenLastCalledWith({
+    expect(connection.modeWrites.at(-1)).toEqual({
       sessionId: "session-1",
       modeId: "planning",
     });
     expect(sync.resolvePlanModeId()).toBe("planning");
   });
-  it("applies mode, unstable model fallback, and effort changes before a new turn", async () => {
-    const { connection, sync } = makeConfigSync();
-    const nextConfig: ThreadConfig = {
-      model: "model-b",
-      effort: "high",
-      mode: "plan",
-      approvalPolicy: "default",
-    };
 
-    await expect(sync.applyTurnConfig("session-1", nextConfig, previousConfig)).resolves.toEqual(
-      nextConfig,
-    );
+  describe("applyTurnConfig", () => {
+    it("applies mode, unstable model fallback, and effort changes before a new turn", async () => {
+      const { connection, sync } = makeConfigSync();
+      const nextConfig: ThreadConfig = {
+        model: "model-b",
+        effort: "high",
+        mode: "plan",
+        approvalPolicy: "default",
+      };
 
-    expect(connection.setSessionMode).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      modeId: "plan",
-    });
-    expect(connection.request).toHaveBeenCalledWith("session/set_model", {
-      sessionId: "session-1",
-      modelId: "model-b",
-    });
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "thought-level",
-      value: "high",
-    });
-    expect(connection.setSessionMode.mock.invocationCallOrder[0]).toBeLessThan(
-      connection.request.mock.invocationCallOrder[0]!,
-    );
-    expect(connection.request.mock.invocationCallOrder[0]).toBeLessThan(
-      connection.setSessionConfigOption.mock.invocationCallOrder[0]!,
-    );
-  });
+      await expect(sync.applyTurnConfig("session-1", nextConfig, previousConfig)).resolves.toEqual(
+        nextConfig,
+      );
 
-  it.each([
-    [false, "none"],
-    [true, "default"],
-  ] as const)("maps ACP toggle-only reasoning %s to %s", async (thinking, value) => {
-    const { connection, sync } = makeConfigSync({
-      configOptions: [
-        modelSelectOption(),
-        toggleThoughtLevelOption("thought-level", thinking ? "none" : "default"),
-      ],
-    });
-    const previous = { ...previousConfig, thinking: !thinking };
-    const next = { ...previous, thinking };
-
-    await sync.applyTurnConfig("session-1", next, previous);
-
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "thought-level",
-      value,
-    });
-  });
-
-  it("uses the toggle selector's advertised wire values", async () => {
-    const toggleOption = {
-      ...toggleThoughtLevelOption("thought-level", "on"),
-      options: [
-        { value: "off", name: "Reasoning Off" },
-        { value: "on", name: "Reasoning On" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({ configOptions: [toggleOption] });
-
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, thinking: false },
-      { ...previousConfig, thinking: true },
-    );
-
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "thought-level",
-      value: "off",
-    });
-  });
-
-  it("skips an ambiguous toggle selector", async () => {
-    const toggleOption = {
-      ...toggleThoughtLevelOption("thought-level", "on"),
-      options: [
-        { value: "off", name: "Reasoning Off" },
-        { value: "on", name: "Reasoning On" },
-        { value: "auto", name: "Reasoning Auto" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({ configOptions: [toggleOption] });
-
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, thinking: false },
-      { ...previousConfig, thinking: true },
-    );
-
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
-  });
-
-  it("falls back to ACP autopilot mode when approvals change but yolo is unavailable", async () => {
-    const { connection, sync } = makeConfigSync({
-      availableModeIds: ["default", "autopilot"],
+      expect(connection.modeWrites).toEqual([{ sessionId: "session-1", modeId: "plan" }]);
+      expect(connection.modelRequests).toEqual([
+        ["session/set_model", { sessionId: "session-1", modelId: "model-b" }],
+      ]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "thought-level", value: "high" },
+      ]);
+      expect(connection.callOrder).toEqual(["mode", "model", "config"]);
     });
 
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, approvalPolicy: "never" },
-      previousConfig,
-    );
+    it.each([
+      [false, "none"],
+      [true, "default"],
+    ] as const)("maps ACP toggle-only reasoning %s to %s", async (thinking, value) => {
+      const { connection, sync } = makeConfigSync({
+        configOptions: [
+          modelSelectOption(),
+          toggleThoughtLevelOption("thought-level", thinking ? "none" : "default"),
+        ],
+      });
+      const previous = { ...previousConfig, thinking: !thinking };
+      const next = { ...previous, thinking };
 
-    expect(connection.setSessionMode).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      modeId: "autopilot",
-    });
-  });
+      await expect(sync.applyTurnConfig("session-1", next, previous)).resolves.toEqual(next);
 
-  it("applies arbitrary ACP mode ids through a mode config option", async () => {
-    const modeOption = {
-      id: "autonomy-level",
-      category: "mode",
-      type: "select",
-      currentValue: "normal",
-      options: [
-        { value: "normal", name: "Normal" },
-        { value: "auto-high", name: "Auto High" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({
-      availableModeIds: ["normal", "auto-low", "auto-high"],
-      configOptions: [modeOption, thoughtLevelOption()],
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "thought-level", value },
+      ]);
     });
 
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, approvalPolicy: "auto-high" },
-      previousConfig,
-    );
+    it("uses the toggle selector's advertised wire values", async () => {
+      const toggleOption = {
+        ...toggleThoughtLevelOption("thought-level", "on"),
+        options: [
+          { value: "off", name: "Reasoning Off" },
+          { value: "on", name: "Reasoning On" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({ configOptions: [toggleOption] });
 
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "autonomy-level",
-      value: "auto-high",
-    });
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
-  });
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, thinking: false },
+          { ...previousConfig, thinking: true },
+        ),
+      ).resolves.toEqual({ ...previousConfig, thinking: false });
 
-  it("uses Kimi mode options when the ACP response has no legacy modes field", async () => {
-    const modeOption = {
-      id: "mode",
-      category: "mode",
-      type: "select",
-      currentValue: "default",
-      options: [
-        { value: "default", name: "Default" },
-        { value: "plan", name: "Plan" },
-        { value: "auto", name: "Auto" },
-        { value: "yolo", name: "YOLO" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({
-      availableModeIds: [],
-      configOptions: [modeOption],
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "thought-level", value: "off" },
+      ]);
     });
 
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, approvalPolicy: "yolo" },
-      previousConfig,
-    );
+    it("skips an ambiguous toggle selector", async () => {
+      const toggleOption = {
+        ...toggleThoughtLevelOption("thought-level", "on"),
+        options: [
+          { value: "off", name: "Reasoning Off" },
+          { value: "on", name: "Reasoning On" },
+          { value: "auto", name: "Reasoning Auto" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({ configOptions: [toggleOption] });
 
-    expect(sync.availableModeIds).toEqual(["default", "plan", "auto", "yolo"]);
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "mode",
-      value: "yolo",
-    });
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
-  });
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, thinking: false },
+          { ...previousConfig, thinking: true },
+        ),
+      ).resolves.toEqual({ ...previousConfig, thinking: false });
 
-  it("uses ACP session config options for Cursor-style model aliases", async () => {
-    const modelOption = {
-      id: "model",
-      category: "model",
-      type: "select",
-      currentValue: "kimi-k2.5[]",
-      options: [
-        { value: "default[]", name: "Auto" },
-        { value: "composer-2[fast=true]", name: "composer-2" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({
-      configOptions: [modelOption, thoughtLevelOption()],
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([]);
     });
 
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, model: "composer-2", fast: true },
-      previousConfig,
-    );
+    it("falls back to ACP autopilot mode when approvals change but yolo is unavailable", async () => {
+      const { connection, sync } = makeConfigSync({
+        availableModeIds: ["default", "autopilot"],
+      });
 
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "model",
-      value: "composer-2[fast=true]",
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, approvalPolicy: "never" },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, approvalPolicy: "never" });
+
+      expect(connection.modeWrites).toEqual([{ sessionId: "session-1", modeId: "autopilot" }]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([]);
     });
-    expect(connection.request).not.toHaveBeenCalled();
-  });
 
-  it("maps Qwen's public model id to its provider-tagged ACP value", async () => {
-    const modelOption = {
-      id: "model",
-      category: "model",
-      type: "select",
-      currentValue: "coder-model(qwen-oauth)",
-      options: [
-        { value: "coder-model(qwen-oauth)", name: "coder-model" },
+    it("applies arbitrary ACP mode ids through a mode config option", async () => {
+      const modeOption = {
+        id: "autonomy-level",
+        category: "mode",
+        type: "select",
+        currentValue: "normal",
+        options: [
+          { value: "normal", name: "Normal" },
+          { value: "auto-high", name: "Auto High" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({
+        availableModeIds: ["normal", "auto-low", "auto-high"],
+        configOptions: [modeOption, thoughtLevelOption()],
+      });
+
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, approvalPolicy: "auto-high" },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, approvalPolicy: "auto-high" });
+
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "autonomy-level", value: "auto-high" },
+      ]);
+    });
+
+    it("uses Kimi mode options when the ACP response has no legacy modes field", async () => {
+      const modeOption = {
+        id: "mode",
+        category: "mode",
+        type: "select",
+        currentValue: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "plan", name: "Plan" },
+          { value: "auto", name: "Auto" },
+          { value: "yolo", name: "YOLO" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({
+        availableModeIds: [],
+        configOptions: [modeOption],
+      });
+
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, approvalPolicy: "yolo" },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, approvalPolicy: "yolo" });
+
+      expect(sync.availableModeIds).toEqual(["default", "plan", "auto", "yolo"]);
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "mode", value: "yolo" },
+      ]);
+    });
+
+    it("uses ACP session config options for Cursor-style model aliases", async () => {
+      const modelOption = {
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "kimi-k2.5[]",
+        options: [
+          { value: "default[]", name: "Auto" },
+          { value: "composer-2[fast=true]", name: "composer-2" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({
+        configOptions: [modelOption, thoughtLevelOption()],
+      });
+
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, model: "composer-2", fast: true },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, model: "composer-2", fast: true });
+
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "model", value: "composer-2[fast=true]" },
+      ]);
+    });
+
+    it("maps Qwen's public model id to its provider-tagged ACP value", async () => {
+      const modelOption = {
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "coder-model(qwen-oauth)",
+        options: [
+          { value: "coder-model(qwen-oauth)", name: "coder-model" },
+          {
+            value: "qwen3.8-max-preview(openai)",
+            name: "[ModelStudio Coding Plan] qwen3.8-max-preview",
+          },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({ configOptions: [modelOption] });
+
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, model: "qwen3.8-max-preview" },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, model: "qwen3.8-max-preview" });
+
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "model", value: "qwen3.8-max-preview(openai)" },
+      ]);
+    });
+
+    it("maps Antigravity's base model and effort to its exact ACP variant", async () => {
+      const modelOption = {
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-3-flash-agent",
+        options: [
+          { value: "gemini-3-flash-agent", name: "Gemini 3.5 Flash (High)" },
+          { value: "gemini-3.5-flash-low", name: "Gemini 3.5 Flash (Medium)" },
+          { value: "gemini-3.5-flash-extra-low", name: "Gemini 3.5 Flash (Low)" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({ configOptions: [modelOption] });
+
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, model: "gemini-3.5-flash", effort: "Medium" },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, model: "gemini-3.5-flash", effort: "Medium" });
+
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "model", value: "gemini-3.5-flash-low" },
+      ]);
+    });
+
+    it("prioritizes Cursor-style effort aliases over the base ACP model alias", async () => {
+      const modelOption = {
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "gpt-5.5[context=272k,reasoning=medium,fast=false]",
+        options: [
+          {
+            value: "gpt-5.5[context=272k,reasoning=medium,fast=false]",
+            name: "GPT-5.5",
+          },
+          {
+            value: "gpt-5.5[context=272k,reasoning=high,fast=true]",
+            name: "GPT-5.5 High Fast",
+          },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({
+        configOptions: [modelOption, thoughtLevelOption()],
+      });
+
+      await expect(
+        sync.applyTurnConfig(
+          "session-1",
+          { ...previousConfig, model: "gpt-5.5", effort: "high", fast: true },
+          previousConfig,
+        ),
+      ).resolves.toEqual({ ...previousConfig, model: "gpt-5.5", effort: "high", fast: true });
+
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
         {
-          value: "qwen3.8-max-preview(openai)",
-          name: "[ModelStudio Coding Plan] qwen3.8-max-preview",
-        },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({ configOptions: [modelOption] });
-
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, model: "qwen3.8-max-preview" },
-      previousConfig,
-    );
-
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "model",
-      value: "qwen3.8-max-preview(openai)",
-    });
-    expect(connection.request).not.toHaveBeenCalled();
-  });
-
-  it("maps Antigravity's base model and effort to its exact ACP variant", async () => {
-    const modelOption = {
-      id: "model",
-      category: "model",
-      type: "select",
-      currentValue: "gemini-3-flash-agent",
-      options: [
-        { value: "gemini-3-flash-agent", name: "Gemini 3.5 Flash (High)" },
-        { value: "gemini-3.5-flash-low", name: "Gemini 3.5 Flash (Medium)" },
-        { value: "gemini-3.5-flash-extra-low", name: "Gemini 3.5 Flash (Low)" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({ configOptions: [modelOption] });
-
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, model: "gemini-3.5-flash", effort: "Medium" },
-      previousConfig,
-    );
-
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "model",
-      value: "gemini-3.5-flash-low",
-    });
-    expect(connection.request).not.toHaveBeenCalled();
-  });
-
-  it("prioritizes Cursor-style effort aliases over the base ACP model alias", async () => {
-    const modelOption = {
-      id: "model",
-      category: "model",
-      type: "select",
-      currentValue: "gpt-5.5[context=272k,reasoning=medium,fast=false]",
-      options: [
-        {
-          value: "gpt-5.5[context=272k,reasoning=medium,fast=false]",
-          name: "GPT-5.5",
-        },
-        {
+          sessionId: "session-1",
+          configId: "model",
           value: "gpt-5.5[context=272k,reasoning=high,fast=true]",
-          name: "GPT-5.5 High Fast",
         },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({
-      configOptions: [modelOption, thoughtLevelOption()],
+        { sessionId: "session-1", configId: "thought-level", value: "high" },
+      ]);
     });
 
-    await sync.applyTurnConfig(
-      "session-1",
-      { ...previousConfig, model: "gpt-5.5", effort: "high", fast: true },
-      previousConfig,
-    );
+    it("uses ACP session config options for mode when the agent exposes one", async () => {
+      const modeOption = {
+        id: "mode",
+        category: "mode",
+        type: "select",
+        currentValue: "agent",
+        options: [
+          { value: "agent", name: "Agent" },
+          { value: "plan", name: "Plan" },
+        ],
+      };
+      const { connection, sync } = makeConfigSync({
+        configOptions: [modeOption, thoughtLevelOption()],
+      });
 
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "model",
-      value: "gpt-5.5[context=272k,reasoning=high,fast=true]",
+      await expect(
+        sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, previousConfig),
+      ).resolves.toEqual({ ...previousConfig, mode: "plan" });
+
+      expect(connection.modeWrites).toEqual([]);
+      expect(connection.modelRequests).toEqual([]);
+      expect(connection.configWrites).toEqual([
+        { sessionId: "session-1", configId: "mode", value: "plan" },
+      ]);
     });
-    expect(connection.request).not.toHaveBeenCalled();
-  });
-
-  it("uses ACP session config options for mode when the agent exposes one", async () => {
-    const modeOption = {
-      id: "mode",
-      category: "mode",
-      type: "select",
-      currentValue: "agent",
-      options: [
-        { value: "agent", name: "Agent" },
-        { value: "plan", name: "Plan" },
-      ],
-    };
-    const { connection, sync } = makeConfigSync({
-      configOptions: [modeOption, thoughtLevelOption()],
-    });
-
-    await sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, previousConfig);
-
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "mode",
-      value: "plan",
-    });
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
   });
 
   it("refreshes returned config metadata between ordered mode, model, and effort updates", async () => {
@@ -530,10 +593,9 @@ describe("AcpSessionConfigSync", () => {
       thoughtLevelOption("thought-new"),
     ];
     const { connection, sync } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption
-      .mockResolvedValueOnce({ configOptions: afterModeOptions })
-      .mockResolvedValueOnce({ configOptions: afterModelOptions })
-      .mockResolvedValue({ configOptions: afterModelOptions });
+    connection.queueConfigResponse({ configOptions: afterModeOptions });
+    connection.queueConfigResponse({ configOptions: afterModelOptions });
+    connection.setDefaultConfigResponse({ configOptions: afterModelOptions });
 
     await sync.applyTurnConfig(
       "session-1",
@@ -541,10 +603,10 @@ describe("AcpSessionConfigSync", () => {
       previousConfig,
     );
 
-    expect(connection.setSessionConfigOption.mock.calls).toEqual([
-      [{ sessionId: "session-1", configId: "mode", value: "plan" }],
-      [{ sessionId: "session-1", configId: "model-new", value: "model-b" }],
-      [{ sessionId: "session-1", configId: "thought-new", value: "high" }],
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "mode", value: "plan" },
+      { sessionId: "session-1", configId: "model-new", value: "model-b" },
+      { sessionId: "session-1", configId: "thought-new", value: "high" },
     ]);
   });
 
@@ -555,15 +617,15 @@ describe("AcpSessionConfigSync", () => {
       thoughtLevelOption("thought-new", "low"),
     ];
     const { connection, sync } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({});
+    connection.queueConfigResponse({});
 
     const applying = sync.applyTurnConfig(
       "session-1",
       { ...previousConfig, model: "model-b", effort: "high" },
       previousConfig,
     );
-    await vi.waitFor(() => expect(connection.setSessionConfigOption).toHaveBeenCalledOnce());
-    expect(connection.setSessionConfigOption.mock.calls[0]?.[0].configId).toBe("model");
+    await vi.waitFor(() => expect(connection.configWrites).toHaveLength(1));
+    expect(connection.configWrites[0]?.configId).toBe("model");
 
     sync.rememberConfigOptionUpdate({
       sessionUpdate: "config_option_update",
@@ -571,16 +633,13 @@ describe("AcpSessionConfigSync", () => {
     } as SessionUpdate);
     await applying;
 
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-      "thought-new",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model", "thought-new"]);
   });
 
   it("retains a config-option update that arrives before the empty response", async () => {
     const initialOptions = [modelSelectOption(), thoughtLevelOption("thought-old", "low")];
     const { connection, sync } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockImplementationOnce(async () => {
+    connection.queueConfigResponse(async () => {
       sync.reduceSessionUpdate(undefined, {
         sessionUpdate: "config_option_update",
         configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "low")],
@@ -594,10 +653,7 @@ describe("AcpSessionConfigSync", () => {
       undefined,
     );
 
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-      "thought-new",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model", "thought-new"]);
   });
 
   it("handles a config RPC that outlasts the update waiter", async () => {
@@ -605,7 +661,7 @@ describe("AcpSessionConfigSync", () => {
     const { connection, sync } = makeConfigSync({
       configOptions: [modelSelectOption(), thoughtLevelOption()],
     });
-    connection.setSessionConfigOption.mockImplementationOnce(async () => {
+    connection.queueConfigResponse(async () => {
       await new Promise((resolve) => setTimeout(resolve, 6_000));
       return {};
     });
@@ -632,9 +688,7 @@ describe("AcpSessionConfigSync", () => {
       thoughtLevelOption("thought-new", "low"),
     ];
     const { connection, sync } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: afterModelOptions,
-    });
+    connection.queueConfigResponse({ configOptions: afterModelOptions });
 
     await sync.applyTurnConfig(
       "session-1",
@@ -642,17 +696,14 @@ describe("AcpSessionConfigSync", () => {
       { ...previousConfig, effort: "high" },
     );
 
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-      "thought-new",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model", "thought-new"]);
   });
 
   it("continues through rejected live updates and returns the requested config", async () => {
     const { connection, sync } = makeConfigSync();
-    connection.setSessionMode.mockRejectedValueOnce(new Error("mode rejected"));
-    connection.request.mockRejectedValueOnce(new Error("model rejected"));
-    connection.setSessionConfigOption.mockRejectedValueOnce(new Error("effort rejected"));
+    connection.modeError = new Error("mode rejected");
+    connection.modelError = new Error("model rejected");
+    connection.queueConfigResponse(() => Promise.reject(new Error("effort rejected")));
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     const nextConfig: ThreadConfig = {
       model: "model-b",
@@ -669,19 +720,16 @@ describe("AcpSessionConfigSync", () => {
       log.mockRestore();
     }
 
-    expect(connection.setSessionMode).toHaveBeenCalledOnce();
-    expect(connection.request).toHaveBeenCalledOnce();
-    expect(connection.setSessionConfigOption).toHaveBeenCalledOnce();
+    expect(connection.modeWrites).toHaveLength(1);
+    expect(connection.modelRequests).toHaveLength(1);
+    expect(connection.configWrites).toHaveLength(1);
   });
 
   it("rejects an unadvertised strict selection before changing mode or using legacy model RPC", async () => {
     const { connection } = makeConfigSync();
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     sync.rememberOptions(["default", "plan"], [modelSelectOption()]);
     await expect(
       sync.applyTurnConfig(
@@ -693,19 +741,16 @@ describe("AcpSessionConfigSync", () => {
       name: "AcpConfigSelectionError",
       confirmedConfig: previousConfig,
     });
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
-    expect(connection.request).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
+    expect(connection.configWrites).toEqual([]);
+    expect(connection.modelRequests).toEqual([]);
   });
 
   it("rejects a stale permission policy instead of admitting a prompt in the old mode", async () => {
     const { connection } = makeConfigSync();
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      () => undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    const sync = new AcpSessionConfigSync(connection, () => undefined, undefined, {
+      strictConfigSelection: true,
+    });
     sync.rememberOptions(["default"], [modelSelectOption()]);
     await expect(
       sync.applyTurnConfig(
@@ -714,18 +759,15 @@ describe("AcpSessionConfigSync", () => {
         previousConfig,
       ),
     ).rejects.toBeInstanceOf(AcpConfigSelectionError);
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
+    expect(connection.configWrites).toEqual([]);
   });
 
   it("rejects an unsupported reasoning level and leaves the confirmed level visible", async () => {
     const { connection } = makeConfigSync();
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     sync.rememberOptions(["default"], [modelSelectOption(), thoughtLevelOption()]);
     sync.rememberCurrentMode("default");
     await expect(
@@ -735,35 +777,30 @@ describe("AcpSessionConfigSync", () => {
         previousConfig,
       ),
     ).rejects.toMatchObject({ confirmedConfig: previousConfig });
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
+    expect(connection.configWrites).toEqual([]);
   });
 
   it("rejects an unconfirmed strict model response and retains the confirmed config", async () => {
     const { connection } = makeConfigSync();
-    connection.setSessionConfigOption.mockResolvedValue({ configOptions: [modelSelectOption()] });
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    connection.setDefaultConfigResponse({ configOptions: [modelSelectOption()] });
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     sync.rememberOptions(["default"], [modelSelectOption()]);
     sync.rememberCurrentMode("default");
     await expect(
       sync.applyTurnConfig("session-1", { ...previousConfig, model: "model-b" }, previousConfig),
     ).rejects.toBeInstanceOf(AcpConfigSelectionError);
-    expect(connection.request).not.toHaveBeenCalled();
+    expect(connection.modelRequests).toEqual([]);
   });
 
   it("reports confirmed partial changes when a later strict selection fails", async () => {
     const { connection } = makeConfigSync();
-    connection.setSessionConfigOption.mockRejectedValue(new Error("model rejected"));
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    const modelRejection = new Error("model rejected");
+    connection.setDefaultConfigResponse(() => Promise.reject(modelRejection));
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     sync.rememberOptions(["default", "plan"], [modelSelectOption()]);
     await expect(
       sync.applyTurnConfig(
@@ -774,7 +811,7 @@ describe("AcpSessionConfigSync", () => {
     ).rejects.toMatchObject({
       confirmedConfig: { ...previousConfig, mode: "plan" },
     });
-    expect(connection.request).not.toHaveBeenCalled();
+    expect(connection.modelRequests).toEqual([]);
   });
 
   it("rejects an unchanged requested level the refreshed target ladder no longer carries", async () => {
@@ -788,13 +825,10 @@ describe("AcpSessionConfigSync", () => {
       { ...thoughtLevelOption("thought-new", "low"), options: [{ value: "low", name: "Low" }] },
     ];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({ configOptions: afterModelOptions });
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    connection.queueConfigResponse({ configOptions: afterModelOptions });
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     syncStrict.rememberOptions(["default"], initialOptions);
     const error = await syncStrict
       .applyTurnConfig(
@@ -813,9 +847,7 @@ describe("AcpSessionConfigSync", () => {
       confirmedConfig: { model: "model-b", effort: "low" },
     });
     // The failure precedes any thought-level write and therefore any prompt.
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("rejects an unchanged requested level after the target model drops its reasoning selector", async () => {
@@ -824,15 +856,10 @@ describe("AcpSessionConfigSync", () => {
     // keeps it alongside the acknowledged model — without a prompt.
     const initialOptions = [modelSelectOption(), thoughtLevelOption("thought-old", "high")];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: [modelSelectOption("model-b")],
+    connection.queueConfigResponse({ configOptions: [modelSelectOption("model-b")] });
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
     });
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
     syncStrict.rememberOptions(["default"], initialOptions);
     const error = await syncStrict
       .applyTurnConfig(
@@ -846,9 +873,7 @@ describe("AcpSessionConfigSync", () => {
       );
     expect(error).toBeInstanceOf(AcpConfigSelectionError);
     expect(error).toMatchObject({ confirmedConfig: { model: "model-b", effort: "high" } });
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("reapplies a carried level on the refreshed ladder in strict mode", async () => {
@@ -856,22 +881,18 @@ describe("AcpSessionConfigSync", () => {
     // inventory genuinely cannot carry.
     const initialOptions = [modelSelectOption(), thoughtLevelOption("thought-old", "high")];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption
-      .mockResolvedValueOnce({
-        // The refreshed ladder still carries "high" (the native current value
-        // differs), so the unchanged level is reapplied rather than rejected.
-        configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "low")],
-      })
-      .mockResolvedValueOnce({
-        // The thought-level write's own echo.
-        configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "high")],
-      });
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    connection.queueConfigResponse({
+      // The refreshed ladder still carries "high" (the native current value
+      // differs), so the unchanged level is reapplied rather than rejected.
+      configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "low")],
+    });
+    connection.queueConfigResponse({
+      // The thought-level write's own echo.
+      configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "high")],
+    });
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     syncStrict.rememberOptions(["default"], initialOptions);
     const confirmed = await syncStrict.applyTurnConfig(
       "session-1",
@@ -879,10 +900,7 @@ describe("AcpSessionConfigSync", () => {
       { ...previousConfig, effort: "high" },
     );
     expect(confirmed).toMatchObject({ model: "model-b", effort: "high" });
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-      "thought-new",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model", "thought-new"]);
   });
 
   it("keeps a declared model-encoded level working without an independent reasoning selector", async () => {
@@ -895,27 +913,20 @@ describe("AcpSessionConfigSync", () => {
       value: "opaque-high",
     }));
     const { connection } = makeConfigSync({ configOptions: [modelSelectOption("opaque-low")] });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: [modelSelectOption("opaque-high")],
+    connection.queueConfigResponse({ configOptions: [modelSelectOption("opaque-high")] });
+    const sync = new AcpSessionConfigSync(connection, undefined, resolver as never, {
+      strictConfigSelection: true,
+      modelCarriesEffort: (config, options) =>
+        config.effort === "high" &&
+        Array.isArray(options) &&
+        options.some(
+          (option) =>
+            typeof option === "object" &&
+            option !== null &&
+            (option as { id?: unknown }).id === "model" &&
+            (option as { currentValue?: unknown }).currentValue === "opaque-high",
+        ),
     });
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      resolver as never,
-      {
-        strictConfigSelection: true,
-        modelCarriesEffort: (config, options) =>
-          config.effort === "high" &&
-          Array.isArray(options) &&
-          options.some(
-            (option) =>
-              typeof option === "object" &&
-              option !== null &&
-              (option as { id?: unknown }).id === "model" &&
-              (option as { currentValue?: unknown }).currentValue === "opaque-high",
-          ),
-      },
-    );
     sync.rememberOptions([], [modelSelectOption("opaque-low")]);
     const confirmed = await sync.applyTurnConfig(
       "session-1",
@@ -926,9 +937,7 @@ describe("AcpSessionConfigSync", () => {
     // The returned config keeps the REQUESTED model id — the resolver's wire
     // value stays opaque to the thread config (the push above carries it).
     expect(confirmed).toMatchObject({ model: "family", effort: "high" });
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("rejects a requested level the source never carried when the acknowledgement drops the carrier", async () => {
@@ -942,15 +951,10 @@ describe("AcpSessionConfigSync", () => {
       { ...thoughtLevelOption("thought-old", "low"), options: [{ value: "low", name: "Low" }] },
     ];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: [modelSelectOption("model-b")],
+    connection.queueConfigResponse({ configOptions: [modelSelectOption("model-b")] });
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
     });
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
     syncStrict.rememberOptions(["default"], initialOptions);
     const error = await syncStrict
       .applyTurnConfig(
@@ -966,9 +970,7 @@ describe("AcpSessionConfigSync", () => {
     // The acknowledged native state: the target's own current level, not the
     // requested one and not an imagined rollback.
     expect(error).toMatchObject({ confirmedConfig: { model: "model-b", effort: "low" } });
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("never accepts a boolean thinking toggle as the requested graded level", async () => {
@@ -992,13 +994,10 @@ describe("AcpSessionConfigSync", () => {
       },
     ];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({ configOptions: toggleTarget });
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
+    connection.queueConfigResponse({ configOptions: toggleTarget });
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+    });
     syncStrict.rememberOptions(["default"], initialOptions);
     const error = await syncStrict
       .applyTurnConfig(
@@ -1016,9 +1015,7 @@ describe("AcpSessionConfigSync", () => {
     });
     // No toggle write ever fires — the graded request is refused, not
     // converted into an on/off push.
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("accepts a declared model-encoded level across an independent-to-encoded transition", async () => {
@@ -1029,32 +1026,25 @@ describe("AcpSessionConfigSync", () => {
     // accepts the transition that a source-membership guard falsely rejects.
     const initialOptions = [modelSelectOption(), thoughtLevelOption("thought-old", "high")];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: [modelSelectOption("model-b")],
-    });
+    connection.queueConfigResponse({ configOptions: [modelSelectOption("model-b")] });
     const seenOptions: unknown[] = [];
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      {
-        strictConfigSelection: true,
-        modelCarriesEffort: (config, options) => {
-          seenOptions.push(options);
-          return (
-            config.effort === "high" &&
-            Array.isArray(options) &&
-            options.some(
-              (option) =>
-                typeof option === "object" &&
-                option !== null &&
-                (option as { id?: unknown }).id === "model" &&
-                (option as { currentValue?: unknown }).currentValue === "model-b",
-            )
-          );
-        },
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+      modelCarriesEffort: (config, options) => {
+        seenOptions.push(options);
+        return (
+          config.effort === "high" &&
+          Array.isArray(options) &&
+          options.some(
+            (option) =>
+              typeof option === "object" &&
+              option !== null &&
+              (option as { id?: unknown }).id === "model" &&
+              (option as { currentValue?: unknown }).currentValue === "model-b",
+          )
+        );
       },
-    );
+    });
     sync.rememberOptions(["default"], initialOptions);
     const confirmed = await sync.applyTurnConfig(
       "session-1",
@@ -1065,9 +1055,7 @@ describe("AcpSessionConfigSync", () => {
     // The proof ran against the refreshed acknowledged inventory, not the
     // pre-switch options.
     expect(seenOptions).toEqual([[modelSelectOption("model-b")]]);
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("keeps requiring the graded carrier when the declared proof does not claim the model", async () => {
@@ -1075,15 +1063,11 @@ describe("AcpSessionConfigSync", () => {
     // the proof the request must still ride an advertised graded select.
     const initialOptions = [modelSelectOption(), thoughtLevelOption("thought-old", "high")];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: [modelSelectOption("model-b")],
+    connection.queueConfigResponse({ configOptions: [modelSelectOption("model-b")] });
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+      modelCarriesEffort: () => false,
     });
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true, modelCarriesEffort: () => false },
-    );
     sync.rememberOptions(["default"], initialOptions);
     await expect(
       sync.applyTurnConfig(
@@ -1092,9 +1076,7 @@ describe("AcpSessionConfigSync", () => {
         { ...previousConfig, effort: "high" },
       ),
     ).rejects.toBeInstanceOf(AcpConfigSelectionError);
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("does not demand an effort carrier when no meaningful level is requested", async () => {
@@ -1103,15 +1085,10 @@ describe("AcpSessionConfigSync", () => {
     const { connection } = makeConfigSync({
       configOptions: [modelSelectOption()],
     });
-    connection.setSessionConfigOption.mockResolvedValueOnce({
-      configOptions: [modelSelectOption("model-b")],
+    connection.queueConfigResponse({ configOptions: [modelSelectOption("model-b")] });
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
     });
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true },
-    );
     syncStrict.rememberOptions(["default"], [modelSelectOption()]);
     const confirmed = await syncStrict.applyTurnConfig(
       "session-1",
@@ -1119,9 +1096,7 @@ describe("AcpSessionConfigSync", () => {
       { ...previousConfig, effort: "" },
     );
     expect(confirmed).toMatchObject({ model: "model-b" });
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("does not consult the encoded-level proof when the target ladder carries the level", async () => {
@@ -1130,20 +1105,17 @@ describe("AcpSessionConfigSync", () => {
     // ladder check.
     const initialOptions = [modelSelectOption(), thoughtLevelOption("thought-old", "high")];
     const { connection } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption
-      .mockResolvedValueOnce({
-        configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "low")],
-      })
-      .mockResolvedValueOnce({
-        configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "high")],
-      });
+    connection.queueConfigResponse({
+      configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "low")],
+    });
+    connection.queueConfigResponse({
+      configOptions: [modelSelectOption("model-b"), thoughtLevelOption("thought-new", "high")],
+    });
     const proof = vi.fn<() => boolean>(() => true);
-    const syncStrict = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      { strictConfigSelection: true, modelCarriesEffort: proof },
-    );
+    const syncStrict = new AcpSessionConfigSync(connection, undefined, undefined, {
+      strictConfigSelection: true,
+      modelCarriesEffort: proof,
+    });
     syncStrict.rememberOptions(["default"], initialOptions);
     const confirmed = await syncStrict.applyTurnConfig(
       "session-1",
@@ -1152,10 +1124,7 @@ describe("AcpSessionConfigSync", () => {
     );
     expect(confirmed).toMatchObject({ model: "model-b", effort: "high" });
     expect(proof).not.toHaveBeenCalled();
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-      "thought-new",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model", "thought-new"]);
   });
 
   it("keeps the previous config and avoids protocol updates without a session id", async () => {
@@ -1165,9 +1134,9 @@ describe("AcpSessionConfigSync", () => {
       sync.applyTurnConfig(undefined, { ...previousConfig, model: "model-b" }, previousConfig),
     ).resolves.toEqual(previousConfig);
 
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
-    expect(connection.request).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
+    expect(connection.configWrites).toEqual([]);
+    expect(connection.modelRequests).toEqual([]);
   });
 
   it("maps ACP autopilot updates back to agent approval config", () => {
@@ -1203,7 +1172,7 @@ describe("AcpSessionConfigSync", () => {
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, undefined);
 
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
   });
 
   it("still pushes when the agent reports a different mode", async () => {
@@ -1212,7 +1181,7 @@ describe("AcpSessionConfigSync", () => {
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, undefined);
 
-    expect(connection.setSessionMode).toHaveBeenCalledWith({
+    expect(connection.modeWrites).toContainEqual({
       sessionId: "session-1",
       modeId: "plan",
     });
@@ -1225,7 +1194,7 @@ describe("AcpSessionConfigSync", () => {
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, undefined);
 
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
   });
 
   it("does not re-push a mode it just pushed on the following turn", async () => {
@@ -1235,7 +1204,7 @@ describe("AcpSessionConfigSync", () => {
     await sync.applyTurnConfig("session-1", planConfig, previousConfig);
     await sync.applyTurnConfig("session-1", planConfig, previousConfig);
 
-    expect(connection.setSessionMode).toHaveBeenCalledTimes(1);
+    expect(connection.modeWrites).toHaveLength(1);
   });
 
   it("folds an agent-reported mode change into the config and remembers it", async () => {
@@ -1247,7 +1216,7 @@ describe("AcpSessionConfigSync", () => {
     });
     // Learning the mode this way must also suppress a redundant push.
     await sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, previousConfig);
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
   });
 
   it("leaves plan mode without rewriting the approval policy", () => {
@@ -1268,7 +1237,7 @@ describe("AcpSessionConfigSync", () => {
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, mode: "plan" }, undefined);
 
-    expect(connection.setSessionMode).toHaveBeenCalledWith({
+    expect(connection.modeWrites).toContainEqual({
       sessionId: "session-1",
       modeId: "plan",
     });
@@ -1280,11 +1249,17 @@ describe("AcpSessionConfigSync", () => {
     expect(sync.reduceModeChange({ ...previousConfig, mode: "plan" }, "plan")).toBeUndefined();
   });
 
-  it('resolves the agent\'s own id for plan mode, falling back to "plan"', () => {
+  it("resolves plan mode to the advertised plan id", () => {
     expect(makeConfigSync().sync.resolvePlanModeId()).toBe("plan");
+  });
+
+  it("resolves plan mode to a renamed architect id", () => {
     expect(
       makeConfigSync({ availableModeIds: ["default", "architect"] }).sync.resolvePlanModeId(),
     ).toBe("architect");
+  });
+
+  it("falls back to plan when the agent advertises no plan mode", () => {
     expect(makeConfigSync({ availableModeIds: ["default"] }).sync.resolvePlanModeId()).toBe("plan");
   });
 
@@ -1299,7 +1274,7 @@ describe("AcpSessionConfigSync", () => {
 
     expect(nextConfig).toEqual({ ...previousConfig, effort: "high" });
     await sync.applyTurnConfig("session-1", { ...previousConfig, effort: "low" }, nextConfig);
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
+    expect(connection.configWrites).toContainEqual({
       sessionId: "session-1",
       configId: "thought-new",
       value: "low",
@@ -1319,7 +1294,7 @@ describe("AcpSessionConfigSync", () => {
     expect(nextConfig).toEqual({ ...currentConfig, thinking: false });
 
     await sync.applyTurnConfig("session-1", currentConfig, nextConfig);
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
+    expect(connection.configWrites).toContainEqual({
       sessionId: "session-1",
       configId: "thought-new",
       value: "default",
@@ -1367,11 +1342,9 @@ describe("AcpSessionConfigSync", () => {
     }
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, effort: "high" }, previousConfig);
-    expect(connection.setSessionConfigOption).toHaveBeenCalledExactlyOnceWith({
-      sessionId: "session-1",
-      configId: "thought-level",
-      value: "high",
-    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "thought-level", value: "high" },
+    ]);
   });
 
   // Qoder files its effort selector as { category: "model", id: "reasoning_effort" }
@@ -1396,7 +1369,7 @@ describe("AcpSessionConfigSync", () => {
     // model-b is not a reasoning model — its config options drop the selector.
     const afterModelOptions = [modelSelectOption("model-b")];
     const { connection, sync } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({ configOptions: afterModelOptions });
+    connection.queueConfigResponse({ configOptions: afterModelOptions });
 
     await sync.applyTurnConfig(
       "session-1",
@@ -1406,9 +1379,7 @@ describe("AcpSessionConfigSync", () => {
 
     // Only the model update is sent; the effort update is skipped rather than
     // firing at a now-nonexistent "reasoning_effort" configId.
-    expect(connection.setSessionConfigOption.mock.calls.map(([call]) => call.configId)).toEqual([
-      "model",
-    ]);
+    expect(connection.configWrites.map((call) => call.configId)).toEqual(["model"]);
   });
 
   it("applies effort through the reasoning_effort selector that appears after a model change", async () => {
@@ -1417,7 +1388,7 @@ describe("AcpSessionConfigSync", () => {
     // ...switching to model-b reveals Qoder's reasoning-effort selector.
     const afterModelOptions = [modelSelectOption("model-b"), qoderEffortOption("xhigh")];
     const { connection, sync } = makeConfigSync({ configOptions: initialOptions });
-    connection.setSessionConfigOption.mockResolvedValueOnce({ configOptions: afterModelOptions });
+    connection.queueConfigResponse({ configOptions: afterModelOptions });
 
     await sync.applyTurnConfig(
       "session-1",
@@ -1425,9 +1396,7 @@ describe("AcpSessionConfigSync", () => {
       { ...previousConfig, model: "model-a" },
     );
 
-    expect(
-      connection.setSessionConfigOption.mock.calls.map(([call]) => [call.configId, call.value]),
-    ).toEqual([
+    expect(connection.configWrites.map((call) => [call.configId, call.value])).toEqual([
       ["model", "model-b"],
       ["reasoning_effort", "high"],
     ]);
@@ -1481,7 +1450,7 @@ describe("AcpSessionConfigSync", () => {
     const { connection, sync } = makeConfigSync({
       configOptions: [modelSelectOption(), thoughtLevelOption()],
     });
-    connection.setSessionConfigOption.mockResolvedValue({ configOptions: afterModelOptions });
+    connection.setDefaultConfigResponse({ configOptions: afterModelOptions });
 
     await sync.applyTurnConfig(
       "session-1",
@@ -1496,9 +1465,7 @@ describe("AcpSessionConfigSync", () => {
       previousConfig,
     );
 
-    expect(
-      connection.setSessionConfigOption.mock.calls.map(([call]) => [call.configId, call.value]),
-    ).toEqual([
+    expect(connection.configWrites.map((call) => [call.configId, call.value])).toEqual([
       ["model", "model-b"],
       ["effort", "extra-high"],
       ["thinking", "true"],
@@ -1531,9 +1498,7 @@ describe("AcpSessionConfigSync", () => {
       { ...previousConfig, effort: "low", fast: true },
     );
 
-    expect(
-      connection.setSessionConfigOption.mock.calls.map(([call]) => [call.configId, call.value]),
-    ).toEqual([
+    expect(connection.configWrites.map((call) => [call.configId, call.value])).toEqual([
       ["thought-level", "high"],
       ["fast", "false"],
     ]);
@@ -1546,13 +1511,9 @@ it("uses a provider resolver for effort-only changes to opaque model variants", 
     configId: "model",
     value: "opaque-high-fast",
   }));
-  const sync = new AcpSessionConfigSync(
-    connection as unknown as AcpClientConnection,
-    undefined,
-    resolver,
-  );
+  const sync = new AcpSessionConfigSync(connection, undefined, resolver);
   sync.rememberOptions([], [modelSelectOption("opaque-low")]);
-  connection.setSessionConfigOption.mockResolvedValue({
+  connection.setDefaultConfigResponse({
     configOptions: [modelSelectOption("opaque-high-fast")],
   });
   await sync.applyTurnConfig(
@@ -1560,12 +1521,12 @@ it("uses a provider resolver for effort-only changes to opaque model variants", 
     { model: "family", effort: "high", fast: true },
     { model: "family", effort: "low" },
   );
-  expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
+  expect(connection.configWrites).toContainEqual({
     sessionId: "session",
     configId: "model",
     value: "opaque-high-fast",
   });
-  expect(connection.request).not.toHaveBeenCalled();
+  expect(connection.modelRequests).toEqual([]);
 });
 
 describe("AcpSessionConfigSync — typed option inventory", () => {
@@ -1644,13 +1605,7 @@ describe("AcpSessionConfigSync — typed option inventory", () => {
 describe("AcpSessionConfigSync — provider config-options normalizer", () => {
   function normalizingSync(normalizer: (options: readonly unknown[]) => readonly unknown[]) {
     const { connection } = makeConfigSync();
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      {},
-      normalizer,
-    );
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, {}, normalizer);
     sync.rememberOptions(
       ["default", "plan", "yolo", "autoEdit", "autopilot"],
       [thoughtLevelOption()],
@@ -1707,7 +1662,7 @@ describe("AcpSessionConfigSync — provider config-options normalizer", () => {
         };
       }),
     );
-    connection.setSessionConfigOption.mockResolvedValue({
+    connection.setDefaultConfigResponse({
       configOptions: [thoughtLevelOption("thought-level", "RAW_HIGH")],
     });
 
@@ -1789,7 +1744,7 @@ describe("AcpSessionConfigSync — provider config-options normalizer", () => {
         sessionUpdate: "config_option_update",
         configOptions: options,
       } as unknown as SessionUpdate),
-    ).toMatchObject({ model: "" });
+    ).toEqual({ ...previousConfig, model: "" });
   });
 
   it("folds model and mode selects from an authoritative option list", async () => {
@@ -1831,7 +1786,7 @@ describe("AcpSessionConfigSync — provider config-options normalizer", () => {
     // The agent's own mode report is remembered: the next turn must not push
     // that same mode back at the agent.
     await sync.applyTurnConfig("session-1", next!, previousConfig);
-    expect(connection.setSessionMode).not.toHaveBeenCalled();
+    expect(connection.modeWrites).toEqual([]);
   });
 });
 
@@ -1852,13 +1807,9 @@ describe("inventory ingestion notifications", () => {
   });
 
   it("does not notify when the normalizer rejects the list", () => {
-    const connection = {
-      setSessionMode: vi.fn<() => Promise<void>>(),
-      setSessionConfigOption: vi.fn<() => Promise<ConfigOptionResponse>>(),
-      request: vi.fn<() => Promise<unknown>>(),
-    };
+    const connection = new FakeConfigSyncConnection();
     const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
+      connection,
       resolveAcpMode,
       resolveModelConfigValue,
       {},
@@ -1908,29 +1859,8 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
     configOptions: unknown[],
     behavior: { fastConfigBinding?: typeof binding; strictConfigSelection?: boolean } = {},
   ) {
-    const connection = {
-      setSessionMode: vi
-        .fn<(args: { sessionId: string; modeId: string }) => Promise<void>>()
-        .mockResolvedValue(undefined),
-      setSessionConfigOption: vi
-        .fn<
-          (args: {
-            sessionId: string;
-            configId: string;
-            value: string;
-          }) => Promise<ConfigOptionResponse>
-        >()
-        .mockResolvedValue({ configOptions }),
-      request: vi
-        .fn<(method: string, params: { sessionId: string; modelId: string }) => Promise<unknown>>()
-        .mockResolvedValue(undefined),
-    };
-    const sync = new AcpSessionConfigSync(
-      connection as unknown as AcpClientConnection,
-      undefined,
-      undefined,
-      behavior,
-    );
+    const connection = new FakeConfigSyncConnection(configOptions);
+    const sync = new AcpSessionConfigSync(connection, undefined, undefined, behavior);
     sync.rememberOptions(["default", "plan", "yolo", "autoEdit", "autopilot"], configOptions);
     return { connection, sync };
   }
@@ -1938,27 +1868,23 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
   it("pushes the exact native wire value for each toggle state", async () => {
     const { connection, sync } = makeBoundSync([paceOption()], { fastConfigBinding: binding });
     // A compliant agent echoes each write back in its setter reply.
-    connection.setSessionConfigOption.mockResolvedValue({ configOptions: [paceOption("rapid")] });
+    connection.setDefaultConfigResponse({ configOptions: [paceOption("rapid")] });
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, fast: true }, previousConfig);
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "pace",
-      value: "rapid",
-    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "pace", value: "rapid" },
+    ]);
 
-    connection.setSessionConfigOption.mockClear();
-    connection.setSessionConfigOption.mockResolvedValue({ configOptions: [paceOption("steady")] });
+    connection.configWrites.length = 0;
+    connection.setDefaultConfigResponse({ configOptions: [paceOption("steady")] });
     await sync.applyTurnConfig(
       "session-1",
       { ...previousConfig, fast: false },
       { ...previousConfig, fast: true },
     );
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "pace",
-      value: "steady",
-    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "pace", value: "steady" },
+    ]);
   });
 
   it("discovers the bound select through grouped values and writes the native value", async () => {
@@ -1972,11 +1898,9 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
 
     await sync.applyTurnConfig("session-1", { ...previousConfig, fast: true }, previousConfig);
 
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "pace",
-      value: "rapid",
-    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "pace", value: "rapid" },
+    ]);
   });
 
   it.each([
@@ -2010,16 +1934,24 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
 
       await sync.applyTurnConfig("session-1", { ...previousConfig, fast: true }, previousConfig);
 
-      expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
+      expect(connection.configWrites).toEqual([]);
     },
   );
 
-  it("reduces the native echo onto the boolean in both directions", () => {
+  it("reduces a rapid echo onto fast true", () => {
     const { sync } = makeBoundSync([paceOption()], { fastConfigBinding: binding });
-    expect(sync.reduceConfigOptions(previousConfig, [paceOption("rapid")])).toMatchObject({
+
+    expect(sync.reduceConfigOptions(previousConfig, [paceOption("rapid")])).toEqual({
+      ...previousConfig,
       fast: true,
     });
-    expect(sync.reduceConfigOptions(previousConfig, [paceOption("steady")])).toMatchObject({
+  });
+
+  it("reduces a steady echo onto fast false", () => {
+    const { sync } = makeBoundSync([paceOption()], { fastConfigBinding: binding });
+
+    expect(sync.reduceConfigOptions(previousConfig, [paceOption("steady")])).toEqual({
+      ...previousConfig,
       fast: false,
     });
   });
@@ -2033,7 +1965,7 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
 
   it("confirms the toggle from a native setter echo", async () => {
     const { connection, sync } = makeBoundSync([paceOption()], { fastConfigBinding: binding });
-    connection.setSessionConfigOption.mockResolvedValue({ configOptions: [paceOption("rapid")] });
+    connection.setDefaultConfigResponse({ configOptions: [paceOption("rapid")] });
 
     const confirmed = await sync.applyTurnConfig(
       "session-1",
@@ -2041,8 +1973,11 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       previousConfig,
     );
 
-    expect(confirmed?.fast).toBe(true);
-    expect(sync.listRetainedConfigOptions()[0]).toMatchObject({ currentValue: "rapid" });
+    expect(confirmed).toEqual({ ...previousConfig, fast: true });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "pace", value: "rapid" },
+    ]);
+    expect(sync.listRetainedConfigOptions()).toEqual([paceOption("rapid")]);
   });
 
   it("rejects and rolls back to the agent-confirmed state when the echo never carries the toggle", async () => {
@@ -2053,7 +1988,7 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       strictConfigSelection: true,
     });
     // The setter "succeeds" but the echo keeps the old value: no confirmation.
-    connection.setSessionConfigOption.mockResolvedValue({
+    connection.setDefaultConfigResponse({
       configOptions: [modelSelectOption(), paceOption("steady")],
     });
 
@@ -2067,7 +2002,13 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
     expect(rejected).toBeInstanceOf(AcpConfigSelectionError);
     // The rollback carries the agent's own echoed state — steady is a genuine
     // report of fast:false, not a guessed one.
-    expect((rejected as AcpConfigSelectionError).confirmedConfig).toMatchObject({ fast: false });
+    expect((rejected as AcpConfigSelectionError).confirmedConfig).toEqual({
+      ...previousConfig,
+      fast: false,
+    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "pace", value: "rapid" },
+    ]);
   });
 
   it("keeps the previous fast state in the rollback when the echoed value is unrecognizable", async () => {
@@ -2075,7 +2016,7 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       fastConfigBinding: binding,
       strictConfigSelection: true,
     });
-    connection.setSessionConfigOption.mockResolvedValue({
+    connection.setDefaultConfigResponse({
       configOptions: [modelSelectOption(), paceOption("mysterious")],
     });
 
@@ -2087,7 +2028,7 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       );
 
     expect(rejected).toBeInstanceOf(AcpConfigSelectionError);
-    expect((rejected as AcpConfigSelectionError).confirmedConfig).not.toHaveProperty("fast");
+    expect((rejected as AcpConfigSelectionError).confirmedConfig).toEqual(previousConfig);
   });
 
   it("leaves the default true/false wire values in force without a binding", async () => {
@@ -2109,11 +2050,9 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       { ...previousConfig, fast: true },
     );
 
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "fast",
-      value: "false",
-    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "fast", value: "false" },
+    ]);
   });
   it("rejects an explicit enable when the declared selector is unavailable", async () => {
     const { sync, connection } = makeBoundSync([modelSelectOption()], {
@@ -2123,7 +2062,7 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
     await expect(
       sync.applyTurnConfig("session-1", { ...previousConfig, fast: true }, previousConfig),
     ).rejects.toBeInstanceOf(AcpConfigSelectionError);
-    expect(connection.setSessionConfigOption).not.toHaveBeenCalled();
+    expect(connection.configWrites).toEqual([]);
   });
 
   it("rejects an enable after a model setter echo removes its bound selector", async () => {
@@ -2136,7 +2075,7 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       fastConfigBinding: binding,
       strictConfigSelection: true,
     });
-    connection.setSessionConfigOption.mockResolvedValue({
+    connection.setDefaultConfigResponse({
       configOptions: [{ ...model, currentValue: "model-b" }],
     });
     const rejected = await sync
@@ -2147,20 +2086,20 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       )
       .catch((error) => error);
     expect(rejected).toBeInstanceOf(AcpConfigSelectionError);
-    expect(rejected.confirmedConfig.model).toBe("model-b");
-    expect(connection.setSessionConfigOption).toHaveBeenCalledTimes(1);
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "model",
-      value: "model-b",
+    expect((rejected as AcpConfigSelectionError).confirmedConfig).toEqual({
+      ...previousConfig,
+      model: "model-b",
     });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "model", value: "model-b" },
+    ]);
   });
 
   it("writes a legitimate empty disabled value from a declared binding", async () => {
     const emptyBinding = { ...binding, disabled: "" };
     const native = paceOption("rapid", { options: [{ value: "" }, { value: "rapid" }] });
     const { sync, connection } = makeBoundSync([native], { fastConfigBinding: emptyBinding });
-    connection.setSessionConfigOption.mockResolvedValue({
+    connection.setDefaultConfigResponse({
       configOptions: [{ ...native, currentValue: "" }],
     });
     await sync.applyTurnConfig(
@@ -2168,16 +2107,14 @@ describe("AcpSessionConfigSync — declared fast binding", () => {
       { ...previousConfig, fast: false },
       { ...previousConfig, fast: true },
     );
-    expect(connection.setSessionConfigOption).toHaveBeenCalledWith({
-      sessionId: "session-1",
-      configId: "pace",
-      value: "",
-    });
+    expect(connection.configWrites).toEqual([
+      { sessionId: "session-1", configId: "pace", value: "" },
+    ]);
     expect(
       sync.reduceSessionUpdate({ ...previousConfig, fast: true }, {
         sessionUpdate: "config_option_update",
         configOptions: [{ ...native, currentValue: "" }],
-      } as never)?.fast,
-    ).toBe(false);
+      } as never),
+    ).toEqual({ ...previousConfig, fast: false });
   });
 });

@@ -494,34 +494,49 @@ it.each(["foreign-location", "disabled", "future-format"])(
 );
 
 it.each([
-  [
-    "run",
-    "--directory",
-    ".",
-    "--project",
-    "project",
-    "--provider",
-    "neutral",
-    "--model",
-    "model",
-    "Explain",
-  ],
-  ["run", "--directory", "", "--provider", "neutral", "--model", "model", "Explain"],
-  [
-    "run",
-    "--directory",
-    ".",
-    "--wsl",
-    "Selected",
-    "--provider",
-    "neutral",
-    "--model",
-    "model",
-    "Explain",
-  ],
-  ["run", "--directory", ".", "--session", "saved", "Explain"],
-  ["run", "--directory", ".", "--options", "--provider", "neutral", "--model", "model"],
-])("rejects contradictory directory targets before connecting: %j", (...input) => {
+  {
+    description: "project with directory",
+    args: [
+      "run",
+      "--directory",
+      ".",
+      "--project",
+      "project",
+      "--provider",
+      "neutral",
+      "--model",
+      "model",
+      "Explain",
+    ],
+  },
+  {
+    description: "empty directory",
+    args: ["run", "--directory", "", "--provider", "neutral", "--model", "model", "Explain"],
+  },
+  {
+    description: "WSL selection with directory",
+    args: [
+      "run",
+      "--directory",
+      ".",
+      "--wsl",
+      "Selected",
+      "--provider",
+      "neutral",
+      "--model",
+      "model",
+      "Explain",
+    ],
+  },
+  {
+    description: "session with directory",
+    args: ["run", "--directory", ".", "--session", "saved", "Explain"],
+  },
+  {
+    description: "options with directory",
+    args: ["run", "--directory", ".", "--options", "--provider", "neutral", "--model", "model"],
+  },
+])("rejects contradictory directory targets before connecting: $description", ({ args: input }) => {
   expect(() => parseRunCli(input)).toThrow(Error);
 });
 

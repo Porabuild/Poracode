@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Thread } from "@/shared/contracts";
+import { handoffTranscriptBudget } from "@/shared/handoffTranscript";
 import { useAppStore } from "../state/appStore";
 import type { RuntimeChatItem } from "../state/slices/runtimeEventSlice";
-import { buildTranscriptContext, handoffTranscriptBudget } from "./handoffTranscript";
+import {
+  buildTranscriptContext,
+  handoffTranscriptBudget as rendererHandoffTranscriptBudget,
+} from "./handoffTranscript";
 import { MAX_HANDOFF_MESSAGE_CHARS } from "./handoffTranscriptRows";
 
 const TEST_BUDGET = 50_000;
@@ -196,7 +200,7 @@ describe("buildTranscriptContext", () => {
       userMessage("u1", `Original ask: ${"x".repeat(6_000)}`),
       assistantMessage("a1", "y".repeat(6_000)),
     ]);
-    const budget = handoffTranscriptBudget("1k");
+    const budget = rendererHandoffTranscriptBudget("1k");
     const context = buildTranscriptContext(thread, "Source", budget);
 
     expect(context?.summary).toContain("User:\nOriginal ask:");
@@ -225,9 +229,42 @@ describe("buildTranscriptContext", () => {
     expect(summary).toContain("[turns omitted]");
     expect(summary.length).toBeLessThanOrEqual(TEST_BUDGET);
   });
+
+  it("uses stored ID order and skips missing and child rows", () => {
+    const first = userMessage("first", "First");
+    const second = assistantMessage("second", "Second");
+    const child = { ...userMessage("child", "Hidden child"), parentItemId: "first" };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [thread.id]: ["second", "missing", "child", "first"] },
+      runtimeItemsByIdByThread: { [thread.id]: { first, child, second } },
+    });
+    expect(buildTranscriptContext(thread, "Claude")?.summary).toBe(
+      "Chat history of this conversation from the Claude session, oldest turn first. Tool output is omitted; rerun commands if you need their results.\n\nAssistant:\nSecond\n\nUser:\nFirst",
+    );
+  });
 });
 
 describe("handoffTranscriptBudget", () => {
+  it("floors the fractional budget for 1001 tokens", () => {
+    expect(handoffTranscriptBudget("1001")).toBe(1_401);
+  });
+
+  it("keeps the last uncapped token budget", () => {
+    expect(handoffTranscriptBudget("2857142")).toBe(3_999_998);
+  });
+
+  it("reaches the exact character limit after flooring", () => {
+    expect(handoffTranscriptBudget("2857143")).toBe(4_000_000);
+  });
+
+  it("caps the first token budget above the character limit", () => {
+    expect(handoffTranscriptBudget("2857144")).toBe(4_000_000);
+  });
+
+  it("falls back just above the maximum parsed context size", () => {
+    expect(handoffTranscriptBudget("10000001")).toBe(400_000);
+  });
+
   it.each([
     ["1k", 1_400],
     ["32k", 44_800],

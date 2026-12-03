@@ -93,23 +93,28 @@ describe("computeRecentCycleTarget", () => {
     expect(result.anchor).toEqual({ order: ["a", "b"], index: 1 });
   });
 
-  it("jumps to the most-recent or oldest chat from the home view (no active chat)", () => {
-    expect(
-      computeRecentCycleTarget({
-        candidateOrder: ["a", "b", "c"],
-        activeThreadId: null,
-        anchor: null,
-        direction: 1,
-      }),
-    ).toEqual({ targetThreadId: "a", anchor: { order: ["a", "b", "c"], index: 0 } });
-    expect(
-      computeRecentCycleTarget({
-        candidateOrder: ["a", "b", "c"],
-        activeThreadId: null,
-        anchor: null,
-        direction: -1,
-      }),
-    ).toEqual({ targetThreadId: "c", anchor: { order: ["a", "b", "c"], index: 2 } });
+  describe("jumps to the most-recent or oldest chat from the home view (no active chat)", () => {
+    it("direction 1 (most recent)", () => {
+      expect(
+        computeRecentCycleTarget({
+          candidateOrder: ["a", "b", "c"],
+          activeThreadId: null,
+          anchor: null,
+          direction: 1,
+        }),
+      ).toEqual({ targetThreadId: "a", anchor: { order: ["a", "b", "c"], index: 0 } });
+    });
+
+    it("direction -1 (oldest)", () => {
+      expect(
+        computeRecentCycleTarget({
+          candidateOrder: ["a", "b", "c"],
+          activeThreadId: null,
+          anchor: null,
+          direction: -1,
+        }),
+      ).toEqual({ targetThreadId: "c", anchor: { order: ["a", "b", "c"], index: 2 } });
+    });
   });
 
   it("stays on the only candidate", () => {

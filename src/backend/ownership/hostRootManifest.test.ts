@@ -175,6 +175,22 @@ describe("owned host-root activation boundary", () => {
     expect(existsSync(lease.paths.dataRoot)).toBe(false);
   });
 
+  it("refuses a manifest rewrite after its owner generation is released", () => {
+    const lease = owner();
+    const manifest = prepareOwnedHostRoot(lease);
+    const path = join(lease.paths.dataRoot, HOST_ROOT_MANIFEST_FILE);
+    const original = readFileSync(path);
+    const changed: HostRootManifest = {
+      ...manifest,
+      createdAt: new Date(Date.parse(manifest.createdAt) + 1_000).toISOString(),
+    };
+    lease.release();
+    expect(() => writeHostRootManifest(lease, changed)).toThrow(
+      "The Poracode owner generation is no longer active.",
+    );
+    expect(readFileSync(path)).toEqual(original);
+  });
+
   describe("activated offline-backup manifest form (Gate 2.5 S5.1)", () => {
     const activatedSource = () => ({
       kind: "offline-backup" as const,

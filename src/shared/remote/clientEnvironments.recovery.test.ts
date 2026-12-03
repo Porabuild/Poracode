@@ -235,7 +235,11 @@ describe("RemoteEnvironmentClient parent recovery (R1)", () => {
     const error = await harness.client.listEnvironments().catch((cause: unknown) => cause);
     // The inherited child refresh ran and was rejected, but without a marker
     // the authority stays unknown: the ORIGINAL rejection surfaces unclaimed.
-    expect(error).toMatchObject({ status: 401, code: "invalid_access_token" });
+    expect(error).toMatchObject({
+      status: 401,
+      code: "invalid_access_token",
+      requestMayHaveCommitted: false,
+    });
     expect(isRemoteEnvironmentNeedsRepairError(error)).toBe(false);
     expect(harness.authority.calls.ensureLive).toBe(0);
     expect(harness.requests).toHaveLength(2);
@@ -252,7 +256,11 @@ describe("RemoteEnvironmentClient parent recovery (R1)", () => {
     ]);
 
     const error = await harness.client.listEnvironments().catch((cause: unknown) => cause);
-    expect(error).toMatchObject({ status: 401, code: "missing_environment_authorization" });
+    expect(error).toMatchObject({
+      status: 401,
+      code: "missing_environment_authorization",
+      requestMayHaveCommitted: false,
+    });
     expect(harness.authority.calls.ensureLive).toBe(1);
     // The replay itself may still attempt one inherited child refresh (its 401
     // is a parent marker again, so that nested attempt dies pre-dial too), but
@@ -274,7 +282,11 @@ describe("RemoteEnvironmentClient parent recovery (R1)", () => {
           }),
       ]);
       const error = await harness.client.listEnvironments().catch((cause: unknown) => cause);
-      expect(error).toMatchObject({ status: 401, code: "invalid_access_token" });
+      expect(error).toMatchObject({
+        status: 401,
+        code: "invalid_access_token",
+        requestMayHaveCommitted: false,
+      });
       expect(isRemoteEnvironmentNeedsRepairError(error)).toBe(false);
       expect(harness.authority.calls.ensureLive).toBe(0);
     }
@@ -285,12 +297,20 @@ describe("RemoteEnvironmentClient parent recovery (R1)", () => {
     const forbiddenError = await forbidden.client
       .listEnvironments()
       .catch((cause: unknown) => cause);
-    expect(forbiddenError).toMatchObject({ status: 403, code: "missing_scope" });
+    expect(forbiddenError).toMatchObject({
+      status: 403,
+      code: "missing_scope",
+      requestMayHaveCommitted: false,
+    });
     expect(forbidden.authority.calls.ensureLive).toBe(0);
 
     const failing = build([() => parentMarker(500, "internal_error")]);
     const failingError = await failing.client.listEnvironments().catch((cause: unknown) => cause);
-    expect(failingError).toMatchObject({ status: 500, code: "internal_error" });
+    expect(failingError).toMatchObject({
+      status: 500,
+      code: "internal_error",
+      requestMayHaveCommitted: false,
+    });
     expect(failing.authority.calls.ensureLive).toBe(0);
   });
 
@@ -299,7 +319,10 @@ describe("RemoteEnvironmentClient parent recovery (R1)", () => {
     const harness = build([() => jsonResponse({ environments: [] })], { authority });
 
     const error = await harness.client.listEnvironments().catch((cause: unknown) => cause);
-    expect(error).toMatchObject({ code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR });
+    expect(error).toMatchObject({
+      code: REMOTE_ENVIRONMENT_PARENT_NEEDS_REPAIR,
+      requestMayHaveCommitted: false,
+    });
     expect(harness.requests).toHaveLength(0);
     expect(authority.calls.ensureLive).toBe(0);
   });
@@ -442,7 +465,11 @@ describe("RemoteEnvironmentClient child management pass-through (R4)", () => {
     const error = await harness.client
       .createEnvironment({ label: "Build box", target: "user@example-host" })
       .catch((cause: unknown) => cause);
-    expect(error).toMatchObject({ status: 403, code: "missing_scope" });
+    expect(error).toMatchObject({
+      status: 403,
+      code: "missing_scope",
+      requestMayHaveCommitted: false,
+    });
     expect(harness.requests).toHaveLength(1);
     expect(harness.authority.calls.ensureLive).toBe(0);
   });

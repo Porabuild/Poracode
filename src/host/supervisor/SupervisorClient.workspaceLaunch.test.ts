@@ -186,8 +186,27 @@ describe("SupervisorClient committed workspace launches", () => {
       transition[field] = null;
       release();
       await close;
-      await expect(run).resolves.toBeInstanceOf(WorkspaceLaunchUnavailableError);
-      expect(f.requests().filter((request) => request.payload.action === "launch")).toHaveLength(0);
+      const outcome = await run;
+      if (!(outcome instanceof WorkspaceLaunchUnavailableError)) throw outcome;
+      expect({
+        name: outcome.name,
+        message: outcome.message,
+        cause:
+          outcome.cause instanceof Error
+            ? { name: outcome.cause.name, message: outcome.cause.message }
+            : outcome.cause,
+      }).toEqual({
+        name: "WorkspaceLaunchUnavailableError",
+        message:
+          "This thread cannot open with its approved folders. Update the host or review the folder permissions, then try again.",
+        cause: {
+          name: "Error",
+          message: "Workspace launch was cancelled before support negotiation.",
+        },
+      });
+      expect(f.requests().map(({ type, payload }) => ({ type, payload }))).toEqual([
+        { type: control, payload: { threadId: "thread" } },
+      ]);
     },
   );
   it.each(["restartPromise", "stopPromise"] as const)(

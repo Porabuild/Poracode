@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { grokIntentFor } from "./intentMap";
 import {
   GLOBAL_HOOK_DIR_NAME,
@@ -12,6 +13,31 @@ import {
   isGrokPluginInstalled,
   renderGrokHookConfig,
 } from "./install";
+
+const testTempDirs = new Set<string>();
+
+function makeTestDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  testTempDirs.add(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  const dirs = [...testTempDirs];
+  testTempDirs.clear();
+  const results = await Promise.allSettled(
+    dirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })),
+  );
+  const failures = results.filter(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures.map((failure) => failure.reason),
+      `Failed to remove ${failures.length} grok plugin test temp dir(s)`,
+    );
+  }
+});
 
 describe("grokIntentFor", () => {
   it("maps Grok's registered lifecycle events to Poracode intents", () => {
@@ -76,8 +102,8 @@ describe("renderGrokHookConfig", () => {
 
 describe("installGrokPlugin (native, global hook write)", () => {
   function makeNativeCtx() {
-    const baseDir = mkdtempSync(join(tmpdir(), "poracode-grok-stage-"));
-    const grokDir = mkdtempSync(join(tmpdir(), "poracode-grok-home-"));
+    const baseDir = makeTestDir("poracode-grok-stage-");
+    const grokDir = makeTestDir("poracode-grok-home-");
     const envKind = process.platform === "win32" ? ("windows" as const) : ("posix" as const);
     return { baseDir, grokDir, ctx: { envKind, baseDir } };
   }
@@ -137,7 +163,7 @@ describe("installGrokPlugin (native, global hook write)", () => {
 
   it("does not touch any project-level paths", async () => {
     const { grokDir, ctx } = makeNativeCtx();
-    const projectDir = mkdtempSync(join(tmpdir(), "poracode-grok-proj-"));
+    const projectDir = makeTestDir("poracode-grok-proj-");
     mkdirSync(join(projectDir, ".grok"), { recursive: true });
 
     const result = await installGrokPlugin(ctx, { globalGrokDirOverride: grokDir });
@@ -149,7 +175,7 @@ describe("installGrokPlugin (native, global hook write)", () => {
 
 describe("getGrokPluginPaths", () => {
   it("returns staging dir under provided baseDir for native ctx", () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "poracode-grok-paths-"));
+    const baseDir = makeTestDir("poracode-grok-paths-");
     const paths = getGrokPluginPaths({ envKind: "posix", baseDir });
     expect(paths.pluginDir).toBe(join(baseDir, "agent-plugins", "grok"));
   });
@@ -162,7 +188,7 @@ describe("isGrokPluginInstalled", () => {
     runtime?: boolean;
     wrapper?: boolean;
   }) {
-    const baseDir = mkdtempSync(join(tmpdir(), "poracode-grok-verify-"));
+    const baseDir = makeTestDir("poracode-grok-verify-");
     const pluginDir = join(baseDir, "agent-plugins", "grok");
     mkdirSync(pluginDir, { recursive: true });
     if (parts.manifest) {

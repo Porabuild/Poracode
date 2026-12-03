@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { resolveThreadTranscriptMarkdownFormatter } from "./threadTranscriptMarkdown";
 
@@ -7,12 +9,17 @@ describe("resolveThreadTranscriptMarkdownFormatter", () => {
     expect(resolveThreadTranscriptMarkdownFormatter("antigravity")).toBeInstanceOf(Function);
   });
 
-  it("leaves providers that declare no rewrite untouched", () => {
-    // Chat markdown must stay verbatim for every provider that did not opt in,
-    // so prose can quote another agent's payload format without being rewritten.
-    for (const kind of ["claude", "gemini", "cursor"]) {
+  describe("leaves providers that declare no rewrite untouched", () => {
+    it.each([
+      { name: "Claude", input: "claude" },
+      { name: "Gemini", input: "gemini" },
+      { name: "Cursor", input: "cursor" },
+    ])("$name", ({ input }) => {
+      // Chat markdown must stay verbatim for every provider that did not opt in,
+      // so prose can quote another agent's payload format without being rewritten.
+      const kind = input;
       expect(resolveThreadTranscriptMarkdownFormatter(kind)).toBeUndefined();
-    }
+    });
   });
 
   it("resolves through the base kind for sub-branded providers", () => {

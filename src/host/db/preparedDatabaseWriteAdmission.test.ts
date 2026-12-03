@@ -8,8 +8,12 @@ import {
   symlinkSync,
 } from "node:fs";
 import { resolve, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv } from "./runtimeItems.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import {
@@ -23,8 +27,13 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 let root: string;
+let template: ClosedDatabaseTemplate;
 const handles: ReturnType<typeof initDatabase>[] = [];
 const priorNativeBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+beforeAll(() => {
+  template = createClosedDatabaseTemplate(nativeBindingEnv);
+  return () => template.cleanup();
+});
 beforeEach(() => {
   mkdirSync("tmp", { recursive: true });
   root = resolve(mkdtempSync(join("tmp", "prepared-write-")));
@@ -40,7 +49,7 @@ afterEach(() => {
 });
 
 function prepared() {
-  const path = join(root, "state.sqlite");
+  const path = template.copyInto(root);
   const database = initDatabase(path);
   handles.push(database);
   return {
@@ -48,6 +57,15 @@ function prepared() {
     path,
     assertWrite: capturePreparedDatabaseWriteAdmission(database, root, path),
   };
+}
+
+function captureError(call: () => void): unknown {
+  try {
+    call();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
 }
 
 describe("live prepared database write admission", () => {
@@ -60,6 +78,18 @@ describe("live prepared database write admission", () => {
       .prepare("UPDATE app_state SET value = ? WHERE key = 'schema_version'")
       .run(String(LATEST_SCHEMA_VERSION));
     expect(() => assertWrite(root)).not.toThrow();
+  });
+
+  it("refuses to capture admission for a connection that is no longer active", () => {
+    const stale = initDatabase(join(root, "state.sqlite"));
+    handles.push(stale);
+    const live = initDatabase(join(root, "other.sqlite"));
+    handles.push(live);
+    const failure = captureError(() =>
+      capturePreparedDatabaseWriteAdmission(stale, root, join(root, "state.sqlite")),
+    );
+    expect(failure).toBeInstanceOf(PreparedDatabaseUnavailableError);
+    expect((failure as PreparedDatabaseUnavailableError).reason).toBe("connection");
   });
 
   it.each(["", "058", "58.0", " 58 ", "invalid", String(LATEST_SCHEMA_VERSION + 1)])(
@@ -164,5 +194,24 @@ describe("live prepared database write admission", () => {
       if (process.platform !== "win32") rmSync(root, { force: true });
       rmSync(displaced, { recursive: true, force: true });
     }
+  });
+
+  it("refuses a symlink substituted for the prepared file even when it points to the original", () => {
+    const { path, assertWrite } = prepared();
+    const displaced = `${path}.original`;
+    if (process.platform === "win32") {
+      // Windows locks open SQLite files and cannot create file symlinks
+      // portably; supply a symlink identity at the stat boundary instead.
+      const rootStat = lstatSync(root);
+      const linkStat = lstatSync(path);
+      linkStat.isSymbolicLink = () => true;
+      vi.mocked(lstatSync).mockReturnValueOnce(rootStat).mockReturnValueOnce(linkStat);
+    } else {
+      renameSync(path, displaced);
+      symlinkSync(displaced, path, "file");
+    }
+    const failure = captureError(() => assertWrite(root));
+    expect(failure).toBeInstanceOf(PreparedDatabaseUnavailableError);
+    expect((failure as PreparedDatabaseUnavailableError).reason).toBe("file");
   });
 });

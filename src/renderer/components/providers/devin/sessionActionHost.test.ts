@@ -40,14 +40,18 @@ describe("isSessionActionSeamUnsupported", () => {
     ).toBe(false);
   });
 
-  it("keeps auth and server failures visible even if they carry the old-host code", () => {
-    for (const status of [401, 500]) {
+  describe("keeps auth and server failures visible even if they carry the old-host code", () => {
+    it.each([
+      { name: "HTTP 401", input: 401 },
+      { name: "HTTP 500", input: 500 },
+    ])("$name", ({ input }) => {
+      const status = input;
       expect(
         isSessionActionSeamUnsupported(
           new RemoteClientError("Request failed", status, "git_procedure_not_allowed"),
         ),
       ).toBe(false);
-    }
+    });
   });
 
   it("never classifies ordinary failures as unsupported", () => {

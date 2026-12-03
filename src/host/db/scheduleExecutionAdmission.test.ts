@@ -3,9 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { ZodError } from "zod";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ScheduledTask } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   ScheduleExecutionAdmissionError,
   dbAdmitScheduleExecution,
@@ -99,12 +103,19 @@ function refusalError(run: () => void): ScheduleExecutionAdmissionError {
 describe.skipIf(!sqliteAvailable)("dbAdmitScheduleExecution (real sqlite)", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "lc-schedule-admission-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
   });
 
   afterEach(() => {
@@ -256,12 +267,19 @@ describe.skipIf(!sqliteAvailable)("dbAdmitScheduleExecution (real sqlite)", () =
 describe.skipIf(!sqliteAvailable)("dbPatchScheduleRuntime (real sqlite)", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "lc-schedule-patch-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertSchedule(task());
     // Simulate pre-guard raw bytes: the full save refuses to replace them.
     setRawConfig({ ...task().config, selectionBinding: { ...binding, version: 2 } });

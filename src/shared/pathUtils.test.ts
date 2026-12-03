@@ -18,18 +18,27 @@ describe("normalizeWindowsDrivePath", () => {
 });
 
 describe("isSameFolderPath", () => {
-  it("ignores a trailing separator and the separator style", () => {
+  it("ignores a trailing separator and separator style on F:/repo", () => {
     expect(isSameFolderPath("F:\\repo", "F:/repo/", false)).toBe(true);
+  });
+
+  it("ignores a trailing separator on /home/u/repo", () => {
     expect(isSameFolderPath("/home/u/repo/", "/home/u/repo", false)).toBe(true);
   });
 
-  it("folds case only when the caller asks for it", () => {
+  it("folds case when caseInsensitive is true", () => {
     expect(isSameFolderPath("F:\\Repo", "f:\\repo", true)).toBe(true);
+  });
+
+  it("keeps case distinct when caseInsensitive is false", () => {
     expect(isSameFolderPath("/home/u/Repo", "/home/u/repo", false)).toBe(false);
   });
 
-  it("never matches a missing path", () => {
+  it("never matches an undefined left path", () => {
     expect(isSameFolderPath(undefined, "F:\\repo", true)).toBe(false);
+  });
+
+  it("never matches an undefined right path", () => {
     expect(isSameFolderPath("F:\\repo", undefined, true)).toBe(false);
   });
 

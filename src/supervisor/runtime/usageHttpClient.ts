@@ -41,7 +41,7 @@ function headersToRecord(headers: Headers): Record<string, string> {
   return record;
 }
 
-export function createNodeHttpClient(): HttpClient {
+export function createNodeHttpClient(fetchOverride?: typeof fetch): HttpClient {
   return {
     async request(req: HttpRequest): Promise<HttpResponse> {
       const controller = new AbortController();
@@ -60,7 +60,7 @@ export function createNodeHttpClient(): HttpClient {
         };
         let res: Response;
         try {
-          res = await fetch(req.url, init);
+          res = await (fetchOverride ?? fetch)(req.url, init);
         } catch (error) {
           // A brief startup connection failure should not become a cached error
           // for the whole refresh interval. Replay only reads, once, within the
@@ -72,7 +72,7 @@ export function createNodeHttpClient(): HttpClient {
           )
             throw error;
           await delay(NETWORK_RETRY_DELAY_MS, undefined, { signal: controller.signal });
-          res = await fetch(req.url, init);
+          res = await (fetchOverride ?? fetch)(req.url, init);
         }
         const bodyBytes = new Uint8Array(await res.arrayBuffer());
         const body = Buffer.from(bodyBytes).toString("utf8");

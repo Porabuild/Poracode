@@ -1,8 +1,9 @@
+import { runInNewContext } from "node:vm";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
   load: vi.fn<() => Promise<void>>(),
-  execute: vi.fn<() => Promise<void>>(),
+  execute: vi.fn<(script: string) => Promise<void>>(),
   destroyed: false,
   urls: [] as string[],
   options: [] as Array<{ title?: string }>,
@@ -49,10 +50,19 @@ describe("promotion progress lifecycle", () => {
       }),
     );
     const progress = openDesktopPromotionProgress(PROMOTION_PROGRESS_THRESHOLD_BYTES)!;
-    progress.update(100, PROMOTION_PROGRESS_THRESHOLD_BYTES);
+    progress.update(17 * 1024 * 1024, PROMOTION_PROGRESS_THRESHOLD_BYTES);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(state.execute).not.toHaveBeenCalled();
     loaded();
     await vi.waitFor(() => expect(state.execute).toHaveBeenCalledOnce());
+    const bar = { value: 0 };
+    const status = { textContent: "" };
+    const elements = { bar, status };
+    runInNewContext(state.execute.mock.calls[0]![0], {
+      document: { getElementById: (id: keyof typeof elements) => elements[id] },
+    });
+    expect(bar.value).toBe(17 * 1024 * 1024);
+    expect(status.textContent).toBe("17.0 MiB / 64.0 MiB");
   });
 
   it("drops pending updates after the copy closes the window", async () => {

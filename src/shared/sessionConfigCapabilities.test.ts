@@ -70,18 +70,18 @@ describe("current-session composer capabilities", () => {
   it("keeps legacy controls when an empty inventory has no model identity", () => {
     expect(capabilitiesForSessionConfig(base, [])).toBe(base);
   });
-  it.each([undefined, []])(
-    "clears only the identified native model's missing or empty ladder",
-    (values) => {
-      const options = inventory().filter((option) => option.role !== "effort");
-      if (values !== undefined)
-        options.push({ id: "effort", type: "select", role: "effort", values, groups: [] });
-      const projected = capabilitiesForSessionConfig(base, options);
-      expect(projected.modelEfforts?.a).toEqual([]);
-      expect(projected.modelEfforts?.b).toEqual(base.modelEfforts?.b);
-      expect(projected.modelDefaultEfforts?.a).toBeUndefined();
-    },
-  );
+  it.each([
+    { name: "absent effort option: ladder cleared", values: undefined },
+    { name: "empty effort option: ladder cleared", values: [] },
+  ])("$name", ({ values }) => {
+    const options = inventory().filter((option) => option.role !== "effort");
+    if (values !== undefined)
+      options.push({ id: "effort", type: "select", role: "effort", values, groups: [] });
+    const projected = capabilitiesForSessionConfig(base, options);
+    expect(projected.modelEfforts?.a).toEqual([]);
+    expect(projected.modelEfforts?.b).toEqual(base.modelEfforts?.b);
+    expect(projected.modelDefaultEfforts?.a).toBeUndefined();
+  });
   it("scopes context choices and select-backed toggles to the native model", () => {
     const capabilities = {
       ...base,
@@ -155,9 +155,14 @@ describe("current-session composer capabilities", () => {
     };
     const withFamily: AgentCapability = { ...base, modelFamilies: [pairRelation] };
 
-    it("keeps the declared relation when no live inventory replaces models", () => {
-      expect(capabilitiesForSessionConfig(withFamily, [])).toBe(withFamily);
-      expect(capabilitiesForSessionConfig(withFamily, undefined)).toBe(withFamily);
+    describe("capabilitiesForSessionConfig", () => {
+      it("withFamily, []", () => {
+        expect(capabilitiesForSessionConfig(withFamily, [])).toBe(withFamily);
+      });
+
+      it("withFamily, undefined", () => {
+        expect(capabilitiesForSessionConfig(withFamily, undefined)).toBe(withFamily);
+      });
     });
 
     it("intersects members with the live accepted inventory", () => {

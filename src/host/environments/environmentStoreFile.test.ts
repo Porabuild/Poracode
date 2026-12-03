@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -81,6 +81,18 @@ describe("environmentStoreFile", () => {
     }
   });
 
+  it("returns the exact text of a readable store file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "environment-store-file-"));
+    try {
+      const path = join(dir, "environments.json");
+      const content = fileText([recordFixture()]);
+      writeFileSync(path, content);
+      expect(await readEnvironmentStoreFileText(path)).toBe(content);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("bounds the read and preserves an oversized file with a typed limit error", async () => {
     const dir = mkdtempSync(join(tmpdir(), "environment-store-file-"));
     try {
@@ -88,12 +100,13 @@ describe("environmentStoreFile", () => {
       const oversized = `${JSON.stringify({ formatVersion: 1, environments: [] })}${" ".repeat(
         ENVIRONMENT_STORE_MAX_FILE_BYTES,
       )}`;
+      expect(oversized.length).toBeGreaterThan(ENVIRONMENT_STORE_MAX_FILE_BYTES);
       writeFileSync(path, oversized);
       const error = await readEnvironmentStoreFileText(path).catch((caught: unknown) => caught);
       expect(error).toBeInstanceOf(EnvironmentStoreLimitError);
       expect((error as EnvironmentStoreLimitError).reason).toBe("file-bytes");
       expect((error as EnvironmentStoreLimitError).limit).toBe(ENVIRONMENT_STORE_MAX_FILE_BYTES);
-      expect(oversized.length).toBeGreaterThan(ENVIRONMENT_STORE_MAX_FILE_BYTES);
+      expect(readFileSync(path, "utf8")).toBe(oversized);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -148,6 +161,12 @@ describe("environmentStoreFile", () => {
     });
     expect(
       refusal(fileText([{ ...recordFixture(), identityFile: "/home/me/.ssh/id" }])),
+    ).toMatchObject({ reason: "corrupt" });
+  });
+
+  it("refuses unknown fields at the file envelope so a rewrite cannot drop them", () => {
+    expect(
+      refusal(JSON.stringify({ formatVersion: 1, environments: [], migratedFrom: "v0" })),
     ).toMatchObject({ reason: "corrupt" });
   });
 

@@ -1,4 +1,4 @@
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ThreadRuntimeRequestPanel } from "./ThreadRuntimeRequestPanel";
@@ -48,9 +48,9 @@ function renderStandaloneUserInputForm() {
   }
   return {
     ...render(
-      <AppProvider>
+      <I18nTestWrapper>
         <Form />
-      </AppProvider>,
+      </I18nTestWrapper>,
     ),
     onSubmit,
   };
@@ -84,7 +84,7 @@ describe("runtime question actions", () => {
   it("gates the shared footer and submits a selected answer through the request contract", () => {
     const onResolve = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const { getByRole, getByPlaceholderText } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ThreadRuntimeRequestPanel
           threadId="question-thread"
           request={{
@@ -99,7 +99,7 @@ describe("runtime question actions", () => {
           }}
           onResolve={onResolve}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     expect(screen.getByText("Color")).toBeDefined();
     expect(screen.queryByRole("tablist")).toBeNull();
@@ -122,7 +122,7 @@ describe("runtime question actions", () => {
   it("submits all answers early from another step while keeping Continue available", () => {
     const onResolve = vi.fn<() => Promise<void>>().mockReturnValue(new Promise<void>(() => {}));
     render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ThreadRuntimeRequestPanel
           threadId="question-thread"
           request={{
@@ -137,7 +137,7 @@ describe("runtime question actions", () => {
           }}
           onResolve={onResolve}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
     fireEvent.click(screen.getByRole("option", { name: /Blue/ }));
@@ -163,7 +163,7 @@ describe("runtime question actions", () => {
   it("titles the form with the active question and dismisses with one Decline", () => {
     const onResolve = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const { getByRole, getByText, queryByRole, queryByText } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ThreadRuntimeRequestPanel
           threadId="question-thread"
           request={{
@@ -175,7 +175,7 @@ describe("runtime question actions", () => {
           }}
           onResolve={onResolve}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     expect(getByText(details.questions[0]!.question)).toBeDefined();
     expect(queryByText("Questions")).toBeNull();
@@ -207,9 +207,9 @@ describe("UserInputForm submission guard", () => {
       );
     }
     const { container, getByRole } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <Form />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     const form = container.querySelector("form")!;
     fireEvent.submit(form);
@@ -280,9 +280,9 @@ describe("UserInputForm step keyboard navigation", () => {
     }
     return {
       ...render(
-        <AppProvider>
+        <I18nTestWrapper>
           <Form />
-        </AppProvider>,
+        </I18nTestWrapper>,
       ),
       onSubmit,
     };

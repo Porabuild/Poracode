@@ -143,7 +143,7 @@ describe("CLI complete session export", () => {
     expect(await readdir(dir)).toEqual([]);
   });
 
-  it.each(["checksum", "offset", "identity", "base64"])(
+  it.each(["checksum", "offset", "offset-echo", "identity", "base64"])(
     "rejects a corrupt %s, cancels through the pinned connection and leaves no partial destination",
     async (kind) => {
       const dir = await directory(),
@@ -155,6 +155,7 @@ describe("CLI complete session export", () => {
         if (command.action !== "sessions-export-read") return result;
         if (kind === "checksum" && result.finished) result.sha256 = "00".repeat(32);
         if (kind === "offset") result.nextOffset = 7;
+        if (kind === "offset-echo") result.offset = 7;
         if (kind === "identity") result.threadId = "other";
         if (kind === "base64") result.data = "!!!!";
         return result;
@@ -178,6 +179,27 @@ describe("CLI complete session export", () => {
     ).rejects.toThrow("Unsupported");
     expect(await readdir(dir)).toEqual([]);
     expect(f.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a start response for a different session before any file or cancellation", async () => {
+    const dir = await directory(),
+      f = fixture(),
+      original = f.request.getMockImplementation()!;
+    f.request.mockImplementation(async (command, signal) => {
+      const result = (await original(command, signal)) as Record<string, unknown>;
+      if (command.action === "sessions-export-start") result.threadId = "other";
+      return result;
+    });
+    await expect(
+      runSessionExportCli(
+        { threadId: "thread", output: join(dir, "absent.json") },
+        f.connect,
+        f.stdout,
+      ),
+    ).rejects.toThrow("different session");
+    expect(f.request.mock.calls.map(([c]) => c.action)).toEqual(["sessions-export-start"]);
+    expect(await readdir(dir)).toEqual([]);
+    expect(f.chunks).toEqual([]);
   });
 
   it("preserves the original failure and cause when owner cancellation cannot be confirmed", async () => {

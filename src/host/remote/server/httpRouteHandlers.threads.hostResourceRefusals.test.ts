@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -14,6 +14,10 @@ import {
 import { closeDatabase, initDatabase } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
@@ -85,6 +89,13 @@ function receiptCount(): number {
   ).count;
 }
 
+let template: ClosedDatabaseTemplate | undefined;
+
+afterAll(() => {
+  template?.cleanup();
+  template = undefined;
+});
+
 describe.skipIf(!sqliteAvailable)("thread route host-resource-admission refusals", () => {
   let dir: string;
   let info: RemoteAccessServerInfo;
@@ -95,7 +106,8 @@ describe.skipIf(!sqliteAvailable)("thread route host-resource-admission refusals
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-host-admission-http-"));
-    initDatabase(join(dir, "state.sqlite"));
+    template ??= createClosedDatabaseTemplate(nativeBindingEnv);
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",

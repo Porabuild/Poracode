@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createRuntimePayloadProjectionSource,
   createToolPresentationAdapterSource,
@@ -16,6 +16,10 @@ import * as asyncReads from "./asyncReads";
 import { elisionNotice } from "@/shared/runtimeStreamRetentionPolicy";
 import { messageReplyFormText } from "@/shared/messageReplyForm";
 import { closeDatabase, getSqlite, initDatabase, initReadOnlyDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
   dbApplyThreadRuntimeEvents,
@@ -48,10 +52,15 @@ import { ensureConversationSearchGeneration } from "./conversationSearchSchema";
 
 describe.skipIf(!sqliteAvailable)("saved conversation search", () => {
   let directory: string;
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-search-"));
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(template.copyInto(directory));
     dbUpsertProject(
       {
         id: "project-1",

@@ -18,8 +18,51 @@ describe("extractLeadingPath", () => {
     expect(extractLeadingPath("README.md")).toBe("README.md");
   });
 
-  it("rejects prose and glob scopes", () => {
+  it("rejects a glob scope", () => {
     expect(extractLeadingPath("'attachment' in src/renderer/**")).toBeUndefined();
+  });
+
+  it("rejects prose", () => {
     expect(extractLeadingPath("Searching the web for attachment")).toBeUndefined();
+  });
+
+  it("an absent null value", () => {
+    expect(extractLeadingPath(null)).toBeUndefined();
+  });
+
+  it("an absent undefined value", () => {
+    expect(extractLeadingPath(undefined)).toBeUndefined();
+  });
+
+  it("an empty string", () => {
+    expect(extractLeadingPath("")).toBeUndefined();
+  });
+
+  it("a blank whitespace-only string", () => {
+    expect(extractLeadingPath("   ")).toBeUndefined();
+  });
+
+  it("extracts a relative path from a title using the fat-arrow separator", () => {
+    expect(extractLeadingPath("src/utils/format.ts => rename symbol")).toBe("src/utils/format.ts");
+  });
+
+  it("extracts a relative path from a title using the thin-arrow separator", () => {
+    expect(extractLeadingPath("src/utils/format.ts -> rename symbol")).toBe("src/utils/format.ts");
+  });
+
+  it("trims a single path surrounded by whitespace", () => {
+    expect(extractLeadingPath("  README.md  ")).toBe("README.md");
+  });
+
+  it("rejects a directory path ending in a separator", () => {
+    expect(extractLeadingPath("src/renderer/")).toBeUndefined();
+  });
+
+  it("rejects a directory path ending in a backslash separator", () => {
+    expect(extractLeadingPath("C:\\repo\\src\\")).toBeUndefined();
+  });
+
+  it("rejects a path containing a reserved character", () => {
+    expect(extractLeadingPath("src/file?.ts")).toBeUndefined();
   });
 });

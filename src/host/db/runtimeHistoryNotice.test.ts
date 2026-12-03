@@ -2,10 +2,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRuntimeHistoryNoticeToken } from "@/shared/runtimeHistoryNotice";
 import type { RuntimeHistoryGapAcknowledgeResult } from "@/shared/runtimeHistoryNotice";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { dbReplaceThreadRuntimeSnapshot } from "./runtimeItems";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
@@ -111,10 +115,17 @@ describe.skipIf(!sqliteAvailable)("runtime history notice store (real SQLite)", 
   let dbPath: string;
   const coordinators: RuntimeDurableGapCoordinator[] = [];
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-history-notice-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
     initDatabase(dbPath);
     dbUpsertProject(
       {
@@ -169,7 +180,7 @@ describe.skipIf(!sqliteAvailable)("runtime history notice store (real SQLite)", 
     expect(changes()).toBe(before);
 
     const parsedA = parseRuntimeHistoryNoticeToken(descriptorA?.token);
-    expect(parsedA).toMatchObject({ kind: "exact" });
+    expect(parsedA).toEqual({ kind: "exact", episodeId: gapRow(A)?.episode_id });
     expect(descriptorA).toMatchObject({
       threadId: A,
       source: "exact",
@@ -177,7 +188,6 @@ describe.skipIf(!sqliteAvailable)("runtime history notice store (real SQLite)", 
       refusedEvents: 3,
       refusedBytes: 30,
     });
-    expect((parsedA as { episodeId: string }).episodeId).toBe(gapRow(A)?.episode_id);
 
     // A second boot retains exact loss evidence but does not warn for a restart.
     const second = stack();
@@ -197,7 +207,13 @@ describe.skipIf(!sqliteAvailable)("runtime history notice store (real SQLite)", 
       .run(A);
     expect(() => coordinator.getGapDescriptor(A)).toThrow(RuntimePersistenceGapIdentityError);
     // Admission still refuses the thread: corrupt identity is never clean.
-    expect(coordinator.resolve(A)).toMatchObject({ kind: "exact" });
+    expect(coordinator.resolve(A)).toMatchObject({
+      kind: "exact",
+      reason: "age",
+      refusedEvents: 1,
+      refusedBytes: 10,
+      unknownReason: false,
+    });
   });
 
   it("applied ack clears only the matching gap and foreign touches, keeps the current touch and committed bytes", async () => {
@@ -469,7 +485,10 @@ describe.skipIf(!sqliteAvailable)("runtime history notice store (real SQLite)", 
     expect(() => unbound.acknowledgeThreadGap(A, "gap2:s1", { events: 0, bytes: 0 })).toThrow(
       RuntimePersistenceDurableStateUnavailableError,
     );
-    expect(unbound.lookupNotice(A)).toMatchObject({ kind: "error" });
+    expect(unbound.lookupNotice(A)).toEqual({
+      kind: "error",
+      error: expect.any(RuntimePersistenceDurableStateUnavailableError),
+    });
 
     const unarmed = new RuntimeDurableGapCoordinator({
       onStorageFailure: vi.fn<(error: unknown) => void>(),

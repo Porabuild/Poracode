@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { requestsFromRuntimeItems } from "./runtimeRequests";
