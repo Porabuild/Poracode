@@ -45,6 +45,7 @@ import { setHostHistoryResumer } from "./remote/reducers/hostHistoryRecovery";
 import { pendingRemoteThreadOpen } from "./remoteServers/pendingRemoteThreadOpens";
 import { entityHost, type EntityHost } from "./entityHost";
 import { beginHostHistoryPreview } from "./hostHistoryPreview";
+import { withHostThreadRemovalGuard } from "./hostThreadRowRemoval";
 import { isRuntimeHistoryReadHeld } from "./runtimeHistoryReadBarrier";
 import { useAppStore } from "./appStore";
 import { getThreadMap } from "./useThread";
@@ -195,9 +196,19 @@ setHostHistoryCacheRefresher((threadId) => {
  * re-reads on the new one. An empty pane holds live deltas until the
  * baseline lands; no cached rows are painted first.
  */
-export async function readHostThreadHistory(
+export function readHostThreadHistory(
   entity: HostThreadEntity,
   options: HostThreadHistoryOptions = {},
+): Promise<HostThreadHistoryRead> {
+  return withHostThreadRemovalGuard(entity.id, (wasRemoved) =>
+    readHostThreadHistoryWhilePresent(entity, options, wasRemoved),
+  );
+}
+
+async function readHostThreadHistoryWhilePresent(
+  entity: HostThreadEntity,
+  options: HostThreadHistoryOptions,
+  wasRemoved: () => boolean,
 ): Promise<HostThreadHistoryRead> {
   const { signal } = options;
   let page = options.page;
@@ -235,7 +246,7 @@ export async function readHostThreadHistory(
     } catch (error) {
       resumeRead.cancel();
       preview.cancel();
-      if (signal?.aborted || !host.isCurrent()) return { kind: "stale" };
+      if (signal?.aborted || !host.isCurrent() || wasRemoved()) return { kind: "stale" };
       // The host's authoritative "no such thread": an unpersisted or removed
       // row has no transcript to lose.
       if (error instanceof RemoteClientError && error.status === 404)
@@ -249,7 +260,7 @@ export async function readHostThreadHistory(
         noteThreadHistoryRecoveryNeeded(viewThreadId, host.authority);
       return { kind: "failed", error };
     }
-    if (!host.isCurrent() || options.isCurrent?.() === false) {
+    if (!host.isCurrent() || options.isCurrent?.() === false || wasRemoved()) {
       resumeRead.cancel();
       preview.cancel();
       return { kind: "stale" };
@@ -285,7 +296,7 @@ export async function readHostThreadHistory(
       // truncation and must not append older rows to this baseline.
       else forgetBoundedHistoryThreadByViewId(viewThreadId);
       preview.retire();
-      if (signal?.aborted || (options.beforeInstall && !options.beforeInstall()))
+      if (signal?.aborted || options.beforeInstall?.() === false || wasRemoved())
         return { kind: "stale" };
       const projected = host.projectSnapshot(snapshot);
       const applied = applyThreadSnapshot(mergeBoundedTailTurns(projected, viewThreadId), {

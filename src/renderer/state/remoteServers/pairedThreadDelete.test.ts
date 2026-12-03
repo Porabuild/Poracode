@@ -5,7 +5,10 @@ import { __resetRemoteServersStoreForTest, useRemoteServersStore } from "../remo
 import { useAppStore } from "../appStore";
 import { deleteThread } from "@/renderer/actions/threadActions";
 import { remoteProjectId, remoteThreadId } from "../remoteProjection";
-import { noteBoundedCatalogMembershipEvent } from "./catalog/boundedCatalogController";
+import {
+  noteBoundedCatalogMembershipEvent,
+  removeConfirmedCatalogThreads,
+} from "./catalog/boundedCatalogController";
 
 /**
  * A paired delete paints the optimistic archive immediately, then the host
@@ -318,6 +321,45 @@ describe("paired thread delete", () => {
     expect(shown).toBe(false);
     // The membership pass confirmed it gone and dropped it from the copy too.
     expect(cached()).toBe(false);
+  });
+
+  it("discards a held inventory page that predates a confirmed deletion", async () => {
+    const host = makePairedHost([threadRow("removed")]);
+    const viewId = remoteThreadId("d1", "removed");
+    installServer(host.client);
+    await useRemoteServersStore.getState().refreshServer("d1");
+    await settle();
+    useAppStore.getState().openThread(viewId);
+
+    const list = host.client.boundedThreadListPage.bind(host.client);
+    const release = Promise.withResolvers<void>();
+    const started = vi.fn<() => void>();
+    host.client.boundedThreadListPage = async (options) => {
+      const page = await list(options);
+      if (options?.mode === "inventory") {
+        started();
+        await release.promise;
+      }
+      return page;
+    };
+    noteBoundedCatalogMembershipEvent("d1", "remote-threads-changed");
+    await settle(600);
+    expect(started).toHaveBeenCalledOnce();
+
+    host.dropRow("removed");
+    removeConfirmedCatalogThreads("d1", ["removed"]);
+    expect(useAppStore.getState().threads.some((row) => row.id === viewId)).toBe(false);
+    const reappeared = vi.fn<() => void>();
+    const unsubscribe = useAppStore.subscribe((state) => {
+      if (state.threads.some((row) => row.id === viewId)) reappeared();
+    });
+    try {
+      release.resolve();
+      await settle(700);
+      expect(reappeared).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it("shows a store-only removal again while the host still serves the thread", async () => {

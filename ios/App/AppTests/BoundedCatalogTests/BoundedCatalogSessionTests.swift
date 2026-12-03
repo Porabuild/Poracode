@@ -309,7 +309,8 @@ final class BoundedCatalogSessionTests: XCTestCase {
       harness.session.state.catalog.threadPass == nil
     }
 
-    // A host deletion of the pinned thread cannot converge while pinned.
+    let deletedRow = try XCTUnwrap(harness.session.snapshot?.threads.first { $0.id == outsidePage })
+    // A generic membership notification from an older host keeps a pinned row.
     fixture.deleteThread(outsidePage)
     harness.session.handleServerMessageForTests(
       .event(
@@ -326,20 +327,22 @@ final class BoundedCatalogSessionTests: XCTestCase {
       "pinned (open) rows are never deletion candidates"
     )
 
-    harness.session.detachRichChatSuite(restored)
-    // A membership event after the release re-runs the confirmation gate.
+    // A committed deletion removes the pinned row and fences older reads.
     harness.session.handleServerMessageForTests(
       .event(
         seq: 301,
         event: .object([
           "type": .string("remote-threads-changed"),
           "threadIds": .array([.string(outsidePage)]),
+          "deleted": .bool(true),
         ])
       )
     )
-    await harness.waitUntil("released pin converges", timeout: 10) {
+    await harness.waitUntil("confirmed deletion converges", timeout: 10) {
       harness.session.snapshot?.threads.contains { $0.id == outsidePage } == false
     }
+    XCTAssertFalse(BoundedCatalogStore(host: harness.session).installThreadRow(deletedRow, startedSeq: 300))
+    harness.session.detachRichChatSuite(restored)
     XCTAssertEqual(harness.session.snapshot?.threads.count, 299)
   }
 

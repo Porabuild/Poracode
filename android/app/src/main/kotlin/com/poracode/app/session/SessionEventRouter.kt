@@ -4,10 +4,12 @@ import com.poracode.app.model.PersistedRuntimeItem
 import com.poracode.app.model.RemoteGitSummary
 import com.poracode.app.model.RemoteJson
 import com.poracode.app.model.RemoteWebSocketServerMessage
+import com.poracode.app.model.array
 import com.poracode.app.model.asObjectOrNull
 import com.poracode.app.model.booleanOrNull
 import com.poracode.app.model.obj
 import com.poracode.app.model.string
+import com.poracode.app.model.stringOrNull
 import com.poracode.app.protocol.RuntimeEventReducer
 import com.poracode.app.protocol.ThreadHydrationCoordinator
 import com.poracode.app.protocol.ThreadRuntimeDomainState
@@ -161,8 +163,13 @@ class SessionEventRouter(
         // state/exit update the row in place so no full catalog refetch runs.
         when (type) {
             "remote-threads-changed" -> {
-                if (catalog != null) catalog.onMembershipChanged(threads = true)
-                else scheduleShellRefresh()
+                if (catalog != null) {
+                    if (objectMap["deleted"]?.booleanOrNull() == true) {
+                        val ids = objectMap.array("threadIds")?.mapNotNull { it.stringOrNull() }.orEmpty()
+                        catalog.removeConfirmedThreads(ids.toSet(), seq)
+                    }
+                    catalog.onMembershipChanged(threads = true)
+                } else scheduleShellRefresh()
                 return
             }
             "remote-projects-changed" -> {

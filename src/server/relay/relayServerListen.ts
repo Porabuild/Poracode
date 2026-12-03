@@ -11,12 +11,14 @@ import {
 } from "@/host/remote/portForward/forwardOrigin";
 import {
   DEFAULT_RELAY_MAX_BODY_BYTES,
+  isRelayThreadRemovalRequest,
   parseRelayVisitorPath,
   RELAY_ROUTING_COOKIE_NAME,
   relayWebSocketPayloadLimit,
   stripCookieCrumb,
   type RelayForwardContext,
 } from "@/shared/remote/relayProtocol";
+import { LONG_REMOTE_REQUEST_TIMEOUT_MS } from "@/shared/remote/clientTypes";
 import {
   DEFAULT_REQUEST_TIMEOUT_MS,
   RELAY_MAX_PENDING_PER_CLIENT,
@@ -223,6 +225,11 @@ async function handleRelayHttp(
     else delete headers.cookie;
   }
   const path = `${dispatchPath}${url.search}`;
+  const requestTimeoutMs =
+    rt.options.requestTimeoutMs ??
+    (!dispatch.forward && isRelayThreadRemovalRequest(req.method, path, body)
+      ? LONG_REMOTE_REQUEST_TIMEOUT_MS
+      : DEFAULT_REQUEST_TIMEOUT_MS);
   // P1-7: build and pre-measure the exact frame the host will receive. The
   // body is already bounded by maxBodyBytes, but base64 expansion, JSON
   // escaping, and headers can push the frame past the host's receive limit —
@@ -276,7 +283,7 @@ async function handleRelayHttp(
         if (abandon(new Error("Relay request timed out."))) {
           sendFrameForced(rt, host, { t: "req-cancel", id });
         }
-      }, rt.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+      }, requestTimeoutMs);
       rt.pending.set(id, {
         serverId,
         clientId,

@@ -626,7 +626,8 @@ export function archiveThread(threadId: string): void {
   )
     return;
   closeOwnThreadWindow(threadId);
-  void unloadStoredThread(threadId).catch(() => undefined);
+  if (!isApplyingHostOriginatedManagedRootMutation())
+    void unloadStoredThread(threadId).catch(() => undefined);
   useAppStore.getState().archiveThread(threadId);
 }
 
@@ -846,7 +847,7 @@ function deleteThreadOnly(
 ): void {
   const store = useAppStore.getState();
   const thread = store.threads.find((candidate) => candidate.id === threadId) ?? record;
-  const hasHost = thread !== undefined && entityHost(thread) !== undefined;
+  const host = entityHost(thread);
   const pendingLaunch = peekPendingThreadLaunch(threadId);
   const visualHostId = thread ? readNativeVisualHostId(thread) : undefined;
   const visualThreadId = thread?.remoteId ?? threadId;
@@ -854,7 +855,7 @@ function deleteThreadOnly(
     useNativeVisualUiStore.getState().forgetThread(visualHostId, visualThreadId);
   const persistedProvisioning =
     store.provisioningWorktreeThreadIds[threadId] === true &&
-    hasHost &&
+    host !== undefined &&
     (pendingLaunch?.metadataCreated === true || pendingLaunch?.metadataCreationUncertain === true);
   if (store.provisioningWorktreeThreadIds[threadId] === true && !persistedProvisioning) {
     store.deleteThread(threadId);
@@ -869,8 +870,8 @@ function deleteThreadOnly(
     // retained uncertain launch episode. Keep the marker until command
     // success so a refused or ambiguous delete can still replay the exact
     // original launch operation.
-    if (hasHost) dropPendingThreadLaunch(threadId);
-    if (persistedProvisioning && thread) entityHost(thread)?.removeConfirmedThreads([threadId]);
+    if (host?.isCurrent()) host.removeConfirmedThreads([threadId]);
+    dropPendingThreadLaunch(threadId);
     removal?.resolve(true);
     void readBridge()
       .closeSideChatPanel?.(threadId)
@@ -895,17 +896,19 @@ function deleteThreadOnly(
   // A host-originated delete is already authoritative and deliberately
   // bypasses command echo. Retire any locally retained uncertain launch just
   // as the successful user-command path does.
-  if (hasHost) dropPendingThreadLaunch(threadId);
-  if (isApplyingHostOriginatedManagedRootMutation()) forgetVisuals();
+  if (host) dropPendingThreadLaunch(threadId);
+  const hostOriginated = isApplyingHostOriginatedManagedRootMutation();
+  if (hostOriginated) forgetVisuals();
   removal?.resolve(true);
   store.deleteThread(threadId);
   void readBridge()
     .closeSideChatPanel?.(threadId)
     .catch((error: unknown) => toast.danger(friendlyError(error)));
   dismissThreadWindow(threadId);
-  void readBridge()
-    .closeThread({ threadId })
-    .catch(() => undefined);
+  if (!hostOriginated)
+    void readBridge()
+      .closeThread({ threadId })
+      .catch(() => undefined);
   if (completion)
     void readBridge()
       .dbDeleteThread(threadId)
@@ -944,7 +947,7 @@ export function deleteThread(threadId: string, worktreePath?: string, projectId?
 
   const project = useAppStore.getState().projects.find((p) => p.id === projectId);
   if (!project) {
-    useAppStore.getState().deleteThread(threadId);
+    deleteThreadOnly(threadId);
     return;
   }
   // A bounded catalog can omit siblings. The host's pre-effect refusal lets

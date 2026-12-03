@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { encodeRelayBinaryFrame } from "./relayBinaryFrame";
+import { isThreadRemovalCommandKind } from "@/shared/contracts/thread";
+import { matchEnvironmentProxyPath } from "@/shared/environments";
 
 /**
  * Relay transport for cross-network access (docs/REMOTE_ARCHITECTURE.md, Phase
@@ -69,6 +71,26 @@ export type RelayForwardOrigin = z.infer<typeof relayForwardOriginSchema>;
 
 /** Default cap on a single tunneled HTTP body (request or response) in bytes. */
 export const DEFAULT_RELAY_MAX_BODY_BYTES = 64 * 1024 * 1024;
+
+/** Use the longer client deadline on both relay hops for thread removals. */
+export function isRelayThreadRemovalRequest(
+  method: string | undefined,
+  path: string,
+  body: Buffer | undefined,
+): boolean {
+  if (method !== "POST" || !body?.length || body.length > 1024 * 1024) return false;
+  const environment = matchEnvironmentProxyPath(path);
+  const commandPath =
+    environment?.kind === "match" ? environment.rawChildPath : path.split("?", 1)[0];
+  if (!commandPath || !/^\/api\/threads\/[^/]+\/command$/.test(commandPath)) return false;
+  try {
+    return isThreadRemovalCommandKind(
+      (JSON.parse(body.toString("utf8")) as { kind?: unknown } | null)?.kind,
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function relayWebSocketPayloadLimit(maxBodyBytes: number): number {
   // Host HTTP responses are base64 encoded inside a JSON frame over the relay

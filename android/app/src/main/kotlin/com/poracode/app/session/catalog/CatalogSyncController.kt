@@ -253,6 +253,10 @@ class CatalogSyncController(
         )
     }
 
+    fun removeConfirmedThreads(ids: Set<String>, sequence: Long) {
+        updateState { CatalogStore.deleteThreads(it, ids, deletedAtSequence = sequence) }
+    }
+
     /** Sequence-gap resync: the in-flight generation can no longer publish. */
     fun onGap() {
         walks.invalidate()

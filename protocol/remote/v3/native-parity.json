@@ -12601,7 +12601,7 @@
             "note": "No checked-in device journey exercises this surface yet (no screen-registry entry, no device-test evidence); the ui story is asserted from the cited production source only."
           }
         },
-        "note": "Readonly optional saved-workspace roots/revision are retained in order, including unknown legacy versus explicit empty. No workspace-grant capability, mutation API, authorization from cache, or native grant UI is advertised."
+        "note": "The optional deleted flag confirms that every named row was deleted. Both clients drop those cached rows and fence older reads. Generic membership events continue to schedule catalog reconciliation."
       },
       {
         "id": "remote-user-notification",

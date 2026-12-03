@@ -61,6 +61,7 @@ import { RemoteHttpError } from "../auth";
 import { mapFenceRefusal, mapPersistenceRefusal } from "./persistenceRefusals";
 import type { RemoteServerContext } from "./context";
 import { withPendingInterruptedTurn, withPendingThreadActivity } from "./pendingInterruptedTurns";
+import { projectPendingThreadRemoval } from "./threadLiveReadState";
 import { readRuntimeHistoryNoticeForRead } from "./runtimeHistoryNoticeGate";
 import { CONVERSATION_SEARCH_VERSION } from "@/shared/conversationSearch";
 import { withStableUpdatedAt } from "./stableUpdatedAt";
@@ -263,7 +264,12 @@ function projectShellSnapshot(
   }
   const threads = data.threads.map((thread) =>
     withPendingThreadActivity(
-      withPendingInterruptedTurn(ctx.sessionConfigInventory.enrichThreadRow(thread)),
+      withPendingInterruptedTurn(
+        projectPendingThreadRemoval(
+          ctx.sessionConfigInventory.enrichThreadRow(thread),
+          ctx.threadLiveReadState.pendingRemovalIds,
+        ),
+      ),
     ),
   );
   const summariesByThread = runtimeSummariesFor(threads, summaries);
@@ -352,7 +358,12 @@ function projectThreadListPage(
   return remoteThreadListPageSchema.parse({
     threads: page.threads.map((thread) =>
       withPendingThreadActivity(
-        withPendingInterruptedTurn(ctx.sessionConfigInventory.enrichThreadRow(thread)),
+        withPendingInterruptedTurn(
+          projectPendingThreadRemoval(
+            ctx.sessionConfigInventory.enrichThreadRow(thread),
+            ctx.threadLiveReadState.pendingRemovalIds,
+          ),
+        ),
       ),
     ),
     runtimeSummariesByThread: runtimeSummariesFor(page.threads, page.summaries),

@@ -41,9 +41,10 @@ final class ThreadLifecycleTransportTests: XCTestCase {
     XCTAssertEqual(requests[0].path, "/api/threads/start")
     XCTAssertEqual(requests[0].timeout, 600)
     XCTAssertEqual(requests[2].timeout, 600)
-    for (index, request) in requests.enumerated() where index != 0 && index != 2 {
-      XCTAssertNil(request.timeout)
-    }
+    XCTAssertEqual(
+      requests.dropFirst(3).map(\.timeout),
+      [nil, nil, nil, nil, nil, nil, nil, 300, 300, nil, 300]
+    )
     XCTAssertEqual(
       requests[0].headers[ProtocolConstants.commandIdHeader],
       "start-existing-1"

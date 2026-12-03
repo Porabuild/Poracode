@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   PORACODE_RELAY_PROTOCOL_VERSION,
+  isRelayThreadRemovalRequest,
   relayRegisterFrameSchema,
   relayRegisteredFrameSchema,
   parseRelayVisitorPath,
@@ -10,6 +11,17 @@ import {
 } from "./relayProtocol";
 
 describe("relayProtocol helpers", () => {
+  it("recognizes thread removal commands on the direct and environment-proxied routes", () => {
+    const body = Buffer.from('{"kind":"delete-worktree-group"}');
+    const path = "/api/threads/t1/command";
+    expect(isRelayThreadRemovalRequest("POST", path, body)).toBe(true);
+    expect(isRelayThreadRemovalRequest("POST", `/api/environments/env-1/proxy${path}`, body)).toBe(
+      true,
+    );
+    expect(isRelayThreadRemovalRequest("POST", path, Buffer.from('{"kind":"rename"}'))).toBe(false);
+    expect(isRelayThreadRemovalRequest("POST", "/api/projects/command", body)).toBe(false);
+    expect(isRelayThreadRemovalRequest("GET", path, body)).toBe(false);
+  });
   it("builds a visitor public URL with the /s/<id>/ prefix", () => {
     expect(relayPublicUrl("https://relay.example.com", "srv-1")).toBe(
       "https://relay.example.com/s/srv-1/",

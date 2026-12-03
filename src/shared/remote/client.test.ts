@@ -1675,6 +1675,38 @@ describe("RemoteDesktopClient", () => {
     },
   );
 
+  it.each<
+    Extract<
+      RemoteThreadCommand,
+      { kind: "archive" | "delete" | "delete-worktree-group" | "remove-threads" }
+    >
+  >([
+    { kind: "archive", threadId: "t1" },
+    { kind: "delete", threadId: "t1" },
+    {
+      kind: "delete-worktree-group",
+      threadId: "t1",
+      threadIds: ["t1"],
+      projectId: "p1",
+      worktreePath: "/repo-wt",
+    },
+    { kind: "remove-threads", threadId: "t1", threadIds: ["t1", "t2"], action: "delete" },
+  ])("gives $kind the long remote request deadline", async (command) => {
+    vi.useFakeTimers();
+    const fetch = vi.fn<RemoteFetch>(() => new Promise<Response>(() => {}));
+    const client = new RemoteDesktopClient("http://127.0.0.1:38987/", "lc_access_test", fetch);
+    const outcome = client.sendThreadCommand(command).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(Promise.race([outcome, Promise.resolve("pending")])).resolves.toBe("pending");
+    await vi.advanceTimersByTimeAsync(LONG_REMOTE_REQUEST_TIMEOUT_MS - 60_000);
+    await expect(outcome).resolves.toMatchObject({
+      code: "timeout",
+      message: `Remote request timed out after ${LONG_REMOTE_REQUEST_TIMEOUT_MS}ms.`,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("accepts the previous host's worktree response after the ordinary client deadline", async () => {
     vi.useFakeTimers();
     const fetch = vi.fn<RemoteFetch>(
