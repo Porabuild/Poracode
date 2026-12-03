@@ -523,6 +523,54 @@ describe("ThreadComposer", () => {
     expect(expandedProbe).not.toHaveTextContent("sidekick name");
   });
 
+  it("measures the crew name instead of the lead model label when a crew is active", () => {
+    const { container } = renderComposer([
+      {
+        kind: "provider-model",
+        currentAgentKind: "example",
+        currentModel: "wonder-full",
+        hideLabelOnWrap: true,
+        tier: 5,
+        onChange: vi.fn<(next: { agentKind: string; model: string }) => void>(),
+        crewSection: {
+          entries: [],
+          canCreate: false,
+          current: { name: "Muse Crew" },
+          currentCrewId: "crew-1",
+          onSelect: vi.fn<(choice: { crewId: string } | { newCrew: true }) => void>(),
+        },
+        providers: [
+          {
+            kind: "example",
+            label: "Example",
+            capabilities: {
+              models: [
+                {
+                  id: "wonder-full",
+                  label: "Muse Wonder Full 1.0",
+                },
+              ],
+              efforts: [],
+              modelEfforts: {},
+              modes: [],
+              approvalPolicies: [],
+              sandboxModes: [],
+              supportsResume: true,
+              supportsDirectInput: true,
+              liveInputMode: "server",
+              presentationMode: "gui",
+              settingDefs: [],
+            },
+          },
+        ],
+      },
+    ]);
+    expect(screen.getByRole("button", { name: "Select model" })).toHaveTextContent("Muse Crew");
+    const expandedProbe = container.querySelector('[data-wrap-level="0"] .probe-wrap-container');
+    expect(expandedProbe).toHaveTextContent("Muse Crew");
+    expect(expandedProbe).not.toHaveTextContent("Muse Wonder Full 1.0");
+  });
+
   it("labels a thinking-only effort context control", () => {
     renderComposer([
       {
