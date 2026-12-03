@@ -2018,6 +2018,15 @@ function isCandidateGenericToolCall(notification: SessionNotification): boolean 
   if (update.sessionUpdate !== "tool_call") return false;
   if (update.kind !== "other") return false;
   if (update.title === NOTIFY_USER_TITLE) return false;
+  const rawName = readNonEmptyString(update as Record<string, unknown>, "name")?.toLowerCase();
+  if (rawName && rawName !== "invoke_subagent") return false;
+  const normalizedTitle = typeof update.title === "string" ? update.title.trim().toLowerCase() : "";
+  if (
+    normalizedTitle === "update_steps" ||
+    normalizedTitle === antigravityRunTitleFor("update_steps").toLowerCase()
+  ) {
+    return false;
+  }
   const meta = asRecord(update._meta);
   if (
     meta &&

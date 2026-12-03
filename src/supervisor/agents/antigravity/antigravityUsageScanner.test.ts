@@ -180,9 +180,7 @@ describe("scanAntigravityUsage", () => {
     expect(readCliUsage).not.toHaveBeenCalled();
   });
 
-  it("skips the native Windows CLI lane whose auth came from the provider login", async () => {
-    // Native Windows browser suppression is unqualified, so the CLI is never
-    // started there when its sign-in is the browser-based provider login.
+  it("reads the native Windows CLI lane when signed in via provider login", async () => {
     const readCliUsage = vi.fn<NonNullable<AntigravityUsageScannerDeps["readCliUsage"]>>(
       async () => CLI_SNAPSHOT,
     );
@@ -192,8 +190,13 @@ describe("scanAntigravityUsage", () => {
       readCliUsage,
     });
 
-    expect(snapshot).toEqual(unavailable("auth-missing"));
-    expect(readCliUsage).not.toHaveBeenCalled();
+    expect(snapshot).toBe(CLI_SNAPSHOT);
+    expect(readCliUsage).toHaveBeenCalledWith(
+      "/opt/agy",
+      expect.objectContaining({ kind: "windows" }),
+      NOW,
+      expect.anything(),
+    );
   });
 
   it("uses the CLI on native Windows when auth did not come from the provider login", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PromptResponse } from "@agentclientprotocol/sdk/unstable";
 import type { ThreadConfig } from "@/shared/contracts";
 import type { AcpPromptSteering } from "./promptSteering";
+import { mapAcpGoalSlashCommand } from "./canonicalMapping/goal";
 import { makeConfigSyncSession } from "./sessionTestFixture";
 
 const config: ThreadConfig = { model: "model-a" };
@@ -409,5 +410,45 @@ describe("ACP prompt usage sample identity hook", () => {
       `acp-prompt-v1:scope-1:0:${String(turnId)}:steer-1`,
     ]);
     expect(sampleIds[0]).not.toBe(sampleIds[1]);
+  });
+
+  it("maps /goal slash commands during steerRunningTurn when goalCommandMapper is configured", async () => {
+    const { connection, listener, session } = await advertisedSession();
+    (session as unknown as Record<string, unknown>)["goalCommandMapper"] = mapAcpGoalSlashCommand;
+    const main = deferred<{ stopReason: string }>();
+    const steer = deferred<{ stopReason: string }>();
+    connection.prompt.mockReturnValueOnce(main.promise).mockReturnValueOnce(steer.promise);
+
+    const turn = session.startTurn("/goal set Ship steering test", config);
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledTimes(1));
+
+    await session.steerTurn?.("/goal clear", config, undefined, { userMessageItemId: "u-clear" });
+
+    const goalEvents = runtimeEvents(listener).filter(
+      (event) =>
+        (event.type === "item.started" && event["itemType"] === "goal") ||
+        (event.type === "item.updated" &&
+          (event["payload"] as { action?: string } | undefined)?.action === "cleared"),
+    );
+    expect(goalEvents.map((event) => event.type)).toEqual(["item.started", "item.updated"]);
+    expect(goalEvents[0]).toMatchObject({
+      type: "item.started",
+      itemType: "goal",
+      payload: {
+        action: "set",
+        objective: "Ship steering test",
+        status: "active",
+      },
+    });
+    expect(goalEvents[1]).toMatchObject({
+      type: "item.updated",
+      payload: {
+        action: "cleared",
+      },
+    });
+
+    main.resolve({ stopReason: "end_turn" });
+    steer.resolve({ stopReason: "end_turn" });
+    await turn;
   });
 });

@@ -5,6 +5,7 @@ import {
   type DetectProbeCtx,
   type DetectionSpec,
 } from "../base";
+import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND } from "./acpGoals";
 import { probeAntigravityRuntime, type AntigravityProbeResult } from "./models";
 import { ANTIGRAVITY_CONFIG_SUBPATH, antigravityConfigDirExists } from "./session";
 
@@ -48,6 +49,7 @@ export const defaultAntigravityCapabilities: AgentCapability = {
   bypassPermissions: { approvalPolicy: "yolo" },
   // No dedicated-server hosting path in any presentation.
   mcpScope: { terminal: "none", gui: "none" },
+  threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],
   settingDefs: [],
 };
 

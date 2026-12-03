@@ -32,6 +32,8 @@ import {
 } from "./thoughtLevel";
 import { setUnstableSessionModel } from "./unstableModelCompat";
 import type { AcpConfigOptionsNormalizer } from "../base/types";
+import { isFullBypassApprovalPolicy } from "@/shared/agents/unrestrictedPermissions";
+import { hasNativeAcpPermissionMode } from "./sessionPermissionMode";
 import { ConfigWriteLock } from "./sessionConfigWriteLock";
 
 const CONFIG_OPTION_UPDATE_TIMEOUT_MS = 5_000;
@@ -194,8 +196,27 @@ export class AcpSessionConfigSync {
   ): ThreadConfig | undefined {
     this.agentCurrentModeId = modeId;
     if (!currentConfig) return undefined;
-    const nextConfig = applyAcpModeUpdateToConfig(currentConfig, modeId);
+    const nextConfig = this.applyAgentReportedMode(currentConfig, modeId);
     return isThreadConfigEqual(currentConfig, nextConfig) ? undefined : nextConfig;
+  }
+
+  /**
+   * When an agent has no native bypass mode and runs a synthetic bypass
+   * policy (e.g. `never` mapped to wire `default`), an echoed `"default"` mode
+   * must not downgrade the thread's synthetic bypass posture.
+   */
+  private applyAgentReportedMode(currentConfig: ThreadConfig, modeId: string): ThreadConfig {
+    const next = applyAcpModeUpdateToConfig(currentConfig, modeId);
+    const currentPolicy = currentConfig.approvalPolicy;
+    if (
+      currentPolicy &&
+      isFullBypassApprovalPolicy(currentPolicy) &&
+      !hasNativeAcpPermissionMode(currentPolicy, this._availableModeIds) &&
+      next.approvalPolicy === "default"
+    ) {
+      return { ...next, approvalPolicy: currentPolicy };
+    }
+    return next;
   }
 
   /**
@@ -782,7 +803,7 @@ export class AcpSessionConfigSync {
       // The mode select's current value is the agent's own mode report:
       // remembering it keeps `applyTurnConfig` from pushing the same mode back.
       this.agentCurrentModeId = modeId;
-      next = applyAcpModeUpdateToConfig(next, modeId);
+      next = this.applyAgentReportedMode(next, modeId);
     }
 
     const modelConfig = findSelectConfigOption(configOptions, "model");

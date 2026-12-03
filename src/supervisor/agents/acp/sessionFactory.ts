@@ -5,6 +5,7 @@ import {
   type CreateStructuredSessionInput,
 } from "../base";
 import { directMcpProxyBypassEnv } from "./mcpProxyBypass";
+import { mapAcpGoalSlashCommand } from "./canonicalMapping";
 import {
   AcpStructuredSession,
   buildAcpInitializeRequest,
@@ -48,6 +49,7 @@ export type AcpSessionOverrides = Pick<
   | "configureOpenedSession"
   | "allowUnlistedSelectValue"
   | "promptSteering"
+  | "goalCommandMapper"
 >;
 
 /**
@@ -96,7 +98,7 @@ function buildAcpSessionOptions(
     ...(input.acpSessionUpdateTransform
       ? { sessionUpdateTransform: input.acpSessionUpdateTransform }
       : {}),
-    ...(input.acpGoalCommands ? { goalCommands: true } : {}),
+    ...(input.acpGoalCommands ? { goalCommandMapper: mapAcpGoalSlashCommand } : {}),
     ...(input.acpExtensionSessionUpdateTransform
       ? { extensionSessionUpdateTransform: input.acpExtensionSessionUpdateTransform }
       : {}),
@@ -157,6 +159,7 @@ function buildAcpSessionOptions(
       ? { allowUnlistedSelectValue: overrides.allowUnlistedSelectValue }
       : {}),
     ...(overrides?.promptSteering ? { promptSteering: overrides.promptSteering } : {}),
+    ...(overrides?.goalCommandMapper ? { goalCommandMapper: overrides.goalCommandMapper } : {}),
     ...(overrides?.promptErrorReason ? { promptErrorReason: overrides.promptErrorReason } : {}),
     ...(overrides?.isDroppedSessionError
       ? { isDroppedSessionError: overrides.isDroppedSessionError }

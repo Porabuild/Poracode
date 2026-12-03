@@ -17,9 +17,9 @@ import { ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV } from "./detection";
  * an unsigned-in/failed run simply returns `undefined`.
  *
  * Commands run in a neutral temporary directory with auto-update disabled and
- * browser launch suppressed where the vendor honors it. Native POSIX/WSL use
- * `open`/`xdg-open` stubs or `BROWSER=/bin/true`. Native Windows is skipped
- * by the scanner when browser suppression is unqualified.
+ * browser launch suppressed where the vendor honors it (`open`/`xdg-open`
+ * stubs or `BROWSER=/bin/true` on POSIX/WSL). Print mode uses silent auth only
+ * and does not launch an interactive browser login on native Windows.
  * `readAgentCommandOutput` runs print mode with stdin closed and a bounded
  * timeout, and all failure diagnostics stay generic: stdout/stderr are never
  * surfaced.

@@ -3507,5 +3507,62 @@ describe("agy_acp_server 1.5.x wire", () => {
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });
+
+    it("does not intercept named non-subagent or update_steps generic tool calls with empty rawInput", () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "poracode-agy-non-subagent-"));
+      try {
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { ingest } = createTestMapper("t-non-subagent");
+        const bridge = new AntigravitySubagentBridge(
+          (notification) => ingest(notification),
+          location,
+        );
+
+        const updateStepsResult = bridge.onSessionUpdate({
+          sessionId: "sess-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {},
+          } as unknown as SessionNotification["update"],
+        });
+        expect(updateStepsResult).toBeUndefined();
+
+        const searchWebResult = bridge.onSessionUpdate({
+          sessionId: "sess-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "search-1",
+            name: "search_web",
+            title: "Run search_web",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {},
+          } as unknown as SessionNotification["update"],
+        });
+        expect(searchWebResult).toBeUndefined();
+
+        const titleOnlyUpdateStepsResult = bridge.onSessionUpdate({
+          sessionId: "sess-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-2",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {},
+          },
+        });
+        expect(titleOnlyUpdateStepsResult).toBeUndefined();
+
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
   });
 });

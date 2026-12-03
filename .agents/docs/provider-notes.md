@@ -30,8 +30,8 @@ conversations survive the retirement untouched because Chat launches
 conversation/brain root instead of polluting interactive CLI history; registry
 1.5.2 and built-in 1.5.x read each other's sessions in both directions. Usage
 quota comes only from `agy -p /usage` (the built-in server has no `/usage`
-slash command), so native Windows — where the CLI lane stays suppressed to
-avoid a stray browser auth popup — has no quota read.
+slash command), and native Windows silently reuses the CLI auth token so
+Windows reads quota via `agy -p /usage` alongside macOS and Linux.
 
 Antigravity's background-task text and held-prompt handling are the worked
 example in [Provider Isolation](agent-adapters.md#worked-example). The harness
