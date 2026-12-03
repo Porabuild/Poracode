@@ -26,6 +26,7 @@ import {
   checkpointRevertPayloadSchema,
   checkpointRevertResultSchema,
   controlThreadGoalPayloadSchema,
+  isThreadRemovalCommandKind,
   sendThreadInputPayloadSchema,
   type CheckpointRevertResult,
   type ControlThreadGoalPayload,
@@ -726,7 +727,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
       method: "POST",
       ...(command.kind === "start"
         ? { timeoutMs: THREAD_START_REMOTE_REQUEST_TIMEOUT_MS }
-        : command.kind === "remove-threads"
+        : isThreadRemovalCommandKind(command.kind)
           ? { timeoutMs: LONG_REMOTE_REQUEST_TIMEOUT_MS }
           : {}),
       ...(commandId !== undefined

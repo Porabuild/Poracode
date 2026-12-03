@@ -901,6 +901,7 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
       let advance: CatalogWalkAdvance | null = null;
       try {
         if (kind === "threads") {
+          const removalMark = state.lastRemovalAt;
           const request = {
             mode: "inventory" as const,
             limit: BOUNDED_CATALOG_INVENTORY_LIMIT,
@@ -912,6 +913,11 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
                 client.boundedThreadListPage({ ...request, cursor, after: proof }),
               )
             : active.withClient(connectionKey, (client) => client.boundedThreadListPage(request)));
+          if (!attemptIsCurrent(connectionKey, state, attempt)) return;
+          if (state.lastRemovalAt !== removalMark) {
+            resetWalk(connectionKey, kind);
+            return;
+          }
           if (result.negotiation !== "bounded") {
             active.reportProtocolError(
               connectionKey,

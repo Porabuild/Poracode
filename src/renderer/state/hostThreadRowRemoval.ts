@@ -3,6 +3,27 @@ import { useNativeVisualUiStore } from "./nativeVisualUiStore";
 import { forgetPendingCatalogEdit } from "./pendingCatalogEdits";
 import { clearThreadHistoryNotice } from "./remote/historyNoticeStore";
 import { dropPendingThreadLaunch } from "./threadLaunchIntents";
+import { hasOwnWindow } from "./auxiliaryThreadWindows";
+import { dismissThreadWindow } from "@/renderer/actions/threadWindowActions";
+
+const removalGuards = new Map<string, Set<{ removed: boolean }>>();
+
+/** Fence in-flight reads even when they have yet to install a thread row. */
+export async function withHostThreadRemovalGuard<Result>(
+  viewThreadId: string,
+  run: (wasRemoved: () => boolean) => Promise<Result>,
+): Promise<Result> {
+  const guards = removalGuards.get(viewThreadId) ?? new Set<{ removed: boolean }>();
+  const guard = { removed: false };
+  guards.add(guard);
+  removalGuards.set(viewThreadId, guards);
+  try {
+    return await run(() => guard.removed);
+  } finally {
+    guards.delete(guard);
+    if (guards.size === 0) removalGuards.delete(viewThreadId);
+  }
+}
 
 /**
  * Removes a thread row its host authoritatively no longer has, whichever host
@@ -19,9 +40,11 @@ export function removeConfirmedHostThread(input: {
   /** The host's visual identity, when it has one. */
   readonly visualHostId: string | undefined;
 }): void {
+  for (const guard of removalGuards.get(input.viewThreadId) ?? []) guard.removed = true;
   useNativeVisualUiStore.getState().forgetThread(input.visualHostId, input.hostThreadId);
   forgetPendingCatalogEdit("thread", input.viewThreadId);
   useAppStore.getState().deleteThread(input.viewThreadId);
+  if (hasOwnWindow(input.viewThreadId)) dismissThreadWindow(input.viewThreadId);
   dropPendingThreadLaunch(input.viewThreadId);
   clearThreadHistoryNotice(input.viewThreadId);
 }

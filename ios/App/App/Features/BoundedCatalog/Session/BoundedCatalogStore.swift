@@ -60,17 +60,23 @@ struct BoundedCatalogStore {
     Set(host.state.snapshot?.threads.map(\.id) ?? [])
   }
 
-  /// Removes rows confirmed absent. Never removes a row restored locally
-  /// between confirmation and application (the caller re-checks presence) and
-  /// never removes a pinned row (the caller subtracts pins after the answer).
+  /// An explicit deletion also fences page and exact reads already in flight.
   @discardableResult
-  func removeThreads(_ ids: Set<String>) -> Bool {
+  func removeThreads(_ ids: Set<String>, deletedAtSequence: Int? = nil) -> Bool {
+    if let deletedAtSequence {
+      for id in ids {
+        catalog.threadAppliedSeq[id] = deletedAtSequence
+        catalog.releaseThreadPin(id)
+      }
+    }
     guard !ids.isEmpty, var snapshot = host.state.snapshot else { return false }
     let before = snapshot.threads.count
     snapshot.threads.removeAll { ids.contains($0.id) }
     guard snapshot.threads.count != before else { return false }
     host.state.snapshot = snapshot
-    for id in ids { catalog.threadAppliedSeq.removeValue(forKey: id) }
+    if deletedAtSequence == nil {
+      for id in ids { catalog.threadAppliedSeq.removeValue(forKey: id) }
+    }
     mirrorSelectedHostSnapshot(snapshot)
     return true
   }

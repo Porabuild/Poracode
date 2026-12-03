@@ -132,6 +132,10 @@ struct BoundedCatalogController {
 
   // MARK: - Events
 
+  func removeConfirmedThreads(_ ids: Set<String>, seq: Int) {
+    store.removeThreads(ids, deletedAtSequence: seq)
+  }
+
   /// `remote-threads-changed` / `remote-projects-changed`. A project change
   /// also schedules a thread pass because project deletion cascades threads.
   func onMembershipEvent(threads: Bool, projects: Bool) {
@@ -234,8 +238,9 @@ struct BoundedCatalogController {
     startedSeq: Int,
     owner: PinOwner = .open
   ) -> Bool {
+    guard store.installThreadRow(thread, startedSeq: startedSeq) else { return false }
     pinThread(thread.id, owner: owner)
-    return store.installThreadRow(thread, startedSeq: startedSeq)
+    return true
   }
 
   // MARK: - Negotiated history reads
@@ -324,10 +329,13 @@ struct BoundedCatalogController {
       return row
     }
     do {
+      let startedSeq = host.state.lastSeenSeq
       let thread = try await fetchThreadById(threadId)
       guard thread.id == threadId else { return nil }
-      _ = pinLoadedRow(thread, startedSeq: host.state.lastSeenSeq, owner: .navigation)
-      return thread
+      if pinLoadedRow(thread, startedSeq: startedSeq, owner: .navigation) { return thread }
+      guard let latest = store.threadRow(threadId) else { return nil }
+      pinThread(threadId, owner: .navigation)
+      return latest
     } catch {
       return nil
     }

@@ -84,9 +84,12 @@ struct GeneratedThreadLifecycleRemoteAPI: ThreadLifecycleRemoteAPI, Sendable {
       )
     }
     let timeout: TimeInterval?
-    if case .start = command {
+    switch command {
+    case .start:
       timeout = 600
-    } else {
+    case .archive, .delete, .deleteWorktreeGroup:
+      timeout = 300
+    default:
       timeout = nil
     }
     let response = try await dispatch(prepared, timeout: timeout)

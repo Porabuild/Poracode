@@ -106,7 +106,7 @@ class ThreadLifecycleRemoteApiClientTest {
     }
 
     @Test
-    fun onlyRuntimeStartsExtendTheCallAndReadDeadlines() = runTest {
+    fun startsAndRemovalsExtendTheCallAndReadDeadlines() = runTest {
         val timeouts = mutableListOf<Pair<Int, Long>>()
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             timeouts += chain.readTimeoutMillis() to chain.call().timeout().timeoutNanos()
@@ -129,11 +129,18 @@ class ThreadLifecycleRemoteApiClientTest {
             threadId = "t1", projectId = "p1", agentKind = "test-agent",
             config = ThreadConfig(), prompt = "", commandId = ThreadCommandId("relaunch"),
         ))
+        listOf(
+            ThreadLifecycleCommand.Archive("t1"),
+            ThreadLifecycleCommand.Delete("t1"),
+            ThreadLifecycleCommand.DeleteWorktreeGroup("t1", "p1", "/repo-wt", listOf("t1")),
+        ).forEach { command ->
+            server.enqueue(MockResponse().setBody("{\"ok\":true}"))
+            api.command(command)
+        }
         server.enqueue(MockResponse().setBody("{\"ok\":true}"))
         api.command(ThreadLifecycleCommand.Rename("t1", "Title"))
-        assertEquals(listOf(600_000, 600_000, http.readTimeoutMillis), timeouts.map { it.first })
-        assertEquals(listOf(600_000_000_000L, 600_000_000_000L, 0L), timeouts.map { it.second })
-        assertTrue(timeouts.last().first < 600_000)
-        assertEquals(3, server.requestCount)
+        assertEquals(listOf(600_000, 600_000, 300_000, 300_000, 300_000, http.readTimeoutMillis), timeouts.map { it.first })
+        assertEquals(listOf(600_000_000_000L, 600_000_000_000L, 300_000_000_000L, 300_000_000_000L, 300_000_000_000L, 0L), timeouts.map { it.second })
+        assertEquals(6, server.requestCount)
     }
 }

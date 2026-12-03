@@ -26,6 +26,7 @@ type RuntimeLevel = Pick<
 /** Host-owned queue levels. Unknown stays absent; a known retirement is null.
  * Event revisions and incarnation changes fence late startup seeds. */
 export class ThreadLiveReadState {
+  private readonly removingThreadIds = new Set<string>();
   private readonly queues = new Map<string, ThreadFollowUpQueueState | null>();
   private readonly runtimeLevels = new Map<string, RuntimeLevel>();
   private readonly revisions = new Map<string, { queue: number; tasks: number; runtime: number }>();
@@ -33,6 +34,17 @@ export class ThreadLiveReadState {
 
   queueFor(threadId: string): ThreadFollowUpQueueState | null | undefined {
     return this.queues.get(threadId);
+  }
+
+  get pendingRemovalIds(): ReadonlySet<string> {
+    return this.removingThreadIds;
+  }
+
+  beginRemoval(threadIds: readonly string[]): () => void {
+    for (const id of threadIds) this.removingThreadIds.add(id);
+    return () => {
+      for (const id of threadIds) this.removingThreadIds.delete(id);
+    };
   }
 
   runtimeThreadFor(thread: Thread): Thread | undefined {
@@ -51,6 +63,7 @@ export class ThreadLiveReadState {
   projectSnapshotRuntime(
     thread: Thread,
   ): Pick<RemoteThreadSnapshot, "thread" | "runtimeStateCurrent"> {
+    thread = projectPendingThreadRemoval(thread, this.pendingRemovalIds);
     const runtimeThread = this.runtimeThreadFor(thread);
     return runtimeThread
       ? {
@@ -179,6 +192,16 @@ export class ThreadLiveReadState {
     revision[field]++;
     this.revisions.set(threadId, revision);
   }
+}
+
+/** Use the same reversible archive paint as the client while a worktree is removed. */
+export function projectPendingThreadRemoval(
+  thread: Thread,
+  pendingRemovalIds: ReadonlySet<string> | undefined,
+): Thread {
+  return !thread.archived && pendingRemovalIds?.has(thread.id)
+    ? { ...thread, archived: true, archivedAt: thread.updatedAt }
+    : thread;
 }
 
 /** Warm volatile controls when a listener joins an already running host.

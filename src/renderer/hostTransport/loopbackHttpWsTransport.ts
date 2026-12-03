@@ -9,6 +9,7 @@ import { msg as linguiMsg } from "@lingui/core/macro";
 import { TERMINAL_CURSOR_SYNC_V2_VERSION } from "@/shared/remote/protocol";
 import {
   REMOTE_OPERATOR_SCOPES,
+  remoteThreadsChangedEventSchema,
   type RemoteWebSocketClientMessage,
   type RemoteWebSocketServerMessage,
 } from "@/shared/remote";
@@ -398,7 +399,7 @@ const MANAGED_LOOPBACK_MEMBERSHIP_EVENT_TYPES = new Set<string>([
 ]);
 
 const managedLoopbackMembershipListeners = new Set<
-  (eventType: ManagedLoopbackMembershipEventType) => void
+  (eventType: ManagedLoopbackMembershipEventType, deletedThreadIds?: readonly string[]) => void
 >();
 
 /**
@@ -410,7 +411,10 @@ const managedLoopbackMembershipListeners = new Set<
  * on dispose.
  */
 export function subscribeManagedLoopbackMembershipEvents(
-  listener: (eventType: ManagedLoopbackMembershipEventType) => void,
+  listener: (
+    eventType: ManagedLoopbackMembershipEventType,
+    deletedThreadIds?: readonly string[],
+  ) => void,
 ): () => void {
   managedLoopbackMembershipListeners.add(listener);
   return () => {
@@ -418,10 +422,15 @@ export function subscribeManagedLoopbackMembershipEvents(
   };
 }
 
-function publishManagedLoopbackMembershipEvent(type: unknown): void {
+function publishManagedLoopbackMembershipEvent(type: unknown, event?: unknown): void {
   if (typeof type !== "string" || !MANAGED_LOOPBACK_MEMBERSHIP_EVENT_TYPES.has(type)) return;
+  const membership =
+    type === "remote-threads-changed"
+      ? remoteThreadsChangedEventSchema.safeParse(event).data
+      : undefined;
+  const deletedThreadIds = membership?.deleted ? membership.threadIds : undefined;
   for (const listener of [...managedLoopbackMembershipListeners]) {
-    listener(type as ManagedLoopbackMembershipEventType);
+    listener(type as ManagedLoopbackMembershipEventType, deletedThreadIds);
   }
 }
 
@@ -742,7 +751,7 @@ async function startOwnedDesktopLoopbackIntake(isCurrentStartup: () => boolean):
       if (!isCurrentIntake()) return;
       // Catalog membership rides the same dispatch as the desktop reducer:
       // the root adapter schedules a bounded follow-up pass, never a write.
-      publishManagedLoopbackMembershipEvent(event.type);
+      publishManagedLoopbackMembershipEvent(event.type, event);
       // Terminal lifecycle rides the feed while the leg is up: mirror
       // reset/exit into it before the desktop reducer (no-ops for ids with no
       // watchers).

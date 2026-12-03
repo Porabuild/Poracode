@@ -310,15 +310,23 @@ export async function applyRemoteThreadCommand(
       return false;
     }
     case "archive":
-      await closeThreadBestEffort(ctx, command.threadId);
       updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
+      closeRemovedThread(ctx, command.threadId);
       return false;
     case "unarchive":
       updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
       return false;
     case "delete":
-      await closeThreadBestEffort(ctx, command.threadId);
+      if (ctx.threadLiveReadState.pendingRemovalIds.has(command.threadId)) {
+        throw new RemoteHttpError(
+          "thread_removal_in_progress",
+          "Thread removal is in progress.",
+          409,
+        );
+      }
       dbDeleteThread(command.threadId);
+      closeRemovedThread(ctx, command.threadId);
+      publishDeletedThreads(ctx, [command.threadId]);
       return false;
     // ── Narrow catalog mutations (mirror-free, bounded {ok:true}) ───────
     case "reorder":
@@ -383,16 +391,19 @@ export async function applyRemoteThreadCommand(
         // owning host lock prevents a new revert starting while cleanup awaits.
         dbAssertNoRunningCheckpointRevert(command.threadIds);
         const worktreeBranch = groupThreads.find((thread) => thread.worktreeBranch)?.worktreeBranch;
-        await Promise.all(
-          command.threadIds.map((threadId) => closeThreadBestEffort(ctx, threadId)),
-        );
-        await removeHostWorktree(ctx, {
-          projectId: command.projectId,
-          worktreePath: command.worktreePath,
-          ...(worktreeBranch ? { worktreeBranch } : {}),
-          expectedThreadIds: command.threadIds,
+        await withPendingThreadRemoval(ctx, command.threadIds, async () => {
+          await Promise.all(
+            command.threadIds.map((threadId) => closeThreadBestEffort(ctx, threadId)),
+          );
+          await removeHostWorktree(ctx, {
+            projectId: command.projectId,
+            worktreePath: command.worktreePath,
+            ...(worktreeBranch ? { worktreeBranch } : {}),
+            expectedThreadIds: command.threadIds,
+          });
+          for (const threadId of command.threadIds) dbDeleteThread(threadId);
+          publishDeletedThreads(ctx, command.threadIds);
         });
-        for (const threadId of command.threadIds) dbDeleteThread(threadId);
       };
       if (ctx.options.runThreadMutation)
         await withThreadMutationCustody(ctx.options.runThreadMutation, command.threadIds, remove);
@@ -418,20 +429,17 @@ export async function applyRemoteThreadCommand(
       const targetIdSet = new Set(uniqueIds);
       const runBulkRemove = async () => {
         if (command.action === "archive") {
-          const existing = dbGetThreads().filter((thread) => targetIdSet.has(thread.id));
-          await Promise.all(existing.map((thread) => closeThreadBestEffort(ctx, thread.id)));
-          const latestThreads = dbGetThreads();
-          for (const thread of latestThreads) {
+          const currentThreads = dbGetThreads();
+          for (const thread of currentThreads) {
             if (!targetIdSet.has(thread.id)) continue;
             dbUpsertThread(
               applyThreadMetadataCommand(thread, { kind: "archive", threadId: thread.id }),
-              sortOrderForThread(latestThreads, thread.id),
+              sortOrderForThread(currentThreads, thread.id),
             );
+            closeRemovedThread(ctx, thread.id);
           }
           return;
         }
-        dbAssertNoRunningCheckpointRevert(uniqueIds);
-        await Promise.all(uniqueIds.map((threadId) => closeThreadBestEffort(ctx, threadId)));
         const deletedIds = new Set<string>();
         const skippedIds = new Set<string>();
         let firstWorktreeError: Error | undefined;
@@ -494,6 +502,7 @@ export async function applyRemoteThreadCommand(
               (candidate) => candidate.worktreeBranch,
             )?.worktreeBranch;
             try {
+              await Promise.all(siblingIds.map((threadId) => closeThreadBestEffort(ctx, threadId)));
               await removeHostWorktree(ctx, {
                 projectId,
                 worktreePath,
@@ -513,16 +522,25 @@ export async function applyRemoteThreadCommand(
         for (const threadId of uniqueIds) {
           if (skippedIds.has(threadId) || deletedIds.has(threadId)) continue;
           dbDeleteThread(threadId);
+          closeRemovedThread(ctx, threadId);
           deletedIds.add(threadId);
         }
-        if (firstWorktreeError !== undefined) {
-          if (deletedIds.size > 0) ctx.publishThreadsChanged([...deletedIds]);
-          throw firstWorktreeError;
+        publishDeletedThreads(ctx, [...deletedIds]);
+        if (firstWorktreeError !== undefined) throw firstWorktreeError;
+      };
+      const remove = async () => {
+        if (command.action === "delete") {
+          dbAssertNoRunningCheckpointRevert(uniqueIds);
+          if (command.removeOwnedWorktrees) {
+            await withPendingThreadRemoval(ctx, uniqueIds, runBulkRemove);
+            return;
+          }
         }
+        await runBulkRemove();
       };
       if (ctx.options.runThreadMutation)
-        await withThreadMutationCustody(ctx.options.runThreadMutation, uniqueIds, runBulkRemove);
-      else await runBulkRemove();
+        await withThreadMutationCustody(ctx.options.runThreadMutation, uniqueIds, remove);
+      else await remove();
       return false;
     }
   }
@@ -682,4 +700,32 @@ function updateRemoteThread(threadId: string, update: (thread: Thread) => Thread
 
 async function closeThreadBestEffort(ctx: RemoteServerContext, threadId: string): Promise<void> {
   await ctx.options.callSupervisor("closeThread", { threadId }).catch(() => undefined);
+}
+
+function closeRemovedThread(ctx: RemoteServerContext, threadId: string): void {
+  // Dispatch the cancelling control now and make later launches join its
+  // settlement. The catalog response can leave while the runtime retires.
+  const close = closeThreadBestEffort(ctx, threadId);
+  void ctx.options.runThreadMutation?.(threadId, () => close).catch(() => undefined);
+}
+
+async function withPendingThreadRemoval(
+  ctx: RemoteServerContext,
+  threadIds: readonly string[],
+  remove: () => Promise<void>,
+): Promise<void> {
+  const finish = ctx.threadLiveReadState.beginRemoval(threadIds);
+  let completed = false;
+  try {
+    ctx.publishThreadsChanged(threadIds);
+    await remove();
+    completed = true;
+  } finally {
+    finish();
+    if (!completed) ctx.publishThreadsChanged(threadIds);
+  }
+}
+
+function publishDeletedThreads(ctx: RemoteServerContext, threadIds: string[]): void {
+  ctx.publishSupervisorEvent({ type: "remote-threads-changed", threadIds, deleted: true });
 }

@@ -24,7 +24,10 @@ import {
   setOlderThreadHistoryInvalidation,
 } from "@/renderer/state/chatRuntimePersister";
 import { trackPendingRemoteThreadOpen } from "./pendingRemoteThreadOpens";
-import { removeConfirmedHostThread } from "@/renderer/state/hostThreadRowRemoval";
+import {
+  removeConfirmedHostThread,
+  withHostThreadRemovalGuard,
+} from "@/renderer/state/hostThreadRowRemoval";
 import { readHostThreadHistory } from "@/renderer/state/hostThreadHistory";
 import { protectedThreadRowIds } from "@/renderer/state/protectedThreadRows";
 import {
@@ -216,6 +219,10 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
 
   const removeBoundedThreadRows = (connectionKey: string, threadIds: readonly string[]): void => {
     const removed = new Set(threadIds);
+    const openThread = get().openThread;
+    if (openThread?.desktopId === connectionKey && removed.has(openThread.threadId)) {
+      get().closeRemoteThread();
+    }
     const server = findServer(connectionKey);
     const visualHostId = server ? connectionIdentityCache.get(server)?.visualHostId : undefined;
     set((state) => {
@@ -258,8 +265,8 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
 
   const protectedBoundedThreadIds = (connectionKey: string): ReadonlySet<string> => {
     const protectedIds = new Set<string>();
-    // The connection's open thread (a background attach keeps its terminal
-    // seed) and every row protected on any host, in this host's ids.
+    // Keep an open terminal seed through inventory refreshes. An explicit
+    // deletion event bypasses this protection.
     const openThread = get().openThread;
     if (openThread?.desktopId === connectionKey) protectedIds.add(openThread.threadId);
     for (const viewThreadId of protectedThreadRowIds()) {
@@ -440,23 +447,25 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
         readonly quiet?: boolean;
         readonly signal?: AbortSignal;
       },
-    ): Promise<boolean> =>
+    ): Promise<boolean> => {
+      const viewThreadId = remoteThreadId(desktopId, threadId);
       // Registered so a pane's hydration joins this read instead of starting
       // its own.
-      trackPendingRemoteThreadOpen(
-        remoteThreadId(desktopId, threadId),
-        (async (): Promise<boolean> => {
+      return trackPendingRemoteThreadOpen(
+        viewThreadId,
+        withHostThreadRemovalGuard(viewThreadId, async (wasRemoved) => {
           const focus = options?.focus ?? true;
           const requestSeq = openRemoteThreadRequestSeq + 1;
           openRemoteThreadRequestSeq = requestSeq;
           const read = await readHostThreadHistory(
             {
-              id: remoteThreadId(desktopId, threadId),
+              id: viewThreadId,
               remoteServerId: desktopId,
               remoteId: threadId,
             },
             options?.signal ? { signal: options.signal } : {},
           );
+          if (wasRemoved()) return false;
           const server = findServer(desktopId);
           if (read.kind !== "installed" || !server) {
             if (requestSeq !== openRemoteThreadRequestSeq) return false;
@@ -478,6 +487,7 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
             });
           }
           await startRemoteServerEventStream(server);
+          if (wasRemoved()) return false;
           const eventSocket = getRemoteServerEventSocketEntry(desktopId)?.socket;
           if (eventSocket) activateRemoteTerminalFeed(desktopId, eventSocket);
           if (!focus) {
@@ -495,8 +505,9 @@ export function createSnapshotProjectionActions(deps: SnapshotProjectionActionDe
           // user navigated away while the history read was in flight.
           useAppStore.getState().openThread(openThread.thread.id);
           return true;
-        })(),
-      ),
+        }),
+      );
+    },
 
     closeRemoteThread: () => {
       // Live content follows the panes' interest leases; closing the slice

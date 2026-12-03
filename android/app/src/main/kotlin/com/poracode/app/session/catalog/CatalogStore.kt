@@ -74,18 +74,18 @@ internal object CatalogStore {
         )
     }
 
-    /** Confirmation-gated removal; callers own the pass/membership proof. */
-    fun deleteThreads(state: AppSession.UiState, ids: Set<String>): AppSession.UiState {
-        val snapshot = state.snapshot ?: return state
+    /** An explicit deletion also fences page and exact reads already in flight. */
+    fun deleteThreads(state: AppSession.UiState, ids: Set<String>, deletedAtSequence: Long? = null): AppSession.UiState {
         if (ids.isEmpty()) return state
-        val applied = state.catalog.threadAppliedSeq - ids
+        val applied = if (deletedAtSequence == null) state.catalog.threadAppliedSeq - ids
+        else state.catalog.threadAppliedSeq + ids.associateWith { deletedAtSequence }
+        val updated = state.copy(catalog = state.catalog.copy(
+            threadAppliedSeq = applied,
+            pinnedThreadIds = state.catalog.pinnedThreadIds - ids,
+        ))
+        val snapshot = state.snapshot ?: return updated
         return replaceSnapshot(
-            state.copy(
-                catalog = state.catalog.copy(
-                    threadAppliedSeq = applied,
-                    pinnedThreadIds = state.catalog.pinnedThreadIds - ids,
-                ),
-            ),
+            updated,
             snapshot.copy(threads = snapshot.threads.filterNot { it.id in ids }),
         )
     }
@@ -112,9 +112,11 @@ internal object CatalogStore {
         thread: RemoteThread,
         pageStartedSeq: Long,
     ): AppSession.UiState {
+        val liveSeq = state.catalog.threadAppliedSeq[thread.id]
+        if (liveSeq != null && liveSeq > pageStartedSeq && state.snapshot?.threads?.none { it.id == thread.id } == true)
+            return state
         val pinned = pinThread(state, thread.id)
         val snapshot = pinned.snapshot ?: return pinned
-        val liveSeq = pinned.catalog.threadAppliedSeq[thread.id]
         if (liveSeq != null && liveSeq > pageStartedSeq) return pinned
         val threads = snapshot.threads.toMutableList()
         val index = threads.indexOfFirst { it.id == thread.id }

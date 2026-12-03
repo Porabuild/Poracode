@@ -201,7 +201,7 @@ function publishAppliedSupervisorEvent(
  */
 const MEMBERSHIP_EVENT_ENVELOPE_BYTES = Buffer.byteLength(
   '{"type":"event","seq":4294967295,"space":"loopback","event":' +
-    '{"type":"remote-threads-changed","threadIds":[],"viewedThreadIds":[]}}',
+    '{"type":"remote-threads-changed","threadIds":[],"viewedThreadIds":[],"deleted":true}}',
   "utf8",
 );
 

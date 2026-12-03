@@ -954,6 +954,31 @@ describe("boundedCatalogChanges upgrade declaration", () => {
     expect(new URL(socket.url).searchParams.get("catalogChanges")).toBe("bounded-v1");
   });
 
+  it("removes a confirmed deletion after reconnect even when the thread is pinned", async () => {
+    const removeThreadRows = vi.fn<BoundedCatalogDeps["removeThreadRows"]>();
+    configureBoundedCatalogController(TEST_CONSUMER, {
+      ...controllerDeps,
+      protectedThreadIds: () => new Set(["t1"]),
+      removeThreadRows,
+    });
+    const { deps } = makeHarness();
+    await startRemoteServerEventStream(deps);
+    const socket = FakeSocket.instances[0]!;
+    const change = { type: "remote-threads-changed", threadIds: ["t1"] };
+    await deliver(socket, JSON.stringify({ type: "event", seq: 1, event: change }));
+    expect(removeThreadRows).not.toHaveBeenCalled();
+
+    socket.onclose?.();
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+    const resumed = FakeSocket.instances[1]!;
+    expect(lastSeenSeqOf(resumed)).toBe(1);
+    await deliver(
+      resumed,
+      JSON.stringify({ type: "event", seq: 2, event: { ...change, deleted: true } }),
+    );
+    expect(removeThreadRows).toHaveBeenCalledExactlyOnceWith(DESKTOP_ID, ["t1"]);
+  });
+
   it("never declares without the advertised capability", async () => {
     configureBoundedCatalogController(TEST_CONSUMER, controllerDeps);
     const { deps } = makeHarness(DESKTOP_ID, { initialCapabilities: {} });

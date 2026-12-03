@@ -6,6 +6,7 @@ import {
   controlThreadGoalPayloadSchema,
   interruptThreadPayloadSchema,
   emptyMcpLaunchSnapshot,
+  isThreadRemovalCommandKind,
   retainThreadToolOverrides,
   remoteThreadCommandSchema,
   resizeTerminalPayloadSchema,
@@ -360,6 +361,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         });
       }
       const catalogIntent = isRemoteThreadCatalogCommand(command);
+      const removesThreads = isThreadRemovalCommandKind(command.kind);
       // Catalog kinds signal their true commit boundary from inside the DB
       // intent (after the atomic write, before the throwing listener fan-out),
       // so every post-commit failure below answers as may-have-committed.
@@ -386,7 +388,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
           // Catalog mutations are host-authoritative and mirror-free: the
           // desktop renderer is not asked to understand the new kinds, and every
           // client (the desktop included) converges from the server broadcast.
-          if (!catalogIntent) {
+          if (!catalogIntent && !removesThreads) {
             const rendererCommand = (() => {
               if (command.kind !== "start") return command;
               // Per-turn client context belongs to the provider launch only;
@@ -412,12 +414,26 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
             // Every moved thread is named so a client can re-sort without a
             // catalog-wide response.
             ctx.publishThreadsChanged(reorderedThreadIds(command));
-          } else {
+          } else if (
+            command.kind !== "delete" &&
+            command.kind !== "delete-worktree-group" &&
+            !(command.kind === "remove-threads" && command.action === "delete")
+          ) {
             ctx.publishThreadsChanged(
-              command.kind === "delete-worktree-group" || command.kind === "remove-threads"
-                ? command.threadIds
-                : [command.threadId],
+              command.kind === "remove-threads" ? command.threadIds : [command.threadId],
             );
+          }
+          if (removesThreads) {
+            // Catalog convergence and HTTP confirmation are independent of
+            // the desktop window's local pane and worktree cleanup.
+            void Promise.resolve()
+              .then(() => ctx.options.dispatchThreadCommand?.(command))
+              .catch((error: unknown) => {
+                console.warn(
+                  "[remote] thread removal committed but the desktop mirror failed:",
+                  error,
+                );
+              });
           }
         }
       } catch (error) {

@@ -468,6 +468,11 @@ class CatalogSyncControllerTest {
         harness.controller.pinThreadRow(thread("open-1"), pageStartedSeq = 0L)
         assertTrue(harness.state.value.snapshot?.threads?.any { it.id == "open-1" } == true)
         assertTrue("open-1" in harness.state.value.catalog.pinnedThreadIds)
+
+        harness.controller.removeConfirmedThreads(setOf("open-1"), sequence = 2L)
+        harness.controller.pinThreadRow(thread("open-1"), pageStartedSeq = 1L)
+        assertFalse(harness.state.value.snapshot!!.threads.any { it.id == "open-1" })
+        assertFalse("open-1" in harness.state.value.catalog.pinnedThreadIds)
     }
 
     @Test

@@ -681,6 +681,15 @@ export const removeThreadsCommandSchema = z.object({
   removeOwnedWorktrees: z.boolean().optional(),
 });
 
+export function isThreadRemovalCommandKind(kind: unknown): boolean {
+  return (
+    kind === "archive" ||
+    kind === "delete" ||
+    kind === "delete-worktree-group" ||
+    kind === "remove-threads"
+  );
+}
+
 /** Host thread commands shared by the interactive clients and app controls. */
 export const reorderProjectThreadsCommandSchema = z.object({
   kind: z.literal("reorder"),
