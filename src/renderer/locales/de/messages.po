@@ -222,8 +222,10 @@ msgstr "{0} authentifiziert."
 msgid "{0} can't lead a crew. Pick another model first."
 msgstr "{0} kann kein Team leiten. Wähle zuerst ein anderes Modell."
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "{0} copy"
 msgstr "{0} Kopie"
 
@@ -3370,7 +3372,6 @@ msgid "Changed files"
 msgstr "Geänderte Dateien"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Changed for this thread"
 msgstr "Für diesen Thread geändert"
 
@@ -4177,6 +4178,11 @@ msgstr "Schließen Sie den Subagentenbereich"
 msgid "Close tab"
 msgstr "Tab schließen"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "Close terminal"
+msgstr "Terminal schließen"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "Close the source browser before importing. On macOS, allow access to its Safe Storage key when Keychain asks."
 msgstr "Schließe den Quellbrowser vor dem Import. Erlaube unter macOS den Zugriff auf seinen Safe-Storage-Schlüssel, wenn der Schlüsselbund danach fragt."
@@ -4338,6 +4344,7 @@ msgid "Collapse All"
 msgstr "Alles einklappen"
 
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Collapse all folders"
 msgstr "Alle Ordner einklappen"
 
@@ -5608,6 +5615,7 @@ msgid "Crew first"
 msgstr "Crew zuerst"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew first: may also use other agents"
 msgstr "Crew zuerst: Kann auch andere Agenten nutzen"
 
@@ -5624,6 +5632,7 @@ msgid "Crew members"
 msgstr "Crew-Mitglieder"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Crew name"
@@ -5635,6 +5644,7 @@ msgid "Crew only"
 msgstr "Nur Crew"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew only: automatic delegation uses this crew; you can request other agents"
 msgstr "Nur Crew: Die automatische Delegierung nutzt diese Crew; du kannst andere Agenten anfordern"
 
@@ -7073,12 +7083,12 @@ msgstr "{serverName} bearbeiten"
 msgid "Edit comment"
 msgstr "Kommentar bearbeiten"
 
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Edit crew"
 msgstr "Crew bearbeiten"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Edit crews in settings"
 msgstr "Crews in den Einstellungen bearbeiten"
 
@@ -7652,6 +7662,7 @@ msgstr "Agent-Nutzung ausklappen"
 msgid "Expand agent vision"
 msgstr "Agentenansicht ausklappen"
 
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9130,10 +9141,9 @@ msgstr "Skills von {0} ausblenden"
 msgid "Hide tasks; they keep running"
 msgstr "Aufgaben ausblenden; sie laufen weiter"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-msgid "Hide terminal"
-msgstr "Terminal ausblenden"
+#~ msgid "Hide terminal"
+#~ msgstr "Terminal ausblenden"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -10271,7 +10281,6 @@ msgstr "Thread starten"
 #: src/renderer/components/crew/CrewMemberRow.tsx
 #: src/renderer/components/providers/devin/modelPricing.ts
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
@@ -10308,6 +10317,7 @@ msgstr "Lernen und Forschung"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Leave a comment"
@@ -11899,6 +11909,7 @@ msgid "Mute voice replies"
 msgstr "Sprachantworten stummschalten"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "My crew"
 msgstr "Meine Crew"
 
@@ -12019,6 +12030,8 @@ msgid "Never capture deleted threads"
 msgstr "Gelöschte Threads nie aufnehmen"
 
 #: src/renderer/components/changelog/ChangelogView.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "New"
 msgstr "Neu"
 
@@ -12126,6 +12139,11 @@ msgstr "Neuer Tab"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "New tab in group"
 msgstr "Neuer Tab in Gruppe"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "New terminal"
+msgstr "Neues Terminal"
 
 #: src/renderer/actions/remoteStartCommandActions.ts
 #: src/renderer/components/thread/ThreadDraftChrome.tsx
@@ -16091,8 +16109,10 @@ msgstr "Modellreihenfolge zurücksetzen"
 msgid "Reset sidebar frosting to default"
 msgstr "Mattierung der Seitenleiste auf Standard zurücksetzen"
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Reset to {0}"
 msgstr "Auf {0} zurücksetzen"
 
@@ -16899,6 +16919,7 @@ msgstr "Sättigung und Helligkeit"
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
@@ -16931,6 +16952,7 @@ msgid "Save and apply"
 msgstr "Speichern und anwenden"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as crew:"
 msgstr "Als Crew speichern:"
 
@@ -16939,6 +16961,7 @@ msgid "Save as crew…"
 msgstr "Als Crew speichern…"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as new crew:"
 msgstr "Als neue Crew speichern:"
 
@@ -17003,8 +17026,10 @@ msgstr "Speichere Vorlieben, Abläufe oder Projektkonventionen, um sie über Thr
 msgid "Save shortcut"
 msgstr "Tastenkürzel speichern"
 
+#. placeholder {0}: saved?.name ?? label
 #. placeholder {0}: savedCrew?.name ?? title
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save to {0}"
 msgstr "In {0} speichern"
 
@@ -17944,6 +17969,10 @@ msgstr "Datentabelle anzeigen"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show device toolbar"
 msgstr "Geräteleiste anzeigen"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+msgid "Show diff"
+msgstr "Diff anzeigen"
 
 #: src/renderer/components/thread/ThreadDocksPlacementToggle.tsx
 msgid "Show docks above the composer"
@@ -21094,7 +21123,6 @@ msgid "Tokens from {0}"
 msgstr "Tokens von {0}"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "Angewiesen, keine Dateien zu bearbeiten. Nicht erzwungen."
 

@@ -222,8 +222,10 @@ msgstr "{0} 인증되었습니다."
 msgid "{0} can't lead a crew. Pick another model first."
 msgstr "{0}은(는) 크루를 이끌 수 없습니다. 먼저 다른 모델을 선택하세요."
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "{0} copy"
 msgstr "{0} 복사본"
 
@@ -3370,7 +3372,6 @@ msgid "Changed files"
 msgstr "변경된 파일"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Changed for this thread"
 msgstr "이 스레드에서 변경됨"
 
@@ -4177,6 +4178,11 @@ msgstr "하위 에이전트 패널 닫기"
 msgid "Close tab"
 msgstr "탭 닫기"
 
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "Close terminal"
+msgstr "터미널 닫기"
+
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserImportModal.tsx
 msgid "Close the source browser before importing. On macOS, allow access to its Safe Storage key when Keychain asks."
 msgstr "가져오기 전에 원본 브라우저를 닫으세요. macOS에서 키체인이 요청하면 Safe Storage 키에 대한 접근을 허용하세요."
@@ -4338,6 +4344,7 @@ msgid "Collapse All"
 msgstr "모두 접기"
 
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/ProjectTreeView.tsx
+#: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Collapse all folders"
 msgstr "모든 폴더 접기"
 
@@ -5608,6 +5615,7 @@ msgid "Crew first"
 msgstr "Crew 우선"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew first: may also use other agents"
 msgstr "크루 우선: 다른 에이전트도 사용할 수 있음"
 
@@ -5624,6 +5632,7 @@ msgid "Crew members"
 msgstr "크루 멤버"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Crew name"
@@ -5635,6 +5644,7 @@ msgid "Crew only"
 msgstr "Crew만"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Crew only: automatic delegation uses this crew; you can request other agents"
 msgstr "크루만: 자동 위임은 이 크루를 사용하며, 다른 에이전트를 요청할 수 있습니다"
 
@@ -7073,12 +7083,12 @@ msgstr "{serverName} 편집"
 msgid "Edit comment"
 msgstr "댓글 편집"
 
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "Edit crew"
 msgstr "크루 편집"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Edit crews in settings"
 msgstr "설정에서 크루 편집"
 
@@ -7652,6 +7662,7 @@ msgstr "에이전트 사용량 펼치기"
 msgid "Expand agent vision"
 msgstr "에이전트 시야 펼치기"
 
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/UsagePanel/parts/UsagePanelHeaderActions.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
@@ -9130,10 +9141,9 @@ msgstr "{0}의 스킬 숨기기"
 msgid "Hide tasks; they keep running"
 msgstr "작업 숨기기; 실행은 계속됩니다"
 
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-msgid "Hide terminal"
-msgstr "터미널 숨기기"
+#~ msgid "Hide terminal"
+#~ msgstr "터미널 숨기기"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -10271,7 +10281,6 @@ msgstr "스레드 시작"
 #: src/renderer/components/crew/CrewMemberRow.tsx
 #: src/renderer/components/providers/devin/modelPricing.ts
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/components/thread/ThreadSpendDetails.tsx
@@ -10308,6 +10317,7 @@ msgstr "학습 및 연구"
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
 #: src/renderer/views/GitReviewOverlay/parts/DiffAnnotationView.tsx
+#: src/renderer/views/GitReviewOverlay/parts/VirtualizedUnifiedDiff.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/inlineComments.tsx
 #: src/renderer/views/PullRequestsOverlay/parts/SubmitReviewPopover.tsx
 msgid "Leave a comment"
@@ -11899,6 +11909,7 @@ msgid "Mute voice replies"
 msgstr "음성 응답 음소거"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "My crew"
 msgstr "내 크루"
 
@@ -12019,6 +12030,8 @@ msgid "Never capture deleted threads"
 msgstr "삭제된 스레드는 기록하지 않음"
 
 #: src/renderer/components/changelog/ChangelogView.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
 msgid "New"
 msgstr "신규"
 
@@ -12126,6 +12139,11 @@ msgstr "새 탭"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabGroupMenu.tsx
 msgid "New tab in group"
 msgstr "그룹에 새 탭"
+
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
+#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
+msgid "New terminal"
+msgstr "새 터미널"
 
 #: src/renderer/actions/remoteStartCommandActions.ts
 #: src/renderer/components/thread/ThreadDraftChrome.tsx
@@ -16091,8 +16109,10 @@ msgstr "모델 순서 재설정"
 msgid "Reset sidebar frosting to default"
 msgstr "사이드바 프로스트를 기본값으로 재설정"
 
+#. placeholder {0}: saved.name
 #. placeholder {0}: savedCrew.name
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Reset to {0}"
 msgstr "{0}(으)로 재설정"
 
@@ -16899,6 +16919,7 @@ msgstr "채도와 밝기"
 #: src/renderer/components/providers/settings/ModelProviderEditor.tsx
 #: src/renderer/components/providers/settings/ProviderMcpServersSection.tsx
 #: src/renderer/components/skills/SkillViewModal.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 #: src/renderer/components/thread/ThreadFollowUpEditor.tsx
 #: src/renderer/components/thread/ThreadGoalControls.tsx
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanCommentCard.tsx
@@ -16931,6 +16952,7 @@ msgid "Save and apply"
 msgstr "저장 및 적용"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as crew:"
 msgstr "크루로 저장:"
 
@@ -16939,6 +16961,7 @@ msgid "Save as crew…"
 msgstr "크루로 저장…"
 
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save as new crew:"
 msgstr "새 크루로 저장:"
 
@@ -17003,8 +17026,10 @@ msgstr "환경설정, 워크플로우 또는 프로젝트 규칙을 저장해 �
 msgid "Save shortcut"
 msgstr "단축키 저장"
 
+#. placeholder {0}: saved?.name ?? label
 #. placeholder {0}: savedCrew?.name ?? title
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Save to {0}"
 msgstr "{0}에 저장"
 
@@ -17944,6 +17969,10 @@ msgstr "데이터 표 표시"
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Show device toolbar"
 msgstr "기기 툴바 표시"
+
+#: src/renderer/views/GitReviewOverlay/parts/GitStackedDiff.tsx
+msgid "Show diff"
+msgstr "변경 내용 보기"
 
 #: src/renderer/components/thread/ThreadDocksPlacementToggle.tsx
 msgid "Show docks above the composer"
@@ -21094,7 +21123,6 @@ msgid "Tokens from {0}"
 msgstr "{0}의 토큰"
 
 #: src/renderer/components/crew/CrewMemberRow.tsx
-#: src/renderer/components/thread/CrewDockSection.tsx
 msgid "Told not to edit files. Not enforced."
 msgstr "파일을 편집하지 않도록 지시. 강제되지 않습니다."
 

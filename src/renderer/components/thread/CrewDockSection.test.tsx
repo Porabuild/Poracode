@@ -15,6 +15,10 @@ const bridge = {
     .fn<(payload: { threadId: string; runId: string }) => Promise<void>>()
     .mockResolvedValue(undefined),
 };
+const changeThreadConfig = vi.hoisted(() =>
+  vi.fn<(threadId: string, config: Record<string, unknown>) => void>(),
+);
+vi.mock("@/renderer/actions/threadRuntimeActions", () => ({ changeThreadConfig }));
 let remoteSession = false;
 vi.mock("@/renderer/bridge", () => ({
   readBridge: () => bridge,
@@ -452,5 +456,34 @@ describe("Stop role runs", () => {
     renderWithI18n(section(["sub:run-1"]));
     expect(screen.queryByRole("button", { name: "Stop Builder runs" })).toBeNull();
     remoteSession = false;
+  });
+  it("resets roles and lead in one config write", () => {
+    changeThreadConfig.mockClear();
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [savedCrew] });
+    const edited: ThreadCrewBinding = { ...binding, policy: "crew-only" };
+    const editedThread = {
+      ...thread,
+      config: { model: "gpt-5.4", crew: edited },
+    } as unknown as Thread;
+    renderWithI18n(
+      <CrewDockSection
+        threadId="thread-1"
+        thread={editedThread}
+        binding={edited}
+        runIds={[]}
+        renderRun={(id) => <div key={id}>{id}</div>}
+        showPlacementToggle={false}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Night shift" }));
+    expect(changeThreadConfig).toHaveBeenCalledTimes(1);
+    expect(changeThreadConfig).toHaveBeenCalledWith(
+      "thread-1",
+      expect.objectContaining({
+        model: "gpt-5.5",
+        crew: expect.objectContaining({ policy: "crew-first" }),
+      }),
+    );
   });
 });

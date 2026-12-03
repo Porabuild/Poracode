@@ -43,6 +43,20 @@ import { DOCKABLE_PANEL_TABS, type RightPanelTab } from "@/renderer/state/panelS
 
 export type { RightPanelTab };
 
+const TAB_ORDER: readonly RightPanelTab[] = [
+  "sideChat",
+  "docks",
+  "subagent",
+  "terminal",
+  "files",
+  "git",
+  "usage",
+  "notes",
+  "devices",
+  "ports",
+  "browser",
+];
+
 export function UnifiedRightPanel(props: {
   activeTab: RightPanelTab;
   onTabChange: (tab: RightPanelTab) => void;
@@ -69,6 +83,10 @@ export function UnifiedRightPanel(props: {
   portsHeaderActions?: ReactNode;
   /** Tab-specific action buttons rendered in the header when the docks tab is active. */
   docksHeaderActions?: ReactNode;
+  /** Custom leading title element rendered in the sheet header when the files tab is active. */
+  filesHeaderTitle?: ReactNode;
+  /** Tab-specific action buttons rendered in the header when the files tab is active. */
+  filesHeaderActions?: ReactNode;
   showTerminalTab?: boolean;
   showFilesTab?: boolean;
   showGitTab?: boolean;
@@ -129,6 +147,8 @@ export function UnifiedRightPanel(props: {
     usageHeaderActions,
     portsHeaderActions,
     docksHeaderActions,
+    filesHeaderTitle,
+    filesHeaderActions,
     showTerminalTab = true,
     showFilesTab = true,
     showGitTab = true,
@@ -202,7 +222,11 @@ export function UnifiedRightPanel(props: {
 
   const [prevActiveTab, setPrevActiveTab] = useState(activeTab);
   const [headerMotionKey, setHeaderMotionKey] = useState<string | null>(null);
+  const [tabDirection, setTabDirection] = useState<1 | -1>(1);
   if (prevActiveTab !== activeTab) {
+    const prevIdx = TAB_ORDER.indexOf(prevActiveTab);
+    const nextIdx = TAB_ORDER.indexOf(activeTab);
+    setTabDirection(nextIdx >= prevIdx ? 1 : -1);
     setPrevActiveTab(activeTab);
     setHeaderMotionKey(activeTab);
   }
@@ -214,7 +238,9 @@ export function UnifiedRightPanel(props: {
       opacity: on ? 1 : 0,
       zIndex: on ? 10 : 0,
       pointerEvents: on ? "auto" : "none",
-      transition: "opacity 180ms var(--ease-out-fluid, cubic-bezier(0.32, 0.72, 0, 1))",
+      transition: on
+        ? "opacity 180ms var(--ease-out-fluid, cubic-bezier(0.22, 1, 0.36, 1))"
+        : "opacity 100ms ease-out",
     };
   };
 
@@ -399,10 +425,12 @@ export function UnifiedRightPanel(props: {
       <div ref={devicesTitleRef} className={`${dragCtl} flex min-w-0 flex-1 items-center gap-1`} />
     ) : hasConversationModel ? (
       <div className="flex min-w-0 flex-1 items-center">{conversationModel}</div>
+    ) : activeTab === "files" && filesHeaderTitle ? (
+      <div className="flex min-w-0 flex-1 items-center">{filesHeaderTitle}</div>
     ) : projectName ? (
       <PanelHeaderProjectName
         name={projectName}
-        maxWidthClass="max-w-[120px]"
+        maxWidthClass={leadingInSheet ? "max-w-full" : "max-w-[120px]"}
         triggerClassName={dragCtl}
       />
     ) : null;
@@ -410,9 +438,20 @@ export function UnifiedRightPanel(props: {
   const leadingElement = (
     <div
       ref={leadingInSheet ? undefined : headerLeadingRef}
-      className="flex min-w-0 max-w-[55%] shrink-0 items-center gap-1.5 overflow-hidden"
+      className={
+        leadingInSheet
+          ? "flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
+          : "flex min-w-0 max-w-[55%] shrink-0 items-center gap-1.5 overflow-hidden"
+      }
     >
-      {leadingContent}
+      <div
+        key={leadingInSheet ? (headerMotionKey ?? "initial") : "devices"}
+        className={`${
+          leadingInSheet && headerMotionKey ? "poracode-right-panel-title-in " : ""
+        }flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden`}
+      >
+        {leadingContent}
+      </div>
     </div>
   );
 
@@ -431,12 +470,15 @@ export function UnifiedRightPanel(props: {
         ? portsHeaderActions
         : activeTab === "docks"
           ? docksHeaderActions
-          : null;
+          : activeTab === "files"
+            ? filesHeaderActions
+            : null;
   const accessoryContent = (
     <>
       {activeTab === "devices" && devicesThreadId ? (
         <div ref={devicesActionsRef} className={`${dragCtl} flex shrink-0 items-center gap-1`} />
       ) : null}
+      {activeTab === "files" ? filesHeaderActions : null}
       {expandAction ? (
         <button
           type="button"
@@ -457,7 +499,7 @@ export function UnifiedRightPanel(props: {
           <PictureInPicture2 className="size-3.5" />
         </button>
       ) : null}
-      {tabHeaderActions}
+      {activeTab !== "files" ? tabHeaderActions : null}
     </>
   );
 
@@ -699,7 +741,13 @@ export function UnifiedRightPanel(props: {
                 tab.visible && tab.id !== splitEntry?.id ? (
                   <div
                     key={tab.id}
-                    className="poracode-right-panel-tab-layer absolute inset-0 flex min-h-0 flex-col overflow-hidden"
+                    className={`poracode-right-panel-tab-layer absolute inset-0 flex min-h-0 flex-col overflow-hidden ${
+                      activeTab === tab.id && headerMotionKey && tab.id !== "browser"
+                        ? tabDirection > 0
+                          ? "poracode-right-panel-tab-in-right"
+                          : "poracode-right-panel-tab-in-left"
+                        : ""
+                    }`}
                     style={tabLayerStyle(tab.id)}
                     aria-hidden={activeTab !== tab.id}
                     inert={activeTab !== tab.id}
@@ -716,7 +764,6 @@ export function UnifiedRightPanel(props: {
               {leadingInSheet && hasSheetPrimaryHeader ? (
                 <div data-right-panel-sheet-header="" className={panelHeaderRowClass}>
                   {leadingElement}
-                  <div className="flex-1" />
                   {accessoryElement}
                 </div>
               ) : null}

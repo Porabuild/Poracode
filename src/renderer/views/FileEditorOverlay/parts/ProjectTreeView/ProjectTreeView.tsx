@@ -1,20 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Tooltip, toast } from "@heroui/react";
+import { Tooltip, toast } from "@heroui/react";
 import { Trans, useLingui } from "@lingui/react/macro";
-import {
-  ChevronsDownUp,
-  FilePlus,
-  FolderOpen,
-  FolderPlus,
-  RefreshCw,
-  Search,
-  X,
-} from "lucide-react";
+import { CopyMinus, FilePlus, FolderOpen, FolderPlus, RefreshCw, Search, X } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { ProjectTreeEntry } from "@/shared/contracts";
 import { ContextMenu, PixelLoader } from "@/renderer/components/common";
 import { getEntryIconUrl } from "@/renderer/components/common/fileIcons";
 import { MobilePageBottomAction } from "@/renderer/components/layout/MobilePageBottomActions";
+import { panelHeaderIconButtonClass } from "@/renderer/components/layout/sidebarChrome";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { useKeyboardVisibilityOffset } from "@/renderer/components/mobileComposer/useKeyboardOffset";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
@@ -45,6 +38,8 @@ export function ProjectTreeView(props: {
   compact?: boolean;
   compactActionsVisible?: boolean;
   visible?: boolean;
+  /** Hide the toolbar collapse button when the parent sheet header owns it. */
+  hideCollapseButton?: boolean;
 }) {
   const { t } = useLingui();
   const tree = useProjectTree(props);
@@ -133,7 +128,7 @@ export function ProjectTreeView(props: {
         {
           id: "collapse-all",
           label: t`Collapse All`,
-          icon: <ChevronsDownUp className="size-3.5" />,
+          icon: <CopyMinus className="size-3.5" />,
         },
         { id: "refresh", label: t`Refresh`, icon: <RefreshCw className="size-3.5" /> },
       ]}
@@ -206,15 +201,15 @@ export function ProjectTreeView(props: {
         ) : null}
 
         {!props.compact || compactSearchOpen ? (
-          <div className="m-project-tree__toolbar flex items-center gap-2 border-b border-[color:var(--border)] px-0 py-2">
+          <div className="m-project-tree__toolbar flex items-center gap-1.5 px-0 pb-1 pt-1">
             <div
               data-poracode-find-scope="tree"
-              className="flex min-w-0 flex-1 items-center gap-2 rounded-3xl px-2 py-1.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground focus-within:bg-[var(--row-active)] focus-within:text-foreground"
+              className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-3xl bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] px-2.5 text-muted transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] hover:text-foreground focus-within:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)] focus-within:text-foreground"
             >
-              <Search className="size-3.5 shrink-0 text-muted" />
+              <Search className="size-3.5 shrink-0 text-muted/80" />
               <input
                 ref={searchInputRef}
-                className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted"
+                className="min-w-0 flex-1 bg-transparent text-xs text-foreground outline-none placeholder:text-muted/80"
                 placeholder={t`Search files`}
                 value={tree.searchQuery}
                 onChange={(event) => tree.setSearchQuery(event.target.value)}
@@ -239,24 +234,23 @@ export function ProjectTreeView(props: {
                   type="button"
                   aria-label={t`Clear search`}
                   onClick={() => tree.setSearchQuery("")}
-                  className="flex size-4 shrink-0 items-center justify-center rounded text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
+                  className="flex size-4 shrink-0 items-center justify-center rounded-full text-muted hover:bg-[var(--row-hover)] hover:text-foreground"
                 >
                   <X className="size-3" />
                 </button>
               )}
             </div>
-            {!props.compact ? (
+            {!props.compact && !props.hideCollapseButton ? (
               <Tooltip delay={200}>
                 <Tooltip.Trigger>
-                  <Button
-                    isIconOnly
-                    size="sm"
-                    variant="ghost"
+                  <button
+                    type="button"
+                    className={panelHeaderIconButtonClass}
                     aria-label={t`Collapse all folders`}
-                    onPress={() => void tree.handleRootAction("collapse-all")}
+                    onClick={() => void tree.handleRootAction("collapse-all")}
                   >
-                    <ChevronsDownUp className="size-4" />
-                  </Button>
+                    <CopyMinus className="size-3.5" />
+                  </button>
                 </Tooltip.Trigger>
                 <Tooltip.Content placement="bottom">
                   <Trans>Collapse all folders</Trans>
@@ -268,7 +262,7 @@ export function ProjectTreeView(props: {
 
         <div
           ref={setScrollContainer}
-          className={`poracode-project-tree-scroll min-h-0 flex-1 overflow-auto px-0 py-2 ${
+          className={`poracode-project-tree-scroll min-h-0 flex-1 overflow-auto px-0 py-1 ${
             rootIsDropTarget ? "ring-1 ring-inset ring-accent/40" : ""
           }`}
           style={scrollFadeStyle}

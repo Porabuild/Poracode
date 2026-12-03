@@ -83,7 +83,9 @@ function buildOnMainThread(
       instance.initTheme(theme);
       instance.initRaw();
       instance.initSyntax({ registerHighlighter: highlighter });
-      instance.buildSplitDiffLines();
+      if (!item.unifiedOnly) {
+        instance.buildSplitDiffLines();
+      }
       instance.buildUnifiedDiffLines();
       const bundle = instance._getFullBundle();
       instance.clear();

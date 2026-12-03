@@ -50,7 +50,7 @@ describe("ThreadDocksPanel", () => {
     expect(bubble).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("keeps the Agents dock visible for a crew with no runs and requests the roster", () => {
+  it("keeps the Agents dock visible for a crew with no runs and edits the roster inline", () => {
     const role = {
       id: "builder",
       label: "Builder",
@@ -105,10 +105,13 @@ describe("ThreadDocksPanel", () => {
     expect(screen.getByText("Night shift")).toBeInTheDocument();
     expect(screen.getByText("Lead")).toBeInTheDocument();
     expect(screen.getByText("Builder")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit crew" }));
-    expect(useThreadComposerControlStore.getState().requestsByThreadId[thread.id]).toMatchObject({
-      target: "crew",
-    });
+    // The roster is edited inline; there is no hand-off to the composer's crew menu.
+    expect(screen.queryByRole("button", { name: "Edit crew" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Crew only/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(useThreadComposerControlStore.getState().requestsByThreadId[thread.id]).toBeUndefined();
   });
   beforeEach(() => {
     useProviderUsageStore.setState({ snapshots: {} });

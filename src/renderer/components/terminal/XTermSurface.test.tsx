@@ -457,6 +457,24 @@ describe("XTermSurface", () => {
     }
   });
 
+  it("reads scoped --content-background from an ancestor panel surface", async () => {
+    const root = document.documentElement;
+    const originalBg = root.style.getPropertyValue("--content-background");
+    vi.spyOn(terminalColors, "resolveTerminalColor").mockImplementation((color) => color || null);
+    try {
+      root.style.setProperty("--content-background", "#0c0c0e");
+      render(
+        <div style={{ "--content-background": "#1d1d21" } as React.CSSProperties}>
+          <XTermSurface terminalId="scoped-panel-terminal" />
+        </div>,
+      );
+      await flushFrame();
+      expect(state.terminalOptions?.theme).toMatchObject({ background: "#1d1d21" });
+    } finally {
+      root.style.setProperty("--content-background", originalBg);
+    }
+  });
+
   // ── Lifecycle ─────────────────────────────────────────────────
 
   it("creates and opens a terminal when enabled", () => {

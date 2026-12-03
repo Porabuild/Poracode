@@ -23,7 +23,13 @@ import { isLockFile } from "@/shared/gitUtils";
 import { getFileIconUrl } from "@/renderer/components/common/fileIcons";
 import { readBridge } from "@/renderer/bridge";
 import { useGitStore } from "@/renderer/state/gitStore";
-import { buildInWorker, diffFileFromBundle, extractDiffNames, getLang } from "./diffBuildClient";
+import {
+  buildInWorker,
+  diffFileFromBundle,
+  extractDiffNames,
+  getLang,
+  type DiffBuildResult,
+} from "./diffBuildClient";
 import { loadGitDiffForDisplay } from "./gitDiffLoader";
 import { handleKeyActivate } from "@/renderer/utils/a11y";
 import { openFileInEditor } from "@/renderer/utils/gitHelpers";
@@ -33,11 +39,50 @@ import { useGitReviewRowPadX } from "./GitReviewSidebar/gitReviewPadXContext";
 import { useGitTouch } from "./GitReviewSidebar/gitTouchContext";
 import { reconcileStagingStatus } from "./GitReviewSidebar/parts/reconcileStagingStatus";
 import { DiffAnnotationView } from "./DiffAnnotationView";
+import { VirtualizedUnifiedDiff } from "./VirtualizedUnifiedDiff";
 
 // ── Helpers ──────────────────────────────────────────────────
 
-const LARGE_DIFF_THRESHOLD = 500;
+/**
+ * Automatic inline diff threshold. Virtualized unified rendering keeps diffs
+ * up to 5,000 changed lines smooth; larger diffs stay opt-in behind a button.
+ */
+const LARGE_DIFF_THRESHOLD = 5000;
+/**
+ * Switch from full-DOM DiffAnnotationView to the windowed virtualized renderer
+ * above this many unified lines so expanding medium/large files never stalls.
+ */
+const VIRTUALIZE_DIFF_LINE_THRESHOLD = 120;
 const COMPOSER_FILE_DRAG_TYPE = "application/poracode-composer-file";
+
+const MAX_DIFF_CACHE_ENTRIES = 32;
+type DiffBundleCacheEntry = {
+  data: DiffBuildResult["data"];
+  bundle: NonNullable<DiffBuildResult["bundle"]>;
+  /** Inputs the bundle was built from; a hit is valid only while they are unchanged. */
+  rawDiff: string;
+  oldContent: string | undefined;
+  newContent: string | undefined;
+};
+const diffBundleCache = new Map<string, DiffBundleCacheEntry>();
+
+function getCachedDiffBundle(cacheKey: string) {
+  const entry = diffBundleCache.get(cacheKey);
+  if (!entry) return null;
+  // Refresh LRU recency.
+  diffBundleCache.delete(cacheKey);
+  diffBundleCache.set(cacheKey, entry);
+  return entry;
+}
+
+function setCachedDiffBundle(cacheKey: string, entry: DiffBundleCacheEntry) {
+  if (diffBundleCache.has(cacheKey)) diffBundleCache.delete(cacheKey);
+  diffBundleCache.set(cacheKey, entry);
+  if (diffBundleCache.size > MAX_DIFF_CACHE_ENTRIES) {
+    const oldestKey = diffBundleCache.keys().next().value;
+    if (oldestKey !== undefined) diffBundleCache.delete(oldestKey);
+  }
+}
 
 function FileIcon(props: { path: string }) {
   const name = props.path.split(/[\\/]/).pop() ?? props.path;
@@ -94,12 +139,13 @@ export function StackedFileCard(props: {
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
+  const [forceLoadLarge, setForceLoadLarge] = useState(false);
   const loadedKeyRef = useRef<string | null>(null);
   // Mirror of loadedKeyRef for rendering: the "no changes" row shows once a
   // load has settled. Refs can't be read during render, so this state is set
   // alongside the terminal loading updates in the async callbacks below.
   const [hasAttemptedLoad, setHasAttemptedLoad] = useState(false);
-  const tooLarge = file.insertions + file.deletions > LARGE_DIFF_THRESHOLD;
+  const tooLarge = !forceLoadLarge && file.insertions + file.deletions > LARGE_DIFF_THRESHOLD;
   const longPressHandlers = useLongPress(
     touch
       ? () =>
@@ -114,18 +160,20 @@ export function StackedFileCard(props: {
   );
 
   // Theme is intentionally excluded from the fetch key — DiffView re-styles without re-fetching.
-  const fetchKey = `${file.path}|${file.staged ? "s" : "u"}|${file.status}|${file.insertions}|${file.deletions}|${retryKey}`;
+  const fetchKey = `${project.id}|${file.path}|${file.staged ? "s" : "u"}|${file.status}|${file.insertions}|${file.deletions}|${retryKey}`;
 
   useEffect(() => {
     if (!isExpanded || tooLarge) return;
     if (loadedKeyRef.current === fetchKey) return;
+
+    const cacheKey = `${project.location}|${fetchKey}|${theme}`;
     loadedKeyRef.current = fetchKey;
     let cancelled = false;
 
-    setLoading(true);
-    setLoadFailed(false);
-
     async function load() {
+      setLoading(true);
+      setLoadFailed(false);
+
       try {
         const { result, oldContent, newContent } = await loadGitDiffForDisplay({
           projectLocation: project.location,
@@ -136,6 +184,19 @@ export function StackedFileCard(props: {
 
         const rawDiff = result.diff;
         if (!rawDiff.trim()) {
+          setLoading(false);
+          setHasAttemptedLoad(true);
+          return;
+        }
+
+        const cached = getCachedDiffBundle(cacheKey);
+        if (
+          cached &&
+          cached.rawDiff === rawDiff &&
+          cached.oldContent === oldContent &&
+          cached.newContent === newContent
+        ) {
+          setDiffFile(diffFileFromBundle(cached.data, cached.bundle));
           setLoading(false);
           setHasAttemptedLoad(true);
           return;
@@ -154,6 +215,7 @@ export function StackedFileCard(props: {
               fileLang,
               oldContent,
               newContent,
+              unifiedOnly: true,
             },
           ],
           theme,
@@ -162,6 +224,13 @@ export function StackedFileCard(props: {
 
         const r = results[0];
         if (r?.bundle) {
+          setCachedDiffBundle(cacheKey, {
+            data: r.data,
+            bundle: r.bundle,
+            rawDiff,
+            oldContent,
+            newContent,
+          });
           setDiffFile(diffFileFromBundle(r.data, r.bundle));
         }
       } catch {
@@ -256,20 +325,34 @@ export function StackedFileCard(props: {
   }
 
   const isNewFile = file.deletions === 0 && file.status !== "M" && file.status !== "D";
+  const useVirtualizedDiff =
+    diffFile !== null && diffFile.unifiedLineLength > VIRTUALIZE_DIFF_LINE_THRESHOLD;
 
   return (
     <>
-      <div className="min-w-0">
+      <div
+        className={`min-w-0 ${
+          isExpanded
+            ? "mx-1.5 my-1 overflow-hidden rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_3%,transparent)]"
+            : ""
+        }`}
+      >
         {/* File header */}
         <div
           role="button"
           tabIndex={0}
           draggable={!touch}
-          className={`${isExpanded ? "sticky top-0 z-10" : ""} bg-[var(--content-background)] group flex cursor-pointer select-none items-center gap-1.5 transition-colors ${
-            touch
-              ? "min-h-[2.75rem] py-2 text-sm active:bg-content2"
-              : "py-1 text-xs hover:bg-content2"
-          } ${rowPadX}`}
+          className={`group flex cursor-pointer select-none items-center gap-1.5 transition-colors ${
+            isExpanded
+              ? `sticky top-0 z-10 bg-[var(--right-panel-sheet-bg,var(--surface))] ${
+                  touch
+                    ? "min-h-[2.75rem] px-2.5 py-2 text-sm"
+                    : "px-2 py-1.5 text-xs hover:bg-[var(--row-hover)]"
+                }`
+              : touch
+                ? `min-h-[2.75rem] py-2 text-sm active:bg-content2 ${rowPadX}`
+                : `mx-1.5 rounded-lg px-2 py-1 text-xs hover:bg-[var(--row-hover)]`
+          }`}
           onClick={() => onExpandedChange(!isExpanded)}
           {...longPressHandlers}
           onPointerMove={(event) => {
@@ -298,9 +381,9 @@ export function StackedFileCard(props: {
           onKeyDown={(e) => handleKeyActivate(e, () => onExpandedChange(!isExpanded))}
         >
           {isExpanded ? (
-            <ChevronDown className="size-3 shrink-0 text-muted" />
+            <ChevronDown className="size-3 shrink-0 text-muted/70" />
           ) : (
-            <ChevronRight className="size-3 shrink-0 text-muted" />
+            <ChevronRight className="size-3 shrink-0 text-muted/70" />
           )}
           <FileIcon path={file.path} />
           <PathDisplay
@@ -317,21 +400,21 @@ export function StackedFileCard(props: {
               </>
             }
           />
-          <span className="relative w-14 shrink-0">
+          <span className="relative w-16 shrink-0">
             {/* Stats — visible when not hovering */}
             <span
-              className={`flex items-center justify-end leading-4 font-medium transition-opacity ${touch ? "text-[11px]" : "text-[10px]"} ${actionsVisible && !touch ? "opacity-0" : ""}`}
+              className={`flex items-center justify-end gap-0.5 leading-4 font-medium tabular-nums transition-opacity ${touch ? "text-[11px]" : "text-[10px]"} ${actionsVisible && !touch ? "opacity-0" : ""}`}
             >
               {file.insertions > 0 && <span className="text-success">+{file.insertions}</span>}
-              {file.deletions > 0 && <span className="ml-0.5 text-danger">-{file.deletions}</span>}
+              {file.deletions > 0 && <span className="text-danger">-{file.deletions}</span>}
             </span>
-            {/* Action buttons — visible on hover */}
+            {/* Action buttons — mounted lazily on hover/focus */}
             {actionsVisible && !touch && (
               <span className="absolute inset-0 flex items-center justify-end gap-0.5">
                 <div
                   role="button"
                   tabIndex={0}
-                  className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                  className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                   title={t`Open in editor`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -346,7 +429,7 @@ export function StackedFileCard(props: {
                 <div
                   role="button"
                   tabIndex={0}
-                  className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                  className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                   title={file.staged ? t`Unstage` : t`Stage`}
                   onClick={(event) => void handleStageToggle(event)}
                   onKeyDown={(e) =>
@@ -363,7 +446,7 @@ export function StackedFileCard(props: {
                   <div
                     role="button"
                     tabIndex={0}
-                    className="rounded p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
+                    className="rounded-3xl p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
                     title={t`Revert changes`}
                     onClick={handleRevertClick}
                     onKeyDown={(e) =>
@@ -380,27 +463,32 @@ export function StackedFileCard(props: {
 
         {/* Diff content */}
         {isExpanded && (
-          <div className="border-t border-border">
+          <div className="overflow-hidden rounded-b-[10px]">
             {loading && (
               <div className="flex items-center justify-center py-6">
                 <PixelLoader size="md" />
               </div>
             )}
             {!loading && tooLarge && (
-              <div className="px-4 py-3 text-xs text-muted">
-                <Trans>
-                  File too large to display (
-                  <Plural
-                    value={file.insertions + file.deletions}
-                    one="# line changed"
-                    other="# lines changed"
-                  />
-                  )
-                </Trans>
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs text-muted">
+                <span>
+                  <Trans>
+                    File too large to display (
+                    <Plural
+                      value={file.insertions + file.deletions}
+                      one="# line changed"
+                      other="# lines changed"
+                    />
+                    )
+                  </Trans>
+                </span>
+                <Button size="sm" variant="tertiary" onPress={() => setForceLoadLarge(true)}>
+                  <Trans>Show diff</Trans>
+                </Button>
               </div>
             )}
             {!loading && loadFailed && (
-              <div className="flex items-center justify-between gap-3 px-4 py-3 text-xs text-muted">
+              <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs text-muted">
                 <Trans>Unable to load diff.</Trans>
                 <Button size="sm" variant="tertiary" onPress={retryLoad}>
                   <Trans>Retry</Trans>
@@ -408,27 +496,39 @@ export function StackedFileCard(props: {
               </div>
             )}
             {!loading && !loadFailed && !tooLarge && !diffFile && hasAttemptedLoad && (
-              <div className="px-4 py-3 text-xs text-muted">
+              <div className="px-3 py-2.5 text-xs text-muted">
                 <Trans>No changes to display</Trans>
               </div>
             )}
-            {diffFile && (
-              <div className={isNewFile ? "diff-new-file" : undefined}>
-                <DiffAnnotationView
+            {diffFile &&
+              (useVirtualizedDiff ? (
+                <VirtualizedUnifiedDiff
                   diffFile={diffFile}
+                  theme={theme}
+                  wrapLines={wrapLines}
+                  isNewFile={isNewFile}
                   filePath={file.path}
                   projectId={project.id}
                   staged={file.staged}
                   worktreePath={worktreePath}
-                  diffViewMode={4}
-                  diffViewTheme={theme}
-                  diffViewFontSize={12}
-                  registerHighlighter={highlighter}
-                  diffViewHighlight={true}
-                  diffViewWrap={wrapLines}
                 />
-              </div>
-            )}
+              ) : (
+                <div className={isNewFile ? "diff-new-file" : undefined}>
+                  <DiffAnnotationView
+                    diffFile={diffFile}
+                    filePath={file.path}
+                    projectId={project.id}
+                    staged={file.staged}
+                    worktreePath={worktreePath}
+                    diffViewMode={4}
+                    diffViewTheme={theme}
+                    diffViewFontSize={12}
+                    registerHighlighter={highlighter}
+                    diffViewHighlight={true}
+                    diffViewWrap={wrapLines}
+                  />
+                </div>
+              ))}
           </div>
         )}
       </div>

@@ -97,11 +97,18 @@ const MAX_HYDRATION_OVERFLOW_RESYNCS = 3;
 // (`oklch(...)`, `color-mix(...)`) that xterm's renderer cannot parse, so each is
 // normalized to an xterm-safe `#hex`/`rgba()` string; we fall back to fixed
 // light/dark values when a property is unset or unparseable.
-function getTerminalTheme(appearance: "light" | "dark", backgroundVar = "--content-background") {
+function getTerminalTheme(
+  appearance: "light" | "dark",
+  backgroundVar = "--content-background",
+  element?: Element | null,
+) {
   const rootStyles =
     typeof window !== "undefined" ? window.getComputedStyle(document.documentElement) : null;
+  const source = element?.isConnected ? window.getComputedStyle(element) : rootStyles;
   const readVar = (name: string) =>
-    resolveTerminalColor(rootStyles?.getPropertyValue(name).trim() ?? "");
+    resolveTerminalColor(
+      source?.getPropertyValue(name).trim() || rootStyles?.getPropertyValue(name).trim() || "",
+    );
 
   const fallback =
     appearance === "dark"
@@ -618,7 +625,7 @@ export const XTermSurface = forwardRef<
         rescaleOverlappingGlyphs: true,
         macOptionIsMeta: true,
         wordSeparator: " ()[]{}'\",;:",
-        theme: getTerminalTheme(appearance, themeBackgroundVar),
+        theme: getTerminalTheme(appearance, themeBackgroundVar, mountRef.current),
         vtExtensions: {
           kittyKeyboard: true,
           win32InputMode: true,
@@ -1365,11 +1372,11 @@ export const XTermSurface = forwardRef<
     const frame = requestAnimationFrame(() => {
       const terminal = terminalRef.current;
       if (terminal) {
-        terminal.options.theme = getTerminalTheme(appearance, themeBackgroundVar);
+        terminal.options.theme = getTerminalTheme(appearance, themeBackgroundVar, mountRef.current);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [appearance, themePreset, activeCustomTheme, themeBackgroundVar]);
+  }, [appearance, themePreset, activeCustomTheme, themeBackgroundVar, visible]);
 
   const contextMenuItems: ContextMenuItem[] = [
     { id: "copy", label: t`Copy`, isDisabled: !hasSelection },
