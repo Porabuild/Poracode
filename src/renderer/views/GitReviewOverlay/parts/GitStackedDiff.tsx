@@ -330,13 +330,7 @@ export function StackedFileCard(props: {
 
   return (
     <>
-      <div
-        className={`min-w-0 ${
-          isExpanded
-            ? "mx-1.5 my-1 overflow-hidden rounded-[10px] bg-[color-mix(in_oklab,var(--foreground)_3%,transparent)]"
-            : ""
-        }`}
-      >
+      <div className={`min-w-0 ${isExpanded ? "mx-1.5 my-1" : ""}`}>
         {/* File header */}
         <div
           role="button"
@@ -344,7 +338,7 @@ export function StackedFileCard(props: {
           draggable={!touch}
           className={`group flex cursor-pointer select-none items-center gap-1.5 transition-colors ${
             isExpanded
-              ? `sticky top-0 z-10 bg-[var(--right-panel-sheet-bg,var(--surface))] ${
+              ? `sticky top-0 z-10 rounded-lg bg-[var(--right-panel-sheet-bg,var(--surface))] ${
                   touch
                     ? "min-h-[2.75rem] px-2.5 py-2 text-sm"
                     : "px-2 py-1.5 text-xs hover:bg-[var(--row-hover)]"
@@ -463,7 +457,7 @@ export function StackedFileCard(props: {
 
         {/* Diff content */}
         {isExpanded && (
-          <div className="overflow-hidden rounded-b-[10px]">
+          <div className="overflow-hidden rounded-[8px] bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)]">
             {loading && (
               <div className="flex items-center justify-center py-6">
                 <PixelLoader size="md" />
