@@ -246,10 +246,11 @@ export function VirtualizedUnifiedDiff(props: {
                 }}
               >
                 <span
-                  className={`flex shrink-0 select-none items-baseline gap-1.5 px-2 text-right text-[11px] tabular-nums text-muted/45 ${gutterBg}`}
+                  className={`flex shrink-0 select-none items-baseline px-2 text-right text-[11px] tabular-nums text-muted/45 ${gutterBg}`}
                 >
-                  <span className="w-[3ch]">{row.oldLineNumber ?? ""}</span>
-                  <span className="w-[3ch]">{row.newLineNumber ?? ""}</span>
+                  <span className="w-[4ch]">
+                    {isDelete ? row.oldLineNumber : row.newLineNumber}
+                  </span>
                 </span>
                 <span className={`relative w-4 shrink-0 select-none text-center ${markerColor}`}>
                   {marker}
