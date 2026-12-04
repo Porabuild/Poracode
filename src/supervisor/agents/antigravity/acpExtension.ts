@@ -12,12 +12,14 @@ import type {
   AcpExtensionToolCallInput,
   AcpTextStreamExtension,
 } from "../acp/canonicalMapping/textStreamExtension";
+import { createAntigravityGoalExtension } from "./acpGoals";
 import { createAntigravityReadCompletionExtension } from "./acpReadCompletion";
 import { createAntigravityTaskNotificationExtension } from "./acpTaskNotifications";
 
 export function createAntigravityAcpExtension(): AcpTextStreamExtension {
   return composeAcpExtensions("antigravity", [
     createAntigravityTaskNotificationExtension(),
+    createAntigravityGoalExtension(),
     createAntigravityReadCompletionExtension(),
   ]);
 }

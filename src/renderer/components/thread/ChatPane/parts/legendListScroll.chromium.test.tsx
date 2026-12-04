@@ -309,6 +309,7 @@ describe("transcript history paging, reply space and hidden panes", () => {
     const readerId = reader.dataset.row!;
     expect(readerId).toBe("row-0");
     const readerOffset = rowOffset(reader, element);
+    const scrollTo = vi.spyOn(element, "scrollTo");
 
     rerender(<Transcript rows={[...makeOlderRows(50), ...rows]} onStartReached={onStartReached} />);
     await frames(10);
@@ -317,6 +318,7 @@ describe("transcript history paging, reply space and hidden panes", () => {
       Math.abs(rowOffset(rowById(container, readerId), element) - readerOffset),
     ).toBeLessThanOrEqual(1);
     expect(element.scrollTop).toBeGreaterThan(0);
+    expect(scrollTo).toHaveBeenCalledWith({ behavior: "auto", top: expect.any(Number) });
   });
 
   it("parks the anchored prompt at the top when scrolled to the end", async () => {

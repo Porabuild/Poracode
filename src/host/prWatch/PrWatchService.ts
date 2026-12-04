@@ -19,7 +19,6 @@ import {
   type Project,
   type ScheduledTaskConfig,
 } from "@/shared/contracts";
-import type { SelectionBinding } from "@/shared/selectionBinding.schemas";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { msg } from "@/shared/messages";
 import { reviewScopeFromSource, sameReviewScope } from "@/shared/forgeRemote";
@@ -54,14 +53,7 @@ export interface PrWatchAgent {
  * actual control plus a recognized binding, with presence exact — an empty
  * effort, a false flag, and an absent carrier are all distinct values.
  */
-export interface PrWatchLaunchSelection {
-  model: string;
-  effort?: string;
-  fast?: boolean;
-  thinking?: boolean;
-  contextSize?: string;
-  selectionBinding?: SelectionBinding;
-}
+export type PrWatchLaunchSelection = ScheduledTaskConfig;
 
 /**
  * Ephemeral, host-only launch admission options. The callback never travels
@@ -344,6 +336,9 @@ export class PrWatchService {
       (!current.watchEnabled && parsed.watchEnabled);
     const watch: PrWatch = {
       ...parsed,
+      ...(parsed.config
+        ? { config: retainWatchRuntime(current, parsed.agentKind, parsed.config) }
+        : {}),
       ...(reviewScope ? { reviewScope } : {}),
       lastCommentCursor: resetSignals ? null : current.lastCommentCursor,
       lastReviewCommentCursor: resetSignals ? null : current.lastReviewCommentCursor,
@@ -672,6 +667,9 @@ export class PrWatchService {
           prompt: buildWatchPrompt(launchWatch, details, signals),
           agentKind: agent.agentKind,
           model: agent.config.model,
+          ...(agent.config.runtimeVariant !== undefined
+            ? { runtimeVariant: agent.config.runtimeVariant }
+            : {}),
           ...(agent.config.effort !== undefined ? { effort: agent.config.effort } : {}),
           ...(agent.config.fast !== undefined ? { fast: agent.config.fast } : {}),
           ...(agent.config.thinking !== undefined ? { thinking: agent.config.thinking } : {}),
@@ -892,14 +890,16 @@ export class PrWatchService {
   syncAgent(agent: PrWatchAgentSync): void {
     if (this.disposed) return;
     for (const watch of this.options.store.list()) {
-      if (watch.projectId !== agent.projectId || isSameAgent(watch, agent)) continue;
+      if (watch.projectId !== agent.projectId) continue;
+      const config = retainWatchRuntime(watch, agent.agentKind, agent.config);
+      if (watch.agentKind === agent.agentKind && isSameSelection(watch.config, config)) continue;
       const wasBlocked = watch.blockedReason !== null;
       const requiresModeSelection = watch.blockedReason === "duplicate-project-watches";
       try {
         this.options.store.upsert({
           ...watch,
           agentKind: agent.agentKind,
-          config: agent.config,
+          config,
           blockedReason: requiresModeSelection ? watch.blockedReason : null,
           lastError: null,
         });
@@ -970,6 +970,7 @@ function isSameSelection(
 ): boolean {
   if (before === undefined || after === undefined) return before === after;
   if (before.model !== after.model) return false;
+  if (before.runtimeVariant !== after.runtimeVariant) return false;
   if (before.effort !== after.effort) return false;
   if (before.fast !== after.fast) return false;
   if (before.thinking !== after.thinking) return false;
@@ -977,8 +978,16 @@ function isSameSelection(
   return areSelectionBindingsEqual(before.selectionBinding, after.selectionBinding);
 }
 
-function isSameAgent(watch: PrWatch, agent: PrWatchAgentSync): boolean {
-  return watch.agentKind === agent.agentKind && isSameSelection(watch.config, agent.config);
+/** Older helper resolvers omit the runtime when syncing or updating a watch. */
+function retainWatchRuntime(
+  current: PrWatch | null,
+  agentKind: PrWatch["agentKind"],
+  config: ScheduledTaskConfig,
+): ScheduledTaskConfig {
+  const runtimeVariant = current?.config?.runtimeVariant;
+  return agentKind === current?.agentKind && config.runtimeVariant === undefined && runtimeVariant
+    ? { ...config, runtimeVariant }
+    : config;
 }
 
 function hasSameLaunchInputs(before: PrWatch, after: PrWatch): boolean {

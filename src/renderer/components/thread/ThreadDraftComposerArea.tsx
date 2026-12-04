@@ -59,6 +59,7 @@ import {
 import { useThreadMentionItems } from "@/renderer/components/composer/useThreadMentionItems";
 import { useCrewMentionItems } from "@/renderer/components/crew/useCrewMentionItems";
 import { storableAttachment, useAttachments } from "@/renderer/components/composer/useAttachments";
+import { ComposerVoiceInput } from "@/renderer/components/composer/ComposerVoiceInput";
 import type { VoiceInputHandle } from "@/renderer/components/composer/VoiceInputButton";
 import { getComputerUseScope } from "@/renderer/components/composer/computerUseScope";
 import { useBrowserAttachInbox } from "@/renderer/state/browserAttachInbox";
@@ -142,8 +143,10 @@ import {
 import { resolveImplicitThreadWorktreeBase } from "@/shared/threadWorktreeLaunch";
 
 import {
+  DraftComposerAddMenu,
   DraftComposerAfterControls,
   HookInstallProposal,
+  type DraftComposerAddMenuProps,
   type DraftStartInput,
   type DraftStartOutcome,
   type DraftStartResult,
@@ -958,7 +961,13 @@ export function ThreadDraftComposerArea(props: {
   }
 
   function addExperimentCandidate() {
-    if (authRequired || isSubmitting || experimentCandidates.length >= MAX_EXPERIMENT_CANDIDATES) {
+    if (
+      authRequired ||
+      runtimeRequirement ||
+      agentUpdating ||
+      isSubmitting ||
+      experimentCandidates.length >= MAX_EXPERIMENT_CANDIDATES
+    ) {
       return;
     }
     const modelLabel = resolveModelLabel(props.selectedAgent, props.config.model) ?? "";
@@ -1318,7 +1327,7 @@ export function ThreadDraftComposerArea(props: {
       <ThreadComposer
         attachmentDropScope={props.presentationMode === "gui" ? "panel" : "composer"}
         autoFocus={autoFocus} // eslint-disable-line jsx-a11y/no-autofocus -- caller controls whether this surface should take focus on mount
-        compact={props.compact ?? false}
+        compact={Boolean(props.compact || compactLayout)}
         variant={props.composerVariant ?? "draft"}
         controls={controls}
         toolbarLayoutKey={toolbarLayoutKey}
@@ -1337,16 +1346,19 @@ export function ThreadDraftComposerArea(props: {
                 requirement={runtimeRequirement}
                 agentStatus={props.selectedAgent}
                 project={props.project}
+                onUpdatingChange={setAgentUpdating}
               />
             ) : null}
             {/* Agent updates and hook plugins are installed on this machine. */}
             {hostIsLocalToClient ? (
               <>
-                <ThreadAgentUpdateDock
-                  agentStatus={props.selectedAgent}
-                  project={props.project}
-                  onUpdatingChange={setAgentUpdating}
-                />
+                {!runtimeRequirement?.updateAgentBinary ? (
+                  <ThreadAgentUpdateDock
+                    agentStatus={props.selectedAgent}
+                    project={props.project}
+                    onUpdatingChange={setAgentUpdating}
+                  />
+                ) : null}
                 <HookInstallProposal
                   project={props.project}
                   selectedAgent={props.selectedAgent}
@@ -1373,6 +1385,7 @@ export function ThreadDraftComposerArea(props: {
                 isSubmitting={isSubmitting}
                 isAddDisabled={
                   authRequired ||
+                  Boolean(runtimeRequirement) ||
                   agentUpdating ||
                   isSubmitting ||
                   experimentCandidates.length >= MAX_EXPERIMENT_CANDIDATES
@@ -1438,6 +1451,7 @@ export function ThreadDraftComposerArea(props: {
         inputContent={
           <MentionInput
             ref={mentionRef}
+            voiceInputRef={voiceInputRef}
             autoFocus={autoFocus} // eslint-disable-line jsx-a11y/no-autofocus -- caller controls whether this surface should take focus on mount
             compact={props.compact ?? false}
             // The PWA surfaces this draft as the home screen's compact composer
@@ -1538,6 +1552,7 @@ export function ThreadDraftComposerArea(props: {
                   scopeId={inboxKey}
                   isDisabled={
                     authRequired ||
+                    Boolean(runtimeRequirement) ||
                     agentUpdating ||
                     hostUpdateRestarting ||
                     isSubmitting ||
@@ -1584,27 +1599,27 @@ export function ThreadDraftComposerArea(props: {
           const segments = mentionRef.current?.serializeSegments() ?? [];
           void submitSegments([...attachments.toSegments(), ...segments], promptRef.current);
         }}
-        afterControls={
-          <DraftComposerAfterControls
-            planControl={controls.find(isPlanModeControl)}
-            mcpServers={mcpServers}
-            pluginLabels={composerPluginLabels}
-            onPickFiles={() => {
+        {...(() => {
+          const addMenuProps: DraftComposerAddMenuProps = {
+            planControl: controls.find(isPlanModeControl),
+            mcpServers,
+            customMcpServers,
+            pluginLabels: composerPluginLabels,
+            onPickFiles: () => {
               cancelDraftVoice();
               void draftVoice
                 .trackOperation(async () => {
                   const paths = await (props.pickFiles
                     ? props.pickFiles()
-                    : readBridge().pickFiles({ attachmentThreadId: `draft:${props.project.id}` }));
+                    : readBridge().pickFiles({
+                        attachmentThreadId: `draft:${props.project.id}`,
+                      }));
                   if (paths) attachments.addFiles(paths);
                 })
                 .catch((error: unknown) => toast.danger(friendlyError(error)));
-            }}
-            customMcpServers={customMcpServers}
-            readOnlyMcp={providerOwnsMcpForComposer}
-            showVoiceInputButton={showVoiceInputButton && !liveVoiceActive}
-            isDisabled={authRequired || agentUpdating || isSubmitting}
-            {...(!props.hideWorkspaceControls &&
+            },
+            readOnlyMcp: providerOwnsMcpForComposer,
+            ...(!props.hideWorkspaceControls &&
             !isHomeScope &&
             // Experiment worktrees live in this window's own git catalog.
             hostIsLocalToClient &&
@@ -1613,7 +1628,8 @@ export function ThreadDraftComposerArea(props: {
               ? {
                   experiment: {
                     enabled: experimentMode,
-                    disabled: authRequired || agentUpdating || isSubmitting,
+                    disabled:
+                      authRequired || Boolean(runtimeRequirement) || agentUpdating || isSubmitting,
                     onToggle: (next: boolean) => {
                       setExperimentMode(next);
                       if (next) {
@@ -1632,10 +1648,8 @@ export function ThreadDraftComposerArea(props: {
                     },
                   },
                 }
-              : {})}
-            mentionRef={mentionRef}
-            voiceInputRef={voiceInputRef}
-            computerUse={{
+              : {}),
+            computerUse: {
               enabled: providerOwnsMcpForComposer
                 ? providerComputerUseEnabled
                 : providerOwnsMcp
@@ -1649,9 +1663,33 @@ export function ThreadDraftComposerArea(props: {
               onToggle: (next) => {
                 if (!providerOwnsMcp) setMcpServerEnabled(COMPUTER_USE_MCP_ID, next);
               },
-            }}
-          />
-        }
+            },
+          };
+          const voiceProps = {
+            showVoiceInputButton: showVoiceInputButton && !liveVoiceActive,
+            isDisabled: authRequired || agentUpdating || isSubmitting,
+            mentionRef,
+            voiceInputRef,
+          };
+          return compactLayout
+            ? {
+                leadingControls: <DraftComposerAddMenu {...addMenuProps} />,
+                // The launcher pill keeps a leading + so media can be attached
+                // without expanding the composer first.
+                collapsedLeadingAction: <DraftComposerAddMenu {...addMenuProps} />,
+                afterControls: (
+                  <ComposerVoiceInput
+                    show={voiceProps.showVoiceInputButton}
+                    isDisabled={voiceProps.isDisabled}
+                    mentionRef={voiceProps.mentionRef}
+                    voiceInputRef={voiceProps.voiceInputRef}
+                  />
+                ),
+              }
+            : {
+                afterControls: <DraftComposerAfterControls {...addMenuProps} {...voiceProps} />,
+              };
+        })()}
       />
       {props.hideWorkspaceControls ? null : props.gitBranch ? (
         <div data-draft-worktree-row="" className="mt-1.5 flex flex-wrap items-center gap-1 px-1">

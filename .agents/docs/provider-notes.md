@@ -17,26 +17,37 @@ every provider are in [Agent Adapter Rules](agent-adapters.md).
 
 ## Antigravity
 
-One built-in agent and one registry card with two managed runtime
-prerequisites: `agy` backs Terminal, and the official `antigravity-acp`
-registry artifact backs Chat. Install reconciles whichever prerequisite is
-missing; the registry alias is not exposed as a second provider (a
-pre-adoption `installKind: "generic"` install keeps its own registry card so it
-stays updatable and removable).
-
-When detection finds the CLI in an environment where the artifact is missing,
-the supervisor installs it there in the background (once per environment per
-session). Removing the artifact records an opt-out in
-`acpRegistryAutoInstallOptOuts`, so a deliberate removal is never undone; the
-next explicit install clears it. Composer, registry-card, and provider-settings
-update surfaces compare both installed versions with their independent latest
-sources, and one action updates whichever runtimes are stale.
+One built-in agent whose two presentations both come from the `agy` CLI:
+Terminal is the CLI itself, and Chat is the built-in `agy acp` server,
+requiring agy 1.5.4 or newer (older CLIs must upgrade; there is no fallback).
+The separate `antigravity-acp` registry artifact is retired: installation is
+refused, the artifact never appears in registry listings, stale instances never
+instantiate a generic provider, and the settings migration drops its install
+record, registration, and opt-out entries while rewriting every legacy
+`acp-generic:antigravity-acp` kind key to first-class `antigravity`. Existing
+conversations survive the retirement untouched because Chat launches
+`agy acp --app-data-dir antigravity-acp`, intentionally keeping the shared
+conversation/brain root instead of polluting interactive CLI history; registry
+1.5.2 and built-in 1.5.x read each other's sessions in both directions. Usage
+quota comes only from `agy -p /usage` (the built-in server has no `/usage`
+slash command), and native Windows silently reuses the CLI auth token so
+Windows reads quota via `agy -p /usage` alongside macOS and Linux.
 
 Antigravity's background-task text and held-prompt handling are the worked
-example in [Provider Isolation](agent-adapters.md#worked-example). The server
-was last qualified against `agy_acp_server` 1.5.2 on a recorded wire and
-transcripts (2026-11-25; 1.4.1-1.5.0 share the shape). It is never pinned: the
-registry artifact installs whatever the public ACP registry publishes.
+example in [Provider Isolation](agent-adapters.md#worked-example). The harness
+behavior below was first qualified against the retired registry artifact
+(`agy_acp_server` 1.5.2, recorded wire and transcripts 2026-11-25); the built-in
+`agy acp` server shares the same harness family and was re-verified live on
+1.5.18 for sessions, modes, steering, cancel, images, questions, and MCP. On
+2026-12-01, `agy` 1.5.21 was audited across the 1.5.0–1.5.21 changelog and
+live-probed read-only (`models`, `--help`, `acp --help`, `-p /usage --output-format json`,
+and `agy acp` `initialize`/`session/new` handshake): Poracode supports `--mode auto`
+in CLI argv/capabilities/status-line sync, `XHigh`/`Max` efforts and official
+two-column model display labels (`Orchestrator (Neon/Carbon/Argon)`), user-global
+`~/.agents/skills` (added in 1.5.16, lower precedence than `~/.gemini/config/skills`),
+and WSL `.db` conversation discovery. Live multi-turn prompts and steering were
+not re-run on 1.5.21 (last live-verified on 1.5.18). The runtime is never pinned:
+it is whatever `agy` version the user has installed.
 
 **Turn hold.** `agy_acp_server` keeps `session/prompt` open until every
 background task exits. From 1.4.1 its only stderr boundary
@@ -52,18 +63,23 @@ bring the line back: debug output logs request headers including an API key,
 and about 380 KB per process start.
 
 **Subagents.** The protocol's stable subagent sessions (`subagent_update`, ACP
-v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.2, and the
+v1, 2026-11-20) are not implemented by `agy_acp_server` through 1.5.18, and the
 shared client does not advertise `clientCapabilities.subagents`. Antigravity's
 own launches (`invoke_subagent` and `browser_subagent`) are bridged in
 `src/supervisor/agents/antigravity/acpSubagents.ts`. The wire carries the launch
-as a `tool_call` titled `Running invoke_subagent` with empty `rawInput`, closes
-it within milliseconds with a receipt, and forwards the child's tool calls on
-the parent session untagged; ids are `<conversationId>:<stepIndex>`. The specs,
-the child's text and its report are never on the wire, so the adapter tails
+as a `tool_call` titled `Running invoke_subagent` (1.4.1–1.5.2, empty `rawInput`)
+or `Run invoke_subagent` (1.5.18+, carrying either a `Subagents` array or a flat
+single-subagent `{ Prompt, Role, TypeName }` spec), closes it within
+milliseconds with a receipt, and forwards the child's tool calls on the parent
+session untagged; ids are `<conversationId>:<stepIndex>`. In 1.5.18+, the parent
+transcript records the creation receipt as a `GENERIC` step containing a
+line-anchored `Created the following subagent:` JSON block rather than an
+`INVOKE_SUBAGENT` step, and child reads use `read_file` with `{ Path }`. Because
+the child's text and report are never on the wire, the adapter tails
 `~/.gemini/antigravity-acp/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl`
 through `AcpExternalSessionUpdateSource` and `AcpSubagentCoordinator`.
-Interception requires a fresh planner call whose `toolSummary`, `toolAction` or
-name equals the wire title, or whose name matches its `Running <name>` form
+Interception requires a fresh planner call whose `toolSummary`, `toolAction`, or
+name equals the wire title, or whose name matches `Running <name>` / `Run <name>`
 (never a positional or stale match), and the receipt and the wire rows of a
 tracked child are dropped so they do not render as top-level duplicates. When
 the launch itself needs approval, the server first announces it as a pending
@@ -81,7 +97,7 @@ parses did not appear in 39 real 1.5.2 sessions, so that parser and the
 `WaitMsBeforeAsync` launch marker are inert there (not yet reworked).
 
 **Settings.** Over ACP the server exposes exactly three session config options
-(`model`, `thinking_level`, `mode`), which the composer renders dynamically. It
+(`model`, `thought_level`, `mode`), which the composer renders dynamically. It
 also accepts a per-session built-in tool filter and system prompt under
 `_meta.antigravity` (`enabledTools`, `disabledTools`, `eagerMcpServers`,
 `systemPrompt`); Poracode sends none of them. The engine's `run_workflow`
@@ -99,45 +115,89 @@ from a later response, and rejects at turn end, Stop, restart or close, because
 Claude Code drops hook context when a tool result ends the turn. The attachment
 stays off the SDK stream and out of the session import.
 
-## Cursor
+## Grok Build
 
-Structured Chat supports both ACP (`cursor-agent acp`) and the user-installed
-`@cursor/sdk` local runtime (`>=1.0.38 <2.0.0`, audited across `1.2.0`,
-`1.3.0`, `1.3.1`, and `1.4.0`; live model/network calls require explicit
-approval).
+Grok Build exposes terminal, ACP, and SDK lanes under one provider. Its SDK
+lane runs Structured Chat through the user-installed `@cursor/sdk` local
+runtime. Fresh installs use `@cursor/sdk@^1.5.3`. Existing packages remain
+supported from `1.0.38` through stable 1.x. Stored `sdk:` references select the
+SDK lane. Unprefixed Grok Build chat references select ACP. Retired Cursor
+CLI/ACP references cannot resume and their saved history remains available.
 
-- **Token accounting & `model-call-completed` (`sdkProtocol.ts`, `sdkCanonicalMapping.ts`, `sdkCanonicalToolPayload.ts`):**
-  `@cursor/sdk` `1.1.0`–`1.4.0` reports `inputTokens` inclusively of
-  `cacheReadTokens` and `cacheWriteTokens` (`totalTokens = inputTokens +
-  outputTokens`), whereas `1.0.38`–`1.0.40` counted uncached `inputTokens`.
-  Worker protocol v7 returns `InitializeResult.sdkVersion` from both
-  discovered and explicit-entry manifests so `CursorSdkSession` sets
-  `inclusiveInputTokens`, computes `turn-ended` totals and disjoint
-  `usage.spent.tokens` categories accurately, and fingerprints usage without
-  `totalTokens` so raw `turn-ended` and normalized `usage` echoes deduplicate
-  across all supported versions. `1.4.0` also enables `emitModelCallUsage: true`
-  and streams `model-call-completed` deltas per model step; `sdkCanonicalMapping.ts`
-  treats it as a no-op so it never double-counts spend, overwrites SQLite
-  `ConversationTokenDetails` context occupancy, or closes `thinking` before
-  `thinking-completed`.
-- **Local steering (`sdkSteering.ts`, `sdkWorker.ts`):** `1.4.0` widened
-  `SteerAckOutcome` with `{ outcome: "queued", run? }` for cloud runs, while
-  local `LocalRun.steer` still resolves only `"complete_delivered"` or
-  `"revert_to_followup"`. The worker continues rejecting unexpected non-string
-  outcomes as `module_api_incompatible` instead of resending a server-queued
-  run.
-- **SQLite & platform binary lookup (`sdkWorkerRuntime.ts`, `sdkContextUsage.ts`):**
-  `1.4.0` `sqlite.js` adds `model_max_mode` and `result_json` columns to `runs`,
-  keeping `agents.latest_checkpoint_ref_json`, `blobs.data`, and
-  `ConversationState.token_details` compatible. `1.4.0`
-  `platform-package-locator` walks `sdkModuleDir` after `process.argv[1]`,
-  preserving `anchorProcessArgvAtSdk`.
-- **Unsupported/internal `1.3.0`–`1.4.0` surfaces:** `hostMcpBridgeUrls` is
-  `@internal` for Cursor's own hosts relaying Cursor team MCP servers under a
-  Cloud Agent Allowlist and is omitted; `sdk_local_mcp_admin_tool_limits` and
-  `1.4.0` plan-mode non-markdown edit refusals surface as ordinary tool error
-  results, and `FeatureUnavailableError` / proxy error codes map through
-  `CursorSdkWorkerDiagnostics`.
+- **Unified CLI qualification.** The stable installer selected unified CLI
+  `2.0.9` (build `a43f92cc35ed`, reported public version `1.0.100`). The
+  macOS arm64 artifact matched the published SHA-256. Native macOS and Windows
+  x64 probes confirmed the unified version and ACP protocol 1 initialization via
+  `grok --no-auto-update agent stdio`. The ACP handshake advertises auth method
+  `grok.com`. It can still carry legacy branding in its display payload.
+- **Profile authentication.** Two isolated profile homes on macOS each reported
+  signed out from `grok whoami` with exit code 0, advertised device login, and
+  accepted logout. Their ACP handshakes initialized independently. The signed-out
+  ACP probe rejected session creation with authentication required. These
+  checks covered profile routing and the signed-out state. No interactive
+  account sign-in or authenticated ACP prompt was performed with those homes.
+  [Official Grok Build downloads and documentation](https://grok.com/product/build).
+- **Release evidence.** The previous inspected release was 1.4.0. The official
+  notes cover 1.4.1 (MCP diagnostics and child inheritance) and 1.5.0 (streaming,
+  usage, model validation, shell cwd, MCP, and store changes). For 1.4.2 and
+  1.5.1–1.5.3, the qualification inspected published declarations and relevant
+  bundled JavaScript. No patch-specific notes were available in the reviewed
+  changelogs. [TypeScript API](https://docs.grok.com/build/agents-window/sdk/typescript),
+  [SDK release notes](https://prod.cursor.com/docs/release-notes/sdk).
+- **Local goals.** The 1.4.2 SDK can receive a goal prompt, but its local run
+  did not continue an active goal when the first turn ended. From 1.5.0
+  through 1.5.3, the SDK owns continuation behind the
+  `agent_goal_continuation` account gate. Its local code stops on cancellation,
+  missing or inactive goal state, or an unchanged continuation count after a
+  continuation. The 1.5.3 local converter discards `createGoalToolCall` and
+  `updateGoalToolCall`. Neither public stream provides an authoritative goal
+  update. Poracode passes prompts through and adds no goal dock, controls,
+  checkpoint-dependent projection, or retry loop.
+  [Upstream reproduction and fix confirmation](https://forum.cursor.com/t/cursor-sdk-local-runtime-goal-creates-an-active-goal-but-the-run-ends-instead-of-continuing-cli-continues/178961).
+- **Live qualification.** On macOS arm64 with Node 26.14.0, installed
+  `@cursor/sdk` 1.5.3 ran through the Poracode worker using the configured
+  Nightly base provider credential. The public `Cursor.me()` identity
+  matched the worker catalog probe. One `composer-2.5` goal send emitted
+  three SDK turn ends, with further tool activity after the first two.
+  No public goal lifecycle event appeared. The 55-second run limit
+  cancelled the still-open run, so final checkpoint status, exact
+  continuation count, and goal completion remain unverified.
+- **SDK custody.** Explicit profile/Poracode keys take precedence. SDK
+  1.5.1 added `GROK_BUILD_API_KEY` ahead of `CURSOR_API_KEY` in ambient
+  resolution. Poracode resolves either alias to the same explicit credential
+  for probe and launch, including supported older SDKs, redacts both aliases
+  in diagnostics, and keeps scoped keys off WSL argv. The Windows worker
+  launcher removes both aliases from the child environment and WSLENV, so
+  an unscoped host credential cannot override the target login shell. SDK readiness, model
+  catalog and authentication come from the SDK worker alone. The worker
+  calls `Cursor.me()` on the class namespace with its static receiver and
+  uses the catalog probe's credential.
+- **Tools, steps and usage.** The 1.5.0 public `shell-tool-call-delta`
+  includes a call ID and stream. Poracode routes it to the matching command
+  and reconciles stdout and stderr separately against the final snapshot.
+  Legacy shell deltas still route only when a call can be identified.
+  `step-started`/`step-completed` delimit model output. Raw and normalized
+  per-turn usage are deduplicated, including repeated identical samples from
+  distinct turns. `model-call-completed` stays informational. With no per-turn
+  sample, the mapper can use 1.5.0's partial terminal usage on cancellation or
+  error. SDK 1.1.0+ counts cache reads/writes inside `inputTokens`; older
+  supported releases count uncached inputs separately. Context occupancy
+  comes from the SDK SQLite checkpoint.
+- **Local steering and Stop.** The public local `Run.steer` outcomes remain
+  `complete_delivered` and `revert_to_followup` through 1.5.3. The worker
+  rejects the cloud-only queued object to prevent duplicate delivery.
+  In the live 1.5.3 run, a steer sent during the child's tool call left the
+  same child emitting updates for 49 seconds. The acknowledgement
+  `revert_to_followup` arrived during timeout cancellation, so native steer
+  delivery remains unverified. In a separate live run, explicit Stop sent
+  on the first stdout chunk returned `cancelled: true` in 22 ms and the run
+  returned `cancelled` in 24 ms, before the shell's final output.
+- **Platform and internal surfaces.** The SDK package still selects the
+  native helper using the installed package tree and platform, and the worker
+  retains its existing Windows long-path handling. This pass did not qualify
+  Linux, Windows, WSL, cloud execution, reconnect callbacks, or live MCP,
+  skills, approvals, and client-service requests. Poracode leaves
+  `hostMcpBridgeUrls` to the SDK's own hosts.
 
 ## Devin
 

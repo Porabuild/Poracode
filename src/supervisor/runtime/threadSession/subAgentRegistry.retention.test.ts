@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { RuntimeEventRouter } from "./runtimeEventRouter";
+import { RuntimeEventSpool } from "./runtimeEventSpool";
 import { SubAgentRegistry } from "./subAgentRegistry";
 
 function delta(threadId: string, text: string): RuntimeEvent {
@@ -26,6 +27,7 @@ function flattened(envelopes: SupervisorEvent[]): RuntimeEvent[] {
 }
 
 describe("unopened child output admission", () => {
+  afterEach(() => vi.restoreAllMocks());
   it("clears child routing after an entirely spilled parent completes", () => {
     const emitted: SupervisorEvent[] = [];
     const router = new RuntimeEventRouter((e) => {
@@ -111,6 +113,10 @@ describe("unopened child output admission", () => {
   );
 
   it("includes in-progress spilled prefixes in a synchronous producer stop", () => {
+    vi.spyOn(RuntimeEventSpool.prototype, "append").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const emitted: SupervisorEvent[] = [];
     const marker: SupervisorEvent = {
       type: "thread-runtime-event",
@@ -161,6 +167,10 @@ describe("unopened child output admission", () => {
   });
 
   it("includes an arrived parent completion before a stop during its child drain", () => {
+    vi.spyOn(RuntimeEventSpool.prototype, "append").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
     const emitted: SupervisorEvent[] = [];
     const marker: SupervisorEvent = {
       type: "thread-runtime-event",
@@ -305,7 +315,12 @@ describe("unopened child output admission", () => {
         itemType: "assistant_message",
         parentItemId: "p",
       });
-      router.append("t", delta("t", "x".repeat(300_000)));
+      router.append("t", {
+        type: "item.updated",
+        threadId: "t",
+        itemId: "child",
+        payload: { text: "x".repeat(300_000) },
+      } as RuntimeEvent);
       router.flush();
       expect(onOverflow).toHaveBeenCalledWith(
         expect.objectContaining({ threadId: "t", reason: "oversize" }),

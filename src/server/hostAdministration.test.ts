@@ -515,6 +515,74 @@ describe("CLI authenticated owner administration", () => {
       closeDatabase();
     }
   });
+
+  it("resolves both Grok runtime kind prefixes to one fenced profile for run options", async () => {
+    const f = await fixture(true, undefined, {
+      agentInstances: {
+        work: { id: "work", driver: "cursor", displayName: "Work" },
+      },
+    });
+    initDatabase(f.runtime.paths.dbPath);
+    try {
+      await f.execute({
+        action: "providers-configure",
+        instanceId: "work",
+        environment: { CURSOR_API_KEY: "run-options-fixture-key" },
+      });
+      f.call.mockImplementation(async (name, payload) => {
+        expect(name).toBe("probeSelectedAgent");
+        const { agentKind } = payload as { agentKind: string };
+        expect(agentKind).toBe("grok:work");
+        const capabilities = agentCapabilitySchema.parse({
+          models: [{ id: "fixture", label: "Fixture" }],
+          presentationMode: "gui",
+        });
+        return {
+          version: 1,
+          agentKind,
+          environment: "native",
+          status: {
+            kind: agentKind,
+            label: "Fixture",
+            installed: true,
+            authState: "authenticated",
+            envKind: process.platform === "win32" ? "windows" : "posix",
+            capabilities,
+            runtimeVariants: {
+              sdk: {
+                installed: true,
+                authState: "authenticated",
+                authUsesProviderLogin: false,
+                presentationMode: "gui",
+                capabilities,
+              },
+            },
+          },
+        } as never;
+      });
+      for (const agentKind of ["grok:work", "cursor:work"]) {
+        const result = hostRunDirectoryOptionsSchema.parse(
+          await f.execute({
+            action: "run-directory-options",
+            directory: f.runtime.paths.baseDir,
+            agentKind,
+          }),
+        );
+        expect(result.options.agentKind).toBe(agentKind);
+      }
+      await f.execute({ action: "providers-configure", instanceId: "work", enabled: false });
+      await expect(
+        f.execute({
+          action: "run-directory-options",
+          directory: f.runtime.paths.baseDir,
+          agentKind: "cursor:work",
+        }),
+      ).rejects.toThrow("provider profile is missing or disabled");
+      expect(f.call).toHaveBeenCalledTimes(2);
+    } finally {
+      closeDatabase();
+    }
+  });
   it("routes exact saved-session preparation through authenticated v19 with owner generation pinning", async () => {
     const f = await fixture();
     initMigratedDatabase(f.runtime.paths.dbPath);
@@ -2029,7 +2097,7 @@ describe("CLI authenticated owner administration", () => {
     {
       name: "unsupported variable names",
       profile: { driver: "cursor", displayName: "Work" },
-      error: new Error("cursor profiles only support CURSOR_API_KEY."),
+      error: new Error("grok profiles only support CURSOR_API_KEY."),
     },
   ])("refuses $name before creation", async ({ profile, error }) => {
     const value = await fixture();
@@ -2471,19 +2539,20 @@ describe("CLI authenticated owner administration", () => {
         },
       });
     await value.writes.editSettingsFields(["hiddenModels", "providerOrder"], () => ({
-      hiddenModels: { "cursor:work": ["small"], "cursor:workshop": ["large"] },
-      providerOrder: ["cursor:work", "cursor:workshop"],
+      hiddenModels: { "grok:work": ["small"], "grok:workshop": ["large"] },
+      providerOrder: ["grok:work", "grok:workshop"],
     }));
     expect(await value.execute({ action: "providers-remove", instanceId: "work" })).toEqual({
       removed: "work",
     });
     const settings = value.authority.readSettings();
     expect(settings.agentInstances.work).toBeUndefined();
+    expect(settings.agentInstances.workshop?.driver).toBe("grok");
     expect(
       decryptSecret("", settings.agentInstances.workshop!.environment!.CURSOR_API_KEY!.value),
     ).toBe("synthetic-secret");
-    expect(settings.hiddenModels).toEqual({ "cursor:workshop": ["large"] });
-    expect(settings.providerOrder).toEqual(["cursor:workshop"]);
+    expect(settings.hiddenModels).toEqual({ "grok:workshop": ["large"] });
+    expect(settings.providerOrder).toEqual(["grok:workshop"]);
     expect(readFileSync(value.authority.settingsPath, "utf8")).not.toContain("synthetic-secret");
     await value.execute({
       action: "providers-unset-environment",

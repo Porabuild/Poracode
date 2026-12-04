@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { startThreadPayloadSchema } from "../../../src/shared/contracts/thread.ts";
 import { REMOTE_PROCEDURE_RESULT_FIXTURES } from "../../../src/shared/remote/contract/goldens/procedureFixtures.ts";
 import type { RemoteProcedureName } from "../../../src/shared/remote/procedures.ts";
 import {
@@ -89,7 +90,7 @@ export async function exerciseAllProcedures(
   accessToken: string,
 ): Promise<void> {
   const fixtures = allConfiguredProcedureFixtures();
-  assert.equal(fixtures.length, 194);
+  assert.equal(fixtures.length, 195);
   for (const fixture of fixtures) {
     const body = await callProcedure(
       harness,
@@ -140,7 +141,8 @@ async function requestGeneratedRoute(
   let path = route.path;
   for (const name of route.pathParameters ?? []) {
     const value =
-      routeId === "thread-item-presentations" && name === "threadId"
+      (routeId === "thread-item-presentations" || routeId === "thread-runtime-command") &&
+      name === "threadId"
         ? "thread-fixture-001"
         : routeId === "thread-transfer-upload" && name === "transferId"
           ? "11111111-1111-4111-8111-111111111111"
@@ -171,6 +173,25 @@ async function requestGeneratedRoute(
 function routeBody(routeId: string, generated: unknown): unknown {
   const body = generated as Record<string, unknown>;
   switch (routeId) {
+    case "thread-runtime-start":
+    case "thread-runtime-command":
+    case "thread-runtime-procedure": {
+      const launch = startThreadPayloadSchema.parse(PROCEDURE_REQUEST_FIXTURES.startThread);
+      const config = { ...launch.config, runtimeVariant: "sdk" };
+      if (routeId === "thread-runtime-command")
+        return {
+          kind: "start",
+          projectId: "project-fixture-001",
+          agentKind: "grok",
+          config,
+          prompt: "",
+          presentationMode: "gui",
+        };
+      const payload = { ...launch, threadId: "thread-fixture-001", agentKind: "grok", config };
+      return routeId === "thread-runtime-procedure"
+        ? { procedure: "startThread", payload }
+        : payload;
+    }
     case "schedule-run-command":
       // The state command requires at least one triage field in addition to id.
       return {
@@ -196,6 +217,7 @@ async function exerciseRouteFollowUps(
 ): Promise<void> {
   for (const id of [
     "host-update",
+    "shell-snapshot",
     "settings-read",
     "schedules-read",
     "browser-state",

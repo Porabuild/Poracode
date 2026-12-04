@@ -2,7 +2,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/components/providers/opencode";
-import "@/renderer/components/providers/cursor";
+import "@/renderer/components/providers/grok";
+import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import { registerModelDescriptionFormatter } from "@/renderer/components/providers/modelDescription";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ProviderModelMenu, type ProviderModelMenuProvider } from "./ProviderModelMenu";
@@ -140,6 +141,147 @@ describe("ProviderModelMenu", () => {
       providerConfigs: {},
       providerModelPreferences: {},
     });
+  });
+
+  it.each([
+    { kind: "grok", cliAuth: "authenticated", sdkAuth: "authenticated" },
+    { kind: "grok:work", cliAuth: "missing", sdkAuth: "authenticated" },
+    { kind: "grok:work", cliAuth: "authenticated", sdkAuth: "missing" },
+  ] as const)(
+    "groups explicit runtime picks for $kind with CLI $cliAuth and SDK $sdkAuth",
+    async ({ kind, cliAuth, sdkAuth }) => {
+      const label = kind === "grok" ? "Grok Build" : "Grok Build Work";
+      const grok = makeNamedProvider(kind, label, 0);
+      const model = { id: "shared-model", label: "Shared model" };
+      const capabilities = {
+        ...grok.capabilities,
+        models: [model],
+        presentationModes: ["terminal", "gui"] as const,
+      };
+      const status = {
+        ...grok,
+        installed: true,
+        authState: cliAuth,
+        capabilities: {
+          ...capabilities,
+          presentationModes: [...capabilities.presentationModes],
+          presentationCapabilities: { terminal: { runtimeLabel: "CLI", models: [model] } },
+        },
+        runtimeVariants: Object.fromEntries(
+          ["acp", "sdk"].map((runtime) => [
+            runtime,
+            {
+              installed: true,
+              presentationMode: "gui" as const,
+              authState: runtime === "acp" ? cliAuth : sdkAuth,
+              authUsesProviderLogin: runtime === "acp",
+              capabilities: {
+                ...capabilities,
+                presentationModes: ["gui" as const],
+                runtimeLabel: runtime.toUpperCase(),
+              },
+            },
+          ]),
+        ),
+      };
+      const olderHostStatus = { ...status, kind: "cursor:work", label: "Cursor Work" };
+      const providers = buildProviderModelMenuProviders([status, olderHostStatus], {
+        includeAlternatePresentations: true,
+      });
+      const onChange = vi.fn<(next: { agentKind: string; model: string }) => void>();
+      render(
+        <ProviderModelMenu
+          providers={providers}
+          currentAgentKind={kind}
+          currentModel={model.id}
+          presentationMode="gui"
+          currentRuntimeVariant="acp"
+          onChange={onChange}
+        />,
+      );
+
+      for (const [mode, variant] of [
+        ["terminal", "cli"],
+        ["gui", "acp"],
+        ["gui", "sdk"],
+      ] as const) {
+        if (variant === "sdk" && sdkAuth === "missing") continue;
+        fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+        const listbox = await screen.findByRole("listbox", { name: "Models" });
+        expect(within(listbox).getAllByText(label)).toHaveLength(1);
+        expect(within(listbox).getAllByRole("option")).toHaveLength(sdkAuth === "missing" ? 2 : 3);
+        expect(within(listbox).queryAllByRole("option", { name: /SDK/u })).toHaveLength(
+          sdkAuth === "missing" ? 0 : 1,
+        );
+        expect(within(listbox).queryByText(/Cursor|Grok Build .*SDK/u)).toBeNull();
+        const option = within(listbox).getByRole("option", {
+          name: `Shared model · ${variant.toUpperCase()}`,
+        });
+        expect(option).toHaveAttribute("aria-selected", String(variant === "acp"));
+        fireEvent.click(option);
+        expect(onChange).toHaveBeenLastCalledWith({
+          agentKind: kind,
+          model: model.id,
+          presentationMode: mode,
+          ...(mode === "gui" ? { runtimeVariant: variant } : {}),
+          selectionIntent: "exact",
+        });
+        await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+      }
+    },
+  );
+
+  it.each(["grok", "grok:work"])("omits saved SDK shortcuts while %s needs a key", async (kind) => {
+    const favorite = {
+      agentKind: kind,
+      modelId: "sdk-favorite",
+      presentationMode: "gui" as const,
+      runtimeVariant: "sdk",
+    };
+    const recent = { ...favorite, modelId: "sdk-recent" };
+    useSharedSettings.setState({ favoriteModels: [favorite], recentModels: [recent] });
+
+    const grok = makeNamedProvider(kind, "Grok Build", 1);
+    const providers = buildProviderModelMenuProviders(
+      [
+        { ...makeProvider(1), installed: true, authState: "authenticated" },
+        {
+          ...grok,
+          installed: true,
+          authState: "authenticated",
+          capabilities: { ...grok.capabilities, presentationMode: "gui" },
+          runtimeVariants: {
+            acp: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "authenticated",
+              authUsesProviderLogin: true,
+              capabilities: grok.capabilities,
+            },
+            sdk: {
+              presentationMode: "gui",
+              installed: true,
+              authState: "missing",
+              authUsesProviderLogin: false,
+              capabilities: grok.capabilities,
+            },
+          },
+        },
+      ],
+      { includeRuntimeVariants: true },
+    );
+    render(
+      <ProviderModelMenu
+        providers={providers}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        onChange={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(within(listbox).getAllByRole("option")).toHaveLength(2);
+    expect(within(listbox).queryByText(/SDK|Favorites|Recent/u)).toBeNull();
   });
 
   it.each([false, true])("navigates past duplicate model IDs (compact: %s)", async (compact) => {
@@ -1614,4 +1756,249 @@ it("stars a crew without selecting it, restores its favorite shortcut, and remov
   expect(listbox).toHaveAttribute("aria-activedescendant", options[0]!.id);
   fireEvent.click(options[0]!);
   await waitFor(() => expect(onCrewSelect).toHaveBeenCalledWith({ crewId: crew.id }));
+});
+
+describe("mobile fullscreen and search selection reliability", () => {
+  it("opens full-screen by default on mobile and disables mobile autocorrect on search", async () => {
+    layoutMock.compact = true;
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(15)]}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        onChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox");
+    expect(document.querySelector(".m-sheet")).toHaveAttribute("data-full-screen", "true");
+    expect(listbox.className).toContain("flex-1");
+    expect(listbox.style.height).toBe("");
+
+    const searchInput = screen.getByRole("combobox");
+    expect(searchInput).toHaveAttribute("autocomplete", "off");
+    expect(searchInput).toHaveAttribute("autocorrect", "off");
+    expect(searchInput).toHaveAttribute("autocapitalize", "none");
+    expect(searchInput).toHaveAttribute("spellcheck", "false");
+  });
+
+  it("keeps search results anchored at the top match instead of jumping to the selected model", async () => {
+    const onChange = vi.fn<(choice: unknown) => void>();
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(60)]}
+        currentAgentKind="codex"
+        currentModel="model-50"
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox");
+    // Initial browse centers the currently selected model (model-50).
+    await waitFor(() => {
+      expect(listbox.getAttribute("aria-activedescendant")).toContain("model-50");
+      expect(listbox.scrollTop).toBeGreaterThan(0);
+    });
+
+    // Searching resets scroll to top and activates the first matching result.
+    const searchInput = screen.getByRole("combobox");
+    fireEvent.change(searchInput, { target: { value: "Model" } });
+    await waitFor(() => {
+      expect(listbox.scrollTop).toBe(0);
+      expect(listbox.getAttribute("aria-activedescendant")).toContain("model-1");
+    });
+
+    // Pressing Enter selects the top search match, not the previously active model-50.
+    fireEvent.keyDown(searchInput, { key: "Enter" });
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({
+        agentKind: "codex",
+        model: "model-1",
+        selectionIntent: "exact",
+      }),
+    );
+  });
+
+  it("omits the invisible hover-only star button on unfavorited rows in the mobile drawer", async () => {
+    layoutMock.compact = true;
+    useSharedSettings.setState({
+      favoriteModels: [{ agentKind: "codex", modelId: "model-1", presentationMode: "gui" }],
+      recentModels: [],
+      hiddenModels: {},
+    });
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(3)]}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        presentationMode="gui"
+        onChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox");
+
+    // Unfavorited rows have no invisible "Add to favorites" tap trap on touch devices.
+    const unfavoritedRow = within(listbox).getByRole("option", { name: "Model 2" });
+    expect(
+      within(unfavoritedRow).queryByRole("button", { name: "Add to favorites" }),
+    ).not.toBeInTheDocument();
+
+    // Favorited rows keep their visible filled star button.
+    const favoritedRow = within(listbox).getAllByRole("option", { name: "Model 1" })[0]!;
+    expect(
+      within(favoritedRow).getByRole("button", { name: "Remove from favorites" }),
+    ).toBeInTheDocument();
+  });
+
+  it("ignores a click that lands on a different row than pointerdown", async () => {
+    const onChange = vi.fn<(choice: unknown) => void>();
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(4)]}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox");
+    const row2 = within(listbox).getByRole("option", { name: "Model 2" });
+    const row3 = within(listbox).getByRole("option", { name: "Model 3" });
+
+    // Simulate a row shift between pointerdown on Model 2 and click on Model 3.
+    fireEvent.pointerDown(row2);
+    fireEvent.click(row3);
+    expect(onChange).not.toHaveBeenCalled();
+
+    // A matching pointerdown + click on Model 3 selects Model 3 cleanly.
+    fireEvent.pointerDown(row3);
+    fireEvent.click(row3);
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({
+        agentKind: "codex",
+        model: "model-3",
+        selectionIntent: "exact",
+      }),
+    );
+  });
+
+  it("clears the pointerdown row guard after pointercancel so a later tap selects normally", async () => {
+    const onChange = vi.fn<(choice: unknown) => void>();
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(4)]}
+        currentAgentKind="codex"
+        currentModel="model-1"
+        onChange={onChange}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox");
+    const row2 = within(listbox).getByRole("option", { name: "Model 2" });
+    const row3 = within(listbox).getByRole("option", { name: "Model 3" });
+
+    // A cancelled touch on Model 2 (for example, starting a scroll gesture)
+    // must not poison a subsequent click on Model 3.
+    fireEvent.pointerDown(row2);
+    fireEvent.pointerCancel(window);
+    fireEvent.click(row3);
+    await waitFor(() =>
+      expect(onChange).toHaveBeenCalledWith({
+        agentKind: "codex",
+        model: "model-3",
+        selectionIntent: "exact",
+      }),
+    );
+  });
+
+  it("restores the selected model as active when search is cleared", async () => {
+    render(
+      <ProviderModelMenu
+        providers={[makeProvider(60)]}
+        currentAgentKind="codex"
+        currentModel="model-50"
+        onChange={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+    const listbox = await screen.findByRole("listbox");
+    const searchInput = screen.getByRole("combobox");
+
+    fireEvent.change(searchInput, { target: { value: "Model" } });
+    await waitFor(() => {
+      expect(listbox.scrollTop).toBe(0);
+      expect(listbox.getAttribute("aria-activedescendant")).toContain("model-1");
+    });
+
+    fireEvent.change(searchInput, { target: { value: "" } });
+    await waitFor(() => {
+      expect(listbox.getAttribute("aria-activedescendant")).toContain("model-50");
+      expect(listbox.scrollTop).toBeGreaterThan(0);
+    });
+  });
+
+  it("adds keyboard lift to the mobile model list bottom scroll clearance", async () => {
+    layoutMock.compact = true;
+    const originalInnerHeight = window.innerHeight;
+    const originalVisualViewport = window.visualViewport;
+    const listeners = new Map<string, Set<EventListener>>();
+    const mockViewport = {
+      height: 800,
+      offsetTop: 0,
+      pageTop: 0,
+      addEventListener: (type: string, listener: EventListener) => {
+        const set = listeners.get(type) ?? new Set<EventListener>();
+        set.add(listener);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, listener: EventListener) => {
+        listeners.get(type)?.delete(listener);
+      },
+    };
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: mockViewport });
+    try {
+      render(
+        <ProviderModelMenu
+          providers={[makeProvider(10)]}
+          currentAgentKind="codex"
+          currentModel="model-1"
+          onChange={() => {}}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Select model" }));
+      const listbox = await screen.findByRole("listbox");
+      const spacer = listbox.querySelector(".poracode-model-menu-bottom-spacer");
+      const baseGap = Number(spacer?.getAttribute("data-scroll-end-gap") ?? "0");
+
+      act(() => {
+        mockViewport.height = 500;
+        for (const listener of listeners.get("resize") ?? []) {
+          listener(new Event("resize"));
+        }
+      });
+
+      await waitFor(() => {
+        const liftedGap = Number(spacer?.getAttribute("data-scroll-end-gap") ?? "0");
+        expect(liftedGap).toBe(baseGap + 300);
+      });
+    } finally {
+      Object.defineProperty(window, "innerHeight", {
+        configurable: true,
+        value: originalInnerHeight,
+      });
+      Object.defineProperty(window, "visualViewport", {
+        configurable: true,
+        value: originalVisualViewport,
+      });
+    }
+  });
 });

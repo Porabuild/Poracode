@@ -97,6 +97,7 @@ type WorkspaceRouteId =
   | "port-enter"
   | "port-unforward"
   | "procedure-call"
+  | "thread-runtime-procedure"
   | "project-command"
   | "project-settings"
   | "push-config"
@@ -521,6 +522,12 @@ export const WORKSPACE_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, WorkspaceRout
     // the bearer token against the called procedure's own scope.
     await writeCompressedJsonResponse(req, res, 200, {
       result: await runRemoteProcedure(ctx, req),
+    });
+  },
+
+  "thread-runtime-procedure": async ({ ctx, req, res }) => {
+    await writeCompressedJsonResponse(req, res, 200, {
+      result: await runRemoteProcedure(ctx, req, true),
     });
   },
 

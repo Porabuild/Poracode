@@ -26,6 +26,7 @@ import {
   MAX_CACHED_COMPLETED_TURN_RECORDS,
   setRuntimeWindowPaging,
 } from "./runtimeWindowRetention";
+import { forgetThreadHistoryIndex } from "./threadHistoryIndexStore";
 import {
   isRuntimeHistoryAnchor,
   isRuntimeHistoryBoundaryCurrent,
@@ -163,6 +164,7 @@ export function seedOlderThreadRuntimeItemsCursor(
   // A fresh installation always fences pending reads, even when the older
   // prefix and its cursor were proven preserved. Page protections survive it.
   boundary.generation = {};
+  forgetThreadHistoryIndex(threadId);
   boundary.scan = null;
   if (options.preserveExistingCursor !== true) boundary.needsRebase = false;
   if (options.sparseControlIds) boundary.sparseControlIds = new Set(options.sparseControlIds);
@@ -309,7 +311,12 @@ export function releaseThreadRuntimeItems(threadId: string): void {
   evictOversizedInactiveThreadRuntimeItems([threadId]);
 }
 
-export async function loadOlderThreadRuntimeItems(threadId: string): Promise<boolean> {
+export type BeforeHistoryPrepend = (signal: AbortSignal) => void | Promise<void>;
+
+export async function loadOlderThreadRuntimeItems(
+  threadId: string,
+  beforePrepend?: BeforeHistoryPrepend,
+): Promise<boolean> {
   if (
     runtimeHistoryBoundary(threadId).unlocatedControl &&
     !(await alignThreadRuntimeHistoryControl(threadId))
@@ -347,7 +354,8 @@ export async function loadOlderThreadRuntimeItems(threadId: string): Promise<boo
     while (isCurrent()) {
       const result = await readRuntimeWindowPage(
         threadId,
-        (position) => readOlderRuntimePage(threadId, position, request.controller.signal),
+        (position) =>
+          readThreadRuntimeItemsOlderPage(threadId, position, request.controller.signal),
         isCurrent,
         isBrowserClientRuntime()
           ? (page, beforePosition, boundaryItemId) => {
@@ -368,6 +376,11 @@ export async function loadOlderThreadRuntimeItems(threadId: string): Promise<boo
       );
       if (!isCurrent() || result.kind === "unavailable") return false;
       if (result.kind === "page") {
+        const viewportReady = beforePrepend?.(request.controller.signal);
+        if (viewportReady) {
+          await viewportReady;
+          if (!isCurrent()) return false;
+        }
         const { page } = result;
         // Resolve control overlap BEFORE compaction. The generic ordered splice
         // reuses existing objects, including goals updated during this read.
@@ -421,17 +434,22 @@ export async function loadOlderThreadRuntimeItems(threadId: string): Promise<boo
   }
 }
 
-async function readOlderRuntimePage(
+/**
+ * Host-reader-first older page read shared by transcript paging and the
+ * history index walk; does not touch boundary or store state.
+ */
+export async function readThreadRuntimeItemsOlderPage(
   threadId: string,
   beforePosition: number,
   signal?: AbortSignal,
+  options?: { targetTimelineEntryCount?: number },
 ) {
   signal?.throwIfAborted();
   const input = {
     threadId,
     beforePosition,
     limit: RUNTIME_PAGE_SCAN_SIZE,
-    targetTimelineEntryCount: RUNTIME_TIMELINE_PAGE_SIZE,
+    targetTimelineEntryCount: options?.targetTimelineEntryCount ?? RUNTIME_TIMELINE_PAGE_SIZE,
   };
   const hostPage = hostOlderRuntimePageReader?.({ ...input, ...(signal ? { signal } : {}) });
   if (hostPage) return hostPage;
@@ -455,7 +473,7 @@ export async function alignThreadRuntimeHistoryControl(threadId: string): Promis
   };
   setRuntimeWindowPaging(threadId, true);
   request.promise = alignRuntimeHistoryControl(threadId, (cursor) =>
-    readOlderRuntimePage(threadId, cursor, request.controller.signal),
+    readThreadRuntimeItemsOlderPage(threadId, cursor, request.controller.signal),
   ).catch((error: unknown) => {
     if (request.controller.signal.aborted) return false;
     console.warn("[chat] failed to locate runtime control for thread %s", threadId, error);

@@ -8,6 +8,7 @@ import { Global } from "@opencode/util/global";
 import { NEWS_FEED_URL } from "@/shared/newsFeed";
 import { CHANGELOG_URL } from "@/shared/changelog";
 import { Plugin } from "@opencode/plugin/tui";
+import { run } from "@opencode/tui";
 import { getPoracodeTheme, parseTheme } from "../../../opencode/packages/tui/src/theme";
 import { tmpdir } from "../../../opencode/packages/tui/test/fixture/fixture";
 import {
@@ -80,7 +81,6 @@ async function mountHomeDraft(options: HomeDraftMountOptions) {
     if (options.mcp && url.pathname === "/api/mcp") return json({ location, data: options.mcp });
     return undefined;
   }, createEventStream());
-  const { run } = await import("@opencode/tui");
   const defaultFetch = async (input: URL | RequestInfo) => {
     if (input === NEWS_FEED_URL || input === CHANGELOG_URL) return json(undefined);
     throw new Error(`Unexpected fetch: ${String(input)}`);

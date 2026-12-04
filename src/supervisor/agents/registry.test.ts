@@ -1,7 +1,12 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildAgentRegistry, createAgentRegistry } from "./registry";
+import {
+  buildAgentRegistry,
+  buildAgentRegistryEntries,
+  createAgentRegistry,
+  normalizeAgentRuntimeStart,
+} from "./registry";
 import { buildUnrestrictedChildConfig } from "@/supervisor/crossagentMcp/types";
 
 const EXPECTED_BUILT_IN_ORDER = [
@@ -16,7 +21,6 @@ const EXPECTED_BUILT_IN_ORDER = [
   "muse",
   "antigravity",
   "commandcode",
-  "cursor",
   "opencode",
   "pi",
   "factory",
@@ -38,7 +42,6 @@ const EXPECTED_SUBAGENT_APPROVAL_POLICY: Record<(typeof EXPECTED_BUILT_IN_ORDER)
     muse: "yolo",
     antigravity: "yolo",
     commandcode: "yolo",
-    cursor: "never",
     opencode: "yolo",
     pi: "never",
     factory: "auto-high",
@@ -59,7 +62,6 @@ const EXPECTED_DEFAULT_APPROVAL_POLICY: Record<(typeof EXPECTED_BUILT_IN_ORDER)[
   muse: "yolo",
   antigravity: "yolo",
   commandcode: "yolo",
-  cursor: "never",
   opencode: "yolo",
   pi: "never",
   factory: "auto-high",
@@ -72,7 +74,11 @@ function detectionProviderKinds(): string[] {
   return readdirSync(import.meta.dirname, { withFileTypes: true })
     .filter(
       (entry) =>
-        entry.isDirectory() && existsSync(join(import.meta.dirname, entry.name, "detection.ts")),
+        entry.isDirectory() &&
+        entry.name !== "cursor" &&
+        ["detection.ts", "sdkDetection.ts"].some((file) =>
+          existsSync(join(import.meta.dirname, entry.name, file)),
+        ),
     )
     .map((entry) => entry.name)
     .sort();
@@ -86,7 +92,7 @@ describe("built-in agent registry", () => {
     expect(kinds).toEqual(EXPECTED_BUILT_IN_ORDER);
   });
 
-  it("covers every provider directory with a detection spec", () => {
+  it("covers every provider directory with CLI or SDK detection", () => {
     expect([...kinds].sort()).toEqual(detectionProviderKinds());
   });
 
@@ -133,22 +139,67 @@ describe("built-in agent registry", () => {
 });
 
 describe("profile agent registry", () => {
-  it("registers Cursor profiles with their own adapter kinds", () => {
-    const adapters = buildAgentRegistry([
-      {
-        id: "work",
-        driver: "cursor",
-        displayName: "Work",
-        environment: { CURSOR_API_KEY: { value: "profile-key", sensitive: true } },
-      },
+  it("registers one Grok provider and one adapter for each enabled canonical or legacy profile", () => {
+    const work = { id: "work", driver: "cursor", displayName: "Work" };
+    const other = { id: "other", driver: "grok", displayName: "Other" };
+    const withKey = { ...work, environment: { CURSOR_API_KEY: { value: "work-key" } } };
+    const registry = (instances: Parameters<typeof buildAgentRegistryEntries>[0]) =>
+      new Map(buildAgentRegistryEntries(instances).map((entry) => [entry.adapter.kind, entry]));
+    const selectedKinds = (entries: ReturnType<typeof registry>) =>
+      [...entries.keys()].filter((kind) => /^(?:grok|cursor)(?::|$)/u.test(kind)).sort();
+    const both = registry([withKey, other]);
+    expect(selectedKinds(both)).toEqual(["grok", "grok:other", "grok:work"]);
+    expect(both.get("grok:work")?.adapter.baseSpawnEnv?.CURSOR_API_KEY).toBeUndefined();
+    const renamed = registry([{ ...withKey, displayName: "Renamed" }, other]);
+    expect(renamed.get("grok:work")?.inputKey).not.toBe(both.get("grok:work")?.inputKey);
+    expect(renamed.get("grok:work")?.adapter.label).toContain("Renamed");
+    expect(renamed.get("grok:other")?.inputKey).toBe(both.get("grok:other")?.inputKey);
+    expect(selectedKinds(registry([work, other]))).toEqual(["grok", "grok:other", "grok:work"]);
+    expect(selectedKinds(registry([{ ...work, enabled: false }, other]))).toEqual([
+      "grok",
+      "grok:other",
     ]);
+  });
 
-    expect(adapters.find((adapter) => adapter.kind === "cursor:work")).toMatchObject({
-      label: "Cursor Work",
+  it("routes an explicit old SDK start and refuses retired session references", () => {
+    const previous = {
+      threadId: "old-thread",
+      agentKind: "cursor:work",
+      projectLocation: { kind: "posix" as const, path: "/fixture" },
+      config: { model: "shared-model" },
+      prompt: "",
+      initialSize: { cols: 80, rows: 24 },
+    };
+    const sdkRef = { providerSessionId: "sdk:old-id", discoveredAt: "2026-07-27T00:00:00Z" };
+    expect(normalizeAgentRuntimeStart({ ...previous, sessionRef: sdkRef })).toMatchObject({
+      agentKind: "grok:work",
+      config: { model: "shared-model", runtimeVariant: "sdk" },
+      presentationMode: "gui",
+      sessionRef: sdkRef,
     });
+    expect(() =>
+      normalizeAgentRuntimeStart({
+        ...previous,
+        sessionRef: { ...sdkRef, providerSessionId: "retired-id" },
+      }),
+    ).toThrow("retired Cursor CLI or ACP");
+    const genuineRef = { ...sdkRef, providerSessionId: "11111111-2222-4333-8444-555555555555" };
     expect(
-      adapters.find((adapter) => adapter.kind === "cursor:work")?.baseSpawnEnv,
-    ).toBeUndefined();
+      normalizeAgentRuntimeStart({
+        ...previous,
+        agentKind: "grok:work",
+        config: { ...previous.config, runtimeVariant: "sdk" },
+        sessionRef: genuineRef,
+      }),
+    ).toMatchObject({
+      agentKind: "grok:work",
+      config: { runtimeVariant: "acp" },
+      presentationMode: "gui",
+      sessionRef: genuineRef,
+    });
+    expect(() => normalizeAgentRuntimeStart({ ...previous, presentationMode: "terminal" })).toThrow(
+      "only supports Chat",
+    );
   });
 
   it("registers Codex profiles with their own adapter kinds", () => {
@@ -198,7 +249,10 @@ describe("profile agent registry", () => {
 });
 
 describe("first-class ACP registry aliases", () => {
-  it("adopts antigravity-acp into the built-in adapter without a duplicate generic provider", () => {
+  it("ignores a stale antigravity-acp instance instead of reviving the retired artifact", () => {
+    // The drop migration deletes persisted registrations, but a stale instance
+    // can still arrive through settings sync or a hand-edited file. It must
+    // never instantiate a generic provider: Chat is the built-in agy acp lane.
     const adapters = buildAgentRegistry([
       {
         id: "antigravity-acp",
@@ -211,9 +265,8 @@ describe("first-class ACP registry aliases", () => {
 
     expect(adapters.filter((adapter) => adapter.kind === "antigravity")).toHaveLength(1);
     expect(adapters.some((adapter) => adapter.kind === "acp-generic:antigravity-acp")).toBe(false);
-    expect(adapters.find((adapter) => adapter.kind === "antigravity")).toMatchObject({
+    expect(adapters.find((adapter) => adapter.kind === "antigravity")).not.toMatchObject({
       firstClassAcpRegistryId: "antigravity-acp",
-      capabilities: { presentationModes: ["terminal", "gui"] },
     });
   });
 
@@ -230,7 +283,10 @@ describe("first-class ACP registry aliases", () => {
     },
   );
 
-  it("does not enable Chat from a disabled antigravity-acp instance", () => {
+  it("keeps Chat capability independent of any legacy antigravity-acp instance state", () => {
+    // Instance enabled/disabled state drove Chat availability in the adoption
+    // architecture. With the artifact retired, detection of the agy CLI alone
+    // decides, so even an enabled stale instance changes nothing.
     const adapters = buildAgentRegistry([
       {
         id: "antigravity-acp",
@@ -240,9 +296,10 @@ describe("first-class ACP registry aliases", () => {
       },
     ]);
 
-    expect(adapters.find((adapter) => adapter.kind === "antigravity")?.capabilities).toMatchObject({
-      presentationModes: ["terminal"],
-    });
     expect(adapters.some((adapter) => adapter.kind === "acp-generic:antigravity-acp")).toBe(false);
+    const baseline = buildAgentRegistry([]);
+    expect(adapters.find((adapter) => adapter.kind === "antigravity")?.capabilities).toEqual(
+      baseline.find((adapter) => adapter.kind === "antigravity")?.capabilities,
+    );
   });
 });

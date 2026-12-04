@@ -10,6 +10,7 @@ import {
   readThreadHistoryNotice,
 } from "../remote/historyNoticeStore";
 import { useAppStore } from "../appStore";
+import { removeConfirmedHostThread } from "../hostThreadRowRemoval";
 import {
   forgetThreadRuntimeWindow,
   setOlderThreadHistoryContinuation,
@@ -196,6 +197,26 @@ it("retries an open whose history reply crossed a server epoch change", async ()
   await expect(opened).resolves.toBe(true);
   expect(boundedThreadHistory).toHaveBeenCalledTimes(2);
   expectThreadHistory(120, 125, 120);
+});
+
+it("discards a cold open whose history reply predates a confirmed deletion", async () => {
+  const { actions, boundedThreadHistory } = harness();
+  const reply = Promise.withResolvers<ReturnType<typeof page>>();
+  boundedThreadHistory.mockReturnValueOnce(reply.promise);
+  expect(useAppStore.getState().threads.some((row) => row.id === viewThread)).toBe(false);
+
+  const opened = actions.openRemoteThread(connection, "thread", { focus: false });
+  expect(boundedThreadHistory).toHaveBeenCalledOnce();
+  removeConfirmedHostThread({
+    viewThreadId: viewThread,
+    hostThreadId: thread.id,
+    visualHostId: undefined,
+  });
+  reply.resolve(page(80, 85, 1));
+
+  await expect(opened).resolves.toBe(false);
+  expect(useAppStore.getState().threads.some((row) => row.id === viewThread)).toBe(false);
+  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toBeUndefined();
 });
 
 it.each([

@@ -17,12 +17,7 @@ vi.mock("./threadSession/invalidSessionRecovery", () => ({
 import { ThreadSessionManager } from "./threadSessionManager";
 import { SupervisorIpcSender } from "../supervisorIpcSender";
 
-/**
- * B1 producer control: when host persistence backpressure pauses canonical
- * runtime events, the supervisor buffer is bounded. A session whose buffer
- * reaches the cap stops explicitly (typed error state + error event) and no
- * unrelated session is touched.
- */
+/** Canonical backpressure retains ordered content without stopping sessions. */
 
 function makeManager() {
   const emit = vi.fn<(event: SupervisorEvent) => void>();
@@ -124,48 +119,21 @@ describe("ThreadSessionManager canonical backpressure", () => {
     expect((events[0] as { delta: string }).delta).toBe("one two");
   });
 
-  it("stops only the affected session at its buffer cap and reports truthfully", async () => {
+  it("retains a default-byte-cap burst without stopping either session", () => {
     const { manager, emit } = makeManager();
     const disposeAffected = vi.fn<() => Promise<void>>(async () => undefined);
     const disposeOther = vi.fn<() => Promise<void>>(async () => undefined);
     addSession(manager, "t1", disposeAffected);
     addSession(manager, "t2", disposeOther);
-
     manager.setCanonicalEventBackpressure(true);
-    // Default per-thread cap is 2,000 events; exceed it with small deltas.
-    for (let index = 0; index < 2_100; index += 1) {
-      enqueue(manager, "t1", delta("t1", "x"));
-    }
+    const texts = Array.from({ length: 12 }, (_, index) => `${index}:` + "x".repeat(249_000));
+    for (const [index, text] of texts.entries())
+      enqueue(manager, "t1", deltaItem("t1", `item-${index}`, text));
     enqueue(manager, "t2", delta("t2", "y"));
-
-    const states = errorStates(emit);
-    expect(states).toHaveLength(1);
-    expect(states[0]).toMatchObject({
-      type: "thread-state",
-      threadId: "t1",
-      status: "error",
-      attention: "error",
-    });
-    expect(states[0]!.errorMessage).toContain("host persistence backpressure");
-    expect(disposeAffected).toHaveBeenCalledOnce();
+    expect(errorStates(emit)).toHaveLength(0);
+    expect(disposeAffected).not.toHaveBeenCalled();
     expect(disposeOther).not.toHaveBeenCalled();
-
-    // The immediate state stops the producer, while its canonical marker must
-    // wait behind the retained content until host persistence resumes.
-    const errorEvents = () =>
-      emit.mock.calls
-        .map(([event]) => event)
-        .filter(
-          (event): event is Extract<SupervisorEvent, { type: "thread-runtime-event" }> =>
-            event.type === "thread-runtime-event" && event.event.type === "error",
-        );
-    expect(errorEvents()).toHaveLength(0);
-
-    // The bounded batch is retained and flushed on resume; the stopped session
-    // is not stopped again.
     manager.setCanonicalEventBackpressure(false);
-    expect(errorEvents()).toHaveLength(1);
-    expect(errorEvents()[0]!.threadId).toBe("t1");
     const delivered = emit.mock.calls.flatMap(([event]): RuntimeEvent[] => {
       if (event.type === "thread-runtime-event")
         return event.threadId === "t1" ? [event.event] : [];
@@ -177,12 +145,11 @@ describe("ThreadSessionManager canonical backpressure", () => {
           .flatMap((batch) => batch.events);
       return [];
     });
-    const contentIndex = delivered.findLastIndex((event) => event.type === "content.delta");
-    const markerIndex = delivered.findIndex((event) => event.type === "error");
-    expect(contentIndex).toBeGreaterThanOrEqual(0);
-    expect(markerIndex).toBeGreaterThan(contentIndex);
+    expect(delivered.map((event) => (event.type === "content.delta" ? event.delta : ""))).toEqual(
+      texts,
+    );
     expect(manager.getCanonicalEventBufferStats().events).toBe(0);
-    expect(errorStates(emit)).toHaveLength(1);
+    expect(errorStates(emit)).toHaveLength(0);
   });
 
   it("stops the affected sessions on an IPC-sender canonical overflow", async () => {
@@ -343,53 +310,35 @@ describe("ThreadSessionManager + SupervisorIpcSender integration (B1)", () => {
     expect(errorStates(emit).filter((event) => event.threadId === "t2")).toHaveLength(0);
   });
 
-  it("drains the retained batch before the stop marker when a credit window holds it", async () => {
+  it("drains spooled output when credit returns without stopping the session", async () => {
     const { manager, sender, sent, callbacks, emit, onFatalError } = makeWiredManager({
       maxQueuedMessages: 16,
       windowBytes: 1,
     });
-    const disposeAffected = vi.fn<() => Promise<void>>(async () => undefined);
-    addSession(manager, "t1", disposeAffected);
-
+    const dispose = vi.fn<() => Promise<void>>(async () => undefined);
+    addSession(manager, "t1", dispose);
     manager.setCanonicalEventBackpressure(true);
-    // Pause-time overflow: the thread's bounded batch exceeds its cap while no
-    // credit is available, so the session stops and the batch is retained.
-    for (let index = 0; index < 2_100; index += 1) {
-      enqueue(manager, "t1", deltaItem("t1", `item-${index}`, "x"));
-    }
-    await sleep(5);
-    expect(errorStates(emit).filter((event) => event.threadId === "t1")).toHaveLength(1);
-    // No canonical content and no stop marker is published while the batch is
-    // retained.
-    expect(
-      sent.filter(
-        (event) => event.type === "thread-runtime-event" || event.type === "thread-runtime-events",
-      ),
-    ).toHaveLength(0);
-
+    for (let index = 0; index < 9; index++)
+      enqueue(manager, "t1", deltaItem("t1", `item-${index}`, "x".repeat(249_000)));
+    expect(errorStates(emit)).toHaveLength(0);
+    expect(dispose).not.toHaveBeenCalled();
     manager.setCanonicalEventBackpressure(false);
-    // The window is the only reason the batch is held: granting capacity
-    // releases the retained content first, then the stop marker.
     sender.setCanonicalCredit({
       windowBytes: 100_000_000,
       generation: sender.getCanonicalFlowGeneration(),
     });
     await sleep(30);
     while (callbacks.length > 0) callbacks.shift()!(null);
-
-    // Content precedes the marker: the last thread-runtime envelope for t1 is
-    // the error event.
-    const t1Envelopes = sent.filter(
-      (event) =>
-        (event.type === "thread-runtime-event" || event.type === "thread-runtime-events") &&
-        event.threadId === "t1",
+    const items = sent.flatMap((envelope) =>
+      envelope.type === "thread-runtime-event" && "itemId" in envelope.event
+        ? [envelope.event.itemId]
+        : envelope.type === "thread-runtime-events"
+          ? envelope.events.flatMap((event) => ("itemId" in event ? [event.itemId] : []))
+          : [],
     );
-    expect(t1Envelopes.length).toBeGreaterThan(1);
-    const last = t1Envelopes[t1Envelopes.length - 1]!;
-    expect(last).toMatchObject({ type: "thread-runtime-event" });
-    expect((last as Extract<SupervisorEvent, { type: "thread-runtime-event" }>).event.type).toBe(
-      "error",
-    );
+    expect(items).toEqual(Array.from({ length: 9 }, (_, i) => `item-${i}`));
+    expect(errorStates(emit)).toHaveLength(0);
+    expect(dispose).not.toHaveBeenCalled();
     expect(onFatalError).not.toHaveBeenCalled();
   });
 

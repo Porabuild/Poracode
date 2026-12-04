@@ -18,7 +18,8 @@ const bridge = vi.hoisted(() => ({
     snapshots: [],
     fromCache: true,
   })),
-  openUsagePanelForProvider: vi.fn<(providerId: string) => void>(),
+  openUsagePanelForProvider:
+    vi.fn<typeof import("@/renderer/actions/panelActions").openUsagePanelForProvider>(),
 }));
 vi.mock("@/renderer/bridge", () => ({ readBridge: () => bridge }));
 vi.mock("@/renderer/actions/panelActions", () => ({
@@ -101,7 +102,7 @@ describe("opencode usage", () => {
       );
     }
     fireEvent.click(screen.getByRole("button", { name: "OpenCode usage — open usage panel" }));
-    expect(bridge.openUsagePanelForProvider).toHaveBeenCalledWith("opencode");
+    expect(bridge.openUsagePanelForProvider).toHaveBeenCalledWith("opencode", null);
   });
 });
 

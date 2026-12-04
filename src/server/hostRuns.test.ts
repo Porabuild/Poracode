@@ -904,6 +904,48 @@ it("admits an unrelated saved title edit and selects provider-owned session rout
   expect(dbGetThread(f.saved.id)?.title).toBe("Concurrent title");
 });
 
+it("starts and resumes the moved SDK profile while the ACP model ID is identical", async () => {
+  const f = await fixture(true);
+  f.status.kind = "grok:work";
+  f.settings.agentInstances.work = {
+    id: "work",
+    driver: "grok",
+    displayName: "Work",
+  };
+  const runtime = {
+    installed: true,
+    authState: "authenticated",
+    authUsesProviderLogin: false,
+    presentationMode: "gui",
+    capabilities: f.status.capabilities,
+  } as const;
+  f.status.runtimeVariants = { acp: runtime, sdk: runtime };
+  f.status.sessionRuntimeRouting = { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" };
+  const { config } = await prepareHostRunSelection(
+    { ...f.command, agentKind: "grok:work", runtimeVariant: "sdk" },
+    f.context,
+    f.call,
+    () => f.settings,
+  );
+  expect(config).toMatchObject({ model: "model", runtimeVariant: "sdk" });
+  const sessionRef = { ...f.saved.sessionRef!, providerSessionId: "sdk:original" };
+  dbUpsertThread({ ...f.saved, agentKind: "cursor:work", agentInstanceId: "work", sessionRef }, 7);
+  const resumed = hostRunMetadataSchema.parse(await f.runs.execute(f.resumeCommand, f.context));
+  const result = f.runs.execute({ action: "run-start", runId: resumed.runId }, f.context);
+  await f.launched.promise;
+  expect(f.launchPort).toHaveBeenCalledWith(
+    expect.objectContaining({
+      threadId: f.saved.id,
+      agentKind: "grok:work",
+      agentInstanceId: "work",
+      sessionRef,
+      config: expect.objectContaining({ model: "model", runtimeVariant: "sdk" }),
+    }),
+  );
+  f.completed();
+  expect(await result).toMatchObject({ result: { state: "completed" } });
+});
+
 it("refuses a runtime without resume support and an unmapped multi-runtime session instead of using a default", async () => {
   const f = await fixture(true);
   f.status.capabilities.supportsResume = false;

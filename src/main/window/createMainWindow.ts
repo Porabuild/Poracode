@@ -15,6 +15,7 @@ import {
 } from "./windowHardening";
 import { openDevToolsAfterStartup } from "./deferredDevTools";
 import { rectOverlapsWorkArea } from "./windowGeometry";
+import { windowsKeptHiddenForQuit } from "./showAndFocusWindow";
 
 interface WindowBounds {
   x?: number;
@@ -86,6 +87,7 @@ export interface CreateMainWindowOptions {
   posthogHost: string;
   posthogKey: string;
   sentryEnabled: boolean;
+  managedProfileNamespace?: string;
   hostCapabilities?: import("@/shared/hostControlProtocol").HostServiceCapabilities;
   windowChromeHeight: number;
   browserUserAgent: string;
@@ -173,6 +175,9 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
         posthogHost: options.posthogHost,
         posthogKey: options.posthogKey,
         sentryEnabled: options.sentryEnabled,
+        ...(options.managedProfileNamespace
+          ? { managedProfileNamespace: options.managedProfileNamespace }
+          : {}),
         ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
       }),
     },
@@ -212,6 +217,9 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
   });
 
   window.once("ready-to-show", () => {
+    // maximize() below shows the window as well, so a quit that already took
+    // the UI off screen leaves this one hidden before either can run.
+    if (windowsKeptHiddenForQuit()) return;
     if (saved?.isMaximized) {
       // Electron's maximize() also shows the window; defer it until the first
       // real show so a hidden start stays hidden.

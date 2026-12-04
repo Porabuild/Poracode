@@ -168,6 +168,7 @@ vi.mock("./ThreadComposer", () => ({
     attachmentBar?: ReactNode;
     inputContent?: ReactNode;
     leadingControls?: ReactNode | (() => ReactNode);
+    collapsedLeadingAction?: ReactNode;
     afterControls?: ReactNode | (() => ReactNode);
     onAttachFiles?: (paths: string[]) => void;
     onImportFiles?: (files: File[]) => void;
@@ -186,6 +187,9 @@ vi.mock("./ThreadComposer", () => ({
           ? props.leadingControls()
           : props.leadingControls}
         {typeof props.afterControls === "function" ? props.afterControls() : props.afterControls}
+        {props.collapsedLeadingAction ? (
+          <div className="poracode-composer-collapsed-add">{props.collapsedLeadingAction}</div>
+        ) : null}
         <output data-testid="control-kinds">
           {props.controls?.map((control) => control.kind ?? control.label ?? "").join(",") ?? ""}
         </output>
@@ -985,6 +989,61 @@ describe("ThreadComposerSection", () => {
       );
     },
   );
+
+  it("puts the add menu on the collapsed compact launcher", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        media: query,
+        matches: query === "(max-width: 767px)",
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => true,
+      })),
+    );
+
+    const { container } = renderComposer();
+    const collapsedAdd = container.querySelector<HTMLElement>(".poracode-composer-collapsed-add");
+
+    expect(collapsedAdd).not.toBeNull();
+    expect(composerAddMenuSpy).toHaveBeenCalled();
+  });
+
+  it("shows the collapsed pill's send slot once a file is attached from its +", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        media: query,
+        matches: query === "(max-width: 767px)",
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => true,
+      })),
+    );
+    const pickFiles = vi
+      .fn<() => Promise<string[] | null>>()
+      .mockResolvedValue(["C:\\attachments\\note.txt"]);
+    renderComposer({ pickFiles });
+    const dock = screen.getByRole("textbox").closest(".m-thread-compose-dock");
+    expect(dock).not.toHaveAttribute("data-input-has-content");
+
+    const menu = composerAddMenuSpy.mock.lastCall?.[0] as { onPickFiles?: () => void };
+    await act(async () => {
+      menu.onPickFiles?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // An attachment makes the draft submittable, so the collapsed pill must
+    // acknowledge it and pin send instead of looking like an empty launcher.
+    await waitFor(() => expect(dock).toHaveAttribute("data-input-has-content"));
+  });
 
   describe.each([
     ["a stored session", { ...guiThread, status: "inactive", canResumeWithConfig: false }],

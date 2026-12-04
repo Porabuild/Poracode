@@ -196,6 +196,11 @@ export class RuntimeFenceControl {
           const errorClass = host.onFlushFailure(outcome.error, token.threadId);
           return { kind: "degraded", persistSeq: committed(), errorClass, error: outcome.error };
         }
+        // A capacity-relief admission can release this fence while the worker
+        // is committing. A committed chunk does not restore the lost pin.
+        if (options.signal?.aborted || this.scheduler.isFenceCancelled(token) || token.released) {
+          return { kind: "cancelled", persistSeq: committed() };
+        }
         if (outcome.kind === "empty" || !outcome.remainingWithinThrough) break;
         await host.yieldToEventLoop();
       }

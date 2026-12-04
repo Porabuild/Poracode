@@ -1,9 +1,11 @@
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { msg } from "@lingui/core/macro";
 import type {
   AgentCapability,
   AgentStatus,
   ProjectDraftConfig,
   ProviderDraftConfig,
+  SessionRef,
   ThreadConfig,
   ThreadPresentationMode,
 } from "@/shared/contracts";
@@ -248,7 +250,10 @@ function normalizeCursorPreferredDraft(
   agent: AgentStatus,
   preferred?: Partial<ProviderDraftConfig>,
 ): Partial<ProviderDraftConfig> | undefined {
-  if (baseAgentKind(agent.kind) !== "cursor" || !preferred?.model) {
+  if (
+    (baseAgentKind(agent.kind) !== "cursor" && agent.capabilities.runtimeLabel !== "SDK") ||
+    !preferred?.model
+  ) {
     return preferred;
   }
   if (agent.capabilities.models.some((model) => model.id === preferred.model)) {
@@ -359,6 +364,7 @@ export function resolveProviderDraftConfig(
 
   return {
     model: nextModel,
+    ...(preferred?.runtimeVariant ? { runtimeVariant: preferred.runtimeVariant } : {}),
     effort: nextEffort,
     // A family member's own empty context is an exact carrier, not "unset".
     ...(nextContext !== undefined &&
@@ -416,11 +422,40 @@ export function launchSelectionFields(
   };
 }
 
+export function runtimeVariantForDraft(agent: AgentStatus, saved: string | undefined) {
+  const manifest = getProviderManifest(agent.kind);
+  if (!manifest?.groupPickerRuntimes) return undefined;
+  if (saved) return saved;
+  const preferred = manifest.legacyGuiRuntimeVariant;
+  const runtimes = agent.runtimeVariants;
+  if (preferred && runtimes?.[preferred]?.authState === "authenticated") return preferred;
+  return (
+    Object.entries(runtimes ?? {}).find(
+      ([, variant]) =>
+        variant.presentationMode === "gui" &&
+        variant.installed &&
+        variant.authState === "authenticated",
+    )?.[0] ?? preferred
+  );
+}
+
 export function agentWithCapabilities(
   agent: AgentStatus,
   presentationMode: ThreadPresentationMode,
+  runtimeVariant?: ThreadConfig["runtimeVariant"],
+  sessionRef?: SessionRef,
 ): AgentStatus {
-  return agentStatusForPresentation(agent, presentationMode);
+  const preferred =
+    presentationMode === "gui" && runtimeVariant
+      ? agent.runtimeVariants?.[runtimeVariant]
+      : undefined;
+  if (preferred?.presentationMode === presentationMode && runtimeVariant) {
+    return agentStatusForPresentation(
+      { ...agent, runtimeVariants: { [runtimeVariant]: preferred } },
+      presentationMode,
+    );
+  }
+  return agentStatusForPresentation(agent, presentationMode, sessionRef);
 }
 
 export function formatAgentList(names: string[]): string {

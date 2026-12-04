@@ -45,6 +45,7 @@ data class RemoteEnvironmentDescriptor(
         val boundedCatalogChanges: VersionedCapability? = null,
         val terminalCursorSync: VersionedCapability? = null,
         val projectCommandResults: VersionedCapability? = null,
+        val threadRuntimeSelection: VersionedCapability? = null,
     )
 
     @Serializable
@@ -122,9 +123,11 @@ data class ThreadConfig(
     val crew: JsonElement? = null,
     @Serializable(with = OpaqueJsonElementSerializer::class)
     val selectionBinding: JsonElement? = null,
+    val runtimeVariant: String? = null,
 ) {
     fun toJsonObject(): JsonObject = buildJsonObject {
         put("model", model)
+        runtimeVariant?.let { put("runtimeVariant", it) }
         effort?.let { put("effort", it) }
         contextSize?.let { put("contextSize", it) }
         fast?.let { put("fast", it) }

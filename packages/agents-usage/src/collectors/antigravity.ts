@@ -2,22 +2,16 @@ import { toEpochMs, usedPercentFromRemaining } from "../formatters.ts";
 import type { UsageWindow } from "../types";
 
 /**
- * Antigravity quota parsing, shared by the supervisor's local language-server
- * scanner (`antigravityUsageScanner.ts`).
+ * Antigravity quota parsing for the supported `agy -p "/usage"` CLI
+ * quota report reader.
  *
- * Antigravity exposes a `RetrieveUserQuotaSummary` RPC (and `agy -p "/usage"`
- * CLI output) that reports model quota groups — such as "Gemini Models",
+ * Antigravity's supported quota output reports model quota groups — such as "Gemini Models",
  * "Claude and GPT models", and "Gemini 4 Argon" — each with one or more quota
  * buckets (e.g. a 5-hour limit and/or a weekly limit).
  * {@link antigravityQuotaSummaryWindows} dynamically turns every reported group
  * and bucket into {@link UsageWindow} items whose ids are built by
  * {@link antigravityWindowId} (e.g. `antigravity:gemini:session-5h`,
  * `antigravity:gemini-4-argon:weekly`).
- *
- * The legacy path ({@link antigravityPoolWindows}) folds per-model
- * `quotaInfo.remainingFraction` into Gemini Pro / Gemini Flash / Gemini Argon /
- * Claude pools, and stays as a fallback for Antigravity builds that predate the
- * quota-summary RPC.
  *
  * Pure (no host dependency) so it stays unit-testable.
  */
@@ -183,8 +177,8 @@ function antigravityCadenceInfo(
 }
 
 /**
- * The container holding the `groups` array in a `RetrieveUserQuotaSummary` or
- * `agy -p "/usage" --output-format json` body, tolerant of nesting.
+ * The container holding the `groups` array in `agy -p "/usage"
+ * --output-format json` output, tolerant of nesting.
  */
 function quotaSummaryContainer(body: unknown): Record<string, unknown> | undefined {
   if (!body || typeof body !== "object") return undefined;
@@ -212,23 +206,12 @@ function quotaSummaryGroups(body: unknown): Record<string, unknown>[] {
 }
 
 /**
- * True when a quota-summary body carries the groups array the parser accepts,
- * including a genuine empty array, at the same nesting levels used by
- * {@link antigravityQuotaSummaryWindows} (`response`, `command.data`, `data`, or
- * the root). Lets callers reject an unrelated 2xx JSON object.
- */
-export function hasAntigravityQuotaSummaryGroups(body: unknown): boolean {
-  return Array.isArray(quotaSummaryContainer(body)?.groups);
-}
-
-/**
- * Build usage windows from a `RetrieveUserQuotaSummary` response — one per
+ * Build usage windows from a supported quota-summary payload — one per
  * reported (group × bucket cadence). `remainingFraction` (`remaining_fraction`
  * in CLI output) is 0-1 remaining, so `usedPercent` is its complement. Window
  * ids come from {@link antigravityWindowId}; the trailing cadence segment lets
  * the shared pacer infer the window length. Returns [] for a body without
- * recognizable groups so the scanner can fall back to the legacy per-model
- * pooling.
+ * recognizable groups.
  */
 export function antigravityQuotaSummaryWindows(body: unknown): UsageWindow[] {
   const entries: { groupPriority: number; cadenceOrder: number; window: UsageWindow }[] = [];
@@ -383,75 +366,4 @@ export function antigravityRingGroups(
       inner: entry.inner,
     };
   });
-}
-
-interface AntigravityPool {
-  id: "gemini-pro" | "gemini-flash" | "gemini-argon" | "claude";
-  label: string;
-  order: number;
-}
-
-/**
- * Map a model label or id to its quota pool. Gemini Pro / Gemini Flash / Gemini
- * Argon split on the family keyword; everything else (Claude, GPT-OSS, ...)
- * shares the "Claude" pool, mirroring the Antigravity client.
- */
-export function antigravityPool(modelLabelOrId: string): AntigravityPool {
-  const lower = modelLabelOrId.toLowerCase();
-  if (lower.includes("gemini") && lower.includes("pro")) {
-    return { id: "gemini-pro", label: "Gemini Pro", order: 0 };
-  }
-  if (lower.includes("gemini") && lower.includes("flash")) {
-    return { id: "gemini-flash", label: "Gemini Flash", order: 1 };
-  }
-  if (lower.includes("argon")) {
-    return { id: "gemini-argon", label: "Gemini 4 Argon", order: 2 };
-  }
-  return { id: "claude", label: "Claude", order: 3 };
-}
-
-export interface AntigravityModelQuota {
-  /** A model label ("Gemini 3.1 Pro (High)") or id ("gemini-2.5-flash"). */
-  label: string;
-  /** 0-1; lower = more used. */
-  remainingFraction: number;
-  resetsAt: number | undefined;
-}
-
-/**
- * Collapse per-model quota into the three pool windows. The most-constrained
- * model (lowest remainingFraction) drives each pool's bar; a pool inherits a
- * sibling's reset time when the winning model omits its own. Pools with no
- * models are dropped. Window ids are `antigravity:<pool>`.
- */
-export function antigravityPoolWindows(models: AntigravityModelQuota[]): UsageWindow[] {
-  const pools = new Map<
-    string,
-    { pool: AntigravityPool; remainingFraction: number; resetsAt: number | undefined }
-  >();
-  for (const model of models) {
-    const label = model.label?.trim();
-    if (!label) continue;
-    const frac = Math.min(1, Math.max(0, model.remainingFraction));
-    const pool = antigravityPool(label);
-    const prev = pools.get(pool.id);
-    if (!prev || frac < prev.remainingFraction) {
-      pools.set(pool.id, {
-        pool,
-        remainingFraction: frac,
-        resetsAt: model.resetsAt ?? prev?.resetsAt,
-      });
-    } else if (prev.resetsAt === undefined && model.resetsAt !== undefined) {
-      prev.resetsAt = model.resetsAt;
-    }
-  }
-  return [...pools.values()]
-    .sort((a, b) => a.pool.order - b.pool.order)
-    .map((entry) => ({
-      id: `antigravity:${entry.pool.id}` as const,
-      label: entry.pool.label,
-      usedPercent: usedPercentFromRemaining(entry.remainingFraction),
-      unit: "requests" as const,
-      ...(entry.resetsAt !== undefined ? { resetsAt: entry.resetsAt } : {}),
-    }));
 }

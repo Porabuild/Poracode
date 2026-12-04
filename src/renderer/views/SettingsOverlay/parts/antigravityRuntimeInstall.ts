@@ -1,5 +1,4 @@
 import { msg } from "@lingui/core/macro";
-import { ANTIGRAVITY_ACP_REGISTRY_ID } from "@/shared/agents/antigravity";
 import type { Project } from "@/shared/contracts";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 
@@ -24,22 +23,5 @@ export const antigravityRuntimeSlots: NativeAgentRuntimeSlots = {
         environment ? msg`Install Antigravity in ${environment}` : msg`Install Antigravity`,
       installCommand: antigravityCliInstallCommand,
     },
-    {
-      id: "acp",
-      badge: "ACP",
-      installedTag: msg`ACP installed`,
-      notInstalledTag: msg`ACP not installed`,
-      installLabel: (environment) =>
-        environment ? msg`Install ACP in ${environment}` : msg`Install ACP`,
-      registryAgentId: ANTIGRAVITY_ACP_REGISTRY_ID,
-    },
   ],
-  bundle: {
-    id: "both",
-    installLabel: (environment) =>
-      environment ? msg`Install Antigravity in ${environment}` : msg`Install Antigravity`,
-    installCommand: antigravityCliInstallCommand,
-    commandRuntimeId: "cli",
-    registryAgentId: ANTIGRAVITY_ACP_REGISTRY_ID,
-  },
 };

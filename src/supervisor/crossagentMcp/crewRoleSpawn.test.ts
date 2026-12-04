@@ -493,6 +493,39 @@ it("continues a role's helper session unless the lead asks for a fresh one", asy
   expect(continueRole).toHaveBeenCalledTimes(1);
 });
 
+it("forwards only the agent settings a provider declares for its Crew child", async () => {
+  const h = makeHarness({
+    agentSettings: { allowModelTraining: true, unrelatedKey: "must-not-leak" },
+    subagentAgentSettingKeys: ["allowModelTraining", "absentKey"],
+  });
+  const result = await dispatchTool(
+    "spawn_agent",
+    { role: "builder", prompt: "Inspect", background: true },
+    context(h.manager, roleCrew()),
+  );
+  expect(result.isError).not.toBe(true);
+  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  expect(h.inputs[0]!.agentSettings).toEqual({ allowModelTraining: true });
+  expect(h.inputs[0]!.agentSettings).not.toHaveProperty("absentKey");
+  expect(h.inputs[0]!.agentSettings).not.toHaveProperty("unrelatedKey");
+  h.handles[0]!.completeTurn("completed");
+  await flush();
+});
+
+it("passes no agent settings to a Crew child whose provider declares none", async () => {
+  const h = makeHarness({ agentSettings: { allowModelTraining: true } });
+  const result = await dispatchTool(
+    "spawn_agent",
+    { role: "builder", prompt: "Inspect", background: true },
+    context(h.manager, roleCrew()),
+  );
+  expect(result.isError).not.toBe(true);
+  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  expect(h.inputs[0]).not.toHaveProperty("agentSettings");
+  h.handles[0]!.completeTurn("completed");
+  await flush();
+});
+
 it("gives a helper the role's context length only when its model offers it", async () => {
   const statusCapabilities = {
     models: [{ id: "gpt-5.5", label: "GPT-5.5" }],

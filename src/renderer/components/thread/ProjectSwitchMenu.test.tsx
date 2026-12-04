@@ -596,7 +596,7 @@ describe("ProjectSwitchMenu", () => {
 
       const machineTrigger = screen.getByRole("button", { name: /^Machine:/ });
       expect(machineTrigger).toHaveTextContent("Local");
-      expect(machineTrigger).toHaveClass("dropdown__trigger");
+      expect(machineTrigger).toHaveClass("button", "button--sm", "button--ghost");
       expect(machineTrigger).not.toHaveAttribute("aria-haspopup");
       fireEvent.click(machineTrigger);
       expect(machineTrigger.querySelector(".lucide-chevron-down")).not.toBeInTheDocument();

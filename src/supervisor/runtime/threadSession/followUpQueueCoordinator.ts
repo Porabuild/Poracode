@@ -5,6 +5,7 @@ import type {
   ReorderQueuedThreadFollowUpPayload,
   RuntimeEvent,
   SetPendingSteerPayload,
+  ThreadConfig,
   ThreadFollowUpQueueState,
   ThreadStatus,
 } from "@/shared/contracts";
@@ -55,6 +56,12 @@ export interface FollowUpQueueCoordinatorContext {
     session: SessionRuntime,
     turn: QueuedStructuredTurn,
   ): Promise<void | StructuredTurnResult>;
+  /**
+   * Whether this prepared turn needs a fresh provider process (a process-fixed
+   * launch posture). Restarting is then queue-owned, exactly like the disposed
+   * transport case, so the FIFO row settles on the replacement admission.
+   */
+  requiresConfigRestart?(session: SessionRuntime, config: ThreadConfig): boolean;
 }
 
 /**
@@ -726,6 +733,12 @@ export class FollowUpQueueCoordinator {
       );
       return;
     }
+    // A process-fixed posture cannot be applied to the live provider process.
+    // Take the same queue-owned restart branch the disposed-transport case
+    // uses, so this row settles on the replacement's admission instead of
+    // being handed to a retireable handle.
+    const modeRestart =
+      !restarting && (this.ctx.requiresConfigRestart?.(session, prepared.config) ?? false);
     // This is the only point where the pending item leaves the public FIFO.
     record.items.shift();
     active.dispatched = true;
@@ -736,7 +749,7 @@ export class FollowUpQueueCoordinator {
         ...prepared,
         userMessageItemId: entry.userMessageItemId,
       };
-      if (restarting) {
+      if (restarting || modeRestart) {
         if (!this.ctx.restartStructuredTurn) {
           throw new Error(msg("supervisor.followUpQueue.unsupported"));
         }

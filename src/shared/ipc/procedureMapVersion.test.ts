@@ -149,10 +149,13 @@ import { REMOTE_PROCEDURE_SPECS, isRemoteProcedure } from "../remote/procedures"
 // (`resolveMcpSessionIdentity`, outside the remote allowlist); older supervisors
 // reject the unknown name before lookup and callers fall back to unscoped ingress,
 // so hop 19 stays compatible.
-const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:7e763b417c935fd0aa19169f7a9550f25948f449c538f87826854d1c87a4e8ae`;
+// Native OS emoji picker adds one additive main-local name (`showEmojiPanel`,
+// outside the remote allowlist); older peers reject the unknown name before any
+// effect and the menu only offers it on supported native shells, so hop 19 stays.
+const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:530cea365c2e281841fe8fd1f75e3f860c0906b33c40d8f7b4809e54c105a306`;
 
 const preWorkspaceTerminalMap = (line: string) =>
-  !/^(controlWorkspaceTerminal|appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity):/u.test(
+  !/^(controlWorkspaceTerminal|appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel):/u.test(
     line,
   );
 
@@ -162,7 +165,7 @@ describe("IPC procedure map versioning", () => {
       .split("\n")
       .filter(
         (line) =>
-          !/^(appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity):/u.test(
+          !/^(appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel):/u.test(
             line,
           ),
       )
@@ -174,6 +177,8 @@ describe("IPC procedure map versioning", () => {
     expect(isRemoteProcedure("appThreadRequests")).toBe(false);
     expect(ipcProcedureMap.resolveMcpSessionIdentity.transport).toBe("supervisor");
     expect(isRemoteProcedure("resolveMcpSessionIdentity")).toBe(false);
+    expect(ipcProcedureMap.showEmojiPanel.transport).toBe("main-local");
+    expect(isRemoteProcedure("showEmojiPanel")).toBe(false);
   });
   it("preserves the pre-ports map while keeping port termination off remote transports", () => {
     const previous = ipcProcedureMapFingerprint()

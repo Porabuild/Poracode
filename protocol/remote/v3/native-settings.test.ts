@@ -26,6 +26,9 @@ const expectedSettingsResponse = {
         structuredRuntime: "acp",
         sdkApiKey: "fixture-secret-never-surface",
       },
+      grok: {
+        sdkApiKey: "fixture-grok-secret-never-surface",
+      },
     },
     hiddenModels: {},
     disabledAgents: [],
@@ -198,6 +201,7 @@ describe("native settings fixture", () => {
       collapsedProviders: ["claude"],
     });
     expect(JSON.stringify(response)).not.toContain("fixture-secret-never-surface");
+    expect(JSON.stringify(response)).not.toContain("fixture-grok-secret-never-surface");
   });
 
   it("keeps settings reads from older remote-v3 hosts valid without additive preferences", () => {

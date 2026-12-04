@@ -1,4 +1,8 @@
-export type HistoryStartReached = () => void | Promise<boolean>;
+import type { BeforeHistoryPrepend } from "@/renderer/state/chatRuntimePersister";
+
+export type HistoryStartReached = (beforePrepend?: BeforeHistoryPrepend) => void | Promise<boolean>;
+
+export const HISTORY_START_EDGE_PX = 1;
 
 export interface HistoryGroupBoundary {
   readonly headId: string;

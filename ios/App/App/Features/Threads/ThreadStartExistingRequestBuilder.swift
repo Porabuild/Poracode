@@ -19,11 +19,17 @@ extension AppSession {
       let location = richChatProjectLocation(threadID: threadID)
     else { return nil }
 
+    var configuration = thread.config.lifecycleLaunchConfiguration
+    if configuration.runtimeVariant == nil,
+      HomeComposerCatalog.isGrok(thread.agentKind),
+      thread.sessionRef?.providerSessionID.hasPrefix("sdk:") == true {
+      configuration.runtimeVariant = "sdk"
+    }
     return ThreadStartExistingRequest(
       threadID: thread.id,
       projectLocation: ThreadProjectLocation(location),
       agentKind: thread.agentKind,
-      config: thread.config.lifecycleLaunchConfiguration,
+      config: configuration,
       agentInstanceID: thread.agentInstanceId,
       prompt: trimmedPrompt,
       presentationMode: thread.presentationMode.flatMap(

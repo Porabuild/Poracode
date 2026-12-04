@@ -86,6 +86,13 @@ interface RichChatRemoteTransport {
         throw RichChatTransportUnavailableException()
     }
 
+    /**
+     * Read a protocol-declared background-task output action. The default
+     * remains single-attempt; transports may replay only this read capability.
+     */
+    suspend fun readBackgroundTaskOutput(payload: JsonObject): JsonObject =
+        invokeThreadSessionAction(payload)
+
     suspend fun uploadAttachment(
         threadId: String,
         name: String,

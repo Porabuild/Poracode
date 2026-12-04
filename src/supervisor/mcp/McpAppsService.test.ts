@@ -240,6 +240,128 @@ describe("MCP Apps host custody", () => {
     );
   });
 
+  it("revokes a thread's routes without waiting for its upstream servers to exit", async () => {
+    const gate = Promise.withResolvers<void>();
+    let closeStarted = false;
+    const createUpstream = filterProxy.createUpstreamTransport;
+    vi.spyOn(filterProxy, "createUpstreamTransport").mockImplementationOnce((server, options) => {
+      const transport = createUpstream(server, options);
+      const close = transport.close.bind(transport);
+      transport.close = async () => {
+        closeStarted = true;
+        await gate.promise;
+        await close();
+      };
+      return transport;
+    });
+    const service = new McpAppsService();
+    services.push(service);
+    try {
+      const { server } = await connect(service, "slow-thread");
+
+      await expect(
+        Promise.race([
+          service.releaseThread("slow-thread").then(() => "released"),
+          new Promise((resolve) => setTimeout(() => resolve("blocked"), 1_000)),
+        ]),
+      ).resolves.toBe("released");
+      await vi.waitFor(() => expect(closeStarted).toBe(true));
+      if (server.transport.type !== "http") throw new Error("Expected HTTP");
+      expect(
+        (await fetch(server.transport.url, { headers: server.transport.headers })).status,
+      ).toBe(404);
+
+      let disposed = false;
+      const disposing = service.dispose().then(() => {
+        disposed = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(disposed).toBe(false);
+      gate.resolve();
+      await disposing;
+      expect(disposed).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  it("opens a released route's successor only after its upstream retired", async () => {
+    const gate = Promise.withResolvers<void>();
+    let closeStarted = false;
+    const createUpstream = filterProxy.createUpstreamTransport;
+    vi.spyOn(filterProxy, "createUpstreamTransport").mockImplementationOnce((server, options) => {
+      const transport = createUpstream(server, options);
+      const close = transport.close.bind(transport);
+      transport.close = async () => {
+        closeStarted = true;
+        await gate.promise;
+        await close();
+      };
+      return transport;
+    });
+    const service = new McpAppsService();
+    services.push(service);
+    try {
+      await connect(service, "relaunch-thread");
+      await service.releaseThread("relaunch-thread");
+      await vi.waitFor(() => expect(closeStarted).toBe(true));
+
+      let prepared = false;
+      const preparing = service
+        .prepare("relaunch-thread", [fixture], { kind: "posix", path: process.cwd() })
+        .then(() => {
+          prepared = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(prepared).toBe(false);
+      gate.resolve();
+      await preparing;
+      expect(prepared).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  it("waits for the same server process even when the relaunch toggles a tool", async () => {
+    const gate = Promise.withResolvers<void>();
+    let closeStarted = false;
+    const createUpstream = filterProxy.createUpstreamTransport;
+    vi.spyOn(filterProxy, "createUpstreamTransport").mockImplementationOnce((server, options) => {
+      const transport = createUpstream(server, options);
+      const close = transport.close.bind(transport);
+      transport.close = async () => {
+        closeStarted = true;
+        await gate.promise;
+        await close();
+      };
+      return transport;
+    });
+    const service = new McpAppsService();
+    services.push(service);
+    try {
+      await connect(service, "toggle-thread");
+      await service.releaseThread("toggle-thread");
+      await vi.waitFor(() => expect(closeStarted).toBe(true));
+
+      let prepared = false;
+      const preparing = service
+        .prepare("toggle-thread", [{ ...fixture, disabledTools: [] }], {
+          kind: "posix",
+          path: process.cwd(),
+        })
+        .then(() => {
+          prepared = true;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(prepared).toBe(false);
+      gate.resolve();
+      await preparing;
+      expect(prepared).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+  });
+
   it("reuses pooled routes across threads in the same project and refcounts releases", async () => {
     const service = new McpAppsService();
     services.push(service);

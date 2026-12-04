@@ -584,6 +584,10 @@ function kotlinMetadata(ir: NativeBindingIr, graph: NativeSchemaGraph): string[]
     "    val validationBoundary = RemoteValidationBoundary.ROOT_CODEC_ONLY",
     "    val generatedModelSerializationSemantics = RemoteGeneratedSerializerSemantics.NON_VALIDATING_REPRESENTATION_ONLY",
     `    val portableTransformIds = listOf(${ir.portableTransformIds.map(quote).join(", ")})`,
+    `    val retryableReadProcedures = setOf<String>(${ir.procedures
+      .filter((procedure) => procedure.retryableRead)
+      .map((procedure) => quote(procedure.name))
+      .join(", ")})`,
     "    val routes = listOf(",
   ];
   for (const route of ir.routes) {

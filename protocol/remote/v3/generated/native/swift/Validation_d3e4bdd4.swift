@@ -5,11 +5,11 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_ed3d9773342dac2c = RemoteSchema(type: "object", required: Set(["entries"]), properties: ["entries": RemoteSchemas.schema_bdb4eecbb625c500], additionalAllowed: true, unknownPolicy: .strip)
+  static let schema_ed6b68dea9d34806 = RemoteSchema(unionKind: "anyOf", options: [RemoteSchemas.schema_93257696078720dd, RemoteSchemas.schema_1bf6be0f4d6a5060], unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
-  static let schema_ed6b68dea9d34806 = RemoteSchema(unionKind: "anyOf", options: [RemoteSchemas.schema_93257696078720dd, RemoteSchemas.schema_1bf6be0f4d6a5060], unknownPolicy: .strip)
+  static let schema_ed7e9f879ea1674e = RemoteSchema(type: "array", minItems: 2, maxItems: 8, items: RemoteSchemas.schema_593cfcaf52109496, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -114,6 +114,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_f1261de365f15bea = RemoteSchema(type: "number", minimum: -180.0, maximum: 180.0, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_f12b1f516ac57c6b = RemoteSchema(type: "object", required: Set(["fromCursor", "generation", "toCursor", "version", "watchId"]), properties: ["fromCursor": RemoteSchemas.schema_56aa0e45cbdce0d0, "generation": RemoteSchemas.schema_36fea325bf1aca70, "terminalColumns": RemoteSchemas.schema_9980c767412d708b, "toCursor": RemoteSchemas.schema_56aa0e45cbdce0d0, "version": RemoteSchemas.schema_7f9f5a0d72de0d9a, "watchId": RemoteSchemas.schema_36fea325bf1aca70], additionalAllowed: true, unknownPolicy: .strip, semanticIds: ["terminal.cursor.output-range"])
 }
 
 public extension RemoteSchemas {

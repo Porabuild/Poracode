@@ -238,7 +238,13 @@ const listAcpRegistryMock = vi.hoisted(() => vi.fn<() => Promise<AcpRegistryList
 
 const getLatestAgentVersionMock = vi.hoisted(() =>
   vi
-    .fn<(payload: { agentKind: string }) => Promise<{ version?: string; source?: string }>>()
+    .fn<
+      (payload: {
+        agentKind: string;
+        wslDistro?: string;
+        npmPackage?: { name: string };
+      }) => Promise<{ version?: string; source?: string }>
+    >()
     .mockResolvedValue({}),
 );
 
@@ -430,6 +436,7 @@ import { useMachineSelectionStore } from "@/renderer/state/machineSelectionStore
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import "@/renderer/components/providers/antigravity";
+import "@/renderer/components/providers/grok";
 import { resetAcpRegistryListingCache } from "@/renderer/components/providers/useCombinedProviderRuntimeUpdates";
 import { SingleAgentSettings } from "./SingleAgentSettings";
 
@@ -815,7 +822,7 @@ describe("SingleAgentSettings", () => {
 
     render(<SingleAgentSettings agentKind="claude:glm" />);
 
-    expect(screen.getByText("Claude GLM")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code GLM")).toBeInTheDocument();
     expect(screen.getByLabelText("Claude profile config directory")).toHaveValue(
       "~/.poracode/claude-profiles/glm",
     );
@@ -932,7 +939,222 @@ describe("SingleAgentSettings", () => {
     });
   });
 
-  it("shows terminal auth login actions per environment", async () => {
+  it.each([
+    { cliAuth: "missing", sdkAuth: "authenticated", wslDistro: "Ubuntu" },
+    { cliAuth: "authenticated", sdkAuth: "missing", wslDistro: undefined },
+  ] as const)(
+    "shows independent CLI and SDK controls with CLI $cliAuth and SDK $sdkAuth",
+    async ({ cliAuth, sdkAuth, wslDistro }) => {
+      const status = makeStatus("grok", {
+        label: "Grok Build",
+        version: "2.0.8",
+        authState: cliAuth,
+        update: { builtIn: { binary: "grok", args: ["update"] } },
+        ...(wslDistro ? { envKind: "wsl", envDistro: wslDistro } : { envKind: "windows" }),
+        runtimeVariants: {
+          acp: {
+            installed: true,
+            version: "2.0.8",
+            authState: cliAuth,
+            authUsesProviderLogin: true,
+            presentationMode: "gui",
+            capabilities: { ...baseCapabilities, runtimeLabel: "ACP" },
+            loginCommand: "grok login",
+            authLogoutSupported: true,
+            preferTerminalLogin: true,
+            authMethods: [
+              { type: "terminal", id: "grok-login", name: "Grok Build login", args: ["login"] },
+            ],
+          },
+          sdk: {
+            installed: true,
+            version: "1.5.2",
+            installationSource: "global-npm",
+            authState: sdkAuth,
+            authUsesProviderLogin: false,
+            presentationMode: "gui",
+            capabilities: { ...baseCapabilities, runtimeLabel: "SDK" },
+          },
+        },
+      });
+      if (wslDistro) {
+        appState.projects = [
+          makeProject({
+            id: "wsl-project",
+            name: "WSL Project",
+            location: {
+              kind: "wsl",
+              distro: wslDistro,
+              linuxPath: "/tmp/project",
+              uncPath: "\\\\wsl.localhost\\Ubuntu\\tmp\\project",
+            },
+          }),
+        ];
+        statusesState.wslAgentStatuses = [status];
+        selectMachine("local/wsl:Ubuntu");
+      } else {
+        statusesState.agentStatuses = [status];
+      }
+      getLatestAgentVersionMock.mockImplementation(async ({ npmPackage }) =>
+        npmPackage
+          ? { version: "1.5.3", source: "npm" }
+          : { version: "2.0.9", source: "version-url" },
+      );
+
+      render(<SingleAgentSettings agentKind="grok" />);
+
+      const cliRow = envRow("CLI / ACP");
+      expect(cliRow).toHaveTextContent("v2.0.8");
+      expect(cliRow).not.toHaveTextContent(/v1\.5/u);
+      expect(
+        within(cliRow).getByRole("button", { name: cliAuth === "missing" ? "Login" : "Logout" }),
+      ).toBeEnabled();
+      const cliUpdate = await within(cliRow).findByRole("button", { name: /Update to v2\.0\.9/iu });
+      expect(cliUpdate).toBeEnabled();
+      expect(
+        await screen.findByRole("button", { name: "Update Grok Build SDK to v1.5.3" }),
+      ).toBeEnabled();
+      expect(screen.getAllByLabelText("Grok Build SDK API key")).toHaveLength(1);
+      expect(
+        screen.getByText(
+          sdkAuth === "authenticated"
+            ? "Installed · Authenticated"
+            : "Installed · API key required",
+        ),
+      ).toBeInTheDocument();
+      expect(getLatestAgentVersionMock).toHaveBeenCalledWith({
+        agentKind: "grok",
+        ...(wslDistro ? { wslDistro } : {}),
+      });
+      const updated = {
+        ...status,
+        version: "2.0.9",
+        runtimeVariants: {
+          ...status.runtimeVariants,
+          acp: { ...status.runtimeVariants!.acp!, version: "2.0.9" },
+        },
+      };
+      refreshAgentStatusesMock.mockResolvedValue({
+        windows: wslDistro ? [] : [updated],
+        wsl: wslDistro ? [updated] : [],
+        fromCache: false,
+      });
+      fireEvent.click(cliUpdate);
+      await waitFor(() =>
+        expect(updateAgentBinaryMock).toHaveBeenCalledWith({
+          agentKind: "grok",
+          envKind: wslDistro ? "wsl" : "windows",
+          ...(wslDistro ? { wslDistro } : {}),
+        }),
+      );
+      expect(runAgentInstallCommandMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { kind: "grok", cliAuth: "authenticated", sdkAuth: "missing" },
+    { kind: "grok", cliAuth: "missing", sdkAuth: "authenticated" },
+    { kind: "grok:work", cliAuth: "authenticated", sdkAuth: "missing" },
+    { kind: "grok:work", cliAuth: "missing", sdkAuth: "authenticated" },
+  ] as const)(
+    "offers exactly one CLI auth action for $kind with CLI $cliAuth and SDK $sdkAuth",
+    async ({ kind, cliAuth, sdkAuth }) => {
+      const isProfile = kind === "grok:work";
+      const label = isProfile ? "Grok Build Work" : "Grok Build";
+      const cliAccount = isProfile ? "work-cli@example.test" : "main-cli@example.test";
+      const sdkAccount = "sdk@example.test";
+      const profileEnv = { GROK_HOME: "C:\\profiles\\grok-work" };
+      if (isProfile) {
+        sharedSettingsState.agentInstances.work = {
+          id: "work",
+          driver: "grok",
+          displayName: "Work",
+          environment: { CURSOR_API_KEY: { value: "saved-sdk-key", sensitive: true } },
+        };
+      }
+      statusesState.agentStatuses = [
+        makeStatus(kind, {
+          label,
+          authState: cliAuth,
+          envKind: "windows",
+          runtimeVariants: {
+            acp: {
+              installed: true,
+              version: "2.0.9",
+              authState: cliAuth,
+              authUsesProviderLogin: true,
+              presentationMode: "gui",
+              capabilities: { ...baseCapabilities, runtimeLabel: "ACP" },
+              ...(cliAuth === "authenticated"
+                ? { authLogoutSupported: true, providerMetadata: { authenticatedAs: cliAccount } }
+                : {
+                    loginCommand: "grok login",
+                    ...(isProfile
+                      ? {
+                          authMethods: [
+                            {
+                              type: "terminal",
+                              id: "grok-login",
+                              name: "Grok Build login",
+                              env: profileEnv,
+                            },
+                          ],
+                        }
+                      : {}),
+                  }),
+            },
+            sdk: {
+              installed: true,
+              authState: sdkAuth,
+              authUsesProviderLogin: false,
+              presentationMode: "gui",
+              capabilities: { ...baseCapabilities, runtimeLabel: "SDK" },
+              ...(sdkAuth === "authenticated"
+                ? { providerMetadata: { authenticatedAs: sdkAccount } }
+                : {}),
+            },
+          },
+        }),
+      ];
+
+      render(<SingleAgentSettings agentKind={kind} />);
+
+      const cliRow = envRow("CLI / ACP");
+      const action = within(cliRow).getByRole("button", {
+        name: cliAuth === "authenticated" ? "Logout" : "Login",
+      });
+      expect(screen.getAllByRole("button", { name: /^(?:re-)?log(?:in|out)$/iu })).toEqual([
+        action,
+      ]);
+      expect(screen.queryByText("Credentials are configured.")).not.toBeInTheDocument();
+      expect(screen.getAllByLabelText("Grok Build SDK API key")).toHaveLength(1);
+      expect(cliRow).not.toHaveTextContent(sdkAccount);
+      const sdkStatusLabel =
+        sdkAuth === "authenticated" ? /sdk@example\.test/u : /API key required/u;
+      expect(screen.getAllByText(sdkStatusLabel).length).toBeGreaterThan(0);
+
+      const isLogout = cliAuth === "authenticated";
+      expect(cliRow.textContent?.includes(cliAccount)).toBe(isLogout);
+      await act(async () => {
+        fireEvent.click(action);
+      });
+
+      const expectedLogoutCalls = isLogout ? [[{ agentKind: kind, envKind: "windows" }]] : [];
+      const expectedLogin = {
+        label,
+        command: "grok login",
+        ...(isProfile ? { env: profileEnv } : {}),
+        onCommandComplete: expect.any(Function),
+        status: expect.objectContaining({ kind, envKind: "windows", authState: "missing" }),
+      };
+      const expectedLoginCalls = isLogout ? [] : [[expectedLogin]];
+      expect(logoutAcpAgentMock.mock.calls).toEqual(expectedLogoutCalls);
+      expect(runAgentLoginCommandMock.mock.calls).toEqual(expectedLoginCalls);
+      expect(refreshAgentStatusesMock).toHaveBeenCalledTimes(isLogout ? 1 : 0);
+    },
+  );
+
+  it("opens the SDK companion in the primary profile and signs in to its own CLI home", async () => {
     let resolveRefresh!: () => void;
     refreshAgentStatusesMock.mockReturnValueOnce(
       new Promise<void>((resolve) => {
@@ -955,29 +1177,30 @@ describe("SingleAgentSettings", () => {
       },
     });
     appState.projects = [windowsProject, wslProject];
+    sharedSettingsState.agentInstances.work = { id: "work", driver: "grok", displayName: "Work" };
     statusesState.agentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
+      makeStatus("grok:work", {
+        label: "Grok Build Work",
         authState: "missing",
-        loginCommand: "cursor-agent login",
+        loginCommand: "grok login",
         authMethods: [
-          { type: "terminal", id: "cursor-agent-login", name: "Cursor login", args: ["login"] },
+          { type: "terminal", id: "grok-login", name: "Grok Build login", args: ["login"] },
         ],
         envKind: "windows",
       }),
     ];
     statusesState.wslAgentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
+      makeStatus("grok:work", {
+        label: "Grok Build Work",
         authState: "missing",
-        loginCommand: "cursor-agent login",
+        loginCommand: "grok login",
         authMethods: [
           {
             type: "terminal",
-            id: "cursor-agent-login",
-            name: "Cursor login",
+            id: "grok-login",
+            name: "Grok Build login",
             args: ["login"],
-            env: { NO_OPEN_BROWSER: "1" },
+            env: { GROK_HOME: "/home/demo/.grok-work" },
           },
         ],
         envKind: "wsl",
@@ -985,8 +1208,10 @@ describe("SingleAgentSettings", () => {
       }),
     ];
 
-    render(<SingleAgentSettings agentKind="cursor" />);
+    render(<SingleAgentSettings agentKind="cursor:work" />);
 
+    expect(screen.getAllByLabelText("Profile name")).toHaveLength(1);
+    expect(screen.getAllByLabelText("Grok Build SDK API key")).toHaveLength(1);
     const windowsRow = envRow();
     expect(within(windowsRow).getByRole("button", { name: /login/i })).toBeInTheDocument();
     expect(windowsRow).not.toHaveTextContent(/Local|WSL/);
@@ -999,9 +1224,9 @@ describe("SingleAgentSettings", () => {
 
     const loginInput = runAgentLoginCommandMock.mock.calls[0]?.[0];
     expect(loginInput).toEqual({
-      label: "Cursor",
-      command: "cursor-agent login",
-      env: { NO_OPEN_BROWSER: "1" },
+      label: "Grok Build Work",
+      command: "grok login",
+      env: { GROK_HOME: "/home/demo/.grok-work" },
       onCommandComplete: expect.any(Function),
       status: statusesState.wslAgentStatuses[0],
       project: wslProject,
@@ -1013,10 +1238,10 @@ describe("SingleAgentSettings", () => {
     });
     expect(screen.getByRole("status", { name: /logging in/i })).toBeInTheDocument();
     expect(
-      screen.getByText("Refreshing WSL · Ubuntu Cursor authentication status."),
+      screen.getByText("Refreshing WSL · Ubuntu Grok Build Work authentication status."),
     ).toBeInTheDocument();
     expect(refreshAgentStatusesMock).toHaveBeenCalledWith(["Ubuntu"], {
-      agentKinds: ["cursor"],
+      agentKinds: ["grok:work"],
       envs: [{ kind: "wsl", distro: "Ubuntu" }],
     });
     await act(async () => {
@@ -1235,23 +1460,11 @@ describe("SingleAgentSettings", () => {
     expect(within(row).queryByRole("button", { name: /logout/i })).not.toBeInTheDocument();
   });
 
-  it("reports both Antigravity runtimes on the environment row, with one update action", async () => {
-    statusesState.agentStatuses = [makeAntigravityStatus("1.2.0", "1.0.0")];
+  it("reports the Antigravity CLI runtime on the environment row, with one update action", async () => {
+    statusesState.agentStatuses = [makeAntigravityStatus("1.2.0", "1.2.0")];
     getLatestAgentVersionMock.mockResolvedValue({ version: "1.3.0", source: "npm" });
-    listAcpRegistryMock.mockResolvedValue({
-      version: "1.0.0",
-      agents: [
-        {
-          id: "antigravity-acp",
-          name: "Google Antigravity",
-          version: "1.1.0",
-          description: "Official Antigravity ACP runtime",
-          distribution: { npx: { package: "antigravity-acp" } },
-        },
-      ],
-    });
     refreshAgentStatusesMock.mockResolvedValue({
-      windows: [makeAntigravityStatus("1.3.0", "1.1.0")],
+      windows: [makeAntigravityStatus("1.3.0", "1.3.0")],
       wsl: [],
       fromCache: false,
     });
@@ -1259,10 +1472,11 @@ describe("SingleAgentSettings", () => {
     render(<SingleAgentSettings agentKind="antigravity" />);
 
     expect(screen.queryByRole("list", { name: "Runtime" })).not.toBeInTheDocument();
+    // The Chat runtime ships inside the agy CLI, so the only row is the CLI's;
+    // there is no separately installable or updatable ACP artifact anymore.
     const cliRow = envRow("CLI");
-    const acpRow = envRow("ACP");
+    expect(document.querySelectorAll('[class*="group/env"]')).toHaveLength(1);
     expect(cliRow).toHaveTextContent("v1.2.0");
-    expect(acpRow).toHaveTextContent("v1.0.0");
 
     const update = await within(cliRow).findByRole("button", { name: /Update to v1.3.0/i });
     fireEvent.click(update);
@@ -1272,14 +1486,15 @@ describe("SingleAgentSettings", () => {
         agentKind: "antigravity",
         envKind: "windows",
       });
-      expect(updateAcpRegistryAgentMock).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      });
     });
+    expect(updateAcpRegistryAgentMock).not.toHaveBeenCalled();
+    await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Antigravity updated."));
   });
 
-  it("offers to install the Antigravity chat runtime when only the CLI is detected", async () => {
+  it("offers no separate install for the Antigravity chat runtime when only the CLI is detected", async () => {
+    // The Chat runtime is the CLI's built-in `agy acp` server: when detection
+    // has not proven it (an older agy, or a failed probe), the answer is
+    // updating the CLI itself — never a separate registry install.
     const halfInstalled = makeAntigravityStatus("1.2.0", "1.0.0");
     statusesState.agentStatuses = [
       {
@@ -1290,29 +1505,16 @@ describe("SingleAgentSettings", () => {
         },
       },
     ];
-    getLatestAgentVersionMock.mockResolvedValue({ version: "1.3.0", source: "npm" });
-    listAcpRegistryMock.mockResolvedValue({ version: "1.0.0", agents: [] });
-    installAcpRegistryAgentMock.mockResolvedValue({ installed: [] });
-    refreshAgentStatusesMock.mockResolvedValue({
-      windows: [makeAntigravityStatus("1.2.0", "1.0.0")],
-      wsl: [],
-      fromCache: false,
-    });
 
     render(<SingleAgentSettings agentKind="antigravity" />);
 
-    expect(envRow("CLI")).toHaveTextContent("v1.2.0");
-    const acpRow = envRow("ACP");
-    expect(acpRow).toHaveTextContent("not installed");
-    fireEvent.click(within(acpRow).getByRole("button", { name: /Install ACP/i }));
-
-    await waitFor(() =>
-      expect(installAcpRegistryAgentMock).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      }),
-    );
-    await waitFor(() => expect(refreshAgentStatusesMock).toHaveBeenCalled());
+    const cliRow = envRow("CLI");
+    expect(document.querySelectorAll('[class*="group/env"]')).toHaveLength(1);
+    expect(cliRow).toHaveTextContent("v1.2.0");
+    expect(cliRow).not.toHaveTextContent("not installed");
+    expect(screen.queryByRole("button", { name: /Install ACP/i })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /Install ACP/i })).toBeNull();
+    expect(installAcpRegistryAgentMock).not.toHaveBeenCalled();
   });
 
   it("shows Login (not the shared account) for an Antigravity env that isn't signed in", async () => {
@@ -1353,7 +1555,10 @@ describe("SingleAgentSettings", () => {
     });
   });
 
-  it("offers Chat login when the CLI is signed in but the Chat runtime is not", async () => {
+  it("signs in only through the shared CLI account when the Chat runtime is not authenticated", async () => {
+    // agy holds one account shared by the CLI and its built-in `agy acp`
+    // server, so the settings page keeps a single CLI row: no per-runtime
+    // Chat login picker, even when the server's own auth state lags behind.
     const authed = makeAntigravityStatus("1.1.27", "1.1.1");
     statusesState.agentStatuses = [
       {
@@ -1387,75 +1592,20 @@ describe("SingleAgentSettings", () => {
     render(<SingleAgentSettings agentKind="antigravity" />);
 
     const cliRow = envRow("CLI");
-    const acpRow = envRow("ACP");
-    expect(within(cliRow).queryByText("Login required")).not.toBeInTheDocument();
-    expect(within(acpRow).getByText("Login required")).toBeInTheDocument();
-    expect(within(acpRow).queryByRole("button", { name: /logout/i })).not.toBeInTheDocument();
-    expect(within(acpRow).getByRole("button", { name: /log in with google/i })).toBeInTheDocument();
-    expect(
-      within(acpRow).getByRole("button", { name: /more sign-in methods/i }),
-    ).toBeInTheDocument();
-    expect(
-      within(acpRow).getByRole("menuitem", { name: /log in with gemini enterprise/i }),
-    ).toBeInTheDocument();
-    expect(within(acpRow).getByRole("menuitem", { name: /gemini api key/i })).toBeInTheDocument();
-    expect(
-      within(acpRow).getByRole("menuitem", { name: /gemini enterprise agent platform/i }),
-    ).toBeInTheDocument();
-    fireEvent.click(within(acpRow).getByRole("button", { name: /log in with google/i }));
-    expect(authenticateAcpAgentMock).toHaveBeenCalledWith({
-      agentKind: "antigravity",
-      methodId: "oauth-personal",
-      envKind: "windows",
+    expect(document.querySelectorAll('[class*="group/env"]')).toHaveLength(1);
+    expect(screen.queryByText("Login required")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /log in with google/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /more sign-in methods/i })).toBeNull();
+
+    // The one sign-in surface the row keeps is the shared CLI account's.
+    fireEvent.click(within(cliRow).getByRole("button", { name: /re-login/i }));
+    expect(runAgentLoginCommandMock).toHaveBeenCalledWith({
+      label: "Antigravity",
+      command: "agy",
+      onCommandComplete: expect.any(Function),
+      status: expect.objectContaining({ kind: "antigravity" }),
     });
-    await waitFor(() => expect(focusWindowMock).toHaveBeenCalled());
-  });
-
-  it("keeps auth pending feedback on the runtime row that started the sign-in", async () => {
-    let resolveAuth!: () => void;
-    authenticateAcpAgentMock.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        resolveAuth = resolve;
-      }),
-    );
-    const authed = makeAntigravityStatus("1.1.27", "1.1.1");
-    statusesState.agentStatuses = [
-      {
-        ...authed,
-        authLogoutSupported: true,
-        presentationAuthStates: { terminal: "authenticated", gui: "missing" },
-        presentationAuthUsesProviderLogin: { terminal: true, gui: true },
-        authMethods: [{ id: "oauth-personal", name: "Log in with Google" }],
-        runtimeVariants: {
-          ...authed.runtimeVariants,
-          acp: {
-            ...authed.runtimeVariants!.acp!,
-            authState: "missing",
-            authLogoutSupported: true,
-            authMethods: [{ id: "oauth-personal", name: "Log in with Google" }],
-          },
-        },
-      },
-    ];
-
-    render(<SingleAgentSettings agentKind="antigravity" />);
-
-    const cliRow = envRow("CLI");
-    const acpRow = envRow("ACP");
-    fireEvent.click(within(acpRow).getByRole("button", { name: /^login/i }));
-
-    expect(within(acpRow).getByRole("status", { name: /logging in/i })).toBeInTheDocument();
-    expect(
-      within(acpRow).getByText(/Waiting for .*Log in with Google authentication/u),
-    ).toBeInTheDocument();
-    // The CLI row shares the environment but not the sign-in, so it keeps its
-    // own controls instead of mirroring the sibling's loader.
-    expect(within(cliRow).queryByRole("status")).not.toBeInTheDocument();
-    expect(within(cliRow).queryByText(/Waiting for/u)).not.toBeInTheDocument();
-    expect(within(cliRow).getByRole("button", { name: /re-login/i })).toBeInTheDocument();
-
-    resolveAuth();
-    await waitFor(() => expect(refreshAgentStatusesMock).toHaveBeenCalled());
+    expect(authenticateAcpAgentMock).not.toHaveBeenCalled();
   });
 
   it("combines an agent's model surfaces in one visibility selector", () => {
@@ -2122,77 +2272,84 @@ describe("SingleAgentSettings", () => {
     await waitFor(() => expect(refreshAgentStatusesMock).toHaveBeenCalled());
   });
 
-  it("offers Cursor's built-in updater when no registry target is available", async () => {
+  it("checks the selected Grok installation without mixing native and WSL targets", async () => {
+    await import("@/renderer/components/providers/grok");
     const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    const acp = (version: string) => ({
+      acp: {
+        presentationMode: "gui" as const,
+        installed: true,
+        version,
+        authState: "authenticated" as const,
+        authUsesProviderLogin: true,
+        capabilities: baseCapabilities,
+      },
+    });
     statusesState.agentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
-        version: "2026.05.16-0338208",
+      makeStatus("grok", {
+        label: "Grok Build",
+        version: "2.0.8",
+        runtimeVariants: acp("2.0.8"),
         envKind: "windows",
-        update: { builtIn: { binary: "cursor-agent", args: ["update"] } },
+        update: { builtIn: { binary: "grok", args: ["update"] } },
       }),
     ];
     statusesState.wslAgentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
-        version: "2026.05.01-eea359f",
+      makeStatus("grok", {
+        label: "Grok Build",
+        version: "1.0.98",
+        runtimeVariants: acp("1.0.98"),
         envKind: "wsl",
         envDistro: "Ubuntu",
-        update: { builtIn: { binary: "cursor-agent", args: ["update"] } },
+        update: { builtIn: { binary: "grok", args: ["update"] } },
       }),
     ];
-    getLatestAgentVersionMock.mockResolvedValueOnce({
-      version: "2026.05.16-0338208",
-      source: "homebrew-cask",
-    });
-
-    render(<SingleAgentSettings agentKind="cursor" />);
-
-    const windowsRow = envRow();
-    expect(within(windowsRow).queryByRole("button", { name: /Update to v/i })).toBeNull();
-    selectMachine("local/wsl:Ubuntu");
-    const wslRow = envRow();
-    await waitFor(() =>
-      expect(
-        within(wslRow).getByRole("button", {
-          name: /Update to v2026\.05\.16-0338208/i,
-        }),
-      ).toBeInTheDocument(),
+    getLatestAgentVersionMock.mockImplementation(async ({ npmPackage, wslDistro }) =>
+      npmPackage
+        ? { version: "1.5.3", source: "npm" }
+        : { version: wslDistro ? "1.0.100" : "2.0.9", source: "version-url" },
     );
 
-    await act(async () => {
-      fireEvent.click(
-        within(wslRow).getByRole("button", {
-          name: /Update to v2026\.05\.16-0338208/i,
-        }),
-      );
-    });
+    render(<SingleAgentSettings agentKind="grok" />);
 
-    expect(updateAgentBinaryMock).toHaveBeenCalledWith({
-      agentKind: "cursor",
-      envKind: "wsl",
-      wslDistro: "Ubuntu",
-    });
+    expect(
+      await within(envRow()).findByRole("button", { name: /Update to v2\.0\.9/i }),
+    ).toBeInTheDocument();
+    selectMachine("local/wsl:Ubuntu");
+    expect(within(envRow()).queryByRole("button", { name: /Update to v2\.0\.9/i })).toBeNull();
+    fireEvent.click(await within(envRow()).findByRole("button", { name: /Update to v1\.0\.100/i }));
+    expect(
+      getLatestAgentVersionMock.mock.calls
+        .map(([payload]) => payload)
+        .filter((payload) => !payload.npmPackage),
+    ).toEqual([{ agentKind: "grok" }, { agentKind: "grok", wslDistro: "Ubuntu" }]);
+    await waitFor(() =>
+      expect(updateAgentBinaryMock).toHaveBeenCalledWith({
+        agentKind: "grok",
+        envKind: "wsl",
+        wslDistro: "Ubuntu",
+      }),
+    );
     platformSpy.mockRestore();
   });
 
   it("keeps Windows and WSL update loaders independent", async () => {
     const platformSpy = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
     statusesState.agentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
+      makeStatus("claude", {
+        label: "Claude Code",
         version: "1.0.0",
         envKind: "windows",
-        update: { builtIn: { binary: "cursor-agent", args: ["update"] } },
+        update: { builtIn: { binary: "claude", args: ["update"] } },
       }),
     ];
     statusesState.wslAgentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
+      makeStatus("claude", {
+        label: "Claude Code",
         version: "1.0.0",
         envKind: "wsl",
         envDistro: "Ubuntu",
-        update: { builtIn: { binary: "cursor-agent", args: ["update"] } },
+        update: { builtIn: { binary: "claude", args: ["update"] } },
       }),
     ];
     getLatestAgentVersionMock.mockResolvedValue({
@@ -2211,7 +2368,7 @@ describe("SingleAgentSettings", () => {
       payload.envKind === "wsl" ? wslUpdate : windowsUpdate,
     );
 
-    render(<SingleAgentSettings agentKind="cursor" />);
+    render(<SingleAgentSettings agentKind="claude" />);
 
     fireEvent.click(
       await within(envRow()).findByRole("button", {
@@ -2221,7 +2378,7 @@ describe("SingleAgentSettings", () => {
     await waitFor(() =>
       expect(
         within(envRow()).getByRole("status", {
-          name: "Updating Cursor",
+          name: "Updating Claude Code",
         }),
       ).toBeInTheDocument(),
     );
@@ -2235,7 +2392,7 @@ describe("SingleAgentSettings", () => {
     await waitFor(() =>
       expect(
         within(envRow()).getByRole("status", {
-          name: "Updating Cursor",
+          name: "Updating Claude Code",
         }),
       ).toBeInTheDocument(),
     );
@@ -2244,7 +2401,7 @@ describe("SingleAgentSettings", () => {
     await waitFor(() =>
       expect(
         within(envRow()).queryByRole("status", {
-          name: "Updating Cursor",
+          name: "Updating Claude Code",
         }),
       ).toBeNull(),
     );
@@ -2253,7 +2410,7 @@ describe("SingleAgentSettings", () => {
     selectMachine("local");
     expect(
       within(envRow()).getByRole("status", {
-        name: "Updating Cursor",
+        name: "Updating Claude Code",
       }),
     ).toBeInTheDocument();
 
@@ -2261,7 +2418,7 @@ describe("SingleAgentSettings", () => {
     await waitFor(() =>
       expect(
         within(envRow()).queryByRole("status", {
-          name: "Updating Cursor",
+          name: "Updating Claude Code",
         }),
       ).toBeNull(),
     );
@@ -2371,13 +2528,12 @@ describe("SingleAgentSettings", () => {
     for (const row of document.querySelectorAll('[class*="group/env"]')) {
       expect(row).not.toHaveTextContent(/Local/);
     }
+    expect(document.querySelectorAll('[class*="group/env"]')).toHaveLength(1);
     expect(within(cliRow).getByText("v1.2.0")).toBeInTheDocument();
     const update = await within(cliRow).findByRole("button", { name: /Update to v1\.3\.0/i });
     expect(
       screen.queryByText("Install and sign-in are not yet available on remote machines."),
     ).toBeNull();
-    const acpRow = envRow("ACP");
-    expect(within(acpRow).getByRole("button", { name: "Logout" })).toBeInTheDocument();
 
     fireEvent.click(update);
 
@@ -2677,18 +2833,11 @@ describe("SingleAgentSettings", () => {
     expect(logoutAcpAgentMock).not.toHaveBeenCalled();
   });
 
-  it("installs missing Antigravity ACP runtime and runs Detect on an online remote machine", async () => {
-    const baseAntigravity = makeAntigravityStatus("1.2.0", "1.0.0");
-    const cliOnlyStatus: AgentStatus = {
-      ...baseAntigravity,
-      runtimeVariants: {
-        ...baseAntigravity.runtimeVariants,
-        acp: {
-          ...baseAntigravity.runtimeVariants!.acp!,
-          installed: false,
-        },
-      },
-    };
+  it("runs Detect for Antigravity on an online remote machine without a registry install offer", async () => {
+    // The Chat runtime ships inside the agy CLI, so a CLI-only detection
+    // offers nothing to install — on any host. The machine-scoped Detect
+    // action is unaffected.
+    const cliOnlyStatus = makeAntigravityStatus("1.2.0", "1.0.0");
     useRemoteServersStore.setState({
       servers: [
         {
@@ -2716,7 +2865,7 @@ describe("SingleAgentSettings", () => {
     });
     remoteClientMock.callRemoteProcedure.mockImplementation(async (procedure) => {
       if (procedure === "listAcpRegistry") return { version: "1.0.0", agents: [] };
-      if (procedure === "installAcpRegistryAgent") return { installed: [] };
+      if (procedure === "getLatestAgentVersion") return {};
       if (procedure === "refreshAgentStatuses") {
         return { windows: [cliOnlyStatus], wsl: [], fromCache: false };
       }
@@ -2731,15 +2880,9 @@ describe("SingleAgentSettings", () => {
     render(<SingleAgentSettings agentKind="antigravity" />);
     selectMachine("remote:conn-1");
 
-    const acpRow = envRow("ACP");
-    fireEvent.click(within(acpRow).getByRole("button", { name: "Install ACP" }));
-    await waitFor(() =>
-      expect(remoteClientMock.callRemoteProcedure).toHaveBeenCalledWith("installAcpRegistryAgent", {
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      }),
-    );
-    expect(installAcpRegistryAgentMock).not.toHaveBeenCalled();
+    // Exactly one row (the CLI's); no registry-artifact install exists anymore.
+    expect(envRow("CLI")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Install ACP/i })).toBeNull();
 
     // Switching to an online remote WSL machine with no status yet enables Detect.
     useRemoteServersStore.setState({
@@ -2765,5 +2908,6 @@ describe("SingleAgentSettings", () => {
       }),
     );
     expect(refreshAgentStatusesMock).not.toHaveBeenCalled();
+    expect(installAcpRegistryAgentMock).not.toHaveBeenCalled();
   });
 });

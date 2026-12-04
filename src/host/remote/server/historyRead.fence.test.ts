@@ -213,6 +213,9 @@ describe("B4 bounded history fence composition", () => {
     expect(failure).toBeInstanceOf(RemoteHttpError);
     expect((failure as RemoteHttpError).status).toBe(503);
     expect((failure as RemoteHttpError).code).toBe("persistence_contaminated");
+    expect((failure as RemoteHttpError).retryAfterMs).toBe(250);
+    expect((failure as RemoteHttpError).message).toContain("at least 2 event(s)");
+    expect((failure as RemoteHttpError).message).toContain("Continue with incomplete history");
   });
 
   it("maps a cancelled fence outcome to a retryable read refusal", async () => {

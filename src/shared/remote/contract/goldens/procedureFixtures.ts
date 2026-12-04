@@ -398,6 +398,9 @@ export const REMOTE_PROCEDURE_RESULT_FIXTURES = {
   },
   readThreadBackgroundTasks: [],
   getProviderUsage: { snapshots: [], fromCache: true },
+  getAvailableWindowsShells: [
+    { path: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", kind: "pwsh", version: "7.5.0" },
+  ],
   refreshProviderUsage: { snapshots: [], fromCache: false },
   resolveLinkMetadata: { title: "Example page", description: "A useful page summary" },
   refreshAgentStatuses: { windows: [], wsl: [], fromCache: false },

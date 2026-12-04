@@ -124,7 +124,11 @@ extension NativeFamilyJourneyUITests {
     app.buttons["native-e2e.theme.create"].tap()
     let name = app.textFields["native-e2e.theme.name"]
     replaceThemeField(name, with: "Portable Theme Check")
-    app.buttons["native-e2e.theme.export"].tap()
+    let keyboard = app.keyboards.firstMatch
+    if keyboard.exists { keyboard.buttons["Return"].tap() }
+    let exportTheme = app.buttons["native-e2e.theme.export"]
+    try await poll { exportTheme.exists && exportTheme.isHittable }
+    exportTheme.tap()
     customThemeLayout("file-export")
     let local = app.staticTexts.matching(NSPredicate(format: "label IN %@", ["On My iPad", "On My iPhone"])).firstMatch
     if local.waitForExistence(timeout: 3), local.isHittable { local.tap() }
@@ -313,14 +317,18 @@ extension NativeFamilyJourneyUITests {
     return viewport
   }
 
-  /// These are short, single-line native fields. Tap beyond the displayed
-  /// value to place the caret at its end before deleting the existing text.
+  /// These are short, single-line native fields. Replace their existing value
+  /// only after the shared clearing pass proves the field is empty.
   private func replaceThemeField(_ field: XCUIElement, with text: String) {
     XCTAssertEqual(field.elementType, .textField)
     XCTAssertTrue(field.waitForExistence(timeout: 10))
-    let old = field.value as? String ?? ""
-    field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
-    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.utf16.count) + text)
+    NativeTextInput.clearText(field)
+    XCTAssertEqual(
+      NativeTextInput.valueExcludingPlaceholder(field), "",
+      "The field must be empty before entering the replacement"
+    )
+    field.tap()
+    field.typeText(text)
     XCTAssertEqual(field.value as? String, text)
   }
 

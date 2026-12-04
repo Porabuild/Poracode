@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isSensitiveAgentSetting, sensitiveAgentSettingKeys } from "@/shared/agentSecrets";
+import { MODEL_TRAINING_AGENT_SETTING_KEY } from "@/shared/agents/modelTrainingSetting";
 import {
   normalizeSharedSettings,
   sharedSettingsSchema,
@@ -97,6 +98,10 @@ export const settingsTools: ToolDomain = {
             )
           : []),
       ];
+      // Model-training consent is a user opt-in, not an agent decision. The
+      // nested `agentSettings` shape is a record, so no top-level key exists
+      // for the protected-key check; the transaction below compares effective
+      // values for the global map and every machine map.
       if (rejected.length > 0) {
         const hint = [
           rejected.includes("mcpServers")
@@ -122,8 +127,25 @@ export const settingsTools: ToolDomain = {
       const fields = Object.keys(patch).map((key) => settingsFieldSchema.parse(key));
       if (fields.length === 0) return { updated: true, appliedKeys: [] };
       const result = await ctx.settings.editPreferences((current) => {
-        const candidate = deepMerge(current as Record<string, unknown>, patch);
-        return normalizeSharedSettings(candidate);
+        const candidate = normalizeSharedSettings(
+          deepMerge(current as Record<string, unknown>, patch),
+        );
+        // Model-training consent is a user decision. Compare the effective
+        // opt-in values rather than just direct keys: removing a containing
+        // record (machineSettings.local.agentSettings = null) also flips the
+        // effective value and would otherwise slip past a key-presence check.
+        const changedOptIns = changedModelTrainingOptIns(
+          current as Record<string, unknown>,
+          candidate as unknown as Record<string, unknown>,
+        );
+        if (changedOptIns.length > 0) {
+          throw new Error(
+            `These user consent settings can only be changed by the user in Settings: ${changedOptIns.join(
+              ", ",
+            )}.`,
+          );
+        }
+        return candidate;
       });
       if (result.status !== "committed")
         throw new Error(
@@ -212,4 +234,49 @@ function findPatchedAgentSecrets(value: unknown): string[] {
       .filter((key) => isSensitiveAgentSetting(agentKind, key))
       .map((key) => `${agentKind}.${key}`);
   });
+}
+
+/**
+ * Effective model-training opt-in values (global map plus every machine map)
+ * whose value would change between two settings documents. A containing
+ * record can be replaced or removed wholesale, so this compares values rather
+ * than looking for the key in the patch.
+ */
+function changedModelTrainingOptIns(
+  current: Record<string, unknown>,
+  candidate: Record<string, unknown>,
+): string[] {
+  const changed: string[] = [];
+  const compareMap = (label: string, before: unknown, after: unknown) => {
+    if (!isPlainObject(before) && !isPlainObject(after)) return;
+    for (const agentKind of new Set([
+      ...Object.keys(isPlainObject(before) ? before : {}),
+      ...Object.keys(isPlainObject(after) ? after : {}),
+    ])) {
+      const beforeValue = isPlainObject(before) ? before[agentKind] : undefined;
+      const afterValue = isPlainObject(after) ? after[agentKind] : undefined;
+      const read = (map: unknown): unknown =>
+        isPlainObject(map) ? map[MODEL_TRAINING_AGENT_SETTING_KEY] : undefined;
+      if (read(beforeValue) !== read(afterValue)) {
+        changed.push(`${label}${agentKind}.${MODEL_TRAINING_AGENT_SETTING_KEY}`);
+      }
+    }
+  };
+  compareMap("", current["agentSettings"], candidate["agentSettings"]);
+  const beforeMachines = isPlainObject(current["machineSettings"])
+    ? current["machineSettings"]
+    : {};
+  const afterMachines = isPlainObject(candidate["machineSettings"])
+    ? candidate["machineSettings"]
+    : {};
+  for (const machine of new Set([...Object.keys(beforeMachines), ...Object.keys(afterMachines)])) {
+    const before = isPlainObject(beforeMachines[machine])
+      ? (beforeMachines[machine] as Record<string, unknown>)["agentSettings"]
+      : undefined;
+    const after = isPlainObject(afterMachines[machine])
+      ? (afterMachines[machine] as Record<string, unknown>)["agentSettings"]
+      : undefined;
+    compareMap(`machineSettings.${machine}.agentSettings.`, before, after);
+  }
+  return changed;
 }

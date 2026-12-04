@@ -18,9 +18,7 @@ export function AgentPanelTitleRow({
   className?: string;
 }) {
   return (
-    <div
-      className={`flex h-6 shrink-0 items-center gap-2 border-b border-[color:var(--border)] px-3 ${className}`}
-    >
+    <div className={`flex h-7 shrink-0 items-center gap-2 px-3 ${className}`}>
       {leading}
       <div className="min-w-0 flex-1">{title}</div>
       {actions}

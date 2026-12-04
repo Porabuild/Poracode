@@ -130,7 +130,10 @@ export function useProviderUpdates(
         { allowHomeWithoutProject: true },
       ),
   });
-  const [latestByKind, setLatestByKind] = useState<Readonly<Record<string, string>>>({});
+  const wslDistro = machine.ref.env.kind === "wsl" ? machine.ref.env.distro : undefined;
+  const [latestByTarget, setLatestByTarget] = useState<
+    Readonly<Record<string, string | undefined>>
+  >({});
   const [registryLatestById, setRegistryLatestById] = useState<Readonly<Record<string, string>>>(
     {},
   );
@@ -142,7 +145,7 @@ export function useProviderUpdates(
   const kinds = splitKinds(kindsKey);
   const hasRegistryKinds = kinds.some((kind) => extractAcpGenericInstanceId(kind) !== undefined);
 
-  // One upstream probe per binary-channel kind. The supervisor caches latest
+  // One upstream probe per selected binary installation. The supervisor caches latest
   // versions for 30 minutes, so reopening the page does not re-hit registries.
   useEffect(() => {
     const probeKinds = splitKinds(kindsKey).filter(
@@ -154,13 +157,13 @@ export function useProviderUpdates(
     if (probeKinds.length === 0) return;
     let cancelled = false;
     for (const kind of probeKinds) {
-      const cacheKey = hostScopedKey(host.key, kind);
+      const cacheKey = hostScopedKey(host.key, JSON.stringify([kind, machineEnvId]));
       host
-        .getLatestAgentVersion({ agentKind: kind })
+        .getLatestAgentVersion({ agentKind: kind, ...(wslDistro ? { wslDistro } : {}) })
         .then((result) => {
           const version = result.version;
-          if (cancelled || !version) return;
-          setLatestByKind((current) =>
+          if (cancelled) return;
+          setLatestByTarget((current) =>
             current[cacheKey] === version ? current : { ...current, [cacheKey]: version },
           );
         })
@@ -174,7 +177,7 @@ export function useProviderUpdates(
     return () => {
       cancelled = true;
     };
-  }, [kindsKey, host]);
+  }, [kindsKey, host, machineEnvId, wslDistro]);
 
   useEffect(() => {
     if (!hasRegistryKinds) return;
@@ -213,14 +216,13 @@ export function useProviderUpdates(
     );
   }
 
-  /**
-   * Environments of a binary-channel provider that are behind. A peer
-   * environment counts as a target too: with no upstream version available, a
-   * WSL install lagging the Windows one is still a known-good upgrade.
-   */
+  function latestFor(kind: string): string | undefined {
+    return latestByTarget[hostScopedKey(host.key, JSON.stringify([kind, machineEnvId]))];
+  }
+
   function outdatedStatusesFor(kind: string): AgentStatus[] {
     const statuses = installedStatusesFor(kind);
-    const target = newerOf(latestByKind[hostScopedKey(host.key, kind)], newestVersionOf(statuses));
+    const target = latestFor(kind);
     if (!target) return [];
     return statuses.filter(
       (status) => status.version !== undefined && isNewerVersion(target, status.version),
@@ -287,11 +289,7 @@ export function useProviderUpdates(
     return {
       installedVersion,
       environments: environmentsOf(statuses),
-      targetVersion:
-        pendingTargetVersion ??
-        (hasOutdatedEnv
-          ? newerOf(latestByKind[hostScopedKey(host.key, kind)], installedVersion)
-          : undefined),
+      targetVersion: pendingTargetVersion ?? (hasOutdatedEnv ? latestFor(kind) : undefined),
       updatePhase: pendingUpdate?.phase,
     };
   }

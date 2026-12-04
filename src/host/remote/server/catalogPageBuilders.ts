@@ -61,6 +61,7 @@ import {
   stampCatalogShellPageBody,
   type CatalogShellPageBody,
 } from "./catalogShellBody";
+import { projectPendingThreadRemoval, type ThreadLiveReadState } from "./threadLiveReadState";
 
 /** Host projections captured before dispatch; workers never access live host state. */
 type CatalogReadContext = Pick<RemoteServerContext, "seq"> & {
@@ -71,6 +72,7 @@ type CatalogReadContext = Pick<RemoteServerContext, "seq"> & {
   >;
   readonly pendingInterruptedTurns?: Record<string, PendingInterruptedTurnEntry>;
   readonly pendingThreadActivities?: Record<string, PendingThreadActivityEntry>;
+  readonly threadLiveReadState?: Pick<ThreadLiveReadState, "pendingRemovalIds">;
   readonly options: {
     readonly gitSummaries?: RemoteServerContext["options"]["gitSummaries"];
     readonly gitState?: Pick<
@@ -98,6 +100,7 @@ export function captureCatalogReadProjection(ctx: CatalogReadContext, includeGit
   const sessionConfigEntries = ctx.sessionConfigInventory?.snapshotEntries?.();
   const pendingInterruptedTurns = ctx.pendingInterruptedTurns ?? snapshotPendingInterruptedTurns();
   const pendingThreadActivities = ctx.pendingThreadActivities ?? snapshotPendingThreadActivities();
+  const pendingRemovalIds = ctx.threadLiveReadState?.pendingRemovalIds;
   return {
     seq: ctx.seq,
     ...(includeGitState ? { snapshotEpoch: ctx.snapshotEpoch ?? eventStreamEpochOf(ctx) } : {}),
@@ -107,6 +110,7 @@ export function captureCatalogReadProjection(ctx: CatalogReadContext, includeGit
       : {}),
     ...(Object.keys(pendingInterruptedTurns).length > 0 ? { pendingInterruptedTurns } : {}),
     ...(Object.keys(pendingThreadActivities).length > 0 ? { pendingThreadActivities } : {}),
+    ...(pendingRemovalIds?.size ? { pendingRemovalIds: [...pendingRemovalIds] } : {}),
     ...(includeGitState && ctx.options.gitState
       ? { gitState: projectGitStateSnapshotForRemote(ctx.options.gitState.getSnapshot()) }
       : {}),
@@ -127,6 +131,9 @@ export function restoreCatalogReadProjection(input: CatalogReadProjection): Cata
     },
     pendingInterruptedTurns: input.pendingInterruptedTurns ?? {},
     pendingThreadActivities: input.pendingThreadActivities ?? {},
+    ...(input.pendingRemovalIds
+      ? { threadLiveReadState: { pendingRemovalIds: new Set(input.pendingRemovalIds) } }
+      : {}),
     options: {
       gitSummaries: () => input.gitSummaries,
     },
@@ -263,6 +270,7 @@ function threadContinuationCursor(input: {
 }
 
 function overlayCatalogThread(thread: Thread, ctx: CatalogReadContext): Thread {
+  thread = projectPendingThreadRemoval(thread, ctx.threadLiveReadState?.pendingRemovalIds);
   const enriched = ctx.sessionConfigInventory
     ? ctx.sessionConfigInventory.enrichThreadRow(thread)
     : thread;

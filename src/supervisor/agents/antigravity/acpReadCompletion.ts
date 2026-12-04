@@ -28,6 +28,7 @@ import {
 } from "../acp/canonicalMapping/subagents";
 import type { AcpMapperState } from "../acp/canonicalMapping/state";
 import { finalizeToolCallPayload } from "../acp/canonicalMapping/toolCallPayloads";
+import { normalizeAntigravityWindowsPath } from "./acpToolNormalization";
 import {
   getExtensionStore,
   type AcpExtensionToolCallInput,
@@ -113,7 +114,7 @@ function isUnresolvedGenericToolCall(input: AcpExtensionToolCallInput): boolean 
   return isEmptyGenericRawInput(input.toolCall.rawInput);
 }
 
-function isSubAgentActivity(update: { _meta?: unknown }): boolean {
+export function isSubAgentActivity(update: { _meta?: unknown }): boolean {
   const meta = update._meta;
   if (!meta || typeof meta !== "object" || Array.isArray(meta)) return false;
   const record = meta as Record<string, unknown>;
@@ -144,7 +145,7 @@ function completePendingRead(state: AcpMapperState, toolCallId: string): Runtime
 function readRequestedPath(rawInput: unknown, locations: unknown): string | undefined {
   if (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)) {
     const input = rawInput as Record<string, unknown>;
-    const candidate = input.absolute_path ?? input.AbsolutePath;
+    const candidate = input.absolute_path ?? input.AbsolutePath ?? input.path ?? input.Path;
     if (typeof candidate === "string" && candidate.length > 0) return normalizePath(candidate);
   }
   if (Array.isArray(locations)) {
@@ -155,5 +156,5 @@ function readRequestedPath(rawInput: unknown, locations: unknown): string | unde
 }
 
 function normalizePath(path: string): string {
-  return path.replace(/\\/g, "/").toLowerCase();
+  return normalizeAntigravityWindowsPath(path).replace(/\\/g, "/").toLowerCase();
 }

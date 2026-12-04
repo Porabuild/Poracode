@@ -57,7 +57,7 @@ internal fun HomeDestinationScreenContent(
     deviceSettingsState: DeviceSettingsState,
     userHiddenModels: kotlinx.serialization.json.JsonObject?,
     onRefreshModelVisibility: () -> Unit,
-    providerUsageControl: @Composable (com.poracode.app.model.RemoteThread?, com.poracode.app.model.AgentStatusEntry?) -> Unit,
+    providerUsageControl: @Composable (com.poracode.app.model.RemoteThread?, com.poracode.app.model.AgentStatusEntry?, com.poracode.app.model.ProjectLocation?) -> Unit,
 ) {
     androidx.compose.runtime.LaunchedEffect(state.hostCatalog.selectedConnectionId, state.openThreadId) {
         onRefreshModelVisibility()
@@ -71,6 +71,8 @@ internal fun HomeDestinationScreenContent(
             item.project.id !in excludedProjectIds[item.connectionId.value].orEmpty()
         },
         onRefresh = session::refreshSnapshot,
+        onAckGlobalError = session::clearGlobalError,
+        onReconnect = session::reconnectSelectedHost,
         onUnpair = session::unpair,
         onOpenThread = session::openThread,
         onCloseThread = {

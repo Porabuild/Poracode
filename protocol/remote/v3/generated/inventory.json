@@ -1,19 +1,19 @@
 {
   "bindingFormatVersion": 2,
   "doNotEdit": "GENERATED FILE. Do not edit by hand. Run `pnpm protocol:remote:v3:generate`.",
-  "generatorVersion": 7,
+  "generatorVersion": 8,
   "inventory": {
     "blockedProcedureResults": [],
-    "jsonProcedureResults": 127,
-    "procedures": 194,
+    "jsonProcedureResults": 128,
+    "procedures": 195,
     "replayableEventTypes": 17,
-    "routes": 128,
+    "routes": 131,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
     "webSocketClientMessages": 11,
     "webSocketServerMessages": 12
   },
-  "manifestHash": "sha256:d497d2d7a7342cb2f7d21370f6abb514ec08f9024ffa152546cbb2b4da7735c2",
+  "manifestHash": "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
   "protocolVersion": 15,
-  "sourceHash": "sha256:6f50d877932513398e6593729906bd53a7df341c22750484060c234612596292"
+  "sourceHash": "sha256:91ac816d4092eeef8c85db3fa10ab5a0746f7366f1737b119f00e963240829cf"
 }

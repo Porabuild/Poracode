@@ -155,6 +155,7 @@ function isSameSelectionValue(
   if (before === undefined || after === undefined) return before === after;
   return (
     before.model === after.model &&
+    before.runtimeVariant === after.runtimeVariant &&
     before.effort === after.effort &&
     before.fast === after.fast &&
     before.thinking === after.thinking &&

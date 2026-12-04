@@ -1,3 +1,4 @@
+import { createGrokAdapter } from "../agents/grok";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentKind,
@@ -85,6 +86,43 @@ vi.mock("../agents/acpRegistryInstallDir", async (importOriginal) => {
   return {
     ...actual,
     pruneAcpRegistryPendingDeletes: acpRegistryMocks.pruneAcpRegistryPendingDeletes,
+  };
+});
+
+// A fictional provider that adopts an ACP registry artifact as its chat
+// runtime. No built-in provider declares `firstClassAcpRegistryId` anymore —
+// the standalone Antigravity ACP artifact that used to be the one adopter is
+// retired — but the service-level install routing, auto-install sweep, and
+// backoff machinery is generic. Appending this adapter to every registry
+// build keeps that machinery exercised end-to-end; the constant identity and
+// input key mean rebuilds never replace it.
+const firstClassFixture = vi.hoisted(() => {
+  const adapter = {
+    kind: "fixture-first-class",
+    label: "Fixture First-Class",
+    binary: "fixture-first-class",
+    firstClassAcpRegistryId: "fixture-chat-runtime",
+    detectInstall: vi.fn<AgentAdapter["detectInstall"]>(),
+    buildLaunchArgv: vi.fn<AgentAdapter["buildLaunchArgv"]>(),
+    buildResumeArgv: vi.fn<AgentAdapter["buildResumeArgv"]>(),
+    createInitialSessionRef: vi.fn<AgentAdapter["createInitialSessionRef"]>(() => undefined),
+  };
+  return { adapter, kind: "fixture-first-class", registryId: "fixture-chat-runtime" };
+});
+
+vi.mock("../agents/registry", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../agents/registry")>();
+  return {
+    ...actual,
+    buildAgentRegistryEntries: (
+      userInstances: Parameters<typeof actual.buildAgentRegistryEntries>[0],
+    ): ReturnType<typeof actual.buildAgentRegistryEntries> => [
+      ...actual.buildAgentRegistryEntries(userInstances),
+      {
+        adapter: firstClassFixture.adapter as unknown as import("../agents/base").AgentAdapter,
+        inputKey: "fixture-first-class",
+      },
+    ],
   };
 });
 
@@ -447,6 +485,8 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
   function makeService(overrides?: {
     adapters?: Map<string, AgentAdapter>;
     cachedNativeStatus?: AgentStatus;
+    cachedWslStatuses?: Record<string, AgentStatus>;
+    refreshAgentStatuses?: AgentStatusService["refreshAgentStatuses"];
   }): AgentRegistryService {
     return new AgentRegistryService({
       adapters: overrides?.adapters ?? new Map([["cursor", adapter]]),
@@ -461,6 +501,9 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
         ({
           reconcileAgentRegistry: vi.fn<(kinds: readonly string[]) => void>(),
           getCachedNativeStatus: () => overrides?.cachedNativeStatus,
+          getCachedWslStatus: (_kind: string, distro: string) =>
+            overrides?.cachedWslStatuses?.[distro],
+          refreshAgentStatuses: overrides?.refreshAgentStatuses,
         }) as unknown as AgentStatusService,
       getActiveWslProjectDistros: () => [],
       closeThreadsForAgentKind: vi.fn<(agentKind: AgentKind) => Promise<void>>(async () => {}),
@@ -476,6 +519,7 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
 
     const result = await makeService().getLatestAgentVersion({
       agentKind: "cursor",
+      wslDistro: "Ubuntu",
       npmPackage: { name: "@cursor/sdk", minVersion: "1.0.24", maxExclusiveMajor: 2 },
     });
 
@@ -510,13 +554,71 @@ describe("AgentRegistryService.getLatestAgentVersion", () => {
 
     expect(result).toEqual({ version: "2026.07.23", source: "homebrew-cask" });
     expect(getLatestVersionForAdapterMock).toHaveBeenCalledWith(adapter, {
-      getNativeStatus: expect.any(Function),
+      getStatus: expect.any(Function),
       baseDir: "/data",
     });
     const options = getLatestVersionForAdapterMock.mock.calls[0]?.[1];
-    expect(options?.getNativeStatus?.()).toEqual(cachedNativeStatus);
+    expect(options?.getStatus?.()).toEqual(cachedNativeStatus);
     expect(getLatestSupportedNpmPackageVersionMock).not.toHaveBeenCalled();
   });
+  it.each([
+    ["2.0.8", "1.0.98", "2.0.9", "1.0.100"],
+    ["1.0.98", "2.0.8", "1.0.100", "2.0.9"],
+  ])(
+    "keeps native %s and WSL %s on their own version feeds",
+    async (native, wsl, nativeLatest, wslLatest) => {
+      const actual =
+        await vi.importActual<typeof import("../agents/updateAgent")>("../agents/updateAgent");
+      actual.clearLatestVersionCache();
+      getLatestVersionForAdapterMock.mockImplementation(actual.getLatestVersionForAdapter);
+      const fetch = vi.fn<typeof globalThis.fetch>(
+        async (url) => new Response(String(url).includes("/unified/") ? "2.0.9" : "1.0.100"),
+      );
+      vi.stubGlobal("fetch", fetch);
+      const grok = createGrokAdapter();
+      const status = (version: string, distro?: string): AgentStatus => ({
+        kind: "grok",
+        label: grok.label,
+        installed: true,
+        version,
+        envKind: distro ? "wsl" : "windows",
+        ...(distro ? { envDistro: distro } : {}),
+        authState: "unknown",
+        capabilities: grok.capabilities,
+      });
+      const refresh = vi.fn<AgentStatusService["refreshAgentStatuses"]>().mockResolvedValue({
+        windows: [status(native)],
+        wsl: [status(native, "Debian"), status(wsl, "UBUNTU")],
+        fromCache: false,
+      });
+      const service = makeService({
+        adapters: new Map([["grok", grok]]),
+        cachedNativeStatus: status(native),
+        cachedWslStatuses: { Debian: status(native, "Debian") },
+        refreshAgentStatuses: refresh,
+      });
+      try {
+        await expect(service.getLatestAgentVersion({ agentKind: "grok" })).resolves.toMatchObject({
+          version: nativeLatest,
+        });
+        await expect(
+          service.getLatestAgentVersion({ agentKind: "grok", wslDistro: "Ubuntu" }),
+        ).resolves.toMatchObject({ version: wslLatest });
+        await expect(
+          service.getLatestAgentVersion({ agentKind: "grok", wslDistro: "Alpine" }),
+        ).resolves.toEqual({ source: "unknown" });
+        expect(refresh).toHaveBeenNthCalledWith(1, {
+          wslDistros: ["Ubuntu"],
+          scope: { agentKinds: ["grok"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
+        });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.unstubAllGlobals();
+        actual.clearLatestVersionCache();
+        getLatestVersionForAdapterMock.mockReset();
+      }
+    },
+  );
 });
 
 describe("AgentRegistryService.getAgentConfigDefaults", () => {
@@ -627,10 +729,7 @@ describe("AgentRegistryService project-scoped ACP refreshes", () => {
     });
   });
 
-  function createService(
-    activeWslDistros: string[],
-    initialAdapters: Map<AgentKind, AgentAdapter> = new Map(),
-  ) {
+  function createService(activeWslDistros: string[]) {
     const closeThreadsForAgentKind = vi.fn<(agentKind: AgentKind) => Promise<void>>(async () => {});
     const refreshAgentStatuses = vi
       .fn<AgentStatusService["refreshAgentStatuses"]>()
@@ -648,7 +747,7 @@ describe("AgentRegistryService project-scoped ACP refreshes", () => {
       listWslDistros,
     } as unknown as AgentStatusService;
     const service = new AgentRegistryService({
-      adapters: initialAdapters,
+      adapters: new Map<AgentKind, AgentAdapter>(),
       settingsPath: "/data/settings.json",
       settingsWriter: fileSettingsWriter("/data/settings.json"),
       baseDir: "/data",
@@ -791,41 +890,30 @@ describe("AgentRegistryService project-scoped ACP refreshes", () => {
     expect(listWslDistros).not.toHaveBeenCalled();
   });
 
-  it("routes first-class Antigravity ACP installs through the built-in kind and target", async () => {
-    const antigravity = {
-      kind: "antigravity",
-      label: "Antigravity",
-      binary: "agy",
-      capabilities,
-      firstClassAcpRegistryId: "antigravity-acp",
-      detectInstall: vi.fn<AgentAdapter["detectInstall"]>(),
-      buildLaunchArgv: vi.fn<AgentAdapter["buildLaunchArgv"]>(),
-      buildResumeArgv: vi.fn<AgentAdapter["buildResumeArgv"]>(),
-      createInitialSessionRef: vi.fn<AgentAdapter["createInitialSessionRef"]>(() => undefined),
-    } as AgentAdapter;
+  it("routes first-class registry installs through the adopting kind and target", async () => {
     acpRegistryMocks.installAcpRegistryAgent.mockReset().mockResolvedValue([]);
     acpRegistryMocks.readAcpRegistrySettings.mockReset().mockReturnValue(settings);
-    const { refreshAgentStatuses, service } = createService(
-      ["Ubuntu"],
-      new Map([["antigravity", antigravity]]),
-    );
+    const { refreshAgentStatuses, service } = createService(["Ubuntu"]);
+    // Populate the adapters map from the registry so the install routing below
+    // resolves the adopting adapter the same way a booted supervisor would.
+    service.refreshAgentRegistryAdapters();
 
     await service.installAcpRegistryAgent({
-      agentId: "antigravity-acp",
+      agentId: firstClassFixture.registryId,
       target: { kind: "wsl", distro: "Ubuntu" },
     });
 
     expect(acpRegistryMocks.installAcpRegistryAgent).toHaveBeenCalledWith(
       expect.objectContaining({
-        agentId: "antigravity-acp",
+        agentId: firstClassFixture.registryId,
         target: { kind: "wsl", distro: "Ubuntu" },
-        adapterKind: "antigravity",
+        adapterKind: firstClassFixture.kind,
         installKind: "first-class",
       }),
     );
     expect(refreshAgentStatuses).toHaveBeenCalledWith({
       wslDistros: ["Ubuntu"],
-      scope: { agentKinds: ["antigravity"] },
+      scope: { agentKinds: [firstClassFixture.kind] },
     });
   });
 });
@@ -833,10 +921,10 @@ describe("AgentRegistryService project-scoped ACP refreshes", () => {
 describe("AgentRegistryService first-class ACP auto-install", () => {
   const registryCapabilities = capabilities;
 
-  function antigravityStatus(installedRuntimes: { cli: boolean; acp: boolean }): AgentStatus {
+  function firstClassStatus(installedRuntimes: { cli: boolean; acp: boolean }): AgentStatus {
     return {
-      kind: "antigravity",
-      label: "Antigravity",
+      kind: firstClassFixture.kind,
+      label: "Fixture First-Class",
       installed: installedRuntimes.cli || installedRuntimes.acp,
       authState: "authenticated",
       capabilities: registryCapabilities,
@@ -861,17 +949,6 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
   }
 
   function createService(optOuts: string[] = []) {
-    const antigravity = {
-      kind: "antigravity",
-      label: "Antigravity",
-      binary: "agy",
-      capabilities: registryCapabilities,
-      firstClassAcpRegistryId: "antigravity-acp",
-      detectInstall: vi.fn<AgentAdapter["detectInstall"]>(),
-      buildLaunchArgv: vi.fn<AgentAdapter["buildLaunchArgv"]>(),
-      buildResumeArgv: vi.fn<AgentAdapter["buildResumeArgv"]>(),
-      createInitialSessionRef: vi.fn<AgentAdapter["createInitialSessionRef"]>(() => undefined),
-    } as AgentAdapter;
     const getAgentStatuses = vi.fn<AgentStatusService["getAgentStatuses"]>();
     const refreshAgentStatuses = vi
       .fn<AgentStatusService["refreshAgentStatuses"]>()
@@ -888,7 +965,9 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     });
     acpRegistryMocks.installAcpRegistryAgent.mockReset().mockResolvedValue([]);
     const service = new AgentRegistryService({
-      adapters: new Map([["antigravity", antigravity]]),
+      adapters: new Map([
+        [firstClassFixture.kind, firstClassFixture.adapter as unknown as AgentAdapter],
+      ]),
       settingsPath: "/data/settings.json",
       settingsWriter: fileSettingsWriter("/data/settings.json"),
       baseDir: "/data",
@@ -903,12 +982,12 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     return { getAgentStatuses, refreshAgentStatuses, service };
   }
 
-  it.each(["acp-generic:custom", "antigravity"])(
+  it.each(["acp-generic:custom", firstClassFixture.kind])(
     "never starts package repair from a scoped status refresh for %s",
     async (agentKind) => {
       const { refreshAgentStatuses, service } = createService();
       refreshAgentStatuses.mockResolvedValue({
-        windows: [antigravityStatus({ cli: true, acp: false })],
+        windows: [firstClassStatus({ cli: true, acp: false })],
         wsl: [],
         fromCache: false,
       });
@@ -923,7 +1002,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
   it("keeps package repair available to unscoped status discovery", async () => {
     const { refreshAgentStatuses, service } = createService();
     refreshAgentStatuses.mockResolvedValue({
-      windows: [antigravityStatus({ cli: true, acp: false })],
+      windows: [firstClassStatus({ cli: true, acp: false })],
       wsl: [],
       fromCache: false,
     });
@@ -934,7 +1013,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
   it("installs the chat runtime once when only the CLI is detected", async () => {
     const { getAgentStatuses, refreshAgentStatuses, service } = createService();
     getAgentStatuses.mockResolvedValue({
-      windows: [antigravityStatus({ cli: true, acp: false })],
+      windows: [firstClassStatus({ cli: true, acp: false })],
       wsl: [],
       fromCache: false,
     });
@@ -947,8 +1026,8 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
 
     expect(acpRegistryMocks.installAcpRegistryAgent).toHaveBeenCalledWith(
       expect.objectContaining({
-        agentId: "antigravity-acp",
-        adapterKind: "antigravity",
+        agentId: firstClassFixture.registryId,
+        adapterKind: firstClassFixture.kind,
         installKind: "first-class",
         target: { kind: "native" },
       }),
@@ -956,7 +1035,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     await vi.waitFor(() =>
       expect(refreshAgentStatuses).toHaveBeenCalledWith({
         wslDistros: [],
-        scope: { agentKinds: ["antigravity"] },
+        scope: { agentKinds: [firstClassFixture.kind] },
       }),
     );
   });
@@ -967,7 +1046,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
       windows: [],
       wsl: [
         {
-          ...antigravityStatus({ cli: true, acp: false }),
+          ...firstClassStatus({ cli: true, acp: false }),
           envKind: "wsl",
           envDistro: "Ubuntu",
         },
@@ -979,7 +1058,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     await vi.waitFor(() =>
       expect(acpRegistryMocks.installAcpRegistryAgent).toHaveBeenCalledWith(
         expect.objectContaining({
-          agentId: "antigravity-acp",
+          agentId: firstClassFixture.registryId,
           installKind: "first-class",
           target: { kind: "wsl", distro: "Ubuntu" },
         }),
@@ -991,7 +1070,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     const { refreshAgentStatuses, service } = createService();
     const nativeInstall = Promise.withResolvers<[]>();
     acpRegistryMocks.installAcpRegistryAgent.mockReturnValueOnce(nativeInstall.promise);
-    const native = antigravityStatus({ cli: true, acp: false });
+    const native = firstClassStatus({ cli: true, acp: false });
     const wsl = { ...native, envKind: "wsl" as const, envDistro: "Ubuntu" };
 
     service.scheduleFirstClassAcpAutoInstall({ windows: [native], wsl: [wsl] });
@@ -1009,7 +1088,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     try {
       const { getAgentStatuses, refreshAgentStatuses, service } = createService();
       getAgentStatuses.mockResolvedValue({
-        windows: [antigravityStatus({ cli: true, acp: false })],
+        windows: [firstClassStatus({ cli: true, acp: false })],
         wsl: [],
         fromCache: false,
       });
@@ -1039,7 +1118,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
       await vi.waitFor(() =>
         expect(refreshAgentStatuses).toHaveBeenCalledWith({
           wslDistros: [],
-          scope: { agentKinds: ["antigravity"] },
+          scope: { agentKinds: [firstClassFixture.kind] },
         }),
       );
     } finally {
@@ -1053,7 +1132,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     try {
       const { getAgentStatuses, service } = createService();
       getAgentStatuses.mockResolvedValue({
-        windows: [antigravityStatus({ cli: true, acp: false })],
+        windows: [firstClassStatus({ cli: true, acp: false })],
         wsl: [],
         fromCache: false,
       });
@@ -1070,7 +1149,9 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
       await service.getAgentStatuses({ wslDistros: [] });
       await expectAttempts(1);
       expect(warnSpy).toHaveBeenCalledWith(
-        expect.stringContaining("auto-install of antigravity-acp for antigravity failed"),
+        expect.stringContaining(
+          "auto-install of fixture-chat-runtime for fixture-first-class failed",
+        ),
       );
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("(attempt 1/3)"));
       expect(warnSpy).toHaveBeenCalledWith(
@@ -1113,7 +1194,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     try {
       const { getAgentStatuses, service } = createService();
       getAgentStatuses.mockResolvedValue({
-        windows: [antigravityStatus({ cli: true, acp: false })],
+        windows: [firstClassStatus({ cli: true, acp: false })],
         wsl: [],
         fromCache: false,
       });
@@ -1125,7 +1206,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
           ? defaultSharedSettings
           : {
               ...defaultSharedSettings,
-              acpRegistryAutoInstallOptOuts: ["antigravity-acp"],
+              acpRegistryAutoInstallOptOuts: [firstClassFixture.registryId],
             },
       );
 
@@ -1157,7 +1238,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
     try {
       const { getAgentStatuses, service } = createService();
       getAgentStatuses.mockResolvedValue({
-        windows: [antigravityStatus({ cli: true, acp: false })],
+        windows: [firstClassStatus({ cli: true, acp: false })],
         wsl: [],
         fromCache: false,
       });
@@ -1189,7 +1270,7 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
   it("leaves a fully installed provider alone", async () => {
     const { getAgentStatuses, service } = createService();
     getAgentStatuses.mockResolvedValue({
-      windows: [antigravityStatus({ cli: true, acp: true })],
+      windows: [firstClassStatus({ cli: true, acp: true })],
       wsl: [],
       fromCache: false,
     });
@@ -1200,9 +1281,9 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
   });
 
   it("does not resurrect a chat runtime the user removed", async () => {
-    const { getAgentStatuses, service } = createService(["antigravity-acp"]);
+    const { getAgentStatuses, service } = createService([firstClassFixture.registryId]);
     getAgentStatuses.mockResolvedValue({
-      windows: [antigravityStatus({ cli: true, acp: false })],
+      windows: [firstClassStatus({ cli: true, acp: false })],
       wsl: [],
       fromCache: false,
     });
@@ -1214,13 +1295,6 @@ describe("AgentRegistryService first-class ACP auto-install", () => {
 });
 
 describe("AgentRegistryService.refreshAgentRegistryAdapters", () => {
-  const antigravityAcp = {
-    id: "antigravity-acp",
-    driver: "acp-generic",
-    displayName: "Antigravity",
-    enabled: true,
-    config: { binary: "agy_acp_server", cwd: "project", authMode: "none" },
-  };
   const demo = {
     id: "demo",
     driver: "acp-generic",
@@ -1258,9 +1332,7 @@ describe("AgentRegistryService.refreshAgentRegistryAdapters", () => {
   }
 
   it("keeps live adapter instances across rebuilds with unchanged registry input", () => {
-    acpRegistryMocks.readAcpRegistrySettings
-      .mockReset()
-      .mockReturnValue(withInstances({ "antigravity-acp": antigravityAcp, demo }));
+    acpRegistryMocks.readAcpRegistrySettings.mockReset().mockReturnValue(withInstances({ demo }));
     const { adapters, service } = createService();
 
     service.refreshAgentRegistryAdapters();
@@ -1279,9 +1351,7 @@ describe("AgentRegistryService.refreshAgentRegistryAdapters", () => {
   });
 
   it("replaces only the adapters whose registry input changed", () => {
-    acpRegistryMocks.readAcpRegistrySettings
-      .mockReset()
-      .mockReturnValue(withInstances({ "antigravity-acp": antigravityAcp, demo }));
+    acpRegistryMocks.readAcpRegistrySettings.mockReset().mockReturnValue(withInstances({ demo }));
     const { adapters, service, statuses } = createService();
     service.refreshAgentRegistryAdapters();
     const antigravity = adapters.get("antigravity" as AgentKind);
@@ -1289,7 +1359,6 @@ describe("AgentRegistryService.refreshAgentRegistryAdapters", () => {
 
     acpRegistryMocks.readAcpRegistrySettings.mockReturnValue(
       withInstances({
-        "antigravity-acp": antigravityAcp,
         demo: { ...demo, config: { ...demo.config, binary: "demo-v2" } },
       }),
     );
@@ -1299,11 +1368,11 @@ describe("AgentRegistryService.refreshAgentRegistryAdapters", () => {
     expect(statuses.reconcileAgentRegistry).toHaveBeenCalledExactlyOnceWith(["acp-generic:demo"]);
     expect(statuses.invalidateAgentStatuses).not.toHaveBeenCalled();
 
-    acpRegistryMocks.readAcpRegistrySettings.mockReturnValue(
-      withInstances({ "antigravity-acp": { ...antigravityAcp, enabled: false } }),
-    );
+    acpRegistryMocks.readAcpRegistrySettings.mockReturnValue(withInstances({}));
     service.refreshAgentRegistryAdapters();
-    expect(adapters.get("antigravity" as AgentKind)).not.toBe(antigravity);
+    // Built-ins take no registry input, so they are never rebuilt; only the
+    // instance-backed adapter disappears.
+    expect(adapters.get("antigravity" as AgentKind)).toBe(antigravity);
     expect(adapters.has("acp-generic:demo" as AgentKind)).toBe(false);
   });
 });

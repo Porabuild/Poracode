@@ -80,7 +80,7 @@ struct RichChatComposerControlCatalog {
       agentInstanceID: agentInstanceID, presentationMode: presentationMode) }
     capabilities =
       agentStatus.map {
-        HomeComposerCatalog.capabilities(for: $0, presentationMode: presentationMode)
+        HomeComposerCatalog.capabilities(for: $0, presentationMode: presentationMode, runtimeVariant: configuration.runtimeVariant)
       } ?? [:]
     self.threadSlashCommands = threadSlashCommands
     negotiated = RichChatNegotiatedControls(sessionConfigOptions)
@@ -116,7 +116,7 @@ struct RichChatComposerControlCatalog {
     } else {
       advertised =
         agentStatus.map {
-          HomeComposerCatalog.models(for: $0, presentationMode: presentationMode)
+          HomeComposerCatalog.models(for: $0, presentationMode: presentationMode, runtimeVariant: configuration.runtimeVariant)
         }?
         .map {
           RichChatComposerOption(
@@ -130,7 +130,7 @@ struct RichChatComposerControlCatalog {
       capabilities: capabilities,
       userHiddenModels: hiddenModels,
       agentKind: agentStatus?.kind ?? "",
-      runtimeVariant: ModelVisibility.guiRuntimeVariant(
+      runtimeVariant: configuration.runtimeVariant ?? ModelVisibility.guiRuntimeVariant(
         for: agentStatus, presentationMode: presentationMode)
     )
     let visibleIDs = ModelVisibility.visiblePickerIDs(
@@ -793,7 +793,7 @@ struct RichChatComposerControlsSheet: View {
       hiddenModels: hiddenModels,
       agentInstanceID: agentInstanceID,
       modelPreferences: agentStatus.map { preferences?.modelPreferences(for: .init(agentKind: $0.kind,
-        agentInstanceID: agentInstanceID, presentationMode: presentationMode)) ?? [:] } ?? [:]
+        agentInstanceID: agentInstanceID, presentationMode: presentationMode), runtimeVariant: draft.runtimeVariant) ?? [:] } ?? [:]
     )
   }
 

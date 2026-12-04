@@ -21,7 +21,6 @@ const EXPECTED_PLUGIN_KINDS = [
   "codex",
   "commandcode",
   "copilot",
-  "cursor",
   "gemini",
   "grok",
   "qoder",

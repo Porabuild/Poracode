@@ -31,8 +31,10 @@ import {
   GeminiAgentSettingsPanel,
   geminiProfileSupport,
 } from "@/renderer/components/providers/gemini/profileSettings";
-import { cursorProfileSupport } from "./CursorProfileSettings";
-import { CursorProviderSettings } from "../../../components/providers/settings/CursorProviderSettings";
+import {
+  grokProfileSupport,
+  GrokProviderSettings,
+} from "@/renderer/components/providers/grok/profileSettings";
 import { OPENCODE_INSTALL_COMMANDS } from "@/renderer/components/providers/opencode/installCommands";
 import {
   OpenCodeAgentSettingsPanel,
@@ -40,7 +42,8 @@ import {
 } from "@/renderer/components/providers/opencode/profileSettings";
 import { DeepSeekProviderSettings } from "@/renderer/components/providers/deepseek/DeepSeekProviderSettings";
 import { FxProviderSettings } from "@/renderer/components/providers/fx/FxProviderSettings";
-import { cursorAgentInstallCommand, cursorRuntimeSlots } from "./cursorRuntimeInstall";
+import { MuseContributorModeSettings } from "@/renderer/components/providers/muse/MuseContributorModeSettings";
+import { cursorRuntimeSlots } from "./cursorRuntimeInstall";
 import type { NativeAgentRuntimeSlots } from "./nativeAgentRuntimes";
 import { antigravityCliInstallCommand, antigravityRuntimeSlots } from "./antigravityRuntimeInstall";
 
@@ -65,18 +68,14 @@ export interface NativeAgentSettingsPanelProps {
   workspaceIsClientDevice?: boolean | undefined;
   wslDistros: string[];
   onOpenProfile?: ((profileKind: string) => void) | undefined;
-  /**
-   * The generic per-environment install/auth rows, handed over when the entry
-   * sets `ownsInstallRows`. Panels place them wherever they belong in their own
-   * layout instead of having them stranded above the panel.
-   */
-  installRows?: ReactNode;
 }
 
 export interface NativeAgentAcpRegistryAlias {
   id: string;
   /** The app can run this registry agent through its built-in native adapter. */
   nativeSupport?: boolean;
+  /** Suppress a retired registry artifact even when an older host reports an installation. */
+  retired?: boolean;
 }
 
 /**
@@ -200,6 +199,8 @@ export interface NativeAgentRegistryEntry {
    * `AgentStatus.runtimeVariants`, instead of a single all-or-nothing install.
    */
   runtimeSlots?: NativeAgentRuntimeSlots;
+  /** Runtime rows rendered by the generic detail page when its panel owns other runtimes. */
+  settingsRuntimeSlots?: NativeAgentRuntimeSlots;
   /**
    * ACP registry ids that belong to this built-in provider family. Registry
    * cards use these aliases to resolve native installs and hide redundant ACP
@@ -220,16 +221,14 @@ export interface NativeAgentRegistryEntry {
    */
   ownsAuthUi?: boolean;
   /**
-   * The provider's `settingsPanel` places the per-environment install/auth rows
-   * itself (received as `installRows`), so `SingleAgentSettings` stops
-   * rendering them above the panel. Used when those rows belong to one of
-   * several runtimes the panel groups (e.g. Cursor's CLI-backed ACP runtime).
+   * The provider's settings panel supplies its own installation and update
+   * controls, so `SingleAgentSettings` omits its generic environment rows.
    */
   ownsInstallRows?: boolean;
   /**
    * Resolve the provider's signed-in account when it isn't part of the
-   * detected status (e.g. Antigravity's credential sits in the OS keyring
-   * behind its language server). Called when the agent's settings page opens;
+   * detected status (for example, when credentials sit in the OS keyring).
+   * Called when the agent's settings page opens;
    * resolving `undefined` hides the account line.
    */
   accountResolver?: (
@@ -287,6 +286,28 @@ function nativeInstallCommand(
   if (platform === "win32") return commands.windows;
   return platform === "darwin" ? commands.mac : commands.posix;
 }
+
+const grokCliInstallCommand = (project: Project) =>
+  nativeInstallCommand(project, {
+    mac:
+      "if command -v curl >/dev/null 2>&1; then curl -fsSL https://grok.com/product/build/install.sh | bash; " +
+      "else printf 'curl is required to install Grok Build CLI. Install curl, then refresh detected agents.\\n'; fi",
+    posix:
+      "if command -v curl >/dev/null 2>&1; then curl -fsSL https://grok.com/product/build/install.sh | bash; " +
+      "else printf 'curl is required to install Grok Build CLI. Install curl, then refresh detected agents.\\n'; fi",
+    windows:
+      "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://grok.com/product/build/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.' }",
+  });
+
+const grokCliSlot = {
+  id: "acp",
+  badge: "CLI / ACP",
+  installCommand: grokCliInstallCommand,
+  installLabel: (environment: string | undefined) =>
+    environment ? msg`Install CLI / ACP in ${environment}` : msg`Install CLI / ACP`,
+  installedTag: msg`Installed`,
+  notInstalledTag: msg`Not installed`,
+};
 
 export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
   {
@@ -387,20 +408,17 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
   },
   {
     id: "grok",
-    acpRegistryAliases: [{ id: "grok-build" }],
-    description: msg`First-class Grok Build CLI integration using Poracode's native runtime.`,
-    docsUrl: "https://docs.x.ai/build/overview",
-    installCommand: (project) =>
-      nativeInstallCommand(project, {
-        mac:
-          "if command -v curl >/dev/null 2>&1; then curl -fsSL https://x.ai/cli/install.sh | bash; " +
-          "else printf 'curl is required to install Grok Build. Install curl, then refresh detected agents.\\n'; fi",
-        posix:
-          "if command -v curl >/dev/null 2>&1; then curl -fsSL https://x.ai/cli/install.sh | bash; " +
-          "else printf 'curl is required to install Grok Build. Install curl, then refresh detected agents.\\n'; fi",
-        windows:
-          "if (Get-Command irm -ErrorAction SilentlyContinue) { irm https://x.ai/cli/install.ps1 | iex } else { Write-Host 'No supported installer found. Install PowerShell Invoke-RestMethod first, then refresh detected agents.' }",
-      }),
+    acpRegistryAliases: [
+      { id: "grok-build", nativeSupport: true },
+      { id: "cursor", retired: true },
+    ],
+    description: msg`Run Grok Build in a terminal or use ACP for chat.`,
+    profiles: grokProfileSupport,
+    settingsPanel: GrokProviderSettings,
+    docsUrl: "https://grok.com/product/build",
+    installCommand: grokCliInstallCommand,
+    runtimeSlots: { runtimes: [grokCliSlot, ...cursorRuntimeSlots.runtimes] },
+    settingsRuntimeSlots: { runtimes: [grokCliSlot], separateEnvironmentRows: true },
   },
   {
     id: "kimi",
@@ -418,6 +436,7 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
     id: "muse",
     description: msg`First-class Muse Code integration using Poracode's native terminal and GUI runtimes.`,
     docsUrl: "https://dev.meta.ai/docs/muse-code",
+    settingsPanel: MuseContributorModeSettings,
     // Muse Code ships a native Windows build via the official PowerShell installer.
     installCommand: (project) =>
       posixOrWindows(
@@ -444,13 +463,12 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
   },
   {
     id: "antigravity",
-    acpRegistryAliases: [{ id: "antigravity-acp", nativeSupport: true }],
-    description: msg`First-class Antigravity integration using the agy terminal CLI and Google's official ACP Chat runtime.`,
+    description: msg`First-class Antigravity integration with terminal and built-in ACP Chat runtimes.`,
     docsUrl: "https://antigravity.google/docs/ide/extensions/zed/",
     installCommand: antigravityCliInstallCommand,
     runtimeSlots: antigravityRuntimeSlots,
-    // Antigravity's signed-in account lives behind its language server (the
-    // credential sits in the OS keyring), so it isn't in the detected status.
+    // Antigravity account metadata is limited to what supported CLI/ACP
+    // detection reports; the credential itself stays in the OS keyring.
     accountResolver: (wslDistros, host = LOCAL_AGENT_MANAGEMENT_HOST) =>
       host
         .resolveAgentAccount({ agentKind: "antigravity", wslDistros })
@@ -473,18 +491,6 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
         windows:
           "if (Get-Command npm -ErrorAction SilentlyContinue) { npm install -g command-code@latest } else { Write-Host 'No supported installer found. Install Node.js/npm first, then refresh detected agents.' }",
       }),
-  },
-  {
-    id: "cursor",
-    acpRegistryAliases: [{ id: "cursor", nativeSupport: true }],
-    description: msg`First-class Cursor integration using ACP or the public SDK runtime.`,
-    docsUrl: "https://cursor.com/docs/cli/installation",
-    installCommand: cursorAgentInstallCommand,
-    runtimeSlots: cursorRuntimeSlots,
-    settingsPanel: CursorProviderSettings,
-    ownsAuthUi: true,
-    ownsInstallRows: true,
-    profiles: cursorProfileSupport,
   },
   {
     id: "gemini",
@@ -604,8 +610,11 @@ export const NATIVE_AGENT_REGISTRY_ENTRIES: NativeAgentRegistryEntry[] = [
 
 function buildAcpRegistryAliasMap(
   entries: readonly NativeAgentRegistryEntry[],
-): Map<string, { familyKind: AgentKind; nativeSupport: boolean }> {
-  const aliases = new Map<string, { familyKind: AgentKind; nativeSupport: boolean }>();
+): Map<string, { familyKind: AgentKind; nativeSupport: boolean; retired: boolean }> {
+  const aliases = new Map<
+    string,
+    { familyKind: AgentKind; nativeSupport: boolean; retired: boolean }
+  >();
   for (const entry of entries) {
     for (const alias of entry.acpRegistryAliases ?? []) {
       if (aliases.has(alias.id)) {
@@ -614,6 +623,7 @@ function buildAcpRegistryAliasMap(
       aliases.set(alias.id, {
         familyKind: entry.id,
         nativeSupport: alias.nativeSupport === true,
+        retired: alias.retired === true,
       });
     }
   }
@@ -624,6 +634,10 @@ const ACP_REGISTRY_ALIASES = buildAcpRegistryAliasMap(NATIVE_AGENT_REGISTRY_ENTR
 
 export const KNOWN_NATIVE_FAMILY_ACP_AGENT_IDS: ReadonlySet<string> = new Set(
   ACP_REGISTRY_ALIASES.keys(),
+);
+
+export const RETIRED_NATIVE_FAMILY_ACP_AGENT_IDS: ReadonlySet<string> = new Set(
+  [...ACP_REGISTRY_ALIASES].filter(([, alias]) => alias.retired).map(([agentId]) => agentId),
 );
 
 export const APP_SUPPORTED_ACP_AGENT_IDS: ReadonlySet<string> = new Set(

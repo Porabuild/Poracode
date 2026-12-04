@@ -1843,3 +1843,95 @@ test("main-session history excludes subagent child items; the virtual subsession
   );
   expect(subTools).toEqual(["Read"]);
 });
+
+test("a named runtime launches the canonical model and persists the runtime pin", async () => {
+  const home = await mkdtemp(join(tmpdir(), "poracode-tui-runtime-launch-"));
+  const previous = process.env.PORACODE_TUI_HOME;
+  process.env.PORACODE_TUI_HOME = home;
+  try {
+    const project = remoteProjectSchema.parse({
+      id: "project-1",
+      name: "project",
+      location: { kind: "windows", path: "C:/repo" },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const status = agentStatusSchema.parse({
+      kind: "grok:work",
+      label: "Work",
+      installed: true,
+      authState: "authenticated",
+      capabilities: { presentationMode: "gui" },
+    });
+    const capabilities = { ...status.capabilities, models: [{ id: "shared", label: "Shared" }] };
+    const runtime = {
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+      presentationMode: "gui",
+      capabilities,
+    } as const;
+    status.runtimeVariants = { acp: { ...runtime, authState: "missing" }, sdk: runtime };
+    status.presentationAuthStates = { gui: "missing" };
+    status.sessionRuntimeRouting = { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" };
+    const starts: Parameters<RemoteDesktopClient["startNewThread"]>[0][] = [];
+    const client = {
+      boundedProjectListPage: async () => ({ projects: [project] }),
+      agentStatuses: async () => ({ windows: [status], wsl: [] }),
+      boundedThreadListPage: async () => ({ page: { threads: [] } }),
+      callRemoteProcedure: async () => ({ directoryPath: "", entries: [] }),
+      startNewThread: async (start: Parameters<RemoteDesktopClient["startNewThread"]>[0]) => {
+        starts.push(start);
+        return { threadId: start.threadId };
+      },
+    } as unknown as RemoteDesktopClient;
+    const { value } = S.router(client, home);
+    const post = (path: string, data: unknown) =>
+      value.handle(
+        new Request(`http://poracode.invalid${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(data),
+        }),
+      );
+    const available = await value.offeredProviders();
+    expect(available).toEqual([
+      { id: "grok:work", label: "Work · SDK", model: "poracode-runtime:sdk:shared" },
+    ]);
+    const [selected] = available;
+    const id = "ses_named-runtime";
+    expect(
+      (
+        await post("/api/session", {
+          id,
+          model: { providerID: selected!.id, id: selected!.model },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await post(`/api/session/${id}/prompt`, { text: "Check the fixture" })).status).toBe(
+      200,
+    );
+    expect(starts).toMatchObject([
+      {
+        agentKind: "grok:work",
+        presentationMode: "gui",
+        config: { model: "shared", runtimeVariant: "sdk" },
+      },
+    ]);
+    const refused = await post("/api/session/ses_signed-out/prompt", {
+      text: "Check the fixture",
+      model: { providerID: selected!.id, id: "poracode-runtime:acp:shared" },
+    });
+    expect(refused.status).toBe(400);
+    expect(starts).toHaveLength(1);
+    expect(await Bun.file(join(home, TUI_LAST_MODEL_FILE_NAME)).json()).toMatchObject({
+      version: 2,
+      provider: "grok:work",
+      model: "shared",
+      runtimeVariant: "sdk",
+    });
+  } finally {
+    if (previous === undefined) delete process.env.PORACODE_TUI_HOME;
+    else process.env.PORACODE_TUI_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});

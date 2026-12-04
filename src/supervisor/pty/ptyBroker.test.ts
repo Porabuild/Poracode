@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
@@ -16,15 +15,16 @@ beforeAll(async () => {
   mkdirSync(resolve("tmp"), { recursive: true });
   buildDir = mkdtempSync(resolve("tmp/pty-broker-build-"));
   try {
-    brokerEntry = join(buildDir, "ptyBroker.mjs");
+    brokerEntry = join(buildDir, "ptyBroker.cjs");
     await build({
-      entryPoints: [fileURLToPath(new URL("./ptyBroker.ts", import.meta.url))],
+      entryPoints: [resolve("src/supervisor/pty/ptyBroker.ts")],
       outfile: brokerEntry,
       bundle: true,
       platform: "node",
-      format: "esm",
-      packages: "external",
+      format: "cjs",
+      target: "node24",
       alias: { "@": resolve("src") },
+      external: ["node-pty"],
     });
   } catch (error) {
     rmSync(buildDir, { recursive: true, force: true });
@@ -137,6 +137,10 @@ Module._load = function(id, ...args) {
       worker.on("message", onFrame);
       worker.once("exit", onExit);
       worker.once("error", onError);
+      // Observe IPC immediately instead of missing a reply between polls, and
+      // re-check after subscribing so an exit before the listeners landed fails
+      // the wait instead of hanging until the deadline.
+      if (worker.exitCode !== null || worker.signalCode !== null) onExit();
     });
   };
   const ready = await wait("ready");
@@ -158,7 +162,18 @@ Module._load = function(id, ...args) {
     send({ kind: "start", launch });
     await wait("started");
   };
-  return { worker, lifetime, marker, frames, output, send, wait, start, launch, ready };
+  return {
+    worker,
+    lifetime,
+    marker,
+    frames,
+    output,
+    send,
+    wait,
+    start,
+    launch,
+    ready,
+  };
 }
 
 it.each([

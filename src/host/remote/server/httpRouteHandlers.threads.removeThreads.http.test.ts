@@ -7,6 +7,7 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
+import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
 import type { Project, RemoteThreadCommand } from "@/shared/contracts";
 import {
   closeDatabase,
@@ -105,6 +106,7 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
   const dispatchThreadCommand =
     vi.fn<NonNullable<RemoteAccessServerOptions["dispatchThreadCommand"]>>();
   let template: ClosedDatabaseTemplate;
+  const callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>();
 
   beforeAll(() => {
     template = createClosedDatabaseTemplate(nativeBindingEnv);
@@ -118,6 +120,8 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
     dbUpsertProject(PROJECT, 0);
     dispatchThreadCommand.mockReset();
     dispatchThreadCommand.mockReturnValue(true);
+    callSupervisor.mockReset();
+    callSupervisor.mockResolvedValue(undefined as never);
 
     const server = new RemoteAccessServer({
       truncateThreadRuntime: () => {},
@@ -126,7 +130,7 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
       host: "127.0.0.1",
       port: 0,
       dispatchThreadCommand,
-      callSupervisor: vi.fn<RemoteAccessServerOptions["callSupervisor"]>(async () => "" as never),
+      callSupervisor,
     });
     servers.push(server);
     info = await server.start();
@@ -153,6 +157,115 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
     };
     expect(body.capabilities?.bulkThreadRemoval).toEqual({ versions: [1] });
   });
+
+  it("confirms and broadcasts a durable delete while runtime and desktop cleanup are pending", async () => {
+    dbUpsertThread({ ...testThread(), id: "removed", projectId: PROJECT.id }, 0);
+    const close = Promise.withResolvers<void>();
+    const mirror = Promise.withResolvers<boolean>();
+    callSupervisor.mockImplementation(async (name) =>
+      name === "closeThread" ? ((await close.promise) as never) : ([] as never),
+    );
+    dispatchThreadCommand.mockReturnValue(mirror.promise);
+    const observer = await openSocket(info, token);
+    const client = new RemoteDesktopClient(info.httpBaseUrl, token);
+    const removal = client.sendThreadCommand({ kind: "delete", threadId: "removed" });
+    const confirmed = vi.fn<() => void>();
+    void removal.then(confirmed, () => undefined);
+    try {
+      await vi.waitFor(() => expect(confirmed).toHaveBeenCalledOnce());
+      expect(dbGetThread("removed")).toBeNull();
+      expect(callSupervisor).toHaveBeenCalledWith("closeThread", { threadId: "removed" });
+      expect(dispatchThreadCommand).toHaveBeenCalledWith({ kind: "delete", threadId: "removed" });
+      expect(await observer.read()).toMatchObject({
+        type: "event",
+        event: { type: "remote-threads-changed", threadIds: ["removed"], deleted: true },
+      });
+    } finally {
+      close.resolve();
+      mirror.resolve(true);
+      await removal.catch(() => undefined);
+      observer.ws.close();
+    }
+  });
+
+  it.each(["success", "failure"] as const)(
+    "hides a thread from another client's catalog during worktree cleanup and settles on %s",
+    async (outcome) => {
+      const threadId = "worktree-thread";
+      const worktreePath = "/repo/owned-worktree";
+      dbUpsertThread({ ...testThread(), id: threadId, projectId: PROJECT.id, worktreePath }, 0);
+      const cleanup = Promise.withResolvers<void>();
+      callSupervisor.mockImplementation(async (name) => {
+        if (name === "gitListWorktrees") {
+          return {
+            worktrees: [{ path: worktreePath, branch: "feature", isMain: false, commit: "abc123" }],
+          } as never;
+        }
+        if (name === "gitRemoveWorktree") await cleanup.promise;
+        return [] as never;
+      });
+
+      const initiatingClient = new RemoteDesktopClient(info.httpBaseUrl, token);
+      const observingClient = new RemoteDesktopClient(info.httpBaseUrl, token);
+      const observer = await openSocket(info, token);
+      const threads = async () => {
+        const snapshot = await observingClient.boundedShellSnapshot();
+        expect(snapshot.negotiation).toBe("bounded");
+        return snapshot.page.threads;
+      };
+      let removal: Promise<string | null> | undefined;
+      try {
+        expect(await threads()).toMatchObject([{ id: threadId, archived: false }]);
+        removal = initiatingClient
+          .sendThreadCommand({
+            kind: "delete-worktree-group",
+            threadId,
+            threadIds: [threadId],
+            projectId: PROJECT.id,
+            worktreePath,
+          })
+          .then(
+            () => null,
+            (error: unknown) => {
+              if (error instanceof RemoteClientError) return error.code ?? null;
+              throw error;
+            },
+          );
+        expect(await observer.read()).toMatchObject({
+          type: "event",
+          event: { type: "remote-threads-changed", threadIds: [threadId] },
+        });
+        await vi.waitFor(() =>
+          expect(callSupervisor).toHaveBeenCalledWith(
+            "gitRemoveWorktree",
+            expect.objectContaining({ path: worktreePath }),
+          ),
+        );
+        expect(await threads()).toMatchObject([{ id: threadId, archived: true }]);
+        expect(dbGetThread(threadId)?.archived).toBe(false);
+        await expect(
+          observingClient.sendThreadCommand({ kind: "delete", threadId }),
+        ).rejects.toMatchObject({
+          code: "thread_removal_in_progress",
+        });
+
+        const succeeded = outcome === "success";
+        if (succeeded) cleanup.resolve();
+        else cleanup.reject(new Error("failed to remove fixture worktree"));
+        expect(await removal).toBe(succeeded ? null : "worktree_remove_failed");
+        expect((await observer.read()).event).toEqual({
+          type: "remote-threads-changed",
+          threadIds: [threadId],
+          ...(succeeded ? { deleted: true } : {}),
+        });
+        expect(await threads()).toMatchObject(succeeded ? [] : [{ id: threadId, archived: false }]);
+      } finally {
+        cleanup.resolve();
+        await removal;
+        observer.ws.close();
+      }
+    },
+  );
 
   it("executes archive and delete remove-threads over POST /api/threads/:id/command and broadcasts all threadIds", async () => {
     dbUpsertThread(

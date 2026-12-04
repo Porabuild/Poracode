@@ -59,7 +59,7 @@ describe("UsageWindowBars", () => {
 
     render(<UsageWindowBars windows={windows} showReset={false} showPace={false} />);
 
-    const autoTrigger = screen.getByText("Cursor Models").closest("[tabindex='0']");
+    const autoTrigger = screen.getByText("Grok Build Models").closest("[tabindex='0']");
     expect(autoTrigger).not.toBeNull();
 
     focusViaKeyboard(autoTrigger!);
@@ -105,7 +105,7 @@ describe("UsageWindowBars", () => {
     const progressbar = screen.getByRole("progressbar");
     expect(progressbar.closest("[role='button']")).toBeNull();
 
-    const trigger = screen.getByText("Cursor Models").closest("[tabindex='0']")!;
+    const trigger = screen.getByText("Grok Build Models").closest("[tabindex='0']")!;
     expect(trigger).toHaveAttribute("role", "group");
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
 
@@ -162,7 +162,7 @@ describe("UsageWindowBars", () => {
     ];
 
     render(<UsageWindowBars windows={windows} showReset={false} showPace={false} />);
-    const trigger = screen.getByText("Cursor Models").closest("[tabindex='0']")!;
+    const trigger = screen.getByText("Grok Build Models").closest("[tabindex='0']")!;
     focusViaKeyboard(trigger);
 
     const tooltip = await screen.findByRole("tooltip");

@@ -21,7 +21,10 @@ import {
   providerMenuKey,
   providerVisibilityKey,
 } from "./providerIdentity";
-import { getProviderModelPickerRank } from "@/renderer/components/providers/providerManifest";
+import {
+  getProviderManifest,
+  getProviderModelPickerRank,
+} from "@/renderer/components/providers/providerManifest";
 import { primaryModelChoices } from "@/renderer/components/providers/modelPickerLayout";
 import { removeEmptyModelHeaders, separatePrimaryModelRows } from "./primaryModelRows";
 import {
@@ -40,6 +43,8 @@ export interface ProviderModelMenuProvider {
   icon?: string;
   presentationMode?: ThreadPresentationMode;
   runtimeVariant?: string;
+  /** Runtime subtitle under the single heading for this kind. */
+  groupedRuntimeLabel?: string;
   /** Unique UI identity when one adapter exposes multiple model surfaces. */
   modelPickerKey?: string;
   /** Settings key used for hidden-model persistence. */
@@ -64,6 +69,7 @@ export interface BuildProviderModelItemsInput {
   lockedAgentKind?: string;
   /** Current selection — surfaced even if absent from `providers[*].capabilities.models`. */
   currentAgentKind?: string;
+  currentProviderKey?: string;
   currentModel?: string;
   /** Persisted favorites (provider/model pairs). Surfaced as a sticky section. */
   favorites?: readonly ModelRef[];
@@ -254,7 +260,7 @@ const providerModelCache = new WeakMap<AgentCapability, ProviderModelCache>();
  * header is omitted (there is no other provider to disambiguate against).
  */
 function refKey(ref: ModelRef): string {
-  return `${ref.agentKind}:${ref.modelId}`;
+  return `${ref.agentKind}:${ref.modelId}${ref.runtimeVariant ? `:${ref.runtimeVariant}` : ""}`;
 }
 
 interface ResolvedModelRef {
@@ -434,15 +440,27 @@ function findVisibleProvider(
   byKind: ReadonlyMap<string, VisibleProvider[]>,
   agentKind: string,
   presentationMode: ThreadPresentationMode | undefined,
+  runtimeVariant?: string,
 ): VisibleProvider | undefined {
   const candidates = byKind.get(agentKind);
   if (!candidates) return undefined;
-  return candidates.find(
-    (entry) =>
-      !presentationMode ||
-      !entry.provider.presentationMode ||
-      entry.provider.presentationMode === presentationMode,
-  );
+  return candidates.find(({ provider }) => {
+    if (
+      presentationMode &&
+      provider.presentationMode &&
+      provider.presentationMode !== presentationMode
+    ) {
+      return false;
+    }
+    const variant =
+      runtimeVariant ??
+      (provider.groupedRuntimeLabel
+        ? provider.presentationMode === "terminal"
+          ? "cli"
+          : getProviderManifest(agentKind)?.legacyGuiRuntimeVariant
+        : undefined);
+    return variant === undefined || provider.runtimeVariant === variant;
+  });
 }
 
 const EMPTY_HIDDEN_ALIASES: ReadonlySet<string> = new Set();
@@ -468,7 +486,12 @@ function resolveModelRef(
   providersByKind: ReadonlyMap<string, VisibleProvider[]>,
   hiddenModels: BuildProviderModelItemsInput["hiddenModels"],
 ): ResolvedModelRef | undefined {
-  const visibleProvider = findVisibleProvider(providersByKind, ref.agentKind, ref.presentationMode);
+  const visibleProvider = findVisibleProvider(
+    providersByKind,
+    ref.agentKind,
+    ref.presentationMode,
+    ref.runtimeVariant,
+  );
   if (!visibleProvider) return undefined;
   const { provider, cache } = visibleProvider;
   let model = findModelEntry(cache, ref.modelId, ref.agentKind);
@@ -496,7 +519,7 @@ function resolveModelRef(
     label:
       cache.memberLabels.get(ref.modelId) ??
       formatShortcutModelLabel(ref.agentKind, ref.modelId, model.label),
-    providerLabel: provider.label,
+    providerLabel: providerLabelForPresentation(provider),
     searchText: model.searchText,
     providerSearchText: visibleProvider.searchText,
   };
@@ -514,6 +537,7 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
     search,
     lockedAgentKind,
     currentAgentKind,
+    currentProviderKey,
     currentModel,
     favorites,
     favoriteStateRefs,
@@ -534,7 +558,7 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
     visibilityKey: providerVisibilityKey(provider),
     cache: getProviderModelCache(provider.capabilities),
     searchText:
-      `${provider.kind}\n${provider.label}\n${providerLabelForPresentation(provider)}`.toLowerCase(),
+      `${provider.kind}\n${provider.label}\n${providerLabelForPresentation(provider)}\n${provider.groupedRuntimeLabel ?? ""}`.toLowerCase(),
   }));
   const visibleProvidersByKind = new Map<string, VisibleProvider[]>();
   for (const entry of visibleProviderEntries) {
@@ -571,19 +595,27 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
   const out: ProviderModelItem[] = [];
   const singleProviderMode = visibleProviders.length === 1;
   const showProviderHeaders = visibleProviders.length > 1;
+  const renderedRuntimeGroups = new Set<string>();
   const visibleKinds = new Set(visibleProviders.map((p) => p.kind));
   function canonicalRefKey(ref: ModelRef): string {
     const provider = findVisibleProvider(
       visibleProvidersByKind,
       ref.agentKind,
       ref.presentationMode,
+      ref.runtimeVariant,
     );
     const modelId = canonicalProviderModelId(
       ref.agentKind,
       ref.modelId,
       provider?.provider.capabilities.models ?? [],
     );
-    return `${ref.agentKind}:${modelId}`;
+    return refKey({
+      ...ref,
+      modelId,
+      runtimeVariant: provider?.provider.groupedRuntimeLabel
+        ? provider.provider.runtimeVariant
+        : ref.runtimeVariant,
+    });
   }
   const sectionFavoriteSet = new Set((favorites ?? []).map(canonicalRefKey));
   const favoriteStateSet = new Set((favoriteStateRefs ?? favorites ?? []).map(canonicalRefKey));
@@ -635,18 +667,21 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
         visibleProvidersByKind,
         m.ref.agentKind,
         m.ref.presentationMode,
+        m.ref.runtimeVariant,
       );
       const catalog = visibleProvider?.provider.capabilities.models ?? [];
       const modelId = canonicalProviderModelId(m.ref.agentKind, m.ref.modelId, catalog);
-      const canonicalKey = `${m.ref.agentKind}:${modelId}`;
+      const canonicalKey = canonicalRefKey(m.ref);
       if (seenCanonical.has(canonicalKey)) continue;
       seenCanonical.add(canonicalKey);
       const providerIcon = visibleProvider?.provider.icon;
-      const shortcutSubLabel = disambiguatedSubLabel(
-        modelId,
-        distinctGroupLabel(m.label, m.subProviderLabel),
-        visibleProvider?.provider.label,
-      );
+      const shortcutSubLabel =
+        visibleProvider?.provider.groupedRuntimeLabel ??
+        disambiguatedSubLabel(
+          modelId,
+          distinctGroupLabel(m.label, m.subProviderLabel),
+          visibleProvider?.provider.label,
+        );
       // Shortcut rows are always exact rows, so the price is the member's own.
       const shortcutPriceLine = formatProviderModelDescription(
         m.ref.agentKind,
@@ -654,7 +689,7 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
       )?.hint;
       out.push({
         type: "model",
-        id: `${sectionId}:${m.ref.agentKind}:${modelId}`,
+        id: `${sectionId}:${canonicalKey}`,
         providerKind: m.ref.agentKind,
         providerKey: visibleProvider?.key ?? m.ref.agentKind,
         hiddenModelsKey: visibleProvider?.visibilityKey ?? m.ref.agentKind,
@@ -662,6 +697,12 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
         modelId: m.ref.modelId,
         label: m.label,
         ...(m.ref.presentationMode ? { presentationMode: m.ref.presentationMode } : {}),
+        ...(visibleProvider?.provider.groupedRuntimeLabel && visibleProvider.provider.runtimeVariant
+          ? {
+              runtimeVariant: visibleProvider.provider.runtimeVariant,
+              runtimeLabel: visibleProvider.provider.groupedRuntimeLabel,
+            }
+          : {}),
         ...(providerIcon ? { providerIcon } : {}),
         ...(shortcutSubLabel ? { subProviderLabel: shortcutSubLabel } : {}),
         ...modelHintProps(m),
@@ -696,7 +737,10 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
     const cap = provider.capabilities;
     const providerHit = isSearching && searchText.includes(query);
     const currentEntry =
-      currentAgentKind === provider.kind && currentModel && !cache.modelById.has(currentModel)
+      currentAgentKind === provider.kind &&
+      (!provider.groupedRuntimeLabel || currentProviderKey === key) &&
+      currentModel &&
+      !cache.modelById.has(currentModel)
         ? makeModelEntry(currentModel, DEFAULT_LABEL(currentModel), cap)
         : undefined;
     // The projected main list: family rows stand in for their members; a
@@ -712,18 +756,31 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
 
     if (filtered.length === 0) continue;
 
-    if (showProviderHeaders) {
+    const groupLabel = provider.groupedRuntimeLabel;
+    if (groupLabel ? !renderedRuntimeGroups.has(provider.kind) : showProviderHeaders) {
+      if (groupLabel) renderedRuntimeGroups.add(provider.kind);
       out.push({
         type: "header-provider",
-        id: `provider:${key}`,
+        id: `provider:${groupLabel ? provider.kind : key}`,
         providerKind: provider.kind,
         providerKey: key,
         hiddenModelsKey: visibilityKey,
         ...(provider.icon ? { providerIcon: provider.icon } : {}),
-        label: providerLabelForPresentation(provider),
+        label: groupLabel ? provider.label : providerLabelForPresentation(provider),
       });
     }
-
+    if (groupLabel) {
+      out.push({
+        type: "header-sub",
+        id: `runtime:${key}`,
+        providerKind: provider.kind,
+        providerKey: key,
+        hiddenModelsKey: visibilityKey,
+        subId: key,
+        label: groupLabel,
+      });
+    }
+    const runtimeVariant = groupLabel ? provider.runtimeVariant : undefined;
     const providerRowsStart = out.length;
     const finishProviderRows = () => {
       const rows = out.splice(providerRowsStart);
@@ -794,10 +851,12 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
           providerKind: provider.kind,
           providerKey: key,
           hiddenModelsKey: visibilityKey,
-          providerLabel: provider.label,
+          providerLabel: providerLabelForPresentation(provider),
           modelId: m.id,
           label: cache.memberLabels.get(m.id) ?? m.label,
           ...(provider.presentationMode ? { presentationMode: provider.presentationMode } : {}),
+          ...(runtimeVariant ? { runtimeVariant } : {}),
+          ...(groupLabel ? { runtimeLabel: groupLabel } : {}),
           ...(provider.icon ? { providerIcon: provider.icon } : {}),
           ...modelHintProps(m),
           ...(m.tooltipDescription ? { tooltipDescription: m.tooltipDescription } : {}),
@@ -814,7 +873,7 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
         const subProviderLabel = disambiguatedSubLabel(
           m.id,
           distinctGroupLabel(m.label, m.subLabel),
-          provider.label,
+          groupLabel ?? provider.label,
         );
         const searchPriceLine = rowPriceLine(provider.kind, m, cache);
         out.push({
@@ -823,10 +882,12 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
           providerKind: provider.kind,
           providerKey: key,
           hiddenModelsKey: visibilityKey,
-          providerLabel: provider.label,
+          providerLabel: providerLabelForPresentation(provider),
           modelId: m.id,
           label: m.label,
           ...(provider.presentationMode ? { presentationMode: provider.presentationMode } : {}),
+          ...(runtimeVariant ? { runtimeVariant } : {}),
+          ...(groupLabel ? { runtimeLabel: groupLabel } : {}),
           ...(provider.icon ? { providerIcon: provider.icon } : {}),
           ...(subProviderLabel ? { subProviderLabel } : {}),
           ...modelHintProps(m),
@@ -835,7 +896,9 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
           showProviderIcon: true,
           ...(supportsFastModel(cap, m.id) ? { supportsFast: true } : {}),
           ...familyModelIdsField(cache, m.id),
-          isFavorite: favoriteStateSet.has(`${provider.kind}:${m.id}`),
+          isFavorite: favoriteStateSet.has(
+            refKey({ agentKind: provider.kind, modelId: m.id, runtimeVariant }),
+          ),
         });
       }
       finishProviderRows();
@@ -865,17 +928,21 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
         providerKind: provider.kind,
         providerKey: key,
         hiddenModelsKey: visibilityKey,
-        providerLabel: provider.label,
+        providerLabel: providerLabelForPresentation(provider),
         modelId: m.id,
         label: m.label,
         ...(provider.presentationMode ? { presentationMode: provider.presentationMode } : {}),
+        ...(runtimeVariant ? { runtimeVariant } : {}),
+        ...(groupLabel ? { runtimeLabel: groupLabel } : {}),
         ...(provider.icon ? { providerIcon: provider.icon } : {}),
         ...modelHintProps(m),
         ...(m.tooltipDescription ? { tooltipDescription: m.tooltipDescription } : {}),
         ...(ungroupedPriceLine ? { priceLine: ungroupedPriceLine } : {}),
         ...(supportsFastModel(cap, m.id) ? { supportsFast: true } : {}),
         ...familyModelIdsField(cache, m.id),
-        isFavorite: favoriteStateSet.has(`${provider.kind}:${m.id}`),
+        isFavorite: favoriteStateSet.has(
+          refKey({ agentKind: provider.kind, modelId: m.id, runtimeVariant }),
+        ),
       });
     }
 
@@ -905,17 +972,21 @@ export function buildProviderModelItems(input: BuildProviderModelItemsInput): Pr
           providerKind: provider.kind,
           providerKey: key,
           hiddenModelsKey: visibilityKey,
-          providerLabel: provider.label,
+          providerLabel: providerLabelForPresentation(provider),
           modelId: m.id,
           label: m.label,
           ...(provider.presentationMode ? { presentationMode: provider.presentationMode } : {}),
+          ...(runtimeVariant ? { runtimeVariant } : {}),
+          ...(groupLabel ? { runtimeLabel: groupLabel } : {}),
           ...(provider.icon ? { providerIcon: provider.icon } : {}),
           ...modelHintProps(m),
           ...(m.tooltipDescription ? { tooltipDescription: m.tooltipDescription } : {}),
           ...(groupedPriceLine ? { priceLine: groupedPriceLine } : {}),
           ...(supportsFastModel(cap, m.id) ? { supportsFast: true } : {}),
           ...familyModelIdsField(cache, m.id),
-          isFavorite: favoriteStateSet.has(`${provider.kind}:${m.id}`),
+          isFavorite: favoriteStateSet.has(
+            refKey({ agentKind: provider.kind, modelId: m.id, runtimeVariant }),
+          ),
         });
       }
     }

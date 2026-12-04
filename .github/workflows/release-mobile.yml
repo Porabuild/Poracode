@@ -36,7 +36,10 @@ concurrency:
 jobs:
   native_preflight:
     name: Required native CI
+    needs: setup
     uses: ./.github/workflows/native-ci.yml
+    with:
+      qualification: ${{ needs.setup.outputs.target }}
     # A called workflow cannot be granted more than its caller holds; native-ci
     # reaches _server-artifact.yml, which requests `actions: read`.
     permissions:
@@ -48,16 +51,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      target: ${{ steps.release.outputs.target }}
       android: ${{ steps.release.outputs.android }}
       ios: ${{ steps.release.outputs.ios }}
       version: ${{ steps.release.outputs.version }}
       build_number: ${{ steps.release.outputs.build_number }}
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26.13.0"
 
@@ -70,10 +74,6 @@ jobs:
             android="${{ inputs.android }}"
             ios="${{ inputs.ios }}"
             version="$(node -p "require('./package.json').version")"
-            if test "$android" != "true" && test "$ios" != "true"; then
-              echo "Select at least one native release target." >&2
-              exit 1
-            fi
           else
             android=true
             ios=true
@@ -91,6 +91,13 @@ jobs:
             exit 1
           fi
 
+          case "$android/$ios" in
+            true/true) target=mobile ;;
+            true/false) target=android ;;
+            false/true) target=ios ;;
+            *) echo "Select at least one native release target." >&2; exit 1 ;;
+          esac
+          echo "target=$target" >> "$GITHUB_OUTPUT"
           echo "android=$android" >> "$GITHUB_OUTPUT"
           echo "ios=$ios" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -108,19 +115,21 @@ jobs:
       PORACODE_MOBILE_VERSION_NAME: ${{ needs.setup.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.13.0"
 
       - name: Setup Java
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           # Action default (`tools platform-tools`) no longer installs: the
           # legacy `tools` package was removed from the SDK repository, so
@@ -130,7 +139,7 @@ jobs:
           packages: ""
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
       - name: Install Android 17 SDK
         run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
@@ -234,7 +243,7 @@ jobs:
           sha256sum "${bundles[0]}" > "${bundles[0]}.sha256"
 
       - name: Upload Android release evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: poracode-android-${{ needs.setup.outputs.version }}-${{ needs.setup.outputs.build_number }}
           path: |
@@ -261,7 +270,7 @@ jobs:
 
       - name: Publish to Google Play
         if: ${{ steps.play.outputs.configured == 'true' }}
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.poracode.mobile
@@ -284,20 +293,16 @@ jobs:
     timeout-minutes: 60
     environment: mobile-ios
     env:
-      IOS_DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=latest
       PORACODE_MOBILE_BUILD_NUMBER: ${{ needs.setup.outputs.build_number }}
       PORACODE_MOBILE_VERSION_NAME: ${{ needs.setup.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "26.13.0"
-
-      - name: Setup Bun
-        uses: ./.github/actions/setup-bun
 
       - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -319,18 +324,6 @@ jobs:
               | awk '/^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET = / { print $3; exit }')"
             awk -v version="$deployment_target" 'BEGIN { exit !(version + 0 >= 17) }'
           done
-
-      - name: Run iOS AppTests
-        working-directory: ios/App
-        run: |
-          xcodebuild test -quiet \
-            -project App.xcodeproj \
-            -scheme App \
-            -only-testing:AppTests \
-            -destination "$IOS_DESTINATION" \
-            -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
-            -resultBundlePath "$RUNNER_TEMP/AppTests.xcresult" \
-            -parallel-testing-enabled NO
 
       - name: Validate iOS signing configuration
         shell: bash
@@ -435,7 +428,7 @@ jobs:
         run: node scripts/ios-testflight-asc.mjs
 
       - name: Upload iOS release evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: poracode-ios-${{ needs.setup.outputs.version }}-${{ needs.setup.outputs.build_number }}
           path: |
@@ -446,15 +439,6 @@ jobs:
             ${{ runner.temp }}/export/Packaging.log
           if-no-files-found: warn
           retention-days: 30
-
-      - name: Upload iOS test evidence
-        if: ${{ always() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: poracode-ios-tests-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/AppTests.xcresult
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: Remove App Store Connect key
         if: ${{ always() }}

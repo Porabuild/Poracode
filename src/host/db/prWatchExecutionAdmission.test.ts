@@ -178,17 +178,17 @@ describe.skipIf(!sqliteAvailable)("prWatchExecutionAdmission (real sqlite)", () 
       ["watch enabled off", (entry: PrWatch) => ({ ...entry, watchEnabled: false })],
       ["auto merge on", (entry: PrWatch) => ({ ...entry, autoMerge: true })],
       ["agent kind", (entry: PrWatch) => ({ ...entry, agentKind: "vendor:other" })],
+      ["model", (entry: PrWatch) => ({ ...entry, config: { ...controls, model: "other" } }), true],
       [
-        "model",
-        (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, model: "other" } }),
-        true,
+        "runtimeVariant",
+        (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, runtimeVariant: "sdk" } }),
       ],
       [
         "effort value",
-        (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, effort: "high" } }),
+        (entry: PrWatch) => ({ ...entry, config: { ...controls, effort: "high" } }),
         true,
       ],
-      ["fast value", (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, fast: true } })],
+      ["fast value", (entry: PrWatch) => ({ ...entry, config: { ...controls, fast: true } })],
       [
         "thinking value",
         (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, thinking: true } }),

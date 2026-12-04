@@ -1,10 +1,9 @@
 import type { ProjectLocation } from "./contracts";
+import { toWslUncPath } from "./wsl";
 
 /**
- * Absolute path of `~/.grok/sessions/<encoded-cwd>/<sessionId>` for a native
- * (Windows/POSIX) project. Returns null for WSL (session files live inside the
- * distro; local `poracode-local://` cannot reach them without a UNC home) or
- * when inputs are incomplete.
+ * Host filesystem path of a Grok session. WSL requires an explicit Grok
+ * home resolved inside the selected distro before forming the UNC path.
  *
  * Grok image_gen writes `images/<n>.ext` under this directory; chat markdown
  * resolves those relative paths through `extraRoots` on the local-image rewriter.
@@ -14,20 +13,53 @@ export function resolveGrokSessionDir(options: {
   sessionId: string;
   /** Native host home directory (bridge `homeDir`). */
   homeDir: string;
-  /** Optional `GROK_HOME` override (native only). */
+  /** Absolute `GROK_HOME` on the execution host. Required for WSL. */
   grokHome?: string;
 }): string | null {
   const sessionId = options.sessionId.trim();
   const homeDir = options.homeDir.trim();
-  if (!sessionId || !homeDir) return null;
-  if (options.projectLocation.kind === "wsl") return null;
+  if (!sessionId || sessionId === "." || sessionId === ".." || /[/\\]/u.test(sessionId))
+    return null;
+  const grokHome = options.grokHome?.trim();
+  if (options.projectLocation.kind === "wsl") {
+    const { distro, linuxPath } = options.projectLocation;
+    if (!grokHome?.startsWith("/") || !linuxPath) return null;
+    return toWslUncPath(
+      distro,
+      joinPath(grokHome, "sessions", encodeURIComponent(linuxPath), sessionId),
+    );
+  }
 
   const cwd = options.projectLocation.path.trim();
   if (!cwd) return null;
 
-  const grokHome = options.grokHome?.trim();
-  const grokRoot = grokHome && grokHome.length > 0 ? grokHome : joinPath(homeDir, ".grok");
+  if (!grokHome && !homeDir) return null;
+  const grokRoot = grokHome || joinPath(homeDir, ".grok");
   return joinPath(grokRoot, "sessions", encodeURIComponent(cwd), sessionId);
+}
+
+/** Resolve a managed Grok home with the namespace supplied by its local owner. */
+export function resolveManagedGrokSessionHome(
+  nativeHome: string,
+  namespace: string | undefined,
+  profileId: string,
+): string | undefined {
+  if (
+    !namespace ||
+    !/^[a-f0-9]{16}$/u.test(namespace) ||
+    !profileId ||
+    profileId === "." ||
+    profileId === ".." ||
+    /[/\\]/u.test(profileId)
+  )
+    return undefined;
+  return joinPath(
+    nativeHome,
+    ".poracode",
+    "grok-profiles",
+    namespace,
+    encodeURIComponent(profileId),
+  );
 }
 
 /** Join path segments, preserving the separator style of the first segment. */

@@ -111,6 +111,21 @@ void test("renderer-fast manifest changes use the Vitest configuration's CI scop
   }
 });
 
+void test("native jobs include the assets, build drivers and harnesses they consume outside their platform trees", () => {
+  for (const [path, lane] of [
+    ["public/notification.mp3", "nativeIos"],
+    ["scripts/native-e2e.mjs", "nativeAndroid"],
+    ["tests/native-e2e/harness/cli.ts", "nativeAndroid"],
+    ["src/renderer/state/remote/runtimeRequests.ts", "nativeShared"],
+    ["scripts/lib/native-helper-prepare.mjs", "gitHelper"],
+    ["src/shared/contracts/mcpApps.ts", "mcpRelay"],
+    ["src/supervisor/wsl/wslDeploy.ts", "gitHelper"],
+    ["src/supervisor/wsl/wslDeploy.ts", "mcpRelay"],
+  ]) {
+    assert.equal(classifyChanges([path])[lane], true, path);
+  }
+});
+
 void test("protocol and native workflow changes run native contract, foundation, and mobile clients", () => {
   assert.deepEqual(classifyChanges(["protocol/remote/v3/generated/schema.json"]), {
     core: true,
@@ -165,7 +180,7 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
-    nativeShared: false,
+    nativeShared: true,
   });
   assert.deepEqual(classifyChanges(["src/main/window.ts"]), {
     core: true,
@@ -237,7 +252,7 @@ void test("Rust helper jobs run only for their own helper or parity surfaces", (
     nativeContract: false,
     nativeAndroid: false,
     nativeIos: false,
-    nativeShared: false,
+    nativeShared: true,
   });
   assert.deepEqual(classifyChanges(["native/mcp-relay/src/main.rs"]), {
     core: true,
@@ -355,8 +370,6 @@ void test("required gates remain present and validate intentionally skipped jobs
   for (const [name, output] of [
     ["typecheck", "core"],
     ["lint", "core"],
-    ["tui", "tui"],
-    ["web_build", "core"],
     ["test_shard", "core"],
     ["test_perf", "test_perf"],
     ["rust_helper", "rust_helper"],
@@ -389,8 +402,8 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
   for (const [job, command] of [
     ["typecheck", "bun run typecheck"],
     ["lint", "bun run lint"],
-    ["web_build", "bun run build:web"],
-    ["web_build", "node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps"],
+    ["typecheck", "bun run build:web"],
+    ["typecheck", "node scripts/build-desktop-artifact.mjs --skip-build --check-runtime-deps"],
     ["test_shard", "bun run test --shard=${{ matrix.shard }}/6"],
     ["test_perf", "bun run test:perf:cli-hook"],
   ]) {
@@ -406,6 +419,30 @@ void test("CI prepares pinned Bun before typechecking, linting and formatting", 
     assert.equal(steps[setup].with?.["registry-cache"], "bun", job);
     assert.ok(install > setup, job);
     assert.ok(check > install, job);
+  }
+
+  const validation = core.jobs.typecheck;
+  assert.equal(validation.name, "Typecheck");
+  assert.equal(
+    validation.if,
+    "${{ needs.changes.outputs.core == 'true' || needs.changes.outputs.tui == 'true' }}",
+  );
+  for (const [scope, commands] of Object.entries({
+    core: [
+      "Generate Codex protocol types",
+      "Typecheck",
+      "Build canonical web client",
+      "Verify finalized web outputs",
+      "Validate packaged runtime dependencies",
+    ],
+    tui: ["Install TUI dependencies", "Typecheck TUI", "Test TUI"],
+  })) {
+    assert.deepEqual(
+      validation.steps
+        .filter((step) => step.if === `\${{ needs.changes.outputs.${scope} == 'true' }}`)
+        .map((step) => step.name),
+      commands,
+    );
   }
 
   // Format uses Bun's built-in formatter directly without restoring packages or installing node_modules.
@@ -674,33 +711,31 @@ void test("pinned Bun enforces semantic lint rules, boundaries and formatting", 
   assert.equal(await readFile(unselected, "utf8"), untouched);
 });
 
-void test("integration heads stay fast while master and release runs retain full proof", async () => {
+void test("the native gate consumes the same qualification decisions as its jobs", async () => {
   const native = parse(
     await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
   );
 
-  assert.equal(native.jobs.changes.outputs.full, "${{ steps.mode.outputs.full }}");
-  const mode = native.jobs.changes.steps.find((step) => step.id === "mode");
-  assert.match(mode.env.FULL_QUALIFICATION, /github\.ref == 'refs\/heads\/master'/u);
-  assert.match(mode.env.FULL_QUALIFICATION, /github\.event_name == 'workflow_dispatch'/u);
-  assert.match(mode.env.FULL_QUALIFICATION, /github\.event_name == 'workflow_call'/u);
-  assert.doesNotMatch(mode.env.FULL_QUALIFICATION, /event_name != 'pull_request'/u);
-  assert.doesNotMatch(mode.env.FULL_QUALIFICATION, /labels/u);
+  assert.equal(native.jobs.changes.outputs.full, "${{ steps.scope.outputs.native_full }}");
+  assert.equal(native.jobs.changes.outputs.ios_ui, "${{ steps.scope.outputs.native_ios_ui }}");
+  assert.equal(native.jobs.ios_ui.if, "${{ needs.changes.outputs.ios_ui == 'true' }}");
 
-  for (const name of [
-    "ios_ui",
-    "android_api34_runtime",
-    "android_api37_runtime",
-    "server_install_qualification",
-  ]) {
+  for (const name of ["android_api34_runtime", "android_api37_runtime"]) {
     assert.match(native.jobs[name].if, /needs\.changes\.outputs\.full == 'true'/u, name);
   }
 
+  assert.equal(
+    native.jobs.server_install_qualification.if,
+    "${{ needs.changes.outputs.server_install == 'true' }}",
+  );
+  assert.equal(native.jobs.ios_swift_contracts.if, native.jobs.ios.if);
   const loadStep = native.jobs.native_e2e_foundation.steps.find(
     (step) => step.name === "Run isolated native load qualifications",
   );
   assert.match(loadStep.if, /needs\.changes\.outputs\.full == 'true'/u);
   const gate = native.jobs.native_gate.steps.at(-1);
+  assert.equal(gate.env.SERVER_INSTALL_REQUIRED, "${{ needs.changes.outputs.server_install }}");
+  assert.equal(gate.env.IOS_UI_REQUIRED, "${{ needs.changes.outputs.ios_ui }}");
   assert.equal(gate.env.FULL_REQUIRED, "${{ needs.changes.outputs.full }}");
   assert.match(gate.run, /FULL_REQUIRED/u);
 });

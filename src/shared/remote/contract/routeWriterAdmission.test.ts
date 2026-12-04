@@ -67,7 +67,9 @@ const DECLARED_WRITER_ROUTES = [
   "thread-command",
   "thread-goal",
   "thread-interrupt",
+  "thread-runtime-command",
   "thread-runtime-gap-acknowledge",
+  "thread-runtime-start",
   "thread-runtime-truncate",
   "thread-send",
   "thread-start-existing",
@@ -101,7 +103,7 @@ const READ_CLASS_POST_ROUTES = [
 describe("route writer-generation admission declarations", () => {
   it("declares the direct writers and reads with new closed schedule variants", () => {
     const declared = REMOTE_HTTP_ROUTES.filter((route) => route.requiresCurrentProtocol);
-    expect(declared).toHaveLength(61);
+    expect(declared).toHaveLength(63);
     expect(declared.map((route) => route.id).sort()).toEqual([...DECLARED_WRITER_ROUTES].sort());
   });
 
@@ -127,11 +129,14 @@ describe("route writer-generation admission declarations", () => {
     }
   });
 
-  it("keeps the generic procedure-call route conditional, not route-declared", () => {
-    const procedureCall = REMOTE_HTTP_ROUTES.find((route) => route.id === "procedure-call");
-    expect(procedureCall?.scopeResolution).toBe("procedure-defined");
-    expect(procedureCall?.requiresCurrentProtocol).toBeUndefined();
-  });
+  it.each(["procedure-call", "thread-runtime-procedure"])(
+    "resolves %s admission by procedure scope",
+    (id) => {
+      const procedureCall = REMOTE_HTTP_ROUTES.find((route) => route.id === id);
+      expect(procedureCall?.scopeResolution).toBe("procedure-defined");
+      expect(procedureCall?.requiresCurrentProtocol).toBeUndefined();
+    },
+  );
 
   it("keeps exactly the 13 read-class POST exemptions bearer-authenticated", () => {
     expect(READ_CLASS_POST_ROUTES).toHaveLength(13);
@@ -175,6 +180,7 @@ describe("route writer-generation admission declarations", () => {
       // Generic dispatch hosting both reads and writes; admission resolves per
       // procedure scope inside the handler, not per route.
       "procedure-call",
+      "thread-runtime-procedure",
     ];
     expect(nonGet).toHaveLength(classified.length);
     for (const route of nonGet) {

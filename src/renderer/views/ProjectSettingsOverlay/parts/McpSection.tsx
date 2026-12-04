@@ -1,6 +1,9 @@
 import { useLingui } from "@lingui/react/macro";
 import type { McpServer, Project } from "@/shared/contracts";
-import { saveProjectMcpServers } from "@/renderer/actions/projectActions";
+import {
+  resolveMcpServerOwnerMove,
+  saveProjectMcpServers,
+} from "@/renderer/actions/projectActions";
 import { McpServersManager } from "@/renderer/components/mcp/McpServersManager";
 import { RemoteMcpServersManager } from "@/renderer/components/mcp/RemoteMcpServersManager";
 import { sharedSettingsServerPersistence } from "@/renderer/components/mcp/mcpServersMutation";
@@ -61,7 +64,8 @@ function LocalProjectMcpServers({ project, projects }: { project: Project; proje
       // move) an awaitable save so a destination refusal can stop before the
       // source copy is deleted.
       loadServers: () => loadAuthoritativeProjectMcpServers(item.id),
-      saveServers: (servers: McpServer[]) => saveProjectMcpServers(item.id, servers),
+      saveServers: (servers: McpServer[], previous: McpServer[]) =>
+        saveProjectMcpServers(item.id, servers, previous),
     }));
 
   return (
@@ -82,10 +86,11 @@ function LocalProjectMcpServers({ project, projects }: { project: Project; proje
           projectName: project.name,
           ...(project.icon ? { projectIcon: project.icon } : {}),
           loadServers: () => loadAuthoritativeProjectMcpServers(project.id),
-          saveServers: (servers) => saveProjectMcpServers(project.id, servers),
+          saveServers: (servers, previous) => saveProjectMcpServers(project.id, servers, previous),
         },
       }}
       importProjects={importProjects}
+      resolveOwnerMove={resolveMcpServerOwnerMove}
       defaultScope="workspace"
     />
   );

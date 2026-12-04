@@ -8,7 +8,7 @@ import {
   threadConfigSchema,
   retainThreadToolOverrides,
 } from "./config";
-import { threadCrewBinding } from "../crew";
+import { CREW_BINDING_VERSION, threadCrewBinding } from "../crew";
 import type { SelectionBinding } from "../selectionBinding.schemas";
 
 const stamp: SelectionBinding = {
@@ -108,7 +108,7 @@ describe("thread crew binding", () => {
   });
 
   it("preserves future crew bindings opaquely and keeps strict parsing for v1", () => {
-    const future = { version: 2, futureField: { retained: true } };
+    const future = { version: CREW_BINDING_VERSION + 1, futureField: { retained: true } };
     expect(threadConfigSchema.parse({ model: "fixture", crew: future }).crew).toEqual(future);
     expect(threadCrewBinding({ crew: future })).toBeUndefined();
     expect(threadConfigSchema.strict().parse({ model: "fixture", crew })).toEqual({

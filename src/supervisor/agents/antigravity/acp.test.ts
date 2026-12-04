@@ -4,10 +4,14 @@ import type { AgentStatus } from "@/shared/contracts";
 import { agentStatusForPresentation } from "@/shared/agentSelection";
 import { defaultAntigravityCapabilities } from "./detection";
 import {
+  ANTIGRAVITY_ACP_PROMPT_STEERING,
+  antigravityProviderMetadataFromProbe,
   applyAntigravityAcpStatus,
+  createAntigravityCliAcpInstance,
   isAntigravityDroppedSessionError,
   preferDefaultAntigravityAcpAuthMethod,
 } from "./acp";
+import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND } from "./acpGoals";
 
 function cliStatus(installed: boolean): AgentStatus {
   return {
@@ -57,6 +61,34 @@ function acpStatus(installed: boolean): AgentStatus {
     },
   };
 }
+
+describe("built-in agy ACP runtime", () => {
+  it("keeps chat data out of the interactive CLI profile and declares plain-prompt steering", () => {
+    const instance = createAntigravityCliAcpInstance();
+    expect(instance.config).toMatchObject({
+      binary: "agy",
+      args: ["acp", "--app-data-dir", "antigravity-acp"],
+      env: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
+    });
+    expect(ANTIGRAVITY_ACP_PROMPT_STEERING.requestMeta).toEqual({});
+    expect(
+      ANTIGRAVITY_ACP_PROMPT_STEERING.isSupported({
+        agentInfo: { name: "Antigravity ACP Server", version: "1.5.18" },
+      } as never),
+    ).toBe(true);
+  });
+});
+
+describe("antigravityProviderMetadataFromProbe", () => {
+  it("translates the official ACP tier metadata into plan metadata", () => {
+    expect(
+      antigravityProviderMetadataFromProbe({
+        acpMeta: { antigravity: { tier: { name: "Google AI Pro" } } },
+      } as never),
+    ).toEqual({ plan: "Google AI Pro" });
+    expect(antigravityProviderMetadataFromProbe({ acpMeta: {} } as never)).toBeUndefined();
+  });
+});
 
 describe("preferDefaultAntigravityAcpAuthMethod", () => {
   it("puts personal Google OAuth first when Chat advertises several methods", () => {
@@ -175,12 +207,61 @@ describe("Antigravity runtime detection", () => {
       expect(guiCapabilities?.defaultApprovalPolicy).toBe("never");
       expect(guiCapabilities?.bypassPermissions).toEqual({ approvalPolicy: "never" });
     }
+    for (const fullCapabilities of [
+      status.runtimeVariants?.acp?.capabilities,
+      agentStatusForPresentation(status, "gui").capabilities,
+    ]) {
+      expect(fullCapabilities?.threadTitleCommands).toEqual([
+        ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND,
+      ]);
+    }
 
     // The terminal surface keeps the CLI's own vocabulary.
     expect(agentStatusForPresentation(status, "terminal").capabilities).toMatchObject({
       defaultApprovalPolicy: "yolo",
       bypassPermissions: { approvalPolicy: "yolo" },
     });
+  });
+
+  it("appends synthetic Bypass Permissions and defaults to it when agy acp advertises only supervised/auto modes", () => {
+    const chat = acpStatus(true);
+    const status = applyAntigravityAcpStatus(cliStatus(true), {
+      ...chat,
+      capabilities: {
+        ...chat.capabilities,
+        // Built-in `agy acp` advertises default / accept-edits / auto (plus plan),
+        // without a native yolo/never mode.
+        approvalPolicies: [
+          { id: "default", label: "Default" },
+          { id: "accept-edits", label: "Accept edits" },
+          { id: "auto", label: "Auto" },
+        ],
+        threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],
+      },
+    });
+
+    for (const guiCapabilities of [
+      status.capabilities.presentationCapabilities?.gui,
+      status.runtimeVariants?.acp?.capabilities,
+      agentStatusForPresentation(status, "gui").capabilities,
+    ]) {
+      expect(guiCapabilities?.approvalPolicies).toEqual([
+        { id: "default", label: "Default" },
+        { id: "accept-edits", label: "Accept edits" },
+        { id: "auto", label: "Auto" },
+        { id: "never", label: "Bypass Permissions" },
+      ]);
+      expect(guiCapabilities?.defaultApprovalPolicy).toBe("never");
+      expect(guiCapabilities?.bypassPermissions).toEqual({ approvalPolicy: "never" });
+    }
+    for (const fullCapabilities of [
+      status.runtimeVariants?.acp?.capabilities,
+      agentStatusForPresentation(status, "gui").capabilities,
+    ]) {
+      expect(fullCapabilities?.threadTitleCommands).toEqual([
+        ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND,
+      ]);
+    }
   });
 
   it("inherits the root permission defaults while Chat advertises no modes of its own", () => {

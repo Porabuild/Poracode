@@ -3,6 +3,7 @@ import type {
   PendingSteerState,
   PromptSegment,
   SetPendingSteerPayload,
+  ThreadConfig,
   ThreadStatus,
 } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
@@ -117,8 +118,19 @@ export interface SteerCoordinatorContext {
   /** Portable-skills fallback for a steer turn (see managerOptions). */
   resolveSkillTurnInjection(
     session: SessionRuntime,
-    segments: readonly PromptSegment[] | undefined,
+    segments: PromptSegment[] | undefined,
   ): Promise<string | undefined>;
+  /** Restart a session so a process-fixed launch posture can take effect. */
+  restartStructuredTurn?(
+    session: SessionRuntime,
+    turn: QueuedStructuredTurn,
+  ): Promise<void | StructuredTurnResult>;
+  /**
+   * Whether this config needs a fresh provider process. When true a native
+   * steer is unavailable (the running process cannot adopt the posture); the
+   * submission routes through the normal restart path with the same config.
+   */
+  requiresConfigRestart?(session: SessionRuntime, config: ThreadConfig): boolean;
 }
 
 /**
@@ -134,6 +146,15 @@ export class SteerCoordinator {
   >();
 
   constructor(private readonly ctx: SteerCoordinatorContext) {}
+
+  /**
+   * Whether this submission needs a fresh provider process. Providers that
+   * don't declare the hook keep native steering and the live-update path.
+   */
+  private requiresConfigRestart(session: SessionRuntime, config: ThreadConfig): boolean {
+    if (!session.structuredSession?.requiresRestartForConfig) return false;
+    return this.ctx.requiresConfigRestart?.(session, config) ?? false;
+  }
 
   /** Resolve a fallback steer once its provider emits the canonical start edge. */
   noteSteerTurnStarted(session: SessionRuntime): void {
@@ -334,6 +355,32 @@ export class SteerCoordinator {
       ...(slot.turnContext ? { turnContext: slot.turnContext } : {}),
     };
     try {
+      // A process-fixed posture cannot ride the live turn: restart on the same
+      // config instead. The restart promise is the provider's admission
+      // boundary, so this row settles on it rather than waiting for a
+      // canonical start that will arrive on a *different* instance (an
+      // instance-keyed waiter would strand the FIFO row). Failure retains the
+      // row through the admission rejection.
+      if (this.requiresConfigRestart(session, slot.config)) {
+        const restart = this.ctx.restartStructuredTurn?.(session, turn);
+        if (!restart) {
+          const error = msg("supervisor.steer.notAdmitted");
+          admission?.reject(error);
+          if (!admission) throw new Error(error);
+          return admission.promise;
+        }
+        void restart.then(
+          () => admission?.resolve(),
+          (error) => {
+            admission?.reject(error);
+          },
+        );
+        if (!admission) {
+          void restart.catch(() => undefined);
+          return undefined;
+        }
+        return admission.promise;
+      }
       // Install the canonical-start waiter before invoking the provider. A
       // structured adapter may report turn.started synchronously from its
       // startTurn call, and that edge must not be missed.
@@ -427,7 +474,11 @@ export class SteerCoordinator {
     // the supervisor is still reconnecting. Native steering is valid only for
     // an authoritatively live turn; idle/needs-reply/error must drain as a
     // normal turn instead.
-    if (session.status === "working" && session.structuredSession.steerTurn) {
+    if (
+      session.status === "working" &&
+      session.structuredSession.steerTurn &&
+      !this.requiresConfigRestart(session, payload.config)
+    ) {
       const admission = options?.awaitReplacement ? createPendingSteerAdmission() : undefined;
       if (!admission) {
         // Ordinary composer steering still needs to retain the caller's

@@ -96,6 +96,10 @@ export interface ClientVersions {
 export interface HostPort {
   http: HttpClient;
   credentials: CredentialStore;
+  /** Environment of the owning host, when exposed for provider API-key aliases. */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** Native home directory of the owning host. */
+  homeDirectory?(): string;
   /** Epoch milliseconds; injected so countdowns and snapshots are deterministic. */
   now(): number;
   clientVersions?: ClientVersions;

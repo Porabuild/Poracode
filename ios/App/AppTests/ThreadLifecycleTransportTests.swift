@@ -4,6 +4,66 @@ import XCTest
 
 @MainActor
 final class ThreadLifecycleTransportTests: XCTestCase {
+  func testExplicitGrokRuntimeUsesVersionedStartAndCommandWithoutChangingV15() async throws {
+    let http = RecordingThreadLifecycleHTTP()
+    await http.advertiseRuntimeSelection()
+    let api = GeneratedThreadLifecycleRemoteAPI(http: http)
+    XCTAssertEqual(ProtocolConstants.remoteProtocolVersion, 15)
+    for (variant, mode) in [("cli", ThreadPresentationMode.terminal), ("acp", .gui), ("sdk", .gui)] {
+      var resume = ThreadLifecycleTestValues.startExisting()
+      resume.agentKind = "grok:work"
+      resume.config.runtimeVariant = variant == "sdk" ? nil : variant
+      if variant == "sdk" {
+        resume.sessionReference = .init(providerSessionID: "sdk:existing-v15-ref", discoveredAt: "2026-01-01T00:00:00Z")
+      }
+      resume.presentationMode = mode
+      _ = try await api.remoteStartExistingThread(resume, commandID: "resume-\(variant)")
+      var handoff = ThreadLifecycleTestValues.relaunch()
+      handoff.agentKind = resume.agentKind
+      handoff.config = resume.config
+      handoff.config.runtimeVariant = variant
+      handoff.presentationMode = mode
+      try await api.remoteRunThreadCommand(threadID: "thread-1", command: .start(handoff),
+        commandID: "handoff-\(variant)")
+    }
+    let requests = await http.requests()
+    XCTAssertEqual(requests.map(\.path), Array(repeating: [
+      "/api/v1/thread-runtime/start", "/api/v1/thread-runtime/thread-1/command",
+    ], count: 3).flatMap { $0 })
+    let configs = try requests.map { request in
+      let body = try JSONSerialization.jsonObject(with: request.body) as? [String: Any]
+      XCTAssertEqual(body?["agentKind"] as? String, "grok:work")
+      return (body?["config"] as? [String: Any])?["runtimeVariant"] as? String
+    }
+    XCTAssertEqual(configs, ["cli", "cli", "acp", "acp", "sdk", "sdk"])
+  }
+
+  func testUnsupportedRuntimeSelectionNeverPostsToLegacyStart() async throws {
+    let http = RecordingThreadLifecycleHTTP()
+    let api = GeneratedThreadLifecycleRemoteAPI(http: http)
+    var request = ThreadLifecycleTestValues.startExisting()
+    request.config.runtimeVariant = "sdk"
+    do {
+      _ = try await api.remoteStartExistingThread(request, commandID: "unsupported")
+      XCTFail("Expected missing runtime capability to refuse")
+    } catch let error as ThreadLifecycleTransportError {
+      XCTAssertEqual(error, .http(statusCode: 409, code: threadRuntimeSelectionUnsupportedCode))
+    }
+    let refused = await http.requests()
+    XCTAssertTrue(refused.isEmpty)
+
+    await http.advertiseRuntimeSelection()
+    await http.setOutcome(.rawError(.http(statusCode: 404, code: "not_found")))
+    do {
+      _ = try await api.remoteStartExistingThread(request, commandID: "unknown-route")
+      XCTFail("Expected unknown route to refuse")
+    } catch let error as ThreadLifecycleTransportError {
+      XCTAssertEqual(error, .http(statusCode: 404, code: threadRuntimeSelectionUnsupportedCode))
+    }
+    let attempted = await http.requests()
+    XCTAssertEqual(attempted.map(\.path), ["/api/v1/thread-runtime/start"])
+  }
+
   func testProductionTransportDispatchesEveryVariantExactlyOnce() async throws {
     let http = RecordingThreadLifecycleHTTP()
     let api = GeneratedThreadLifecycleRemoteAPI(http: http)
@@ -41,9 +101,10 @@ final class ThreadLifecycleTransportTests: XCTestCase {
     XCTAssertEqual(requests[0].path, "/api/threads/start")
     XCTAssertEqual(requests[0].timeout, 600)
     XCTAssertEqual(requests[2].timeout, 600)
-    for (index, request) in requests.enumerated() where index != 0 && index != 2 {
-      XCTAssertNil(request.timeout)
-    }
+    XCTAssertEqual(
+      requests.dropFirst(3).map(\.timeout),
+      [nil, nil, nil, nil, nil, nil, nil, 300, 300, nil, 300]
+    )
     XCTAssertEqual(
       requests[0].headers[ProtocolConstants.commandIdHeader],
       "start-existing-1"

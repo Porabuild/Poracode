@@ -17,6 +17,7 @@ export interface ProviderModelSelection {
   agentKind: string;
   model: string;
   presentationMode?: ThreadPresentationMode;
+  runtimeVariant?: string;
   selectionIntent?: ProviderModelSelectionIntent;
 }
 
@@ -82,6 +83,8 @@ export interface ProviderModelRow {
   providerIcon?: string;
   providerLabel: string;
   presentationMode?: ThreadPresentationMode;
+  runtimeVariant?: string;
+  runtimeLabel?: string;
   modelId: string;
   label: string;
   /** Exact-choice detail, including effort when the option itself encodes it. */

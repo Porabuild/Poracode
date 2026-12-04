@@ -13,8 +13,13 @@ import { createDevinProfileAdapter } from "./devin/profiles";
  * `buildAgentRegistry` — each `acp-generic` instance becomes a discrete
  * adapter via `createAcpGenericAdapter`.
  */
-import type { AgentInstanceConfig } from "@/shared/contracts";
-import { ANTIGRAVITY_ACP_REGISTRY_ID } from "@/shared/agents/antigravity";
+import type { AgentInstanceConfig, StartThreadPayload } from "@/shared/contracts";
+import { normalizeAgentProfileInstance } from "@/shared/contracts/agentProfiles";
+import {
+  assertProviderRuntimeSelection,
+  normalizeProviderRuntimeSelection,
+} from "@/shared/providerRuntimeSelection";
+import { isRetiredAcpRegistryAgent } from "./acpRegistryRetired";
 import { createAcpGenericAdapter } from "./acp-generic";
 import { createAntigravityAdapter } from "./antigravity";
 import type { AgentAdapter } from "./base";
@@ -22,12 +27,11 @@ import { createClaudeAdapter, createClaudeProfileAdapter } from "./claude";
 import { createCommandCodeAdapter } from "./commandcode";
 import { createCopilotAdapter } from "./copilot";
 import { createCodexAdapter, createCodexProfileAdapter } from "./codex";
-import { createCursorAdapter, createCursorProfileAdapter } from "./cursor";
 import { createDeepSeekAdapter } from "./deepseek";
 import { createFactoryAdapter, createFactoryAcpRegistryAdapter } from "./factory";
 import { createFxAdapter } from "./fx";
 import { createGeminiAdapter, createGeminiProfileAdapter } from "./gemini";
-import { createGrokAdapter } from "./grok";
+import { createGrokAdapter, createGrokProfileAdapter } from "./grok";
 import { createKimiAdapter } from "./kimi";
 import { createMuseAdapter } from "./muse";
 import { createOpenCodeAdapter, createOpenCodeProfileAdapter } from "./opencode";
@@ -37,6 +41,13 @@ import { createQwenAdapter } from "./qwen";
 
 export function createAgentRegistry(): AgentAdapter[] {
   return buildAgentRegistry([]);
+}
+
+/** Legacy start compatibility is independent of the public adapter registry. */
+export function normalizeAgentRuntimeStart<T extends StartThreadPayload>(input: T): T {
+  const selection = normalizeProviderRuntimeSelection(input);
+  assertProviderRuntimeSelection(selection);
+  return selection;
 }
 
 /**
@@ -75,12 +86,6 @@ function instanceInputKey(instance: AgentInstanceConfig | undefined): string {
 export function buildAgentRegistryEntries(
   userInstances: AgentInstanceConfig[],
 ): AgentRegistryEntry[] {
-  const antigravityAcpInstance = userInstances.find(
-    (instance) =>
-      instance.id === ANTIGRAVITY_ACP_REGISTRY_ID &&
-      instance.driver === "acp-generic" &&
-      instance.enabled !== false,
-  );
   const builtIn = (adapter: AgentAdapter): AgentRegistryEntry => ({ adapter, inputKey: "" });
   const builtIns: AgentRegistryEntry[] = [
     builtIn(createClaudeAdapter()),
@@ -92,12 +97,8 @@ export function buildAgentRegistryEntries(
     builtIn(createGrokAdapter()),
     builtIn(createKimiAdapter()),
     builtIn(createMuseAdapter()),
-    {
-      adapter: createAntigravityAdapter(antigravityAcpInstance),
-      inputKey: instanceInputKey(antigravityAcpInstance),
-    },
+    builtIn(createAntigravityAdapter()),
     builtIn(createCommandCodeAdapter()),
-    builtIn(createCursorAdapter()),
     builtIn(createOpenCodeAdapter()),
     builtIn(createPiAdapter()),
     builtIn(createFactoryAdapter()),
@@ -119,6 +120,9 @@ export function buildAgentRegistryEntries(
       (inst) =>
         inst.enabled !== false &&
         inst.driver === "acp-generic" &&
+        // Retired registry artifacts never come back as generic providers even
+        // if a stale instance survives migration or arrives through sync.
+        !isRetiredAcpRegistryAgent(inst.id) &&
         !firstClassRegistryIds.has(inst.id),
     )
     .map((inst): AgentRegistryEntry => ({
@@ -135,11 +139,12 @@ export function buildAgentRegistryEntries(
     claude: createClaudeProfileAdapter,
     codex: createCodexProfileAdapter,
     opencode: createOpenCodeProfileAdapter,
-    cursor: createCursorProfileAdapter,
+    grok: createGrokProfileAdapter,
     devin: createDevinProfileAdapter,
     gemini: createGeminiProfileAdapter,
   };
   const profileAdapters = userInstances
+    .map(normalizeAgentProfileInstance)
     .filter((inst) => inst.enabled !== false && profileAdapterFactories[inst.driver] !== undefined)
     .flatMap((inst): AgentRegistryEntry[] => {
       try {
@@ -151,12 +156,8 @@ export function buildAgentRegistryEntries(
             return dependency;
           },
         });
-        return [
-          {
-            adapter,
-            inputKey: JSON.stringify([inst, [...dependencies]]),
-          },
-        ];
+        const inputKey = JSON.stringify([inst, [...dependencies]]);
+        return [{ adapter, inputKey }];
       } catch (error) {
         // A profile missing its credential or config is skipped, not fatal:
         // one broken profile must not take the whole registry down.

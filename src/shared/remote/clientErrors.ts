@@ -32,6 +32,8 @@ export type RemoteRequestPhase = "presend" | "dispatched";
 export const REMOTE_REQUEST_CANCELLED_STATUS = 499;
 
 export interface RemoteClientErrorOptions extends ErrorOptions {
+  /** Host delay for a read or admission retry. */
+  readonly retryAfterMs?: number;
   /** See {@link RemoteRequestPhase}. */
   readonly requestPhase?: RemoteRequestPhase;
   /**
@@ -54,6 +56,7 @@ export interface RemoteClientErrorOptions extends ErrorOptions {
 }
 
 export class RemoteClientError extends Error {
+  readonly retryAfterMs: number | undefined;
   readonly requestPhase: RemoteRequestPhase | undefined;
   readonly requestMayHaveCommitted: boolean | undefined;
   readonly responseEvidence: Readonly<Record<string, string>> | undefined;
@@ -66,6 +69,7 @@ export class RemoteClientError extends Error {
   ) {
     super(message, options);
     this.name = "RemoteClientError";
+    this.retryAfterMs = options?.retryAfterMs;
     this.requestPhase = options?.requestPhase;
     this.requestMayHaveCommitted = options?.requestMayHaveCommitted;
     this.responseEvidence = options?.responseEvidence;
@@ -74,6 +78,26 @@ export class RemoteClientError extends Error {
 
 export function isUnauthorizedRemoteError(error: unknown): error is RemoteClientError {
   return error instanceof RemoteClientError && (error.status === 401 || error.status === 403);
+}
+
+/**
+ * OAuth grant rejections a token endpoint returns for an unknown, expired, or
+ * revoked grant. Only these prove a refresh grant is dead; a proxy, origin or
+ * scope 401/403, a timeout or a 5xx never does.
+ */
+export const DEFINITIVE_GRANT_REJECTION_CODES: ReadonlySet<string> = new Set([
+  "invalid_grant",
+  "invalid_refresh_token",
+  "refresh_token_reused",
+]);
+
+/** The token endpoint definitely refused this refresh grant (re-pair needed). */
+export function isRefusedRefreshGrantError(error: unknown): error is RemoteClientError {
+  return (
+    error instanceof RemoteClientError &&
+    (error.status === 400 || error.status === 401) &&
+    DEFINITIVE_GRANT_REJECTION_CODES.has(error.code)
+  );
 }
 
 /** The host has no thread with the requested id (`404 thread_not_found`). */
@@ -85,7 +109,8 @@ export function isRemoteThreadNotFoundError(error: unknown): error is RemoteClie
 
 export function isRemoteTransportFailure(error: unknown): boolean {
   if (error instanceof RemoteClientError) {
-    if (error.code === "cancelled") return false;
+    if (["cancelled", "too-large", "response_too_large", "protocol"].includes(error.code))
+      return false;
     if (error.status === 0 || error.status === 502 || error.status === 504) return true;
   }
   if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) return true;

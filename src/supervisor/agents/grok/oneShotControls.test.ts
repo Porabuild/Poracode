@@ -3,17 +3,24 @@ import type { ModelSelection } from "@/shared/selectionBinding.schemas.ts";
 import { createGrokAdapter } from "./index";
 import { grokDefaultCapabilities } from "./detection";
 
-const detect = vi.hoisted(() =>
-  vi.fn<() => Promise<{ capabilities: typeof grokDefaultCapabilities }>>(),
-);
+const detect = vi.hoisted(() => vi.fn<typeof import("../base").detectAgentInstall>());
 vi.mock("../base", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../base")>()),
   detectAgentInstall: detect,
 }));
 
+vi.mock("../cursor/sdkDetection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cursor/sdkDetection")>()),
+  probeGrokSdkRuntime: async () => ({ installed: false, authState: "missing", models: [] }),
+}));
+
 describe("Grok utility controls", () => {
   it("reuses advertised Fast siblings and preserves explicit Fast off", async () => {
     detect.mockResolvedValue({
+      kind: "grok",
+      label: "Grok Build",
+      installed: true,
+      authState: "authenticated",
       capabilities: { ...grokDefaultCapabilities, fastModels: ["grok-4.7"] },
     });
     const adapter = createGrokAdapter();

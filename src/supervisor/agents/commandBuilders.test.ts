@@ -23,7 +23,9 @@ vi.mock("./codex/plugin/install", async (importOriginal) => {
 
 // These are argv-shaping fixtures with synthetic Windows/WSL locations, not
 // live Codex installations. Native config discovery has separate coverage.
-vi.mock("./codex/nativeMcp", () => ({ readCodexNativeMcpNames: async () => [] }));
+vi.mock("./codex/nativeMcp", () => ({
+  readCodexNativeMcpNames: async () => [],
+}));
 
 // Skip slow PATH / WSL probes. These tests only exercise argv-shaping logic;
 // resolving the binary against the host or distro PATH is irrelevant and
@@ -66,7 +68,6 @@ import { createCopilotAdapter } from "./copilot";
 import { buildCodexAppServerCommand, createCodexAdapter } from "./codex";
 import { primeCodexAgentsConfigSupport } from "./codex/agentsConfigSupport";
 import { buildCodexArgvFor, primeCodexGoalsSupport } from "./codex/argv";
-import { createCursorAdapter } from "./cursor";
 import { createGrokAdapter } from "./grok";
 
 /**
@@ -107,7 +108,10 @@ function decodePowerShellEncodedCommand(encoded: string): string {
 }
 
 /** Read the logical argv from the shell wrapper emitted by the launch builder. */
-function parseWindowsSpec(spec: CommandSpec): { cmd: string; cmdArgs: string[] } {
+function parseWindowsSpec(spec: CommandSpec): {
+  cmd: string;
+  cmdArgs: string[];
+} {
   const [first, second, third, payload, ...tail] = spec.args;
   if (first === "/d" && second === "/s" && third === "/c" && payload && tail.length) {
     return { cmd: payload, cmdArgs: tail };
@@ -143,7 +147,10 @@ function parseWindowsSpec(spec: CommandSpec): { cmd: string; cmdArgs: string[] }
   if (!tokens.length || tokens.join(", ") !== array) {
     throw new Error("Expected splatted arguments in the PowerShell launch command");
   }
-  return { cmd, cmdArgs: tokens.map((token) => token.slice(1, -1).replaceAll("''", "'")) };
+  return {
+    cmd,
+    cmdArgs: tokens.map((token) => token.slice(1, -1).replaceAll("''", "'")),
+  };
 }
 
 function expectOption(args: string[], flag: string, value: string): void {
@@ -180,7 +187,10 @@ function clearBrowserMcpEnv(): void {
 describe("agent command builders", () => {
   beforeEach(() => {
     clearBrowserMcpEnv();
-    primeWslLaunchEnvironment("Ubuntu", { shellPath: "/bin/bash", home: "/home/demo" });
+    primeWslLaunchEnvironment("Ubuntu", {
+      shellPath: "/bin/bash",
+      home: "/home/demo",
+    });
   });
   it.skipIf(process.platform !== "win32")("builds a Windows Codex launch command", async () => {
     const spec = await launch(createCodexAdapter(), windowsProject, config, "hello");
@@ -524,7 +534,11 @@ describe("agent command builders", () => {
             id: "vercel",
             name: "Vercel",
             timeoutMs: 30_000,
-            transport: { type: "http", url: "https://mcp.vercel.com", headers: {} },
+            transport: {
+              type: "http",
+              url: "https://mcp.vercel.com",
+              headers: {},
+            },
           },
         ],
       });
@@ -660,6 +674,11 @@ describe("agent command builders", () => {
       command: "grok",
       args: ["--no-auto-update", "-p", "Summarize this diff", "-m", "grok-4.5", "--always-approve"],
       stdin: "",
+      env: {
+        CURSOR_API_KEY: "",
+        GROK_BUILD_API_KEY: "",
+        CURSOR_AUTH_TOKEN: "",
+      },
     });
   });
 
@@ -750,6 +769,11 @@ describe("agent command builders", () => {
         "--always-approve",
       ],
       stdin: "",
+      env: {
+        CURSOR_API_KEY: "",
+        GROK_BUILD_API_KEY: "",
+        CURSOR_AUTH_TOKEN: "",
+      },
     });
   });
 
@@ -870,7 +894,12 @@ describe("agent command builders", () => {
       const spec = await launch(
         createCopilotAdapter(),
         windowsProject,
-        { model: "claude-haiku-4.5", effort: "high", mode: "plan", approvalPolicy: "never" },
+        {
+          model: "claude-haiku-4.5",
+          effort: "high",
+          mode: "plan",
+          approvalPolicy: "never",
+        },
         "hi",
       );
       const { cmd, cmdArgs } = parseWindowsSpec(spec);
@@ -936,96 +965,4 @@ describe("agent command builders", () => {
       expect(cmdArgs).not.toContain("");
     },
   );
-
-  it.skipIf(process.platform !== "win32")("builds a Windows Cursor launch command", async () => {
-    const spec = await launch(createCursorAdapter(), windowsProject, { model: "auto" }, "hello");
-    expect(spec.cwd).toBe("C:\\Users\\demo\\project");
-    const { cmd, cmdArgs } = parseWindowsSpec(spec);
-    expect(cmd).toBe("cursor-agent");
-    expectOption(cmdArgs, "--model", "auto");
-    expect(cmdArgs.at(-1)).toBe("hello");
-  });
-
-  it("builds a Cursor resume command with --resume", async () => {
-    const sessionRef: SessionRef = {
-      providerSessionId: "chat_019d6099-45a3-7962-a595-2d7f59276118",
-      discoveredAt: new Date().toISOString(),
-    };
-    const spec = await resume(
-      createCursorAdapter(),
-      windowsProject,
-      { model: "auto" },
-      "",
-      sessionRef,
-    );
-    const { cmdArgs } = parseWindowsSpec(spec);
-
-    expect(cmdArgs).toContain("--resume=chat_019d6099-45a3-7962-a595-2d7f59276118");
-    expect(cmdArgs).toContain("auto");
-    expect(cmdArgs).not.toContain("");
-  });
-
-  it.skipIf(process.platform !== "win32")(
-    "builds a Cursor launch command with plan mode",
-    async () => {
-      const spec = await launch(
-        createCursorAdapter(),
-        windowsProject,
-        { model: "gpt-5.4-medium", mode: "plan" },
-        "analyze code",
-      );
-      const { cmd, cmdArgs } = parseWindowsSpec(spec);
-      expect(cmd).toBe("cursor-agent");
-      expectOption(cmdArgs, "--model", "gpt-5.4-medium");
-      expectOption(cmdArgs, "--mode", "plan");
-      expect(cmdArgs.at(-1)).toBe("analyze code");
-    },
-  );
-
-  it("builds a Cursor launch command with --yolo for bypass approvals", async () => {
-    const spec = await launch(
-      createCursorAdapter(),
-      windowsProject,
-      { model: "auto", approvalPolicy: "never" },
-      "hello",
-    );
-    const { cmdArgs } = parseWindowsSpec(spec);
-    expect(cmdArgs).toContain("--yolo");
-    expect(cmdArgs).not.toContain("--force");
-    expect(cmdArgs).toContain("auto");
-  });
-
-  it("omits --yolo for default approval policy on Cursor", async () => {
-    const spec = await launch(
-      createCursorAdapter(),
-      windowsProject,
-      { model: "auto", approvalPolicy: "default" },
-      "hello",
-    );
-    const { cmdArgs } = parseWindowsSpec(spec);
-    expectOption(cmdArgs, "--model", "auto");
-    expect(cmdArgs.at(-1)).toBe("hello");
-    expect(cmdArgs).not.toContain("--yolo");
-  });
-
-  it("uses Cursor print mode with --trust for one-shot commands", async () => {
-    const platformArgs = process.platform === "win32" ? ["--disable-auto-update"] : [];
-    expect(await createCursorAdapter().buildOneShotCommand?.("auto")).toEqual({
-      command: "cursor-agent",
-      args: [...platformArgs, "--print", "--force", "--trust", "--output-format", "json"],
-    });
-    expect(await createCursorAdapter().buildOneShotCommand?.("composer-2.5")).toEqual({
-      command: "cursor-agent",
-      args: [
-        ...platformArgs,
-        "--print",
-        "--force",
-        "--trust",
-        "--output-format",
-        "json",
-        "--model",
-        "composer-2.5",
-      ],
-    });
-  });
 });

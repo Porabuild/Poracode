@@ -6,7 +6,10 @@ import {
 import { assertAgentProfileDependencies } from "@/shared/agentProfileDependencies";
 import {
   agentProfileDriver,
+  isAgentProfileCredential,
   isAgentProfileDriver,
+  normalizeAgentProfileEnvironment,
+  normalizeAgentProfileInstance,
   type AgentInstanceConfig,
   type AgentInstanceEnvVar,
 } from "@/shared/contracts";
@@ -35,12 +38,14 @@ export interface RemoteAgentProfilesGatewayDependencies {
 
 /** Mask every sensitive environment value on a profile before crossing the remote wire. */
 export function redactAgentProfile(instance: AgentInstanceConfig): AgentInstanceConfig {
+  instance = normalizeAgentProfileInstance(instance);
   if (!instance.environment) return instance;
-  const credentialEnvVar = agentProfileDriver(instance.driver)?.credentialEnvVar;
   const environment: Record<string, AgentInstanceEnvVar> = {};
   for (const [key, variable] of Object.entries(instance.environment)) {
     const isSensitive =
-      variable.sensitive === true || key === credentialEnvVar || isEncryptedSecret(variable.value);
+      variable.sensitive === true ||
+      isAgentProfileCredential(instance.driver, key) ||
+      isEncryptedSecret(variable.value);
     environment[key] = isSensitive
       ? { value: REDACTED_SECRET_VALUE, sensitive: true }
       : { value: variable.value };
@@ -205,10 +210,17 @@ export function createRemoteAgentProfilesGateway(
       case "set-environment": {
         let updated: AgentInstanceConfig | undefined;
         const result = await dependencies.editSettingsFields(["agentInstances"], (current) => {
-          const existing = requireProfile(current, command.instanceId);
+          const existing = normalizeAgentProfileInstance(
+            requireProfile(current, command.instanceId),
+          );
           const resolved: Record<string, AgentInstanceEnvVar> = {};
-          for (const [rawKey, variable] of Object.entries(command.environment)) {
-            const key = rawKey.trim();
+          const submitted = normalizeAgentProfileEnvironment(
+            existing.driver,
+            Object.fromEntries(
+              Object.entries(command.environment).map(([name, value]) => [name.trim(), value]),
+            ),
+          );
+          for (const [key, variable] of Object.entries(submitted)) {
             if (!key) continue;
             if (isEncryptedSecret(variable.value)) {
               throw badRequest(

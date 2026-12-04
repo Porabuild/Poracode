@@ -611,7 +611,7 @@ describe("sharedSettingsStore hydration authority", () => {
     const { applyDesktopSettings, resetDesktopSettings } =
       await import("../browser/remoteSettingsSync");
     const oldReply = deferred<void>();
-    const initial = pickRemoteSettings(normalizeSharedSettings({ followUpBehavior: "steer" }));
+    const initial = pickRemoteSettings(normalizeSharedSettings({ searchUseIgnoreFiles: false }));
     const oldOwner = settingsOwner(initial, oldReply.promise);
     const newOwner = settingsOwner(initial);
     attachedOwner.client = oldOwner.client;
@@ -629,27 +629,27 @@ describe("sharedSettingsStore hydration authority", () => {
 
     applyDesktopSettings(await oldOwner.client.settings());
     expect(useSharedSettings.getState().sharedSettingsHydrated).toBe(true);
-    expect(useSharedSettings.getState().followUpBehavior).toBe("steer");
+    expect(useSharedSettings.getState().searchUseIgnoreFiles).toBe(false);
     expect(oldOwner.writes).toEqual([]);
 
-    useSharedSettings.getState().setFollowUpBehavior("queue");
+    useSharedSettings.getState().setSearchUseIgnoreFiles(true);
     await waitForPendingSharedSettings();
-    expect((await oldOwner.client.settings()).followUpBehavior).toBe("queue");
+    expect((await oldOwner.client.settings()).searchUseIgnoreFiles).toBe(true);
 
     resetDesktopSettings();
     attachedOwner.client = newOwner.client;
     applyDesktopSettings(await newOwner.client.settings());
     oldReply.resolve();
     await settleRead();
-    expect(useSharedSettings.getState().followUpBehavior).toBe("steer");
+    expect(useSharedSettings.getState().searchUseIgnoreFiles).toBe(false);
 
     // Both owners now have different values. Even after the old reply, this
     // choice still differs from the selected owner's mirror.
-    useSharedSettings.getState().setFollowUpBehavior("queue");
+    useSharedSettings.getState().setSearchUseIgnoreFiles(true);
     await waitForPendingSharedSettings();
     await expect(flushSharedSettings({ requireSuccess: true })).resolves.toBeUndefined();
-    expect((await newOwner.client.settings()).followUpBehavior).toBe("queue");
-    expect(newOwner.writes).toEqual([{ followUpBehavior: "queue" }]);
-    expect(oldOwner.writes).toEqual([{ followUpBehavior: "queue" }]);
+    expect((await newOwner.client.settings()).searchUseIgnoreFiles).toBe(true);
+    expect(newOwner.writes).toEqual([{ searchUseIgnoreFiles: true }]);
+    expect(oldOwner.writes).toEqual([{ searchUseIgnoreFiles: true }]);
   });
 });

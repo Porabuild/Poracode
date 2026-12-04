@@ -1,16 +1,25 @@
 import { RequestError, type SessionNotification } from "@agentclientprotocol/sdk/unstable";
 import type { AgentCapability, AgentInstanceConfig, AgentStatus } from "@/shared/contracts";
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
-import { resolveUnrestrictedPermissionConfig } from "@/shared/agents/unrestrictedPermissions";
+import {
+  isFullBypassApprovalPolicy,
+  resolveUnrestrictedPermissionConfig,
+} from "@/shared/agents/unrestrictedPermissions";
 import { createAcpGenericAdapter } from "../acp-generic";
+import type { AcpProbeResult } from "../acp/probe";
+import type { AcpPromptSteering } from "../acp/promptSteering";
 import type { AgentAdapter } from "../base";
+import { ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV } from "./detection";
 import { buildAntigravityAcpModelCapabilities } from "./models";
 import { createAntigravityAcpExtension } from "./acpExtension";
+import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND, mapAntigravityGoalSlashCommand } from "./acpGoals";
+import { transformAntigravityPlanToolCall } from "./acpPlanSteps";
 import {
   attachAntigravitySubagentBridge,
   transformAntigravitySubagentSessionUpdate,
 } from "./acpSubagents";
 import { transformAntigravityBackgroundToolCall } from "./acpTaskNotifications";
+import { transformAntigravityToolCall } from "./acpToolNormalization";
 import { attachAntigravityTurnHold, parseAntigravityAcpTurnSignal } from "./acpTurnHold";
 
 const ANTIGRAVITY_ACP_PROBE_TIMEOUT_MS = 60_000;
@@ -18,7 +27,8 @@ const ANTIGRAVITY_ACP_PROBE_TIMEOUT_MS = 60_000;
 export const ANTIGRAVITY_DEFAULT_ACP_AUTH_METHOD_ID = "oauth-personal";
 export const ANTIGRAVITY_ACP_SESSION_BEHAVIOR = {
   promptUsageCounterKind: "per-call",
-  promptUsageReportsContext: false,
+  // `agy acp` emits usage_update reporting the true 1 MiB context window.
+  promptUsageReportsContext: true,
   suppressOutputAfterInterrupt: true,
   suppressStderrLogging: true,
 } as const;
@@ -40,8 +50,12 @@ export function preferDefaultAntigravityAcpAuthMethod<T extends { id: string }>(
 export function transformAntigravitySessionUpdate(
   notification: SessionNotification,
 ): SessionNotification {
-  return transformAntigravitySubagentSessionUpdate(
-    transformAntigravityBackgroundToolCall(notification),
+  return transformAntigravityToolCall(
+    transformAntigravityPlanToolCall(
+      transformAntigravitySubagentSessionUpdate(
+        transformAntigravityBackgroundToolCall(notification),
+      ),
+    ),
   );
 }
 
@@ -92,25 +106,79 @@ export function isAntigravityDroppedSessionError(error: unknown): boolean {
   return code === -32002 && /\bsession\b/i.test(text);
 }
 
-export function createAntigravityAcpRuntime(
-  instance: AgentInstanceConfig | undefined,
-): AgentAdapter | undefined {
-  if (!instance) return undefined;
+/**
+ * agy 1.5+ accepts a second plain-text `session/prompt` while a turn runs and
+ * folds it into that turn. No marker is needed; the concurrent prompt itself
+ * is the steering wire shape. The shared runtime retries a rejected steer as
+ * the next ordinary prompt, so older/broken servers degrade to queuing.
+ */
+export const ANTIGRAVITY_ACP_PROMPT_STEERING: AcpPromptSteering = {
+  isSupported: (initialize) => initialize.agentInfo?.name === "Antigravity ACP Server",
+  requestMeta: {},
+};
+
+/** Synthetic in-memory instance for the built-in `agy acp` runtime. */
+export function createAntigravityCliAcpInstance(): AgentInstanceConfig {
+  return {
+    id: "antigravity-cli-acp",
+    driver: "acp-generic",
+    displayName: "Antigravity",
+    config: {
+      binary: "agy",
+      // Keep Chat conversations in the established antigravity-acp data root
+      // instead of polluting the user's interactive agy CLI history. Auth is
+      // still shared through agy's OS credential store.
+      args: ["acp", "--app-data-dir", "antigravity-acp"],
+      cwd: "project",
+      authMode: "none",
+      env: { ...ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV },
+    },
+  };
+}
+
+/** Translate `_meta.antigravity.tier` from the official ACP runtime into account metadata. */
+export function antigravityProviderMetadataFromProbe(
+  result: AcpProbeResult,
+): AgentStatus["providerMetadata"] | undefined {
+  const antigravityMeta = result.acpMeta?.antigravity;
+  if (!antigravityMeta || typeof antigravityMeta !== "object" || Array.isArray(antigravityMeta)) {
+    return undefined;
+  }
+  const tier = (antigravityMeta as Record<string, unknown>).tier;
+  if (!tier || typeof tier !== "object" || Array.isArray(tier)) return undefined;
+  const name = (tier as Record<string, unknown>).name;
+  if (typeof name !== "string" || !name.trim()) return undefined;
+  return { plan: name };
+}
+
+export function createAntigravityAcpRuntime(instance: AgentInstanceConfig): AgentAdapter {
   return createAcpGenericAdapter(instance, {
     kind: "antigravity",
     label: "Antigravity",
     probeTimeoutMs: ANTIGRAVITY_ACP_PROBE_TIMEOUT_MS,
+    // Effort-less models (e.g. Orchestrator) must record `modelEfforts[id] = []`
+    // so they don't inherit the top-level effort ladder in the composer.
+    preserveEmptyModelEfforts: true,
     normalizeProbeResult: (result) => {
       const authMethods = preferDefaultAntigravityAcpAuthMethod(result.authMethods);
-      const withPreferredAuth = authMethods ? { ...result, authMethods } : result;
-      if (!withPreferredAuth.models?.length) return withPreferredAuth;
-      // Native config options own both model IDs and their effort values.
-      if (withPreferredAuth.efforts?.length || withPreferredAuth.modelEfforts) {
-        return withPreferredAuth;
+      const approvalPolicies = withAntigravityAcpBypassPolicy(result.approvalPolicies);
+      const withPreferred = {
+        ...result,
+        ...(authMethods ? { authMethods } : {}),
+        ...(approvalPolicies ? { approvalPolicies } : {}),
+      };
+      if (!withPreferred.models?.length) return withPreferred;
+      // Native config options own both model IDs and their effort values whenever
+      // at least one model advertises native thought-level options.
+      const hasNativeEfforts =
+        Boolean(withPreferred.efforts?.length) ||
+        Object.values(withPreferred.modelEfforts ?? {}).some((efforts) => efforts.length > 0);
+      if (hasNativeEfforts) {
+        return withPreferred;
       }
-      const normalized = buildAntigravityAcpModelCapabilities(withPreferredAuth.models);
+      const normalized = buildAntigravityAcpModelCapabilities(withPreferred.models);
       return {
-        ...withPreferredAuth,
+        ...withPreferred,
         models: normalized.models.map((model) => ({
           id: model.id,
           label: model.label,
@@ -122,12 +190,24 @@ export function createAntigravityAcpRuntime(
         ...(normalized.defaultEffort ? { defaultEffort: normalized.defaultEffort } : {}),
       };
     },
-    // Only modes actually advertised by Google's server belong in the picker.
+    // `acp-generic` falls back to synthetic Supervised / Auto Approve when an
+    // adapter omits bypass, whereas `normalizeProbeResult` appends synthetic
+    // Bypass Permissions (`never`) whenever Google's server omits it.
     synthesizeApprovalPolicies: false,
+    // `agy acp` omits MCP capabilities from initialize even though it
+    // successfully connects to and invokes HTTP MCP servers.
+    assumedMcpCapabilities: { http: true },
+    providerMetadataFromProbe: antigravityProviderMetadataFromProbe,
+    // `agy acp` rejects unauthenticated `session/new`; a successful probe is
+    // positive proof of the shared agy sign-in.
+    sessionProbeProvesAuthentication: true,
+    promptSteering: ANTIGRAVITY_ACP_PROMPT_STEERING,
+    goalCommandMapper: mapAntigravityGoalSlashCommand,
     sessionBehavior: ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
-    // Antigravity multiplexes background-task reports through assistant text
-    // and reports file reads as finished only at end of turn; both parsers
-    // live here so the shared mapper stays provider-agnostic.
+    // Antigravity multiplexes background-task reports through assistant text,
+    // emits hidden `/goal` completion markers, and reports file reads as
+    // finished only at end of turn; all three live here so the shared mapper
+    // stays provider-agnostic.
     textStreamExtension: createAntigravityAcpExtension(),
     sessionUpdateTransform: transformAntigravitySessionUpdate,
     attachSession: (session, input) => {
@@ -155,14 +235,33 @@ function terminalRuntimeCapabilities(capabilities: AgentCapability): AgentCapabi
   };
 }
 
+const ANTIGRAVITY_ACP_BYPASS_POLICY = { id: "never", label: "Bypass Permissions" } as const;
+
 /**
- * Chat's permission modes come from Google's server (`Default` / `Auto Edit` /
- * `YOLO`), and their ids are not the CLI's — ACP's `yolo` maps to `never`,
- * where `agy` names the same posture `yolo`. The root status keeps the CLI's
- * capabilities, and `capabilitiesForPresentation` only overwrites the keys the
- * GUI override actually declares, so without declaring these two the CLI's
- * `yolo` default leaks onto a surface that never advertised it — the composer
- * then renders the raw id and drafts open with no valid selection.
+ * Built-in `agy acp` advertises `default`, `accept-edits`, `auto`, and `plan`,
+ * without a native `yolo`/`never` mode. Append Poracode's synthetic `never`
+ * policy whenever the server advertises modes without a full-bypass option so
+ * the picker exposes Bypass Permissions, new chats default to it instead of
+ * `default`, and unattended runs (Crews, schedules, Home scope) auto-approve
+ * `session/request_permission` through `AcpSessionRequests`.
+ */
+function withAntigravityAcpBypassPolicy(
+  policies: AgentCapability["approvalPolicies"] | undefined,
+): AgentCapability["approvalPolicies"] | undefined {
+  if (!policies || policies.length === 0) return policies;
+  if (policies.some((policy) => isFullBypassApprovalPolicy(policy.id))) return policies;
+  return [...policies, ANTIGRAVITY_ACP_BYPASS_POLICY];
+}
+
+/**
+ * Chat's permission modes come from `agy acp` (`Default` / `Accept edits` /
+ * `Auto`, plus Poracode's synthetic `Bypass Permissions` -> `never`), and
+ * their ids are not the CLI's — ACP uses `never` where `agy` CLI names the
+ * same posture `yolo`. The root status keeps the CLI's capabilities, and
+ * `capabilitiesForPresentation` only overwrites the keys the GUI override
+ * actually declares, so without declaring these two the CLI's `yolo` default
+ * leaks onto a surface that never advertised it — the composer then renders
+ * the raw id and drafts open with no valid selection.
  */
 function acpApprovalDefaults(
   policies: AgentCapability["approvalPolicies"],
@@ -183,9 +282,12 @@ function acpApprovalDefaults(
 function acpRuntimeCapabilities(capabilities: AgentCapability): AgentCapability {
   const { presentationCapabilities: _presentationCapabilities, ...base } =
     capabilitiesForPresentation(capabilities, "gui");
+  const approvalPolicies =
+    withAntigravityAcpBypassPolicy(base.approvalPolicies) ?? base.approvalPolicies;
   return {
     ...base,
-    ...acpApprovalDefaults(base.approvalPolicies),
+    approvalPolicies,
+    ...acpApprovalDefaults(approvalPolicies),
     // Antigravity has one Chat runtime. Keep its picker identity canonical
     // ("Antigravity") instead of exposing the transport detail as a suffix.
     runtimeLabel: "ACP",
@@ -194,6 +296,7 @@ function acpRuntimeCapabilities(capabilities: AgentCapability): AgentCapability 
     liveInputMode: "server",
     presentationMode: "gui",
     presentationModes: ["gui"],
+    threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],
     mcpScope: { ...base.mcpScope, gui: "launch" },
   };
 }
@@ -250,7 +353,7 @@ export function applyAntigravityAcpStatus(
   // Supervisor consumers gate on the root `authState`, and the supervisor's
   // child lane runs through the CLI one-shot — so while the CLI is installed
   // the root state is the CLI's, and an installed-but-not-signed-in chat
-  // artifact cannot demote a signed-in CLI to "missing". Per-surface truth
+  // server cannot demote a signed-in CLI to "missing". Per-surface truth
   // lives in `presentationAuthStates`/`runtimeVariants`; the root login fields
   // below keep preferring the chat runtime.
   const rootAuthState = cliInstalled ? cliStatus.authState : (acpStatus?.authState ?? "missing");

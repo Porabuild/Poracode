@@ -2,6 +2,7 @@ import { existsSync, readFileSync, watch as fsWatch } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { toWslUncPath } from "@/shared/wsl";
+import { DiagnosticError } from "@/shared/diagnostics/sentryPolicy";
 import type {
   AgentProviderMetadata,
   AgentStatus,
@@ -30,6 +31,7 @@ import {
   buildPosixExportPrefix,
   buildWindowsCommandLine,
   getPosixLoginShellArgs,
+  getPosixUserShell,
   getWslCommand,
   quotePosixShellArg,
   quotePowerShellLiteral,
@@ -38,6 +40,8 @@ import { detectPowerShell, type DetectedPowerShell } from "../../shellPreference
 import { mergeSpawnEnv, withBaseSpawnEnv } from "./spawnEnv";
 export { resolveAgentProjectLocation, WSL_HOST_BROWSER_ENV } from "./executionEnvironment";
 import type {
+  AgentAdapter,
+  AgentLaunchCapabilityContext,
   AgentArgvSpec,
   AgentEnvContext,
   AuthProbe,
@@ -47,6 +51,18 @@ import type {
   ResolveExecutablePath,
   StatusProbeResult,
 } from "./types";
+
+/** A provider-authored, user-facing refusal before a session is opened. */
+export class StructuredSessionUnavailableError extends DiagnosticError {
+  constructor(message: string) {
+    super(message, {
+      failureClass: "expected-operational",
+      domain: "structured-runtime",
+      errorClass: "session-unavailable",
+    });
+    this.name = "StructuredSessionUnavailableError";
+  }
+}
 
 export type {
   AcpEmptyResponseErrorResolver,
@@ -355,7 +371,7 @@ function buildPosixCommand(cwd: string, command: string, args: string[]): Comman
     };
   }
 
-  const shell = process.env.SHELL || "/bin/bash";
+  const shell = getPosixUserShell();
   const script = `exec ${[command, ...args].map(quotePosixShellArg).join(" ")}`;
   return {
     command: shell,
@@ -372,7 +388,7 @@ function buildPosixCommand(cwd: string, command: string, args: string[]): Comman
  * Handles:
  * - "windows" → PowerShell or cmd.exe
  * - "wsl" → wsl.exe with Linux shell
- * - "posix" → macOS/Linux with $SHELL or /bin/bash
+ * - "posix" → macOS/Linux with $SHELL or the account shell
  */
 export function buildAgentCommand(
   location: ProjectLocation,
@@ -511,6 +527,18 @@ export function cliSubcommandAuthProbe(args: string[]): AuthProbe {
 }
 
 const PROBE_WSL_LINUX_PATH = "/tmp";
+
+/** Capture the capability view while retaining the adapter's launch methods. */
+export function adapterForLaunch(
+  adapter: AgentAdapter,
+  input: AgentLaunchCapabilityContext,
+): AgentAdapter {
+  const capabilities = adapter.resolveLaunchCapabilities?.(input);
+  if (!capabilities) return adapter;
+  return Object.create(adapter, {
+    capabilities: { value: capabilities, enumerable: true },
+  }) as AgentAdapter;
+}
 
 export function detectProbeLocation(ctx: AgentEnvContext | undefined): ProjectLocation {
   if (ctx?.envKind === "wsl" && ctx.wslDistro) {

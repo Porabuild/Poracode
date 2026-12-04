@@ -6,8 +6,9 @@ import { z } from "zod";
 export const TUI_BOOTSTRAP_VERSION = 3;
 export const TUI_HOME_DIRECTORY = "tui";
 export const TUI_LAST_MODEL_FILE_NAME = "last-model.json";
-// Version 1 remains additive so older selection files retain their meaning.
-export const TUI_LAST_MODEL_VERSION = 1;
+// V2 pins the runtime. Keep writing V1 for selections without a runtime.
+export const TUI_LAST_MODEL_VERSION = 2;
+export const TUI_LAST_MODEL_LEGACY_VERSION = 1;
 
 export const tuiBootstrapArgsSchema = z
   .strictObject({
@@ -44,7 +45,7 @@ export type TuiBootstrap = z.infer<typeof tuiBootstrapSchema>;
 
 export const tuiLastModelSchema = z
   .object({
-    version: z.literal(TUI_LAST_MODEL_VERSION),
+    version: z.literal(TUI_LAST_MODEL_LEGACY_VERSION),
     provider: z.string().min(1),
     model: z.string().min(1),
     effort: z.string().min(1).optional(),
@@ -57,6 +58,18 @@ export const tuiLastModelSchema = z
   })
   .passthrough();
 export type TuiLastModel = z.infer<typeof tuiLastModelSchema>;
+
+// Readers of V2 must carry the runtime to launch, since the same model can
+// appear on different accounts.
+export const tuiRuntimeLastModelSchema = z.discriminatedUnion("version", [
+  tuiLastModelSchema,
+  tuiLastModelSchema.extend({
+    version: z.literal(TUI_LAST_MODEL_VERSION),
+    runtimeVariant: z.string().min(1),
+  }),
+]);
+
+export type TuiRuntimeLastModel = z.infer<typeof tuiRuntimeLastModelSchema>;
 
 export class UnsupportedTuiBootstrapVersionError extends Error {
   constructor() {

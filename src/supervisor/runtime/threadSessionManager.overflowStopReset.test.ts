@@ -37,16 +37,6 @@ function enqueue(manager: ThreadSessionManager, threadId: string, event: Runtime
   enq.call(manager, threadId, event);
 }
 
-function delta(threadId: string, text: string): RuntimeEvent {
-  return {
-    type: "content.delta",
-    threadId,
-    itemId: `item-${text}`,
-    stream: "command_output",
-    delta: text,
-  } as RuntimeEvent;
-}
-
 function makeSession(
   manager: ThreadSessionManager,
   threadId: string,
@@ -98,9 +88,12 @@ describe("ThreadSessionManager overflow-stop generation reset", () => {
     makeSession(manager, "t1", disposeFirst);
 
     manager.setCanonicalEventBackpressure(true);
-    for (let index = 0; index < 2_100; index += 1) {
-      enqueue(manager, "t1", delta("t1", `first-${index}`));
-    }
+    enqueue(manager, "t1", {
+      type: "item.updated",
+      threadId: "t1",
+      itemId: "first",
+      payload: { text: "x".repeat(9 * 1024 * 1024) },
+    } as RuntimeEvent);
     expect(errorStates(emit)).toHaveLength(1);
     expect(disposeFirst).toHaveBeenCalledOnce();
 
@@ -129,9 +122,12 @@ describe("ThreadSessionManager overflow-stop generation reset", () => {
     // The new generation's own overflow must stop it.
     manager.setCanonicalEventBackpressure(false);
     manager.setCanonicalEventBackpressure(true);
-    for (let index = 0; index < 2_100; index += 1) {
-      enqueue(manager, "t1", delta("t1", `second-${index}`));
-    }
+    enqueue(manager, "t1", {
+      type: "item.updated",
+      threadId: "t1",
+      itemId: "second",
+      payload: { text: "x".repeat(9 * 1024 * 1024) },
+    } as RuntimeEvent);
     expect(disposeSecond).toHaveBeenCalledOnce();
     expect(errorStates(emit)).toHaveLength(2);
   });

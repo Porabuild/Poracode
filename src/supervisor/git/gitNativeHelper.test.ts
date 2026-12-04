@@ -45,7 +45,7 @@ const temps: string[] = [];
 const templateTemps: string[] = [];
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), prefix));
   temps.push(dir);
   return dir;
 }

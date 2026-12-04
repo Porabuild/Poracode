@@ -10,7 +10,10 @@ import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import { PixelLoader, ToggleSwitch } from "@/renderer/components/common";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
-import { getProviderModelPickerRank } from "@/renderer/components/providers/providerManifest";
+import {
+  getProviderModelPickerRank,
+  isRetiredPickerKind,
+} from "@/renderer/components/providers/providerManifest";
 import { agentManagementHostForMachine } from "@/renderer/components/providers/settings/agentManagementHost";
 import {
   useProviderUpdates,
@@ -215,7 +218,7 @@ export function ModelOrderSection(props: { onOpenAgentSettings: (kind: string) =
   const installedAgents = getSettingsInstalledAgents(
     pools.windows.filter((status) => machineIdForStatus(status) === machineEnvId),
     pools.wsl.filter((status) => machineIdForStatus(status) === machineEnvId),
-  );
+  ).filter((status) => !isRetiredPickerKind(status.kind));
   const displayedKinds = resolveDisplayedKinds(installedAgents, activeOrder);
   const byKind = new Map(installedAgents.map((a) => [a.kind, a]));
   const orderedAgents = displayedKinds

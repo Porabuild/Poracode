@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { act, fireEvent, screen } from "@testing-library/react";
+import { msg } from "@lingui/core/macro";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type {
@@ -59,8 +60,9 @@ vi.mock("@/renderer/actions/agentLoginActions", () => ({
   runAgentInstallCommand: runAgentInstallCommandMock,
 }));
 
-import "@/renderer/components/providers/cursor";
+import "@/renderer/components/providers/grok";
 import "@/renderer/components/providers/antigravity";
+import { registerCombinedRuntimeUpdates } from "@/renderer/components/providers/providerComposer";
 import { resetAcpRegistryListingCache } from "@/renderer/components/providers/useCombinedProviderRuntimeUpdates";
 import { ThreadAgentUpdateDock } from "./ThreadAgentUpdateDock";
 
@@ -69,6 +71,16 @@ const project: Project = {
   name: "Project",
   location: { kind: "windows", path: "C:\\repo" },
   createdAt: "2026-07-31T00:00:00.000Z",
+};
+
+const wslProject: Project = {
+  ...project,
+  location: {
+    kind: "wsl",
+    distro: "OtherDistro",
+    linuxPath: "/home/demo/repo",
+    uncPath: "\\\\wsl.localhost\\OtherDistro\\home\\demo\\repo",
+  },
 };
 
 const capabilities: AgentCapability = {
@@ -86,8 +98,8 @@ const capabilities: AgentCapability = {
 };
 
 const sdkStatus: AgentStatus = {
-  kind: "cursor",
-  label: "Cursor",
+  kind: "grok",
+  label: "Grok Build SDK",
   installed: true,
   version: "2026.07.09-a3815c0",
   update: { builtIn: { binary: "cursor-agent", args: ["update"] } },
@@ -155,11 +167,11 @@ describe("ThreadAgentUpdateDock", () => {
       version: "1.0.0",
       agents: [
         {
-          id: "antigravity-acp",
-          name: "Google Antigravity",
+          id: "fixture-acp-runtime",
+          name: "Fixture ACP Runtime",
           version: "1.1.0",
-          description: "Official Antigravity ACP runtime",
-          distribution: { npx: { package: "antigravity-acp" } },
+          description: "Registry runtime fixture",
+          distribution: { npx: { package: "fixture-acp-runtime" } },
         },
       ],
     });
@@ -194,11 +206,11 @@ describe("ThreadAgentUpdateDock", () => {
     render(<ThreadAgentUpdateDock agentStatus={sdkStatus} project={project} />);
 
     expect(
-      await screen.findByText(/Cursor SDK: Local · v1\.0\.38 → v1\.0\.40/u),
+      await screen.findByText(/Grok Build SDK: Local · v1\.0\.38 → v1\.0\.40/u),
     ).toBeInTheDocument();
     expect(screen.queryByText(/2026\.07\.09/u)).toBeNull();
     expect(bridgeMock.getLatestAgentVersion).toHaveBeenCalledWith({
-      agentKind: "cursor",
+      agentKind: "grok",
       npmPackage: {
         name: "@cursor/sdk",
         minVersion: "1.0.38",
@@ -210,7 +222,7 @@ describe("ThreadAgentUpdateDock", () => {
 
     expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        label: "Cursor SDK",
+        label: "Grok Build SDK",
         command: expect.stringContaining("npm install -g '@cursor/sdk@1.0.40'"),
         purpose: "update",
       }),
@@ -222,10 +234,10 @@ describe("ThreadAgentUpdateDock", () => {
     });
 
     expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith([], {
-      agentKinds: ["cursor"],
+      agentKinds: ["grok"],
       envs: [{ kind: "native" }],
     });
-    expect(toastMock.success).toHaveBeenCalledWith("Cursor SDK updated to v1.0.40.");
+    expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK updated to v1.0.40.");
     expect(toastMock.danger).not.toHaveBeenCalled();
   });
 
@@ -242,7 +254,7 @@ describe("ThreadAgentUpdateDock", () => {
       runAgentInstallCommandMock.mock.calls[0]?.[0].onCommandComplete?.(0);
     });
 
-    expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Cursor SDK.");
+    expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK.");
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 
@@ -254,40 +266,67 @@ describe("ThreadAgentUpdateDock", () => {
       runAgentInstallCommandMock.mock.calls[0]?.[0].onCommandComplete?.(1);
     });
 
-    expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Cursor SDK.");
+    expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK.");
     expect(toastMock.success).not.toHaveBeenCalled();
     expect(bridgeMock.refreshAgentStatuses).not.toHaveBeenCalled();
   });
 
-  it("keeps the provider binary updater for the selected Cursor ACP runtime", async () => {
+  it("updates the Grok binary behind the selected ACP presentation", async () => {
     bridgeMock.getLatestAgentVersion.mockResolvedValue({
-      version: "2026.07.23-e383d2b",
-      source: "unknown",
+      version: "2.0.9",
+      source: "version-url",
     });
     render(
       <ThreadAgentUpdateDock
         agentStatus={{
-          ...sdkStatus,
-          capabilities: { ...sdkStatus.capabilities, runtimeLabel: "ACP" },
+          kind: "grok",
+          label: "Grok Build",
+          installed: true,
+          authState: "authenticated",
+          version: "2.0.8",
+          envKind: "windows",
+          capabilities: { ...capabilities, runtimeLabel: "ACP" },
+          update: { builtIn: { binary: "grok", args: ["update"] } },
         }}
         project={project}
       />,
     );
 
-    expect(
-      await screen.findByText(/Cursor: Local · v2026\.07\.09-a3815c0 → v2026\.07\.23-e383d2b/u),
-    ).toBeInTheDocument();
-    expect(bridgeMock.getLatestAgentVersion).toHaveBeenCalledWith({ agentKind: "cursor" });
-
+    expect(await screen.findByText(/Grok Build: Local · v2\.0\.8 → v2\.0\.9/u)).toBeInTheDocument();
+    expect(bridgeMock.getLatestAgentVersion).toHaveBeenCalledWith({ agentKind: "grok" });
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
-
     await vi.waitFor(() =>
       expect(bridgeMock.updateAgentBinary).toHaveBeenCalledWith({
-        agentKind: "cursor",
+        agentKind: "grok",
         envKind: "windows",
       }),
     );
     expect(runAgentInstallCommandMock).not.toHaveBeenCalled();
+  });
+
+  it("rechecks the selected composer project distro even when its installed version matches", async () => {
+    const status: AgentStatus = {
+      kind: "grok",
+      label: "Grok Build",
+      installed: true,
+      authState: "authenticated",
+      version: "1.0.98",
+      capabilities,
+      envKind: "windows",
+      update: { builtIn: { binary: "grok", args: ["update"] } },
+    };
+    bridgeMock.getLatestAgentVersion
+      .mockResolvedValueOnce({ version: "2.0.9", source: "version-url" })
+      .mockResolvedValueOnce({ version: "1.0.100", source: "version-url" });
+    const view = render(<ThreadAgentUpdateDock agentStatus={status} project={project} />);
+    expect(await screen.findByText(/→ v2\.0\.9/u)).toBeInTheDocument();
+    view.rerender(<ThreadAgentUpdateDock agentStatus={status} project={wslProject} />);
+    expect(screen.queryByText(/→ v2\.0\.9/u)).toBeNull();
+    expect(await screen.findByText(/→ v1\.0\.100/u)).toBeInTheDocument();
+    expect(bridgeMock.getLatestAgentVersion).toHaveBeenNthCalledWith(2, {
+      agentKind: "grok",
+      wslDistro: "OtherDistro",
+    });
   });
 
   it("surfaces an error instead of claiming success when a binary update exits 0 without advancing the version", async () => {
@@ -326,20 +365,21 @@ describe("ThreadAgentUpdateDock", () => {
     expect(toastMock.success).not.toHaveBeenCalled();
   });
 
-  it("shows and updates both Antigravity runtimes through one composer action", async () => {
+  it("shows and updates the Antigravity CLI runtime through one composer action", async () => {
+    // Antigravity Chat ships inside the agy CLI, so the combined update is the
+    // single binary row — the retired registry artifact never joins the action.
     const installed = antigravityStatus("1.2.0", "1.0.0");
     bridgeMock.getLatestAgentVersion.mockResolvedValue({ version: "1.3.0", source: "npm" });
     bridgeMock.refreshAgentStatuses.mockResolvedValue({
-      windows: [antigravityStatus("1.3.0", "1.1.0")],
+      windows: [antigravityStatus("1.3.0", "1.3.0")],
       wsl: [],
       fromCache: false,
     });
 
     render(<ThreadAgentUpdateDock agentStatus={installed} project={project} />);
 
-    expect(
-      await screen.findByText(/agy CLI v1\.2\.0 → v1\.3\.0 · Antigravity ACP v1\.0\.0 → v1\.1\.0/u),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Antigravity v1\.2\.0 → v1\.3\.0/u)).toBeInTheDocument();
+    expect(screen.queryByText(/Antigravity ACP/u)).toBeNull();
     expect(screen.getAllByRole("button", { name: "Update" })).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Update" }));
@@ -349,15 +389,13 @@ describe("ThreadAgentUpdateDock", () => {
         agentKind: "antigravity",
         envKind: "windows",
       });
-      expect(bridgeMock.updateAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      });
     });
+    expect(bridgeMock.updateAcpRegistryAgent).not.toHaveBeenCalled();
     expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith([], {
       agentKinds: ["antigravity"],
       envs: [{ kind: "native" }],
     });
+    await vi.waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Antigravity updated."));
   });
 
   it("keeps Updating visible until combined runtime probing finishes after a streamed version update", async () => {
@@ -397,7 +435,7 @@ describe("ThreadAgentUpdateDock", () => {
       view.rerender(
         <ThreadAgentUpdateDock
           agentStatus={{ ...refreshed, envKind: "wsl", envDistro: "OtherDistro" }}
-          project={project}
+          project={wslProject}
           onUpdatingChange={onUpdatingChange}
         />,
       );
@@ -461,7 +499,7 @@ describe("ThreadAgentUpdateDock", () => {
       view.rerender(
         <ThreadAgentUpdateDock
           agentStatus={{ ...refreshed, envKind: "wsl", envDistro: "OtherDistro" }}
-          project={project}
+          project={wslProject}
           onUpdatingChange={onUpdatingChange}
         />,
       );
@@ -479,36 +517,64 @@ describe("ThreadAgentUpdateDock", () => {
     expect(screen.queryByRole("button", { name: /Updating/u })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
     expect(onUpdatingChange).toHaveBeenLastCalledWith(false);
-    expect(toastMock.success).toHaveBeenCalledWith("Cursor SDK updated to v1.0.40.");
+    expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK updated to v1.0.40.");
   });
 
-  it("shows only the Antigravity runtime that needs an update", async () => {
+  it("surfaces no Antigravity update when the CLI is current but a cached Chat version is behind", async () => {
+    // Statuses cached before the registry artifact's retirement can carry a
+    // separately versioned Chat runtime variant. There is no separate Chat
+    // artifact left to update, so the stale variant must not raise a row.
     bridgeMock.getLatestAgentVersion.mockResolvedValue({ version: "1.3.0", source: "npm" });
 
     render(
       <ThreadAgentUpdateDock agentStatus={antigravityStatus("1.3.0", "1.0.0")} project={project} />,
     );
 
-    expect(await screen.findByText(/Antigravity ACP v1\.0\.0 → v1\.1\.0/u)).toBeInTheDocument();
-    expect(screen.queryByText(/agy CLI/u)).toBeNull();
+    await vi.waitFor(() => expect(bridgeMock.getLatestAgentVersion).toHaveBeenCalled());
+    // Flush the probe resolution and the re-render it triggers before reading
+    // the empty outcome — absence assertions are meaningless before that.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(screen.queryByText(/Antigravity v1\./u)).toBeNull();
+    expect(screen.queryByText(/Antigravity ACP/u)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
   });
 
   it("reuses one registry listing across dock remounts", async () => {
     // listAcpRegistry runs the supervisor's registry auto-update sweep, so it
-    // must not fire again every time the composer dock mounts.
-    bridgeMock.getLatestAgentVersion.mockResolvedValue({ version: "1.3.0", source: "npm" });
+    // must not fire again every time the composer dock mounts. No built-in
+    // provider still probes a registry channel here — Antigravity's retired
+    // with the artifact — so a fixture provider carries one for this test.
+    const kind = "fixture-registry-runtime";
+    registerCombinedRuntimeUpdates(kind, () => [
+      {
+        id: "acp",
+        label: msg`Fixture ACP`,
+        installed: true,
+        installedVersion: "1.0.0",
+        channel: { kind: "acp-registry", agentId: "fixture-acp-runtime" },
+      },
+    ]);
+    const registryRuntimeStatus: AgentStatus = {
+      kind,
+      label: "Fixture Runtime",
+      installed: true,
+      version: "1.0.0",
+      authState: "authenticated",
+      envKind: "windows",
+      capabilities,
+    };
 
     const first = render(
-      <ThreadAgentUpdateDock agentStatus={antigravityStatus("1.2.0", "1.0.0")} project={project} />,
+      <ThreadAgentUpdateDock agentStatus={registryRuntimeStatus} project={project} />,
     );
-    await screen.findByText(/agy CLI/u);
+    await screen.findByText(/Fixture ACP v1\.0\.0 → v1\.1\.0/u);
     await vi.waitFor(() => expect(bridgeMock.listAcpRegistry).toHaveBeenCalledTimes(1));
     first.unmount();
 
-    render(
-      <ThreadAgentUpdateDock agentStatus={antigravityStatus("1.2.0", "1.0.0")} project={project} />,
-    );
-    await screen.findByText(/agy CLI/u);
+    render(<ThreadAgentUpdateDock agentStatus={registryRuntimeStatus} project={project} />);
+    await screen.findByText(/Fixture ACP v1\.0\.0 → v1\.1\.0/u);
 
     expect(bridgeMock.listAcpRegistry).toHaveBeenCalledTimes(1);
   });

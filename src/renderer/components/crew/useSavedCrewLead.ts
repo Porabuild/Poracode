@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import {
   canLeadCrew,
+  normalizeCrewSelection,
   crewBindingFromSavedCrew,
   type CrewMemberSelection,
   type SavedCrew,
@@ -16,7 +17,12 @@ export type SavedCrewLeadResult = "applied" | "refused" | "unavailable";
 
 /** The draft's provider/model pick path, shared by the picker and the roster's lead row. Returns whether the draft was committed. */
 export type CrewLeadPick = (
-  next: { agentKind: string; model: string; presentationMode?: ThreadPresentationMode },
+  next: {
+    agentKind: string;
+    model: string;
+    presentationMode?: ThreadPresentationMode;
+    runtimeVariant?: string;
+  },
   overrides?: {
     crew?: ThreadCrewBinding | null;
     effort?: string;
@@ -71,15 +77,22 @@ export function useSavedCrewLead(
   // the pick path did not commit it.
   function applySavedCrew(saved: SavedCrew, restore = false): SavedCrewLeadResult {
     const binding = crewBindingFromSavedCrew(saved);
-    const target = leadProviders.find((provider) => provider.kind === saved.lead.agentKind);
-    const targetModel = target?.capabilities.models.find(
-      (candidate) => candidate.id === saved.lead.model,
+    const selection = normalizeCrewSelection(saved.lead);
+    const target = leadProviders.find(
+      (provider) =>
+        provider.kind === selection.agentKind &&
+        (!selection.runtimeVariant || provider.runtimeVariant === selection.runtimeVariant) &&
+        provider.capabilities.models.some((candidate) => candidate.id === selection.model) &&
+        canLeadCrew(provider.capabilities, presentationMode),
     );
-    if (!target || !targetModel || !canLeadCrew(target.capabilities, presentationMode)) {
-      return "unavailable";
-    }
+    if (!target) return "unavailable";
     const committed = pickRef.current(
-      { agentKind: saved.lead.agentKind, model: saved.lead.model, presentationMode },
+      {
+        agentKind: selection.agentKind,
+        model: selection.model,
+        presentationMode,
+        ...(target.runtimeVariant ? { runtimeVariant: target.runtimeVariant } : {}),
+      },
       {
         crew: binding,
         effort: saved.lead.effort ?? "",

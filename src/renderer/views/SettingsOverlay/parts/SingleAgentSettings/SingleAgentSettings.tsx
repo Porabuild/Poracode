@@ -13,7 +13,6 @@ import type {
 import {
   baseAgentKind,
   extractAcpGenericInstanceId,
-  isCursorProfileKind,
   parseAgentProfileKind,
 } from "@/shared/contracts";
 import { friendlyError, localizeCatalogMessage } from "@/shared/messages";
@@ -33,6 +32,7 @@ import {
   envLabelForStatus,
   findAgentAuthMethodInStatuses,
   findProjectForMachine,
+  findStatusForTarget,
   findTerminalAuthMethodForStatus,
   findTerminalAuthMethodInStatuses,
   isAgentAuthMethod,
@@ -56,6 +56,10 @@ import {
   useRemoteHostCanWrite,
   useRemoteHostTerminalAccess,
 } from "@/renderer/components/providers/settings/AgentSettingsHostContext";
+import {
+  canonicalSettingsAgentKind,
+  getProviderManifest,
+} from "@/renderer/components/providers/providerManifest";
 import { SettingsPage } from "../SettingsForm";
 import { NATIVE_AGENT_REGISTRY_ENTRIES } from "../agentRegistryNative";
 import {
@@ -100,6 +104,11 @@ export function SingleAgentSettings(props: {
   agentKind: string;
   onOpenProfile?: (profileKind: string) => void;
 }) {
+  const agentKind = canonicalSettingsAgentKind(props.agentKind);
+  return <SingleAgentSettingsBody {...props} agentKind={agentKind} />;
+}
+
+function SingleAgentSettingsBody(props: Parameters<typeof SingleAgentSettings>[0]) {
   const { t } = useLingui();
   const [authValues, setAuthValues] = useState<Record<string, string>>({});
   const [authPending, setAuthPending] = useState(false);
@@ -115,9 +124,10 @@ export function SingleAgentSettings(props: {
     hostKey: string;
     version: string | undefined;
   }>();
-  const [latestNpmEntry, setLatestNpmEntry] = useState<{
+  const [latestBinaryEntry, setLatestBinaryEntry] = useState<{
     agentKind: string;
     hostKey: string;
+    wslDistro: string | undefined;
     version: string | undefined;
   }>();
   const [installPendingEnvKey, setInstallPendingEnvKey] = useState<string | undefined>();
@@ -126,10 +136,9 @@ export function SingleAgentSettings(props: {
   >(() => new Set());
   const [updatePending, setUpdatePending] = useState(false);
   const [refreshingAgents, setRefreshingAgents] = useState<string[]>([]);
-  // Some providers' signed-in accounts aren't part of the detected status
-  // (e.g. Antigravity's credential sits behind its language server). Resolved
-  // lazily via the registry entry's `accountResolver` when this page opens;
-  // undefined for agents without a resolver.
+  // Some providers' signed-in accounts aren't part of the detected status.
+  // Resolved lazily via the registry entry's `accountResolver` when this page
+  // opens; undefined for agents without a resolver.
   const [providerAccount, setProviderAccount] = useState<AgentProviderMetadata | undefined>();
   const [binaryUpdatePendingEnvKeys, setBinaryUpdatePendingEnvKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
@@ -188,29 +197,15 @@ export function SingleAgentSettings(props: {
   const installedStatuses = machineStatuses.filter((a) => a.installed);
   const workspaceIsClientDevice = selectedMachine.kind === "local" && !isRemoteSession();
   const selectedEnv = selectedMachine.ref.env;
+  const selectedWslDistro = selectedEnv.kind === "wsl" ? selectedEnv.distro : undefined;
   const hostEnvStatuses =
     selectedEnv.kind === "wsl"
       ? hostPools.wsl.filter(
           (status) => status.envDistro === undefined || status.envDistro === selectedEnv.distro,
         )
       : hostPools.windows;
-  const combinedRuntimeUpdates = useCombinedProviderRuntimeUpdates(
-    installedStatuses,
-    {},
-    agentHost,
-  );
-  const combinedRuntimeEntries = installedStatuses.map((status) => ({
-    status,
-    entry: combinedRuntimeUpdates.entryFor(status),
-  }));
-  const hasCombinedRuntimeUpdates = combinedRuntimeEntries.some(({ entry }) => entry.supported);
   const nativeRegistryEntry = NATIVE_AGENT_REGISTRY_ENTRIES.find(
     (entry) => entry.id === props.agentKind,
-  );
-  // Provider-specific settings UI resolves by base kind so instance-scoped
-  // kinds (Claude profiles "claude:<id>") render their provider's panel.
-  const providerEntry = NATIVE_AGENT_REGISTRY_ENTRIES.find(
-    (entry) => entry.id === baseAgentKind(props.agentKind),
   );
   const installableStatuses = nativeRegistryEntry
     ? machineStatuses.filter((a) => !a.installed)
@@ -265,6 +260,27 @@ export function SingleAgentSettings(props: {
     localIsWindows,
     machineStatuses,
   );
+  // Provider-specific settings UI resolves by base kind so instance-scoped
+  // kinds (Claude profiles "claude:<id>") render their provider's panel.
+  const providerEntry = NATIVE_AGENT_REGISTRY_ENTRIES.find(
+    (entry) => entry.id === baseAgentKind(props.agentKind),
+  );
+  const combinedRuntimeUpdates = useCombinedProviderRuntimeUpdates(
+    installedStatuses,
+    {},
+    agentHost,
+    {
+      resolveProject: () => machineProject,
+      ...(providerEntry?.settingsRuntimeSlots
+        ? { runtimeIds: providerEntry.settingsRuntimeSlots.runtimes.map((slot) => slot.id) }
+        : {}),
+    },
+  );
+  const combinedRuntimeEntries = installedStatuses.map((status) => ({
+    status,
+    entry: combinedRuntimeUpdates.entryFor(status),
+  }));
+  const hasCombinedRuntimeUpdates = combinedRuntimeEntries.some(({ entry }) => entry.supported);
   // The model profile editor additionally needs a host location to prepare an
   // Ollama context alias, so give its settings host the home-only fallback.
   const modelSettingsProject =
@@ -326,21 +342,13 @@ export function SingleAgentSettings(props: {
     latestRegistryEntry.hostKey === agentHost.key
       ? latestRegistryEntry.version
       : undefined;
-  const latestNpmVersion =
-    latestNpmEntry &&
-    latestNpmEntry.agentKind === props.agentKind &&
-    latestNpmEntry.hostKey === agentHost.key
-      ? latestNpmEntry.version
+  const latestBinaryVersion =
+    latestBinaryEntry &&
+    latestBinaryEntry.agentKind === props.agentKind &&
+    latestBinaryEntry.hostKey === agentHost.key &&
+    latestBinaryEntry.wslDistro === selectedWslDistro
+      ? latestBinaryEntry.version
       : undefined;
-  // Peer versions from every machine: a copy lagging behind another machine's
-  // install is still a known-good upgrade target for this machine's row.
-  const newestInstalledVersion = installedAnywhere.reduce<string | undefined>((latest, status) => {
-    const version = status.version;
-    if (!version) return latest;
-    if (!latest || isNewerVersion(version, latest)) return version;
-    return latest;
-  }, undefined);
-
   useEffect(() => {
     if (!registryAgentId) return;
     let cancelled = false;
@@ -360,7 +368,7 @@ export function SingleAgentSettings(props: {
     };
   }, [agentHost, registryAgentId]);
 
-  // Probe the upstream registry (npm) for the kind's latest version so we can
+  // Probe the selected installation's release channel so we can
   // gate the per-env Update button on "actually outdated" rather than just
   // "installed". Skipped for ACP-registry agents since they have their own
   // version-comparison path above.
@@ -369,10 +377,18 @@ export function SingleAgentSettings(props: {
     let cancelled = false;
     const kind = props.agentKind;
     agentHost
-      .getLatestAgentVersion({ agentKind: kind })
+      .getLatestAgentVersion({
+        agentKind: kind,
+        ...(selectedWslDistro ? { wslDistro: selectedWslDistro } : {}),
+      })
       .then((result) => {
         if (cancelled) return;
-        setLatestNpmEntry({ agentKind: kind, hostKey: agentHost.key, version: result.version });
+        setLatestBinaryEntry({
+          agentKind: kind,
+          hostKey: agentHost.key,
+          wslDistro: selectedWslDistro,
+          version: result.version,
+        });
       })
       .catch((error) => {
         // Surface IPC / network failures so users can diagnose missing update
@@ -385,11 +401,10 @@ export function SingleAgentSettings(props: {
     return () => {
       cancelled = true;
     };
-  }, [agentHost, hasCombinedRuntimeUpdates, props.agentKind, registryAgentId]);
+  }, [agentHost, hasCombinedRuntimeUpdates, props.agentKind, registryAgentId, selectedWslDistro]);
 
-  // Resolve the provider account on open. Resolvers read an already-running
-  // local session when one exists; the account stays undefined (no account
-  // line) when unavailable.
+  // Resolve the provider account on open through its supported local metadata
+  // source; the account stays undefined (no account line) when unavailable.
   const accountResolver = providerEntry?.accountResolver;
   useEffect(() => {
     setProviderAccount(undefined);
@@ -458,8 +473,10 @@ export function SingleAgentSettings(props: {
       const profileStatuses = [...hostPools.windows, ...hostPools.wsl].filter(
         (candidate) => candidate.kind === props.agentKind,
       );
-      const providerLabel =
-        profileKindParts.driver.charAt(0).toUpperCase() + profileKindParts.driver.slice(1);
+      const manifest = getProviderManifest(profileKindParts.driver);
+      const providerLabel = manifest
+        ? t(manifest.label)
+        : profileKindParts.driver.charAt(0).toUpperCase() + profileKindParts.driver.slice(1);
       return (
         <AgentSettingsHostProvider host={settingsHost}>
           <SettingsPage
@@ -471,6 +488,7 @@ export function SingleAgentSettings(props: {
               key={settingsHost.key}
               agentKind={props.agentKind}
               statuses={profileStatuses}
+              hostStatuses={hostEnvStatuses}
               wslDistros={wslDistros}
               onOpenProfile={props.onOpenProfile}
             />
@@ -729,7 +747,15 @@ export function SingleAgentSettings(props: {
     envVarAuthMethod !== undefined &&
     installedStatuses.length > 0 &&
     installedStatuses.every((status) => status.authState === "authenticated");
-  const usePerEnvAuthRows = hasInteractiveAuth && !envVarFullySatisfied;
+  // Explicit Settings runtime rows own their sign-in even when detection
+  // returns a terminal command or logout support without auth methods.
+  const runtimeRowsOwnAuth =
+    providerEntry?.settingsRuntimeSlots?.separateEnvironmentRows === true &&
+    installedStatuses.some(
+      (status) =>
+        status.runtimeVariants !== undefined || statusHasAuthenticatedLogout(status, acpInstanceId),
+    );
+  const usePerEnvAuthRows = (hasInteractiveAuth || runtimeRowsOwnAuth) && !envVarFullySatisfied;
   const clearEnvVarCredentials = () => {
     if (!envVarAuthMethod || !acpInstanceId || !isMachineOnline) return;
     const environment = Object.fromEntries(
@@ -801,12 +827,10 @@ export function SingleAgentSettings(props: {
               agentKinds: [props.agentKind],
               envs: [scopeEnvForStatus(status)],
             });
-            const pool = status.envKind === "wsl" ? pools.wsl : pools.windows;
-            const newVersion = pool.find(
-              (entry) =>
-                entry.kind === props.agentKind &&
-                entry.envKind === status.envKind &&
-                entry.envDistro === status.envDistro,
+            const newVersion = findStatusForTarget(
+              pools,
+              props.agentKind,
+              scopeEnvForStatus(status),
             )?.version;
             if (newVersion && newVersion === previousVersion) {
               toast.success(
@@ -894,19 +918,15 @@ export function SingleAgentSettings(props: {
   };
 
   // Providers whose tile hosts several independently installed runtimes
-  // (Antigravity: the `agy` CLI plus its ACP chat artifact) declare them as
+  // (e.g. a provider's CLI alongside a separate chat runtime) declare them as
   // runtime slots. Completing a half-installed one is the same action the
   // Agent Registry card offers, surfaced on the row that already owns this
   // environment rather than in a panel only this provider would render.
-  // Panels that group several runtimes place these rows inside the runtime they
-  // belong to, so leaving them above the panel would strand one runtime's setup
-  // outside the grouping.
   const panelOwnsInstallRows =
     providerEntry?.settingsPanel !== undefined && providerEntry.ownsInstallRows === true;
-  // A panel that owns the install rows already presents its provider's runtimes
-  // (Cursor groups its CLI-backed ACP runtime itself), so only providers
-  // without one fold their slots into the row.
-  const runtimeSlots = panelOwnsInstallRows ? undefined : providerEntry?.runtimeSlots;
+  const runtimeSlots = panelOwnsInstallRows
+    ? undefined
+    : (providerEntry?.settingsRuntimeSlots ?? providerEntry?.runtimeSlots);
 
   const installRuntimeInEnvironment = (
     status: AgentStatus,
@@ -1094,9 +1114,8 @@ export function SingleAgentSettings(props: {
         isDisabled={!isMachineOnline}
         includeAuthFallback={includeAuthFallbackMetadata}
         isRedetecting={redetectingEnvKeys.has(envKey)}
-        latestNpmVersion={hasCombinedRuntimeUpdates ? undefined : latestNpmVersion}
+        latestBinaryVersion={hasCombinedRuntimeUpdates ? undefined : latestBinaryVersion}
         livePlan={resolveLivePlanLabel(rowMetadata, providerUsage)}
-        newestInstalledVersion={hasCombinedRuntimeUpdates ? undefined : newestInstalledVersion}
         pendingMessage={authPendingEnvKey === rowKey ? authPendingMessage : undefined}
         status={rowStatus}
         onLogin={(method) => {
@@ -1182,7 +1201,6 @@ export function SingleAgentSettings(props: {
               workspaceIsClientDevice={workspaceIsClientDevice}
               wslDistros={distrosForMachine}
               onOpenProfile={props.onOpenProfile}
-              {...(panelOwnsInstallRows ? { installRows: environmentRows } : {})}
             />
           ) : null}
 
@@ -1394,14 +1412,12 @@ export function SingleAgentSettings(props: {
 
         <NativeMcpSettings agentKind={agent.kind} statuses={installedStatuses} />
 
-        {isCursorProfileKind(agent.kind) ? null : (
-          <HookPluginSettings
-            key={settingsHost.key}
-            agentKind={agent.kind}
-            agentLabel={agent.label}
-            statuses={installedStatuses}
-          />
-        )}
+        <HookPluginSettings
+          key={settingsHost.key}
+          agentKind={agent.kind}
+          agentLabel={agent.label}
+          statuses={installedStatuses}
+        />
       </div>
     </AgentSettingsHostProvider>
   );

@@ -891,7 +891,13 @@ export class ScheduleRunCoordinator {
     return {
       ...task.config,
       ...(
-        await resolveHostThreadLaunchDefaults(this.deps.getAgentStatuses, task.agentKind, location)
+        await resolveHostThreadLaunchDefaults(
+          this.deps.getAgentStatuses,
+          task.agentKind,
+          location,
+          undefined,
+          task.config.runtimeVariant ? { runtimeVariant: task.config.runtimeVariant } : {},
+        )
       ).config,
     };
   }

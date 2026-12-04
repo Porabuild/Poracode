@@ -258,6 +258,7 @@ interface RendererArgumentsOptions {
   posthogHost: string;
   posthogKey: string;
   sentryEnabled: boolean;
+  managedProfileNamespace?: string;
   hostCapabilities?: import("@/shared/hostControlProtocol").HostServiceCapabilities;
 }
 
@@ -275,6 +276,9 @@ export function buildRendererAdditionalArguments(options: RendererArgumentsOptio
     `--lc-posthog-host=${encodeURIComponent(options.posthogHost)}`,
     `--lc-posthog-key=${encodeURIComponent(options.posthogKey)}`,
     `--lc-sentry-enabled=${options.sentryEnabled ? "1" : "0"}`,
+    ...(options.managedProfileNamespace
+      ? [`--lc-managed-profile-namespace=${options.managedProfileNamespace}`]
+      : []),
     ...(options.hostCapabilities
       ? [`--lc-host-capabilities=${encodeURIComponent(JSON.stringify(options.hostCapabilities))}`]
       : []),

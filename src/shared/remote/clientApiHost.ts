@@ -386,6 +386,7 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
       send: () =>
         this.requestJson("/api/catalog/membership", {
           method: "POST",
+          retryableRead: true,
           body: parsed.data,
           ...(options.signal !== undefined ? { signal: options.signal } : {}),
         }),
@@ -575,7 +576,11 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
   async memoryCatalog(command: RemoteMemoryCatalogCommand): Promise<RemoteMemoryCatalogResult> {
     const result = parseResponse(
       remoteMemoryCatalogResultSchema,
-      await this.requestJson("/api/memory/catalog", { method: "POST", body: command }),
+      await this.requestJson("/api/memory/catalog", {
+        method: "POST",
+        body: command,
+        retryableRead: command.action === "status" || command.action === "list",
+      }),
       "memory catalog",
     );
     if (result.action !== command.action)
@@ -778,7 +783,11 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
   async profileCoreStats(req: ProfileStatsRequest): Promise<ProfileCoreStats> {
     return parseExactOptionalResponse<ProfileCoreStats>(
       profileCoreStatsSchema,
-      await this.requestJson("/api/profile/core-stats", { method: "POST", body: req }),
+      await this.requestJson("/api/profile/core-stats", {
+        method: "POST",
+        body: req,
+        retryableRead: true,
+      }),
       "profile stats",
     );
   }
@@ -786,7 +795,11 @@ export abstract class RemoteClientHostApi extends RemoteClientDevicePreviewApi {
   async profileTokenStats(req: ProfileStatsRequest): Promise<ProfileTokenStats> {
     return parseExactOptionalResponse<ProfileTokenStats>(
       profileTokenStatsSchema,
-      await this.requestJson("/api/profile/token-stats", { method: "POST", body: req }),
+      await this.requestJson("/api/profile/token-stats", {
+        method: "POST",
+        body: req,
+        retryableRead: true,
+      }),
       "profile token stats",
     );
   }

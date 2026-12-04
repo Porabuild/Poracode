@@ -5,7 +5,6 @@ import { resolveThemeMode } from "@/shared/themeMode";
 import { applyAppTheme, persistThemeBoot, systemPrefersDark } from "@/renderer/theme/applyAppTheme";
 import { applySidebarGlassTint } from "@/renderer/theme/sidebarGlass";
 import { isRemoteSession, readBridge } from "@/renderer/bridge";
-import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { captureRendererException } from "@/renderer/diagnostics/sentry";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { dynamicActivate } from "@/renderer/i18n/i18n";
@@ -128,13 +127,10 @@ export function AppProvider(props: {
   }, []);
 
   const appearance = resolveThemeMode(themeMode, prefersDark);
-  // Browser/PWA always uses the inexpensive in-app faux-glass sidebar so the
-  // chrome remains visually distinct from the content pane. Native apps keep
-  // the opt-in setting; every host respects reduced-transparency.
+  // Every client honors its own Translucent sidebar preference (default on)
+  // while respecting reduced-transparency. Native window material stays desktop-only.
   const remoteSession = isRemoteSession();
-  const browserSession = isBrowserClientRuntime();
-  const effectiveGlassEnabled =
-    !reducedTransparency && (browserSession || (!remoteSession && sidebarTranslucency));
+  const effectiveGlassEnabled = !reducedTransparency && sidebarTranslucency;
 
   useEffect(() => {
     const root = document.documentElement;

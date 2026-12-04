@@ -2,18 +2,13 @@ import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
+import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
-import { useSettingsHostStore } from "@/renderer/state/settingsHostStore";
 import { useUsageScopeStore } from "@/renderer/state/usageScopeStore";
 import { UsageSettings } from "./UsageSettings";
 
-const session = vi.hoisted(() => ({
-  remote: false,
-  compact: true,
-  owner: null as string | null,
-  bridgeHost: undefined as RemoteServerRecord | undefined,
-}));
+const session = vi.hoisted(() => ({ remote: false, compact: true }));
 const getProviderUsage = vi.hoisted(() =>
   vi.fn<() => Promise<{ snapshots: []; fromCache: boolean }>>(),
 );
@@ -25,14 +20,6 @@ vi.mock("@/renderer/state/remoteServersStore", async () => {
   const { create } = await import("zustand");
   return {
     useRemoteServersStore: create(() => ({ servers: [] })),
-    getStandaloneOwnerDesktopId: () => session.owner,
-  };
-});
-vi.mock("@/renderer/state/settingsHostStore", async () => {
-  const { create } = await import("zustand");
-  return {
-    useSettingsHostStore: create(() => ({ desktopId: null as string | null })),
-    useSettingsHostServer: () => session.bridgeHost,
   };
 });
 vi.mock("@/renderer/adaptiveLayout", () => ({ useCompactLayout: () => session.compact }));
@@ -44,12 +31,27 @@ vi.mock("./HostUsageSettings", () => ({
     </div>
   ),
 }));
+vi.mock("./UsageDisplaySettings", () => ({
+  UsageDisplaySettings: () => <div>Usage display settings</div>,
+}));
 vi.mock("@/renderer/components/providers/settings/UsageProviderRow", () => ({
   UsageProviderRow: () => <span />,
 }));
 vi.mock("./SettingsForm", () => ({
   SettingsPage: (props: { children: ReactNode }) => <div>{props.children}</div>,
-  SettingRow: (props: { children: ReactNode }) => <div>{props.children}</div>,
+  SettingsScopeSection: (props: { title?: ReactNode; badge?: string; children?: ReactNode }) => (
+    <section>
+      <h2>{props.title}</h2>
+      {props.badge ? <span>{props.badge}</span> : null}
+      {props.children}
+    </section>
+  ),
+  SettingRow: (props: { title?: ReactNode; children?: ReactNode }) => (
+    <div>
+      {props.title}
+      {props.children}
+    </div>
+  ),
 }));
 vi.mock("@/renderer/components/common", () => ({
   Button: () => <span />,
@@ -88,10 +90,9 @@ describe("usage host selection", () => {
   beforeEach(() => {
     session.remote = false;
     session.compact = true;
-    session.owner = null;
-    session.bridgeHost = undefined;
     useUsageScopeStore.setState({ desktopId: null });
-    useSettingsHostStore.setState({ desktopId: null });
+    useProviderUsageStore.setState({ snapshots: {} });
+    getProviderUsage.mockClear();
     getProviderUsage.mockResolvedValue({ snapshots: [], fromCache: true });
     useRemoteServersStore.setState({
       servers: [
@@ -141,25 +142,6 @@ describe("usage host selection", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 
-  it("defaults attached Electron to its owner rather than the first paired host", () => {
-    session.remote = true;
-    session.owner = "environment";
-    session.bridgeHost = host("parent");
-    render(<UsageSettings />);
-    expect(screen.getByTestId("host-view").textContent).toBe("environment");
-    expect(screen.queryByRole("combobox")).toBeNull();
-    expect(getProviderUsage).not.toHaveBeenCalled();
-  });
-
-  it("shows the chosen settings host in a remote client", () => {
-    session.remote = true;
-    session.owner = "environment";
-    session.bridgeHost = host("parent");
-    useSettingsHostStore.setState({ desktopId: "parent" });
-    render(<UsageSettings />);
-    expect(screen.getByTestId("host-view").textContent).toBe("parent");
-  });
-
   it("keeps a connection named current distinct from the local sentinel", () => {
     useRemoteServersStore.setState({ servers: [host("current")] });
     render(<UsageSettings />);
@@ -169,5 +151,30 @@ describe("usage host selection", () => {
     expect(screen.getByTestId("host-view").textContent).toBe("current");
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "current" } });
     expect(screen.queryByTestId("host-view")).toBeNull();
+  });
+
+  it("gives a remote client the current-host page for its bridge host, not a host view", async () => {
+    // The bridge host collects the usage and owns the tracking policy, so a
+    // remote client reads it through the bridge like the desktop's own host.
+    session.remote = true;
+    session.compact = false;
+    useUsageScopeStore.setState({ desktopId: "parent" });
+    render(<UsageSettings />);
+    expect(screen.queryByTestId("host-view")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("Usage display settings")).toBeInTheDocument();
+    expect(screen.getByText("Tracked providers")).toBeInTheDocument();
+    expect(screen.getByText("Default auto-refresh (minutes)")).toBeInTheDocument();
+    expect(screen.queryByText("Quotas")).toBeNull();
+    expect(getProviderUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a remote client the current-host page in the compact layout too", () => {
+    session.remote = true;
+    render(<UsageSettings />);
+    // Hosts are switched through the overlay's host bar, not an inline picker.
+    expect(screen.queryByTestId("host-view")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.getByText("Tracked providers")).toBeInTheDocument();
   });
 });

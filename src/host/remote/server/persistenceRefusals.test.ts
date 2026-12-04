@@ -69,7 +69,7 @@ describe("mapPersistenceRefusal", () => {
     expect(httpErrorFields(mapPersistenceRefusal(input))).toEqual({
       code: "persistence_contaminated",
       message:
-        "Host persistence for this thread is contaminated (thread-bytes): an authoritative rebase (reset/replace/delete) is required before its transcript can be served; retrying alone cannot repair it.",
+        'Runtime persistence for thread "t-1" is contaminated (thread-bytes): at least 3 event(s) were refused, so the saved history is incomplete. Use Continue with incomplete history to acknowledge the gap; missing history is not restored. If this option is unavailable, open the thread in a client that supports it.',
       status: 503,
       retryAfterMs: 250,
     });
@@ -130,7 +130,7 @@ describe("mapFenceRefusal", () => {
     ).toEqual({
       code: "persistence_contaminated",
       message:
-        "Host persistence for this thread is contaminated (thread-bytes): an authoritative rebase (reset/replace/delete) is required before its transcript can be served; retrying alone cannot repair it.",
+        'Runtime persistence for thread "t-1" is contaminated (thread-bytes): at least 3 event(s) were refused, so the saved history is incomplete. Use Continue with incomplete history to acknowledge the gap; missing history is not restored. If this option is unavailable, open the thread in a client that supports it.',
       status: 503,
       retryAfterMs: 250,
     });

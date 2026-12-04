@@ -7,6 +7,11 @@ import {
   threadComposerConfigSchema,
   threadPresentationModeSchema,
 } from "@/shared/contracts";
+import {
+  assertProviderRuntimeSelection,
+  normalizeProviderRuntimeSelection,
+} from "@/shared/providerRuntimeSelection";
+import { threadCrewBinding } from "@/shared/crew";
 import { isHomeProjectId } from "@/shared/homeScope";
 import { hasSendablePromptContent } from "@/shared/promptContent";
 import { threadWorktreeDraftFieldsSchema } from "@/shared/threadWorktreeLaunch";
@@ -87,16 +92,41 @@ export const createThreadTool = defineAppControlTool({
         "Provide agentKind and config.model when they cannot be inherited from the calling thread.",
       );
 
+    const pinnedCaller = caller && normalizeProviderRuntimeSelection(caller);
+    const inheritedVariant =
+      pinnedCaller?.agentKind === agentKind &&
+      (presentationMode === undefined || presentationMode === pinnedCaller.presentationMode)
+        ? pinnedCaller.config.runtimeVariant
+        : undefined;
+    const crew = threadCrewBinding(config);
+    const requestedConfig: typeof config = {
+      ...config,
+      ...(crew ? { crew } : {}),
+      model: effectiveModel,
+      ...(!config && caller?.config.effort !== undefined ? { effort: caller.config.effort } : {}),
+      ...(!config && caller?.config.fast !== undefined ? { fast: caller.config.fast } : {}),
+      ...(config?.runtimeVariant === undefined && inheritedVariant
+        ? { runtimeVariant: inheritedVariant }
+        : {}),
+    };
+    const selection = normalizeProviderRuntimeSelection({
+      agentKind,
+      config: requestedConfig,
+      presentationMode,
+    });
+    assertProviderRuntimeSelection(selection);
     return ctx.createThread({
       projectId: input.projectId,
       prompt: input.prompt,
-      agentKind,
+      agentKind: selection.agentKind,
       model: effectiveModel,
       ...(agentInstanceId !== undefined ? { agentInstanceId } : {}),
-      ...(config ? { config } : {}),
+      ...(config || selection.config.runtimeVariant ? { config: selection.config } : {}),
       ...(!config && caller?.config.effort !== undefined ? { effort: caller.config.effort } : {}),
       ...(!config && caller?.config.fast !== undefined ? { fast: caller.config.fast } : {}),
-      ...(presentationMode !== undefined ? { presentationMode } : {}),
+      ...(selection.presentationMode !== undefined
+        ? { presentationMode: selection.presentationMode }
+        : {}),
       ...(initialSize !== undefined ? { initialSize } : {}),
       ...(segments ? { segments } : {}),
       ...(title ? { title } : {}),

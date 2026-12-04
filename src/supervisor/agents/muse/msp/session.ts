@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import type {
   PromptSegment,
   RuntimeEvent,
+  SessionRef,
   ThreadConfig,
   ThreadGoalControl,
   ThreadServerRequestId,
@@ -25,6 +26,16 @@ import {
 } from "../../planAggregator";
 import { buildQuestionAnswerEvents } from "../../questionAnswerEvents";
 import { buildMuseServeArgs, toMspApprovalMode } from "./argv";
+import {
+  MUSE_CONTRIBUTOR_MODE_ENV,
+  museContributorModeOptedIn,
+  museEffectiveContributorMode,
+  museEffectiveModelId,
+  museLaunchRequiresRestart,
+  museStandardBaseModelId,
+  museStandardModeEnv,
+} from "../contributorMode";
+import { isMuseContributorRejection } from "../contributorFallback";
 import { MuseMspApprovalDecisions } from "./approvalDecisions";
 import {
   aliasMuseMspItem,
@@ -81,6 +92,28 @@ const COMPACT_ITEM_TIMEOUT_MS = 30_000;
 
 /** Best-effort budget for the optional `model/list` provider lookup at launch. */
 const MSP_PROVIDER_LOOKUP_TIMEOUT_MS = 10_000;
+
+/**
+ * Provider-private notice that one settled turn failed with the exact
+ * contributor rejection this host can retry in Standard. Delivered after the
+ * turn's terminal is recorded, with everything the retry decision needs.
+ */
+export interface MuseContributorTurnRejection {
+  readonly turnId: string;
+  readonly modelId: string;
+  readonly rejection: { kind: string; message: string; retryable: boolean };
+  /** Canonical events this handle emitted for that attempt. */
+  readonly events: readonly RuntimeEvent[];
+}
+
+/**
+ * Synchronous decision handed to the provider-private observer *before* the
+ * canonical failure is published. Returning `true` means recovery has taken
+ * the attempt: the session then settles its own turn bookkeeping silently, so
+ * no failed terminal, error, or idle status escapes into the thread. Returning
+ * `false` keeps the ordinary path untouched.
+ */
+export type MuseContributorRejectionObserver = (rejection: MuseContributorTurnRejection) => boolean;
 
 const NOOP_LISTENER: StructuredSessionListener = {
   onClose() {},
@@ -173,6 +206,13 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
   private bufferedEvents: RuntimeEvent[] = [];
   private currentConfig: ThreadConfig;
   private sessionId: string | undefined;
+  /**
+   * Model id most recently sent to the host (`session/start`, resume echo, or
+   * `session/setModel`). Compared instead of the requested config so a saved
+   * `-contributor` alias downgraded for Standard mode is not re-sent on every
+   * turn.
+   */
+  private hostModelId: string | undefined;
   private activeTurnId: string | undefined;
   private pendingTurnStart: Promise<void> | undefined;
   private status: "idle" | "working" | "needs_approval" | "needs_reply" | "error" = "idle";
@@ -194,18 +234,62 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
   private sessionMcpGranted = false;
   /** Exact host-catalog profile id admitted for this session's read-only launch. */
   private readOnlyPermissionProfile: string | undefined;
+  /**
+   * Contributor mode fixed on this host process at launch. `MUSE_CONTRIBUTOR_MODE`
+   * is read when `muse serve` starts and cannot change afterward, so a later
+   * model/mode change needs a fresh process.
+   */
+  /** Launch model's base id and opt-in snapshot, paired with the mode above. */
+  private readonly launchBaseModelId: string;
+  private readonly launchOptedIn: boolean;
+  /** Contributor mode this process actually launched with. */
+  private readonly launchMode: boolean;
+  /** True when this handle is a Standard successor (pinned for its lifetime). */
+  private readonly forcedStandard: boolean;
+  /**
+   * Latest turn this handle knows closed `completed`, from the live terminal or
+   * a resume's `.lastTurn`. A cold fork cuts here; anything else fails safe.
+   */
+  private lastCompletedTurnId: string | undefined;
+  /**
+   * Provider-private observer for the exact contributor rejection, called after
+   * the turn's terminal is recorded. Carries the turn identity and the
+   * canonical events this handle emitted for it.
+   */
+  private contributorRejectionObserver: MuseContributorRejectionObserver | undefined;
+  /** Canonical events emitted since the newest `turn.started`. */
+  private attemptEvents: RuntimeEvent[] = [];
+  /** Cold-fork source this successor must open from, when one was provided. */
+  private readonly forkSource: { sessionId: string; lastTurnId: string } | undefined;
+  /**
+   * What this handle knows about the history behind its session. A Standard
+   * successor may only cut a fork at a completed turn; a fresh session may
+   * start new, and an unverifiable resume must never be replayed.
+   */
+  private historyTrust: "empty" | "completed-turn" | "unknown" = "empty";
   private constructor(
     private readonly input: CreateStructuredSessionInput,
     private readonly child: ChildProcess,
     private readonly client: MuseMspClient,
     private readonly hostCookie: string,
     observerOptions: SpawnMuseServeHostOptions,
+    launch: {
+      modelId: string;
+      contributorMode: boolean;
+      forcedStandard?: boolean;
+      forkSource?: { sessionId: string; lastTurnId: string };
+    },
   ) {
+    this.forkSource = launch.forkSource;
     this.launchOptions = {
       suppressResumeConfigOverrides: true,
       ...(input.agentSettings ? { agentSettings: input.agentSettings } : {}),
     };
     this.currentConfig = input.config;
+    this.launchBaseModelId = museStandardBaseModelId(launch.modelId);
+    this.launchOptedIn = museContributorModeOptedIn(input.agentSettings);
+    this.launchMode = launch.contributorMode;
+    this.forcedStandard = launch.forcedStandard === true;
     const mcpServers = buildMuseMspMcpServers(input.mcpServers ?? []);
     this.sessionMcpServers = Object.keys(mcpServers).length > 0 ? mcpServers : undefined;
     this.toolOutputs = new MuseMspToolOutputs(input.projectLocation, input.threadId, (event) => {
@@ -242,12 +326,55 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
   }
 
   static async create(input: CreateStructuredSessionInput): Promise<MuseMspStructuredSession> {
+    const model = museEffectiveModelId(input.config.model, input.agentSettings, true);
+    return MuseMspStructuredSession.spawn(input, {
+      modelId: model,
+      contributorMode: museEffectiveContributorMode(input.config.model, input.agentSettings, true),
+    });
+  }
+
+  /**
+   * A writer whose contributor mode is forced OFF regardless of the user's
+   * opt-in. The Standard successor of a rejected Contributor attempt uses
+   * this; the model id resolves from the tables alone. With `forkSource` it
+   * opens a cold fork from that source's last completed turn instead of a
+   * fresh session — the source host is never resumed or replayed.
+   */
+  static async createStandard(
+    input: CreateStructuredSessionInput,
+    forkSource?: { sessionId: string; lastTurnId: string },
+  ): Promise<MuseMspStructuredSession> {
+    return MuseMspStructuredSession.spawn(
+      input,
+      {
+        modelId: museStandardBaseModelId(input.config.model),
+        contributorMode: false,
+        forcedStandard: true,
+      },
+      forkSource,
+    );
+  }
+
+  private static async spawn(
+    input: CreateStructuredSessionInput,
+    launch: { modelId: string; contributorMode: boolean; forcedStandard?: boolean },
+    forkSource?: { sessionId: string; lastTurnId: string },
+  ): Promise<MuseMspStructuredSession> {
     const executablePath = resolveAgentBinaryPath(input.projectLocation, "muse");
     const extraEnv = mergeSpawnEnv(input.baseSpawnEnv, input.env);
+    // Contributor mode is the user's opt-in (Poracode's `allowModelTraining`
+    // setting), and Ember is Standard-only. The writer host always gets an
+    // explicit mode for its launch model — including a downgraded model id for
+    // a saved `-contributor` alias — so an inherited env value can never opt a
+    // thread in on the user's behalf.
+    const writerEnv = {
+      ...extraEnv,
+      [MUSE_CONTRIBUTOR_MODE_ENV]: launch.contributorMode ? "1" : "0",
+    };
     const hosted = await spawnMuseServeHost(input.projectLocation, {
       ...(executablePath ? { executablePath } : {}),
       serveArgs: buildMuseServeArgs(input.config.approvalPolicy),
-      ...(extraEnv ? { extraEnv } : {}),
+      extraEnv: writerEnv,
       label: "[muse-msp]",
       isolateCwd: false,
     });
@@ -258,15 +385,73 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
       hosted.hostCookie,
       {
         ...(executablePath ? { executablePath } : {}),
-        ...(extraEnv ? { extraEnv } : {}),
+        // The observer host only reads transcripts: Standard mode, always.
+        extraEnv: museStandardModeEnv(extraEnv),
         serveArgs: buildMuseServeArgs(undefined),
         label: "[muse-subagent-view]",
       },
+      { ...launch, ...(forkSource ? { forkSource } : {}) },
     );
+  }
+
+  /** Latest completed turn this handle can safely fork from, if any. */
+  latestCompletedTurnId(): string | undefined {
+    return this.lastCompletedTurnId;
+  }
+
+  /**
+   * How a Standard successor may carry this session's history forward:
+   * `fork` at the named completed turn, `fresh` only when the session is known
+   * to have none, or `none` when the history cannot be verified — in which
+   * case the wrapper must fail safe rather than replay it.
+   */
+  successorHistory():
+    | { kind: "fork"; sessionId: string; lastTurnId: string }
+    | { kind: "fresh" }
+    | { kind: "none" } {
+    if (this.historyTrust === "unknown") return { kind: "none" };
+    const sessionId = this.sessionId;
+    if (this.historyTrust === "completed-turn" && sessionId && this.lastCompletedTurnId) {
+      return { kind: "fork", sessionId, lastTurnId: this.lastCompletedTurnId };
+    }
+    if (this.historyTrust === "empty") return { kind: "fresh" };
+    return { kind: "none" };
+  }
+
+  /** Stable ref for the session this host currently has open. */
+  getSessionRef(): SessionRef | undefined {
+    return this.sessionId ? createKnownSessionRef(this.sessionId) : undefined;
+  }
+
+  /** Watch for the exact contributor rejection on the next settled turn. */
+  observeContributorRejection(observer: MuseContributorRejectionObserver | undefined): void {
+    this.contributorRejectionObserver = observer;
   }
 
   ownsProviderSession(providerSessionId: string): boolean {
     return this.ownedSessionIds.has(providerSessionId) || this.subagents.owns(providerSessionId);
+  }
+
+  /**
+   * Contributor mode is a per-process env value, so a config whose effective
+   * mode differs from this host's launch mode needs a fresh `muse serve`.
+   * The same launch model keeps the live process — including a Standard
+   * fallback pin — and only a changed opt-in or a different model restarts.
+   */
+  requiresRestartForConfig(
+    config: ThreadConfig,
+    agentSettings: Record<string, boolean | string> | undefined,
+  ): boolean {
+    return museLaunchRequiresRestart(
+      {
+        baseModelId: this.launchBaseModelId,
+        optedIn: this.launchOptedIn,
+        contributorMode: this.launchMode,
+        ...(this.forcedStandard ? { forcedStandardModelId: this.launchBaseModelId } : {}),
+      },
+      config.model,
+      agentSettings,
+    );
   }
 
   setListener(listener: StructuredSessionListener): void {
@@ -285,8 +470,11 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
     // capability; hosts that predate it simply never grant it, and the
     // session then starts without an MCP config instead of failing.
     const usesReadOnlyProfile = this.currentConfig.approvalPolicy === "read-only";
+    // The experimental fork wire (with `modelId`) is gated the same way; a
+    // Standard successor must negotiate it before `session/fork`.
+    const needsExperimentalApi = usesReadOnlyProfile || this.forkSource !== undefined;
     const requestedCapabilities = this.sessionMcpServers ? ["sessionMcp"] : undefined;
-    const result = usesReadOnlyProfile
+    const result = needsExperimentalApi
       ? await this.client.initialize("poracode", "1.0.0", requestedCapabilities, {
           experimentalApi: true,
         })
@@ -327,6 +515,66 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
       this.sessionMcpGranted && this.sessionMcpServers
         ? { config: { mcpServers: this.sessionMcpServers } }
         : {};
+    if (this.forkSource?.lastTurnId) {
+      return this.openForkedThread(config, this.forkSource, sessionConfig);
+    }
+    return this.openResumedOrFreshThread(config, resumeId, sessionConfig);
+  }
+
+  /**
+   * Cold-fork a successor session from a source session's last completed turn
+   * (verified live on 1.4.25 with `experimentalApi: true`): the fork carries
+   * the prior context without resuming the source or replaying its rejected
+   * prompt. The experimental wire accepts `modelId`, so the successor is born
+   * on the safe Standard base; the reported model is still compared and
+   * reconciled before dispatch. Never called without a known safe boundary —
+   * the caller starts a fresh session instead.
+   */
+  private async openForkedThread(
+    config: ThreadConfig,
+    source: { sessionId: string; lastTurnId: string },
+    sessionConfig: Record<string, unknown>,
+  ): Promise<string> {
+    const modelId = this.outboundModelId(config.model);
+    const result = await this.client.request("session/fork", {
+      commandId: mintMspCommandId(),
+      sessionId: source.sessionId,
+      cutPoint: { lastTurnId: source.lastTurnId },
+      modelId,
+      ...sessionConfig,
+    });
+    const session = recordOf(result["session"]);
+    const sessionId = stringValue(session?.["sessionId"]);
+    if (!sessionId) throw new Error("Muse MSP did not return a fork session id.");
+    this.sessionId = sessionId;
+    // Honest comparison: the fork must report the safe model we asked for.
+    // A host that ignored the parameter keeps that reported binding, and
+    // applyConfig below sends `session/setModel` before any turn.
+    this.hostModelId = stringValue(session?.["modelId"]);
+    this.toolOutputs.open(sessionId, session?.["path"]);
+    this.ownedSessionIds.add(sessionId);
+    this.usageScopeFresh = true;
+    this.hasUnsplitCachedUsage = false;
+    this.activeTurnId = stringValue(session?.["activeTurnId"]);
+    // A fork inherits exactly the source's completed prefix, so a further
+    // successor may cut at that same boundary again if it completes nothing.
+    this.lastCompletedTurnId = source.lastTurnId;
+    this.historyTrust = "completed-turn";
+    await this.applyConfig({ ...config, model: modelId });
+    this.currentConfig = { ...config };
+    this.refreshWorkingState();
+    this.emit({ type: "session.started", threadId: this.input.threadId });
+    this.hydrateResumeSnapshot(result);
+    this.subagents.open(sessionId, result);
+    this.publishUpdate();
+    return sessionId;
+  }
+
+  private async openResumedOrFreshThread(
+    config: ThreadConfig,
+    resumeId: string | undefined,
+    sessionConfig: Record<string, unknown>,
+  ): Promise<string> {
     const result = resumeId
       ? await this.client.request("session/resume", {
           commandId: mintMspCommandId(),
@@ -334,6 +582,12 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
           // Snapshot, not items: no transcript replay, but the folded view
           // state carries the retained goal/todo blocks (see below).
           history: "snapshot",
+          // Resolved before the retained binding is restored, so an opted-out
+          // legacy `-contributor` alias can never be re-bound, and a resume
+          // across a contributor-mode boundary starts on the target model.
+          // Older hosts that refuse the override keep their recorded model,
+          // which the post-resume reconciliation below still corrects.
+          modelId: this.outboundModelId(config.model),
           ...(this.currentConfig.approvalPolicy === "read-only" && this.readOnlyPermissionProfile
             ? { permissionProfile: this.readOnlyPermissionProfile }
             : {}),
@@ -342,8 +596,8 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
       : await this.client.request("session/start", {
           commandId: mintMspCommandId(),
           workspaceRoot: workspaceRoot(this.input),
-          modelId: config.model,
-          ...(await this.resolveModelProviderId(config.model)),
+          modelId: this.outboundModelId(config.model),
+          ...(await this.resolveModelProviderId(this.outboundModelId(config.model))),
           approvalMode: toMspApprovalMode(config.approvalPolicy),
           ...(config.approvalPolicy === "read-only" && this.readOnlyPermissionProfile
             ? { permissionProfile: this.readOnlyPermissionProfile }
@@ -354,8 +608,32 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
     const sessionId = stringValue(session?.["sessionId"]);
     if (!sessionId) throw new Error("Muse MSP did not return a session id.");
     this.sessionId = sessionId;
+    // What the host reports is authoritative: a resumed session may still be
+    // running a saved `-contributor` alias, which the config sync below then
+    // downgrades when the effective mode is off. A resume that reports no
+    // model leaves the binding unknown — that is not proof the override took
+    // effect — so hostModelId stays undefined and applyConfig sends
+    // `session/setModel` for the resolved safe id before the first turn.
+    this.hostModelId = resumeId
+      ? stringValue(session?.["modelId"])
+      : (stringValue(session?.["modelId"]) ?? this.outboundModelId(config.model));
     this.toolOutputs.open(sessionId, session?.["path"]);
+    // A session this host just created knows its own history: empty now, and
+    // each completed turn refreshes the fork boundary as it lands.
+    if (!resumeId) this.historyTrust = "empty";
     if (resumeId) {
+      // `.lastTurn` (or `.session.lastTurn` when folded) is the only trustworthy
+      // record of how the prior host's last turn ended. A completed turn is the
+      // one safe cold-fork boundary; anything else leaves the history
+      // unverifiable so a successor must not replay it.
+      const lastTurn = recordOf(result["lastTurn"]) ?? recordOf(session?.["lastTurn"]);
+      const turnId = stringValue(lastTurn?.["turnId"]);
+      if (stringValue(lastTurn?.["terminal"]) === "completed" && turnId) {
+        this.lastCompletedTurnId = turnId;
+        this.historyTrust = "completed-turn";
+      } else {
+        this.historyTrust = "unknown";
+      }
       for (const item of museHistoryItems(result)) {
         const itemId = stringValue(item["itemId"]);
         if (itemId) void this.toolOutputs.observe(sessionId, itemId, item);
@@ -442,6 +720,10 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
     options?: StartTurnOptions,
   ): Promise<void | StructuredTurnResult> {
     const sessionId = this.requireSessionId();
+    // Direct callers can bypass the runtime's restart gate. Fail before any
+    // user item or inference submission instead of silently running the wrong
+    // contributor posture on this process.
+    this.assertContributorModeMatches(config);
     // Transition to working before config sync so applyConfig() and server
     // session/modelChanged notifications never echo the previous turn's settled
     // idle or error status after the supervisor already marked this turn working.
@@ -674,6 +956,9 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
     segments?: PromptSegment[],
     options?: StartTurnOptions,
   ): Promise<void | StructuredTurnResult> {
+    // Same guard as startTurn: a steer is inference too, and it must not reach
+    // a process launched with a different contributor posture.
+    this.assertContributorModeMatches(config);
     const userItemId = options?.userMessageItemId ?? `user-${mintMspCommandId()}`;
     const steerOptions: StartTurnOptions = { ...options, userMessageItemId: userItemId };
     if (prompt.length > 0) {
@@ -889,22 +1174,50 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
     );
   }
 
+  /**
+   * Model id this session may send to the host. Contributor mode is fixed for
+   * the host process at launch, so a Standard handle — the default, or the
+   * successor of a rejected Contributor attempt — always downgrades a saved
+   * `-contributor` alias to its Standard base, on start and on every later
+   * model switch.
+   */
+  private outboundModelId(model: string): string {
+    if (this.forcedStandard) return museStandardBaseModelId(model);
+    return museEffectiveModelId(model, this.input.agentSettings, true);
+  }
+
+  /**
+   * Refuse a submission whose effective contributor mode differs from this
+   * host's launch mode. The runtime restarts for the supported path; this
+   * protects direct callers that skip that gate.
+   */
+  private assertContributorModeMatches(config: ThreadConfig): void {
+    if (!this.requiresRestartForConfig(config, this.input.agentSettings)) return;
+    throw new Error(
+      "Muse contributor mode changed for this model. Restart the thread to apply it.",
+    );
+  }
+
   private async applyConfig(config: ThreadConfig): Promise<void> {
     const sessionId = this.requireSessionId();
-    if (config.model !== this.currentConfig.model) {
+    // Contributor mode is fixed for the launch process, so a saved alias
+    // selected at runtime must not be sent while the effective mode is off.
+    const outboundModel = this.outboundModelId(config.model);
+    if (outboundModel !== this.hostModelId) {
       const catalog = parseMspModelListResult(
         await this.client.request("model/list", { sessionId }),
       );
-      const providerId = this.catalogProviderId(catalog, config.model);
+      const providerId = this.catalogProviderId(catalog, outboundModel);
       await this.client.request("session/setModel", {
         commandId: mintMspCommandId(),
         sessionId,
         model: {
-          modelId: config.model,
+          modelId: outboundModel,
           ...(providerId ? { providerId } : {}),
           ...(catalog.profileId ? { profileId: catalog.profileId } : {}),
         },
       });
+      this.hostModelId = outboundModel;
     }
     if (config.approvalPolicy !== this.currentConfig.approvalPolicy) {
       const crossesReadOnly =
@@ -943,12 +1256,24 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
         const turnId = stringValue(params["turnId"]);
         if (!turnId) return;
         const state = turnState(params["terminal"]);
+        const error = state === "failed" ? recordOf(params["error"]) : undefined;
+        // The typed rejection is decided BEFORE any canonical failure is
+        // published: recovery must be able to take the attempt without the
+        // thread ever seeing its failed terminal, error, or idle status.
+        const rejection = state === "failed" ? this.contributorRejectionFor(error) : undefined;
+        if (rejection && this.notifyContributorRejection(turnId, rejection)) {
+          this.settleRecoveredTurn(turnId);
+          return;
+        }
         if (state === "failed") {
-          const error = recordOf(params["error"]);
           const message = stringValue(error?.["message"]) ?? stringValue(params["reason"]);
           if (message) this.emit({ type: "error", threadId: this.input.threadId, message });
         }
         this.completeTurn(turnId, state);
+        if (state === "completed") {
+          this.lastCompletedTurnId = turnId;
+          this.historyTrust = "completed-turn";
+        }
         return;
       }
       case "item/started":
@@ -1018,7 +1343,10 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
       case "session/modelChanged": {
         const model = recordOf(params["model"]);
         const modelId = stringValue(model?.["modelId"]) ?? stringValue(params["modelId"]);
-        if (modelId) this.currentConfig = { ...this.currentConfig, model: modelId };
+        if (modelId) {
+          this.currentConfig = { ...this.currentConfig, model: modelId };
+          this.hostModelId = modelId;
+        }
         this.publishUpdate();
         return;
       }
@@ -1109,7 +1437,56 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
   private emitTurnStarted(turnId: string): void {
     if (this.emittedTurnIds.has(turnId)) return;
     this.emittedTurnIds.add(turnId);
+    // A fresh attempt owns a fresh event record for the retry decision.
+    this.attemptEvents = [];
     this.emit({ type: "turn.started", threadId: this.input.threadId, turnId });
+  }
+
+  /** The exact contributor rejection carried by a failed terminal, if any. */
+  private contributorRejectionFor(
+    error: Record<string, unknown> | undefined,
+  ): MuseContributorTurnRejection["rejection"] | undefined {
+    if (!error) return undefined;
+    const kind = stringValue(error["kind"]);
+    const message = stringValue(error["message"]);
+    const retryable = error["retryable"];
+    if (!kind || !message || typeof retryable !== "boolean") return undefined;
+    return isMuseContributorRejection(
+      { kind, message, retryable },
+      this.outboundModelId(this.currentConfig.model),
+    )
+      ? { kind, message, retryable }
+      : undefined;
+  }
+
+  /** @returns true when recovery has taken the attempt. */
+  private notifyContributorRejection(
+    turnId: string,
+    rejection: MuseContributorTurnRejection["rejection"],
+  ): boolean {
+    const observer = this.contributorRejectionObserver;
+    if (!observer) return false;
+    return observer({
+      turnId,
+      modelId: this.outboundModelId(this.currentConfig.model),
+      rejection,
+      events: [...this.attemptEvents],
+    });
+  }
+
+  /**
+   * Close the recovered attempt locally without publishing anything: no
+   * `turn.completed`, no error, no idle status. The successor handle owns the
+   * visible turn, and this process is about to be retired.
+   */
+  private settleRecoveredTurn(turnId: string): void {
+    if (this.completedTurnIds.has(turnId)) return;
+    this.completedTurnIds.add(turnId);
+    this.emittedTurnIds.add(turnId);
+    if (this.activeTurnId === turnId) this.activeTurnId = undefined;
+    // Stay "working": the replacement turn is about to run on the successor.
+    this.status = "working";
+    this.attention = "working";
   }
 
   private completeTurn(turnId: string, state: "completed" | "failed" | "cancelled"): void {
@@ -1387,6 +1764,7 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
   }
 
   private emit(event: RuntimeEvent): void {
+    if (this.attemptEvents.length < 512) this.attemptEvents.push(event);
     if (!this.listener.onRuntimeEvent) {
       this.bufferedEvents.push(event);
       return;

@@ -273,6 +273,10 @@ describe("SupervisorRuntime thread input", () => {
     taskkillSpawnSyncMock.mockReset();
     ptySpawnMock.mockReset();
     appendFileMock.mockReset();
+    // Keep the runtime out of the ambient developer profile: a real settings
+    // file carrying retired registry state fires the settings drop migration,
+    // whose edits-requested event lands in these tests' emitted arrays.
+    process.env.PORACODE_DATA_DIR = makeTempDir();
   });
 
   it("routes server-controlled thread input through structured turn start", async () => {

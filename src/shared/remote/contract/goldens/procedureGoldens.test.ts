@@ -21,6 +21,7 @@ const CONTRACTS_BY_NAME = new Map(
 const INVALID_RESULT_CASES = [
   ["hexVoice", null],
   ["getProviderUsage", null],
+  ["getAvailableWindowsShells", null],
   ["refreshProviderUsage", null],
   ["resolveLinkMetadata", null],
   ["listImportableSessions", null],
@@ -163,15 +164,15 @@ describe("remote procedure result goldens", () => {
     );
   });
 
-  it("counts 194 allowlisted procedures, contracts, and unique contracts", () => {
+  it("counts 195 allowlisted procedures, contracts, and unique contracts", () => {
     expect({
       allowlisted: PROCEDURE_NAMES.length,
       contracts: REMOTE_PROCEDURE_CONTRACTS.length,
       uniqueContracts: CONTRACTS_BY_NAME.size,
-    }).toEqual({ allowlisted: 194, contracts: 194, uniqueContracts: 194 });
+    }).toEqual({ allowlisted: 195, contracts: 195, uniqueContracts: 195 });
   });
 
-  it("partitions 67 omitted and 127 json result procedures by fixture and producer schema", () => {
+  it("partitions 67 omitted and 128 json result procedures by fixture and producer schema", () => {
     expect(
       OMITTED_NAMES.filter((name) => ipcProcedureMap[name].resultSchema !== omittedResultSchema),
       "fixture-omitted procedures missing the producer omitted schema",
@@ -186,7 +187,7 @@ describe("remote procedure result goldens", () => {
       omittedSchemas: OMITTED_SCHEMA_NAMES.length,
     }).toEqual({
       omittedFixtures: 67,
-      jsonContracts: 127,
+      jsonContracts: 128,
       omittedSchemas: 67,
     });
   });

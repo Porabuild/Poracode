@@ -10,6 +10,7 @@ import {
   ResponsiveMenuSurface,
   useResponsiveMenu,
 } from "@/renderer/components/common/ResponsiveMenuSurface";
+import { Button } from "@/renderer/components/common/Button";
 import {
   ProjectSelectorIcon,
   useProjectRemoteServerLookup,
@@ -160,32 +161,41 @@ export function ProjectSwitchMenu(props: {
           onOpenChange={setIsOpen}
           label={t`Switch project`}
           trigger={
-            <button
-              type="button"
-              aria-label={t`Switch project`}
-              aria-expanded={isOpen}
-              disabled={isDisabled}
-              className={triggerClass}
-              onClick={() => {
-                if (!isDisabled) setIsOpen(true);
-              }}
-            >
-              {variant === "hero" ? (
+            variant === "hero" ? (
+              <button
+                type="button"
+                aria-label={t`Switch project`}
+                aria-expanded={isOpen}
+                disabled={isDisabled}
+                className={triggerClass}
+                onClick={() => {
+                  if (!isDisabled) setIsOpen(true);
+                }}
+              >
                 <span className="min-w-0 truncate pb-[0.08em] leading-snug font-medium tracking-normal text-transparent [background-image:linear-gradient(135deg,var(--muted)_0%,color-mix(in_oklab,var(--accent)_30%,var(--muted))_100%)] [background-size:100%_100%] bg-clip-text font-mono">
                   {label}
                 </span>
-              ) : (
-                <>
-                  {triggerIcon}
-                  <span className="min-w-0 truncate">{label}</span>
-                </>
-              )}
-              {!isDisabled ? (
-                <ChevronDown
-                  className={`${variant === "hero" ? "" : "-ml-0.5 "}size-3 shrink-0 text-muted`}
-                />
-              ) : null}
-            </button>
+                {!isDisabled ? <ChevronDown className="size-3 shrink-0 text-muted" /> : null}
+              </button>
+            ) : (
+              <Button
+                aria-label={t`Switch project`}
+                aria-expanded={isOpen}
+                isDisabled={isDisabled}
+                size="sm"
+                variant="ghost"
+                className={triggerClass}
+                onPress={() => {
+                  if (!isDisabled) setIsOpen(true);
+                }}
+              >
+                {triggerIcon}
+                <span className="min-w-0 truncate">{label}</span>
+                {!isDisabled ? (
+                  <ChevronDown className="-ml-0.5 size-3 shrink-0 text-muted" />
+                ) : null}
+              </Button>
+            )
           }
         >
           <div className="m-sheet-list">{sheetRows(entries)}</div>
@@ -233,9 +243,11 @@ export function ProjectSwitchMenu(props: {
   return (
     <span className="inline-flex min-w-0 max-w-full items-center gap-1">
       <Dropdown>
-        <Dropdown.Trigger
+        <Button
           aria-label={t`Switch project`}
           isDisabled={isDisabled}
+          size="sm"
+          variant="ghost"
           className={compactTriggerClass}
         >
           {triggerIcon}
@@ -243,7 +255,7 @@ export function ProjectSwitchMenu(props: {
           {!isDisabled ? (
             <ChevronDown className="-ml-0.5 size-3 shrink-0 text-muted opacity-70 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
           ) : null}
-        </Dropdown.Trigger>
+        </Button>
         <Dropdown.Popover placement="bottom end">{menu}</Dropdown.Popover>
       </Dropdown>
       {environmentMenu}

@@ -21,13 +21,20 @@ describe("createUsageCollectorRegistry", () => {
       "gemini",
       "grok",
       "kimi",
-      "muse",
       "qoder",
       "qwen",
       "zai",
     ]);
+    expect(reg.descriptors()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "cursor", label: "Grok Build SDK" }),
+        expect.objectContaining({ id: "grok", label: "Grok Build" }),
+      ]),
+    );
     expect(reg.has("claude")).toBe(true);
     expect(reg.has("nope")).toBe(false);
+    // Muse quota is provider-owned (CLI read in the supervisor), not a built-in collector.
+    expect(reg.has("muse")).toBe(false);
   });
 
   it("collectAll returns one snapshot per provider, auth-missing without tokens", async () => {
@@ -35,6 +42,20 @@ describe("createUsageCollectorRegistry", () => {
     const snaps = await reg.collectAll(undefined, createFakeHost());
     expect(snaps).toHaveLength(reg.descriptors().length);
     expect(snaps.every((s) => s.status === "auth-missing")).toBe(true);
+  });
+
+  it("does not use a retired Cursor login when no SDK source is registered", async () => {
+    const reg = createUsageCollectorRegistry();
+    const snap = await reg.collect(
+      "cursor",
+      createFakeHost({
+        tokens: { cursor: { accessToken: "retired-cli" } },
+        onRequest: () => {
+          throw new Error("SDK quota cannot use retired CLI credentials");
+        },
+      }),
+    );
+    expect(snap).toMatchObject({ providerId: "cursor", status: "auth-missing", windows: [] });
   });
 
   it("yields an unsupported snapshot for an unknown provider", async () => {
@@ -66,7 +87,7 @@ describe("createUsageCollectorRegistry", () => {
       {
         descriptor: {
           id: "cursor",
-          label: "Cursor",
+          label: "Grok Build SDK",
           mechanism: "cookie",
           needsLogin: true,
           windowIds: ["monthly"],

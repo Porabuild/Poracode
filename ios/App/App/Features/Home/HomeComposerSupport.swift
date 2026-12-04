@@ -45,14 +45,25 @@ extension HomeQuickComposeView {
   /// The picker rows for one agent: hidden ids removed (user override, then
   /// provider defaults), the current selection re-admitted so a configured
   /// hidden model stays labeled, resumable, and check-marked.
-  func modelOptions(for agent: AgentStatusRecord) -> [HomeComposerModel] {
+  func modelOptions(for agent: AgentStatusRecord, runtime: HomeComposerRuntime? = nil) -> [HomeComposerModel] {
+    let mode = runtime?.presentationMode ?? draft.presentationMode
+    let variant = runtime == nil ? draft.configuredConfiguration?.runtimeVariant ?? launchSeed?.initialConfiguration?.runtimeVariant : runtime?.variant
     let options = HomeComposerCatalog.pickerModels(
       for: agent,
-      presentationMode: draft.presentationMode,
+      presentationMode: mode,
+      runtimeVariant: variant,
       userHiddenModels: draft.hiddenModels,
-      currentModelID: draft.selectedModel ?? defaults?.configuration.model
+      currentModelID: runtime == nil || (mode == draft.presentationMode &&
+        runtime?.variant == (draft.configuredConfiguration ?? defaults?.configuration)?.runtimeVariant)
+        ? draft.selectedModel ?? defaults?.configuration.model : nil
     )
-    if !options.isEmpty { return options }
+    if !options.isEmpty || runtime != nil {
+      return options.map { model in
+        var row = model
+        row.runtime = runtime
+        return row
+      }
+    }
     guard agent.kind == defaults?.agentKind, let model = defaults?.configuration.model else {
       return []
     }
@@ -61,15 +72,16 @@ extension HomeQuickComposeView {
         agentKind: agent.kind,
         modelID: model,
         label: HomeComposerCatalog.normalizedLabel(
-          agentKind: agent.kind, modelID: model, advertisedLabel: model)
+          agentKind: agent.kind, modelID: model, advertisedLabel: model),
+        providerLabel: HomeComposerCatalog.pickerProviderLabel(for: agent, presentationMode: draft.presentationMode)
       )
     ]
   }
 
-  func defaultEffort(for agent: AgentStatusRecord, modelID: String) -> String? {
+  func defaultEffort(for agent: AgentStatusRecord, modelID: String, runtimeVariant: String? = nil) -> String? {
     HomeComposerCatalog.defaultEffort(
       capabilities: HomeComposerCatalog.capabilities(
-        for: agent, presentationMode: draft.presentationMode),
+        for: agent, presentationMode: draft.presentationMode, runtimeVariant: runtimeVariant),
       modelID: modelID
     )
   }
@@ -118,122 +130,119 @@ extension HomeQuickComposeView {
   }
 
   func launchDefaults(for project: RemoteProject) -> HomeThreadLaunchDefaults? {
+    func selection(_ kind: String, instanceID: String? = nil,
+      configuration: ThreadLaunchConfiguration) -> HomeThreadLaunchDefaults? {
+      let canonical = HomeComposerCatalog.canonicalKind(kind)
+      guard let agent = availableAgents.first(where: { $0.kind == canonical }) else { return nil }
+      var configuration = configuration
+      let preferred = canonical != kind ? "sdk" : configuration.runtimeVariant
+      guard let runtime = launchRuntime(for: agent, preferred: preferred) else {
+        if agent.raw["runtimeVariants"]?.objectValue != nil, HomeComposerCatalog.isGrok(agent.kind) { return nil }
+        return resolved(agent, instanceID, configuration)
+      }
+      configuration.runtimeVariant = runtime.variant
+      return resolved(agent, instanceID, configuration)
+    }
+
+    func resolved(_ agent: AgentStatusRecord, _ instanceID: String?, _ seed: ThreadLaunchConfiguration)
+      -> HomeThreadLaunchDefaults? {
+      guard let model = launchModel(for: agent, preferredID: seed.model.nilIfBlank,
+        runtimeVariant: seed.runtimeVariant) else { return nil }
+      var configuration = seed
+      configuration.model = model.modelID
+      configuration.mode = RichChatComposerControlCatalog.restoredDraftMode(configuration.mode,
+        capabilities: HomeComposerCatalog.capabilities(for: agent, presentationMode: draft.presentationMode,
+          runtimeVariant: configuration.runtimeVariant))
+      return .init(agentKind: agent.kind, agentInstanceID: instanceID, configuration: configuration)
+    }
+
     if project.id == draft.projectID, let saved = draft.restoredSelection,
       !session.state.catalogMutationsSupported || saved.owner.agentInstanceID != nil,
-      let agent = availableAgents.first(where: { $0.kind == saved.owner.agentKind }),
-      let model = launchModel(for: agent, preferredID: saved.configuration.model) {
-      var configuration = saved.configuration
-      configuration.model = model.modelID
-      return HomeThreadLaunchDefaults(agentKind: agent.kind, agentInstanceID: saved.owner.agentInstanceID,
-        configuration: ThreadLaunchConfiguration(configuration))
+      let choice = selection(saved.owner.agentKind, instanceID: saved.owner.agentInstanceID,
+        configuration: ThreadLaunchConfiguration(saved.configuration)) {
+      return choice
     }
     if let object = project.lastDraftConfig?.objectValue,
-      let agentKind = object["agentKind"]?.stringValue?.nilIfBlank,
-      let agent = availableAgents.first(where: { $0.kind == agentKind }),
-      let model = launchModel(
-        for: agent,
-        preferredID: object["model"]?.stringValue?.nilIfBlank
-      )
-    {
-      var saved = object
-      saved["model"] = .string(model.modelID)
-      guard let data = try? JSONDecoding.encoder.encode(JSONValue.object(saved)),
-        let config = try? JSONDecoding.decode(ThreadConfig.self, from: data) else { return nil }
-      var configuration = ThreadLaunchConfiguration(config)
-      configuration.mode = RichChatComposerControlCatalog.restoredDraftMode(configuration.mode,
-        capabilities: HomeComposerCatalog.capabilities(for: agent, presentationMode: draft.presentationMode))
-      return HomeThreadLaunchDefaults(
-        agentKind: agentKind,
-        agentInstanceID: nil,
-        configuration: configuration
-      )
+      let kind = object["agentKind"]?.stringValue?.nilIfBlank,
+      let data = try? JSONDecoding.encoder.encode(JSONValue.object(object)),
+      let config = try? JSONDecoding.decode(ThreadConfig.self, from: data),
+      let choice = selection(kind, configuration: ThreadLaunchConfiguration(config)) {
+      return choice
     }
-    let presentationThreads = session.threads(for: project.id).filter {
-      ThreadPresentationFilter.matches(
-        $0.presentationMode,
-        mode: draft.presentationMode.rawValue
-      )
-    }
-    if let thread = presentationThreads.max(by: { $0.updatedAt < $1.updatedAt }),
-      let agent = availableAgents.first(where: { $0.kind == thread.agentKind }),
-      let model = launchModel(for: agent, preferredID: thread.config.model)
-    {
+    let recent = session.threads(for: project.id).filter {
+      ThreadPresentationFilter.matches($0.presentationMode, mode: draft.presentationMode.rawValue)
+    }.sorted { $0.updatedAt > $1.updatedAt }
+    for thread in recent {
       var configuration = thread.config.lifecycleLaunchConfiguration
-      configuration.model = model.modelID
-      configuration.mode = RichChatComposerControlCatalog.restoredDraftMode(configuration.mode,
-        capabilities: HomeComposerCatalog.capabilities(for: agent, presentationMode: draft.presentationMode))
-      return HomeThreadLaunchDefaults(
-        agentKind: thread.agentKind,
-        agentInstanceID: thread.agentInstanceId,
-        configuration: configuration
-      )
+      if HomeComposerCatalog.isGrok(HomeComposerCatalog.canonicalKind(thread.agentKind)),
+        thread.sessionRef?.providerSessionID.hasPrefix("sdk:") == true {
+        configuration.runtimeVariant = "sdk"
+      }
+      if let choice = selection(thread.agentKind, instanceID: thread.agentInstanceId,
+        configuration: configuration) { return choice }
     }
-    guard let agent = availableAgents.first, let model = launchModel(for: agent) else {
-      return nil
+    for agent in availableAgents {
+      if let choice = selection(agent.kind, configuration: .init(model: "")) { return choice }
     }
-    return HomeThreadLaunchDefaults(
-      agentKind: agent.kind,
-      agentInstanceID: nil,
-      configuration: ThreadLaunchConfiguration(
-        model: model.modelID,
-        effort: defaultEffort(for: agent, modelID: model.modelID)
-      )
-    )
+    return nil
+  }
+
+  func launchRuntime(for agent: AgentStatusRecord, preferred: String?) -> HomeComposerRuntime? {
+    let choices = HomeComposerCatalog.runtimes(for: agent).filter { $0.presentationMode == draft.presentationMode }
+    if draft.presentationMode == .terminal {
+      return preferred == nil || preferred == "cli" ? choices.first : nil
+    }
+    if let preferred { return choices.first { $0.variant == preferred } }
+    return choices.first
   }
 
   func launchModel(
     for agent: AgentStatusRecord,
-    preferredID: String? = nil
+    preferredID: String? = nil,
+    runtimeVariant: String? = nil
   ) -> HomeComposerModel? {
-    // The raw inventory resolves preferred ids first: a family member keeps
-    // its exact UID and native label even though the picker projects one row
-    // per family. Restores never widen or rewrite the saved choice.
-    let rawModels = HomeComposerCatalog.models(for: agent, presentationMode: draft.presentationMode)
+    let rawModels = HomeComposerCatalog.models(for: agent, presentationMode: draft.presentationMode,
+      runtimeVariant: runtimeVariant)
     if let preferredID, let advertised = rawModels.first(where: { $0.modelID == preferredID }) {
       return advertised
     }
-    let models = HomeComposerCatalog.pickerModels(for: agent, presentationMode: draft.presentationMode)
+    let models = HomeComposerCatalog.pickerModels(for: agent, presentationMode: draft.presentationMode,
+      runtimeVariant: runtimeVariant)
     if let preferredID = preferredID?.nilIfBlank {
-      return HomeComposerModel(
-        agentKind: agent.kind,
-        modelID: preferredID,
-        label: HomeComposerCatalog.normalizedLabel(
-          agentKind: agent.kind,
-          modelID: preferredID,
-          advertisedLabel: preferredID
-        ),
-        subProviderLabel: nil
-      )
+      return HomeComposerModel(agentKind: agent.kind, modelID: preferredID,
+        label: HomeComposerCatalog.normalizedLabel(agentKind: agent.kind, modelID: preferredID,
+          advertisedLabel: preferredID))
     }
     return models.first
   }
 
   var targetConfiguration: ThreadLaunchConfiguration? {
     guard let agent = selectedAgent else { return nil }
-    if var configuration = draft.configuredConfiguration {
-      // Workflow mode is a per-draft choice and only sent for an advertised
-      // model. Every other carrier stays exactly as selected.
-      if !HomeComposerCatalog.supportsWorkflows(
-        capabilities: HomeComposerCatalog.capabilities(for: agent, presentationMode: draft.presentationMode),
-        modelID: configuration.model) { configuration.workflows = nil }
-      return configuration
+    let base = draft.configuredConfiguration ?? (agent.kind == defaults?.agentKind ? defaults?.configuration : nil)
+    var variant = base?.runtimeVariant
+    if let kind = draft.selectedAgentKind, HomeComposerCatalog.canonicalKind(kind) != kind { variant = "sdk" }
+    if HomeComposerCatalog.isGrok(agent.kind), agent.raw["runtimeVariants"]?.objectValue != nil {
+      guard let runtime = launchRuntime(for: agent, preferred: variant) else { return nil }
+      variant = runtime.variant
     }
-    let model =
-      draft.selectedModel
-      ?? (agent.kind == defaults?.agentKind ? defaults?.configuration.model : nil)
-      ?? modelOptions(for: agent).first?.modelID
-    guard let model else { return nil }
-    let baseConfiguration = agent.kind == defaults?.agentKind ? defaults?.configuration : nil
-    if var configuration = baseConfiguration {
-      configuration.model = model
-      configuration.workflows = nil
-      if launchSeed?.initialConfiguration != nil { return configuration }
-      return restoredProviderConfiguration(configuration, agent: agent)
+    let capabilities = HomeComposerCatalog.capabilities(for: agent,
+      presentationMode: draft.presentationMode, runtimeVariant: variant)
+    if var configured = draft.configuredConfiguration {
+      configured.runtimeVariant = variant
+      if !HomeComposerCatalog.supportsWorkflows(capabilities: capabilities, modelID: configured.model) {
+        configured.workflows = nil
+      }
+      return configured
     }
-    return restoredProviderConfiguration(ThreadLaunchConfiguration(
-      model: model,
-      effort: defaultEffort(for: agent, modelID: model)
-    ), agent: agent)
+    guard let model = draft.selectedModel ?? base?.model
+      ?? launchModel(for: agent, runtimeVariant: variant)?.modelID else { return nil }
+    var configuration = base ?? ThreadLaunchConfiguration(model: model,
+      effort: defaultEffort(for: agent, modelID: model, runtimeVariant: variant))
+    configuration.model = model
+    configuration.runtimeVariant = variant
+    configuration.workflows = nil
+    if launchSeed?.initialConfiguration != nil { return configuration }
+    return restoredProviderConfiguration(configuration, agent: agent)
   }
 
   func openComposerControls() {
@@ -259,22 +268,31 @@ struct HomeThreadLaunchDefaults {
   let configuration: ThreadLaunchConfiguration
 }
 
+struct HomeComposerRuntime: Identifiable, Equatable {
+  let presentationMode: ThreadPresentationMode
+  let variant: String?
+  let label: String
+  var id: String { variant ?? presentationMode.rawValue }
+}
+
 struct HomeComposerModel: Identifiable, Equatable {
   let agentKind: String
   let modelID: String
   let label: String
   var subProviderLabel: String?
+  var providerLabel: String?
   /// Provider-content pricing/cost text, surfaced verbatim as a muted row
   /// hint. Projected family rows never carry one — the representative's cost
   /// does not describe the whole family.
   var modelDescription: String? = nil
 
-  var id: String { "\(agentKind)\u{0}\(modelID)" }
+  var runtime: HomeComposerRuntime?
+  var id: String { runtime.map { "\(agentKind)\u{0}\($0.id)\u{0}\(modelID)" } ?? "\(agentKind)\u{0}\(modelID)" }
 
   func matches(_ search: String) -> Bool {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !query.isEmpty else { return true }
-    return [label, modelID, subProviderLabel ?? "", agentKind]
+    return [label, modelID, providerLabel ?? "", subProviderLabel ?? "", agentKind]
       .contains { $0.localizedCaseInsensitiveContains(query) }
   }
 }
@@ -314,6 +332,12 @@ enum HomeComposerCatalog {
     mode: ThreadPresentationMode
   ) -> Bool {
     let capabilities = agent.capabilities
+    if isGrok(agent.kind), let variants = agent.raw["runtimeVariants"]?.objectValue {
+      if mode == .terminal {
+        return capabilities["presentationModes"]?.arrayValue?.contains(.string("terminal")) == true
+      }
+      return !grokGuiRuntimes(variants).isEmpty
+    }
     if let modes = capabilities["presentationModes"]?.arrayValue?.compactMap(\.stringValue),
       !modes.isEmpty
     {
@@ -325,10 +349,44 @@ enum HomeComposerCatalog {
     return true
   }
 
+  static func isGrok(_ kind: String) -> Bool {
+    kind == "grok" || kind.hasPrefix("grok:")
+  }
+
+  static func canonicalKind(_ kind: String) -> String {
+    guard kind == "cursor" || kind.hasPrefix("cursor:") else { return kind }
+    return "grok" + kind.dropFirst("cursor".count)
+  }
+
+  static func runtimes(for agent: AgentStatusRecord) -> [HomeComposerRuntime] {
+    guard isGrok(agent.kind) else { return [] }
+    guard let variants = agent.raw["runtimeVariants"]?.objectValue else { return [] }
+    var rows: [HomeComposerRuntime] = []
+    if supportsPresentation(agent, mode: .terminal) {
+      rows.append(.init(presentationMode: .terminal, variant: nil, label: "CLI"))
+    }
+    return rows + grokGuiRuntimes(variants)
+  }
+
+  private static func grokGuiRuntimes(_ variants: [String: JSONValue]) -> [HomeComposerRuntime] {
+    ["acp", "sdk"].compactMap { id in
+      guard let variant = variants[id]?.objectValue, variant["installed"]?.boolValue == true,
+        variant["presentationMode"]?.stringValue == "gui",
+        id != "sdk" || variant["authState"]?.stringValue == "authenticated" else { return nil }
+      return .init(presentationMode: .gui, variant: id, label: id.uppercased())
+    }
+  }
+
   static func capabilities(
     for agent: AgentStatusRecord,
-    presentationMode: ThreadPresentationMode
+    presentationMode: ThreadPresentationMode,
+    runtimeVariant: String? = nil
   ) -> [String: JSONValue] {
+    if presentationMode == .gui, let runtimeVariant {
+      guard let variant = agent.raw["runtimeVariants"]?.objectValue?[runtimeVariant]?.objectValue,
+        variant["presentationMode"]?.stringValue == "gui" else { return [:] }
+      return variant["capabilities"]?.objectValue ?? [:]
+    }
     var resolved = agent.capabilities
     if let override = resolved["presentationCapabilities"]?.objectValue?[presentationMode.rawValue]?
       .objectValue
@@ -367,11 +425,35 @@ enum HomeComposerCatalog {
     capabilities["workflowLabel"]?.stringValue?.nilIfBlank
   }
 
+  /// Providers that name both presentation lanes advertise the two suffixes.
+  /// A single lane can instead include its runtime name in the provider label.
+  static func pickerProviderLabel(
+    for agent: AgentStatusRecord, presentationMode: ThreadPresentationMode, runtimeVariant: String? = nil
+  ) -> String? {
+    if isGrok(agent.kind), let runtime = runtimes(for: agent).first(where: {
+      $0.presentationMode == presentationMode && $0.variant == runtimeVariant
+    }) {
+      return agent.label.hasSuffix(" \(runtime.label)") ? agent.label : "\(agent.label) \(runtime.label)"
+    }
+    let scopes = agent.capabilities["presentationCapabilities"]?.objectValue
+    let scopedRuntime = scopes?[presentationMode.rawValue]?.objectValue?["runtimeLabel"]?.stringValue
+    guard let runtime = (scopedRuntime ?? agent.capabilities["runtimeLabel"]?.stringValue)?.nilIfBlank else {
+      return nil
+    }
+    if agent.label.hasSuffix(" \(runtime)") { return agent.label }
+    guard scopes?["terminal"]?.objectValue?["runtimeLabel"]?.stringValue?.nilIfBlank != nil,
+      scopes?["gui"]?.objectValue?["runtimeLabel"]?.stringValue?.nilIfBlank != nil
+    else { return nil }
+    return "\(agent.label) \(runtime)"
+  }
+
   static func models(
     for agent: AgentStatusRecord,
-    presentationMode: ThreadPresentationMode
+    presentationMode: ThreadPresentationMode,
+    runtimeVariant: String? = nil
   ) -> [HomeComposerModel] {
-    let capability = capabilities(for: agent, presentationMode: presentationMode)
+    let capability = capabilities(for: agent, presentationMode: presentationMode, runtimeVariant: runtimeVariant)
+    let providerLabel = pickerProviderLabel(for: agent, presentationMode: presentationMode, runtimeVariant: runtimeVariant)
     var seen = Set<String>()
     return capability["models"]?.arrayValue?.compactMap { value in
       guard let object = value.objectValue,
@@ -390,6 +472,7 @@ enum HomeComposerCatalog {
           capability: capability,
           providerLabel: agent.label
         ),
+        providerLabel: providerLabel,
         modelDescription: object["description"]?.stringValue
       )
     } ?? []
@@ -421,17 +504,18 @@ enum HomeComposerCatalog {
   static func pickerModels(
     for agent: AgentStatusRecord,
     presentationMode: ThreadPresentationMode,
+    runtimeVariant: String? = nil,
     userHiddenModels: [String: [String]]? = nil,
     currentModelID: String? = nil
   ) -> [HomeComposerModel] {
-    let capability = capabilities(for: agent, presentationMode: presentationMode)
-    let raw = models(for: agent, presentationMode: presentationMode)
+    let capability = capabilities(for: agent, presentationMode: presentationMode, runtimeVariant: runtimeVariant)
+    let raw = models(for: agent, presentationMode: presentationMode, runtimeVariant: runtimeVariant)
     guard !raw.isEmpty else { return [] }
     let hidden = ModelVisibility.hiddenModelIDs(
       capabilities: capability,
       userHiddenModels: userHiddenModels,
       agentKind: agent.kind,
-      runtimeVariant: ModelVisibility.guiRuntimeVariant(
+      runtimeVariant: runtimeVariant ?? ModelVisibility.guiRuntimeVariant(
         for: agent, presentationMode: presentationMode)
     )
     let visibleIDs = ModelVisibility.visiblePickerIDs(
@@ -462,6 +546,7 @@ enum HomeComposerCatalog {
           modelID: row.id,
           label: row.label,
           subProviderLabel: labels[row.id]?.subProviderLabel,
+          providerLabel: labels[row.id]?.providerLabel,
           modelDescription: nil
         )
       }
@@ -473,6 +558,7 @@ enum HomeComposerCatalog {
         modelID: row.id,
         label: row.label,
         subProviderLabel: labels[row.id]?.subProviderLabel,
+        providerLabel: labels[row.id]?.providerLabel,
         modelDescription: labels[row.id]?.modelDescription
       )
     }

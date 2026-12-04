@@ -78,6 +78,7 @@ internal fun projectAgents(
     }.sortedWith(compareBy<SettingsAgentRow> { it.label.lowercase() }.thenBy { it.key })
     val providers = usage?.snapshots.orEmpty().mapNotNull { value ->
         val providerId = value.string("providerId") ?: return@mapNotNull null
+        if (providerId.startsWith("grok:") && value.string("status") == "unsupported") return@mapNotNull null
         SettingsProviderUsageRow(
             providerId = providerId,
             displayName = SettingsUsagePresentation.providerLabel(providerId),
@@ -102,7 +103,9 @@ internal fun projectAgents(
                 )
             },
         )
-    }.sortedBy { it.providerId.lowercase() }
+    }.sortedWith(compareBy<SettingsProviderUsageRow> {
+        SettingsUsagePresentation.providerGroupId(it.providerId).lowercase()
+    }.thenBy { it.providerId != SettingsUsagePresentation.providerGroupId(it.providerId) })
     return SettingsAgentsProjection(agents, providers, usage?.fromCache == true)
 }
 

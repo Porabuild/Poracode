@@ -800,7 +800,7 @@ export function DeviceWorkspace({
               isIconOnly
               size="sm"
               variant="ghost"
-              className={`${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`}
+              className={`${panelHeaderIconButtonClass} min-h-0 min-w-0`}
               aria-label={t`Refresh devices`}
               isDisabled={busy}
               onPress={() => void perform((isCurrent) => refresh(undefined, isCurrent))}
@@ -825,7 +825,7 @@ export function DeviceWorkspace({
                   isIconOnly
                   size="sm"
                   variant="ghost"
-                  className={`${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`}
+                  className={`${panelHeaderIconButtonClass} min-h-0 min-w-0`}
                   aria-label={snapshotMode ? t`Use live preview` : t`Use snapshots`}
                   aria-pressed={!snapshotMode}
                   isDisabled={busy}
@@ -920,7 +920,7 @@ export function DeviceWorkspace({
                 size="sm"
                 variant="ghost"
                 aria-label={t`Detach`}
-                className={`${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`}
+                className={`${panelHeaderIconButtonClass} min-h-0 min-w-0`}
                 onPress={() => void perform(detach)}
               >
                 <Unplug className="size-3.5" />

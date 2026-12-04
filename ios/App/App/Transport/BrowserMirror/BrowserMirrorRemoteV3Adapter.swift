@@ -65,7 +65,7 @@ enum BrowserMirrorRemoteV3Adapter {
     let expected = route.expected
     guard RemoteContractMetadata.protocolVersion == protocolVersion,
       RemoteContractMetadata.bindingFormatVersion == 2,
-      RemoteContractMetadata.generatorVersion == 7,
+      RemoteContractMetadata.generatorVersion == 8,
       let generated = RemoteContractMetadata.routes.first(where: { $0.id == route.rawValue }),
       generated.method == expected.method,
       generated.path == expected.path,

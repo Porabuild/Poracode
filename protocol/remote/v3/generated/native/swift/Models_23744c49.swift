@@ -220,6 +220,39 @@ public struct ProceduregetAgentHookPluginStatusesResultU2DItem_0f487f7300: Codab
 
 public typealias ProceduregetAgentHookPluginStatusesResult_8408aa3e26 = [ProceduregetAgentHookPluginStatusesResultU2DItem_0f487f7300]
 
+public struct ProceduregetAvailableWindowsShellsRequest_81055c9199: Codable, Sendable, RemoteModelMetadata {
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+  ]
+  public static let semanticValidatorIds: [String] = []
+}
+
+public enum ProceduregetAvailableWindowsShellsResultU2DItemU2DKind_dd6c819e2d: String, Codable, Sendable {
+  case `pwsh` = "pwsh"
+  case `powershell` = "powershell"
+  case `cmd` = "cmd"
+}
+
+public struct ProceduregetAvailableWindowsShellsResultU2DItem_077c3d6f68: Codable, Sendable, RemoteModelMetadata {
+  public var kind: ProceduregetAvailableWindowsShellsResultU2DItemU2DKind_dd6c819e2d
+  public var path: String
+  public var version: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = .missing
+  public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
+  public static let fields: [RemoteFieldDescriptor] = [
+    .init(wireName: "kind", typeName: "ProceduregetAvailableWindowsShellsResultU2DItemU2DKind_dd6c819e2d", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "path", typeName: "String", required: true, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "version", typeName: "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", required: false, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+  ]
+  public static let semanticValidatorIds: [String] = []
+  private enum CodingKeys: String, CodingKey {
+    case kind = "kind"
+    case path = "path"
+    case version = "version"
+  }
+}
+
+public typealias ProceduregetAvailableWindowsShellsResult_3aed26b912 = [ProceduregetAvailableWindowsShellsResultU2DItem_077c3d6f68]
+
 public struct ProceduregetGitDiffBatchRequest_64e71691dc: Codable, Sendable, RemoteModelMetadata {
   public var projectLocation: ProcedurebeginMcpServerOauthRequestU2DProjectLocation_080f9cc154
   public var untrackedPaths: RemoteField<[ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b]> = .missing

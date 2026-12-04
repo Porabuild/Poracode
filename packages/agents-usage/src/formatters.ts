@@ -51,7 +51,7 @@ const KNOWN_WINDOW_LABELS: Record<string, string> = {
   "weekly-fable": "Weekly · Fable",
   monthly: "Monthly",
   "extra-usage": "Extra usage",
-  "cursor-auto": "Cursor Models",
+  "cursor-auto": "Grok Build Models",
   "cursor-api": "API",
 };
 

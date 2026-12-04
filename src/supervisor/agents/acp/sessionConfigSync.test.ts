@@ -1263,6 +1263,42 @@ describe("AcpSessionConfigSync", () => {
     expect(makeConfigSync({ availableModeIds: ["default"] }).sync.resolvePlanModeId()).toBe("plan");
   });
 
+  it('preserves synthetic "never" when agent echoes "default" and allows switching back to "default"', async () => {
+    const { connection, sync } = makeConfigSync({
+      availableModeIds: ["default", "accept-edits", "auto", "plan"],
+    });
+    const bypassConfig: ThreadConfig = { ...previousConfig, approvalPolicy: "never" };
+    const modeOptions = [
+      {
+        id: "mode",
+        category: "mode",
+        type: "select",
+        currentValue: "default",
+        options: [
+          { value: "default", name: "Default" },
+          { value: "accept-edits", name: "Accept edits" },
+          { value: "auto", name: "Auto" },
+          { value: "plan", name: "Plan" },
+        ],
+      },
+    ];
+
+    expect(sync.reduceModeChange(bypassConfig, "default")).toBeUndefined();
+    expect(sync.reduceConfigOptions(bypassConfig, modeOptions)).toEqual(bypassConfig);
+    expect(
+      sync.reduceSessionUpdate(bypassConfig, {
+        sessionUpdate: "config_option_update",
+        configOptions: modeOptions,
+      } as SessionUpdate),
+    ).toBeUndefined();
+
+    // Switching explicitly from synthetic "never" back to "default" settles cleanly.
+    const defaultConfig: ThreadConfig = { ...previousConfig, approvalPolicy: "default" };
+    const result = await sync.applyTurnConfig("session-1", defaultConfig, bypassConfig);
+    expect(connection.modeWrites).toEqual([]);
+    expect(result).toMatchObject({ approvalPolicy: "default" });
+  });
+
   it("remembers config option updates and returns effort changes", async () => {
     const { connection, sync } = makeConfigSync();
     const updatedOptions = [thoughtLevelOption("thought-new", "high")];

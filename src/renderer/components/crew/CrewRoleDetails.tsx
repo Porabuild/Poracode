@@ -168,8 +168,16 @@ export function CrewRoleDetails(props: {
                 providers={model.helperOptions.providers}
                 currentAgentKind={fallback.agentKind}
                 currentModel={fallback.model}
+                {...(fallback.runtimeVariant
+                  ? { currentRuntimeVariant: fallback.runtimeVariant }
+                  : {})}
                 onChange={(next) => {
-                  const selection = model.helperOptions.selectionFor(next.agentKind, next.model);
+                  const selection = model.helperOptions.selectionFor(
+                    next.agentKind,
+                    next.model,
+                    next.selectionIntent,
+                    next.runtimeVariant,
+                  );
                   if (!selection) return;
                   const nextFallbacks = [...fallbacks];
                   nextFallbacks[index] = selection;
@@ -196,16 +204,24 @@ export function CrewRoleDetails(props: {
               isDisabled={model.isDisabled}
               className="h-7 self-start gap-1.5 px-1.5 text-xs text-muted hover:text-foreground"
               onPress={() => {
-                const unavailableKinds = new Set([
-                  role.selection.agentKind,
-                  ...fallbacks.map((fallback) => fallback.agentKind),
-                ]);
+                const unavailable = [role.selection, ...fallbacks];
                 const provider = model.helperOptions.providers.find(
-                  (candidate) => !unavailableKinds.has(candidate.kind),
+                  (candidate) =>
+                    !unavailable.some(
+                      (selection) =>
+                        selection.agentKind === candidate.kind &&
+                        (!selection.runtimeVariant ||
+                          selection.runtimeVariant === candidate.runtimeVariant),
+                    ),
                 );
                 const fallbackModel = provider?.capabilities.models[0];
                 const selection = fallbackModel
-                  ? model.helperOptions.selectionFor(provider.kind, fallbackModel.id)
+                  ? model.helperOptions.selectionFor(
+                      provider.kind,
+                      fallbackModel.id,
+                      undefined,
+                      provider.runtimeVariant,
+                    )
                   : undefined;
                 if (selection) {
                   props.onRoleChange({ fallbacks: [...fallbacks, selection] });

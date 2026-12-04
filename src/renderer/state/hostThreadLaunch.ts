@@ -6,7 +6,10 @@ import {
   RemoteClientError,
 } from "@/shared/remote/client";
 import type { EntityHost } from "./entityHost";
+import { useAppStore } from "./appStore";
+import { snapshotOlderThanAppliedSeq } from "./remote/snapshotSeqArbitration";
 import { pinThreadRow, type ThreadLaunchReplay } from "./threadLaunchIntents";
+import { getThreadMap } from "./useThread";
 
 /**
  * Launches a host row's first runtime, whichever host owns it, creating its
@@ -89,6 +92,8 @@ export async function readHostThreadExistence(
   viewThreadId: string,
 ): Promise<HostThreadExistence> {
   const release = pinThreadRow(viewThreadId);
+  const fence = host.session.resumeFence;
+  const isCurrent = () => host.isCurrent() && host.session.resumeFence === fence;
   try {
     const result = await host.withClient((client) =>
       client.boundedThreadHistory(host.hostId, {
@@ -99,11 +104,20 @@ export async function readHostThreadExistence(
         maxDecodeBytes: REMOTE_BOUNDED_READ_DEFAULT_MAX_DECODE_BYTES,
       }),
     );
-    if (!host.isCurrent()) return "unknown";
+    if (!isCurrent()) return "unknown";
+    // The row exists, but a newer event may already have advanced its turn.
+    if (
+      snapshotOlderThanAppliedSeq(
+        result.page.snapshotSeq,
+        host.session.threadSequence(host.hostId),
+      ) &&
+      getThreadMap(useAppStore.getState().threads).has(viewThreadId)
+    )
+      return "present";
     host.adoptThreadRow(result.page.thread);
     return "present";
   } catch (error) {
-    if (!host.isCurrent()) return "unknown";
+    if (!isCurrent()) return "unknown";
     if (error instanceof RemoteClientError && error.status === 404) return "absent";
     if (import.meta.env.DEV) {
       const evidence = error as { body?: unknown; responseEvidence?: unknown; code?: unknown };

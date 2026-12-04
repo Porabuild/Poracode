@@ -32,6 +32,7 @@ export function makeTestAttemptEnvironment(
 export class FakeHandle implements StructuredSessionHandle {
   openThread?: NonNullable<StructuredSessionHandle["openThread"]>;
   steerTurn?: NonNullable<StructuredSessionHandle["steerTurn"]>;
+  requiresRestartForConfig?: NonNullable<StructuredSessionHandle["requiresRestartForConfig"]>;
   launchOptions = {};
   listener: StructuredSessionListener | undefined;
   disposed = false;
@@ -106,6 +107,10 @@ export function makeHarness(options?: {
   projectLocation?: ProjectLocation;
   executionEnvironment?: ThreadConfig["executionEnvironment"];
   parentCrew?: ThreadConfig["crew"];
+  /** Live host settings the run host reports for a child provider. */
+  agentSettings?: Record<string, boolean | string>;
+  /** Agent-setting keys the fake provider declares for structured children. */
+  subagentAgentSettingKeys?: readonly string[];
   resume?: {
     sessionId: string;
     open?: (handle: FakeHandle, sessionRef: SessionRef | undefined) => Promise<string>;
@@ -157,6 +162,9 @@ export function makeHarness(options?: {
     kind: "codex",
     label: options?.providerLabel ?? "Codex",
     ...(options?.baseSpawnEnv ? { baseSpawnEnv: options.baseSpawnEnv } : {}),
+    ...(options?.subagentAgentSettingKeys
+      ? { subagentAgentSettingKeys: options.subagentAgentSettingKeys }
+      : {}),
     capabilities: {
       supportsResume: !!options?.resume,
       models: options?.models ?? [{ id: "gpt-5.5", label: "GPT-5.5" }],
@@ -233,6 +241,7 @@ export function makeHarness(options?: {
       };
     },
     appendRuntimeEvent: (threadId, event) => appended.push({ threadId, event }),
+    resolveAgentSettings: () => options?.agentSettings ?? { unrelatedKey: "must-not-leak" },
   };
 
   const hasStatusCapabilities = options?.statusCapabilities !== undefined;

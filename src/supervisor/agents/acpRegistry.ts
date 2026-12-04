@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { lock } from "proper-lockfile";
 import { randomUUID } from "node:crypto";
@@ -39,6 +40,11 @@ import {
   type SharedSettings,
 } from "@/shared/settings";
 import { downloadToFile, verifySha256 } from "../runtime/download";
+import {
+  isRetiredAcpRegistryAgent,
+  RETIRED_ACP_REGISTRY_IDS,
+  retiredAcpRegistryReason,
+} from "./acpRegistryRetired";
 import {
   decryptSecret,
   encryptSecret,
@@ -201,7 +207,13 @@ export async function fetchAcpRegistry(): Promise<AcpRegistryListResult> {
     throw new Error(`Failed to fetch ACP registry: HTTP ${response.status}`);
   }
   const raw = await response.json();
-  const registry = acpRegistryListResultSchema.parse(raw);
+  const parsed = acpRegistryListResultSchema.parse(raw);
+  // Retired standalone artifacts may remain published upstream for older
+  // clients, but this build never surfaces or installs them.
+  const registry = {
+    ...parsed,
+    agents: parsed.agents.filter((agent) => !isRetiredAcpRegistryAgent(agent.id)),
+  };
   rememberArchiveDigests(registry, raw);
   return registry;
 }
@@ -440,7 +452,10 @@ export async function persistAcpRegistrySettingsMigrations(
     ) {
       continue;
     }
-    if (!Object.keys(rawValue).every((inner) => inner in nextValue)) {
+    // The drop migration intentionally removes retired registry keys;
+    // anything else missing still means parsing collapsed data.
+    const missing = Object.keys(rawValue).filter((inner) => !(inner in nextValue));
+    if (!missing.every((inner) => key !== "machineSettings" && isRetiredAcpRegistryAgent(inner))) {
       delete overlay[key];
     }
   }
@@ -448,6 +463,15 @@ export async function persistAcpRegistrySettingsMigrations(
   await target.settingsWriter.commit(
     settingsOwnerEdits(rawRecord, overlay, { fields: Object.keys(overlay) }),
   );
+  // Retired registry artifacts are re-downloadable caches, never user data.
+  // Remove their native install directories best-effort so a transient file
+  // lock cannot fail post-commit cache invalidation.
+  for (const retiredId of RETIRED_ACP_REGISTRY_IDS) {
+    await rm(join(dirname(target.settingsPath), "acp-registry", retiredId), {
+      recursive: true,
+      force: true,
+    }).catch(() => undefined);
+  }
   return true;
 }
 
@@ -620,6 +644,7 @@ function resolveInstalledCommandPath(installDir: string, cmd: string): string {
 const archiveDigests = new WeakMap<object, string | null>();
 
 const registryBinaryTargetsSchema = z.object({
+  id: z.string().optional(),
   distribution: z
     .object({
       binary: z
@@ -635,11 +660,25 @@ export function rememberArchiveDigests(registry: AcpRegistryListResult, raw: unk
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   const rawAgents = (raw as { agents?: unknown }).agents;
   if (!Array.isArray(rawAgents)) return;
+  // Key by agent id rather than positional index so filtering retired entries
+  // out of `registry.agents` never shifts digests onto the wrong agent.
+  const rawById = new Map<string, z.infer<typeof registryBinaryTargetsSchema>>();
+  for (const rawEntry of rawAgents) {
+    const parsed = registryBinaryTargetsSchema.safeParse(rawEntry);
+    if (parsed.success && parsed.data.id) {
+      rawById.set(parsed.data.id, parsed.data);
+    }
+  }
   registry.agents.forEach((agent, index) => {
-    const parsed = registryBinaryTargetsSchema.safeParse(rawAgents[index]);
-    if (!parsed.success) return;
+    const rawEntry =
+      rawById.get(agent.id) ??
+      (() => {
+        const parsed = registryBinaryTargetsSchema.safeParse(rawAgents[index]);
+        return parsed.success && !parsed.data.id ? parsed.data : undefined;
+      })();
+    if (!rawEntry) return;
     for (const [targetName, target] of Object.entries(agent.distribution.binary ?? {})) {
-      const digest = parsed.data.distribution?.binary?.[targetName]?.sha256;
+      const digest = rawEntry.distribution?.binary?.[targetName]?.sha256;
       if (digest === undefined) continue;
       archiveDigests.set(
         target,
@@ -1083,6 +1122,10 @@ export async function installAcpRegistryAgent(
     respectAutoInstallOptOut?: boolean;
   },
 ): Promise<InstalledAcpRegistryAgent[]> {
+  const retiredReason = retiredAcpRegistryReason(input.agentId);
+  if (retiredReason) {
+    throw new Error(retiredReason);
+  }
   const registry = input.registry ?? (await fetchAcpRegistry());
   const agent = registry.agents.find((entry) => entry.id === input.agentId);
   if (!agent) {

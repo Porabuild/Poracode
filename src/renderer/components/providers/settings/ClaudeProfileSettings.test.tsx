@@ -1,3 +1,4 @@
+import { localProfileTransactionFixture } from "./localAgentProfiles.testFixtures";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +125,7 @@ vi.mock("@/renderer/bridge", () => ({
     refreshAgentStatuses: refreshAgentStatusesMock,
     setProfileEnvironment: setProfileEnvironmentMock,
     createProfile: createProfileMock,
+    ...localTransactions,
   }),
 }));
 
@@ -137,6 +139,9 @@ const settingsState = {
   removeAgentInstance: vi.fn<(id: string) => void>(),
   setHiddenModels: vi.fn<(kind: string, hidden: string[]) => void>(),
 };
+const localTransactions = localProfileTransactionFixture(() => ({
+  agentInstances: settingsState.agentInstances,
+}));
 const statusState = {
   agentStatuses: [] as AgentStatus[],
   wslAgentStatuses: [] as AgentStatus[],
@@ -156,7 +161,11 @@ vi.mock("@/renderer/state/sharedSettingsStore", () => {
   useSharedSettings.setState = (patch) => {
     Object.assign(settingsState, patch);
   };
-  return { useSharedSettings, flushSharedSettings: flushSharedSettingsMock };
+  return {
+    useSharedSettings,
+    flushSharedSettings: flushSharedSettingsMock,
+    waitForPendingSharedSettings: async () => {},
+  };
 });
 
 vi.mock("@/renderer/state/agentStatusesStore", () => ({
@@ -229,6 +238,9 @@ describe("ClaudeProfileSettings", () => {
       .mockReset()
       .mockImplementation(async ({ id, displayName }) => ({ id, driver: "claude", displayName }));
     flushSharedSettingsMock.mockReset().mockResolvedValue();
+    localTransactions.settingsTransactionMutate
+      .mockReset()
+      .mockImplementation(localTransactions.committed);
     toastMock.success.mockReset();
     toastMock.danger.mockReset();
   });
@@ -361,7 +373,7 @@ describe("ClaudeProfileSettings", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
-    expect(settingsState.removeAgentInstance).toHaveBeenCalledWith("glm");
+    await vi.waitFor(() => expect(settingsState.removeAgentInstance).toHaveBeenCalledWith("glm"));
     await vi.waitFor(() =>
       expect(statusState.removeAgentStatus).toHaveBeenCalledWith("claude:glm"),
     );
@@ -463,24 +475,26 @@ describe("ClaudeProfileProviderSettings", () => {
     expect(
       screen.getAllByLabelText("Model id").map((input) => input.getAttribute("value")),
     ).toEqual(["deepseek-v4-pro-0813[1m]", "deepseek-v4-flash"]);
-    expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
-      id: "glm",
-      driver: "claude",
-      displayName: "GLM",
-      config: {
-        configDir: "~/.poracode/claude-profiles/glm",
-        models: [
-          { id: "deepseek-v4-pro-0813[1m]", label: "DeepSeek V4 Pro 0813" },
-          { id: "deepseek-v4-flash", label: "DeepSeek V4 Flash" },
-        ],
-        efforts: ["max"],
-        defaultEffort: "max",
-        modelEfforts: {
-          "deepseek-v4-pro-0813[1m]": ["max"],
-          "deepseek-v4-flash": ["max"],
+    await vi.waitFor(() =>
+      expect(settingsState.setAgentInstance).toHaveBeenCalledWith({
+        id: "glm",
+        driver: "claude",
+        displayName: "GLM",
+        config: {
+          configDir: "~/.poracode/claude-profiles/glm",
+          models: [
+            { id: "deepseek-v4-pro-0813[1m]", label: "DeepSeek V4 Pro 0813" },
+            { id: "deepseek-v4-flash", label: "DeepSeek V4 Flash" },
+          ],
+          efforts: ["max"],
+          defaultEffort: "max",
+          modelEfforts: {
+            "deepseek-v4-pro-0813[1m]": ["max"],
+            "deepseek-v4-flash": ["max"],
+          },
         },
-      },
-    });
+      }),
+    );
     expect(settingsState.setHiddenModels).toHaveBeenCalledWith("claude:glm", [
       "claude-opus-4-8",
       "claude-opus-4-7",
@@ -505,7 +519,7 @@ describe("ClaudeProfileProviderSettings", () => {
     expect(screen.getByLabelText("Model id")).toHaveValue("MiniMax-M3");
   });
 
-  it("fills the editor from the Kimi Code preset", () => {
+  it("fills the editor from the Kimi Code preset", async () => {
     render(<ClaudeProfileProviderSettings instanceId="glm" />);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Kimi Code" }));
@@ -516,6 +530,7 @@ describe("ClaudeProfileProviderSettings", () => {
     expect(
       screen.getAllByLabelText("Model id").map((input) => input.getAttribute("value")),
     ).toEqual(["k3[1m]", "kimi-for-coding", "kimi-for-coding-highspeed"]);
+    await vi.waitFor(() => expect(settingsState.setAgentInstance).toHaveBeenCalled());
     const applied = settingsState.setAgentInstance.mock.calls.at(-1)?.[0];
     const appliedConfig = applied?.config as ClaudeProfileInstanceConfig | undefined;
     expect(appliedConfig?.models).toEqual([
@@ -535,7 +550,7 @@ describe("ClaudeProfileProviderSettings", () => {
     });
   });
 
-  it("fills the editor from the Qwen Token Plan preset", () => {
+  it("fills the editor from the Qwen Token Plan preset", async () => {
     render(<ClaudeProfileProviderSettings instanceId="glm" />);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Qwen Token Plan" }));
@@ -548,6 +563,7 @@ describe("ClaudeProfileProviderSettings", () => {
     expect(screen.getByDisplayValue("ANTHROPIC_MODEL")).toBeInTheDocument();
     expect(screen.getByDisplayValue("CLAUDE_CODE_SUBAGENT_MODEL")).toBeInTheDocument();
     expect(screen.getAllByLabelText("Model id").at(0)).toHaveValue("qwen3.8-max");
+    await vi.waitFor(() => expect(settingsState.setAgentInstance).toHaveBeenCalled());
     const applied = settingsState.setAgentInstance.mock.calls.at(-1)?.[0];
     const config = applied?.config as ClaudeProfileInstanceConfig | undefined;
     expect(config?.models?.map((model) => model.id)).toEqual([

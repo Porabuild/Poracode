@@ -9,8 +9,10 @@ import {
 } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { Button } from "@heroui/react";
-import { useLingui } from "@lingui/react/macro";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { ArrowDown } from "lucide-react";
+import { isCompactLayoutViewport } from "@/renderer/adaptiveLayout";
+import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { floatingBubbleIconClass } from "@/renderer/components/layout/floatingGlass";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerBubbleSlotStore } from "@/renderer/state/composerBubbleSlotStore";
@@ -34,6 +36,10 @@ import { useChatScrollResizeObserver } from "./useChatScrollResizeObserver";
 import { ChatReaderFollowContext } from "./chatReaderFollow";
 
 type ScrollGeometry = Pick<HTMLElement, "scrollHeight" | "clientHeight">;
+type InitialRevealGeometry = ScrollGeometry & {
+  scrollTop: number;
+  virtualizerLayoutChangeEpoch: number;
+};
 
 const USER_SCROLL_INTENT_MS = 750;
 const IOS_MOMENTUM_SETTLE_MS = 260;
@@ -86,6 +92,7 @@ export function ChatScrollControls(props: {
   layoutChangeToken: string | null | undefined;
   tailEntryId: string | null;
   threadId: string;
+  historyLoading?: boolean;
   tailLoaderVisible: boolean;
   initialScrollSettled: boolean;
   /** The owning virtualizer already completed its measured initial scroll. */
@@ -130,6 +137,9 @@ export function ChatScrollControls(props: {
   const initialSettleSecondRafRef = useRef<number | null>(null);
   const initialSettleRevealRafRef = useRef<number | null>(null);
   const initialSettleRevealTimeoutRef = useRef<number | null>(null);
+  const checkInitialRevealRef = useRef<(() => void) | null>(null);
+  const initialRevealGeometryRef = useRef<InitialRevealGeometry | null>(null);
+  const initialRevealLayoutChangeEpochRef = useRef(0);
   const explicitPinRafRef = useRef<number | null>(null);
   const explicitPinSecondRafRef = useRef<number | null>(null);
   const virtualizerLayoutChangeUntilRef = useRef(0);
@@ -187,6 +197,7 @@ export function ChatScrollControls(props: {
   }
 
   function beginVirtualizerLayoutChange() {
+    initialRevealLayoutChangeEpochRef.current += 1;
     markVirtualizerLayoutChange(true);
   }
 
@@ -259,6 +270,11 @@ export function ChatScrollControls(props: {
     stickToBottomRef.current = false;
     const el = scrollRef.current;
     setShowScrollDown(!el || !isContentAtBottom(el));
+    if (!initialScrollSettled && initialScrollRevealDelayMs === 0) {
+      // Cancel the pending tail reconciliation without leaving the transcript
+      // hidden until the watchdog fires.
+      scheduleInitialRevealFrameCheck();
+    }
   }
   disableStickToBottomRef.current = disableStickToBottom;
 
@@ -462,10 +478,12 @@ export function ChatScrollControls(props: {
 
   function syncLayoutNowAndAfterPaint() {
     observeScrollElements();
+    if (!stickToBottomRef.current && hasScheduledLayoutSync()) return;
     const el = scrollRef.current;
-    const geometry = el
-      ? { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
-      : undefined;
+    const geometry =
+      el && stickToBottomRef.current
+        ? { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+        : undefined;
     const layoutHeightChanged =
       !!geometry &&
       (geometry.scrollHeight !== lastPinnedScrollHeightRef.current ||
@@ -532,6 +550,7 @@ export function ChatScrollControls(props: {
       window.clearTimeout(initialSettleRevealTimeoutRef.current);
       initialSettleRevealTimeoutRef.current = null;
     }
+    initialRevealGeometryRef.current = null;
   }
 
   function cancelScheduledExplicitPin() {
@@ -544,6 +563,73 @@ export function ChatScrollControls(props: {
       explicitPinSecondRafRef.current = null;
     }
   }
+
+  function hasInitialRevealTakeover() {
+    return (
+      promptAnchoredRef.current ||
+      !stickToBottomRef.current ||
+      readerFollow?.isFollowing() === false
+    );
+  }
+
+  function scheduleInitialRevealFrameCheck() {
+    initialSettleRevealRafRef.current = requestAnimationFrame(() => {
+      initialSettleRevealRafRef.current = null;
+      checkInitialRevealRef.current?.();
+    });
+  }
+
+  const checkInitialRevealGeometry = useEffectEvent(() => {
+    if (initialScrollSettled) return;
+    const el = scrollRef.current;
+    if (!el || el.clientHeight <= 0) {
+      scheduleInitialRevealFrameCheck();
+      return;
+    }
+    const current = {
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollTop: el.scrollTop,
+      virtualizerLayoutChangeEpoch: initialRevealLayoutChangeEpochRef.current,
+    };
+    const previous = initialRevealGeometryRef.current;
+    const geometryStable =
+      previous !== null &&
+      current.scrollHeight === previous.scrollHeight &&
+      current.clientHeight === previous.clientHeight &&
+      current.scrollTop === previous.scrollTop &&
+      current.virtualizerLayoutChangeEpoch === previous.virtualizerLayoutChangeEpoch;
+    // A reader, search jump, or anchored prompt can take over while hidden.
+    // In that case reveal its position without pinning to the tail.
+    if (
+      geometryStable ||
+      hasInitialRevealTakeover() ||
+      (hasRecentUserScrollIntent() && !isElementAtBottom(current))
+    ) {
+      initialRevealGeometryRef.current = null;
+      if (geometryStable && initialLayoutReady && !isCompactLayoutViewport()) {
+        // Stable measured rows can commit before the current paint.
+        flushSync(onInitialScrollSettled);
+      } else {
+        onInitialScrollSettled();
+      }
+      return;
+    }
+
+    // LegendList's hidden anchor adjustments can arm the anti-drag holdoff
+    // without any real reader takeover. The direct write below is tagged and
+    // synchronous; no post-onLoad scrollToEnd is allowed to defer past reveal.
+    pinHoldoffUntilRef.current = 0;
+    writeBottomPin(el, current);
+    initialRevealGeometryRef.current = { ...current, scrollTop: lastScrollTopRef.current };
+    scheduleInitialRevealFrameCheck();
+  });
+  useLayoutEffect(() => {
+    checkInitialRevealRef.current = () => checkInitialRevealGeometry();
+    return () => {
+      checkInitialRevealRef.current = null;
+    };
+  }, []);
 
   function scheduleExplicitPinSettle() {
     cancelScheduledExplicitPin();
@@ -599,7 +685,10 @@ export function ChatScrollControls(props: {
                 writeBottomPin(el);
               }
             } else {
-              scrollToBottom();
+              // The hidden reconcile passes are done. Finish only after the
+              // direct-pinned viewport stays unchanged for a consecutive frame.
+              checkInitialRevealGeometry();
+              return;
             }
             onInitialScrollSettled();
           };
@@ -628,7 +717,6 @@ export function ChatScrollControls(props: {
             // later inside this window.
             revealAfterLatestVirtualizerSettle();
           } else {
-            // Desktop preserves its existing immediate post-settle reveal.
             revealSettledTranscript(false);
           }
         });
@@ -639,9 +727,11 @@ export function ChatScrollControls(props: {
   const forceInitialScrollReveal = useEffectEvent(() => {
     if (initialScrollSettled) return;
     cancelScheduledInitialSettle();
-    userScrollIntentUntilRef.current = 0;
-    pinHoldoffUntilRef.current = 0;
-    scrollToBottom({ reconcileVirtualizer: true });
+    const el = scrollRef.current;
+    if (el && !hasInitialRevealTakeover() && !hasRecentUserScrollIntent()) {
+      pinHoldoffUntilRef.current = 0;
+      writeBottomPin(el);
+    }
     onInitialScrollSettled();
   });
 
@@ -687,14 +777,13 @@ export function ChatScrollControls(props: {
   const revealMeasuredInitialLayout = useEffectEvent(() => {
     const el = scrollRef.current;
     if (!el || el.clientHeight <= 0) return;
-    // LegendList's onLoad follows both row measurement and initial scrolling.
-    // Its ready signal replaces the fallback's extra reconciliation frames.
+    // LegendList's onLoad follows row measurement and initial scrolling, but
+    // the rest of the virtual tail can still be positioned over the next
+    // paints. Replace only the fallback's reconciling frames; the shared
+    // pre-reveal check still pins directly and waits for stable geometry.
     cancelScheduledInitialSettle();
     cancelScheduledPin();
-    userScrollIntentUntilRef.current = 0;
-    pinHoldoffUntilRef.current = 0;
-    writeBottomPin(el);
-    onInitialScrollSettled();
+    scheduleInitialRevealFrameCheck();
   });
   useLayoutEffect(() => {
     if (!initialLayoutReady || initialScrollSettled || initialScrollRevealDelayMs > 0) return;
@@ -1052,14 +1141,15 @@ export function ChatScrollControls(props: {
     scheduleExplicitPinSettle();
   }
 
+  const showControl = showScrollDown || props.historyLoading === true;
   const button = (
-    <span className="contents" aria-hidden={!showScrollDown}>
+    <span className="contents" aria-hidden={!showControl}>
       <Button
         isIconOnly
         variant="tertiary"
         size="sm"
         aria-label={t`Scroll to bottom`}
-        isDisabled={!showScrollDown}
+        isDisabled={!showControl}
         onPress={handleScrollButtonPress}
         /* Same 28px glass pill as the composer bubbles. In the fallback it is
          centered via a negative margin, not `-translate-x-1/2`: HeroUI's pressed
@@ -1067,10 +1157,21 @@ export function ChatScrollControls(props: {
          button sideways on click. */
         className={`${floatingBubbleIconClass} text-muted transition-[opacity,color] duration-200 ease-out hover:text-foreground ${
           bubbleSlot ? "" : "absolute bottom-4 left-1/2 z-10 -ml-3.5"
-        } ${showScrollDown ? "opacity-100" : "pointer-events-none opacity-0"}`}
+        } ${showControl ? "opacity-100" : "pointer-events-none opacity-0"}`}
       >
-        <ArrowDown className="size-3.5" strokeWidth={2.5} />
+        {props.historyLoading ? (
+          <span aria-hidden="true" className="flex" data-chat-history-status="loading">
+            <PixelLoader size="xs" />
+          </span>
+        ) : (
+          <ArrowDown className="size-3.5" strokeWidth={2.5} />
+        )}
       </Button>
+      {props.historyLoading ? (
+        <span role="status" className="sr-only">
+          <Trans>Loading earlier messages…</Trans>
+        </span>
+      ) : null}
     </span>
   );
 

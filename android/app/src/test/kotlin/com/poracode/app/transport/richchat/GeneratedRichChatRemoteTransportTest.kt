@@ -4,7 +4,11 @@ import com.poracode.app.model.RemoteJson
 import com.poracode.app.transport.ForegroundNetworkGate
 import com.poracode.app.transport.RemoteApiClient
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -311,6 +315,116 @@ class GeneratedRichChatRemoteTransportTest {
     }
 
     @Test
+    fun backgroundOutputReadRecoversFromOnePreResponseDisconnect() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        server.enqueue(MockResponse().setBody("""{"result":{"output":"ok","totalBytes":2,"truncated":false}}"""))
+        server.start()
+        try {
+            val attempts = AtomicInteger()
+            val client = actionCountingClient(attempts)
+            val result = transport(server, client).readBackgroundTaskOutput(
+                backgroundOutputPayload(),
+            )
+            assertEquals("ok", result.getValue("output").jsonPrimitive.content)
+            assertEquals("the read replays exactly once", 2, attempts.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun backgroundOutputReadCanReplayAfterTheHostReceivedTheRequest() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(MockResponse().setBody("""{"result":{"output":"ok","totalBytes":2,"truncated":false}}"""))
+        server.start()
+        try {
+            val attempts = AtomicInteger()
+            val result = transport(server, actionCountingClient(attempts))
+                .readBackgroundTaskOutput(backgroundOutputPayload())
+            assertEquals("ok", result.getValue("output").jsonPrimitive.content)
+            assertEquals(2, attempts.get())
+            val first = body(server.takeRequest())
+            val second = body(server.takeRequest())
+            assertEquals(first, second)
+            assertEquals("background-task.output.v1", first.getValue("payload").jsonObject
+                .getValue("actionId").jsonPrimitive.content)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun cancellingBackgroundOutputReadNeverReplaysIt() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        server.start()
+        try {
+            val attempts = AtomicInteger()
+            val client = actionCountingClient(attempts)
+            val pending = async(Dispatchers.IO) {
+                transport(server, client).readBackgroundTaskOutput(backgroundOutputPayload())
+            }
+            assertTrue("the initial read reached the host", server.takeRequest(5, TimeUnit.SECONDS) != null)
+            pending.cancel()
+            val error = runCatching { pending.await() }.exceptionOrNull()
+            assertTrue(error is CancellationException)
+            withTimeout(5_000) {
+                while (client.dispatcher.runningCalls().isNotEmpty()) delay(5)
+            }
+            assertEquals("caller cancellation must not replay the read", 1, attempts.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun genericSessionActionNeverReplaysOnPreResponseDisconnect() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START))
+        server.enqueue(MockResponse().setBody("""{"result":{}}"""))
+        server.start()
+        try {
+            val attempts = AtomicInteger()
+            val client = actionCountingClient(attempts)
+            val error = runCatching {
+                transport(server, client).invokeThreadSessionAction(
+                    buildJsonObject {
+                        put("threadId", "thread-rich")
+                        put("actionId", "fixture.mutation")
+                        put("payload", buildJsonObject { })
+                    },
+                )
+            }.exceptionOrNull()
+            assertTrue(error is RichChatMutationOutcomeUnknownException)
+            assertEquals("mutations remain single-attempt", 1, attempts.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun backgroundOutputReadSurfacesPersistentDisconnectAfterOneReplay() = runBlocking {
+        val server = MockWebServer()
+        repeat(2) { server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)) }
+        server.start()
+        try {
+            val attempts = AtomicInteger()
+            val client = actionCountingClient(attempts)
+            val error = runCatching {
+                transport(server, client).readBackgroundTaskOutput(
+                    backgroundOutputPayload(),
+                )
+            }.exceptionOrNull()
+            assertTrue(error is RichChatTransportUnavailableException)
+            assertEquals("a persistent failure is surfaced after one replay", 2, attempts.get())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun binaryPlansPreserveBinaryKindAndEncodeStructuredRuntimeQuery() {
         val server = MockWebServer()
         val transport = transport(server)
@@ -490,14 +604,14 @@ class GeneratedRichChatRemoteTransportTest {
         val listRequest = fixture("checkpoint-turn-sequences.json").getValue("listRequest").jsonObject
 
         val unavailable = MockWebServer()
-        unavailable.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
+        repeat(2) { unavailable.enqueue(MockResponse().setResponseCode(503).setBody("{}")) }
         unavailable.start()
         try {
             val error = runCatching {
                 transport(unavailable).listFileCheckpoints(listRequest)
             }.exceptionOrNull()
             assertTrue("read with HTTP 503 must be definite", error is RichChatRemoteRejectedException)
-            assertEquals(1, unavailable.requestCount)
+            assertEquals(2, unavailable.requestCount)
         } finally {
             unavailable.shutdown()
         }
@@ -677,6 +791,21 @@ class GeneratedRichChatRemoteTransportTest {
         client = client,
         networkGate = ForegroundNetworkGate(),
     )
+
+    private fun actionCountingClient(attempts: AtomicInteger): OkHttpClient =
+        OkHttpClient.Builder()
+            .retryOnConnectionFailure(false)
+            .addInterceptor { chain ->
+                attempts.incrementAndGet()
+                chain.proceed(chain.request())
+            }
+            .build()
+
+    private fun backgroundOutputPayload(): JsonObject = buildJsonObject {
+        put("threadId", "thread-rich")
+        put("actionId", "background-task.output.v1")
+        put("payload", buildJsonObject { put("token", "fixture") })
+    }
 
     private fun body(request: okhttp3.mockwebserver.RecordedRequest): JsonObject =
         RemoteJson.parseToJsonElement(request.body.readUtf8()).jsonObject

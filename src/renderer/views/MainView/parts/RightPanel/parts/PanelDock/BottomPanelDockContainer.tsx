@@ -153,7 +153,9 @@ export function BottomPanelDockContainer(props: {
     return (
       <div
         ref={sized ? (placement === "left" ? leftPaneRef : rightPaneRef) : undefined}
-        className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+        className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${
+          tab ? "poracode-right-panel-sheet poracode-right-panel-split-in" : ""
+        }`}
         style={slotStyle(placement, sized)}
       >
         {tab ? (
@@ -179,7 +181,8 @@ export function BottomPanelDockContainer(props: {
     return (
       <div
         key={key}
-        className="poracode-pane-divider"
+        className="poracode-bottom-split-divider"
+        data-dragging={split.isDragging ? "true" : undefined}
         onPointerDown={split.handleResizeStart}
         onKeyDown={split.handleResizeKeyDown}
         role="separator"
@@ -200,13 +203,20 @@ export function BottomPanelDockContainer(props: {
   const showRightDivider = hasRightSlot && props.terminalVisible;
 
   return (
-    <PanelDockDropZone zone="bottom-panel" className="relative h-full min-h-0 overflow-hidden">
+    <PanelDockDropZone
+      zone="bottom-panel"
+      className="relative h-full min-h-0 overflow-hidden bg-[var(--content-background)] px-2 pb-2 pt-1"
+    >
       <div ref={containerRef} className="flex h-full min-h-0">
         {!terminalReplacesLeft && hasLeftDockSlot ? slot("left") : null}
         {showLeftDivider ? divider(leftSized ? leftSplit : rightSplit, "left-divider") : null}
         <div
           key="terminal"
-          className={props.terminalVisible ? "min-h-0 min-w-0 flex-1 overflow-hidden" : "hidden"}
+          className={
+            props.terminalVisible
+              ? "poracode-right-panel-sheet min-h-0 min-w-0 flex-1 overflow-hidden"
+              : "poracode-right-panel-sheet hidden"
+          }
           style={props.terminalVisible ? { minWidth: MIN_FLEX_SEGMENT } : undefined}
         >
           {props.children}

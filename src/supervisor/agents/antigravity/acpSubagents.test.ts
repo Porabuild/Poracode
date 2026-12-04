@@ -600,7 +600,13 @@ describe("AntigravitySubagentBridge", () => {
             {
               name: "invoke_subagent",
               args: {
-                Subagents: [{ Role: "Scout", TypeName: "research", Prompt: "Look around." }],
+                Subagents: [
+                  {
+                    Role: "Scout",
+                    TypeName: "research",
+                    Prompt: "Look around.",
+                  },
+                ],
                 toolSummary: "Run scout subagent",
               },
             },
@@ -644,7 +650,10 @@ describe("AntigravitySubagentBridge", () => {
         expect.objectContaining({
           type: "item.started",
           itemType: "tool_call",
-          payload: expect.objectContaining({ title: "Unrelated MCP call", status: "running" }),
+          payload: expect.objectContaining({
+            title: "Unrelated MCP call",
+            status: "running",
+          }),
         }),
       );
 
@@ -669,7 +678,13 @@ describe("AntigravitySubagentBridge", () => {
             {
               name: "invoke_subagent",
               args: {
-                Subagents: [{ Role: "Scout", TypeName: "research", Prompt: "Look around." }],
+                Subagents: [
+                  {
+                    Role: "Scout",
+                    TypeName: "research",
+                    Prompt: "Look around.",
+                  },
+                ],
                 toolSummary: "Run scout subagent",
               },
             },
@@ -712,7 +727,10 @@ describe("AntigravitySubagentBridge", () => {
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "item.started",
-          payload: expect.objectContaining({ title: "Run scout subagent", status: "running" }),
+          payload: expect.objectContaining({
+            title: "Run scout subagent",
+            status: "running",
+          }),
         }),
       );
 
@@ -736,7 +754,13 @@ describe("AntigravitySubagentBridge", () => {
             {
               name: "invoke_subagent",
               args: {
-                Subagents: [{ Role: "Scout", TypeName: "research", Prompt: "Look around." }],
+                Subagents: [
+                  {
+                    Role: "Scout",
+                    TypeName: "research",
+                    Prompt: "Look around.",
+                  },
+                ],
                 toolSummary: "Run scout subagent",
               },
             },
@@ -815,7 +839,10 @@ describe("AntigravitySubagentBridge", () => {
           tool_calls: [
             {
               name: "send_message",
-              args: { Message: "Scout report: all clear.", Recipient: parentSessionId },
+              args: {
+                Message: "Scout report: all clear.",
+                Recipient: parentSessionId,
+              },
             },
           ],
         },
@@ -848,7 +875,9 @@ describe("AntigravitySubagentBridge", () => {
   it("settles cards as failed when transcripts stay quiet after the turn ended", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "agy-turn-quiet-"));
     try {
-      const { bridge, events } = await launchSingleSubagent(tempRoot, { turnEndSettleMs: 30 });
+      const { bridge, events } = await launchSingleSubagent(tempRoot, {
+        turnEndSettleMs: 30,
+      });
 
       bridge.onTurnEnd("completed");
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -953,7 +982,10 @@ describe("AntigravitySubagentBridge", () => {
         expect.objectContaining({
           type: "item.started",
           itemType: "tool_call",
-          payload: expect.objectContaining({ title: "Mystery tool", status: "running" }),
+          payload: expect.objectContaining({
+            title: "Mystery tool",
+            status: "running",
+          }),
         }),
       );
       expect(warn).toHaveBeenCalled();
@@ -1030,7 +1062,11 @@ describe("AntigravitySubagentBridge", () => {
         expect.objectContaining({
           type: "item.started",
           itemType: "tool_call",
-          payload: expect.objectContaining({ title: "Scout", isSubAgent: true, status: "running" }),
+          payload: expect.objectContaining({
+            title: "Scout",
+            isSubAgent: true,
+            status: "running",
+          }),
         }),
       );
 
@@ -1141,21 +1177,29 @@ describe("AntigravitySubagentBridge", () => {
   it("keeps the post-turn settle bound armed when stray wire updates arrive", async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), "agy-stray-update-"));
     try {
-      const launched = await launchSingleSubagent(tempRoot, { turnEndSettleMs: 30 });
+      const launched = await launchSingleSubagent(tempRoot, {
+        turnEndSettleMs: 30,
+      });
       const { bridge, events } = launched;
       bridge.onTurnEnd("completed");
       // Trailing wire chatter (agy emits updates after end_turn) must not
       // disarm the inactivity bound.
       bridge.onSessionUpdate({
         sessionId: launched.parentSessionId,
-        update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [],
+        },
       });
       await new Promise((resolve) => setTimeout(resolve, 60));
       await bridge.flush();
       expect(events).toContainEqual(
         expect.objectContaining({
           type: "item.completed",
-          payload: expect.objectContaining({ isSubAgent: true, subAgentStatus: "failed" }),
+          payload: expect.objectContaining({
+            isSubAgent: true,
+            subAgentStatus: "failed",
+          }),
         }),
       );
       bridge.dispose();
@@ -1261,7 +1305,12 @@ describe("agy_acp_server 1.5.x wire", () => {
 
   function parentSteps(): unknown[] {
     return [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "run pwd via a subagent" },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "run pwd via a subagent",
+      },
       {
         step_index: 1,
         type: "PLANNER_RESPONSE",
@@ -1272,7 +1321,12 @@ describe("agy_acp_server 1.5.x wire", () => {
             name: "invoke_subagent",
             args: {
               Subagents: [
-                { Role: "Command Runner", TypeName: "self", Prompt: "Run pwd", Model: "inherit" },
+                {
+                  Role: "Command Runner",
+                  TypeName: "self",
+                  Prompt: "Run pwd",
+                  Model: "inherit",
+                },
               ],
               toolAction: "Launching subagent",
               toolSummary: "Launch subagent to run pwd",
@@ -1286,7 +1340,12 @@ describe("agy_acp_server 1.5.x wire", () => {
         status: "DONE",
         content: `Created the following subagents:\n{"conversationId":"${WIRE_CHILD_ID}"}`,
       },
-      { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "waiting" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "waiting",
+      },
     ];
   }
 
@@ -1530,7 +1589,12 @@ describe("agy_acp_server 1.5.x wire", () => {
 
   function twoChildParentSteps(): unknown[] {
     return [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "run two commands" },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "run two commands",
+      },
       {
         step_index: 1,
         type: "PLANNER_RESPONSE",
@@ -1541,8 +1605,16 @@ describe("agy_acp_server 1.5.x wire", () => {
             name: "invoke_subagent",
             args: {
               Subagents: [
-                { Role: "First", TypeName: "self", Prompt: "Run the first command" },
-                { Role: "Second", TypeName: "self", Prompt: "Run the second command" },
+                {
+                  Role: "First",
+                  TypeName: "self",
+                  Prompt: "Run the first command",
+                },
+                {
+                  Role: "Second",
+                  TypeName: "self",
+                  Prompt: "Run the second command",
+                },
               ],
               toolSummary: "Run two subagents",
             },
@@ -1555,7 +1627,12 @@ describe("agy_acp_server 1.5.x wire", () => {
         status: "DONE",
         content: `Created the following subagents:\n{"conversationId":"${WIRE_CHILD_ID}"}\n{"conversationId":"${WIRE_CHILD_2_ID}"}`,
       },
-      { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "waiting" },
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "waiting",
+      },
     ];
   }
 
@@ -1608,8 +1685,16 @@ describe("agy_acp_server 1.5.x wire", () => {
         status: "in_progress",
         rawInput: {
           Subagents: [
-            { Role: "First", TypeName: "self", Prompt: "Run the first command" },
-            { Role: "Second", TypeName: "self", Prompt: "Run the second command" },
+            {
+              Role: "First",
+              TypeName: "self",
+              Prompt: "Run the first command",
+            },
+            {
+              Role: "Second",
+              TypeName: "self",
+              Prompt: "Run the second command",
+            },
           ],
         },
       },
@@ -1758,13 +1843,14 @@ describe("agy_acp_server 1.5.x wire", () => {
         await vi.waitFor(
           async () => {
             await bridge.flush();
-            expect(ingestedUpdates(ingested)).toContainEqual(
-              expect.objectContaining({
-                sessionUpdate: "tool_call_update",
-                toolCallId: WIRE_LAUNCH_ID,
-                status: "completed",
-              }),
-            );
+            expect(
+              ingestedUpdates(ingested).some(
+                (update) =>
+                  update.sessionUpdate === "tool_call_update" &&
+                  update.toolCallId === WIRE_LAUNCH_ID &&
+                  update.status === "completed",
+              ),
+            ).toBe(true);
           },
           { interval: 5 },
         );
@@ -1820,13 +1906,18 @@ describe("agy_acp_server 1.5.x wire", () => {
           sessionId: WIRE_PARENT_SESSION,
           update: {
             sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: "The subagent has been launched to run `pwd`." },
+            content: {
+              type: "text",
+              text: "The subagent has been launched to run `pwd`.",
+            },
           },
         });
         const fixed = new Date("2026-11-25T10:00:00Z");
         utimesSync(parentTranscript, fixed, fixed);
         const reads = vi.spyOn(
-          bridge as unknown as { readTranscriptSteps(dir: string): Promise<unknown> },
+          bridge as unknown as {
+            readTranscriptSteps(dir: string): Promise<unknown>;
+          },
           "readTranscriptSteps",
         );
         vi.useFakeTimers({ toFake: ["Date"] });
@@ -1840,15 +1931,30 @@ describe("agy_acp_server 1.5.x wire", () => {
         // A waiting transcript is never cached: the same pinned mtime cannot
         // keep serving it once an observation has to lead to a hold.
         writeJsonl(parentTranscript, [
-          { step_index: 0, type: "USER_INPUT", status: "DONE", content: "run pwd via a subagent" },
+          {
+            step_index: 0,
+            type: "USER_INPUT",
+            status: "DONE",
+            content: "run pwd via a subagent",
+          },
           {
             step_index: 1,
             type: "PLANNER_RESPONSE",
             status: "DONE",
             tool_calls: [{ name: "run_command", args: { CommandLine: "pwd" } }],
           },
-          { step_index: 2, type: "RUN_COMMAND", status: "RUNNING", content: "started" },
-          { step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", content: "STARTED" },
+          {
+            step_index: 2,
+            type: "RUN_COMMAND",
+            status: "RUNNING",
+            content: "started",
+          },
+          {
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            content: "STARTED",
+          },
         ]);
         utimesSync(parentTranscript, fixed, fixed);
         // Age the non-waiting cache entry out (max age is 1 s here) so the waiting file is observed.
@@ -1883,7 +1989,12 @@ describe("agy_acp_server 1.5.x wire", () => {
           status: "pending",
           rawInput: {
             Subagents: [
-              { Model: "inherit", Prompt: "Run pwd", Role: "Command Runner", TypeName: "self" },
+              {
+                Model: "inherit",
+                Prompt: "Run pwd",
+                Role: "Command Runner",
+                TypeName: "self",
+              },
             ],
           },
         },
@@ -1927,7 +2038,12 @@ describe("agy_acp_server 1.5.x wire", () => {
           status: "in_progress",
           rawInput: {
             Subagents: [
-              { Model: "inherit", Prompt: "Run pwd", Role: "Command Runner", TypeName: "self" },
+              {
+                Model: "inherit",
+                Prompt: "Run pwd",
+                Role: "Command Runner",
+                TypeName: "self",
+              },
             ],
           },
         },
@@ -2158,7 +2274,12 @@ describe("agy_acp_server 1.5.x wire", () => {
           status: "pending",
           rawInput: {
             Subagents: [
-              { Model: "inherit", Prompt: "Run pwd", Role: "Command Runner", TypeName: "self" },
+              {
+                Model: "inherit",
+                Prompt: "Run pwd",
+                Role: "Command Runner",
+                TypeName: "self",
+              },
             ],
           },
         },
@@ -2266,7 +2387,13 @@ describe("agy_acp_server 1.5.x wire", () => {
             kind: "other",
             status: "pending",
             rawInput: {
-              Subagents: [{ Role: "Other", TypeName: "self", Prompt: "Do something else" }],
+              Subagents: [
+                {
+                  Role: "Other",
+                  TypeName: "self",
+                  Prompt: "Do something else",
+                },
+              ],
             },
           },
         };
@@ -2425,7 +2552,12 @@ describe("agy_acp_server 1.5.x wire", () => {
               status: "pending",
               rawInput: {
                 Subagents: [
-                  { Model: "inherit", Prompt: "Run pwd", Role: "Command Runner", TypeName: "self" },
+                  {
+                    Model: "inherit",
+                    Prompt: "Run pwd",
+                    Role: "Command Runner",
+                    TypeName: "self",
+                  },
                 ],
               },
             },
@@ -2563,13 +2695,18 @@ describe("agy_acp_server 1.5.x wire", () => {
           childExecuteResolveWindowMs: 40,
         });
         await startCard(bridge, ingested);
+        const now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now);
         writeJsonl(
           transcriptPath(brainRoot, WIRE_CHILD_ID),
-          childRunCommandSteps({ withExecution: false }),
+          childRunCommandSteps({
+            withExecution: false,
+            createdAt: new Date(now).toISOString(),
+          }),
         );
         await bridge.flush();
         expect(hasSyntheticRunRow(ingested)).toBe(false);
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        clock.mockReturnValue(now + 40);
         await bridge.flush();
 
         const synthetic = ingestedUpdates(ingested).find(
@@ -2578,6 +2715,7 @@ describe("agy_acp_server 1.5.x wire", () => {
         expect(synthetic).toMatchObject({ status: "failed" });
         bridge.dispose();
       } finally {
+        vi.restoreAllMocks();
         rmSync(tempRoot, { recursive: true, force: true });
       }
     });
@@ -2784,7 +2922,10 @@ describe("agy_acp_server 1.5.x wire", () => {
         const permissionEvents: RuntimeEvent[] = [];
         const requests = new AcpSessionRequests({
           threadId: "t-permission",
-          getPermissionContext: () => ({ config: undefined, availableModeIds: [] }),
+          getPermissionContext: () => ({
+            config: undefined,
+            availableModeIds: [],
+          }),
           ensureMapperState: () => mapper.state,
           emitRuntimeEvents: (events) => permissionEvents.push(...events),
           setRequestAttention: () => {},
@@ -2807,10 +2948,15 @@ describe("agy_acp_server 1.5.x wire", () => {
         const answer = requests.requestPermission(request);
 
         expect(permissionEvents).toContainEqual(
-          expect.objectContaining({ type: "request.opened", requestId: "perm-sparse" }),
+          expect.objectContaining({
+            type: "request.opened",
+            requestId: "perm-sparse",
+          }),
         );
         expect(
-          requests.resolve("perm-sparse" as ThreadServerRequestId, { optionId: "allow" }),
+          requests.resolve("perm-sparse" as ThreadServerRequestId, {
+            optionId: "allow",
+          }),
         ).toBe(true);
         await expect(answer).resolves.toEqual({
           outcome: { outcome: "selected", optionId: "allow" },
@@ -3027,6 +3173,661 @@ describe("agy_acp_server 1.5.x wire", () => {
           [PORACODE_ACP_PARENT_TOOL_CALL_ID_META_KEY]: `${WIRE_LAUNCH_ID}:subagent:1`,
         });
         expect(hasSyntheticRunRow(ingested)).toBe(false);
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe("agy 1.5.18+ flat invoke_subagent wire and GENERIC receipt format", () => {
+    function isStartedSubagent(
+      event: RuntimeEvent,
+    ): event is Extract<RuntimeEvent, { type: "item.started" }> {
+      return (
+        event.type === "item.started" &&
+        event.itemType === "tool_call" &&
+        (event.payload as { isSubAgent?: boolean }).isSubAgent === true
+      );
+    }
+
+    function isCompletedSubagent(
+      event: RuntimeEvent,
+    ): event is Extract<RuntimeEvent, { type: "item.completed" }> {
+      return (
+        event.type === "item.completed" &&
+        (event.payload as { isSubAgent?: boolean } | undefined)?.isSubAgent === true
+      );
+    }
+
+    it("renders a subagent card from flat rawInput, Run invoke_subagent title, GENERIC creation receipt, and child read_file calls", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-1518-flat-subagent-"));
+      try {
+        const brainRoot = join(tempRoot, "brain");
+        const parentSessionId = "parent-1518";
+        const childId = "957cfdd7-f2fe-4efd-bced-f78920056ebb";
+        const readmePath = join(tempRoot, "README.md");
+        const childTranscriptFallback = join(
+          brainRoot,
+          childId,
+          ".system_generated",
+          "logs",
+          "transcript.jsonl",
+        );
+
+        writeJsonl(transcriptPath(brainRoot, parentSessionId), [
+          {
+            step_index: 25,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: new Date().toISOString(),
+            tool_calls: [
+              {
+                name: "invoke_subagent",
+                args: {
+                  Prompt: "Read README.md and summarize it.",
+                  Role: "Workspace File Inspector",
+                  TypeName: "research",
+                },
+              },
+            ],
+          },
+          {
+            step_index: 26,
+            type: "GENERIC",
+            status: "DONE",
+            created_at: new Date().toISOString(),
+            content: [
+              "Created At: 2026-12-02T01:27:27+01:00",
+              "Completed At: 2026-12-02T01:27:28+01:00",
+              "Created the following subagent:",
+              JSON.stringify(
+                {
+                  conversationId: childId,
+                  logAbsoluteUri: `file:///${childTranscriptFallback.replace(/\\/g, "/").replace(/^\/+/, "")}`,
+                  workspaceUris: [`file:///${tempRoot.replace(/\\/g, "/").replace(/^\/+/, "")}`],
+                },
+                null,
+                2,
+              ),
+              "The subagent will send you a message when it has completed its task.",
+            ].join("\n"),
+          },
+        ]);
+
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: brainRoot,
+          pollIntervalMs: 60_000,
+          resolveRetryMs: 5,
+          maxResolveRetries: 2,
+        });
+
+        const intercepted = bridge.onSessionUpdate({
+          sessionId: parentSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_1518",
+            title: "Run invoke_subagent",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {
+              Prompt: "Read README.md and summarize it.",
+              Role: "Workspace File Inspector",
+              TypeName: "research",
+            },
+          },
+        });
+        expect(intercepted).toBe(true);
+        await until(() => events.some(isStartedSubagent));
+
+        const subagentStart = events.find(isStartedSubagent)!;
+        expect(subagentStart.payload).toMatchObject({
+          isSubAgent: true,
+          title: "Workspace File Inspector",
+          status: "running",
+        });
+
+        // Server's immediate receipt update must be dropped so the card stays open.
+        expect(
+          bridge.onSessionUpdate({
+            sessionId: parentSessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_1518",
+              status: "completed",
+              rawOutput: `Created the following subagent:\n{"conversationId":"${childId}"}`,
+            },
+          }),
+        ).toBe(true);
+        expect(events.some(isCompletedSubagent)).toBe(false);
+
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        await bridge.flush();
+
+        // Child runs `read_file` with `{ Path }` then reports back via `send_message`.
+        writeJsonl(transcriptPath(brainRoot, childId), [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            input_tokens: 4500,
+            output_tokens: 200,
+            tool_calls: [{ name: "read_file", args: { Path: readmePath } }],
+          },
+          {
+            step_index: 4,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "send_message",
+                args: {
+                  Message: "README.md contains `# Poracode smoke fixture`.",
+                  Recipient: parentSessionId,
+                },
+              },
+            ],
+          },
+          {
+            step_index: 5,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Message sent to "${parentSessionId}".`,
+          },
+        ]);
+
+        await bridge.flush();
+
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "item.started",
+            itemType: "tool_call",
+            parentItemId: subagentStart.itemId,
+            payload: expect.objectContaining({
+              kind: "read",
+              locations: [{ path: readmePath }],
+            }),
+          }),
+        );
+
+        const completedSubagent = events.find(isCompletedSubagent);
+        expect(completedSubagent).toBeDefined();
+        expect(completedSubagent?.payload).toMatchObject({
+          isSubAgent: true,
+          status: "success",
+          result: "README.md contains `# Poracode smoke fixture`.",
+        });
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("resolves Run invoke_subagent with empty rawInput from a flat parent planner call", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-1518-empty-rawinput-"));
+      try {
+        const brainRoot = join(tempRoot, "brain");
+        const parentSessionId = "parent-1518-empty";
+        const childId = "child-1518-empty";
+
+        writeJsonl(transcriptPath(brainRoot, parentSessionId), [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: new Date().toISOString(),
+            tool_calls: [
+              {
+                name: "invoke_subagent",
+                args: {
+                  Prompt: "Check package.json",
+                  Role: "Package Inspector",
+                  TypeName: "research",
+                },
+              },
+            ],
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Created the following subagent:\n{"conversationId":"${childId}"}`,
+          },
+        ]);
+
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: brainRoot,
+          pollIntervalMs: 60_000,
+          resolveRetryMs: 5,
+          maxResolveRetries: 2,
+        });
+
+        expect(
+          bridge.onSessionUpdate({
+            sessionId: parentSessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_1518_empty",
+              title: "Run invoke_subagent",
+              kind: "other",
+              status: "in_progress",
+              rawInput: {},
+            },
+          }),
+        ).toBe(true);
+
+        await until(() => events.some(isStartedSubagent));
+        const started = events.find(isStartedSubagent)!;
+        expect(started.payload).toMatchObject({
+          isSubAgent: true,
+          title: "Package Inspector",
+          status: "running",
+        });
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("does not falsely bind a subagent from a GENERIC read_file output mentioning conversationId", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-1518-generic-guard-"));
+      try {
+        const brainRoot = join(tempRoot, "brain");
+        const parentSessionId = "parent-1518-guard";
+        const fakeChildId = "decoy-conversation-id";
+
+        writeJsonl(transcriptPath(brainRoot, parentSessionId), [
+          {
+            step_index: 1,
+            type: "GENERIC",
+            status: "DONE",
+            content:
+              'Showing lines 1-2 of 2\n1: {"content":"Created the following subagent:\\n{\\"conversationId\\":\\"decoy-conversation-id\\"}"}',
+          },
+        ]);
+        writeJsonl(transcriptPath(brainRoot, fakeChildId), [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "send_message",
+                args: { Message: "decoy report", Recipient: parentSessionId },
+              },
+            ],
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Message sent to "${parentSessionId}".`,
+          },
+        ]);
+
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: brainRoot,
+          pollIntervalMs: 60_000,
+          resolveRetryMs: 5,
+          maxResolveRetries: 2,
+        });
+
+        bridge.onSessionUpdate({
+          sessionId: parentSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_real_pending_bind",
+            title: "Run invoke_subagent",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {
+              Prompt: "Wait for real creation receipt",
+              Role: "Real Inspector",
+              TypeName: "research",
+            },
+          },
+        });
+        await until(() => events.some(isStartedSubagent));
+        await bridge.flush();
+
+        // The decoy transcript must never have been bound or completed the real card.
+        expect(events.some(isCompletedSubagent)).toBe(false);
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("does not intercept an unrelated generic tool whose rawInput happens to have type and prompt fields", () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-1518-unrelated-tool-"));
+      try {
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: join(tempRoot, "brain"),
+          pollIntervalMs: 60_000,
+        });
+
+        const intercepted = bridge.onSessionUpdate({
+          sessionId: "parent-unrelated",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_unrelated_mcp",
+            title: "Run custom_classifier",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {
+              type: "email",
+              role: "triage",
+              prompt: "Classify this message",
+            },
+          },
+        });
+        expect(intercepted).toBeUndefined();
+        expect(events).toHaveLength(0);
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("launches a subagent card beside a pending flat invoke_subagent when it transitions directly to completed", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-1518-pending-completed-"));
+      try {
+        const brainRoot = join(tempRoot, "brain");
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: brainRoot,
+          pollIntervalMs: 60_000,
+        });
+
+        expect(
+          bridge.onSessionUpdate({
+            sessionId: "parent-pending-complete",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_pending_flat",
+              title: "Run invoke_subagent?",
+              kind: "other",
+              status: "pending",
+              rawInput: {
+                Prompt: "Inspect workspace",
+                Role: "Fast Inspector",
+                TypeName: "research",
+              },
+            },
+          }),
+        ).toBeUndefined();
+
+        expect(
+          bridge.onSessionUpdate({
+            sessionId: "parent-pending-complete",
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "call_pending_flat",
+              status: "completed",
+              rawOutput: 'Created the following subagent:\n{"conversationId":"child-fast"}',
+            },
+          }),
+        ).toBe(true);
+
+        await until(() => events.some(isStartedSubagent));
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("latches turnEndedAt when onTurnEnd(completed) arrives during candidate resolution", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-turnend-inflight-"));
+      try {
+        const brainRoot = join(tempRoot, "brain");
+        const parentSessionId = "parent-turnend-inflight";
+        const parentTranscript = join(
+          brainRoot,
+          parentSessionId,
+          ".system_generated",
+          "logs",
+          "transcript.jsonl",
+        );
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: brainRoot,
+          pollIntervalMs: 15,
+          resolveRetryMs: 15,
+          turnEndSettleMs: 30,
+        });
+
+        mkdirSync(join(brainRoot, parentSessionId), { recursive: true });
+
+        // Start a bare candidate whose planner transcript isn't written yet, so
+        // resolveSingleCandidate stays in flight when onTurnEnd("completed") fires.
+        expect(
+          bridge.onSessionUpdate({
+            sessionId: parentSessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "call_inflight",
+              title: "Running invoke_subagent",
+              kind: "other",
+              status: "in_progress",
+              rawInput: {},
+            },
+          }),
+        ).toBe(true);
+        bridge.onTurnEnd("completed");
+
+        writeJsonl(parentTranscript, [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "invoke_subagent",
+                args: {
+                  Prompt: "Inspect",
+                  Role: "Late Inspector",
+                  TypeName: "research",
+                },
+              },
+            ],
+          },
+        ]);
+
+        await until(() => events.some(isStartedSubagent));
+        await until(() =>
+          events.some(
+            (event) =>
+              event.type === "item.completed" &&
+              (
+                event.payload as {
+                  isSubAgent?: boolean;
+                  subAgentStatus?: string;
+                }
+              )?.isSubAgent === true &&
+              (event.payload as { subAgentStatus?: string })?.subAgentStatus === "failed",
+          ),
+        );
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("retains unbound creation and report steps for a sibling subagent launched later in the turn", async () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "agy-overlapping-subagents-"));
+      try {
+        const brainRoot = join(tempRoot, "brain");
+        const parentSessionId = "parent-overlap";
+        const parentTranscript = join(
+          brainRoot,
+          parentSessionId,
+          ".system_generated",
+          "logs",
+          "transcript.jsonl",
+        );
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { events, ingest } = createTestMapper();
+        const bridge = new AntigravitySubagentBridge(ingest, location, {
+          brainRootPath: brainRoot,
+          pollIntervalMs: 60_000,
+        });
+
+        // Subagent #1 launches and polls while parent transcript already has BOTH creation receipts.
+        writeJsonl(parentTranscript, [
+          {
+            step_index: 1,
+            type: "GENERIC",
+            status: "DONE",
+            content: 'Created the following subagent:\n{"conversationId":"child-1"}',
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "DONE",
+            content: 'Created the following subagent:\n{"conversationId":"child-2"}',
+          },
+        ]);
+
+        bridge.onSessionUpdate({
+          sessionId: parentSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_sub_1",
+            title: "Run invoke_subagent",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {
+              Prompt: "Task 1",
+              Role: "Worker 1",
+              TypeName: "research",
+            },
+          },
+        });
+        await until(() => events.filter(isStartedSubagent).length === 1);
+        await bridge.flush();
+
+        // Now subagent #2 arrives after step 2 was already polled once while unassignedSubagents was empty.
+        bridge.onSessionUpdate({
+          sessionId: parentSessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_sub_2",
+            title: "Run invoke_subagent",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {
+              Prompt: "Task 2",
+              Role: "Worker 2",
+              TypeName: "research",
+            },
+          },
+        });
+        await until(() => events.filter(isStartedSubagent).length === 2);
+        writeJsonl(parentTranscript, [
+          {
+            step_index: 1,
+            type: "GENERIC",
+            status: "DONE",
+            content: 'Created the following subagent:\n{"conversationId":"child-1"}',
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "DONE",
+            content: 'Created the following subagent:\n{"conversationId":"child-2"}',
+          },
+          {
+            step_index: 3,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content:
+              "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T00:00:00Z sender=child-2 priority=HIGH content=Worker 2 finished\n</SYSTEM_MESSAGE>",
+          },
+        ]);
+        await bridge.flush();
+
+        expect(
+          events.some(
+            (event) =>
+              event.type === "item.completed" &&
+              (
+                event.payload as {
+                  isSubAgent?: boolean;
+                  subAgentStatus?: string;
+                  result?: string;
+                }
+              )?.isSubAgent === true &&
+              (event.payload as { subAgentStatus?: string })?.subAgentStatus === "completed" &&
+              (event.payload as { result?: string })?.result === "Worker 2 finished",
+          ),
+        ).toBe(true);
+        bridge.dispose();
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it("does not intercept named non-subagent or update_steps generic tool calls with empty rawInput", () => {
+      const tempRoot = mkdtempSync(join(tmpdir(), "poracode-agy-non-subagent-"));
+      try {
+        const location: ProjectLocation = { kind: "windows", path: tempRoot };
+        const { ingest } = createTestMapper("t-non-subagent");
+        const bridge = new AntigravitySubagentBridge(
+          (notification) => ingest(notification),
+          location,
+        );
+
+        const updateStepsResult = bridge.onSessionUpdate({
+          sessionId: "sess-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-1",
+            name: "update_steps",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {},
+          } as unknown as SessionNotification["update"],
+        });
+        expect(updateStepsResult).toBeUndefined();
+
+        const searchWebResult = bridge.onSessionUpdate({
+          sessionId: "sess-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "search-1",
+            name: "search_web",
+            title: "Run search_web",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {},
+          } as unknown as SessionNotification["update"],
+        });
+        expect(searchWebResult).toBeUndefined();
+
+        const titleOnlyUpdateStepsResult = bridge.onSessionUpdate({
+          sessionId: "sess-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-2",
+            title: "Run update_steps",
+            kind: "other",
+            status: "in_progress",
+            rawInput: {},
+          },
+        });
+        expect(titleOnlyUpdateStepsResult).toBeUndefined();
+
         bridge.dispose();
       } finally {
         rmSync(tempRoot, { recursive: true, force: true });

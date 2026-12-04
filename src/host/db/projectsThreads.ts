@@ -1,5 +1,6 @@
 import type { Project, ProjectLocation, Thread } from "@/shared/contracts";
 import { projectIdentityKey } from "@/shared/projectIdentity";
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import { getSqlite } from "./connection";
 import { dbAssertNoRunningCheckpointRevert } from "./checkpointRevertOperations";
 import { forgetMainCreatedThread, noteMainCreatedThread } from "./mainCreatedThreads";
@@ -291,6 +292,21 @@ export function dbUpsertThread(
    */
   interruptedTurn?: Thread["interruptedTurn"] | "stopped" | null,
 ): void {
+  writeThread(thread, sortOrder, onCatalogCommitted, interruptedTurn, false);
+}
+
+/** Entry point for the legacy renderer database RPC. */
+export function dbUpsertReplicaThread(thread: Thread, sortOrder: number): void {
+  writeThread(thread, sortOrder, undefined, undefined, true);
+}
+
+function writeThread(
+  thread: Thread,
+  sortOrder: number,
+  onCatalogCommitted: CatalogIntentCommittedSignal | undefined,
+  interruptedTurn: Thread["interruptedTurn"] | "stopped" | null | undefined,
+  replica: boolean,
+): void {
   const sqlite = getSqlite();
   sqlite
     .transaction(() => {
@@ -300,7 +316,11 @@ export function dbUpsertThread(
       // the desktop/backend-host database connections.
       const isNewRow =
         sqlite.prepare("SELECT 1 FROM threads WHERE id = ?").get(thread.id) === undefined;
-      const options = { writeThreadStatusSource: true, writeErrorMessage: true } as const;
+      const options = {
+        writeThreadStatusSource: !replica,
+        writeErrorMessage: !replica,
+        ...(replica ? { runtimeOwner: "replica" as const } : {}),
+      };
       runThreadUpsert(prepareThreadUpsertStatement(sqlite, options), thread, sortOrder, options);
       if (isNewRow) noteMainCreatedThread(thread.id);
       if (interruptedTurn !== undefined) {
@@ -310,6 +330,40 @@ export function dbUpsertThread(
     .immediate();
   onCatalogCommitted?.();
   notifyProjectThreadDataChanged();
+}
+
+/** Only the host's provider switch may replace a saved owner, including a retired one. */
+export function dbRetargetThread(
+  threadId: string,
+  update: (current: Thread) => Thread | undefined,
+): Thread | undefined {
+  const sqlite = getSqlite();
+  const changed = sqlite
+    .transaction(() => {
+      const row = sqlite.prepare("SELECT * FROM threads WHERE id = ?").get(threadId) as
+        | ThreadRow
+        | undefined;
+      if (!row) return undefined;
+      const replacement = update(rowToThread(row));
+      if (!replacement) return undefined;
+      const thread = normalizeProviderRuntimeSelection(replacement);
+      const options = {
+        runtimeOwner: "retarget",
+        writeThreadStatusSource: true,
+        writeErrorMessage: true,
+      } as const;
+      runThreadUpsert(
+        prepareThreadUpsertStatement(sqlite, options),
+        thread,
+        row.sort_order,
+        options,
+      );
+      updateThreadInterruptedTurn(sqlite, threadId, null);
+      return thread;
+    })
+    .immediate();
+  if (changed) notifyProjectThreadDataChanged();
+  return changed;
 }
 
 /**

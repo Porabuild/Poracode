@@ -32,6 +32,41 @@ export function SettingsPage(props: {
   );
 }
 
+/**
+ * Separates client-owned ("This device") settings from host/environment-owned
+ * settings on pages that carry both. The client section stays stable at the
+ * top while the host section below follows the bottom environment selector.
+ */
+export function SettingsScopeSection(props: {
+  title: string;
+  description?: ReactNode;
+  /** Optional pill showing which host/environment this section applies to. */
+  badge?: string;
+  /** Render a subtle top hairline divider separating this section from the previous one. */
+  divided?: boolean;
+  children: ReactNode;
+}) {
+  const { title, description, badge, divided = false, children } = props;
+  return (
+    <section
+      className={`settings-scope-section space-y-4 ${divided ? "border-t border-[var(--hairline)] pt-5" : ""}`}
+    >
+      <div className="space-y-0.5">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted">{title}</h2>
+          {badge ? (
+            <span className="rounded-full bg-[var(--surface-hover)] px-2 py-0.5 text-[11px] font-medium text-foreground/80">
+              {badge}
+            </span>
+          ) : null}
+        </div>
+        {description ? <p className="text-xs text-muted">{description}</p> : null}
+      </div>
+      <div className="space-y-4">{children}</div>
+    </section>
+  );
+}
+
 export function SettingRow(props: {
   title: string;
   description: ReactNode;

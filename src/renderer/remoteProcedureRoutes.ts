@@ -80,12 +80,12 @@ export const NON_ROUTER_PROJECT_PROCEDURES = {
   openExternal: "local-shell: opens a URL in this machine's default browser",
   openExternalNative: "local-shell: opens a URL via this machine's OS shell",
   openMicrophoneSettings: "local-shell: opens this machine's OS settings app",
+  showEmojiPanel: "local-shell: opens this machine's OS emoji picker",
   showNotification: "local-shell: OS notification",
   getHomeScopeLocation: "local-shell: this machine's home directory as the default project parent",
   listLocalPorts: "local-shell: inspects this machine's listening sockets and process owners",
   closeLocalPort: "local-shell: stops a validated socket owner on this machine",
   listWslDistros: "local-shell: enumerates this machine's WSL distros for location picking",
-  getAvailableWindowsShells: "local-shell: this machine's terminal shell inventory",
 
   // Keybindings and global shortcuts (accelerators registered by this main process)
   getKeybindings: "local-shell: keybindings consumed by this desktop's main-process accelerators",

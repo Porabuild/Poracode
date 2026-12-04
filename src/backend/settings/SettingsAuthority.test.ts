@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultSharedSettings } from "@/shared/settings";
 import { AGENT_PROFILE_DRIVERS } from "@/shared/contracts/agentProfiles";
 import { sensitiveAgentSettingKeys } from "@/shared/agentSecrets";
+import { REDACTED_SECRET_VALUE } from "@/shared/secretFormat";
 import {
   SETTINGS_MISSING_REVISION,
   SETTINGS_TRANSACTION_VERSION,
@@ -66,6 +67,59 @@ describe("SettingsAuthority", () => {
   }
   const disk = async () =>
     JSON.parse(await readFile(settingsPath, "utf8")) as Record<string, unknown>;
+
+  it("replays v3 SDK profile rows with canonical ownership and unchanged secret bytes", async () => {
+    const sealed = "lc-safe:v1:original-ciphertext";
+    const instances = {
+      work: {
+        id: "work",
+        driver: "cursor",
+        displayName: "Work",
+        enabled: false,
+        environment: { GROK_BUILD_API_KEY: { value: sealed } },
+      },
+      other: {
+        id: "other",
+        driver: "cursor",
+        displayName: "Other",
+        environment: { CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE } },
+      },
+    };
+    const expected = {
+      work: {
+        ...instances.work,
+        driver: "grok",
+        environment: { CURSOR_API_KEY: { value: sealed, sensitive: true } },
+      },
+      other: {
+        ...instances.other,
+        driver: "grok",
+        environment: { CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE, sensitive: true } },
+      },
+    };
+    const preferences = { providerOrder: ["grok:work", "grok:other"] };
+    const raw = {
+      [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
+      agentInstances: { ...instances, work: { ...instances.work, futureField: true } },
+      providerOrder: ["cursor:work", "cursor:other"],
+    };
+    await writeFile(settingsPath, JSON.stringify(raw));
+    const authority = await open();
+    const first = authority.snapshot();
+    expect(authority.readSettings()).toMatchObject({ agentInstances: expected, ...preferences });
+    expect(await disk()).toEqual(raw);
+    await expect(
+      authority.mutate(request(first, [set(first, theme, "light")]), allow),
+    ).resolves.toMatchObject({ status: "committed" });
+    expect(await disk()).toMatchObject({
+      [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
+      agentInstances: { ...expected, work: { ...expected.work, futureField: true } },
+      ...preferences,
+    });
+    await authority.close();
+    const reloaded = await open();
+    expect(reloaded.readSettings()).toMatchObject({ agentInstances: expected, ...preferences });
+  });
 
   it("upgrades legacy0 on commit while preserving unknown fields and unaffected content revisions", async () => {
     const unknown = { futureToken: "retained-only-on-disk" };
@@ -556,20 +610,14 @@ describe("SettingsAuthority", () => {
   });
 
   it("enforces declared global secret keys and rejects new machine-scoped secret overrides", async () => {
-    const profile = AGENT_PROFILE_DRIVERS.find(
-      (entry) => sensitiveAgentSettingKeys(entry.driver).length > 0,
-    )!;
-    const key = sensitiveAgentSettingKeys(profile.driver)[0]!;
+    const agentKind = "grok";
+    const key = sensitiveAgentSettingKeys(agentKind)[0]!;
     const authority = await open();
     const before = authority.snapshot();
     await expect(
       authority.mutate(
         request(before, [
-          set(
-            before,
-            { kind: "agent-setting", agentKind: profile.driver, key },
-            "lc-safe:v1:fixture",
-          ),
+          set(before, { kind: "agent-setting", agentKind, key }, "lc-safe:v1:fixture"),
         ]),
         allow,
       ),
@@ -581,7 +629,7 @@ describe("SettingsAuthority", () => {
             before,
             { kind: "entry", field: "machineSettings", key: "local" },
             {
-              agentSettings: { [profile.driver]: { [key]: "fixture-secret" } },
+              agentSettings: { [agentKind]: { [key]: "fixture-secret" } },
             },
           ),
         ]),

@@ -6,7 +6,7 @@ import { Input } from "@/renderer/components/common/Input";
 import { OptionMenu } from "@/renderer/components/common/OptionMenu";
 import { ThreadDockIconButton } from "@/renderer/components/thread/ThreadDockUI";
 import { openCrewsSettings } from "@/renderer/actions/panelActions";
-import { MAX_CREW_ROLES, crewBindingFromSavedCrew } from "@/shared/crew";
+import { MAX_CREW_ROLES, crewBindingFromSavedCrew, pinCrewRuntimeVersion } from "@/shared/crew";
 import type { CrewMemberSelection } from "@/shared/crew";
 import {
   addRole,
@@ -26,7 +26,7 @@ import { AddCrewRoleMenu } from "./AddCrewRoleMenu";
 import type { CrewRosterModel } from "./crewComposerModel";
 import { CREW_TEMPLATE_DESCRIPTORS, crewRolesFromTemplate } from "./crewTemplates";
 
-const HEADER_ICON_BUTTON_CLASS =
+export const HEADER_ICON_BUTTON_CLASS =
   "size-6 min-h-6 min-w-6 shrink-0 rounded p-0 text-muted/70 hover:bg-foreground/5 hover:text-foreground";
 
 export function CrewRosterPanel(props: {
@@ -53,7 +53,9 @@ export function CrewRosterPanel(props: {
     if (!template || !helper) return;
     const roles = crewRolesFromTemplate(template, model.roleTemplates, () => helper);
     if (roles.length === 0) return;
-    model.onBindingChange({ ...model.binding, policy: template.policy, roles });
+    model.onBindingChange(
+      pinCrewRuntimeVersion({ ...model.binding, policy: template.policy, roles }),
+    );
   }
   const differs = isCrewEdited(model.binding, model.lead, savedCrew);
   const title = model.binding.name?.trim() || t`Crew`;

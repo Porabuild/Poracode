@@ -319,6 +319,16 @@ internal class FakeRichChatSessionGateway : RichChatSessionGateway {
         return sessionActionInvokeHandler(actionId, payload)
     }
 
+    override suspend fun readBackgroundTaskOutput(
+        lease: RichChatHostLease,
+        threadId: String,
+        actionId: String,
+        payload: JsonObject,
+    ): JsonObject {
+        calls += "session-action-read:$actionId"
+        return sessionActionInvokeHandler(actionId, payload)
+    }
+
     override suspend fun uploadAttachment(
         lease: RichChatHostLease,
         threadId: String,

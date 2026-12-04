@@ -9,12 +9,12 @@ internal val schema_ed1865d937c91a50: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("move-tab")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_ed3d9773342dac2c: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("entries"), properties = mapOf("entries" to schema_bdb4eecbb625c500), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_ed6b68dea9d34806: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_93257696078720dd, schema_1bf6be0f4d6a5060), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_ed7e9f879ea1674e: RemoteSchema by lazy {
+    RemoteSchema(type = "array", minItems = 2, maxItems = 8, items = schema_593cfcaf52109496, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_ed8928e1a85aa112: RemoteSchema by lazy {
@@ -119,6 +119,10 @@ internal val schema_f0f815c9ec0e3b5a: RemoteSchema by lazy {
 
 internal val schema_f1261de365f15bea: RemoteSchema by lazy {
     RemoteSchema(type = "number", minimum = -180.0, maximum = 180.0, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_f12b1f516ac57c6b: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("fromCursor", "generation", "toCursor", "version", "watchId"), properties = mapOf("fromCursor" to schema_56aa0e45cbdce0d0, "generation" to schema_36fea325bf1aca70, "terminalColumns" to schema_9980c767412d708b, "toCursor" to schema_56aa0e45cbdce0d0, "version" to schema_7f9f5a0d72de0d9a, "watchId" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP, semanticIds = listOf("terminal.cursor.output-range"))
 }
 
 internal val schema_f145218b6dee66b6: RemoteSchema by lazy {

@@ -28,10 +28,20 @@ interface RemoteProcedureSpec {
   /** Client-local delivery intent, excluded from published authorization/routing metadata.
    * The operation can produce an external effect; transport failure may leave its outcome unknown. */
   readonly mutation?: boolean;
+  /** Client-local replay permission for queries sent through the POST passthrough. */
+  readonly retryableRead?: boolean;
+}
+
+function readScope<const Owner extends RemoteProcedureOwner>(owner: Owner) {
+  return { scope: "session:read" as const, owner };
 }
 
 function read<const Owner extends RemoteProcedureOwner>(owner: Owner) {
-  return { scope: "session:read" as const, owner };
+  return retryableRead(readScope(owner));
+}
+
+function retryableRead<const Spec extends RemoteProcedureSpec>(spec: Spec) {
+  return { ...spec, retryableRead: true as const };
 }
 
 function operate<const Owner extends RemoteProcedureOwner>(owner: Owner) {
@@ -59,10 +69,12 @@ export const REMOTE_PROCEDURE_SPECS = {
   hexVoice: mutating(operate("desktop")),
   // Host-owned usage: collection and credentials stay on the addressed host.
   getProviderUsage: read("desktop"),
+  // Additive host-owned Windows shell inventory for remote Terminal settings.
+  getAvailableWindowsShells: read("desktop"),
   refreshProviderUsage: operate("desktop"),
   resolveLinkMetadata: read("desktop"),
   // Host CLI transcripts: paths and first prompts, so project-management scope.
-  listImportableSessions: manageProjects("desktop"),
+  listImportableSessions: retryableRead(manageProjects("desktop")),
   // Host agent management: version probes, config defaults, native MCP and hook
   // status reads stay read-scoped, while mutations (installs, updates, native
   // plugins, credentials, model providers, CLI MCP/hook writes) require operate.
@@ -106,8 +118,8 @@ export const REMOTE_PROCEDURE_SPECS = {
   finalizeFileCheckpoint: operate("thread"),
   listFileCheckpoints: read("thread"),
   restoreFileCheckpoint: operate("thread"),
-  subagentSubscribe: read("thread"),
-  subagentUnsubscribe: read("thread"),
+  subagentSubscribe: readScope("thread"),
+  subagentUnsubscribe: readScope("thread"),
   stageThreadInput: operate("thread"),
   workflowGetRun: read("location"),
   workflowAgentChat: read("location"),
@@ -126,7 +138,7 @@ export const REMOTE_PROCEDURE_SPECS = {
   // Catalog refreshes and installs clone remote Git repositories, so they use
   // the long request timeout.
   listPlugins: read("optionalProjectLocation"),
-  refreshPlugins: read("optionalProjectLocation"),
+  refreshPlugins: readScope("optionalProjectLocation"),
   pluginCatalog: mutating(longRunning(operate("desktop"))),
   pluginAccounts: mutating(operate("desktop")),
   discoverExternalMcpServers: read("optionalProjectLocation"),
@@ -139,13 +151,13 @@ export const REMOTE_PROCEDURE_SPECS = {
   // Project files
   searchProjectFiles: read("projectLocation"),
   listProjectTree: read("projectLocation"),
-  browseHostDirectory: manageProjects("none"),
+  browseHostDirectory: retryableRead(manageProjects("none")),
   searchProjectTree: read("projectLocation"),
   readProjectFile: read("projectLocation"),
   // Arbitrary absolute paths can reach host credentials and app data, so they
   // require project-management scope rather than the basic session read scope.
-  readAbsoluteFile: manageProjects("projectLocation"),
-  readExternalFile: manageProjects("projectLocation"),
+  readAbsoluteFile: retryableRead(manageProjects("projectLocation")),
+  readExternalFile: retryableRead(manageProjects("projectLocation")),
   writeProjectFile: operate("projectLocation"),
   writeExternalFile: manageProjects("projectLocation"),
   createProjectEntry: operate("projectLocation"),

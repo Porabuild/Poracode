@@ -143,7 +143,7 @@ describe("BottomTerminalLayout", () => {
       },
     });
 
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["split", ""]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["split", "New"]);
   });
 
   it("announces whether an action-owned tab is idle or running", () => {

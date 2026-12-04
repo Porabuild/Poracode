@@ -4,6 +4,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type PointerEvent,
   type PointerEventHandler,
 } from "react";
 import { useLingui } from "@lingui/react/macro";
@@ -13,6 +14,7 @@ import { Accessibility } from "@dnd-kit/dom";
 import { Tooltip } from "@heroui/react";
 import { Plus } from "lucide-react";
 import { PoracodeGlyph } from "@/renderer/components/common/PoracodeGlyph";
+import { useKeyboardOffset } from "@/renderer/components/mobileComposer/useKeyboardOffset";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { ThreadPresentationMode } from "@/shared/contracts";
 import type { ModelRef } from "./buildItems";
@@ -20,7 +22,7 @@ import { ModelShortcutActions } from "./ModelShortcutActions";
 import { ModelMenuRow, SortableFavoriteModelRow } from "./ModelMenuRow";
 import { MODEL_MENU_ROW_HEIGHT } from "./modelMenuRowMetrics";
 import { useFavoriteModelDragAccessibility } from "./useFavoriteModelDragAccessibility";
-import type { ProviderModelItem } from "./types";
+import type { ProviderModelItem, ProviderModelRow } from "./types";
 
 const MODEL_MENU_EXPANDED_MOBILE_CHROME_HEIGHT = 180;
 const MODEL_MENU_PROVIDER_HEADER_BOTTOM_GAP = 4;
@@ -231,16 +233,20 @@ interface WindowedProviderModelListProps {
   modelRowHeight: number;
   mobile: boolean;
   mobileExpanded: boolean;
+  isSearching?: boolean;
   onActiveChange: (itemId: string | null) => void;
   modelFastEnabled: (providerKind: string, modelId: string) => boolean;
   toggleFavorite: (
     providerKind: string,
     modelId: string,
     presentationMode: ThreadPresentationMode | undefined,
+    runtimeVariant?: string,
   ) => void;
-  onSelect: (itemId: string) => void;
+  onSelect: (item: ProviderModelItem) => void;
   onReorderFavorites: (ordered: readonly ModelRef[]) => void;
   onRemoveRecent: (ref: ModelRef) => void;
+  /** Omit to leave the context menu without a Hide action. */
+  onHideModel?: (item: ProviderModelRow) => void;
   onToggleCrewFavorite: (crewId: string) => void;
   onRemoveRecentCrew: (crewId: string) => void;
 }
@@ -256,18 +262,22 @@ export const WindowedProviderModelList = forwardRef<
     modelRowHeight,
     mobile,
     mobileExpanded,
+    isSearching = false,
     onActiveChange,
     modelFastEnabled,
     toggleFavorite,
     onSelect,
     onReorderFavorites,
     onRemoveRecent,
+    onHideModel,
     onToggleCrewFavorite,
     onRemoveRecentCrew,
   } = props;
   const { t } = useLingui();
   const scrollRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const pointerDownItemIdRef = useRef<string | null>(null);
+  const pointerClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragSourceId, setDragSourceId] = useState<string | null>(null);
   const sortableFavorites = items.filter(
     (item): item is Extract<ProviderModelItem, { type: "model" }> =>
@@ -278,8 +288,10 @@ export const WindowedProviderModelList = forwardRef<
 
   const [visibleRow, setVisibleRow] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
+  const [measuredViewportHeight, setMeasuredViewportHeight] = useState(0);
   const [activeRowId, setActiveRowId] = useState<string | null>(() => {
     const initialMeta = getWindowedItemsMeta(items, modelRowHeight);
+    if (isSearching) return initialMeta.firstSelectableId;
     const initialSelectedIndex = selectedItemIndex(selectedKeys, initialMeta);
     return (
       (initialSelectedIndex >= 0 ? items[initialSelectedIndex]?.id : undefined) ??
@@ -287,8 +299,8 @@ export const WindowedProviderModelList = forwardRef<
     );
   });
   const [showMobileKeyboardHighlight, setShowMobileKeyboardHighlight] = useState(false);
-  const shouldAutoScrollRef = useRef(true);
-  const shouldCenterActiveRef = useRef(true);
+  const shouldAutoScrollRef = useRef(!isSearching);
+  const shouldCenterActiveRef = useRef(!isSearching);
   const ignorePointerRef = useRef(true);
 
   useEffect(() => {
@@ -298,35 +310,110 @@ export const WindowedProviderModelList = forwardRef<
     return () => clearTimeout(timer);
   }, []);
 
+  const clearPointerDown = () => {
+    if (pointerClearTimerRef.current) {
+      clearTimeout(pointerClearTimerRef.current);
+      pointerClearTimerRef.current = null;
+    }
+    pointerDownItemIdRef.current = null;
+  };
+
+  useEffect(() => {
+    const clearNow = () => {
+      if (pointerClearTimerRef.current) {
+        clearTimeout(pointerClearTimerRef.current);
+        pointerClearTimerRef.current = null;
+      }
+      pointerDownItemIdRef.current = null;
+    };
+    const clearAfterClick = () => {
+      if (pointerDownItemIdRef.current === null) return;
+      if (pointerClearTimerRef.current) clearTimeout(pointerClearTimerRef.current);
+      pointerClearTimerRef.current = setTimeout(() => {
+        pointerClearTimerRef.current = null;
+        pointerDownItemIdRef.current = null;
+      }, 0);
+    };
+    window.addEventListener("pointerup", clearAfterClick);
+    window.addEventListener("pointercancel", clearNow);
+    return () => {
+      window.removeEventListener("pointerup", clearAfterClick);
+      window.removeEventListener("pointercancel", clearNow);
+      clearNow();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mobileExpanded) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    const measure = () => {
+      const next = Math.round(element.clientHeight);
+      if (next > 0) {
+        setMeasuredViewportHeight((current) => (current === next ? current : next));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [mobileExpanded]);
+
   const meta = getWindowedItemsMeta(items, modelRowHeight);
   const selectableRowIndices = meta.selectableRowIndices;
   const selectedIndex = selectedItemIndex(selectedKeys, meta);
-  const initialActiveRowId =
-    (selectedIndex >= 0 ? items[selectedIndex]?.id : undefined) ?? meta.firstSelectableId;
-  const activeIndex = activeRowId == null ? -1 : (meta.itemIndexById.get(activeRowId) ?? -1);
+  const initialActiveRowId = isSearching
+    ? meta.firstSelectableId
+    : ((selectedIndex >= 0 ? items[selectedIndex]?.id : undefined) ?? meta.firstSelectableId);
 
-  // The active row resets to the selected/first model whenever the current id
-  // stops pointing at a model row (e.g. the search narrows the list).
-  if (!(activeIndex >= 0 && meta.selectablePositionByIndex.has(activeIndex))) {
-    if (activeRowId !== initialActiveRowId) setActiveRowId(initialActiveRowId);
+  const [prevSearchSnapshot, setPrevSearchSnapshot] = useState({
+    isSearching,
+    structureKey: meta.structureKey,
+  });
+  const searchChanged =
+    prevSearchSnapshot.isSearching !== isSearching ||
+    (isSearching && prevSearchSnapshot.structureKey !== meta.structureKey);
+  if (searchChanged) {
+    setPrevSearchSnapshot({ isSearching, structureKey: meta.structureKey });
   }
+  const candidateIndex = activeRowId == null ? -1 : (meta.itemIndexById.get(activeRowId) ?? -1);
+  // Reset to the selected/first model when search changes or the active id no
+  // longer points at a selectable row (e.g. a recent entry is removed).
+  const activeRowInvalid = !(
+    candidateIndex >= 0 && meta.selectablePositionByIndex.has(candidateIndex)
+  );
+  let effectiveActiveRowId = activeRowId;
+  if (searchChanged || activeRowInvalid) {
+    if (activeRowId !== initialActiveRowId) {
+      setActiveRowId(initialActiveRowId);
+    }
+    effectiveActiveRowId = initialActiveRowId;
+  }
+  const activeIndex =
+    effectiveActiveRowId == null ? -1 : (meta.itemIndexById.get(effectiveActiveRowId) ?? -1);
 
   useEffect(() => {
-    onActiveChange(activeIndex >= 0 ? activeRowId : null);
-  }, [activeIndex, activeRowId, onActiveChange]);
+    onActiveChange(activeIndex >= 0 ? effectiveActiveRowId : null);
+  }, [activeIndex, effectiveActiveRowId, onActiveChange]);
 
+  const keyboardLift = useKeyboardOffset(mobile);
   const totalHeight = meta.totalHeight;
   const [mobileBottomClearance] = useState(() =>
     mobile ? browserToolbarScrollClearance() + safeAreaBottomScrollClearance() : 0,
   );
   const scrollEndGapHeight = mobile
-    ? MODEL_MENU_MOBILE_SCROLL_END_GAP + mobileBottomClearance
+    ? MODEL_MENU_MOBILE_SCROLL_END_GAP + mobileBottomClearance + keyboardLift
     : MODEL_MENU_LISTBOX_PADDING_BOTTOM;
   const totalScrollHeight = totalHeight + scrollEndGapHeight;
   const maxViewportHeight = mobileExpanded
-    ? expandedMobileModelMenuMaxHeight()
+    ? measuredViewportHeight > 0
+      ? measuredViewportHeight
+      : expandedMobileModelMenuMaxHeight()
     : MODEL_MENU_MAX_HEIGHT;
-  const viewportHeight = Math.min(totalScrollHeight, maxViewportHeight);
+  const viewportHeight = mobileExpanded
+    ? maxViewportHeight
+    : Math.min(totalScrollHeight, maxViewportHeight);
   const visibleRowCount = Math.max(1, Math.ceil(viewportHeight / modelRowHeight));
   const clampedVisibleRow = Math.min(visibleRow, Math.max(0, items.length - 1));
   const normalStartIndex = Math.max(0, clampedVisibleRow - MODEL_MENU_OVERSCAN_ROWS);
@@ -382,20 +469,23 @@ export const WindowedProviderModelList = forwardRef<
   // text, favorites, or provider list updates). Compared through a ref: the
   // item list is rebuilt every render, so the effect triggers on the structure
   // key rather than the list/meta identity (a starring toggle must not reset
-  // the scroll offset, for example).
+  // the scroll offset, for example). While searching, keep the list anchored at
+  // the top instead of jumping to center the currently selected model mid-list.
   const prevStructureKeyRef = useRef(meta.structureKey);
+  const prevIsSearchingRef = useRef(isSearching);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
-    const structureKey = getWindowedItemsMeta(items, modelRowHeight).structureKey;
-    if (prevStructureKeyRef.current === structureKey) return;
-    prevStructureKeyRef.current = structureKey;
+    const searchModeChanged = prevIsSearchingRef.current !== isSearching;
+    if (prevStructureKeyRef.current === meta.structureKey && !searchModeChanged) return;
+    prevStructureKeyRef.current = meta.structureKey;
+    prevIsSearchingRef.current = isSearching;
     element.scrollTop = 0;
     setScrollTop(0);
     setVisibleRow(0);
-    shouldAutoScrollRef.current = true;
-    shouldCenterActiveRef.current = true;
-  }, [scrollRef, items, modelRowHeight]);
+    shouldAutoScrollRef.current = !isSearching;
+    shouldCenterActiveRef.current = !isSearching;
+  }, [scrollRef, meta.structureKey, isSearching]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
@@ -495,6 +585,35 @@ export const WindowedProviderModelList = forwardRef<
     onReorderFavorites(reordered.map((item) => item.favoriteRef!));
   }
 
+  function handleRowPointerDown(itemId: string, event: PointerEvent<HTMLDivElement>) {
+    if (event.target instanceof Element && event.target.closest("button")) return;
+    clearPointerDown();
+    pointerDownItemIdRef.current = itemId;
+  }
+
+  function handleRowPointerMove(
+    itemId: string,
+    itemIndex: number,
+    event: PointerEvent<HTMLDivElement>,
+  ) {
+    if (mobile || draggingRef.current || ignorePointerRef.current) return;
+    if (event.movementX === 0 && event.movementY === 0) return;
+    if (itemIndex === activeIndex) return;
+    shouldAutoScrollRef.current = false;
+    setActiveRowId(itemId);
+  }
+
+  function selectRow(item: ProviderModelItem) {
+    if (draggingRef.current) return;
+    const pointerDownItemId = pointerDownItemIdRef.current;
+    clearPointerDown();
+    // If the list shifted or the pointer slid onto a different row between
+    // pointerdown and click, ignore the click instead of selecting the wrong
+    // model.
+    if (pointerDownItemId !== null && pointerDownItemId !== item.id) return;
+    onSelect(item);
+  }
+
   useImperativeHandle(ref, () => ({
     moveActive,
     selectActive() {
@@ -504,7 +623,7 @@ export const WindowedProviderModelList = forwardRef<
           ? undefined
           : items[meta.selectableRowIndices[0]]);
       if (isSelectableItem(activeItem)) {
-        onSelect(activeItem.id);
+        onSelect(activeItem);
       }
     },
   }));
@@ -529,10 +648,10 @@ export const WindowedProviderModelList = forwardRef<
           activeIndex >= 0 ? `${domIdPrefix}-${items[activeIndex]?.id}` : undefined
         }
         className={`poracode-model-menu-listbox no-scrollbar overflow-y-auto outline-none ${
-          mobileExpanded ? "max-h-none" : "max-h-72"
+          mobileExpanded ? "min-h-0 flex-1 max-h-none" : "max-h-72"
         }`}
         data-mobile={mobile ? "true" : undefined}
-        style={{ height: viewportHeight }}
+        style={mobileExpanded ? undefined : { height: viewportHeight }}
         tabIndex={0}
         onScroll={(event) => {
           const nextScrollTop = draggingRef.current
@@ -594,7 +713,7 @@ export const WindowedProviderModelList = forwardRef<
             event.preventDefault();
             const activeItem = items[activeIndex];
             if (isSelectableItem(activeItem)) {
-              onSelect(activeItem.id);
+              onSelect(activeItem);
             }
           }
         }}
@@ -632,22 +751,16 @@ export const WindowedProviderModelList = forwardRef<
               <CrewPickerRow
                 key={item.id}
                 item={item}
+                mobile={mobile}
                 toggleFavorite={() => onToggleCrewFavorite(item.crewId)}
                 {...(item.isRecent ? { removeRecent: () => onRemoveRecentCrew(item.crewId) } : {})}
                 domId={`${domIdPrefix}-${item.id}`}
                 rowHeight={modelRowHeight}
                 isSelected={selectedKeys.has(item.id)}
                 isActive={itemIndex === activeIndex && (!mobile || showMobileKeyboardHighlight)}
-                onPointerMove={(event) => {
-                  if (mobile || draggingRef.current || ignorePointerRef.current) return;
-                  if (event.movementX === 0 && event.movementY === 0) return;
-                  if (itemIndex === activeIndex) return;
-                  shouldAutoScrollRef.current = false;
-                  setActiveRowId(item.id);
-                }}
-                onSelect={() => {
-                  if (!draggingRef.current) onSelect(item.id);
-                }}
+                onPointerDown={(event) => handleRowPointerDown(item.id, event)}
+                onPointerMove={(event) => handleRowPointerMove(item.id, itemIndex, event)}
+                onSelect={() => selectRow(item)}
               />
             );
           }
@@ -659,16 +772,9 @@ export const WindowedProviderModelList = forwardRef<
                 domId={`${domIdPrefix}-${item.id}`}
                 rowHeight={modelRowHeight}
                 isActive={itemIndex === activeIndex && (!mobile || showMobileKeyboardHighlight)}
-                onPointerMove={(event) => {
-                  if (mobile || draggingRef.current || ignorePointerRef.current) return;
-                  if (event.movementX === 0 && event.movementY === 0) return;
-                  if (itemIndex === activeIndex) return;
-                  shouldAutoScrollRef.current = false;
-                  setActiveRowId(item.id);
-                }}
-                onSelect={() => {
-                  if (!draggingRef.current) onSelect(item.id);
-                }}
+                onPointerDown={(event) => handleRowPointerDown(item.id, event)}
+                onPointerMove={(event) => handleRowPointerMove(item.id, itemIndex, event)}
+                onSelect={() => selectRow(item)}
               />
             );
           }
@@ -684,26 +790,26 @@ export const WindowedProviderModelList = forwardRef<
               rowHeight={modelRowHeight}
               isSelected={selectedKeys.has(item.id)}
               isActive={itemIndex === activeIndex && (!mobile || showMobileKeyboardHighlight)}
+              mobile={mobile}
               modelFastEnabled={modelFastEnabled}
               index={favoriteIndex}
               group={domIdPrefix}
               {...(recentRef ? { removeRecent: () => onRemoveRecent(recentRef) } : {})}
-              onPointerMove={(event) => {
-                if (mobile || draggingRef.current || ignorePointerRef.current) return;
-                if (event.movementX === 0 && event.movementY === 0) return;
-                if (itemIndex === activeIndex) return;
-                shouldAutoScrollRef.current = false;
-                setActiveRowId(item.id);
-              }}
-              onSelect={() => {
-                if (!draggingRef.current) onSelect(item.id);
-              }}
+              // The current model stays listed even when hidden, so Hide would
+              // look like a no-op on it.
+              {...(onHideModel && !selectedKeys.has(item.id)
+                ? { hideModel: () => onHideModel(item) }
+                : {})}
+              onPointerDown={(event) => handleRowPointerDown(item.id, event)}
+              onPointerMove={(event) => handleRowPointerMove(item.id, itemIndex, event)}
+              onSelect={() => selectRow(item)}
               toggleFavorite={() => {
                 const favorite = item.favoriteRef;
                 toggleFavorite(
                   favorite?.agentKind ?? item.providerKind,
                   favorite?.modelId ?? item.modelId,
                   favorite?.presentationMode ?? item.presentationMode,
+                  favorite?.runtimeVariant ?? item.runtimeVariant,
                 );
               }}
             />
@@ -770,6 +876,7 @@ function HeaderCrews(props: { className?: string }) {
 }
 
 function CrewPickerRow(props: {
+  mobile: boolean;
   toggleFavorite: () => void;
   removeRecent?: () => void;
   item: Extract<ProviderModelItem, { type: "crew" }>;
@@ -777,20 +884,39 @@ function CrewPickerRow(props: {
   rowHeight: number;
   isSelected: boolean;
   isActive: boolean;
+  onPointerDown: PointerEventHandler<HTMLDivElement>;
   onPointerMove: PointerEventHandler<HTMLDivElement>;
   onSelect: () => void;
 }) {
   const {
+    mobile,
     item,
     domId,
     rowHeight,
     isSelected,
     isActive,
+    onPointerDown,
     onPointerMove,
     onSelect,
     toggleFavorite,
     removeRecent,
   } = props;
+  const crewContent = (
+    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+      <span className="min-w-0 truncate text-xs">{item.name}</span>
+      <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted">
+        <ProviderIcon kind={item.leadKind} className="size-3 shrink-0" tone="inactive" />
+        <span className="truncate">{item.leadLabel}</span>
+        {item.helperKinds.length > 0 ? (
+          <span className="ml-0.5 flex shrink-0 items-center gap-0.5">
+            {item.helperKinds.slice(0, 4).map((kind) => (
+              <ProviderIcon key={kind} kind={kind} className="size-3" tone="inactive" />
+            ))}
+          </span>
+        ) : null}
+      </span>
+    </span>
+  );
   return (
     <div
       id={domId}
@@ -800,7 +926,12 @@ function CrewPickerRow(props: {
       data-active={isActive ? "true" : undefined}
       className="poracode-menu-item group mx-1.5 flex cursor-default items-center gap-1.5 px-2 text-foreground"
       style={{ height: rowHeight }}
+      onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
+      onMouseDown={(event) => {
+        if (!(event.target instanceof Element) || !event.target.closest("button"))
+          event.preventDefault();
+      }}
       onClick={onSelect}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {
@@ -810,34 +941,28 @@ function CrewPickerRow(props: {
       }}
       tabIndex={-1}
     >
-      <Tooltip delay={1000}>
-        <Tooltip.Trigger
-          className="flex min-w-0 flex-1 items-center gap-1.5"
-          role="none"
-          tabIndex={-1}
-        >
-          <span className="min-w-0 truncate text-xs">{item.name}</span>
-          <span className="flex min-w-0 items-center gap-1 text-[11px] text-muted">
-            <ProviderIcon kind={item.leadKind} className="size-3 shrink-0" tone="inactive" />
-            <span className="truncate">{item.leadLabel}</span>
-            {item.helperKinds.length > 0 ? (
-              <span className="ml-0.5 flex shrink-0 items-center gap-0.5">
-                {item.helperKinds.slice(0, 4).map((kind) => (
-                  <ProviderIcon key={kind} kind={kind} className="size-3" tone="inactive" />
-                ))}
-              </span>
-            ) : null}
-          </span>
-        </Tooltip.Trigger>
-        <Tooltip.Content
-          placement="right"
-          className="max-w-72 whitespace-pre-line break-words text-xs"
-        >
-          {item.details}
-        </Tooltip.Content>
-      </Tooltip>
+      {mobile ? (
+        crewContent
+      ) : (
+        <Tooltip delay={1000}>
+          <Tooltip.Trigger
+            className="flex min-w-0 flex-1 items-center gap-1.5"
+            role="none"
+            tabIndex={-1}
+          >
+            {crewContent}
+          </Tooltip.Trigger>
+          <Tooltip.Content
+            placement="right"
+            className="max-w-72 whitespace-pre-line break-words text-xs"
+          >
+            {item.details}
+          </Tooltip.Content>
+        </Tooltip>
+      )}
       <ModelShortcutActions
         isFavorite={item.isFavorite}
+        mobile={mobile}
         toggleFavorite={toggleFavorite}
         {...(removeRecent ? { removeRecent } : {})}
       />
@@ -850,10 +975,11 @@ function NewCrewPickerRow(props: {
   domId: string;
   rowHeight: number;
   isActive: boolean;
+  onPointerDown: PointerEventHandler<HTMLDivElement>;
   onPointerMove: PointerEventHandler<HTMLDivElement>;
   onSelect: () => void;
 }) {
-  const { item, domId, rowHeight, isActive, onPointerMove, onSelect } = props;
+  const { item, domId, rowHeight, isActive, onPointerDown, onPointerMove, onSelect } = props;
   return (
     <div
       id={domId}
@@ -862,7 +988,12 @@ function NewCrewPickerRow(props: {
       data-active={isActive ? "true" : undefined}
       className="poracode-menu-item group mx-1.5 flex cursor-default items-center gap-1.5 px-2 text-foreground"
       style={{ height: rowHeight }}
+      onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
+      onMouseDown={(event) => {
+        if (!(event.target instanceof Element) || !event.target.closest("button"))
+          event.preventDefault();
+      }}
       onClick={onSelect}
       onKeyDown={(event) => {
         if (event.key === "Enter" || event.key === " ") {

@@ -5,7 +5,8 @@ import {
 } from "@/shared/environments";
 import { relayDialOriginHeaders } from "./relayDialOrigin";
 import { isRelayBoundCredential } from "./relayChannelBinding";
-import type { RelayRequestFrame } from "@/shared/remote/relayProtocol";
+import { isRelayThreadRemovalRequest, type RelayRequestFrame } from "@/shared/remote/relayProtocol";
+import { LONG_REMOTE_REQUEST_TIMEOUT_MS } from "@/shared/remote/clientTypes";
 import type { RelaySocket } from "./relayHost";
 import {
   TOKEN_EXCHANGE_PATHNAME,
@@ -185,7 +186,13 @@ export async function handleRelayHostRequest(
   sourceControl: RelaySocket,
 ): Promise<void> {
   const controller = new AbortController();
-  const timeoutError = new Error(`local request timed out after ${rt.requestTimeoutMs}ms`);
+  const rawBody = frame.body === undefined ? undefined : Buffer.from(frame.body, "base64");
+  const requestTimeoutMs =
+    rt.options.requestTimeoutMs ??
+    (!frame.forward && isRelayThreadRemovalRequest(frame.method, frame.path, rawBody)
+      ? LONG_REMOTE_REQUEST_TIMEOUT_MS
+      : rt.requestTimeoutMs);
+  const timeoutError = new Error(`local request timed out after ${requestTimeoutMs}ms`);
   let rejectTimedOut: (error: Error) => void = () => {};
   const timedOut = new Promise<never>((_, reject) => {
     rejectTimedOut = reject;
@@ -200,7 +207,7 @@ export async function handleRelayHostRequest(
         controller.abort();
         rejectTimedOut(timeoutError);
       }
-    }, rt.requestTimeoutMs),
+    }, requestTimeoutMs),
   };
   rt.pendingRequests.set(frame.id, entry);
   entry.timeout.unref?.();
@@ -214,7 +221,7 @@ export async function handleRelayHostRequest(
         controller.abort();
         rejectTimedOut(timeoutError);
       }
-    }, rt.requestTimeoutMs);
+    }, requestTimeoutMs);
     entry.timeout.unref?.();
   };
   try {
@@ -223,11 +230,7 @@ export async function handleRelayHostRequest(
     // exactly like the header credential (deep-review fix — the response
     // side binds it symmetrically).
     const body =
-      frame.body === undefined
-        ? undefined
-        : isTokenExchangeRequest(frame)
-          ? unwrapBoundRefreshToken(rt, Buffer.from(frame.body, "base64"))
-          : Buffer.from(frame.body, "base64");
+      rawBody && isTokenExchangeRequest(frame) ? unwrapBoundRefreshToken(rt, rawBody) : rawBody;
     // Channel binding first: unwrap relay-bound visitor credentials for the
     // loopback hop (see `unwrapBoundCredentials`), THEN strip hop-by-hop /
     // relay-specific headers; the local fetch sets its own host and
@@ -402,7 +405,7 @@ export async function handleRelayHostRequest(
         if (rt.control === sourceControl) {
           const abortedLocally = controller.signal.aborted && streamError !== timeoutError;
           const streamMessage = abortedLocally
-            ? `local request timed out after ${rt.requestTimeoutMs}ms`
+            ? timeoutError.message
             : streamError instanceof Error
               ? streamError.message
               : String(streamError);
@@ -426,7 +429,7 @@ export async function handleRelayHostRequest(
     rt.pendingRequests.delete(frame.id);
     const message =
       controller.signal.aborted && error !== timeoutError
-        ? `local request timed out after ${rt.requestTimeoutMs}ms`
+        ? timeoutError.message
         : error instanceof Error
           ? error.message
           : String(error);

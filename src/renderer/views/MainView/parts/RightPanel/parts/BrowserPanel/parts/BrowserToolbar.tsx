@@ -22,8 +22,9 @@ import { BrowserMenu } from "./BrowserMenu";
 import { BrowserOmnibox } from "./BrowserOmnibox";
 
 const toolbarButtonClass = `${panelHeaderIconButtonClass} disabled:pointer-events-none disabled:opacity-35`;
-const toolbarDropdownButtonClass =
-  "size-5 min-w-0 p-0 text-muted hover:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-35 [--button-bg-hover:transparent] [--button-bg-pressed:transparent]";
+const capsuleButtonClass =
+  "flex size-5 shrink-0 items-center justify-center rounded-3xl text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground disabled:pointer-events-none disabled:opacity-35";
+const toolbarDropdownButtonClass = `${panelHeaderIconButtonClass} min-w-0 p-0 data-[disabled]:pointer-events-none data-[disabled]:opacity-35 [--button-bg-hover:transparent] [--button-bg-pressed:transparent]`;
 
 export function BrowserToolbar(props: {
   onPick: () => void;
@@ -79,6 +80,20 @@ export function BrowserToolbar(props: {
       );
     }
   };
+  const renderBookmarkButton = (buttonClass: string) => (
+    <button
+      type="button"
+      className={`${buttonClass} ${bookmarked ? "text-foreground hover:text-foreground" : ""}`}
+      title={bookmarked ? t`Remove bookmark` : t`Bookmark this page`}
+      aria-label={bookmarked ? t`Remove bookmark` : t`Bookmark this page`}
+      disabled={pageDisabled || toolbarPending}
+      onClick={onToggleBookmark}
+    >
+      <Star
+        className={`size-3.5 ${bookmarked ? "fill-current" : ""} ${toolbarPending ? "animate-pulse" : ""}`}
+      />
+    </button>
+  );
   const pickerButtonClass = `${toolbarButtonClass} ${
     props.pickerActive ? "text-foreground hover:text-foreground" : ""
   }`;
@@ -86,7 +101,7 @@ export function BrowserToolbar(props: {
     props.pickerActive ? "text-foreground hover:text-foreground" : ""
   }`;
   const consoleButtonClass = `${toolbarButtonClass} ${
-    activeTab?.devToolsOpen ? "text-accent hover:text-accent" : ""
+    activeTab?.devToolsOpen ? "bg-[var(--row-active)] text-foreground hover:text-foreground" : ""
   }`;
   const pickerLabel = props.pickerActive ? t`Cancel picker` : t`Pick element`;
 
@@ -143,159 +158,159 @@ export function BrowserToolbar(props: {
   return (
     <div
       data-browser-toolbar=""
-      className={`flex items-center gap-1 border-b border-border bg-[var(--content-background)] px-1.5 py-0.5 ${compact ? "flex-wrap" : ""}`}
+      className={`flex items-center gap-1.5 bg-[var(--content-background)] px-2 pb-1.5 ${compact ? "flex-wrap" : ""}`}
     >
-      <button
-        type="button"
-        className={toolbarButtonClass}
-        title={t`Back`}
-        disabled={pageDisabled || !activeTab?.canGoBack}
-        onClick={() => {
-          if (activeTabId)
-            runBrowserNavigation(activeTabId, () =>
-              readBridge().browserBack({ tabId: activeTabId }),
-            );
-        }}
-      >
-        <ArrowLeft className="size-3.5" />
-      </button>
-      <button
-        type="button"
-        className={toolbarButtonClass}
-        title={t`Forward`}
-        disabled={pageDisabled || !activeTab?.canGoForward}
-        onClick={() => {
-          if (activeTabId)
-            runBrowserNavigation(activeTabId, () =>
-              readBridge().browserForward({ tabId: activeTabId }),
-            );
-        }}
-      >
-        <ArrowRight className="size-3.5" />
-      </button>
-      <button
-        type="button"
-        className={toolbarButtonClass}
-        title={t`Reload`}
-        disabled={pageDisabled}
-        onClick={() => {
-          if (activeTabId)
-            runBrowserNavigation(activeTabId, () =>
-              readBridge().browserReload({ tabId: activeTabId }),
-            );
-        }}
-      >
-        <RotateCw
-          className={`size-3.5 ${navigating || activeTab?.loading ? "animate-spin" : ""}`}
-        />
-      </button>
-      {compact ? null : (
-        <BrowserOmnibox
-          activeTabId={activeTabId}
-          activeUrl={activeTab?.url}
-          disabled={disabled}
-          onPreviewChange={onMenuPreviewChange}
-        />
-      )}
-      <button
-        type="button"
-        className={`${toolbarButtonClass} ${bookmarked ? "text-accent hover:text-accent" : ""}`}
-        title={bookmarked ? t`Remove bookmark` : t`Bookmark this page`}
-        aria-label={bookmarked ? t`Remove bookmark` : t`Bookmark this page`}
-        disabled={pageDisabled || toolbarPending}
-        onClick={onToggleBookmark}
-      >
-        <Star
-          className={`size-3.5 ${bookmarked ? "fill-current" : ""} ${toolbarPending ? "animate-pulse" : ""}`}
-        />
-      </button>
-      {compact ? null : props.hasPendingPick && props.pendingPickAnchor ? (
-        <>
-          <button type="button" className={pickerButtonClass} title={pickerLabel} disabled>
-            <MousePointerSquareDashed className="size-3.5" />
-          </button>
-          {createPortal(
-            <Dropdown
-              isOpen
-              onOpenChange={(open) => {
-                if (!open) props.onCancelPendingPick();
-              }}
-            >
-              <Dropdown.Trigger
-                className="fixed"
-                style={{ left: props.pendingPickAnchor.x, top: props.pendingPickAnchor.y }}
-              >
-                <div className="size-0" />
-              </Dropdown.Trigger>
-              <Dropdown.Popover
-                placement="bottom start"
-                className="z-[1000] min-w-[220px]"
-                isNonModal
-              >
-                <Dropdown.Menu aria-label={t`Attach to thread`} onAction={onChoosePickAction}>
-                  {renderPickItems()}
-                </Dropdown.Menu>
-              </Dropdown.Popover>
-            </Dropdown>,
-            document.body,
-          )}
-        </>
-      ) : props.hasPendingPick ? (
-        <Dropdown
-          isOpen
-          onOpenChange={(open) => {
-            if (!open) props.onCancelPendingPick();
+      {/* Separate navigation controls */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          className={toolbarButtonClass}
+          title={t`Back`}
+          disabled={pageDisabled || !activeTab?.canGoBack}
+          onClick={() => {
+            if (activeTabId)
+              runBrowserNavigation(activeTabId, () =>
+                readBridge().browserBack({ tabId: activeTabId }),
+              );
           }}
         >
-          <Button
-            isIconOnly
-            aria-label={t`Choose thread to attach to`}
-            size="sm"
-            variant="ghost"
-            className={pickerDropdownButtonClass}
-          >
-            <MousePointerSquareDashed className="size-3.5" />
-          </Button>
-          <Dropdown.Popover className="z-[1000] min-w-[220px]">
-            <Dropdown.Menu aria-label={t`Attach to thread`} onAction={onChoosePickAction}>
-              {renderPickItems()}
-            </Dropdown.Menu>
-          </Dropdown.Popover>
-        </Dropdown>
-      ) : (
-        <button
-          type="button"
-          className={pickerButtonClass}
-          title={pickerLabel}
-          disabled={pageDisabled && !props.pickerActive}
-          onClick={() => props.onPick()}
-        >
-          <MousePointerSquareDashed className="size-3.5" />
+          <ArrowLeft className="size-3.5" />
         </button>
-      )}
-      {compact ? null : (
         <button
           type="button"
-          className={consoleButtonClass}
-          title={t`Console`}
+          className={toolbarButtonClass}
+          title={t`Forward`}
+          disabled={pageDisabled || !activeTab?.canGoForward}
+          onClick={() => {
+            if (activeTabId)
+              runBrowserNavigation(activeTabId, () =>
+                readBridge().browserForward({ tabId: activeTabId }),
+              );
+          }}
+        >
+          <ArrowRight className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          className={toolbarButtonClass}
+          title={t`Reload`}
           disabled={pageDisabled}
           onClick={() => {
-            if (activeTabId) {
-              void readBridge()
-                .browserToggleDevTools({ tabId: activeTabId })
-                .catch(() => {});
-            }
+            if (activeTabId)
+              runBrowserNavigation(activeTabId, () =>
+                readBridge().browserReload({ tabId: activeTabId }),
+              );
           }}
         >
-          <TerminalSquare className="size-3.5" />
+          <RotateCw
+            className={`size-3.5 ${navigating || activeTab?.loading ? "animate-spin" : ""}`}
+          />
         </button>
+      </div>
+      {/* Standalone URL bar */}
+      {compact ? (
+        <div className="flex-1" />
+      ) : (
+        <div className="poracode-browser-url-capsule flex h-7 min-w-0 flex-1 items-center rounded-4xl border border-[var(--right-panel-border)] bg-[color-mix(in_oklab,var(--foreground)_4.5%,transparent)] pr-1 transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_6%,transparent)] focus-within:border-[color-mix(in_oklab,var(--foreground)_20%,transparent)] focus-within:bg-[var(--browser-tab-active,var(--content-background))]">
+          <BrowserOmnibox
+            activeTabId={activeTabId}
+            activeUrl={activeTab?.url}
+            disabled={disabled}
+            onPreviewChange={onMenuPreviewChange}
+          />
+          {renderBookmarkButton(capsuleButtonClass)}
+        </div>
       )}
-      <BrowserMenu
-        activeTab={activeTab}
-        bookmarks={bookmarks}
-        onToggleBookmark={onToggleBookmark}
-        triggerClassName={toolbarDropdownButtonClass}
-      />
+      <div className="flex shrink-0 items-center gap-0.5">
+        {compact ? renderBookmarkButton(toolbarButtonClass) : null}
+        {compact ? null : props.hasPendingPick && props.pendingPickAnchor ? (
+          <>
+            <button type="button" className={pickerButtonClass} title={pickerLabel} disabled>
+              <MousePointerSquareDashed className="size-3.5" />
+            </button>
+            {createPortal(
+              <Dropdown
+                isOpen
+                onOpenChange={(open) => {
+                  if (!open) props.onCancelPendingPick();
+                }}
+              >
+                <Dropdown.Trigger
+                  className="fixed"
+                  style={{ left: props.pendingPickAnchor.x, top: props.pendingPickAnchor.y }}
+                >
+                  <div className="size-0" />
+                </Dropdown.Trigger>
+                <Dropdown.Popover
+                  placement="bottom start"
+                  className="z-[1000] min-w-[220px]"
+                  isNonModal
+                >
+                  <Dropdown.Menu aria-label={t`Attach to thread`} onAction={onChoosePickAction}>
+                    {renderPickItems()}
+                  </Dropdown.Menu>
+                </Dropdown.Popover>
+              </Dropdown>,
+              document.body,
+            )}
+          </>
+        ) : props.hasPendingPick ? (
+          <Dropdown
+            isOpen
+            onOpenChange={(open) => {
+              if (!open) props.onCancelPendingPick();
+            }}
+          >
+            <Button
+              isIconOnly
+              aria-label={t`Choose thread to attach to`}
+              size="sm"
+              variant="ghost"
+              className={pickerDropdownButtonClass}
+            >
+              <MousePointerSquareDashed className="size-3.5" />
+            </Button>
+            <Dropdown.Popover className="z-[1000] min-w-[220px]">
+              <Dropdown.Menu aria-label={t`Attach to thread`} onAction={onChoosePickAction}>
+                {renderPickItems()}
+              </Dropdown.Menu>
+            </Dropdown.Popover>
+          </Dropdown>
+        ) : (
+          <button
+            type="button"
+            className={pickerButtonClass}
+            title={pickerLabel}
+            disabled={pageDisabled && !props.pickerActive}
+            onClick={() => props.onPick()}
+          >
+            <MousePointerSquareDashed className="size-3.5" />
+          </button>
+        )}
+        {compact ? null : (
+          <button
+            type="button"
+            className={consoleButtonClass}
+            title={t`Console`}
+            disabled={pageDisabled}
+            onClick={() => {
+              if (activeTabId) {
+                void readBridge()
+                  .browserToggleDevTools({ tabId: activeTabId })
+                  .catch(() => {});
+              }
+            }}
+          >
+            <TerminalSquare className="size-3.5" />
+          </button>
+        )}
+        <BrowserMenu
+          activeTab={activeTab}
+          bookmarks={bookmarks}
+          onToggleBookmark={onToggleBookmark}
+          triggerClassName={toolbarDropdownButtonClass}
+        />
+      </div>
       {compact ? (
         <div className="poracode-mobile-browser-address min-w-full basis-full">
           <BrowserOmnibox

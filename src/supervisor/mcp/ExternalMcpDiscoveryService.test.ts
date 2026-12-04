@@ -435,7 +435,7 @@ describe("ExternalMcpDiscoveryService", () => {
       result.groups.map(({ providerId, providerLabel }) => [providerId, providerLabel]),
     ).toEqual([
       ["copilot", "GitHub Copilot"],
-      ["grok", "Grok"],
+      ["grok", "Grok Build CLI"],
       ["antigravity", "Antigravity"],
       ["commandcode", "Command Code"],
     ]);
@@ -632,7 +632,7 @@ describe("ExternalMcpDiscoveryService", () => {
     ).toEqual([
       ["shared", ".mcp.json"],
       ["copilot", "GitHub Copilot"],
-      ["grok", "Grok"],
+      ["grok", "Grok Build CLI"],
       ["antigravity", "Antigravity"],
       ["commandcode", "Command Code"],
     ]);

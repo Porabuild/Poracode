@@ -132,6 +132,9 @@
       "cursor": {
         "structuredRuntime": "acp",
         "sdkApiKey": "fixture-secret-never-surface"
+      },
+      "grok": {
+        "sdkApiKey": "fixture-grok-secret-never-surface"
       }
     },
     "wslTitleGenSelection": {
@@ -146,6 +149,9 @@
         "cursor": {
           "structuredRuntime": "acp",
           "sdkApiKey": "fixture-secret-never-surface"
+        },
+        "grok": {
+          "sdkApiKey": "fixture-grok-secret-never-surface"
         }
       },
       "hiddenModels": {},

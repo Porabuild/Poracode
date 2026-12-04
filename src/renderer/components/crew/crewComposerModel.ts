@@ -1,7 +1,8 @@
 import type { AgentStatus, ThreadConfig } from "@/shared/contracts";
 import { capabilitiesForPresentation } from "@/shared/agentSelection";
 import {
-  CREW_BINDING_VERSION,
+  LEGACY_CREW_BINDING_VERSION,
+  pinCrewRuntimeVersion,
   MAX_CREW_ROLES,
   crewBindingFromSavedCrew,
   nextCrewRoleId,
@@ -52,11 +53,12 @@ export interface CrewRosterModel {
 
 export function leadSelectionOf(
   agentKind: string,
-  config: Pick<ThreadConfig, "model" | "effort" | "fast" | "contextSize">,
+  config: Pick<ThreadConfig, "model" | "effort" | "fast" | "contextSize" | "runtimeVariant">,
 ): CrewMemberSelection {
   return {
     agentKind,
     model: config.model,
+    ...(config.runtimeVariant ? { runtimeVariant: config.runtimeVariant } : {}),
     ...(config.effort !== undefined ? { effort: config.effort } : {}),
     ...(config.fast !== undefined ? { fast: config.fast } : {}),
     ...(config.contextSize ? { contextSize: config.contextSize } : {}),
@@ -88,6 +90,7 @@ function sameSelection(left: CrewMemberSelection, right: CrewMemberSelection): b
   return (
     left.agentKind === right.agentKind &&
     left.model === right.model &&
+    left.runtimeVariant === right.runtimeVariant &&
     sameEffort(left.effort, right.effort) &&
     // Fast off and no Fast carrier are the same selection.
     (left.fast === true) === (right.fast === true) &&
@@ -136,11 +139,11 @@ export function newCrewBinding(
   helperSelection: CrewMemberSelection,
   role: Pick<CrewRoleTemplate, "id" | "label" | "brief" | "noEdits">,
 ): ThreadCrewBinding {
-  return {
-    version: CREW_BINDING_VERSION,
+  return pinCrewRuntimeVersion({
+    version: LEGACY_CREW_BINDING_VERSION,
     policy: "crew-only",
     roles: [crewRoleFromTemplate(role, helperSelection)],
-  };
+  });
 }
 
 /**
@@ -186,7 +189,10 @@ export function addRole(
     };
   }
   return {
-    binding: { ...binding, roles: [...binding.roles, crewRoleFromTemplate(role, defaultHelper)] },
+    binding: pinCrewRuntimeVersion({
+      ...binding,
+      roles: [...binding.roles, crewRoleFromTemplate(role, defaultHelper)],
+    }),
     roleId: role.id,
   };
 }
@@ -196,10 +202,10 @@ export function updateRole(
   roleId: string,
   patch: Partial<CrewRole>,
 ): ThreadCrewBinding {
-  return {
+  return pinCrewRuntimeVersion({
     ...binding,
     roles: binding.roles.map((role) => (role.id === roleId ? { ...role, ...patch } : role)),
-  };
+  });
 }
 
 export function removeRole(binding: ThreadCrewBinding, roleId: string): ThreadCrewBinding {
@@ -289,9 +295,10 @@ export function crewModelLabelOf(
   statuses: readonly AgentStatus[],
   selection: CrewMemberSelection,
 ): string {
-  const capabilities = statuses.find(
-    (status) => status.kind === selection.agentKind && status.installed,
-  )?.capabilities;
+  const status = statuses.find((entry) => entry.kind === selection.agentKind && entry.installed);
+  const capabilities = selection.runtimeVariant
+    ? status?.runtimeVariants?.[selection.runtimeVariant]?.capabilities
+    : status?.capabilities;
   if (!capabilities) return selection.model;
   return (
     capabilitiesForPresentation(capabilities, "gui").models.find(

@@ -1,6 +1,15 @@
 import { z } from "zod";
+import {
+  agentProfileVisibilityKeys,
+  removeAgentInstanceSettings,
+} from "@/shared/agentInstanceSettings";
+import { isAgentProfileDriver } from "@/shared/contracts/agentProfiles";
 import { mergeManagedSharedSettings } from "@/host/sharedSettingsFile";
-import type { SharedSettings, SharedSettingsInput } from "@/shared/settings";
+import {
+  normalizeSharedSettings,
+  type SharedSettings,
+  type SharedSettingsInput,
+} from "@/shared/settings";
 import {
   SETTINGS_TRANSACTION_VERSION,
   settingsSubjectId,
@@ -39,6 +48,54 @@ export class SettingsWriteRefusedError extends Error {
  */
 export const SETTINGS_WRITE_REBASE_ATTEMPTS = 4 as const;
 
+type CompatSettingsPatch = {
+  [K in keyof SharedSettings]?: SharedSettings[K] | undefined;
+};
+
+function preserveUnseenProfileVisibility(
+  current: SharedSettings,
+  incoming: SharedSettings,
+): Pick<SharedSettings, "hiddenModels" | "machineSettings"> {
+  const keys = new Set(
+    Object.entries(current.agentInstances)
+      .filter(
+        ([id, instance]) =>
+          isAgentProfileDriver(instance.driver) && !Object.hasOwn(incoming.agentInstances, id),
+      )
+      .flatMap(([, instance]) => agentProfileVisibilityKeys(instance)),
+  );
+  if (keys.size === 0) {
+    return { hiddenModels: incoming.hiddenModels, machineSettings: incoming.machineSettings };
+  }
+
+  const preserve = (
+    saved: SharedSettings["hiddenModels"] | undefined,
+    proposed: SharedSettings["hiddenModels"] | undefined,
+  ) => {
+    const values = { ...proposed };
+    for (const key of keys) {
+      if (saved && Object.hasOwn(saved, key)) values[key] = saved[key]!;
+      else delete values[key];
+    }
+    return values;
+  };
+  const machineSettings = { ...incoming.machineSettings };
+  for (const machine of new Set([
+    ...Object.keys(current.machineSettings),
+    ...Object.keys(machineSettings),
+  ])) {
+    const entry = machineSettings[machine];
+    const hiddenModels = preserve(
+      current.machineSettings[machine]?.hiddenModels,
+      entry?.hiddenModels,
+    );
+    if (entry?.hiddenModels || Object.keys(hiddenModels).length > 0) {
+      machineSettings[machine] = { ...entry, hiddenModels };
+    }
+  }
+  return { hiddenModels: preserve(current.hiddenModels, incoming.hiddenModels), machineSettings };
+}
+
 /** Run one trusted write intent, rebasing bounded times onto fresher commits. */
 export async function withSettingsRebase(
   run: () => Promise<SettingsMutationResult>,
@@ -71,7 +128,15 @@ export class SettingsCompatWriter {
    * records, nor concurrent edits to fields it did not change.
    */
   async commitCompatSnapshot(incoming: SharedSettingsInput): Promise<SharedSettings> {
-    const result = await this.editPreferences(() => incoming);
+    const result = await withSettingsRebase(() => {
+      const snapshot = this.authority.snapshot();
+      // The global MCP editor commits against a revision. A whole-window
+      // preference save cannot express an intentional server edit or removal.
+      return this.commitLegacySettings(snapshot, {
+        ...incoming,
+        mcpServers: snapshot.settings.mcpServers,
+      });
+    });
     if (result.status === "committed") return this.authority.readSettings();
     return this.uncommitted("settings snapshot", result);
   }
@@ -82,8 +147,7 @@ export class SettingsCompatWriter {
   ): Promise<SettingsMutationResult> {
     return withSettingsRebase(() => {
       const snapshot = this.authority.snapshot();
-      const merged = mergeManagedSharedSettings(snapshot.settings, compute(snapshot.settings));
-      return this.commitFieldDiffs(snapshot, snapshot.settings, merged);
+      return this.commitLegacySettings(snapshot, compute(snapshot.settings));
     });
   }
 
@@ -92,9 +156,7 @@ export class SettingsCompatWriter {
    * keys present in the patch can produce edits: the base is the committed
    * state, so a patch never reverts concurrent changes to other fields.
    */
-  async commitCompatPatch(patch: {
-    [K in keyof SharedSettings]?: SharedSettings[K] | undefined;
-  }): Promise<SharedSettings> {
+  async commitCompatPatch(patch: CompatSettingsPatch): Promise<SharedSettings> {
     const result = await withSettingsRebase(() => this.attemptCompatPatch(patch));
     if (result.status === "committed") return this.authority.readSettings();
     return this.uncommitted("settings patch", result);
@@ -165,16 +227,36 @@ export class SettingsCompatWriter {
     if (result.status !== "committed") this.uncommitted("owner settings edit", result);
   }
 
-  private async attemptCompatPatch(patch: {
-    [K in keyof SharedSettings]?: SharedSettings[K] | undefined;
-  }): Promise<SettingsMutationResult> {
-    const snapshot = this.authority.snapshot();
-    const incoming: Record<string, unknown> = { ...snapshot.settings };
-    for (const [key, value] of Object.entries(patch)) {
-      if (value !== undefined) incoming[key] = value;
+  private attemptCompatPatch(patch: CompatSettingsPatch): Promise<SettingsMutationResult> {
+    return this.commitLegacySettings(this.authority.snapshot(), patch);
+  }
+
+  private commitLegacySettings(
+    snapshot: ReturnType<SettingsAuthority["snapshot"]>,
+    incoming: CompatSettingsPatch,
+  ): Promise<SettingsMutationResult> {
+    const current = snapshot.settings;
+    const suppliedFields = Object.fromEntries(
+      Object.entries(incoming).filter(([, value]) => value !== undefined),
+    );
+    let next = normalizeSharedSettings({ ...current, ...suppliedFields });
+    // An unrevisioned snapshot is never evidence of profile intent. Also
+    // discard preferences for deleted profiles carried by an older snapshot.
+    for (const [id, instance] of Object.entries(next.agentInstances)) {
+      if (!Object.hasOwn(current.agentInstances, id) && isAgentProfileDriver(instance.driver))
+        next = { ...next, ...removeAgentInstanceSettings(next, instance) };
     }
-    const merged = mergeManagedSharedSettings(snapshot.settings, incoming as SharedSettingsInput);
-    return this.commitFieldDiffs(snapshot, snapshot.settings, merged);
+    // Pin visibility after scrubbing former owners. Their legacy keys can also
+    // belong to a profile created after the incoming snapshot was taken.
+    // Without an instance map, a partial patch conveys no stale ownership.
+    if (incoming.agentInstances !== undefined) {
+      next = { ...next, ...preserveUnseenProfileVisibility(current, next) };
+    }
+    const merged = mergeManagedSharedSettings(current, {
+      ...next,
+      agentInstances: current.agentInstances,
+    });
+    return this.commitFieldDiffs(snapshot, current, merged);
   }
 
   private async attemptFieldEdit<F extends keyof SharedSettings>(

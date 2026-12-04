@@ -75,7 +75,7 @@ export function VirtualizedFileRows<T>(props: {
     return (
       <div
         ref={listRef}
-        className={`min-w-0 ${divided ? "divide-y divide-border" : gap > 0 ? "space-y-px" : ""}`}
+        className={`min-w-0 ${divided ? "divide-y divide-[var(--hairline-soft)]" : gap > 0 ? "space-y-px" : ""}`}
       >
         {items.slice(0, 17).map((item) => (
           <div key={getKey(item)}>{renderItem(item)}</div>
@@ -96,7 +96,7 @@ export function VirtualizedFileRows<T>(props: {
               ref={virtualizer.measureElement}
               data-index={virtualRow.index}
               className={`absolute left-0 top-0 w-full ${
-                divided && virtualRow.index > 0 ? "border-t border-border" : ""
+                divided && virtualRow.index > 0 ? "border-t border-[var(--hairline-soft)]" : ""
               }`}
             >
               {renderItem(item)}

@@ -39,6 +39,7 @@ export interface CreateQuickComposerWindowOptions {
   posthogHost: string;
   posthogKey: string;
   sentryEnabled: boolean;
+  managedProfileNamespace?: string;
   hostCapabilities?: import("@/shared/hostControlProtocol").HostServiceCapabilities;
   browserUserAgent: string;
   onClosed(): void;
@@ -127,6 +128,9 @@ export function createQuickComposerWindow(
         posthogHost: options.posthogHost,
         posthogKey: options.posthogKey,
         sentryEnabled: options.sentryEnabled,
+        ...(options.managedProfileNamespace
+          ? { managedProfileNamespace: options.managedProfileNamespace }
+          : {}),
         ...(options.hostCapabilities ? { hostCapabilities: options.hostCapabilities } : {}),
       }),
     },

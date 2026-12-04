@@ -106,30 +106,29 @@ describe("modelSurfaceLabel", () => {
     );
   });
 
-  it("keeps a legacy terminal badge without stacking the mode word", () => {
-    const cursorAgent: AgentStatus = { ...agent, kind: "cursor", label: "Cursor" };
-    expect(
-      modelSurfaceLabel(
-        { kind: "cursor", label: "Cursor", presentationMode: "terminal", capabilities },
-        cursorAgent,
-        undefined,
-      ),
-    ).toBe("Cursor CLI");
-    // `makeMenuProvider` pre-qualifies `provider.label` to "Cursor CLI"; must not stack "Terminal".
-    expect(
-      modelSurfaceLabel(
-        { kind: "cursor", label: "Cursor CLI", presentationMode: "terminal", capabilities },
-        cursorAgent,
-        undefined,
-      ),
-    ).toBe("Cursor CLI");
-    expect(
-      modelSurfaceShortLabel(
-        { kind: "cursor", label: "Cursor CLI", presentationMode: "terminal", capabilities },
-        cursorAgent,
-        undefined,
-      ),
-    ).toBe("CLI");
+  it("does not repeat the SDK runtime badge in the provider name", () => {
+    const sdkCapabilities: AgentCapability = {
+      ...capabilities,
+      presentationMode: "gui",
+      runtimeLabel: "SDK",
+    };
+    const sdkAgent: AgentStatus = {
+      ...agent,
+      kind: "cursor",
+      label: "Grok Build SDK",
+      capabilities: sdkCapabilities,
+      runtimeVariants: {
+        sdk: { ...variant, presentationMode: "gui", capabilities: sdkCapabilities },
+      },
+    };
+    const provider = {
+      kind: sdkAgent.kind,
+      label: sdkAgent.label,
+      presentationMode: "gui" as const,
+      runtimeVariant: "sdk",
+      capabilities: sdkCapabilities,
+    };
+    expect(modelSurfaceLabel(provider, sdkAgent, undefined)).toBe("Grok Build SDK");
   });
 });
 

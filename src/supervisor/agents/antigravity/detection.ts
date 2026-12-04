@@ -1,14 +1,13 @@
 import type { AgentAuthMethod, AgentCapability } from "@/shared/contracts";
-import { batchWslCommandsAsync, type AuthProbe, type DetectionSpec } from "../base";
 import {
-  ANTIGRAVITY_KNOWN_MODEL_VARIANTS,
-  buildAntigravityModelCapabilities,
-  probeAntigravityRuntime,
-  type AntigravityProbeResult,
-} from "./models";
+  batchWslCommandsAsync,
+  type AuthProbe,
+  type DetectProbeCtx,
+  type DetectionSpec,
+} from "../base";
+import { ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND } from "./acpGoals";
+import { probeAntigravityRuntime, type AntigravityProbeResult } from "./models";
 import { ANTIGRAVITY_CONFIG_SUBPATH, antigravityConfigDirExists } from "./session";
-
-export const ANTIGRAVITY_DEFAULT_MODEL_ID = "Gemini 3.5 Flash";
 
 // `agy` runs a detached background self-updater (`agy --bg-updater`, which then
 // shells out to `agy --version`) on its own rate-limited schedule — so it fires
@@ -25,19 +24,17 @@ export const ANTIGRAVITY_DISABLE_AUTO_UPDATE_ENV: Record<string, string> = {
   AGY_CLI_DISABLE_AUTO_UPDATE: "true",
 };
 
-const defaultModelCapabilities = buildAntigravityModelCapabilities(
-  ANTIGRAVITY_KNOWN_MODEL_VARIANTS,
-);
-
 export const defaultAntigravityCapabilities: AgentCapability = {
-  models: defaultModelCapabilities.models,
-  efforts: defaultModelCapabilities.efforts,
-  defaultEffort: defaultModelCapabilities.defaultEffort,
-  modelEfforts: defaultModelCapabilities.modelEfforts,
+  // Models and per-model efforts are discovered dynamically via `agy models`
+  // (terminal) and `agy acp` (chat); never seed stale hardcoded models here.
+  models: [],
+  efforts: [],
+  modelEfforts: {},
   modes: ["agent", "plan"],
   approvalPolicies: [
     { id: "default", label: "Request Review" },
     { id: "accept-edits", label: "Accept Edits" },
+    { id: "auto", label: "Auto" },
     { id: "yolo", label: "Bypass Permissions" },
   ],
   sandboxModes: [],
@@ -52,6 +49,7 @@ export const defaultAntigravityCapabilities: AgentCapability = {
   bypassPermissions: { approvalPolicy: "yolo" },
   // No dedicated-server hosting path in any presentation.
   mcpScope: { terminal: "none", gui: "none" },
+  threadTitleCommands: [ANTIGRAVITY_GOAL_THREAD_TITLE_COMMAND],
   settingDefs: [],
 };
 
@@ -93,7 +91,7 @@ const ANTIGRAVITY_TERMINAL_AUTH_METHOD: AgentAuthMethod = {
 };
 
 export function createAntigravityDetectionSpec(
-  onProbe?: (result: AntigravityProbeResult) => void,
+  onProbe?: (result: AntigravityProbeResult, ctx: DetectProbeCtx) => void,
 ): DetectionSpec {
   return {
     kind: "antigravity",
@@ -117,7 +115,7 @@ export function createAntigravityDetectionSpec(
       // Advertise the terminal login method regardless of the model-probe
       // outcome (a missing models result must still flip the auth UI on).
       const probe = await probeAntigravityRuntime(ctx);
-      onProbe?.(probe);
+      onProbe?.(probe, ctx);
       return {
         ...(probe.capabilities ?? {}),
         authMethods: [ANTIGRAVITY_TERMINAL_AUTH_METHOD],

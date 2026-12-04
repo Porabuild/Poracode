@@ -73,46 +73,53 @@ it("reads and edits one remote row through the existing credential-masking API",
   });
 });
 
-it("moves a project server on the selected host without sending the masked definition", async () => {
-  const workspace = projectRemoteProject("connection-a", {
-    id: "project-a",
-    name: "Remote project",
-    location: { kind: "posix", path: "/work/project" },
-    createdAt: "2026-01-01T00:00:00Z",
-  });
-  let moved = false;
-  const fetch = vi.fn<RemoteFetch>(async (url) => {
-    const path = new URL(url).pathname;
-    if (path === "/api/projects/project-a/settings") {
-      return Response.json({ mcpServers: moved ? [] : [server] });
-    }
-    if (path === "/api/settings/mcp-servers/command") {
-      moved = true;
-      return Response.json({ servers: [server] });
-    }
-    expect(path).toBe("/api/settings/mcp-servers");
-    return Response.json({ servers: [] });
-  });
-  setupRemote(fetch, workspace);
-  fireEvent.click(await screen.findByRole("button", { name: `Edit ${server.name}` }));
-  fireEvent.click(screen.getByRole("button", { name: "Scope" }));
-  fireEvent.click(await screen.findByRole("menuitemradio", { name: /Global/u }));
-  fireEvent.click(
-    within(screen.getByRole("dialog", { name: "Edit MCP server" })).getByRole("button", {
-      name: "Save",
-    }),
-  );
+it.each([true, false])(
+  "moves a masked server on its paired host (to Global: %s)",
+  async (toGlobal) => {
+    const global = { kind: "global" };
+    const project = { kind: "project", projectId: "project-a" };
+    const workspace = projectRemoteProject("connection-a", {
+      id: "project-a",
+      name: "Remote project",
+      location: { kind: "posix", path: "/work/project" },
+      createdAt: "2026-01-01T00:00:00Z",
+    });
+    let moved = false;
+    const fetch = vi.fn<RemoteFetch>(async (url) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/projects/project-a/settings") {
+        return Response.json({ mcpServers: moved === toGlobal ? [] : [server] });
+      }
+      if (path === "/api/settings/mcp-servers/command") {
+        moved = true;
+        return Response.json({ servers: toGlobal ? [server] : [] });
+      }
+      expect(path).toBe("/api/settings/mcp-servers");
+      return Response.json({ servers: toGlobal ? [] : [server] });
+    });
+    setupRemote(fetch, workspace);
+    fireEvent.click(await screen.findByRole("button", { name: `Edit ${server.name}` }));
+    fireEvent.click(screen.getByRole("button", { name: "Scope" }));
+    fireEvent.click(
+      await screen.findByRole("menuitemradio", { name: toGlobal ? /Global/u : /Remote project/u }),
+    );
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "Edit MCP server" })).getByRole("button", {
+        name: "Save",
+      }),
+    );
 
-  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-  expect(screen.getByText("Global")).toBeInTheDocument();
-  const command = fetch.mock.calls.find(([url]) => String(url).endsWith("/command"));
-  expect(JSON.parse(String(command?.[1]?.body))).toEqual({
-    kind: "move",
-    source: { kind: "project", projectId: "project-a" },
-    destination: { kind: "global" },
-    serverId: server.id,
-  });
-});
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: `Edit ${server.name}` })).toBeInTheDocument();
+    const command = fetch.mock.calls.find(([url]) => String(url).endsWith("/command"));
+    expect(JSON.parse(String(command?.[1]?.body))).toEqual({
+      kind: "move",
+      source: toGlobal ? project : global,
+      destination: toGlobal ? global : project,
+      serverId: server.id,
+    });
+  },
+);
 
 it("reports an older host without MCP settings instead of showing an editable local list", async () => {
   setupRemote(

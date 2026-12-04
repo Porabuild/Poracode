@@ -36,7 +36,7 @@ describe("usageWindowDisplayLabel", () => {
 
   it("uses Cursor Models for a cursor-auto window", () => {
     expect(usageWindowDisplayLabel({ id: "cursor-auto", label: "x", usedPercent: 0 })).toBe(
-      "Cursor Models",
+      "Grok Build Models",
     );
   });
 

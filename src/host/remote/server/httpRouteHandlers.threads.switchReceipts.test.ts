@@ -10,6 +10,11 @@ import {
   HOST_RESOURCE_BUSY_CODE,
   HostResourceAdmissionRefusalError,
 } from "@/shared/hostResourceAdmission";
+import {
+  hasExplicitThreadRuntimeSelection,
+  REMOTE_RUNTIME_PROCEDURE_PATH,
+  REMOTE_RUNTIME_START_PATH,
+} from "@/shared/remote/protocol";
 import { closeDatabase, initDatabase } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
@@ -134,18 +139,28 @@ describe.skipIf(!sqliteAvailable).each(["/api/threads/start", "/api/git/call"])(
     });
 
     const post = (commandId: string, body: Record<string, unknown>): Promise<Response> =>
-      fetch(new URL(route, info.httpBaseUrl), {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-          [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
-          "x-poracode-command-id": commandId,
-        },
-        body: JSON.stringify(
-          route === "/api/git/call" ? { procedure: "startThread", payload: body } : body,
+      fetch(
+        new URL(
+          hasExplicitThreadRuntimeSelection(body)
+            ? route === "/api/git/call"
+              ? REMOTE_RUNTIME_PROCEDURE_PATH
+              : REMOTE_RUNTIME_START_PATH
+            : route,
+          info.httpBaseUrl,
         ),
-      });
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+            "x-poracode-command-id": commandId,
+          },
+          body: JSON.stringify(
+            route === "/api/git/call" ? { procedure: "startThread", payload: body } : body,
+          ),
+        },
+      );
 
     const switchBody = (threadId: string, fromAgentKind: string, agentKind = "claude") => ({
       threadId,
@@ -157,6 +172,145 @@ describe.skipIf(!sqliteAvailable).each(["/api/threads/start", "/api/git/call"])(
       presentationMode: "gui",
       providerSwitch: { fromAgentKind },
     });
+
+    const retiredSessionRef = {
+      providerSessionId: "retired-cursor-cli",
+      discoveredAt: "2026-07-26T00:00:00Z",
+    };
+    function seedRetiredSource() {
+      dbUpsertThread(
+        {
+          ...testThread(),
+          id: GUI,
+          agentKind: "cursor:work",
+          agentInstanceId: "retired-instance",
+          config: { model: "old-model" },
+          sessionRef: retiredSessionRef,
+          presentationMode: "gui",
+          status: "idle",
+        },
+        0,
+      );
+    }
+
+    it.each([
+      { agentKind: "grok:personal", runtimeVariant: "sdk", providerSessionId: "sdk:new-session" },
+      { agentKind: "target-fixture", runtimeVariant: undefined, providerSessionId: "new-session" },
+    ])(
+      "hands off retired Cursor history to $agentKind and reopens its new session",
+      async ({ agentKind, runtimeVariant, providerSessionId }) => {
+        seedRetiredSource();
+        const { providerSwitch: _switch, ...resume } = switchBody(GUI, "grok:work", "grok:work");
+        const refused = await post("resume-retired", { ...resume, sessionRef: retiredSessionRef });
+        expect(refused.status).toBe(400);
+        await expect(refused.json()).resolves.toMatchObject({
+          error: {
+            code: "unsupported_runtime_selection",
+            message: expect.stringContaining("retired Cursor CLI"),
+          },
+        });
+        expect(callSupervisor).not.toHaveBeenCalled();
+
+        const config = { model: "target-model", ...(runtimeVariant ? { runtimeVariant } : {}) };
+        const sessionRef = { providerSessionId, discoveredAt: "2026-10-11T00:00:00Z" };
+        const body = {
+          ...switchBody(GUI, "grok:work", agentKind),
+          agentInstanceId: "target-instance",
+          config,
+        };
+        callSupervisor.mockImplementationOnce(async (_name, payload) => {
+          expect(payload).toMatchObject({ agentKind, config, agentInstanceId: "target-instance" });
+          expect(dbGetThread(GUI)).toMatchObject({
+            agentKind,
+            config,
+            agentInstanceId: "target-instance",
+          });
+          expect(dbGetThread(GUI)?.sessionRef).toBeUndefined();
+          persistThreadStateEvent({
+            type: "thread-state",
+            threadId: GUI,
+            agentKind,
+            status: "idle",
+            attention: "none",
+            canResumeWithConfig: true,
+            config,
+            sessionRef,
+          });
+          return { threadId: GUI } as never;
+        });
+        expect((await post("switch-retired", body)).status).toBe(200);
+        closeDatabase();
+        initDatabase(join(dir, "state.sqlite"));
+        expect(dbGetThread(GUI)).toMatchObject({ agentKind, config, sessionRef });
+        const reopen = await fetch(
+          new URL(
+            runtimeVariant ? REMOTE_RUNTIME_START_PATH : "/api/threads/start",
+            info.httpBaseUrl,
+          ),
+          {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/json",
+              [REMOTE_PROTOCOL_VERSION_HEADER]: REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
+            },
+            body: JSON.stringify({
+              ...body,
+              prompt: "",
+              ensureRunning: true,
+              providerSwitch: undefined,
+            }),
+          },
+        );
+        expect(reopen.status).toBe(200);
+        expect(callSupervisor).toHaveBeenLastCalledWith(
+          "ensureThreadRunning",
+          expect.objectContaining({
+            agentKind,
+            config,
+            sessionRef,
+            agentInstanceId: "target-instance",
+          }),
+        );
+      },
+    );
+
+    it.each([false, true])(
+      "rolls back only before the target records a session (target recorded: %s)",
+      async (targetRecorded) => {
+        seedRetiredSource();
+        const previous = dbGetThread(GUI)!;
+        const body = switchBody(GUI, previous.agentKind, "target-fixture");
+        const nextRef = { providerSessionId: "live-target", discoveredAt: "2026-10-11T00:00:00Z" };
+        callSupervisor.mockImplementationOnce(async () => {
+          if (targetRecorded) {
+            persistThreadStateEvent({
+              type: "thread-state",
+              threadId: GUI,
+              agentKind: body.agentKind,
+              status: "idle",
+              attention: "none",
+              canResumeWithConfig: true,
+              config: body.config,
+              sessionRef: nextRef,
+            });
+          }
+          throw busyRefusal();
+        });
+        expect((await post("switch-rollback-retired", body)).status).toBe(409);
+        expect(dbGetThread(GUI)).toMatchObject(
+          targetRecorded
+            ? { agentKind: body.agentKind, config: body.config, sessionRef: nextRef }
+            : {
+                agentKind: previous.agentKind,
+                agentInstanceId: previous.agentInstanceId,
+                config: previous.config,
+                sessionRef: retiredSessionRef,
+              },
+        );
+        expect(dispatched).toHaveBeenCalledTimes(targetRecorded ? 1 : 2);
+      },
+    );
 
     it("records a stale-source rejection as a definite failure with no effect", async () => {
       const commandId = "switch-stale";
@@ -425,10 +579,14 @@ describe.skipIf(!sqliteAvailable)(
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ threadId: GUI });
       expect(receiptState("switch-with-mutation-lock")).toBe("completed");
-      expect(dbGetThread(GUI)).toMatchObject({ agentKind: "cursor:work", status: "launching" });
+      expect(dbGetThread(GUI)).toMatchObject({
+        agentKind: "grok:work",
+        status: "launching",
+        config: { runtimeVariant: "sdk" },
+      });
       expect(callSupervisor).toHaveBeenCalledWith(
         "startThread",
-        expect.objectContaining({ threadId: GUI, agentKind: "cursor:work" }),
+        expect.objectContaining({ threadId: GUI, agentKind: "grok:work" }),
         expect.objectContaining({
           skipThreadMutation: true,
           assertLaunchCurrent: expect.any(Function),
@@ -462,7 +620,7 @@ describe.skipIf(!sqliteAvailable)(
       expect(response.status).toBe(200);
       expect(callSupervisor).toHaveBeenCalledWith(
         "startThread",
-        expect.objectContaining({ threadId: newThreadId, agentKind: "cursor:work" }),
+        expect.objectContaining({ threadId: newThreadId, agentKind: "grok:work" }),
         expect.objectContaining({
           skipThreadMutation: true,
           assertLaunchCurrent: expect.any(Function),

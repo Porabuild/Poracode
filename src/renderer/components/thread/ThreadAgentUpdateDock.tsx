@@ -9,7 +9,7 @@ import {
   isNewerVersion,
   resolveSharedUpdateCommand,
 } from "@/shared/agents/updateResolver";
-import { readBridge } from "@/renderer/bridge";
+import { agentManagementHostForConnection } from "@/renderer/components/providers/settings/agentManagementHost";
 import { runAgentInstallCommand } from "@/renderer/actions/agentLoginActions";
 import { Button } from "@/renderer/components/common/Button";
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
@@ -19,8 +19,6 @@ import {
   currentWslDistros,
   envLabelForStatus,
   findStatusForTarget,
-  scopeEnvForStatus,
-  statusUpdateScope,
 } from "@/renderer/utils/acpRegistryAuth";
 import { ThreadDockHeader, ThreadDockSection } from "./ThreadDockUI";
 
@@ -52,13 +50,16 @@ export function ThreadAgentUpdateDock(props: {
     { updateKey: string; version: string | undefined } | undefined
   >(undefined);
   const [pendingUpdateKey, setPendingUpdateKey] = useState<string>();
-  const combinedUpdates = useCombinedProviderRuntimeUpdates([agentStatus]);
+  const location = project.location;
+  const host = agentManagementHostForConnection(project.remoteServerId ?? location.remoteServerId);
+  const wslDistro = location.kind === "wsl" ? location.distro : undefined;
+  const combinedUpdates = useCombinedProviderRuntimeUpdates([agentStatus], {}, host);
   const combinedEntry = combinedUpdates.entryFor(agentStatus);
 
   const registryAgentId = extractAcpGenericInstanceId(agentStatus.kind);
   const runtimeUpdate = getComposerRuntimeUpdate(agentStatus.kind)?.({ agentStatus, project });
-  const updateKey = `${agentStatus.kind}:${runtimeUpdate?.label ?? "provider"}`;
-  const updateTargetKey = JSON.stringify([updateKey, scopeEnvForStatus(agentStatus)]);
+  const updateKey = JSON.stringify([host.key, agentStatus.kind, wslDistro, runtimeUpdate?.label]);
+  const updateTargetKey = updateKey;
   const pending = pendingUpdateKey === updateTargetKey;
   const installed = runtimeUpdate?.installed ?? agentStatus.installed;
   const installedVersion = runtimeUpdate?.installedVersion ?? agentStatus.version;
@@ -74,7 +75,7 @@ export function ThreadAgentUpdateDock(props: {
     if (runtimeUpdateHandled && !npmPackageName) return;
     let cancelled = false;
     const kind = agentStatus.kind;
-    readBridge()
+    host
       .getLatestAgentVersion({
         agentKind: kind,
         ...(npmPackageName
@@ -87,7 +88,9 @@ export function ThreadAgentUpdateDock(props: {
                   : {}),
               },
             }
-          : {}),
+          : wslDistro
+            ? { wslDistro }
+            : {}),
       })
       .then((result) => {
         if (cancelled) return;
@@ -107,6 +110,8 @@ export function ThreadAgentUpdateDock(props: {
     combinedEntry.supported,
     installed,
     installedVersion,
+    host,
+    wslDistro,
     npmPackageMaxExclusiveMajor,
     npmPackageMinVersion,
     npmPackageName,
@@ -184,17 +189,17 @@ export function ThreadAgentUpdateDock(props: {
     );
   }
 
-  if ((!isOutdated && !pending) || !resolvedLatest || !installedVersion) {
+  if (!pending && !isOutdated) {
     return null;
   }
 
-  const scope = statusUpdateScope(agentStatus);
+  const envKind = location.kind;
   const previewCommand = runtimeUpdate
     ? undefined
     : resolveSharedUpdateCommand({
         update: agentStatus.update,
         executablePath: agentStatus.executablePath,
-        envKind: scope.envKind,
+        envKind,
       });
   const previewCommandLine = previewCommand ? formatUpdateCommandLine(previewCommand) : undefined;
 
@@ -235,10 +240,10 @@ export function ThreadAgentUpdateDock(props: {
           return;
         }
       } else {
-        const result = await readBridge().updateAgentBinary({
+        const result = await host.updateAgentBinary({
           agentKind: agentStatus.kind,
-          envKind: scope.envKind,
-          ...(scope.wslDistro ? { wslDistro: scope.wslDistro } : {}),
+          envKind,
+          ...(wslDistro ? { wslDistro } : {}),
         });
         binaryOutput = result.output;
         if (!result.ok) {
@@ -251,12 +256,14 @@ export function ThreadAgentUpdateDock(props: {
           return;
         }
       }
-      const env = scopeEnvForStatus(agentStatus);
+      const env = wslDistro
+        ? { kind: "wsl" as const, distro: wslDistro }
+        : { kind: "native" as const };
       const wslDistros =
         env.kind === "wsl"
           ? [...new Set([...currentWslDistros(), env.distro])]
           : currentWslDistros();
-      const response = await readBridge().refreshAgentStatuses(wslDistros, {
+      const response = await host.refreshAgentStatuses(wslDistros, {
         agentKinds: [agentStatus.kind],
         envs: [env],
       });
@@ -305,7 +312,10 @@ export function ThreadAgentUpdateDock(props: {
     }
   }
 
-  const description = `${envLabel ? `${envLabel} · ` : ""}v${installedVersion} → v${resolvedLatest}${
+  const versionDescription = resolvedLatest
+    ? `v${installedVersion} → v${resolvedLatest}`
+    : `v${installedVersion}`;
+  const description = `${envLabel ? `${envLabel} · ` : ""}${versionDescription}${
     previewCommandLine ? ` · ${previewCommandLine}` : ""
   }`;
 

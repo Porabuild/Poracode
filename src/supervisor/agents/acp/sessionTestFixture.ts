@@ -37,6 +37,7 @@ export type TestableAcpSession = {
   activate(): Promise<void>;
   interruptTurn(): Promise<void>;
   forceCompleteTurn(): void;
+  requiresSessionCloseForInterrupt(): boolean;
   holdTurnForBackgroundWork(): void;
   dispose(): Promise<void>;
   resolveServerRequest(requestId: string, response: unknown): Promise<void>;

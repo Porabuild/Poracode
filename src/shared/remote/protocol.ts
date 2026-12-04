@@ -5,5 +5,6 @@ export * from "./protocol/experiments";
 export * from "./protocol/projectCommandResults";
 export * from "./protocol/resources";
 export * from "./protocol/threadLaunchMetadata";
+export * from "./protocol/threadRuntimeSelection";
 export * from "./protocol/runtimeHistoryNotice";
 export * from "./protocol/wire";

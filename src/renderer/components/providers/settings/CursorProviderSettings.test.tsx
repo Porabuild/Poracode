@@ -1,3 +1,4 @@
+import { localProfileTransactionFixture } from "./localAgentProfiles.testFixtures";
 import { act, fireEvent, screen } from "@testing-library/react";
 import type { ChangeEvent, KeyboardEvent, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,56 +10,6 @@ const toastMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@heroui/react", async () => {
-  const React = await import("react");
-  const RadioGroupContext = React.createContext<{
-    isDisabled: boolean | undefined;
-    onChange: ((value: string) => void) | undefined;
-    value: string | undefined;
-  }>({
-    isDisabled: undefined,
-    onChange: undefined,
-    value: undefined,
-  });
-
-  function RadioGroup(props: {
-    children?: ReactNode;
-    "aria-label"?: string;
-    isDisabled?: boolean;
-    onChange?: (value: string) => void;
-    value?: string;
-  }) {
-    return (
-      <RadioGroupContext.Provider
-        value={{
-          isDisabled: props.isDisabled,
-          onChange: props.onChange,
-          value: props.value,
-        }}
-      >
-        <div role="radiogroup" aria-label={props["aria-label"]}>
-          {props.children}
-        </div>
-      </RadioGroupContext.Provider>
-    );
-  }
-
-  function Radio(props: { children?: ReactNode; isDisabled?: boolean; value: string }) {
-    const group = React.useContext(RadioGroupContext);
-    return (
-      <label>
-        <input
-          type="radio"
-          checked={group.value === props.value}
-          disabled={group.isDisabled || props.isDisabled}
-          value={props.value}
-          onChange={() => group.onChange?.(props.value)}
-        />
-        {props.children}
-      </label>
-    );
-  }
-  Radio.Content = (props: { children?: ReactNode }) => <span>{props.children}</span>;
-
   return {
     Button: (props: {
       children?: ReactNode;
@@ -77,8 +28,6 @@ vi.mock("@heroui/react", async () => {
         {props.children}
       </button>
     ),
-    Radio,
-    RadioGroup,
     toast: toastMock,
   };
 });
@@ -180,7 +129,7 @@ vi.mock("@/renderer/actions/agentLoginActions", () => ({
 }));
 
 vi.mock("@/renderer/bridge", () => ({
-  readBridge: () => bridgeMock,
+  readBridge: () => ({ ...bridgeMock, ...localTransactions }),
   isMac: () => false,
   isWindows: () => false,
 }));
@@ -190,8 +139,25 @@ vi.mock("@/renderer/state/sharedSettingsStore", async (importOriginal) => {
   return { ...actual, flushSharedSettings: flushSharedSettingsMock };
 });
 
+const pairedProfiles = vi.hoisted(() => ({
+  read: vi.fn<
+    (key: string | undefined) => { profiles: Record<string, AgentInstanceConfig> } | undefined
+  >(),
+  command: vi.fn<typeof import("@/renderer/state/pairedHostProfiles").commandPairedHostProfiles>(),
+}));
+
+vi.mock("@/renderer/state/pairedHostProfiles", () => ({
+  usePairedHostProfiles: pairedProfiles.read,
+  commandPairedHostProfiles: pairedProfiles.command,
+}));
+
+import { AgentSettingsHostProvider, createAgentSettingsHost } from "./AgentSettingsHostContext";
+import { LOCAL_AGENT_MANAGEMENT_HOST } from "./agentManagementHost";
 import { useCursorSdkPackageOperations } from "@/renderer/components/providers/cursor/sdkPackageOperation";
+import { GrokProviderSettings } from "../grok/profileSettings";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
+
+const localTransactions = localProfileTransactionFixture(() => useSharedSettings.getState());
 import { CursorProviderSettings } from "./CursorProviderSettings";
 import { NATIVE_AGENT_REGISTRY_ENTRIES } from "../../../views/SettingsOverlay/parts/agentRegistryNative";
 import type { AgentCapability, AgentInstanceConfig, AgentStatus } from "@/shared/contracts";
@@ -221,8 +187,8 @@ const runtimeCapabilities: AgentCapability = {
 };
 
 const runtimeStatus: AgentStatus = {
-  kind: "cursor",
-  label: "Cursor",
+  kind: "grok",
+  label: "Grok Build",
   installed: true,
   authState: "authenticated",
   capabilities: runtimeCapabilities,
@@ -247,25 +213,34 @@ const runtimeStatus: AgentStatus = {
 };
 
 beforeEach(() => {
+  pairedProfiles.read.mockReset();
+  pairedProfiles.command.mockReset();
   bridgeMock.refreshAgentStatuses.mockReset().mockResolvedValue(undefined);
   // The SDK row only offers an update when npm publishes a newer supported
   // release than the detected one (1.0.24 in these fixtures).
   bridgeMock.getLatestAgentVersion
     .mockReset()
-    .mockResolvedValue({ version: "1.0.40", source: "npm" });
+    .mockResolvedValue({ version: "1.5.3", source: "npm" });
   bridgeMock.setProfileEnvironment.mockReset().mockImplementation(async ({ instanceId }) => ({
     id: instanceId,
-    driver: "cursor",
+    driver: "grok",
     displayName: "Work",
     environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } },
   }));
-  bridgeMock.createProfile.mockReset().mockImplementation(async ({ id, displayName }) => ({
-    id,
-    driver: "cursor",
-    displayName,
-    environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } },
-  }));
+  bridgeMock.createProfile
+    .mockReset()
+    .mockImplementation(async ({ id, displayName, environment }) => ({
+      id,
+      driver: "grok",
+      displayName,
+      ...(environment
+        ? { environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } } }
+        : {}),
+    }));
   flushSharedSettingsMock.mockReset().mockResolvedValue(undefined);
+  localTransactions.settingsTransactionMutate
+    .mockReset()
+    .mockImplementation(localTransactions.committed);
   setAgentSettingMock.mockReset();
   setAgentSecretSettingMock.mockReset().mockResolvedValue(true);
   setAgentInstanceMock.mockReset();
@@ -285,77 +260,44 @@ beforeEach(() => {
 });
 
 describe("CursorProviderSettings", () => {
-  it("registers the provider-local panel for Cursor", () => {
-    expect(
-      NATIVE_AGENT_REGISTRY_ENTRIES.find((entry) => entry.id === "cursor")?.settingsPanel,
-    ).toBe(CursorProviderSettings);
+  it("registers CLI, ACP, SDK and profiles on a single native provider", () => {
+    const grok = NATIVE_AGENT_REGISTRY_ENTRIES.find((entry) => entry.id === "grok");
+    expect(grok?.settingsPanel).toBe(GrokProviderSettings);
+    expect(grok?.runtimeSlots?.runtimes.map(({ id }) => id)).toEqual(["acp", "sdk"]);
+    expect(NATIVE_AGENT_REGISTRY_ENTRIES.some((entry) => entry.id === "cursor")).toBe(false);
   });
 
-  it("defaults to ACP and disables SDK until it is installed and authenticated", () => {
-    render(<CursorProviderSettings agentKind="cursor" wslDistros={[]} />);
+  it("offers SDK setup without legacy runtime selection", () => {
+    render(<CursorProviderSettings agentKind="grok" wslDistros={[]} />);
 
-    const acpRuntime = screen.getByRole("radio", { name: /ACP/ });
-    const sdkRuntime = screen.getByRole("radio", { name: /SDK/ });
-    expect(screen.getByRole("radiogroup", { name: "Structured runtime" })).toBeTruthy();
-    expect(screen.queryByRole("combobox")).toBeNull();
-    expect(acpRuntime).toBeChecked();
-    expect(sdkRuntime).not.toBeChecked();
-    expect(acpRuntime).toBeDisabled();
-    expect(sdkRuntime).toBeDisabled();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByRole("button", { name: /sign in|logout|ACP/iu })).toBeNull();
+    expect(screen.getByText("SDK")).toBeInTheDocument();
   });
 
-  it("keeps Cursor CLI sign-in out of the panel so the environment rows own it", () => {
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
-
-    expect(screen.queryByRole("button", { name: /Re-login|Logout/ })).toBeNull();
-    expect(screen.queryByText("ACP authentication")).toBeNull();
-  });
-
-  it("places the handed-over environment rows inside the ACP runtime card", () => {
-    render(
-      <CursorProviderSettings
-        agentKind="cursor"
-        statuses={[runtimeStatus]}
-        wslDistros={[]}
-        installRows={<div data-testid="env-rows">Default v1.2.3</div>}
-      />,
-    );
-
-    const envRows = screen.getByTestId("env-rows");
-    const acpCard = screen.getByRole("radio", { name: /ACP/ }).closest("div");
-    expect(acpCard?.contains(envRows)).toBe(true);
-    expect(screen.getByTestId("env-rows")).toBeInTheDocument();
-  });
-
-  it("loads the saved SDK runtime and masks a saved API key", () => {
+  it("masks a saved API key", () => {
     useSharedSettings.setState({
       agentSettings: {
-        cursor: {
+        grok: {
           structuredRuntime: "sdk",
           sdkApiKey: "lc-safe:encrypted",
         },
       },
     });
 
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
-    expect(screen.getByRole("radio", { name: /SDK/ })).toBeChecked();
-    // A stored key renders as a mask, like the ACP credential fields.
-    expect(screen.getByLabelText("Cursor SDK API key")).toHaveValue("***********");
+    expect(screen.getByLabelText("Grok Build SDK API key")).toHaveValue("***********");
     expect(screen.queryByText(/package path/i)).not.toBeInTheDocument();
   });
 
-  it("lists Cursor profiles under the base provider and opens their settings", () => {
+  it("lists Grok Build profiles under the base provider and opens their settings", () => {
     const onOpenProfile = vi.fn<(kind: string) => void>();
     useSharedSettings.setState({
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: {
             CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true },
@@ -365,8 +307,8 @@ describe("CursorProviderSettings", () => {
     });
 
     render(
-      <CursorProviderSettings
-        agentKind="cursor"
+      <GrokProviderSettings
+        agentKind="grok"
         statuses={[runtimeStatus]}
         wslDistros={[]}
         onOpenProfile={onOpenProfile}
@@ -377,11 +319,11 @@ describe("CursorProviderSettings", () => {
     const chevron = openButton.querySelector("svg");
     expect(chevron).not.toBeNull();
     fireEvent.click(chevron!);
-    expect(onOpenProfile).toHaveBeenCalledWith("cursor:work");
+    expect(onOpenProfile).toHaveBeenCalledWith("grok:work");
     expect(screen.getAllByRole("button", { name: "Open Work" })).toHaveLength(1);
   });
 
-  it("adds a Cursor profile with a required encrypted API key", async () => {
+  it("adds a Grok Build profile with a optional encrypted API key", async () => {
     const onOpenProfile = vi.fn<(kind: string) => void>();
     setAgentInstanceMock.mockImplementation((instance) => {
       useSharedSettings.setState((state) => ({
@@ -398,8 +340,8 @@ describe("CursorProviderSettings", () => {
       agentInstances: {},
     });
     render(
-      <CursorProviderSettings
-        agentKind="cursor"
+      <GrokProviderSettings
+        agentKind="grok"
         statuses={[runtimeStatus]}
         wslDistros={[]}
         onOpenProfile={onOpenProfile}
@@ -410,14 +352,14 @@ describe("CursorProviderSettings", () => {
     fireEvent.change(screen.getByLabelText("New profile name"), {
       target: { value: "Work" },
     });
-    fireEvent.change(screen.getByLabelText("New Cursor profile API key"), {
+    fireEvent.change(screen.getByLabelText("New profile SDK API key"), {
       target: { value: " profile-key " },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
 
     await vi.waitFor(() => {
       expect(bridgeMock.createProfile).toHaveBeenCalledWith({
-        driver: "cursor",
+        driver: "grok",
         id: "work",
         displayName: "Work",
         environment: { CURSOR_API_KEY: { value: "profile-key", sensitive: true } },
@@ -429,14 +371,11 @@ describe("CursorProviderSettings", () => {
     fireEvent.click(openProfile);
     expect(onOpenProfile).not.toHaveBeenCalled();
     resolveRefresh();
-    await vi.waitFor(() => expect(onOpenProfile).toHaveBeenCalledWith("cursor:work"));
-    // The key itself never rides the plaintext renderer flush; the pinned
-    // runtime does, so a new profile never inherits an unusable default.
+    await vi.waitFor(() => expect(onOpenProfile).toHaveBeenCalledWith("grok:work"));
     expect(bridgeMock.createProfile).toHaveBeenCalledTimes(1);
-    expect(setAgentSettingMock).toHaveBeenCalledWith("cursor:work", "structuredRuntime", "sdk");
-    expect(flushSharedSettingsMock).toHaveBeenCalled();
+    expect(setAgentSettingMock).not.toHaveBeenCalled();
     expect(setAgentInstanceMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "work", driver: "cursor", displayName: "Work" }),
+      expect.objectContaining({ id: "work", driver: "grok", displayName: "Work" }),
     );
   });
 
@@ -447,13 +386,11 @@ describe("CursorProviderSettings", () => {
         resolveCreate = resolve;
       }),
     );
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Add profile" }));
     fireEvent.change(screen.getByLabelText("New profile name"), { target: { value: "Work" } });
-    fireEvent.change(screen.getByLabelText("New Cursor profile API key"), {
+    fireEvent.change(screen.getByLabelText("New profile SDK API key"), {
       target: { value: "profile-key" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
@@ -462,78 +399,58 @@ describe("CursorProviderSettings", () => {
     expect(screen.getByRole("button", { name: "Cancel new profile" })).toBeDisabled();
     expect(screen.getByLabelText("New profile name")).toBeDisabled();
 
-    resolveCreate({ id: "work", driver: "cursor", displayName: "Work" });
+    resolveCreate({ id: "work", driver: "grok", displayName: "Work" });
     await vi.waitFor(() => expect(screen.queryByLabelText("New profile name")).toBeNull());
   });
 
-  it("gives each Cursor profile remove button a distinct accessible name", () => {
+  it("gives each Grok Build profile remove button a distinct accessible name", () => {
     useSharedSettings.setState({
       agentInstances: {
-        work: { id: "work", driver: "cursor", displayName: "Work" },
-        personal: { id: "personal", driver: "cursor", displayName: "Personal" },
+        work: { id: "work", driver: "grok", displayName: "Work" },
+        personal: { id: "personal", driver: "grok", displayName: "Personal" },
       },
     });
 
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     expect(screen.getByRole("button", { name: "Remove profile Work" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Remove profile Personal" })).toBeTruthy();
   });
 
   it("persists profile removal before refreshing the supervisor registry", async () => {
-    let resolveFlush!: () => void;
-    flushSharedSettingsMock.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        resolveFlush = resolve;
-      }),
-    );
+    const pending = Promise.withResolvers<void>();
+    localTransactions.settingsTransactionMutate.mockImplementationOnce(async (input) => {
+      await pending.promise;
+      return localTransactions.committed(input);
+    });
     useSharedSettings.setState({
       agentInstances: {
-        work: { id: "work", driver: "cursor", displayName: "Work" },
+        work: { id: "work", driver: "grok", displayName: "Work" },
       },
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile Work" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(removeAgentInstanceMock).toHaveBeenCalledWith("work");
+    await vi.waitFor(() => expect(localTransactions.settingsTransactionMutate).toHaveBeenCalled());
+    expect(removeAgentInstanceMock).not.toHaveBeenCalled();
     expect(bridgeMock.refreshAgentStatuses).not.toHaveBeenCalled();
 
-    resolveFlush();
+    pending.resolve();
     await vi.waitFor(() => expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalled());
+    expect(removeAgentInstanceMock).toHaveBeenCalledWith("work");
   });
 
-  it("restores profile-scoped settings when removal persistence fails", async () => {
-    flushSharedSettingsMock.mockRejectedValueOnce(new Error("write failed"));
-    // Mirror the store action's synchronous slice removal so the rollback has
-    // something real to restore.
-    removeAgentInstanceMock.mockImplementation((instanceId: string) => {
-      useSharedSettings.setState((state) => {
-        const { [instanceId]: _removed, ...agentInstances } = state.agentInstances;
-        const prefix = `cursor:${instanceId}`;
-        const dropProfileKey = <T extends Record<string, unknown>>(values: T): T =>
-          Object.fromEntries(Object.entries(values).filter(([key]) => key !== prefix)) as T;
-        return {
-          agentInstances,
-          agentSettings: dropProfileKey(state.agentSettings),
-          providerOrder: state.providerOrder.filter((kind) => kind !== prefix),
-        };
-      });
-    });
+  it("keeps profile-scoped settings when removal persistence fails", async () => {
+    localTransactions.settingsTransactionMutate.mockRejectedValueOnce(new Error("write failed"));
     useSharedSettings.setState({
       agentInstances: {
-        work: { id: "work", driver: "cursor", displayName: "Work" },
+        work: { id: "work", driver: "grok", displayName: "Work" },
       },
       agentSettings: { "cursor:work": { structuredRuntime: "sdk" } },
       providerOrder: ["cursor", "cursor:work"],
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile Work" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
@@ -549,12 +466,10 @@ describe("CursorProviderSettings", () => {
     bridgeMock.refreshAgentStatuses.mockRejectedValueOnce(new Error("refresh failed"));
     useSharedSettings.setState({
       agentInstances: {
-        work: { id: "work", driver: "cursor", displayName: "Work" },
+        work: { id: "work", driver: "grok", displayName: "Work" },
       },
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile Work" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
@@ -568,12 +483,10 @@ describe("CursorProviderSettings", () => {
   });
 
   it("keeps API-key focus while typing in the add form", () => {
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Add profile" }));
-    const apiKey = screen.getByLabelText("New Cursor profile API key");
+    const apiKey = screen.getByLabelText("New profile SDK API key");
     apiKey.focus();
     fireEvent.change(apiKey, { target: { value: "profile-key" } });
 
@@ -581,12 +494,12 @@ describe("CursorProviderSettings", () => {
     expect(apiKey).toHaveValue("profile-key");
   });
 
-  it("replaces a Cursor profile key through the profile secret path", async () => {
+  it("replaces a Grok Build profile key through the profile secret path", async () => {
     useSharedSettings.setState({
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: {
             CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true },
@@ -594,24 +507,19 @@ describe("CursorProviderSettings", () => {
         },
       },
     });
-    const profileStatus = { ...runtimeStatus, kind: "cursor:work", label: "Cursor Work" };
+    const profileStatus = { ...runtimeStatus, kind: "grok:work", label: "Grok Build Work" };
 
     render(
-      <CursorProviderSettings agentKind="cursor:work" statuses={[profileStatus]} wslDistros={[]} />,
+      <GrokProviderSettings agentKind="grok:work" statuses={[profileStatus]} wslDistros={[]} />,
     );
 
-    const field = screen.getByLabelText("Cursor profile API key");
+    const field = screen.getByLabelText("Grok Build SDK API key");
     expect(field).toHaveValue("***********");
-    expect(
-      screen.getByText(
-        "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login.",
-      ),
-    ).toBeTruthy();
     expect(screen.queryByRole("radiogroup", { name: "Structured runtime" })).toBeNull();
     expect(screen.queryByRole("radio", { name: /ACP/ })).toBeNull();
     fireEvent.focus(field);
     fireEvent.change(field, { target: { value: " replacement-key " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Cursor profile API key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Grok Build SDK API key" }));
 
     await vi.waitFor(() => {
       expect(bridgeMock.setProfileEnvironment).toHaveBeenCalledWith({
@@ -619,10 +527,12 @@ describe("CursorProviderSettings", () => {
         environment: { CURSOR_API_KEY: { value: "replacement-key", sensitive: true } },
       });
       expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith([], {
-        agentKinds: ["cursor:work"],
+        agentKinds: ["grok:work"],
       });
     });
-    expect(screen.queryByRole("button", { name: "Remove Cursor SDK API key" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Remove Grok Build SDK API key" }),
+    ).toBeInTheDocument();
   });
 
   it("confirms a saved profile key even when status refresh fails", async () => {
@@ -631,7 +541,7 @@ describe("CursorProviderSettings", () => {
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: {
             CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true },
@@ -640,51 +550,124 @@ describe("CursorProviderSettings", () => {
       },
     });
     render(
-      <CursorProviderSettings
-        agentKind="cursor:work"
-        statuses={[{ ...runtimeStatus, kind: "cursor:work", label: "Cursor Work" }]}
+      <GrokProviderSettings
+        agentKind="grok:work"
+        statuses={[{ ...runtimeStatus, kind: "grok:work", label: "Grok Build Work" }]}
         wslDistros={[]}
       />,
     );
 
-    const field = screen.getByLabelText("Cursor profile API key");
+    const field = screen.getByLabelText("Grok Build SDK API key");
     fireEvent.focus(field);
     fireEvent.change(field, { target: { value: "replacement-key" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save Cursor profile API key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Grok Build SDK API key" }));
 
     await vi.waitFor(() => {
-      expect(toastMock.success).toHaveBeenCalledWith("Cursor profile API key saved.");
+      expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK API key saved.");
       expect(toastMock.danger).toHaveBeenCalledWith("refresh failed");
     });
   });
 
-  it("replaces the masked key on focus and restores the mask when left empty", () => {
+  it("adds and clears a profile SDK key on the paired host while preserving its other environment", async () => {
+    const otherCredential = { value: "lc-redacted", sensitive: true };
+    const primary: AgentInstanceConfig = {
+      id: "work",
+      driver: "grok",
+      displayName: "Remote Work",
+      environment: { OTHER_CREDENTIAL: otherCredential },
+    };
+    const keyed: AgentInstanceConfig = {
+      ...primary,
+      environment: {
+        ...primary.environment,
+        CURSOR_API_KEY: { value: "lc-redacted", sensitive: true },
+      },
+    };
     useSharedSettings.setState({
-      agentSettings: { cursor: { structuredRuntime: "sdk", sdkApiKey: "lc-safe:encrypted" } },
+      agentInstances: { work: { id: "work", driver: "grok", displayName: "Local Work" } },
+    });
+    let remote = primary;
+    pairedProfiles.read.mockImplementation((key) =>
+      key === "paired" ? { profiles: { work: remote } } : undefined,
+    );
+    pairedProfiles.command.mockImplementation(async (_key, command) => {
+      if (command.kind === "set-environment") {
+        remote = command.environment?.CURSOR_API_KEY ? keyed : primary;
+      }
+      return { profiles: { work: remote } };
+    });
+    const rediscoverAgents = vi.fn<typeof LOCAL_AGENT_MANAGEMENT_HOST.rediscoverAgents>();
+    const host = createAgentSettingsHost({
+      host: {
+        ...LOCAL_AGENT_MANAGEMENT_HOST,
+        key: "paired",
+        connectionKey: "paired",
+        isRemote: true,
+        rediscoverAgents,
+      },
+      isOnline: true,
+      wslDistros: [],
     });
     render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
+      <AgentSettingsHostProvider host={host}>
+        <GrokProviderSettings agentKind="grok:work" statuses={[]} wslDistros={[]} />
+      </AgentSettingsHostProvider>,
     );
 
-    const field = screen.getByLabelText("Cursor SDK API key");
+    expect(screen.getByLabelText("Profile name")).toHaveValue("Remote Work");
+    const field = screen.getByLabelText("Grok Build SDK API key");
+    expect(field).toHaveValue("");
+    fireEvent.change(field, { target: { value: "added-sdk-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Grok Build SDK API key" }));
+    const removeKey = await screen.findByRole("button", { name: "Remove Grok Build SDK API key" });
+    await vi.waitFor(() => expect(removeKey).toBeEnabled());
+    expect(field).toHaveValue("***********");
+    expect(pairedProfiles.command).toHaveBeenNthCalledWith(1, "paired", {
+      kind: "set-environment",
+      instanceId: "work",
+      environment: {
+        OTHER_CREDENTIAL: otherCredential,
+        CURSOR_API_KEY: { value: "added-sdk-key", sensitive: true },
+      },
+    });
+
+    fireEvent.focus(field);
+    fireEvent.blur(field);
+    expect(field).toHaveValue("***********");
+    expect(pairedProfiles.command).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(removeKey);
+    await vi.waitFor(() => expect(field).toHaveValue(""));
+    expect(pairedProfiles.command).toHaveBeenNthCalledWith(2, "paired", {
+      kind: "set-environment",
+      instanceId: "work",
+      environment: { OTHER_CREDENTIAL: otherCredential },
+    });
+    await vi.waitFor(() => expect(rediscoverAgents).toHaveBeenCalledTimes(2));
+    expect(rediscoverAgents).toHaveBeenCalledWith([], { agentKinds: ["grok:work"] });
+    expect(bridgeMock.setProfileEnvironment).not.toHaveBeenCalled();
+    expect(setAgentSettingMock).not.toHaveBeenCalled();
+    expect(useSharedSettings.getState().agentInstances.work?.displayName).toBe("Local Work");
+  });
+
+  it("replaces the masked key on focus and restores the mask when left empty", () => {
+    useSharedSettings.setState({
+      agentSettings: { grok: { structuredRuntime: "sdk", sdkApiKey: "lc-safe:encrypted" } },
+    });
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
+
+    const field = screen.getByLabelText("Grok Build SDK API key");
     fireEvent.focus(field);
     expect(field).toHaveValue("");
     fireEvent.blur(field);
     expect(field).toHaveValue("***********");
   });
 
-  it("shows both installed runtimes and their actual model controls and modes", () => {
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+  it("shows the installed SDK model controls and modes", () => {
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
-    expect(
-      screen.getAllByText((_, element) => element?.textContent === "Installed · Authenticated"),
-    ).toHaveLength(2);
-    expect(
-      screen.getAllByText((_, element) => element?.textContent === "2 models · Modes: Work, Plan"),
-    ).toHaveLength(2);
-    // The SDK card carries its own API key state; ACP auth lives with the CLI.
+    expect(screen.getByText("Installed · Authenticated")).toBeInTheDocument();
+    expect(screen.getByText("2 models · Modes: Work, Plan")).toBeInTheDocument();
     expect(screen.getByText("Authenticated")).toBeInTheDocument();
   });
 
@@ -699,21 +682,18 @@ describe("CursorProviderSettings", () => {
         },
       },
     };
-    render(<CursorProviderSettings agentKind="cursor" statuses={[withEmail]} wslDistros={[]} />);
+    render(<CursorProviderSettings agentKind="grok" statuses={[withEmail]} wslDistros={[]} />);
 
     expect(screen.getByText("Installed · Authenticated · sdk@example.com")).toBeInTheDocument();
     expect(screen.getByText("Authenticated · sdk@example.com")).toBeInTheDocument();
-    expect(
-      screen.getAllByText((_, element) => element?.textContent === "Installed · Authenticated"),
-    ).toHaveLength(1);
   });
 
-  it("shows the SDK account email on a Cursor profile", () => {
+  it("shows the SDK account email on a Grok Build profile", () => {
     useSharedSettings.setState({
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } },
         },
@@ -721,8 +701,8 @@ describe("CursorProviderSettings", () => {
     });
     const withEmail: AgentStatus = {
       ...runtimeStatus,
-      kind: "cursor:work",
-      label: "Cursor Work",
+      kind: "grok:work",
+      label: "Grok Build Work",
       runtimeVariants: {
         ...runtimeStatus.runtimeVariants,
         sdk: {
@@ -731,15 +711,12 @@ describe("CursorProviderSettings", () => {
         },
       },
     };
-    render(
-      <CursorProviderSettings agentKind="cursor:work" statuses={[withEmail]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok:work" statuses={[withEmail]} wslDistros={[]} />);
 
     expect(screen.getAllByText("Authenticated · work@yieldmo.com").length).toBeGreaterThan(0);
-    expect(screen.getByText("Installed · Authenticated · work@yieldmo.com")).toBeInTheDocument();
   });
 
-  it("combines runtime availability detected in different environments", async () => {
+  it("uses the environment with the installed SDK", async () => {
     const acpOnly: AgentStatus = {
       ...runtimeStatus,
       runtimeVariants: {
@@ -767,17 +744,15 @@ describe("CursorProviderSettings", () => {
 
     render(
       <CursorProviderSettings
-        agentKind="cursor"
+        agentKind="grok"
         statuses={[acpOnly, sdkOnly]}
         wslDistros={["Ubuntu"]}
       />,
     );
 
-    expect(screen.getByRole("radio", { name: /ACP/ })).toBeEnabled();
-    expect(screen.getByRole("radio", { name: /SDK/ })).toBeEnabled();
     expect(
       await screen.findByText(
-        (_, element) => element?.textContent === "@cursor/sdk · v1.0.24 → v1.0.40",
+        (_, element) => element?.textContent === "@cursor/sdk · v1.0.24 → v1.5.3",
       ),
     ).toBeInTheDocument();
   });
@@ -787,7 +762,7 @@ describe("CursorProviderSettings", () => {
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: {
             CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true },
@@ -795,24 +770,22 @@ describe("CursorProviderSettings", () => {
         },
       },
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     expect(
       await screen.findByText(
-        (_, element) => element?.textContent === "@cursor/sdk · v1.0.24 → v1.0.40",
+        (_, element) => element?.textContent === "@cursor/sdk · v1.0.24 → v1.5.3",
       ),
     ).toBeInTheDocument();
     const updateButton = await vi.waitFor(() =>
-      screen.getByRole("button", { name: "Update Cursor SDK to v1.0.40" }),
+      screen.getByRole("button", { name: "Update Grok Build SDK to v1.5.3" }),
     );
-    expect(updateButton).toHaveTextContent("v1.0.40");
+    expect(updateButton).toHaveTextContent("v1.5.3");
     fireEvent.click(updateButton);
 
     expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        label: "Update Cursor SDK",
+        label: "Update Grok Build SDK",
         purpose: "update",
       }),
     );
@@ -830,14 +803,14 @@ describe("CursorProviderSettings", () => {
         location: { kind: "windows", path: "C:\\repo" },
         createdAt: "2026-07-27T00:00:00.000Z",
       }),
-    ).toContain("npm install -g '@cursor/sdk@1.0.40'");
+    ).toContain("npm install -g '@cursor/sdk@1.5.3'");
     bridgeMock.refreshAgentStatuses.mockResolvedValueOnce({
       windows: [
         {
           ...runtimeStatus,
           runtimeVariants: {
             ...runtimeStatus.runtimeVariants,
-            sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.0.40" },
+            sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.5.3" },
           },
         },
       ],
@@ -847,10 +820,10 @@ describe("CursorProviderSettings", () => {
     await act(async () => input.onCommandComplete?.(0));
     await vi.waitFor(() =>
       expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith([], {
-        agentKinds: ["cursor", "cursor:work"],
+        agentKinds: ["grok", "grok:work"],
       }),
     );
-    expect(toastMock.success).toHaveBeenCalledWith("Cursor SDK updated to v1.0.40.");
+    expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK updated to v1.5.3.");
     expect(toastMock.danger).not.toHaveBeenCalled();
   });
 
@@ -859,7 +832,7 @@ describe("CursorProviderSettings", () => {
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: {
             CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true },
@@ -874,10 +847,10 @@ describe("CursorProviderSettings", () => {
       }) as never,
     );
     const first = render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
+      <CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Cursor SDK to v1.0.40" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build SDK to v1.5.3" }));
     expect(runAgentInstallCommandMock).toHaveBeenCalledTimes(1);
     const input = runAgentInstallCommandMock.mock.calls[0]![0];
     await act(async () => input.onCommandComplete?.(0));
@@ -886,10 +859,10 @@ describe("CursorProviderSettings", () => {
     // another settings surface and back) must not offer a second update.
     first.unmount();
     const second = render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
+      <CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />,
     );
     const pendingButton = await screen.findByRole("button", {
-      name: "Update Cursor SDK to v1.0.40",
+      name: "Update Grok Build SDK to v1.5.3",
     });
     expect(pendingButton).toHaveAttribute("data-pending");
     fireEvent.click(pendingButton);
@@ -899,32 +872,30 @@ describe("CursorProviderSettings", () => {
       ...runtimeStatus,
       runtimeVariants: {
         ...runtimeStatus.runtimeVariants,
-        sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.0.40" },
+        sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.5.3" },
       },
     };
     await act(async () => resolveRefresh({ windows: [freshStatus], wsl: [], fromCache: false }));
     await vi.waitFor(() =>
-      expect(toastMock.success).toHaveBeenCalledWith("Cursor SDK updated to v1.0.40."),
+      expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK updated to v1.5.3."),
     );
     expect(useCursorSdkPackageOperations.getState().pendingEnvKeys.size).toBe(0);
 
     second.unmount();
-    render(<CursorProviderSettings agentKind="cursor" statuses={[freshStatus]} wslDistros={[]} />);
-    expect(screen.queryByRole("button", { name: /Update Cursor SDK/u })).toBeNull();
+    render(<CursorProviderSettings agentKind="grok" statuses={[freshStatus]} wslDistros={[]} />);
+    expect(screen.queryByRole("button", { name: /Update Grok Build SDK/u })).toBeNull();
   });
 
   it("clears the shared SDK update pending state on a non-zero exit", async () => {
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Cursor SDK to v1.0.40" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build SDK to v1.5.3" }));
     const input = runAgentInstallCommandMock.mock.calls[0]![0];
     await act(async () => input.onCommandComplete?.(1));
 
-    const button = screen.getByRole("button", { name: "Update Cursor SDK to v1.0.40" });
+    const button = screen.getByRole("button", { name: "Update Grok Build SDK to v1.5.3" });
     expect(button).not.toHaveAttribute("data-pending");
-    expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Cursor SDK.");
+    expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK.");
     expect(useCursorSdkPackageOperations.getState().pendingEnvKeys.size).toBe(0);
   });
 
@@ -941,9 +912,9 @@ describe("CursorProviderSettings", () => {
         },
       },
     };
-    render(<CursorProviderSettings agentKind="cursor" statuses={[wslStatus]} wslDistros={[]} />);
+    render(<CursorProviderSettings agentKind="grok" statuses={[wslStatus]} wslDistros={[]} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Update Cursor SDK to v1.0.40" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Update Grok Build SDK to v1.5.3" }));
     const input = runAgentInstallCommandMock.mock.calls[0]![0];
     bridgeMock.refreshAgentStatuses.mockResolvedValueOnce({
       windows: [
@@ -951,7 +922,7 @@ describe("CursorProviderSettings", () => {
           ...runtimeStatus,
           runtimeVariants: {
             ...runtimeStatus.runtimeVariants,
-            sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.0.40" },
+            sdk: { ...runtimeStatus.runtimeVariants!.sdk!, version: "1.5.3" },
           },
         },
       ],
@@ -961,7 +932,7 @@ describe("CursorProviderSettings", () => {
     await act(async () => input.onCommandComplete?.(0));
 
     await vi.waitFor(() =>
-      expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Cursor SDK."),
+      expect(toastMock.danger).toHaveBeenCalledWith("Unable to update Grok Build SDK."),
     );
     expect(toastMock.success).not.toHaveBeenCalled();
   });
@@ -978,22 +949,18 @@ describe("CursorProviderSettings", () => {
       },
     };
     bridgeMock.getLatestAgentVersion.mockResolvedValue({ version: "1.0.26", source: "npm" });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[upToDateStatus]} wslDistros={[]} />,
-    );
+    render(<CursorProviderSettings agentKind="grok" statuses={[upToDateStatus]} wslDistros={[]} />);
 
     await vi.waitFor(() => expect(bridgeMock.getLatestAgentVersion).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: /Update Cursor SDK/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Update Grok Build SDK/u })).toBeNull();
   });
 
   it("hides the SDK update button when the version probe fails", async () => {
     bridgeMock.getLatestAgentVersion.mockRejectedValue(new Error("offline"));
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     await vi.waitFor(() => expect(bridgeMock.getLatestAgentVersion).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: /Update Cursor SDK/u })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Update Grok Build SDK/u })).toBeNull();
   });
 
   it("offers SDK installation when the package is not detected", () => {
@@ -1008,72 +975,23 @@ describe("CursorProviderSettings", () => {
         },
       },
     };
-    render(<CursorProviderSettings agentKind="cursor" statuses={[withoutSdk]} wslDistros={[]} />);
+    render(<CursorProviderSettings agentKind="grok" statuses={[withoutSdk]} wslDistros={[]} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Install Cursor SDK" }));
+    fireEvent.click(screen.getByRole("button", { name: "Install Grok Build SDK" }));
     expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        label: "Install Cursor SDK",
+        label: "Install Grok Build SDK",
       }),
     );
   });
 
-  it("persists the picked runtime, flushes, then refreshes Cursor status", async () => {
-    render(
-      <CursorProviderSettings
-        agentKind="cursor"
-        statuses={[runtimeStatus]}
-        wslDistros={["Ubuntu"]}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("radio", { name: /SDK/ }));
-
-    await vi.waitFor(() => {
-      expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith(["Ubuntu"], {
-        agentKinds: ["cursor"],
-      });
+  it("keeps profile management outside the SDK section", () => {
+    useSharedSettings.setState({
+      agentInstances: { work: { id: "work", driver: "grok", displayName: "Work" } },
     });
-    expect(setAgentSettingMock).toHaveBeenCalledWith("cursor", "structuredRuntime", "sdk");
-    expect(flushSharedSettingsMock.mock.invocationCallOrder[0]).toBeLessThan(
-      bridgeMock.refreshAgentStatuses.mock.invocationCallOrder[0]!,
-    );
-    // The selected card is the confirmation — no toast for a silent success.
-    expect(toastMock.success).not.toHaveBeenCalled();
-  });
-
-  it("restores the previous runtime when the settings flush fails", async () => {
-    flushSharedSettingsMock.mockRejectedValueOnce(new Error("write failed"));
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
-
-    fireEvent.click(screen.getByRole("radio", { name: /SDK/ }));
-
-    await act(async () => {
-      await vi.waitFor(() => expect(toastMock.danger).toHaveBeenCalled());
-    });
-    expect(bridgeMock.refreshAgentStatuses).not.toHaveBeenCalled();
-    expect(setAgentSettingMock).toHaveBeenLastCalledWith("cursor", "structuredRuntime", "acp");
-  });
-
-  it("does not offer CLI or ACP on a Cursor profile", () => {
-    render(
-      <CursorProviderSettings
-        agentKind="cursor:work"
-        statuses={[{ ...runtimeStatus, kind: "cursor:work", label: "Cursor Work" }]}
-        wslDistros={[]}
-      />,
-    );
-
-    expect(screen.queryByRole("radiogroup", { name: "Structured runtime" })).toBeNull();
-    expect(screen.queryByRole("radio", { name: /ACP/ })).toBeNull();
-    expect(screen.getByText("Cursor SDK")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile.",
-      ),
-    ).toBeTruthy();
+    render(<CursorProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
+    expect(screen.queryByRole("button", { name: "Add profile" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
   });
 
   it("saves an SDK API key through the encrypted setting path and refreshes detection", async () => {
@@ -1088,42 +1006,34 @@ describe("CursorProviderSettings", () => {
         },
       },
     };
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[missingSdkAuth]} wslDistros={[]} />,
-    );
+    render(<CursorProviderSettings agentKind="grok" statuses={[missingSdkAuth]} wslDistros={[]} />);
 
-    fireEvent.change(screen.getByLabelText("Cursor SDK API key"), {
+    fireEvent.change(screen.getByLabelText("Grok Build SDK API key"), {
       target: { value: " cursor-secret " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Save Cursor SDK API key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Grok Build SDK API key" }));
 
     await vi.waitFor(() => {
-      expect(setAgentSecretSettingMock).toHaveBeenCalledWith(
-        "cursor",
-        "sdkApiKey",
-        "cursor-secret",
-      );
+      expect(setAgentSecretSettingMock).toHaveBeenCalledWith("grok", "sdkApiKey", "cursor-secret");
       expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalled();
     });
-    expect(screen.getByRole("radio", { name: /SDK/ })).toBeDisabled();
-    expect(toastMock.success).toHaveBeenCalledWith("Cursor SDK API key saved.");
+    expect(screen.getByText("Installed · API key required")).toBeInTheDocument();
+    expect(toastMock.success).toHaveBeenCalledWith("Grok Build SDK API key saved.");
   });
   it("submits the add form from Enter in either field", async () => {
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Add profile" }));
     fireEvent.change(screen.getByLabelText("New profile name"), {
       target: { value: "Work" },
     });
-    const apiKey = screen.getByLabelText("New Cursor profile API key");
+    const apiKey = screen.getByLabelText("New profile SDK API key");
     fireEvent.change(apiKey, { target: { value: "profile-key" } });
     fireEvent.keyDown(apiKey, { key: "Enter" });
 
     await vi.waitFor(() =>
       expect(bridgeMock.createProfile).toHaveBeenCalledWith({
-        driver: "cursor",
+        driver: "grok",
         id: "work",
         displayName: "Work",
         environment: { CURSOR_API_KEY: { value: "profile-key", sensitive: true } },
@@ -1133,57 +1043,45 @@ describe("CursorProviderSettings", () => {
 
   it("blocks a duplicate profile name instead of creating a second identical row", () => {
     useSharedSettings.setState({
-      agentInstances: { work: { id: "work", driver: "cursor", displayName: "Work" } },
+      agentInstances: { work: { id: "work", driver: "grok", displayName: "Work" } },
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Add profile" }));
     fireEvent.change(screen.getByLabelText("New profile name"), {
       target: { value: " work " },
     });
-    fireEvent.change(screen.getByLabelText("New Cursor profile API key"), {
+    fireEvent.change(screen.getByLabelText("New profile SDK API key"), {
       target: { value: "profile-key" },
     });
 
     expect(screen.getByText("A profile with this name already exists.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Create profile" })).toBeDisabled();
-    fireEvent.keyDown(screen.getByLabelText("New Cursor profile API key"), { key: "Enter" });
+    fireEvent.keyDown(screen.getByLabelText("New profile SDK API key"), { key: "Enter" });
     expect(bridgeMock.createProfile).not.toHaveBeenCalled();
   });
 
-  it("pins the SDK runtime for a new profile even when @cursor/sdk is missing", async () => {
-    const withoutSdk: AgentStatus = {
-      ...runtimeStatus,
-      runtimeVariants: {
-        ...runtimeStatus.runtimeVariants,
-        sdk: { ...runtimeStatus.runtimeVariants!.sdk!, installed: false, authState: "missing" },
-      },
-    };
-    render(<CursorProviderSettings agentKind="cursor" statuses={[withoutSdk]} wslDistros={[]} />);
-
+  it("creates a CLI and ACP profile without a key or runtime setting", async () => {
+    render(<GrokProviderSettings agentKind="grok" statuses={[]} wslDistros={[]} />);
     fireEvent.click(screen.getByRole("button", { name: "Add profile" }));
-    fireEvent.change(screen.getByLabelText("New profile name"), {
-      target: { value: "Work" },
-    });
-    fireEvent.change(screen.getByLabelText("New Cursor profile API key"), {
-      target: { value: "profile-key" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Create profile" }));
-
+    const name = screen.getByLabelText("New profile name");
+    fireEvent.change(name, { target: { value: "Work" } });
+    fireEvent.keyDown(name, { key: "Enter" });
     await vi.waitFor(() =>
-      expect(setAgentSettingMock).toHaveBeenCalledWith("cursor:work", "structuredRuntime", "sdk"),
+      expect(bridgeMock.createProfile).toHaveBeenCalledWith({
+        driver: "grok",
+        id: "work",
+        displayName: "Work",
+      }),
     );
+    expect(setAgentSettingMock).not.toHaveBeenCalled();
   });
 
   it("keeps a profile until its removal is confirmed", () => {
     useSharedSettings.setState({
-      agentInstances: { work: { id: "work", driver: "cursor", displayName: "Work" } },
+      agentInstances: { work: { id: "work", driver: "grok", displayName: "Work" } },
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove profile Work" }));
     expect(removeAgentInstanceMock).not.toHaveBeenCalled();
@@ -1194,45 +1092,47 @@ describe("CursorProviderSettings", () => {
     expect(screen.getByRole("button", { name: "Remove profile Work" })).toBeTruthy();
   });
 
-  it("labels each profile row as Cursor SDK", () => {
+  it("labels each profile row with its eligible runtimes", () => {
     useSharedSettings.setState({
       agentInstances: {
-        work: { id: "work", driver: "cursor", displayName: "Work" },
-        personal: { id: "personal", driver: "cursor", displayName: "Personal" },
+        work: {
+          id: "work",
+          driver: "grok",
+          displayName: "Work",
+          environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } },
+        },
+        personal: { id: "personal", driver: "grok", displayName: "Personal" },
       },
       agentSettings: { "cursor:personal": { structuredRuntime: "acp" } },
     });
-    render(
-      <CursorProviderSettings agentKind="cursor" statuses={[runtimeStatus]} wslDistros={[]} />,
-    );
+    render(<GrokProviderSettings agentKind="grok" statuses={[runtimeStatus]} wslDistros={[]} />);
 
     const rowText = screen.getAllByRole("button").map((button) => button.textContent);
-    expect(rowText).toContain("PersonalCursor SDK");
-    expect(rowText).toContain("WorkCursor SDK");
+    expect(rowText).toContain("PersonalCLI and ACP");
+    expect(rowText).toContain("WorkCLI, ACP and SDK");
   });
 
-  it("renames a profile and refreshes so every surface relabels", async () => {
+  it("renames a profile without changing its key and refreshes its unified status", async () => {
+    const environment = { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } };
     useSharedSettings.setState({
-      agentInstances: { work: { id: "work", driver: "cursor", displayName: "Work" } },
+      agentInstances: { work: { id: "work", driver: "grok", displayName: "Work", environment } },
     });
-    const profileStatus = { ...runtimeStatus, kind: "cursor:work", label: "Cursor Work" };
+    const profileStatus = { ...runtimeStatus, kind: "grok:work", label: "Grok Build Work" };
     render(
-      <CursorProviderSettings agentKind="cursor:work" statuses={[profileStatus]} wslDistros={[]} />,
+      <GrokProviderSettings agentKind="grok:work" statuses={[profileStatus]} wslDistros={[]} />,
     );
 
-    const nameField = screen.getByLabelText("Cursor profile name");
+    const nameField = screen.getByLabelText("Profile name");
     expect(nameField).toHaveValue("Work");
     fireEvent.change(nameField, { target: { value: " Day job " } });
     fireEvent.keyDown(nameField, { key: "Enter" });
 
-    await vi.waitFor(() =>
-      expect(toastMock.success).toHaveBeenCalledWith("Cursor profile renamed."),
-    );
+    await vi.waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("Profile renamed."));
     expect(setAgentInstanceMock).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "work", displayName: "Day job" }),
+      expect.objectContaining({ id: "work", displayName: "Day job", environment }),
     );
     expect(bridgeMock.refreshAgentStatuses).toHaveBeenCalledWith([], {
-      agentKinds: ["cursor:work"],
+      agentKinds: ["grok:work"],
     });
   });
 
@@ -1241,30 +1141,23 @@ describe("CursorProviderSettings", () => {
       agentInstances: {
         work: {
           id: "work",
-          driver: "cursor",
+          driver: "grok",
           displayName: "Work",
           environment: { CURSOR_API_KEY: { value: "lc-safe:encrypted", sensitive: true } },
         },
       },
     });
-    // The SDK variant is the one that authenticates with the key itself; ACP
-    // stays "authenticated" here precisely because it can fall back to the
-    // machine login, which must not make a bad profile key look fine.
     const unauthenticated: AgentStatus = {
       ...runtimeStatus,
-      kind: "cursor:work",
-      label: "Cursor Work",
+      kind: "grok:work",
+      label: "Grok Build Work",
       runtimeVariants: {
         ...runtimeStatus.runtimeVariants,
         sdk: { ...runtimeStatus.runtimeVariants!.sdk!, authState: "missing" },
       },
     };
     render(
-      <CursorProviderSettings
-        agentKind="cursor:work"
-        statuses={[unauthenticated]}
-        wslDistros={[]}
-      />,
+      <GrokProviderSettings agentKind="grok:work" statuses={[unauthenticated]} wslDistros={[]} />,
     );
 
     expect(screen.queryByText("Separate API key")).toBeNull();

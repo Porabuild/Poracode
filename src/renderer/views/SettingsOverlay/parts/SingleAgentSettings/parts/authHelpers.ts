@@ -25,7 +25,11 @@ export function hasInteractiveAuthMethods(status: AgentStatus): boolean {
   return (
     status.authMethods?.some(
       (method) => isAgentAuthMethod(method) || isTerminalAuthMethod(method),
-    ) ?? false
+    ) ||
+    installedRuntimeVariants(status).some(
+      (variant) =>
+        variant.authUsesProviderLogin && variantHasInteractiveAuthMethods(variant, status),
+    )
   );
 }
 
@@ -94,6 +98,7 @@ export function statusNeedsInteractiveLogin(status: AgentStatus): boolean {
 export function statusForRuntimeVariant(status: AgentStatus, runtimeId: string): AgentStatus {
   const variant = status.runtimeVariants?.[runtimeId];
   const {
+    version: _version,
     loginCommand: _loginCommand,
     loginCommandDisplay: _loginCommandDisplay,
     preferTerminalLogin: _preferTerminalLogin,

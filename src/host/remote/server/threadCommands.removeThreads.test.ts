@@ -13,6 +13,7 @@ import { assertRemoteThreadCommandExperimentSafe } from "../experimentOwnership"
 import type { RemoteServerContext } from "./context";
 import { removeHostWorktree } from "./hostWorktreeLifecycle";
 import { applyRemoteThreadCommand } from "./threadCommands";
+import { ThreadLiveReadState } from "./threadLiveReadState";
 
 vi.mock("../../db", () => ({
   dbAssertNoRunningCheckpointRevert: vi.fn<(threadIds: readonly string[]) => void>(),
@@ -73,11 +74,14 @@ function setup(initialThreads: Thread[]) {
   });
   const callSupervisor = vi.fn<(...args: unknown[]) => Promise<void>>(async () => undefined);
   const publishThreadsChanged = vi.fn<(threadIds: string[]) => void>();
+  const publishSupervisorEvent = vi.fn<RemoteServerContext["publishSupervisorEvent"]>();
   const ctx = {
     options: { callSupervisor },
+    threadLiveReadState: new ThreadLiveReadState(),
     publishThreadsChanged,
+    publishSupervisorEvent,
   } as unknown as RemoteServerContext;
-  return { ctx, threads, callSupervisor, publishThreadsChanged };
+  return { ctx, threads, callSupervisor, publishThreadsChanged, publishSupervisorEvent };
 }
 
 beforeEach(() => {
@@ -162,7 +166,7 @@ describe("remove-threads host command", () => {
   });
 
   it("preserves threads whose owned worktree failed to remove while publishing other deletions", async () => {
-    const { ctx, threads, publishThreadsChanged } = setup([
+    const { ctx, threads, publishThreadsChanged, publishSupervisorEvent } = setup([
       makeThread("wt-fail", {
         worktreePath: "/repo/.poracode/worktrees/fail",
         worktreeBranch: "feat/fail",
@@ -182,7 +186,15 @@ describe("remove-threads host command", () => {
     ).rejects.toThrow("branch not fully merged");
 
     expect(threads.map((thread) => thread.id)).toEqual(["wt-fail"]);
-    expect(publishThreadsChanged).toHaveBeenCalledWith(["plain"]);
+    expect(publishThreadsChanged.mock.calls).toEqual([
+      [["wt-fail", "plain"]],
+      [["wt-fail", "plain"]],
+    ]);
+    expect(publishSupervisorEvent).toHaveBeenCalledWith({
+      type: "remote-threads-changed",
+      threadIds: ["plain"],
+      deleted: true,
+    });
   });
 
   it("rejects anchor mismatches and duplicate ids before any effect", async () => {

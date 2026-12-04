@@ -18,7 +18,7 @@ import { inspectCdpWindowTargets } from "./poracode-cdp-target.mjs";
 import { resolveDebugConnection } from "./poracode-debug-session.mjs";
 import { mockLiveVoiceGate } from "./smoke-live-voice.mjs";
 import { runEverythingSearchScenario } from "./smoke-everything-search.mjs";
-import { runSettingsScenario } from "./smoke-settings.mjs";
+import { findActiveDialogCloseButton, runSettingsScenario } from "./smoke-settings.mjs";
 import { mockQuickComposerGate } from "./smoke-quick-composer.mjs";
 import { mockSideChatGate } from "./smoke-side-chat.mjs";
 import { mockDelegatedAgentRecoveryGate } from "./smoke-delegated-agent-recovery.mjs";
@@ -709,7 +709,7 @@ async function skillsSectionDeepDive(client) {
   const closed = await evaluate(
     client,
     `(() => {
-      const button = document.querySelector('[role="dialog"] button[aria-label="Close"]');
+      const button = (${findActiveDialogCloseButton})(document, "Import external agent skills");
       if (!(button instanceof HTMLElement)) return false;
       button.click();
       return true;

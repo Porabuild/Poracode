@@ -15,12 +15,14 @@ import {
   dbGetState,
   dbGetThread,
   dbGetThreads,
+  dbRetargetThread,
   dbSetState,
   dbUpsertProject,
   dbUpsertThread,
 } from "./projectsThreads";
 import { dbApplyThreadRuntimeEvents, dbGetThreadRuntimeItems } from "./runtimeItems";
 import { dbSyncAll, dbSyncChanges } from "./sync";
+import { callDatabaseRpc } from "./databaseRpc";
 import { dbGetProjectNotes, dbSetProjectNotes } from "./notes";
 import { dbGetPrWatch, dbGetPrWatches, dbUpsertPrWatch } from "./prWatches";
 
@@ -422,26 +424,50 @@ describe.skipIf(!sqliteAvailable)("dbSyncAll thread ownership", () => {
     },
   );
 
-  // Rows written before provider switching existed are already on disk with
-  // their original agent_kind. Both upsert paths omitted agent_kind from their
-  // conflict-set, which silently pinned such a row to its first provider.
-  it("moves an existing thread row to its new provider, keeping the transcript", async () => {
-    dbUpsertThread(remoteStartedThread(), 0);
-    persistLaunchUserMessage("thread-remote");
-    expect(dbGetThread("thread-remote")?.agentKind).toBe("claude");
+  it.each(["bulk", "delta", "single RPC"] as const)(
+    "keeps the authoritative owner and transcript after a stale %s replica write",
+    async (source) => {
+      const old: Thread = {
+        ...remoteStartedThread(),
+        agentKind: "cursor:work",
+        agentInstanceId: "old-instance",
+        config: { model: "old-model" },
+        sessionRef: { providerSessionId: "retired-cli", discoveredAt: project.createdAt },
+      };
+      dbUpsertThread(old, 0);
+      persistLaunchUserMessage(old.id);
+      expect(dbGetThread(old.id)?.config.runtimeVariant).toBe("retired");
+      const target = {
+        agentKind: "fixture:profile",
+        config: { model: "new-model" },
+        presentationMode: "gui" as const,
+      };
+      dbRetargetThread(old.id, (current) => {
+        const { sessionRef: _sessionRef, agentInstanceId: _agentInstanceId, ...metadata } = current;
+        return { ...metadata, ...target };
+      });
+      const stale = { ...old, title: "Replica rename", presentationMode: "terminal" as const };
+      if (source === "bulk") dbSyncAll([project], [stale], "{}");
+      else if (source === "delta") {
+        dbSyncChanges({
+          projects: [],
+          threads: [{ thread: stale, sortOrder: 0 }],
+          deletedProjectIds: [],
+          deletedThreadIds: [],
+          viewJson: "{}",
+        });
+      } else {
+        await callDatabaseRpc({ name: "dbUpsertThread", payload: stale });
+      }
 
-    const switched: Thread = {
-      ...remoteStartedThread(),
-      agentKind: "copilot",
-      config: { model: "gpt-5" },
-    };
-    dbSyncAll([project], [switched], JSON.stringify({ kind: "home" }));
-
-    expect(dbGetThread("thread-remote")?.agentKind).toBe("copilot");
-    expect((await dbGetThreadRuntimeItems("thread-remote")).map((item) => item.type)).toEqual([
-      "user_message",
-    ]);
-  });
+      expect(dbGetThread(old.id)).toMatchObject({ ...target, title: stale.title });
+      expect(dbGetThread(old.id)?.agentInstanceId).toBeUndefined();
+      expect(dbGetThread(old.id)?.sessionRef).toBeUndefined();
+      expect((await dbGetThreadRuntimeItems(old.id)).map((item) => item.type)).toEqual([
+        "user_message",
+      ]);
+    },
+  );
 
   it("moves an existing thread row to its new provider through dbUpsertThread", async () => {
     dbUpsertThread(remoteStartedThread(), 0);

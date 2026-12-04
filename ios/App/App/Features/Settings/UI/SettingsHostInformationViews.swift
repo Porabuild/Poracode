@@ -230,7 +230,7 @@ struct SettingsUsageProviderSection: View {
     } label: {
       HStack(alignment: .firstTextBaseline) {
         HStack(spacing: 8) {
-          HomeProviderIcon(kind: snapshot.providerId)
+          HomeProviderIcon(kind: SettingsUsagePresentation.providerGroupID(snapshot.providerId))
             .frame(width: 16, height: 16)
             .foregroundStyle(.secondary)
             .opacity(0.78)

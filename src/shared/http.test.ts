@@ -20,11 +20,20 @@ describe("readBoundedResponseBody", () => {
   });
 
   it("rejects declared response bodies above the limit", async () => {
-    const response = new Response("small", {
-      headers: { "content-length": "5" },
-    });
+    let cancelled = false;
+    const response = new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      {
+        headers: { "content-length": "5" },
+      },
+    );
 
     await expect(readBoundedResponseBody(response, 4)).rejects.toThrow("response body too large");
+    expect(cancelled).toBe(true);
   });
 
   it("cancels streamed response bodies once the limit is exceeded", async () => {

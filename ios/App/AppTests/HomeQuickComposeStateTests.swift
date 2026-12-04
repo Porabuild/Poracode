@@ -243,6 +243,55 @@ final class HomeQuickComposeStateTests: XCTestCase {
     return (session, draft, editor)
   }
 
+  func testNewThreadSelectsAllGrokRuntimesWithOneProfile() async throws {
+    let (session, draft, editor) = try await configuredEditor()
+    func runtime(_ label: String) -> JSONValue {
+      .object(["runtimeLabel": .string(label),
+        "models": .array([.object(["id": .string("shared"), "label": .string(label + " model")])])])
+    }
+    func variant(_ label: String, auth: String = "authenticated") -> JSONValue {
+      .object(["presentationMode": .string("gui"), "installed": .bool(true),
+        "authState": .string(auth), "capabilities": runtime(label)])
+    }
+    let status: [String: JSONValue] = [
+      "kind": .string("grok:work"), "label": .string("Grok Build Work"),
+      "installed": .bool(true), "authState": .string("authenticated"),
+      "capabilities": .object([
+        "presentationModes": .array([.string("terminal"), .string("gui")]),
+        "presentationCapabilities": .object(["terminal": runtime("CLI"), "gui": runtime("ACP")]),
+      ]),
+      "runtimeVariants": .object(["acp": variant("ACP"), "sdk": variant("SDK")]),
+    ]
+    let agent = try AgentStatusRecord(wire: .object(status))
+    session.state.replay.agentStatuses.upsert(agent)
+    let choices = HomeComposerCatalog.runtimes(for: agent)
+    XCTAssertEqual(choices.map(\.label), ["CLI", "ACP", "SDK"])
+    let rows = try choices.map { try XCTUnwrap(editor.modelOptions(for: agent, runtime: $0).first) }
+    XCTAssertEqual(Set(rows.map(\.id)).count, 3)
+    draft.prompt = "Local draft"
+    for (row, runtime) in zip(rows, choices) {
+      editor.selectModel(row, persist: false)
+      XCTAssertEqual(draft.selectedAgentKind, "grok:work")
+      XCTAssertEqual(draft.presentationMode, runtime.presentationMode)
+      let config = try XCTUnwrap(editor.effectiveConfiguration)
+      let data = try JSONEncoder().encode(config)
+      XCTAssertEqual(try JSONDecoder().decode(ThreadLaunchConfiguration.self, from: data).runtimeVariant, runtime.variant)
+      XCTAssertEqual(config.model, "shared")
+      XCTAssertEqual(draft.prompt, "Local draft")
+    }
+    for source in choices {
+      let target = try XCTUnwrap(ThreadProviderHandoffPresentation.initialTarget(
+        agents: [agent], sourceAgentKind: agent.kind, sourceMode: source.presentationMode,
+        sourceRuntime: source.variant ?? "cli"))
+      XCTAssertEqual(target.agentKind, agent.kind)
+      XCTAssertNotEqual(target.runtimeVariant ?? "cli", source.variant ?? "cli")
+    }
+    var personal = status
+    personal["kind"] = .string("grok:personal")
+    personal["runtimeVariants"] = .object(["acp": variant("ACP"), "sdk": variant("SDK", auth: "missing")])
+    XCTAssertEqual(HomeComposerCatalog.runtimes(for: try .init(wire: .object(personal))).map(\.label), ["CLI", "ACP"])
+  }
+
   func testSharedControlsEditTheConfigurationThatWillBeLaunched() async throws {
     let (_, draft, editor) = try await configuredEditor()
     var configuration = editor.composerControlsBinding.wrappedValue

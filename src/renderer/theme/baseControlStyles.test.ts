@@ -303,9 +303,12 @@ describe("base control styles", () => {
     expect(styles).toMatch(/\[data-entering="true"\] \{\s*animation: heroui-overlay-fade-in 120ms/);
     expect(styles).toMatch(/\[data-exiting="true"\] \{\s*animation: heroui-overlay-fade-out 80ms/);
     // Overlay triggers stay unscaled while pressed/open so the anchor rect
-    // React Aria positions against cannot alternate between two sizes.
+    // React Aria positions against cannot alternate between two sizes. The
+    // will-change hint rides along with HeroUI's pressed scale; left in place
+    // it promotes a layer that rerasterizes the trigger's icons onto a
+    // different pixel grid while the popup is open.
     expect(styles).toMatch(
-      /:is\(\.button, \.dropdown__trigger, \.menu-item\)\[aria-haspopup\]:is\(\s*:active,\s*\[data-pressed="true"\],\s*\[aria-expanded="true"\]\s*\),\s*\.popover__trigger \.button:is\(:active, \[data-pressed="true"\]\) \{\s*transform: none;/,
+      /:is\(\.button, \.dropdown__trigger, \.menu-item\)\[aria-haspopup\]:is\(\s*:active,\s*\[data-pressed="true"\],\s*\[aria-expanded="true"\]\s*\),\s*\.popover__trigger \.button:is\(:active, \[data-pressed="true"\]\) \{\s*transform: none;\s*will-change: auto;/,
     );
   });
 
@@ -321,13 +324,37 @@ describe("base control styles", () => {
 
   it("uses shared translucent chrome for bottom-sheet headers", () => {
     const header = ruleFor(".m-sheet-head");
-    expect(header).toContain("var(--sidebar-background, var(--background)) 78%");
+    expect(header).toContain(
+      "var(--m-sheet-surface, var(--sidebar-background, var(--background))) 78%",
+    );
     expect(header).toContain("backdrop-filter: blur(16px) saturate(130%)");
     expect(ruleFor(".m-sheet-scroll")).toContain("overflow-y: auto");
     expect(ruleFor(".m-sheet-scroll > .m-sheet-head")).toContain("position: sticky");
     expect(ruleFor(".m-sheet-scroll > .m-sheet-list")).toContain("overflow-y: visible");
     expect(ruleFor(".m-sheet-grabber")).toContain(
-      "var(--sidebar-background, var(--background)) 78%",
+      "var(--m-sheet-surface, var(--sidebar-background, var(--background))) 78%",
+    );
+  });
+
+  it("keeps dark sidebar selection, glass override, and compact press tokens scoped", () => {
+    const dark = ruleFor('[data-theme="dark"]');
+    expect(dark).toContain(
+      "--sidebar-row-hover: color-mix(in oklab, var(--foreground) 3.5%, transparent);",
+    );
+    expect(dark).toContain("--sidebar-row-active: var(--content-surface-fill);");
+    expect(styles).toMatch(
+      /html\[data-sidebar-glass="on"\]\[data-theme="dark"\]\s*\.poracode-sidebar-aside:not\(\.poracode-sidebar-aside--overlay\)\s*\{/,
+    );
+    const glass = ruleFor(".poracode-sidebar-aside:not(.poracode-sidebar-aside--overlay)");
+    expect(glass).toMatch(
+      /--row-active:\s*var\(\s*--sidebar-row-active-override,\s*color-mix\(in oklab, var\(--foreground\) 7\.5%, transparent\)\s*\);/,
+    );
+    expect(glass).toMatch(
+      /--sidebar-thread-press:\s*var\(\s*--sidebar-row-active-override,\s*color-mix\(in oklab, var\(--foreground\) 12%, transparent\)\s*\);/,
+    );
+    const compactActive = ruleFor("html[data-compact-layout] .poracode-sidebar-thread-row:active");
+    expect(compactActive).toContain(
+      "background: var(--sidebar-thread-press, var(--row-active, var(--row-hover)));",
     );
   });
 
@@ -344,5 +371,22 @@ describe("base control styles", () => {
     expect(ruleFor(".m-sheet-backdrop[data-entered] .m-sheet")).toContain(
       "animation: poracode-sheet-in",
     );
+  });
+
+  it("styles mobile drawer separators, split active rows, and search capsule cleanly", () => {
+    const separatorRule = styles.match(
+      /\.m-sheet-list \[role="separator"\],\s*\.m-sheet-list hr\s*\{([^}]*)\}/,
+    )?.[1];
+    expect(separatorRule).toContain("flex: none");
+    expect(separatorRule).toContain("background: transparent");
+    expect(styles).toContain('.m-sheet-action--split:has(> [aria-pressed="true"])');
+    expect(ruleFor(".m-sheet-head:has(> button)")).toContain("padding-right: 0.75rem");
+    expect(ruleFor(".m-sheet-section")).toContain("color: var(--muted)");
+    expect(ruleFor(".m-sheet .poracode-model-menu-search")).toContain(
+      "min-height: var(--m-tap-min, 44px)",
+    );
+    expect(
+      ruleFor(":is(html[data-compact-layout], .m-sheet) .poracode-model-menu-header"),
+    ).toContain("color: var(--muted)");
   });
 });

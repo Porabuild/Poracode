@@ -521,16 +521,26 @@ export const SHARED_MESSAGE_DESCRIPTORS: Record<MessageKey, MessageDescriptor> =
   "codex.modelRerouted": msg({
     message: "Model rerouted from {fromModel} to {toModel}.",
   }),
+  "grok.runtimeUnavailable": msg({
+    message: "The selected Grok Build runtime is unavailable.",
+  }),
+  "cursor.retiredSession": msg({
+    message:
+      "This conversation uses the retired Cursor CLI or ACP runtime and cannot be resumed. Its history is still available.",
+  }),
+  "cursor.terminalUnavailable": msg({
+    message: "Grok Build SDK only supports Chat. Use Grok Build CLI for new terminal threads.",
+  }),
   "cursor.summarizeUnavailableDuringTurn": msg({
     message:
-      "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes.",
+      "Grok Build SDK can't summarize the conversation while a turn is running. Send /summarize again once it finishes.",
   }),
   "cursor.compactFailed": msg({
-    message: "Cursor couldn't summarize the conversation, so it was left unchanged.",
+    message: "Grok Build SDK couldn't summarize the conversation, so it was left unchanged.",
   }),
   "cursor.compactFallback": msg({
     message:
-      "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead.",
+      "Grok Build SDK couldn't write a summary, so it saved a trimmed copy of the conversation instead.",
   }),
   "acp.authenticationUnverified": msg({
     message:

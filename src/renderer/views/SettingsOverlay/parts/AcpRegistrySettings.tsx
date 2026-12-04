@@ -73,6 +73,7 @@ import {
   KNOWN_NATIVE_FAMILY_ACP_AGENT_IDS,
   NATIVE_AGENT_REGISTRY_ENTRIES,
   REGISTRY_AGENT_FAMILY_KIND,
+  RETIRED_NATIVE_FAMILY_ACP_AGENT_IDS,
   type NativeAgentRegistryEntry,
 } from "./agentRegistryNative";
 import {
@@ -394,6 +395,8 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
   // back to the npm "latest" label (installed agents show their detected
   // version), so they are the only kinds worth a registry version probe.
   const statusesLoaded = machinePools.windows.length > 0 || machinePools.wsl.length > 0;
+  const selectedEnv = selectedMachine.ref.env;
+  const wslDistro = selectedEnv.kind === "wsl" ? selectedEnv.distro : undefined;
   // Joined into a stable primitive so it can key the effect below without a
   // useMemo (React Compiler) and without re-running every render on a fresh
   // array identity.
@@ -409,17 +412,16 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
   // blocking the rest. Results are cached supervisor-side.
   useEffect(() => {
     if (isLoading || !statusesLoaded || !isMachineOnline) return;
-    let cancelled = false;
     const host = agentHost;
     const requested = requestedLatestVersionsRef.current;
     for (const id of notInstalledNativeKey ? notInstalledNativeKey.split(",") : []) {
-      const scopedKey = hostScopedKey(host.key, id);
+      const scopedKey = hostScopedKey(host.key, JSON.stringify([id, wslDistro]));
       if (requested.has(scopedKey)) continue;
       requested.add(scopedKey);
       host
-        .getLatestAgentVersion({ agentKind: id })
+        .getLatestAgentVersion({ agentKind: id, ...(wslDistro ? { wslDistro } : {}) })
         .then((result) => {
-          if (cancelled || !result.version) return;
+          if (!result.version) return;
           const version = result.version;
           setNativeLatestVersions((prev) => ({ ...prev, [scopedKey]: version }));
         })
@@ -431,10 +433,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
           );
         });
     }
-    return () => {
-      cancelled = true;
-    };
-  }, [agentHost, isLoading, isMachineOnline, statusesLoaded, notInstalledNativeKey]);
+  }, [agentHost, isLoading, isMachineOnline, statusesLoaded, notInstalledNativeKey, wslDistro]);
 
   const normalizedQuery = query.trim().toLowerCase();
   const machineProject = findProjectForMachine(
@@ -455,6 +454,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
   const availableAgents: AcpRegistryAgent[] = [];
 
   for (const agent of agents) {
+    if (RETIRED_NATIVE_FAMILY_ACP_AGENT_IDS.has(agent.id)) continue;
     if (normalizedQuery && !registrySearchText(agent).includes(normalizedQuery)) continue;
     const scopedRegistryStatus = findDetectedStatus(acpGenericKind(agent.id));
     const installedRecord = installedRecordForMachine(
@@ -963,6 +963,9 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
       clearMachineError(targetMachine.id);
       markPendingAgent(actionKey, true);
       const clearPending = () => markPendingAgent(actionKey, false);
+      const updateFailure = update.failureToast
+        ? t(update.failureToast)
+        : t`Unable to update ${agentLabel}.`;
       const finishUpdate = () => {
         void (async () => {
           let updateError: Error | undefined;
@@ -974,9 +977,11 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
               });
               targetHost.recordRegistryInstalls(result.installed);
             }
-          } catch (updateFailure) {
+          } catch (registryUpdateError) {
             updateError =
-              updateFailure instanceof Error ? updateFailure : new Error(String(updateFailure));
+              registryUpdateError instanceof Error
+                ? registryUpdateError
+                : new Error(String(registryUpdateError));
           }
           let response: Pick<AgentStatusesResponse, "windows" | "wsl"> | undefined;
           try {
@@ -1007,7 +1012,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
             throw new Error(t`Unable to refresh ${agentLabel} status.`);
           }
           if (expectedVersion && (!nextVersion || isNewerVersion(expectedVersion, nextVersion))) {
-            throw new Error(t`Unable to update ${agentLabel}.`);
+            throw new Error(updateFailure);
           }
           if (nextVersion && nextVersion !== previousVersion) {
             toast.success(t(update.updatedToast(nextVersion)));
@@ -1031,7 +1036,7 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
         ...(action.project ? { project: action.project } : {}),
         onCommandComplete: (exitCode) => {
           if (exitCode !== 0) {
-            setMachineError(t`Unable to update ${agentLabel}.`, targetMachine.id);
+            setMachineError(updateFailure, targetMachine.id);
             clearPending();
             return;
           }
@@ -1176,7 +1181,11 @@ export function AcpRegistrySettings(props: { onOpenAgentSettings?: (kind: string
               ) : (
                 <NativeAgentVersionLabel
                   installedVersion={status?.version}
-                  latestNpmVersion={nativeLatestVersions[hostScopedKey(agentHost.key, agent.id)]}
+                  latestNpmVersion={
+                    nativeLatestVersions[
+                      hostScopedKey(agentHost.key, JSON.stringify([agent.id, wslDistro]))
+                    ]
+                  }
                 />
               )}
               <button

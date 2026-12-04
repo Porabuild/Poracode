@@ -1,13 +1,22 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useAppStore } from "@/renderer/state/appStore";
 import { runtimeHistoryBoundary } from "@/renderer/state/runtimeHistoryBoundary";
 import {
   createUnderfilledHistoryTrigger,
+  HISTORY_START_EDGE_PX,
   type HistoryGroupBoundary,
   type HistoryStartReached,
 } from "./underfilledHistory";
 
 export const HISTORY_START_REACHED_THRESHOLD = 0.75;
+const TOUCH_PULL_THRESHOLD_PX = 12;
 
 /** Hidden child pages must advance the reader even before a visible parent arrives. */
 export function useUnderfilledHistory({
@@ -15,6 +24,7 @@ export function useUnderfilledHistory({
   oldestVisibleEntryId,
   oldestVisibleGroup,
   scrollElementRef,
+  touchScrollElement,
   onStartReached,
   onContentHeightChange,
 }: {
@@ -22,6 +32,7 @@ export function useUnderfilledHistory({
   oldestVisibleEntryId: string | undefined;
   oldestVisibleGroup?: HistoryGroupBoundary;
   scrollElementRef: RefObject<HTMLDivElement | null>;
+  touchScrollElement?: HTMLDivElement | null;
   onStartReached: HistoryStartReached | undefined;
   onContentHeightChange: (() => void) | undefined;
 }) {
@@ -136,13 +147,18 @@ export function useUnderfilledHistory({
         ))
     )
       return;
+    retryAtStart();
+  }
+
+  function retryAtStart() {
+    if (!onStartReached) return;
     const scroller = scrollElementRef.current;
     if (
       hydrationStatus === "pending" &&
       scroller &&
       scroller.clientHeight > 0 &&
       scroller.scrollHeight > scroller.clientHeight &&
-      scroller.scrollTop <= 1
+      scroller.scrollTop <= HISTORY_START_EDGE_PX
     ) {
       pendingStartReachedRef.current = threadId;
       return;
@@ -152,12 +168,12 @@ export function useUnderfilledHistory({
       scroller &&
       scroller.clientHeight > 0 &&
       scroller.scrollHeight > scroller.clientHeight &&
-      scroller.scrollTop <= 1
+      scroller.scrollTop <= HISTORY_START_EDGE_PX
     ) {
       // At the top another upward gesture produces no scroll event, so a failed
       // virtualizer edge request would otherwise stay latched. The pager shares
       // its pending request across repeated gestures.
-      void onStartReached?.();
+      void onStartReached();
       return;
     }
     trigger.retry({
@@ -168,6 +184,35 @@ export function useUnderfilledHistory({
       onStartReached,
     });
   }
+  const retryFromTouch = useEffectEvent(retryAtStart);
+  useEffect(() => {
+    if (!touchScrollElement) return;
+    let pullStart: Touch | undefined;
+    const onTouchStart = (event: TouchEvent) => {
+      pullStart =
+        event.touches.length === 1 && touchScrollElement.scrollTop <= HISTORY_START_EDGE_PX
+          ? event.touches[0]
+          : undefined;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      if (!pullStart || !touch || event.touches.length !== 1 || event.defaultPrevented) return;
+      const dx = Math.abs(touch.clientX - pullStart.clientX);
+      const dy = touch.clientY - pullStart.clientY;
+      if (Math.max(dx, Math.abs(dy)) < TOUCH_PULL_THRESHOLD_PX) return;
+      pullStart = undefined;
+      if (dy > dx) retryFromTouch();
+    };
+    // WebKit may stay at zero across an entire pull, so the virtualizer's
+    // edge callback cannot rearm itself after an unsuccessful read.
+    touchScrollElement.addEventListener("touchstart", onTouchStart, { passive: true });
+    touchScrollElement.addEventListener("touchmove", onTouchMove, { passive: true });
+    return () => {
+      touchScrollElement.removeEventListener("touchstart", onTouchStart);
+      touchScrollElement.removeEventListener("touchmove", onTouchMove);
+    };
+  }, [touchScrollElement]);
+
   function handleStartReached() {
     if (hydrationStatus === "pending") pendingStartReachedRef.current = threadId;
     else {

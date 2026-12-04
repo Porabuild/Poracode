@@ -6,6 +6,10 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { TerminalLinkProvider } from "./TerminalLinkProvider";
+import {
+  createTerminalFileLinkSource,
+  type TerminalProjectFileScope,
+} from "./terminalProjectFileLinks";
 import { resolveTerminalColor } from "./terminalColors";
 import { TerminalReplayGate } from "./terminalReplayGate";
 import { TerminalWriteQueue } from "./terminalWriteQueue";
@@ -38,6 +42,7 @@ import type {
   RemoteTerminalWatchResultError,
   RemoteTerminalWatchResultReady,
 } from "@/shared/remote/protocol";
+import { segmentTerminalTranscript } from "@/shared/terminalTranscriptSegments";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadOutputStore } from "@/renderer/state/threadOutputStore";
 import { retainRendererEventInterest } from "@/renderer/state/rendererEventInterests";
@@ -92,11 +97,18 @@ const MAX_HYDRATION_OVERFLOW_RESYNCS = 3;
 // (`oklch(...)`, `color-mix(...)`) that xterm's renderer cannot parse, so each is
 // normalized to an xterm-safe `#hex`/`rgba()` string; we fall back to fixed
 // light/dark values when a property is unset or unparseable.
-function getTerminalTheme(appearance: "light" | "dark", backgroundVar = "--content-background") {
+function getTerminalTheme(
+  appearance: "light" | "dark",
+  backgroundVar = "--content-background",
+  element?: Element | null,
+) {
   const rootStyles =
     typeof window !== "undefined" ? window.getComputedStyle(document.documentElement) : null;
+  const source = element?.isConnected ? window.getComputedStyle(element) : rootStyles;
   const readVar = (name: string) =>
-    resolveTerminalColor(rootStyles?.getPropertyValue(name).trim() ?? "");
+    resolveTerminalColor(
+      source?.getPropertyValue(name).trim() || rootStyles?.getPropertyValue(name).trim() || "",
+    );
 
   const fallback =
     appearance === "dark"
@@ -137,6 +149,13 @@ export const XTermSurface = forwardRef<
     fixedTerminalSize?: TerminalSize;
     /** Whether a visual fit should resize the backing PTY. */
     resizeTerminalOnFit?: boolean;
+    /**
+     * Immutable project/worktree scope for PTYs that are not Thread rows
+     * (DevTerminal tab shells). Captured at mount and resolved by this id at
+     * activation — never the currently selected project. Plain/global terminals
+     * omit it and keep URL-only behavior.
+     */
+    projectFileScope?: TerminalProjectFileScope;
     /** Translate touch drags into xterm wheel events for mobile/PWA terminals. */
     touchScrollEnabled?: boolean;
     /** Keep touch gestures from focusing xterm's hidden textarea. */
@@ -188,6 +207,7 @@ export const XTermSurface = forwardRef<
     visible = true,
     fixedTerminalSize,
     resizeTerminalOnFit = true,
+    projectFileScope,
     touchScrollEnabled = false,
     suppressTouchKeyboard = false,
     themeBackgroundVar = "--content-background",
@@ -384,6 +404,9 @@ export const XTermSurface = forwardRef<
     // (possibly stale / byte-sliced) replayed scrollback.
     const forceAgentRepaint = () => {
       if (!isActive || !visibleRef.current || !resizeTerminalOnFit || fixedTerminalSize) return;
+      // Recorded replay widths are temporary; hydration completion repaints
+      // once the viewport width is restored.
+      if (replayGate.replayingAtRecordedColumns) return;
       const { cols, rows } = backingTerminalSize();
       if (cols < 20 || rows < 5) return;
       // Pin our throttle bookkeeping to the REAL size so the next doFit doesn't
@@ -602,7 +625,7 @@ export const XTermSurface = forwardRef<
         rescaleOverlappingGlyphs: true,
         macOptionIsMeta: true,
         wordSeparator: " ()[]{}'\",;:",
-        theme: getTerminalTheme(appearance, themeBackgroundVar),
+        theme: getTerminalTheme(appearance, themeBackgroundVar, mountRef.current),
         vtExtensions: {
           kittyKeyboard: true,
           win32InputMode: true,
@@ -632,6 +655,16 @@ export const XTermSurface = forwardRef<
     const flushPtyResize = () => {
       ptyResizeTimer = 0;
       if (!isActive) return;
+      // A geometry replay resizes the terminal to recorded widths; those are
+      // not the viewport's, so they must never reach the backing PTY.
+      // Invalidate the last fit and requeue so the real size is sent after
+      // the replay restores the viewport width.
+      if (replayGate.replayingAtRecordedColumns) {
+        lastFitWidth = -1;
+        lastFitHeight = -1;
+        scheduleResize();
+        return;
+      }
       const { cols, rows } = backingTerminalSize();
       if (cols === lastCols && rows === lastRows) return;
       if (cols < 20 || rows < 5) return;
@@ -650,6 +683,15 @@ export const XTermSurface = forwardRef<
       if (!isActive || !mount) return;
       // The parking host has no authoritative terminal dimensions.
       if (!visibleRef.current) return;
+
+      // A geometry replay temporarily resizes the terminal to recorded PTY
+      // widths; fitting now would overwrite them and pin bogus dimensions.
+      // Requeue the coalesced fit so the real viewport is applied after the
+      // replay restores the width.
+      if (replayGate.replayingAtRecordedColumns) {
+        scheduleResize();
+        return;
+      }
 
       const width = mount.clientWidth;
       const height = mount.clientHeight;
@@ -772,9 +814,17 @@ export const XTermSurface = forwardRef<
       terminal.open(screen);
     }
     const linkDisposable = terminal.registerLinkProvider(
-      new TerminalLinkProvider(terminal, (_event, uri) => {
-        openLink(uri);
-      }),
+      new TerminalLinkProvider(
+        terminal,
+        (_event, uri) => {
+          openLink(uri);
+        },
+        // Resolve file:line refs from the PTY's own project/worktree. Thread
+        // terminals use their row; DevTerminal tab shells use the immutable
+        // explicit scope captured at mount. Plain/global terminals keep
+        // URL-only behavior.
+        createTerminalFileLinkSource(terminalId, projectFileScope),
+      ),
     );
     const focusTerminalOnPointerDown = (event: PointerEvent) => {
       if (suppressTouchKeyboard && event.pointerType === "touch") {
@@ -1103,10 +1153,23 @@ export const XTermSurface = forwardRef<
       writeQueue.clear();
       // A feed baseline replaces the display. Its historical queries must not
       // produce replies to the current PTY while reconciled live bytes wait.
-      replayGate.begin(snapshot.data, {
-        before: resetTerminal,
-        complete: () => finishHydration(token, snapshot.data.length > 0),
-      });
+      const complete = () => finishHydration(token, snapshot.data.length > 0);
+      // A snapshot carrying recorded PTY widths replays each width-homogeneous
+      // span at its own columns; unknown spans fall back to the viewport width
+      // inside the gate. Fieldless snapshots keep the legacy single write.
+      const segments = segmentTerminalTranscript(
+        snapshot.data,
+        snapshot.fromCursor,
+        snapshot.columnChanges,
+      ).map((segment) => ({
+        data: segment.data,
+        ...(segment.columns === null ? {} : { columns: segment.columns }),
+      }));
+      if (segments.some((segment) => segment.columns !== undefined)) {
+        replayGate.beginSegments(segments, { before: resetTerminal, complete });
+      } else {
+        replayGate.begin(snapshot.data, { before: resetTerminal, complete });
+      }
     };
 
     const handleWatchError = (error: RemoteTerminalWatchResultError) => {
@@ -1309,11 +1372,11 @@ export const XTermSurface = forwardRef<
     const frame = requestAnimationFrame(() => {
       const terminal = terminalRef.current;
       if (terminal) {
-        terminal.options.theme = getTerminalTheme(appearance, themeBackgroundVar);
+        terminal.options.theme = getTerminalTheme(appearance, themeBackgroundVar, mountRef.current);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [appearance, themePreset, activeCustomTheme, themeBackgroundVar]);
+  }, [appearance, themePreset, activeCustomTheme, themeBackgroundVar, visible]);
 
   const contextMenuItems: ContextMenuItem[] = [
     { id: "copy", label: t`Copy`, isDisabled: !hasSelection },
@@ -1394,6 +1457,7 @@ export const XTermSurface = forwardRef<
         <div className="poracode-terminal-viewport relative min-h-0 flex-1">
           <div
             ref={mountRef}
+            data-terminal-id={terminalId}
             className={`poracode-terminal-pane h-full ${
               fixedTerminalSize ? "min-w-max overflow-visible" : "min-w-0 overflow-hidden"
             }`}

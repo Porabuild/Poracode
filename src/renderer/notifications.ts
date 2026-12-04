@@ -225,6 +225,12 @@ export function showUserNotification(notification: UserNotification): void {
   const settings = useSharedSettings.getState();
   if (!settings.notificationsEnabled) return;
   if (settings.notificationStatuses?.[notification.category] === false) return;
+  if (!settings.notifyL2Cli) {
+    const thread = useAppStore
+      .getState()
+      .threads.find((candidate) => candidate.id === notification.threadId);
+    if (thread?.threadStatusSource === "terminal_parse") return;
+  }
 
   if (!document.hasFocus()) {
     showNativeNotification(

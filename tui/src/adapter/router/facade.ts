@@ -1,3 +1,6 @@
+import { threadCrewBinding } from "@/shared/crew";
+import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
+import { parseTuiModel, tuiGuiChoices, tuiGuiStatus, tuiModelKey } from "./modelRuntime";
 import type { Thread } from "@/shared/contracts";
 import type { RemoteProject } from "@/shared/remote";
 import { gitBranchListResultSchema, gitStatusResultSchema } from "@/shared/contracts/gitResults";
@@ -8,7 +11,7 @@ import { stripAnsiPreservingLayout } from "@/shared/ansi";
 import { assistantDisplayText } from "@/shared/assistantMessageText";
 import { historyMessagePage } from "../history";
 import { parseSubSessionId, sessionId, threadId } from "../ids";
-import { guiModelReasoning, record, supportsGui } from "./helpers";
+import { guiModelReasoning, guiModels, record, supportsGui } from "./helpers";
 import type { RouterContext } from "./context";
 
 /** Plugin-facing API surface returned to the TUI plugin entry point. */
@@ -33,10 +36,17 @@ export function createFacade(ctx: RouterContext) {
     listThreads,
     cachedThreadById,
   } = ctx;
-  let draftApproval: { providerID: string; policy: string } | undefined;
+  let draftApproval:
+    | { providerID: string; runtimeVariant: string | undefined; policy: string }
+    | undefined;
   let draftWorktree: { projectId: string; startPoint: string } | undefined;
-  const optionsFor = async (providerID: string | undefined, model?: string) => {
-    const status = (await agentStatuses()).find((value) => value.kind === providerID);
+  const optionsFor = async (
+    providerID: string | undefined,
+    model?: string,
+    runtimeVariant?: string,
+  ) => {
+    const source = (await agentStatuses()).find((value) => value.kind === providerID);
+    const status = source && tuiGuiStatus(source, runtimeVariant);
     const caps = status?.capabilities.presentationCapabilities?.gui ?? status?.capabilities;
     const fastModels = caps?.fastModels ?? status?.capabilities.fastModels ?? [];
     const thinkingModels = caps?.thinkingModels ?? status?.capabilities.thinkingModels ?? [];
@@ -78,6 +88,8 @@ export function createFacade(ctx: RouterContext) {
     return optionsFor(
       current?.providerID ?? remote?.agentKind ?? ctx.activeProviderID,
       current?.model ?? remote?.config.model,
+      current?.runtimeVariant ??
+        (remote ? normalizeProviderRuntimeSelection(remote).config.runtimeVariant : undefined),
     );
   };
 
@@ -145,6 +157,7 @@ export function createFacade(ctx: RouterContext) {
         projectId: remote.projectId,
         providerID: remote.agentKind,
         model: remote.config.model,
+        runtimeVariant: normalizeProviderRuntimeSelection(remote).config.runtimeVariant,
         remoteStarted: true,
       };
       sessions.set(session, current);
@@ -162,6 +175,7 @@ export function createFacade(ctx: RouterContext) {
     await persistLastModel({
       ...(updated.providerID ? { provider: updated.providerID } : {}),
       ...(updated.model ? { model: updated.model } : {}),
+      runtimeVariant: updated.runtimeVariant,
       ...(updated.effort ? { effort: updated.effort } : {}),
       ...(updated.fast !== undefined ? { fast: updated.fast } : {}),
       ...(updated.thinking !== undefined ? { thinking: updated.thinking } : {}),
@@ -289,15 +303,16 @@ export function createFacade(ctx: RouterContext) {
   const offeredProviders = async () =>
     (await agentStatuses())
       .filter(supportsGui)
-      .filter(
-        (status) => (status.presentationAuthStates?.gui ?? status.authState) === "authenticated",
-      )
-      .map((status) => {
-        const caps = status.capabilities.presentationCapabilities?.gui ?? status.capabilities;
+      .filter(hasGuiAuthentication)
+      .flatMap(tuiGuiChoices)
+      .map(({ status, runtimeVariant }) => {
+        const model = guiModels(status)[0]?.id;
         return {
           id: status.kind,
-          label: status.label,
-          model: caps.models?.[0]?.id ?? status.capabilities.models?.[0]?.id,
+          label: runtimeVariant
+            ? `${status.label} · ${runtimeVariant.toUpperCase()}`
+            : status.label,
+          model: model ? tuiModelKey(model, runtimeVariant) : undefined,
         };
       });
 
@@ -379,11 +394,13 @@ export function createFacade(ctx: RouterContext) {
         | undefined,
     );
     const childId = crypto.randomUUID();
+    const selection = normalizeProviderRuntimeSelection(remoteThread);
+    const crew = threadCrewBinding(selection.config);
     await input.client.startNewThread({
       threadId: childId,
       projectId: currentProject.id,
-      agentKind: remoteThread.agentKind,
-      config: remoteThread.config,
+      agentKind: selection.agentKind,
+      config: crew ? { ...selection.config, crew } : selection.config,
       prompt: launched.prompt,
       segments: launched.segments,
       presentationMode: "gui",
@@ -499,25 +516,38 @@ export function createFacade(ctx: RouterContext) {
       return draftWorktree?.projectId === projectId ? draftWorktree.startPoint : undefined;
     },
     async modelReasoning(providerID: string, modelID: string) {
-      const status = (await agentStatuses()).find((value) => value.kind === providerID);
-      return status && guiModelReasoning(status, modelID);
+      const picked = parseTuiModel(providerID, modelID);
+      const source = (await agentStatuses()).find((value) => value.kind === picked.providerID);
+      const status = source && tuiGuiStatus(source, picked.runtimeVariant);
+      return status && guiModelReasoning(status, picked.model);
     },
-    async draftApprovalState(providerID: string) {
-      const offered = await optionsFor(providerID);
+    async draftApprovalState(providerID: string, modelID?: string) {
+      const picked = parseTuiModel(providerID, modelID ?? "");
+      const offered = await optionsFor(picked.providerID, picked.model, picked.runtimeVariant);
       return approvalState(
         offered,
-        draftApproval?.providerID === providerID ? draftApproval.policy : undefined,
+        draftApproval?.providerID === picked.providerID &&
+          draftApproval.runtimeVariant === picked.runtimeVariant
+          ? draftApproval.policy
+          : undefined,
       );
     },
-    async setDraftApproval(providerID: string, policy: string) {
-      const offered = await optionsFor(providerID);
+    async setDraftApproval(providerID: string, policy: string, modelID?: string) {
+      const picked = parseTuiModel(providerID, modelID ?? "");
+      const offered = await optionsFor(picked.providerID, picked.model, picked.runtimeVariant);
       if (offered.approvalPolicies.some((option) => option.id === policy))
-        draftApproval = { providerID, policy };
+        draftApproval = {
+          providerID: picked.providerID,
+          runtimeVariant: picked.runtimeVariant,
+          policy,
+        };
     },
-    takeDraftApproval(providerID: string) {
+    takeDraftApproval(providerID: string, runtimeVariant?: string) {
       const pending = draftApproval;
       draftApproval = undefined;
-      return pending?.providerID === providerID ? pending.policy : undefined;
+      return pending?.providerID === providerID && pending.runtimeVariant === runtimeVariant
+        ? pending.policy
+        : undefined;
     },
     gitChanges,
     exportSession,

@@ -1,3 +1,4 @@
+import { CURSOR_SDK_INSTALL_SPEC } from "@/shared/agents/cursorSdkPackage";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -165,10 +166,9 @@ describe("native ACP registry aliases", () => {
     expect(new Set(aliasIds).size).toBe(aliasIds.length);
     expect([...KNOWN_NATIVE_FAMILY_ACP_AGENT_IDS].toSorted()).toEqual(aliasIds.toSorted());
     expect(REGISTRY_AGENT_FAMILY_KIND).toEqual({
-      "antigravity-acp": "antigravity",
       "claude-acp": "claude",
       "codex-acp": "codex",
-      cursor: "cursor",
+      cursor: "grok",
       "factory-droid": "factory",
       gemini: "gemini",
       "github-copilot": "copilot",
@@ -188,12 +188,11 @@ describe("native ACP registry aliases", () => {
 
     expect([...APP_SUPPORTED_ACP_AGENT_IDS].toSorted()).toEqual(aliasesWithNativeSupport);
     expect([...APP_SUPPORTED_ACP_AGENT_IDS].toSorted()).toEqual([
-      "antigravity-acp",
-      "cursor",
       "factory-droid",
       "gemini",
       "github-copilot",
       "github-copilot-cli",
+      "grok-build",
       "qoder",
     ]);
     expect(
@@ -235,26 +234,17 @@ function makeStatus(kind: AgentStatus["kind"], input: Partial<AgentStatus> = {})
   };
 }
 
-function makeCursorStatus(input: {
-  acpInstalled: boolean;
+function makeGrokSdkStatus(input: {
   sdkInstalled: boolean;
-  acpVersion?: string;
   sdkVersion?: string;
   sdkInstallationSource?: string;
 }): AgentStatus {
-  return makeStatus("cursor", {
-    label: "Cursor",
-    ...(input.acpVersion ? { version: input.acpVersion } : {}),
+  return makeStatus("grok", {
+    label: "Grok Build",
+    installed: input.sdkInstalled,
+    ...(input.sdkVersion ? { version: input.sdkVersion } : {}),
     envKind: "posix",
     runtimeVariants: {
-      acp: {
-        presentationMode: "gui",
-        installed: input.acpInstalled,
-        ...(input.acpVersion ? { version: input.acpVersion } : {}),
-        authState: "authenticated",
-        authUsesProviderLogin: true,
-        capabilities: baseCapabilities,
-      },
       sdk: {
         presentationMode: "gui",
         installed: input.sdkInstalled,
@@ -376,22 +366,6 @@ const registry: AcpRegistryListResult = {
       },
     },
     {
-      id: "antigravity-acp",
-      name: "Google Antigravity",
-      version: "1.0.0",
-      description: "Official Antigravity registry runtime",
-      authors: ["Google LLC"],
-      license: "proprietary",
-      distribution: {
-        binary: {
-          "darwin-aarch64": {
-            archive: "https://dl.google.com/antigravity/antigravity-acp.zip",
-            cmd: "./agy_acp_server.par",
-          },
-        },
-      },
-    },
-    {
       id: "factory-droid",
       name: "Factory Droid",
       version: "0.170.0",
@@ -504,6 +478,27 @@ describe("AcpRegistrySettings", () => {
     expect(screen.queryByRole("button", { name: "Show advanced ACP" })).toBeNull();
   });
 
+  it("keeps a restored Cursor ACP registration out of the registry", async () => {
+    settingsState.acpRegistryInstalledAgents = {
+      cursor: installedRecord({
+        id: "cursor",
+        name: "Cursor",
+        version: "0.0.1",
+        adapterKind: "acp-generic:cursor",
+      }),
+    };
+    statusesState.agentStatuses = [makeStatus("acp-generic:cursor", { label: "Cursor" })];
+
+    render(<AcpRegistrySettings />);
+
+    expect(
+      await screen.findByText("Run Grok Build in a terminal or use ACP for chat."),
+    ).toBeVisible();
+    expect(screen.queryByText("Cursor through ACP")).not.toBeInTheDocument();
+    expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
+    expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
+  });
+
   it("opens native install commands in the terminal", async () => {
     render(<AcpRegistrySettings />);
 
@@ -524,30 +519,34 @@ describe("AcpRegistrySettings", () => {
     });
   });
 
-  it("offers Cursor ACP, SDK, or both as distinct installation choices", async () => {
+  it("offers both installers on the single Grok Build tile and runs the chosen SDK installer", async () => {
     render(<AcpRegistrySettings />);
 
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
-      .closest('[data-slot="card"]');
-    expect(cursorCard).toBeTruthy();
+    const card = (
+      await screen.findByText("Run Grok Build in a terminal or use ACP for chat.")
+    ).closest<HTMLElement>('[data-slot="card"]')!;
+    fireEvent.click(within(card).getByRole("button", { name: "Install" }));
+    expect(await screen.findByRole("menuitem", { name: "Install CLI / ACP" })).toBeVisible();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Install Grok Build SDK" }));
 
-    fireEvent.click(within(cursorCard as HTMLElement).getByRole("button", { name: "Install" }));
-
-    expect(
-      await screen.findByRole("menuitem", { name: "Install Cursor Agent (ACP)" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Install Cursor SDK" })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Install ACP + SDK" })).toBeInTheDocument();
+    const install = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
+      | { command: (project: Project) => string }
+      | undefined;
+    const command = install?.command(
+      makeProject({
+        id: "project",
+        name: "Project",
+        location: { kind: "posix", path: "/repo" },
+      }),
+    );
+    expect(command).toContain(`npm install -g '${CURSOR_SDK_INSTALL_SPEC}'`);
+    expect(command).not.toContain("curl");
   });
 
-  it("shows independent Cursor runtime versions and updates a managed SDK", async () => {
+  it("shows the SDK version and updates its managed package", async () => {
     statusesState.agentStatuses = [
-      makeCursorStatus({
-        acpInstalled: true,
+      makeGrokSdkStatus({
         sdkInstalled: true,
-        acpVersion: "2026.07.23",
         sdkVersion: "1.0.31",
         sdkInstallationSource: "global-npm",
       }),
@@ -557,10 +556,9 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(cursorCard).toBeTruthy();
-    expect(within(cursorCard as HTMLElement).getByText(/ACP v2026\.07\.23/u)).toBeInTheDocument();
     expect(
       within(cursorCard as HTMLElement).getByText(/SDK v1\.0\.31 \(global npm\)/u),
     ).toBeInTheDocument();
@@ -571,7 +569,7 @@ describe("AcpRegistrySettings", () => {
     await waitFor(() =>
       expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          label: "Update Cursor SDK",
+          label: "Update Grok Build SDK",
           command: expect.any(Function),
           onCommandComplete: expect.any(Function),
         }),
@@ -591,12 +589,10 @@ describe("AcpRegistrySettings", () => {
     ).toContain("npm install -g '@cursor/sdk@1.0.40'");
   });
 
-  it("reports a Cursor SDK background update failure when the command exits non-zero", async () => {
+  it("reports a Grok Build SDK background update failure when the command exits non-zero", async () => {
     statusesState.agentStatuses = [
-      makeCursorStatus({
-        acpInstalled: true,
+      makeGrokSdkStatus({
         sdkInstalled: true,
-        acpVersion: "2026.07.23",
         sdkVersion: "1.0.31",
         sdkInstallationSource: "global-npm",
       }),
@@ -607,7 +603,7 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     fireEvent.click(within(cursorCard as HTMLElement).getByRole("button", { name: "Update SDK" }));
 
@@ -617,15 +613,13 @@ describe("AcpRegistrySettings", () => {
       | undefined;
     await act(async () => updateInput?.onCommandComplete(1));
 
-    expect(await screen.findByText("Unable to update Cursor.")).toBeInTheDocument();
+    expect(await screen.findByText("Unable to update Grok Build SDK.")).toBeInTheDocument();
   });
 
   it("shows externally managed SDK versions without a misleading update action", async () => {
     statusesState.agentStatuses = [
-      makeCursorStatus({
-        acpInstalled: true,
+      makeGrokSdkStatus({
         sdkInstalled: true,
-        acpVersion: "2026.07.23",
         sdkVersion: "1.0.31",
         sdkInstallationSource: "project",
       }),
@@ -635,7 +629,7 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(cursorCard).toBeTruthy();
     expect(
@@ -646,20 +640,20 @@ describe("AcpRegistrySettings", () => {
     ).toBeNull();
   });
 
-  it("fresh-installs both Antigravity prerequisites from the built-in card", async () => {
-    bridge.refreshAgentStatuses
-      .mockResolvedValueOnce({
-        windows: [makeAntigravityStatus({ cliInstalled: true, acpInstalled: false })],
-        wsl: [],
-        fromCache: false,
-      })
-      .mockResolvedValueOnce({
-        windows: [
-          makeAntigravityStatus({ cliInstalled: true, acpInstalled: true, acpVersion: "1.0.0" }),
-        ],
-        wsl: [],
-        fromCache: false,
-      });
+  it("fresh-installs Antigravity from the built-in card without any registry artifact", async () => {
+    const detected = {
+      windows: [
+        makeAntigravityStatus({
+          cliInstalled: true,
+          acpInstalled: true,
+          cliVersion: "1.2.0",
+          acpVersion: "1.2.0",
+        }),
+      ],
+      wsl: [],
+      fromCache: false,
+    };
+    bridge.refreshAgentStatuses.mockResolvedValue(detected);
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
@@ -668,14 +662,12 @@ describe("AcpRegistrySettings", () => {
       .closest('[data-slot="card"]');
     expect(antigravityCard).toBeTruthy();
 
+    // The CLI is the only runtime, so there is one solo install action — no
+    // menu offering a separate Chat artifact.
     fireEvent.click(
-      within(antigravityCard as HTMLElement).getByRole("button", { name: "Install" }),
+      within(antigravityCard as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
     );
-    expect(
-      await screen.findByRole("menuitem", { name: "Install Antigravity" }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: "Install ACP" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "Install Antigravity" }));
+    expect(screen.queryByRole("menuitem", { name: "Install ACP" })).toBeNull();
     const installInput = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { command: (project: Project) => string; onCommandComplete: (code: number) => void }
       | undefined;
@@ -690,55 +682,23 @@ describe("AcpRegistrySettings", () => {
     ).toContain("https://antigravity.google/cli/install.sh");
     await act(async () => installInput?.onCommandComplete(0));
     await waitFor(() => {
-      expect(bridge.installAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
+      expect(bridge.refreshAgentStatuses).toHaveBeenCalledWith([], {
+        agentKinds: ["antigravity"],
       });
     });
-  });
-
-  it("installs Chat from the registry tile when Terminal is not installed", async () => {
-    bridge.refreshAgentStatuses.mockResolvedValue({
-      windows: [
-        makeAntigravityStatus({ cliInstalled: false, acpInstalled: true, acpVersion: "1.0.0" }),
-      ],
-      wsl: [],
-      fromCache: false,
-    });
-    render(<AcpRegistrySettings />);
-
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    expect(card).toBeTruthy();
-    await chooseCardInstall(card as HTMLElement, "Install ACP");
-
+    // The chat server ships inside the agy CLI: the registry is never touched.
+    expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
+    expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(bridge.installAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      });
+      expect(within(antigravityCard as HTMLElement).queryByText("Installing")).toBeNull();
     });
-    expect(runAgentInstallCommandMock).not.toHaveBeenCalled();
+    expect(screen.queryByText("Unable to refresh Antigravity status.")).toBeNull();
   });
 
-  it("reconciles Chat from the unified card for a CLI-only Antigravity install", async () => {
+  it("offers no separate Chat install for a CLI-only Antigravity install", async () => {
     statusesState.agentStatuses = [
       makeAntigravityStatus({ cliInstalled: true, acpInstalled: false, cliVersion: "1.2.0" }),
     ];
-    bridge.refreshAgentStatuses.mockResolvedValueOnce({
-      windows: [
-        makeAntigravityStatus({
-          cliInstalled: true,
-          acpInstalled: true,
-          cliVersion: "1.2.0",
-          acpVersion: "1.0.0",
-        }),
-      ],
-      wsl: [],
-      fromCache: false,
-    });
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
@@ -746,25 +706,18 @@ describe("AcpRegistrySettings", () => {
       .getByText(/First-class Antigravity integration/u)
       .closest('[data-slot="card"]');
     expect(card).toBeTruthy();
-    expect(within(card as HTMLElement).getByText("agy CLI").parentElement).toHaveTextContent(
-      "agy CLIv1.2.0",
-    );
-    expect(
-      within(card as HTMLElement).getByText("Antigravity ACP").parentElement,
-    ).toHaveTextContent("Antigravity ACPNot installed → v1.0.0");
-    expect(within(card as HTMLElement).queryByText("ACP not installed")).toBeNull();
-    await chooseCardInstall(card as HTMLElement, "Install ACP");
-
-    await waitFor(() => {
-      expect(bridge.installAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      });
-    });
+    // The chat server is part of the CLI, not a separate artifact: the card
+    // lists the CLI alone and offers nothing to install.
+    const runtimeRows = within(card as HTMLElement).getAllByRole("listitem");
+    expect(runtimeRows).toHaveLength(1);
+    expect(runtimeRows[0]).toHaveTextContent("Antigravityv1.2.0");
+    expect(within(card as HTMLElement).queryByText("Antigravity ACP")).toBeNull();
+    expect(within(card as HTMLElement).queryByRole("button", { name: /Install/u })).toBeNull();
+    expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
     expect(runAgentInstallCommandMock).not.toHaveBeenCalled();
   });
 
-  it("reconciles Terminal from the unified card for an ACP-only Antigravity install", async () => {
+  it("reconciles the CLI through the unified card when detection reports it missing", async () => {
     statusesState.agentStatuses = [
       makeAntigravityStatus({ cliInstalled: false, acpInstalled: true, acpVersion: "1.0.0" }),
     ];
@@ -775,12 +728,13 @@ describe("AcpRegistrySettings", () => {
       .getByText(/First-class Antigravity integration/u)
       .closest('[data-slot="card"]');
     expect(card).toBeTruthy();
-    expect(within(card as HTMLElement).getByText("agy CLI").parentElement).toHaveTextContent(
-      "agy CLINot installed",
-    );
-    expect(
-      within(card as HTMLElement).getByText("Antigravity ACP").parentElement,
-    ).toHaveTextContent("Antigravity ACPv1.0.0");
+    // A status whose CLI is missing can only be a partial or corrupt install:
+    // the one install action is the CLI installer itself, never a registry
+    // artifact, and no ACP version row exists.
+    const runtimeRows = within(card as HTMLElement).getAllByRole("listitem");
+    expect(runtimeRows).toHaveLength(1);
+    expect(runtimeRows[0]).toHaveTextContent("Antigravity");
+    expect(within(card as HTMLElement).queryByText("Antigravity ACP")).toBeNull();
     fireEvent.click(
       within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
     );
@@ -791,28 +745,31 @@ describe("AcpRegistrySettings", () => {
     expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
   });
 
-  it("updates outdated Chat while reconciling Terminal through one Antigravity action", async () => {
-    statusesState.agentStatuses = [
-      makeAntigravityStatus({ cliInstalled: false, acpInstalled: true, acpVersion: "0.9.0" }),
-    ];
+  it("silently updates an outdated CLI while reconciling a fresh Antigravity install", async () => {
+    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
+    const cliOutdated = {
+      windows: [
+        makeAntigravityStatus({
+          cliInstalled: true,
+          acpInstalled: true,
+          cliVersion: "1.2.0",
+          acpVersion: "1.2.0",
+        }),
+      ],
+      wsl: [],
+      fromCache: false,
+    };
     bridge.refreshAgentStatuses
-      .mockResolvedValueOnce({
+      .mockResolvedValueOnce(cliOutdated)
+      .mockResolvedValueOnce(cliOutdated)
+      .mockResolvedValue({
         windows: [
-          makeAntigravityStatus({ cliInstalled: true, acpInstalled: true, acpVersion: "0.9.0" }),
-        ],
-        wsl: [],
-        fromCache: false,
-      })
-      .mockResolvedValueOnce({
-        windows: [
-          makeAntigravityStatus({ cliInstalled: true, acpInstalled: true, acpVersion: "0.9.0" }),
-        ],
-        wsl: [],
-        fromCache: false,
-      })
-      .mockResolvedValueOnce({
-        windows: [
-          makeAntigravityStatus({ cliInstalled: true, acpInstalled: true, acpVersion: "1.0.0" }),
+          makeAntigravityStatus({
+            cliInstalled: true,
+            acpInstalled: true,
+            cliVersion: "1.3.0",
+            acpVersion: "1.3.0",
+          }),
         ],
         wsl: [],
         fromCache: false,
@@ -824,7 +781,6 @@ describe("AcpRegistrySettings", () => {
       .getByText(/First-class Antigravity integration/u)
       .closest('[data-slot="card"]');
     expect(card).toBeTruthy();
-    expect(within(card as HTMLElement).queryByRole("button", { name: "Update" })).toBeNull();
     fireEvent.click(
       within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
     );
@@ -833,35 +789,40 @@ describe("AcpRegistrySettings", () => {
       | undefined;
     await act(async () => input?.onCommandComplete(0));
 
+    // One action reconciles everything: the shell installer lands the CLI and
+    // the combined updater brings it current through the binary channel —
+    // the registry is never involved.
     await waitFor(() => {
-      expect(bridge.updateAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
+      expect(bridge.updateAgentBinary).toHaveBeenCalledWith({
+        agentKind: "antigravity",
+        envKind: "posix",
       });
     });
     expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
+    expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(within(card as HTMLElement).queryByText("Installing")).toBeNull();
     });
     expect(screen.queryByText("Unable to refresh Antigravity status.")).toBeNull();
   });
 
-  it("offers and completes an Antigravity Chat update from the live registry version", async () => {
+  it("offers and completes an Antigravity CLI update from the probed version", async () => {
     statusesState.agentStatuses = [
       makeAntigravityStatus({
         cliInstalled: true,
         acpInstalled: true,
         cliVersion: "1.2.0",
-        acpVersion: "1.0.0-beta",
+        acpVersion: "1.2.0",
       }),
     ];
-    bridge.refreshAgentStatuses.mockResolvedValueOnce({
+    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
+    bridge.refreshAgentStatuses.mockResolvedValue({
       windows: [
         makeAntigravityStatus({
           cliInstalled: true,
           acpInstalled: true,
-          cliVersion: "1.2.0",
-          acpVersion: "1.0.0",
+          cliVersion: "1.3.0",
+          acpVersion: "1.3.0",
         }),
       ],
       wsl: [],
@@ -876,50 +837,33 @@ describe("AcpRegistrySettings", () => {
     fireEvent.click(await within(card as HTMLElement).findByRole("button", { name: "Update" }));
 
     await waitFor(() => {
-      expect(bridge.updateAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
+      expect(bridge.updateAgentBinary).toHaveBeenCalledWith({
+        agentKind: "antigravity",
+        envKind: "posix",
       });
     });
+    expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
   });
 
-  it("accepts newer CLI and Chat versions published while the combined update runs", async () => {
+  it("accepts a newer CLI version published while the combined update runs", async () => {
     statusesState.agentStatuses = [
       makeAntigravityStatus({
         cliInstalled: true,
         acpInstalled: true,
         cliVersion: "1.2.0",
-        acpVersion: "0.9.0",
+        acpVersion: "1.2.0",
       }),
     ];
     bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
-    bridge.updateAcpRegistryAgent.mockResolvedValueOnce({
-      installed: [
-        {
-          ...installedRecord({
-            id: "antigravity-acp",
-            name: "Google Antigravity",
-            version: "1.1.0",
-            adapterKind: "antigravity",
-          }),
-          installKind: "first-class",
-          installations: {
-            native: {
-              version: "1.1.0",
-              target: "darwin-aarch64",
-              installedAt: new Date(0).toISOString(),
-            },
-          },
-        },
-      ],
-    });
-    bridge.refreshAgentStatuses.mockResolvedValueOnce({
+    // Detection after the update reports an even newer CLI: agy published
+    // 1.4.0 while the update ran, and anything at or past the target verifies.
+    bridge.refreshAgentStatuses.mockResolvedValue({
       windows: [
         makeAntigravityStatus({
           cliInstalled: true,
           acpInstalled: true,
           cliVersion: "1.4.0",
-          acpVersion: "1.1.0",
+          acpVersion: "1.4.0",
         }),
       ],
       wsl: [],
@@ -931,10 +875,10 @@ describe("AcpRegistrySettings", () => {
     const card = screen
       .getByText(/First-class Antigravity integration/u)
       .closest('[data-slot="card"]');
-    await within(card as HTMLElement).findByText("agy CLI");
+    await within(card as HTMLElement).findByRole("button", { name: "Update" });
     const runtimeRows = within(card as HTMLElement).getAllByRole("listitem");
-    expect(runtimeRows[0]).toHaveTextContent("agy CLIv1.2.0 → v1.3.0");
-    expect(runtimeRows[1]).toHaveTextContent("Antigravity ACPv0.9.0 → v1.0.0");
+    expect(runtimeRows).toHaveLength(1);
+    expect(runtimeRows[0]).toHaveTextContent("Antigravityv1.2.0 → v1.3.0");
 
     fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Update" }));
 
@@ -943,67 +887,25 @@ describe("AcpRegistrySettings", () => {
         agentKind: "antigravity",
         envKind: "posix",
       });
-      expect(bridge.updateAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "native" },
-      });
     });
+    expect(bridge.updateAcpRegistryAgent).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(within(card as HTMLElement).queryByRole("button", { name: "Update" })).toBeNull();
     });
     expect(screen.queryByText("Unable to refresh Antigravity status.")).toBeNull();
   });
 
-  it("re-probes combined versions when the registry is refreshed without remounting", async () => {
+  it("reports an Antigravity CLI detection failure after updating", async () => {
     statusesState.agentStatuses = [
       makeAntigravityStatus({
         cliInstalled: true,
         acpInstalled: true,
         cliVersion: "1.2.0",
-        acpVersion: "1.0.0",
+        acpVersion: "1.2.0",
       }),
     ];
-    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.2.0" });
-    render(<AcpRegistrySettings />);
-
-    await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    await within(card as HTMLElement).findByText("Antigravity ACP");
-    expect(within(card as HTMLElement).queryByRole("button", { name: "Update" })).toBeNull();
-
-    bridge.listAcpRegistry.mockResolvedValue({
-      ...registry,
-      agents: registry.agents.map((agent) =>
-        agent.id === "antigravity-acp" ? { ...agent, version: "1.1.0" } : agent,
-      ),
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh registry" }));
-
-    const refreshedCard = await waitFor(() => {
-      const nextCard = screen
-        .getByText(/First-class Antigravity integration/u)
-        .closest('[data-slot="card"]');
-      expect(
-        within(nextCard as HTMLElement).getByRole("button", { name: "Update" }),
-      ).toBeInTheDocument();
-      return nextCard;
-    });
-    const acpRow = within(refreshedCard as HTMLElement).getByText("Antigravity ACP").parentElement;
-    expect(acpRow).toHaveTextContent("Antigravity ACPv1.0.0 → v1.1.0");
-  });
-
-  it("reports an Antigravity Chat detection failure after updating", async () => {
-    statusesState.agentStatuses = [
-      makeAntigravityStatus({
-        cliInstalled: true,
-        acpInstalled: true,
-        cliVersion: "1.2.0",
-        acpVersion: "0.9.0",
-      }),
-    ];
-    bridge.refreshAgentStatuses.mockRejectedValueOnce(new Error("Chat detection failed"));
+    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
+    bridge.refreshAgentStatuses.mockRejectedValueOnce(new Error("CLI detection failed"));
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
@@ -1012,18 +914,19 @@ describe("AcpRegistrySettings", () => {
       .closest('[data-slot="card"]');
     fireEvent.click(await within(card as HTMLElement).findByRole("button", { name: "Update" }));
 
-    expect(await screen.findByText("Chat detection failed")).toBeInTheDocument();
+    expect(await screen.findByText("CLI detection failed")).toBeInTheDocument();
   });
 
-  it("does not report a successful Chat update when refreshed detection is missing", async () => {
+  it("does not report a successful update when refreshed detection is missing", async () => {
     statusesState.agentStatuses = [
       makeAntigravityStatus({
         cliInstalled: true,
         acpInstalled: true,
         cliVersion: "1.2.0",
-        acpVersion: "0.9.0",
+        acpVersion: "1.2.0",
       }),
     ];
+    bridge.getLatestAgentVersion.mockResolvedValue({ source: "npm", version: "1.3.0" });
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
@@ -1052,26 +955,19 @@ describe("AcpRegistrySettings", () => {
     expect(screen.getByText("Gemini through ACP")).toBeInTheDocument();
   });
 
-  it("never renders antigravity-acp as a duplicate registry provider after adoption", async () => {
-    settingsState.acpRegistryInstalledAgents = {
-      "antigravity-acp": {
-        ...installedRecord({
-          id: "antigravity-acp",
-          name: "Google Antigravity",
-          version: "1.0.0",
-          adapterKind: "antigravity",
-        }),
-        installKind: "first-class",
-      },
-    };
+  it("never surfaces the retired antigravity-acp registry artifact", async () => {
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
+    // The artifact is retired: the upstream listing no longer serves it, the
+    // settings migration strips its install records, and installs of it are
+    // refused — the native card is the only Antigravity surface left.
     expect(screen.queryByText("Official Antigravity registry runtime")).not.toBeInTheDocument();
+    expect(screen.queryByText(/antigravity-acp/u)).not.toBeInTheDocument();
     expect(screen.getByText(/First-class Antigravity integration/u)).toBeInTheDocument();
   });
 
-  it("routes combined Antigravity installation into the selected WSL distro", async () => {
+  it("routes Antigravity installation into the selected WSL distro", async () => {
     bridge.platform = "win32";
     const project = makeProject({
       id: "wsl-project",
@@ -1084,11 +980,16 @@ describe("AcpRegistrySettings", () => {
       },
     });
     appState.projects = [project];
-    bridge.refreshAgentStatuses.mockResolvedValueOnce({
+    bridge.refreshAgentStatuses.mockResolvedValue({
       windows: [],
       wsl: [
         {
-          ...makeAntigravityStatus({ cliInstalled: true, acpInstalled: false }),
+          ...makeAntigravityStatus({
+            cliInstalled: true,
+            acpInstalled: true,
+            cliVersion: "1.2.0",
+            acpVersion: "1.2.0",
+          }),
           envKind: "wsl",
           envDistro: "Ubuntu",
         },
@@ -1112,36 +1013,36 @@ describe("AcpRegistrySettings", () => {
     await act(async () => input?.onCommandComplete(0));
 
     await waitFor(() => {
-      expect(bridge.installAcpRegistryAgent).toHaveBeenCalledWith({
-        agentId: "antigravity-acp",
-        target: { kind: "wsl", distro: "Ubuntu" },
+      expect(bridge.refreshAgentStatuses).toHaveBeenCalledWith(["Ubuntu"], {
+        agentKinds: ["antigravity"],
       });
     });
+    // The registry artifact is gone: WSL gets the shell installer alone.
+    expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
   });
 
-  it("re-detects a successful CLI partial install when the ACP download fails", async () => {
-    bridge.installAcpRegistryAgent.mockRejectedValueOnce(new Error("ACP download failed"));
-    bridge.refreshAgentStatuses.mockResolvedValueOnce({
-      windows: [makeAntigravityStatus({ cliInstalled: true, acpInstalled: false })],
-      wsl: [],
-      fromCache: false,
-    });
+  it("reports when the freshly installed CLI is not detected afterwards", async () => {
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const card = screen
       .getByText(/First-class Antigravity integration/u)
       .closest('[data-slot="card"]');
-    await chooseCardInstall(card as HTMLElement, "Install Antigravity");
+    fireEvent.click(
+      within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
+    );
     const input = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { onCommandComplete: (code: number) => void }
       | undefined;
     await act(async () => input?.onCommandComplete(0));
 
-    expect(await screen.findByText("ACP download failed")).toBeInTheDocument();
+    // The installer exited cleanly but detection never sees the CLI: the
+    // install is not reported as successful.
+    expect(await screen.findByText("Unable to refresh Antigravity status.")).toBeInTheDocument();
     expect(bridge.refreshAgentStatuses).toHaveBeenCalledWith([], {
       agentKinds: ["antigravity"],
     });
+    expect(bridge.installAcpRegistryAgent).not.toHaveBeenCalled();
   });
 
   it("offers app-supported providers as native installs", async () => {
@@ -1150,7 +1051,6 @@ describe("AcpRegistrySettings", () => {
     await screen.findByRole("heading", { name: "Agent Registry" });
 
     const cases = [
-      { pattern: /First-class Cursor integration/u, label: "Cursor" },
       { pattern: /First-class Factory Droid integration/u, label: "Factory Droid" },
       { pattern: /First-class Gemini CLI integration/u, label: "Gemini" },
       { pattern: /First-class GitHub Copilot CLI integration/u, label: "GitHub Copilot" },
@@ -1161,11 +1061,6 @@ describe("AcpRegistrySettings", () => {
       expect(card).toBeTruthy();
 
       fireEvent.click(within(card as HTMLElement).getByRole("button", { name: "Install" }));
-      if (expected.label === "Cursor") {
-        fireEvent.click(
-          await screen.findByRole("menuitem", { name: "Install Cursor Agent (ACP)" }),
-        );
-      }
 
       await waitFor(() => {
         expect(runAgentInstallCommandMock).toHaveBeenLastCalledWith(
@@ -1177,7 +1072,7 @@ describe("AcpRegistrySettings", () => {
     }
   });
 
-  it("offers Grok Build as a native Windows install", async () => {
+  it("offers Grok Build CLI as a native Windows install", async () => {
     bridge.platform = "win32";
     const windowsProject = makeProject({
       id: "windows-project",
@@ -1189,13 +1084,15 @@ describe("AcpRegistrySettings", () => {
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
-    const grokCard = (await screen.findByText(/First-class Grok Build CLI integration/u)).closest(
-      '[data-slot="card"]',
-    );
+    const grokCard = (
+      await screen.findByText(/Run Grok Build in a terminal or use ACP for chat/u)
+    ).closest('[data-slot="card"]');
     expect(grokCard).toBeTruthy();
     expect(within(grokCard as HTMLElement).queryByText(/Windows is not supported/u)).toBeNull();
 
     fireEvent.click(within(grokCard as HTMLElement).getByRole("button", { name: "Install" }));
+
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Install CLI / ACP" }));
 
     await waitFor(() => {
       expect(runAgentInstallCommandMock).toHaveBeenCalledWith(
@@ -1208,7 +1105,7 @@ describe("AcpRegistrySettings", () => {
       | { command: (project: Project) => string }
       | undefined;
     const command = installInput?.command(windowsProject);
-    expect(command).toContain("irm https://x.ai/cli/install.ps1 | iex");
+    expect(command).toContain("irm https://grok.com/product/build/install.ps1 | iex");
   });
 
   it("runs Muse's native Windows install through the PowerShell installer", async () => {
@@ -1276,8 +1173,13 @@ describe("AcpRegistrySettings", () => {
     expect(entries.get("antigravity")?.installCommand(wslProject)).toContain(
       "curl -fsSL https://antigravity.google/cli/install.sh -o",
     );
+    expect(entries.get("grok")?.docsUrl).toBe("https://grok.com/product/build");
+    expect(entries.has("cursor")).toBe(false);
+    expect(entries.get("grok")?.installCommand(macProject)).toContain(
+      "curl -fsSL https://grok.com/product/build/install.sh | bash",
+    );
     expect(entries.get("grok")?.installCommand(wslProject)).toContain(
-      "curl -fsSL https://x.ai/cli/install.sh | bash",
+      "curl -fsSL https://grok.com/product/build/install.sh | bash",
     );
     expect(entries.get("muse")?.installCommand(wslProject)).toContain(
       "curl -fsSL https://dev.meta.ai/install.sh | bash",
@@ -1285,9 +1187,12 @@ describe("AcpRegistrySettings", () => {
     expect(entries.get("factory")?.installCommand(wslProject)).toContain(
       "curl -fsSL https://app.factory.ai/cli | sh",
     );
-    expect(entries.get("cursor")?.installCommand(wslProject)).toContain(
-      "curl https://cursor.com/install -fsS | bash",
-    );
+    expect(
+      entries
+        .get("grok")
+        ?.runtimeSlots?.runtimes.find(({ id }) => id === "sdk")
+        ?.installCommand?.(wslProject),
+    ).toContain(`npm install -g '${CURSOR_SDK_INSTALL_SPEC}'`);
     expect(entries.get("gemini")?.installCommand(wslProject)).toContain(
       "npm install -g @google/gemini-cli",
     );
@@ -1340,14 +1245,17 @@ describe("AcpRegistrySettings", () => {
       });
 
       expect(entries.get("grok")?.installCommand(windowsProject)).toContain(
-        "irm https://x.ai/cli/install.ps1 | iex",
+        "irm https://grok.com/product/build/install.ps1 | iex",
       );
       expect(entries.get("factory")?.installCommand(windowsProject)).toContain(
         "irm https://app.factory.ai/cli/windows | iex",
       );
-      expect(entries.get("cursor")?.installCommand(windowsProject)).toContain(
-        "https://cursor.com/install?win32=true",
-      );
+      expect(
+        entries
+          .get("grok")
+          ?.runtimeSlots?.runtimes.find(({ id }) => id === "sdk")
+          ?.installCommand?.(windowsProject),
+      ).toContain(`npm install -g '${CURSOR_SDK_INSTALL_SPEC}'`);
       expect(entries.get("gemini")?.installCommand(windowsProject)).toContain(
         "npm install -g @google/gemini-cli",
       );
@@ -1530,24 +1438,17 @@ describe("AcpRegistrySettings", () => {
 
   it("shows WSL detection for app-supported native providers", async () => {
     statusesState.agentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor",
-        envKind: "windows",
-      }),
+      { ...makeGrokSdkStatus({ sdkInstalled: true }), envKind: "windows" },
     ];
     statusesState.wslAgentStatuses = [
-      makeStatus("cursor", {
-        label: "Cursor WSL",
-        envKind: "wsl",
-        envDistro: "Ubuntu",
-      }),
+      { ...makeGrokSdkStatus({ sdkInstalled: true }), envKind: "wsl", envDistro: "Ubuntu" },
     ];
 
     render(<AcpRegistrySettings />);
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const cursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(cursorCard).toBeTruthy();
     expect(within(cursorCard as HTMLElement).getByText("Detected")).toBeInTheDocument();
@@ -1555,7 +1456,7 @@ describe("AcpRegistrySettings", () => {
 
     selectMachine("local/wsl:Ubuntu");
     const wslCursorCard = screen
-      .getByText(/First-class Cursor integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(wslCursorCard).toBeTruthy();
     expect(within(wslCursorCard as HTMLElement).getByText("Detected")).toBeInTheDocument();
@@ -1628,7 +1529,7 @@ describe("AcpRegistrySettings", () => {
   it("preserves a native provider's terminal-login preference", async () => {
     statusesState.agentStatuses = [
       makeStatus("grok", {
-        label: "Grok",
+        label: "Grok Build",
         authState: "missing",
         authMethods: [{ id: "agent-auth", name: "Agent auth", type: "agent" }],
         loginCommand: "grok login --device-auth",
@@ -1640,7 +1541,7 @@ describe("AcpRegistrySettings", () => {
 
     await screen.findByRole("heading", { name: "Agent Registry" });
     const grokCard = screen
-      .getByText(/First-class Grok Build CLI integration/u)
+      .getByText(/Run Grok Build in a terminal or use ACP for chat/u)
       .closest('[data-slot="card"]');
     expect(grokCard).toBeTruthy();
 
@@ -1648,7 +1549,7 @@ describe("AcpRegistrySettings", () => {
 
     expect(runAgentLoginCommandMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        label: "Grok",
+        label: "Grok Build",
         command: "grok login --device-auth",
       }),
     );

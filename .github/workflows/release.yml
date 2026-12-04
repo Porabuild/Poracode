@@ -27,6 +27,7 @@ jobs:
   # ── Step 1: Resolve version and source commit ──────────────
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
@@ -34,7 +35,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
           fetch-depth: 0
@@ -157,14 +158,14 @@ jobs:
 
     steps:
       - name: Download all build artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/release-assets
           pattern: dist-*
           merge-multiple: true
 
       - name: Download the qualified server artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/release-assets
           name: poracode-server-artifact-qualified
@@ -172,7 +173,7 @@ jobs:
       # The per-target compiled TUI binaries ship as release assets; the CLI
       # downloads and verifies them against the staged manifest on first use.
       - name: Download the TUI binaries
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/release-assets
           pattern: poracode-tui-*
@@ -218,7 +219,7 @@ jobs:
       # as releases. Use a deliberately non-semver tag while draft assets upload
       # so the final tag is created only with a complete, published release.
       - name: Checkout release commit
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.source_ref }}
           fetch-depth: 0
@@ -226,6 +227,8 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        with:
+          registry-cache: bun
 
       - name: Install upgrade qualification dependencies
         run: |
@@ -292,8 +295,8 @@ jobs:
         shell: bash
 
       # Persisted-state qualification uses the exact downloaded Linux artifact
-      # on this native runner. No predecessor is a failure, including the first
-      # v2 stable release; the product's bootstrap policy requires one.
+      # on this native runner. The first stable server release can qualify
+      # against a real published nightly predecessor from its own train.
       - name: Require the published N-1 persisted upgrade
         env:
           ASSETS: ${{ runner.temp }}/release-assets
@@ -322,7 +325,7 @@ jobs:
 
       - name: Upload stable N-1 qualification evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stable-n1-qualification-${{ github.run_id }}
           path: ${{ runner.temp }}/stable-n1-evidence
@@ -349,7 +352,7 @@ jobs:
       # Upload every asset to a draft associated with the non-semver staging tag.
       # Clients ignore that tag, and the final semver tag does not exist yet.
       - name: Create GitHub Release (draft)
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: release-draft-${{ github.run_id }}
           name: Poracode ${{ needs.prepare.outputs.tag }}
@@ -390,25 +393,21 @@ jobs:
     needs: [prepare, build, release]
     if: ${{ always() && !inputs.dry_run && (needs.release.result == 'failure' || needs.release.result == 'cancelled') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
-      - name: Remove failed release and tag
+      - name: Remove this run's staging release and tag
         env:
           DRAFT_TAG: release-draft-${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           gh release delete "$DRAFT_TAG" \
             --repo "${{ github.repository }}" \
             --cleanup-tag --yes 2>/dev/null || true
-          gh release delete "$RELEASE_TAG" \
-            --repo "${{ github.repository }}" \
-            --cleanup-tag --yes 2>/dev/null || true
+          # A publish request can succeed even if the runner loses its response.
+          # Only the staging tag belongs to the cleanup job.
           if gh api "repos/${{ github.repository }}/git/ref/tags/$DRAFT_TAG" >/dev/null 2>&1; then
             gh api --method DELETE "repos/${{ github.repository }}/git/refs/tags/$DRAFT_TAG"
-          fi
-          if gh api "repos/${{ github.repository }}/git/ref/tags/$RELEASE_TAG" >/dev/null 2>&1; then
-            gh api --method DELETE "repos/${{ github.repository }}/git/refs/tags/$RELEASE_TAG"
           fi
 
   # ── Step 4: Publish the qualified launcher to npm ────────────────
@@ -433,7 +432,7 @@ jobs:
       # this job after a failed publish recovers instead of matching that
       # failed run again.
       - name: Checkout the dispatch script
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts/dispatch-npm-publish.mjs
           sparse-checkout-cone-mode: false

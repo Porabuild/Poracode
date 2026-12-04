@@ -765,6 +765,27 @@ final class ModelFamilySelectionTests: XCTestCase {
     XCTAssertEqual(retained.model, "pair-echo-delta")
   }
 
+  func testExplicitEmptyModelEffortsHidesGlobalEffortLadder() {
+    let caps: [String: JSONValue] = [
+      "models": .array([
+        .object(["id": .string("orchestrator"), "label": .string("Orchestrator")]),
+        .object(["id": .string("pro"), "label": .string("Pro")]),
+      ]),
+      "efforts": .array([.string("Low"), .string("High")]),
+      "modelEfforts": .object([
+        "orchestrator": .array([]),
+      ]),
+    ]
+    XCTAssertEqual(
+      ModelFamilies.availableEffortOptions(caps, config: config(model: "orchestrator")),
+      []
+    )
+    XCTAssertEqual(
+      ModelFamilies.availableEffortOptions(caps, config: config(model: "pro")),
+      ["Low", "High"]
+    )
+  }
+
   // MARK: - JSON helpers
 
   private func duoFamilyObject() -> [String: JSONValue] {

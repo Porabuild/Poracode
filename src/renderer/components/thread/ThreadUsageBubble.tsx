@@ -1,16 +1,16 @@
 import { useEffect } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ExternalLink, Gauge, X } from "lucide-react";
-import { baseAgentKind, type Thread } from "@/shared/contracts";
+import { type Thread } from "@/shared/contracts";
 import { readBridge } from "@/renderer/bridge";
 import { openUsagePanelForProvider } from "@/renderer/actions/panelActions";
 import { Button } from "@/renderer/components/common/Button";
 import { ProviderUsageCircle } from "@/renderer/components/providers/ProviderUsageCircle";
 import {
-  resolveDisplayedProviders,
-  USAGE_PROVIDERS,
-  usageProviderIdForAgent,
-} from "@/renderer/components/providers/usageProviders";
+  threadUsageAgent,
+  useHostProviderUsage,
+} from "@/renderer/components/providers/useHostProviderUsage";
+import { useProject } from "@/renderer/state/useThread";
 import { UsageWindowBars } from "@/renderer/components/providers/UsageWindowBars";
 import { usageStatusText } from "@/renderer/components/providers/usageFormat";
 import { useProviderUsageStore } from "@/renderer/state/providerUsageStore";
@@ -19,24 +19,18 @@ import { ThreadDockHeader, ThreadDockIconButton, ThreadDockSection } from "./Thr
 import type { ThreadContextUsageSummary } from "./threadContextUsage";
 
 function useThreadUsagePresentation(thread: Thread) {
-  const snapshots = useProviderUsageStore((state) => state.snapshots);
-  const agentInstances = useSharedSettings((state) => state.agentInstances);
-  const selectedRingGroups = useSharedSettings((state) => state.usage.selectedRingGroups);
-
-  const providerId = usageProviderIdForAgent(
-    thread.agentKind,
-    thread.agentInstanceId,
-    agentInstances,
+  const project = useProject(thread.projectId);
+  const remoteServerId =
+    thread.remoteServerId ?? project?.remoteServerId ?? project?.location.remoteServerId;
+  const { providerId, snapshot, label } = useHostProviderUsage(
+    remoteServerId,
+    threadUsageAgent(thread, project?.location),
   );
-  const snapshot = snapshots[providerId];
-  const label =
-    resolveDisplayedProviders([], [], agentInstances).find((provider) => provider.id === providerId)
-      ?.label ??
-    USAGE_PROVIDERS.find((provider) => provider.id === baseAgentKind(providerId))?.label ??
-    baseAgentKind(providerId);
+  const selectedRingGroups = useSharedSettings((state) => state.usage.selectedRingGroups);
 
   return {
     providerId,
+    remoteServerId,
     snapshot,
     label,
     selectedRingGroup: selectedRingGroups[providerId],
@@ -77,13 +71,12 @@ export function ThreadUsageBubble(props: {
   readonly onUsageToggle: () => void;
 }) {
   const { t } = useLingui();
-  const { providerId, snapshot, label, selectedRingGroup } = useThreadUsagePresentation(
-    props.thread,
-  );
+  const { providerId, remoteServerId, snapshot, label, selectedRingGroup } =
+    useThreadUsagePresentation(props.thread);
 
   return (
     <>
-      <ThreadUsageHydration key={props.thread.id} />
+      {remoteServerId === undefined ? <ThreadUsageHydration key={props.thread.id} /> : null}
       {props.contextSummary && props.onContextToggle ? (
         <button
           type="button"
@@ -123,11 +116,11 @@ export function ThreadUsageBubble(props: {
 /** Provider quota preview rendered inside the shared mobile chip panel surface. */
 export function ThreadUsageDock(props: { readonly thread: Thread; readonly onClose: () => void }) {
   const { t } = useLingui();
-  const { providerId, snapshot, label } = useThreadUsagePresentation(props.thread);
+  const { providerId, remoteServerId, snapshot, label } = useThreadUsagePresentation(props.thread);
 
   const openFullUsage = () => {
     props.onClose();
-    openUsagePanelForProvider(providerId);
+    openUsagePanelForProvider(providerId, remoteServerId ?? null);
   };
 
   return (

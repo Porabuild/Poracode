@@ -101,6 +101,11 @@ function readGeometry(
   };
 }
 
+const ZERO_KEYBOARD_GEOMETRY: KeyboardGeometry = {
+  liftOffset: 0,
+  visibilityOffset: 0,
+};
+
 /**
  * Mobile keyboard geometry derived from `visualViewport`.
  *
@@ -111,14 +116,12 @@ function readGeometry(
  * lifting even if the visual viewport undershoots during the animation. Native
  * mobile apps own their keyboard geometry outside this web hook.
  */
-export function useKeyboardGeometry(): KeyboardGeometry {
-  const [geometry, setGeometry] = useState<KeyboardGeometry>({
-    liftOffset: 0,
-    visibilityOffset: 0,
-  });
+export function useKeyboardGeometry(enabled = true): KeyboardGeometry {
+  const [geometry, setGeometry] = useState<KeyboardGeometry>(ZERO_KEYBOARD_GEOMETRY);
   const baselineExtentRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const viewport = window.visualViewport;
     if (!viewport) return;
 
@@ -149,21 +152,21 @@ export function useKeyboardGeometry(): KeyboardGeometry {
       viewport.removeEventListener("resize", update);
       viewport.removeEventListener("scroll", update);
     };
-  }, []);
+  }, [enabled]);
 
-  return geometry;
+  return enabled ? geometry : ZERO_KEYBOARD_GEOMETRY;
 }
 
 /**
  * Height (px) bottom-anchored app chrome must be lifted above the keyboard.
- * Returns 0 where `visualViewport` is unavailable or when the layout viewport
- * already resized around the keyboard.
+ * Returns 0 where `visualViewport` is unavailable, disabled, or when the layout
+ * viewport already resized around the keyboard.
  */
-export function useKeyboardOffset(): number {
-  return useKeyboardGeometry().liftOffset;
+export function useKeyboardOffset(enabled = true): number {
+  return useKeyboardGeometry(enabled).liftOffset;
 }
 
 /** Height (px) signal that the software keyboard is visible. */
-export function useKeyboardVisibilityOffset(): number {
-  return useKeyboardGeometry().visibilityOffset;
+export function useKeyboardVisibilityOffset(enabled = true): number {
+  return useKeyboardGeometry(enabled).visibilityOffset;
 }

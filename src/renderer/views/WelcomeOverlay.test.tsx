@@ -33,13 +33,14 @@ describe("WelcomeOverlay", () => {
     localStorage.clear();
     runtime.browser = true;
     runtime.localBackend = false;
-    useWelcomeGateStore.setState({ backgroundWorkReleased: false });
+    useWelcomeGateStore.setState({ welcomeSeen: false, backgroundWorkReleased: false });
   });
 
   it("does not cover the browser connection welcome and releases startup work", async () => {
     render(<WelcomeOverlay />);
 
     expect(screen.queryByText("Where do you want to begin?")).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Include native crash dumps" })).toBeNull();
     await waitFor(() => expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(true));
   });
 
@@ -73,6 +74,44 @@ describe("WelcomeOverlay", () => {
 
     expect(document.querySelector(".poracode-welcome-page")).toBeNull();
     expect(openDraft).toHaveBeenCalledWith(HOME_PROJECT_ID);
+  });
+
+  it("does not render telemetry switches on the welcome screen and leaves consent undecided on dismiss", () => {
+    runtime.browser = false;
+    runtime.localBackend = true;
+    const { privacy, sharedSettingsHydrated } = useSharedSettings.getState();
+    const undecided = {
+      productAnalytics: false,
+      crashReports: false,
+      nativeCrashDumps: false,
+      consentDecided: false,
+    };
+    const openDraft = vi.fn<() => void>();
+    const previousApp = useAppStore.getState();
+    useAppStore.setState({
+      projects: [
+        {
+          id: HOME_PROJECT_ID,
+          name: "Home",
+          location: { kind: "posix", path: "/tmp/home" },
+          createdAt: "2026-09-13T00:00:00.000Z",
+        },
+      ],
+      openDraft,
+    });
+    useSharedSettings.setState({ privacy: undecided, sharedSettingsHydrated: true });
+
+    try {
+      render(<WelcomeOverlay />);
+      expect(screen.queryByRole("switch")).toBeNull();
+      fireEvent.click(screen.getByText("Ask Question"));
+      expect(useWelcomeGateStore.getState().welcomeSeen).toBe(true);
+      expect(useWelcomeGateStore.getState().backgroundWorkReleased).toBe(true);
+      expect(useSharedSettings.getState().privacy).toEqual(undecided);
+    } finally {
+      useSharedSettings.setState({ privacy, sharedSettingsHydrated });
+      useAppStore.setState({ projects: previousApp.projects, openDraft: previousApp.openDraft });
+    }
   });
 
   it("prefers the local canonical Home when a mirrored Home is listed first", () => {

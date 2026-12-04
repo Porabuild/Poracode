@@ -65,8 +65,13 @@ function origin(endpoint: string): string {
     throw denied();
   return url.origin;
 }
-function denied(): RemoteClientError {
-  return new RemoteClientError(msg("remote.server.unreachable"), 0, "network");
+function denied(afterDispatch = false): RemoteClientError {
+  return new RemoteClientError(
+    msg("remote.server.unreachable"),
+    0,
+    "connection_unverified",
+    afterDispatch ? undefined : { requestPhase: "presend", requestMayHaveCommitted: false },
+  );
 }
 
 /**
@@ -160,11 +165,11 @@ export function createSidebarTransportPolicy(
           : captured.abort.signal,
       });
       // A response crossing retirement cannot publish credentials or a ticket.
-      if (grant !== captured) throw denied();
+      if (grant !== captured) throw denied(true);
       if (response.ok && (oauth || request.pathname === "/api/auth/websocket-ticket")) {
         const bytes = await readBoundedResponseBody(response.clone(), 64 * 1024);
         const data: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (grant !== captured) throw denied();
+        if (grant !== captured) throw denied(true);
         if (oauth) {
           const tokens = remoteAccessTokenResultSchema.parse(data);
           captured.initialAccessToken ??= tokens.accessToken;

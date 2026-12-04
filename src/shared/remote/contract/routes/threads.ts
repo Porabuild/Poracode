@@ -1,3 +1,7 @@
+import {
+  REMOTE_RUNTIME_COMMAND_PATH,
+  REMOTE_RUNTIME_START_PATH,
+} from "../../protocol/threadRuntimeSelection";
 import { defineRoute, remoteOkResponseSchema } from "../helpers";
 import { z } from "zod";
 import { agentVisionResponseSchema } from "../../../agentVision";
@@ -248,6 +252,22 @@ export const threadRoutes: readonly RemoteHttpRouteContract[] = [
     },
   }),
   defineRoute({
+    id: "thread-runtime-start",
+    requiresCurrentProtocol: true,
+    method: "POST",
+    path: REMOTE_RUNTIME_START_PATH,
+    auth: "bearer",
+    scopes: ["session:operate"],
+    audit: auditEvent("thread_create"),
+    idempotency: "command-id-header-unless-ensure-running",
+    request: { bodyKind: "json", jsonSchema: startExistingThreadBodySchema },
+    response: {
+      wireKind: "json",
+      status: 200,
+      jsonSchema: startThreadResultSchema,
+    },
+  }),
+  defineRoute({
     id: "terminal-start",
     requiresCurrentProtocol: true,
     method: "POST",
@@ -298,6 +318,27 @@ export const threadRoutes: readonly RemoteHttpRouteContract[] = [
     requiresCurrentProtocol: true,
     method: "POST",
     path: "/api/threads/{threadId}/command",
+    auth: "bearer",
+    scopes: ["session:operate"],
+    audit: auditEvent("mutate"),
+    // `start` keeps its stable automatic receipt identity; the narrow
+    // catalog-mutation kinds (`reorder`, `set-workspace`) REQUIRE the
+    // command-id header (refused before any effect without it) and run under
+    // the receipt. Other metadata kinds keep their historical non-receipted
+    // dispatch.
+    idempotency: "command-id-header-for-start-and-catalog-kinds",
+    request: { bodyKind: "json", jsonSchema: threadCommandBodySchema },
+    response: {
+      wireKind: "json",
+      status: 200,
+      jsonSchema: remoteOkResponseSchema,
+    },
+  }),
+  defineRoute({
+    id: "thread-runtime-command",
+    requiresCurrentProtocol: true,
+    method: "POST",
+    path: REMOTE_RUNTIME_COMMAND_PATH,
     auth: "bearer",
     scopes: ["session:operate"],
     audit: auditEvent("mutate"),

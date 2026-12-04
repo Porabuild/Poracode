@@ -1515,4 +1515,47 @@ describe("paste token conversion", () => {
     expect(editor.querySelector('[data-skill-name="review-code"]')).not.toBeNull();
     expect(ref.current?.serialize()).toBe("$review-code please");
   });
+
+  it("pastes literal plain text on Ctrl+Shift+V and Option+Cmd+Shift+V, supports undo, and resets plain-paste state", () => {
+    const ref = createRef<MentionInputHandle>();
+    render(
+      createElement(MentionInput, {
+        ref,
+        placeholder: "Send a message...",
+        projectLocation: undefined,
+        onTextChange: vi.fn<(hasText: boolean) => void>(),
+        onSubmit: vi.fn<(segments: PromptSegment[]) => void>(),
+        slashCommands,
+      }),
+    );
+
+    const editor = screen.getByRole("textbox");
+    setCaretAtEnd(editor);
+
+    fireEvent.keyDown(editor, { key: "V", ctrlKey: true, shiftKey: true });
+    pasteText(editor, "/goal literal text");
+
+    expect(editor.querySelector("[data-slash-command]")).toBeNull();
+    expect(ref.current?.serialize()).toBe("/goal literal text");
+
+    // Undo reverts the plain-text paste cleanly.
+    fireEvent.keyDown(editor, { key: "z", ctrlKey: true });
+    expect(ref.current?.serialize()).toBe("");
+
+    // macOS Paste and Match Style (Option+Cmd+Shift+V) also pastes literal plain text.
+    setCaretAtEnd(editor);
+    fireEvent.keyDown(editor, { key: "V", metaKey: true, shiftKey: true, altKey: true });
+    pasteText(editor, "/goal mac literal");
+    expect(editor.querySelector("[data-slash-command]")).toBeNull();
+    expect(ref.current?.serialize()).toBe("/goal mac literal");
+
+    // A non-firing Meta+Shift+V followed by Meta+V must NOT misclassify the normal paste as plain.
+    fireEvent.keyDown(editor, { key: "z", ctrlKey: true });
+    setCaretAtEnd(editor);
+    fireEvent.keyDown(editor, { key: "V", metaKey: true, shiftKey: true });
+    fireEvent.keyDown(editor, { key: "Meta", metaKey: true });
+    fireEvent.keyDown(editor, { key: "v", metaKey: true });
+    pasteText(editor, "/goal converted");
+    expect(editor.querySelector('[data-slash-command="goal"]')).not.toBeNull();
+  });
 });

@@ -94,6 +94,10 @@ struct SessionEventRouter {
         let type = object["type"]?.stringValue
 
         if type == "remote-projects-changed" || type == "remote-threads-changed" {
+            if type == "remote-threads-changed", object["deleted"]?.boolValue == true,
+               let ids = object["threadIds"]?.arrayValue {
+                host.catalog.removeConfirmedThreads(Set(ids.compactMap(\.stringValue)), seq: seq)
+            }
             host.catalog.onMembershipEvent(
                 threads: true, projects: type == "remote-projects-changed"
             )

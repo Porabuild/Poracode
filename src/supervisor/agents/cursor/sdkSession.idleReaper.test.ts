@@ -250,7 +250,7 @@ describe("CursorSdkSession idle worker reaper", () => {
     expect(recorded.closes).toBe(0);
 
     wakeCleanup.resolve();
-    await expect(firstDisposal).rejects.toThrow("Cursor SDK session shutdown failed");
+    await expect(firstDisposal).rejects.toThrow("Grok Build SDK session shutdown failed");
     await turn;
     expect(recorded.closes).toBe(0);
 

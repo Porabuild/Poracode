@@ -5,6 +5,30 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
+val RemoteRootCodecs.routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_75b19a9fc3>
+    get() = RemoteRootCodec("route.thread-steer-set.request", serializer<RoutethreadU2DSteerU2DSetRequest_75b19a9fc3>(), schema_75b19a9fc3600b66)
+
+val RemoteRootCodecs.routeU2EThreadU2DSteerU2DSetU2EResponse: RemoteRootCodec<RoutedeviceU2DDetachResponse_badd682f35>
+    get() = RemoteRootCodec("route.thread-steer-set.response", serializer<RoutedeviceU2DDetachResponse_badd682f35>(), schema_badd682f3501e022)
+
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_995d42e249>
+    get() = RemoteRootCodec("route.thread-transfer-command.request", serializer<RoutethreadU2DTransferU2DCommandRequest_995d42e249>(), schema_995d42e249d34178)
+
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_2bb45353d6>
+    get() = RemoteRootCodec("route.thread-transfer-command.response", serializer<RoutethreadU2DTransferU2DCommandResponse_2bb45353d6>(), schema_2bb45353d60a13f8)
+
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DUploadU2EPath: RemoteRootCodec<RoutethreadU2DTransferU2DUploadPath_faf4eaef48>
+    get() = RemoteRootCodec("route.thread-transfer-upload.path", serializer<RoutethreadU2DTransferU2DUploadPath_faf4eaef48>(), schema_faf4eaef48627bb6)
+
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DUploadU2EQuery: RemoteRootCodec<RoutethreadU2DTransferU2DUploadQuery_1b36bab0d2>
+    get() = RemoteRootCodec("route.thread-transfer-upload.query", serializer<RoutethreadU2DTransferU2DUploadQuery_1b36bab0d2>(), schema_1b36bab0d2cb9dde)
+
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DUploadU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DUploadResponse_70c198324a>
+    get() = RemoteRootCodec("route.thread-transfer-upload.response", serializer<RoutethreadU2DTransferU2DUploadResponse_70c198324a>(), schema_70c198324af8bd9f)
+
+val RemoteRootCodecs.routeU2EThreadU2DTurnsU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d>
+    get() = RemoteRootCodec("route.thread-turns.path", serializer<ProcedurecancelExtractContextRequest_09b78d9c1d>(), schema_09b78d9c1d4c3a6b)
+
 val RemoteRootCodecs.routeU2EThreadU2DTurnsU2EQuery: RemoteRootCodec<RoutethreadU2DTurnsQuery_cab926bfae>
     get() = RemoteRootCodec("route.thread-turns.query", serializer<RoutethreadU2DTurnsQuery_cab926bfae>(), schema_cab926bfae4fdbf9)
 
@@ -56,8 +80,8 @@ val RemoteRootCodecs.websocketU2EClientU2ETerminalU2DWatchU2DBaselineU2DAck: Rem
 val RemoteRootCodecs.websocketU2EClientU2EThreadU2DItemU2DInterests: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D11_93bef3a552>
     get() = RemoteRootCodec("websocket.client.thread-item-interests", serializer<WebSocketClientMessageU2DOptionU2D11_93bef3a552>(), schema_93bef3a552bf787e)
 
-val RemoteRootCodecs.websocketU2EServer: RemoteRootCodec<WebSocketServerMessage_b176186fb3>
-    get() = RemoteRootCodec("websocket.server", serializer<WebSocketServerMessage_b176186fb3>(), schema_b176186fb3da3d3b)
+val RemoteRootCodecs.websocketU2EServer: RemoteRootCodec<WebSocketServerMessage_faee39be7b>
+    get() = RemoteRootCodec("websocket.server", serializer<WebSocketServerMessage_faee39be7b>(), schema_faee39be7b751959)
 
 val RemoteRootCodecs.websocketU2EServerU2EAgentU2DVisionU2DFrame: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D1_48916cddaa>
     get() = RemoteRootCodec("websocket.server.agent-vision-frame", serializer<WebSocketServerMessageU2DOptionU2D1_48916cddaa>(), schema_48916cddaaeb3b09)
@@ -86,11 +110,11 @@ val RemoteRootCodecs.websocketU2EServerU2EReady: RemoteRootCodec<WebSocketServer
 val RemoteRootCodecs.websocketU2EServerU2EResyncU2DRequired: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D4_a633f9a256>
     get() = RemoteRootCodec("websocket.server.resync-required", serializer<WebSocketServerMessageU2DOptionU2D4_a633f9a256>(), schema_a633f9a256d1d0c9)
 
-val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DOutput: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D9_95d0adeb5b>
-    get() = RemoteRootCodec("websocket.server.terminal-output", serializer<WebSocketServerMessageU2DOptionU2D9_95d0adeb5b>(), schema_95d0adeb5b1f4c44)
+val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DOutput: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D9_603f34fb30>
+    get() = RemoteRootCodec("websocket.server.terminal-output", serializer<WebSocketServerMessageU2DOptionU2D9_603f34fb30>(), schema_603f34fb30f27dd4)
 
-val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DBaselineU2DChunk: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D11_e65689e97e>
-    get() = RemoteRootCodec("websocket.server.terminal-watch-baseline-chunk", serializer<WebSocketServerMessageU2DOptionU2D11_e65689e97e>(), schema_e65689e97e7d91c3)
+val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DBaselineU2DChunk: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D11_be70182f42>
+    get() = RemoteRootCodec("websocket.server.terminal-watch-baseline-chunk", serializer<WebSocketServerMessageU2DOptionU2D11_be70182f42>(), schema_be70182f42f8818b)
 
-val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DResult: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D10_4655073d71>
-    get() = RemoteRootCodec("websocket.server.terminal-watch-result", serializer<WebSocketServerMessageU2DOptionU2D10_4655073d71>(), schema_4655073d71f8e50b)
+val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DResult: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D10_ae488cfbae>
+    get() = RemoteRootCodec("websocket.server.terminal-watch-result", serializer<WebSocketServerMessageU2DOptionU2D10_ae488cfbae>(), schema_ae488cfbae55d2ab)

@@ -19,6 +19,8 @@ struct HomeThreadLaunchSeed {
   let groupName: String?
   let title: String?
   let excludedAgentKind: String?
+  let handoffSourceKind: String?
+  let handoffSourceRuntime: String?
   let initialConfiguration: ThreadLaunchConfiguration?
   let initialAgentInstanceID: String?
   let parentThreadID: String?
@@ -43,6 +45,8 @@ struct HomeThreadLaunchSeed {
     groupName: String? = nil,
     title: String? = nil,
     excludedAgentKind: String? = nil,
+    handoffSourceKind: String? = nil,
+    handoffSourceRuntime: String? = nil,
     initialConfiguration: ThreadLaunchConfiguration? = nil,
     initialAgentInstanceID: String? = nil,
     parentThreadID: String? = nil,
@@ -66,6 +70,8 @@ struct HomeThreadLaunchSeed {
     self.groupName = groupName
     self.title = title
     self.excludedAgentKind = excludedAgentKind
+    self.handoffSourceKind = handoffSourceKind
+    self.handoffSourceRuntime = handoffSourceRuntime
     self.initialConfiguration = initialConfiguration
     self.initialAgentInstanceID = initialAgentInstanceID
     self.parentThreadID = parentThreadID

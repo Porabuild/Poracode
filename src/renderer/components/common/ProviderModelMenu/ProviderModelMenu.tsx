@@ -1,9 +1,10 @@
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import { startTransition, useDeferredValue, useId, useRef, useState, type ReactNode } from "react";
 import type { SavedCrew } from "@/shared/crew";
 import { withCrewPickerItems } from "./parts/crewPickerItems";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { ChevronDown } from "lucide-react";
-import { Tooltip } from "@heroui/react";
+import { toast, Tooltip } from "@heroui/react";
 import { reorderModelPickerRefs } from "@/shared/modelPickerOrder";
 import {
   WindowedProviderModelList,
@@ -24,7 +25,10 @@ import { ResponsiveMenuSurface, useResponsiveMenu } from "../ResponsiveMenuSurfa
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { effectiveProviderOrder } from "@/shared/machineSettings";
-import { LOCAL_NATIVE_MACHINE_KEY } from "@/shared/machines";
+import { LOCAL_NATIVE_MACHINE_KEY, parseMachineKey } from "@/shared/machines";
+import { friendlyError } from "@/shared/messages";
+import { isRemoteSession } from "@/renderer/bridge";
+import { addHostHiddenModels } from "@/renderer/state/pairedHostSettings";
 import { baseAgentKind, type ThreadPresentationMode } from "@/shared/contracts";
 import { migrateCursorBaseId, parseCursorModelId } from "@/shared/cursorModelId";
 import {
@@ -40,8 +44,9 @@ import {
 } from "./parts/buildItems";
 import { distinctSubProviderLabel } from "./parts/deriveSubProvider";
 import { modelFamilyMemberDisplay } from "./parts/modelFamilyDisplay";
-import { providerMenuKey } from "./parts/providerIdentity";
-import type { ProviderModelItem, ProviderModelSelection } from "./parts/types";
+import { providerMenuKey, providerVisibilityKey } from "./parts/providerIdentity";
+import { resolveEffectiveHiddenIdsByKey } from "@/renderer/views/SettingsOverlay/parts/modelVisibilityCatalog";
+import type { ProviderModelItem, ProviderModelRow, ProviderModelSelection } from "./parts/types";
 export type { ProviderModelSelection, ProviderModelSelectionIntent } from "./parts/types";
 
 export type { ProviderModelMenuProvider };
@@ -82,6 +87,7 @@ export interface ProviderModelMenuProps {
   menuLabel?: string;
   currentAgentKind: string;
   currentModel: string;
+  currentRuntimeVariant?: string;
   /** When set, only this provider's rows are rendered. */
   lockedAgentKind?: string;
   presentationMode?: ThreadPresentationMode;
@@ -139,6 +145,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     triggerAppearance = "composer",
     currentAgentKind,
     currentModel,
+    currentRuntimeVariant,
     lockedAgentKind,
     presentationMode,
     isDisabled,
@@ -183,9 +190,13 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     providers.find(
       (p) =>
         p.kind === currentAgentKind &&
-        (presentationMode === undefined || p.presentationMode === presentationMode),
-    ) ?? providers.find((p) => p.kind === currentAgentKind);
+        (presentationMode === undefined || p.presentationMode === presentationMode) &&
+        (!currentRuntimeVariant || p.runtimeVariant === currentRuntimeVariant),
+    ) ?? (currentRuntimeVariant ? undefined : providers.find((p) => p.kind === currentAgentKind));
   const currentProviderKey = currentProvider ? providerMenuKey(currentProvider) : currentAgentKind;
+  const shortcutRuntime = currentProvider?.groupedRuntimeLabel
+    ? currentProvider.runtimeVariant
+    : undefined;
   const effectiveCurrentModel = optionScope
     ? currentModel
     : normalizeCurrentModelForProvider(currentProvider, currentModel);
@@ -211,13 +222,16 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
       : undefined;
   // The pairing control already shows the tuple. Keep the model trigger on
   // the family name so it does not repeat those controls or consume their width.
-  const currentSubLabel =
+  const modelSubLabel =
     (triggerAppearance === "field" ? undefined : optionScope?.label) ??
     (currentFamilyDisplay
       ? showFamilySelectionSummary
         ? currentFamilyDisplay.selectorSummary
         : undefined
       : currentSubProviderLabel);
+  const currentSubLabel = [modelSubLabel, currentProvider?.groupedRuntimeLabel]
+    .filter(Boolean)
+    .join(" · ");
   const currentName =
     crewSection?.current?.name ?? (optionScope ? currentLabel : currentLabelParts.name);
   const currentDisplayLabel =
@@ -283,6 +297,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           search: searchValue,
           ...(lockedAgentKind ? { lockedAgentKind } : {}),
           currentAgentKind: deferredAgentKind,
+          currentProviderKey,
           currentModel: deferredModel,
           favorites: sectionFavorites,
           favoriteStateRefs: activeFavorites,
@@ -340,8 +355,8 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           ]
         : []
       : [
-          `fav:${currentAgentKind}:${effectiveCurrentModel}`,
-          `recent:${currentAgentKind}:${effectiveCurrentModel}`,
+          `fav:${currentAgentKind}:${effectiveCurrentModel}${shortcutRuntime ? `:${shortcutRuntime}` : ""}`,
+          `recent:${currentAgentKind}:${effectiveCurrentModel}${shortcutRuntime ? `:${shortcutRuntime}` : ""}`,
           `model:${currentProviderKey}:${effectiveCurrentModel}`,
           ...(currentFamilyDisplay && currentProvider
             ? [`model:${currentProviderKey}:${currentFamilyDisplay.representativeModel}`]
@@ -375,21 +390,37 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     providerKind: string,
     modelId: string,
     rowPresentationMode?: ThreadPresentationMode,
+    runtimeVariant?: string,
   ) {
     const mode = rowPresentationMode ?? presentationMode ?? "terminal";
     const models =
-      providers.find((provider) => provider.kind === providerKind)?.capabilities.models ?? [];
+      providers.find(
+        (provider) =>
+          provider.kind === providerKind &&
+          (!runtimeVariant || runtimeVariant === provider.runtimeVariant),
+      )?.capabilities.models ?? [];
     const canonicalModel = canonicalProviderModelId(providerKind, modelId, models);
     const matches = favorites.filter(
       (ref) =>
         ref.agentKind === providerKind &&
         ref.presentationMode === mode &&
+        (ref.runtimeVariant ??
+          (runtimeVariant
+            ? mode === "terminal"
+              ? "cli"
+              : getProviderManifest(providerKind)?.legacyGuiRuntimeVariant
+            : undefined)) === runtimeVariant &&
         canonicalProviderModelId(providerKind, ref.modelId, models) === canonicalModel,
     );
     if (matches.length > 0) {
-      for (const ref of matches) toggleFavoriteModel(providerKind, ref.modelId, mode);
+      for (const ref of matches) {
+        if (ref.runtimeVariant)
+          toggleFavoriteModel(providerKind, ref.modelId, mode, ref.runtimeVariant);
+        else toggleFavoriteModel(providerKind, ref.modelId, mode);
+      }
     } else {
-      toggleFavoriteModel(providerKind, modelId, mode);
+      if (runtimeVariant) toggleFavoriteModel(providerKind, modelId, mode, runtimeVariant);
+      else toggleFavoriteModel(providerKind, modelId, mode);
     }
   }
 
@@ -404,10 +435,36 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     const matches = (entry: ModelRef) =>
       entry.agentKind === ref.agentKind &&
       (!presentationMode || entry.presentationMode === ref.presentationMode) &&
+      entry.runtimeVariant === ref.runtimeVariant &&
       canonicalProviderModelId(entry.agentKind, entry.modelId, models) === canonicalModel;
     const settings = useSharedSettings.getState();
     settings.removeRecentModels(settings.recentModels.filter(matches));
     setSessionRecents((current) => (current ?? recents).filter((entry) => !matches(entry)));
+    if (!mobile) searchRef.current?.focus();
+  }
+
+  function hideModel(row: ProviderModelRow, machineKey: string) {
+    // Visibility belongs to the host that owns the picker's catalog: a paired
+    // host from a desktop client, the local store everywhere else (a remote
+    // web session's local store already is its host's settings).
+    const machine = parseMachineKey(machineKey);
+    const connectionKey =
+      !isRemoteSession() && machine?.host === "remote" ? machine.desktopId : undefined;
+    // The first explicit list replaces the provider's default-hidden models,
+    // so seed it with the same effective defaults Settings starts from.
+    const defaultHiddenIds =
+      resolveEffectiveHiddenIdsByKey(
+        providers.filter((provider) => providerVisibilityKey(provider) === row.hiddenModelsKey),
+        {},
+      )[row.hiddenModelsKey] ?? [];
+    // A family row stands for every member UID, so hide the whole list.
+    const pending = addHostHiddenModels(
+      connectionKey,
+      row.hiddenModelsKey,
+      row.familyModelIds ?? [row.modelId],
+      defaultHiddenIds,
+    );
+    if (pending) void pending.catch((error) => toast.danger(friendlyError(error)));
     if (!mobile) searchRef.current?.focus();
   }
 
@@ -427,6 +484,9 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
         agentKind: selected.providerKind,
         model: selected.modelId,
         ...(selected.presentationMode ? { presentationMode: selected.presentationMode } : {}),
+        ...(selected.presentationMode === "gui" && selected.runtimeVariant
+          ? { runtimeVariant: selected.runtimeVariant }
+          : {}),
         // Named ephemeral intent: the collapsed family row retains the
         // family's current member, every exact row (favorites and recents
         // included, an exact representative row included) selects its UID.
@@ -435,14 +495,14 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     });
   }
 
-  function handleSelect(itemId: string) {
-    const selected = items.find((item) => item.id === itemId);
-    if (selected?.type === "crew" && crewSection) {
+  function selectItem(selected: ProviderModelItem | undefined) {
+    if (!selected) return;
+    if (selected.type === "crew" && crewSection) {
       handleOpenChange(false);
       crewSection.onSelect({ crewId: selected.crewId });
       return;
     }
-    if (selected?.type === "new-crew" && crewSection) {
+    if (selected.type === "new-crew" && crewSection) {
       handleOpenChange(false);
       crewSection.onSelect({ newCrew: true });
       return;
@@ -513,6 +573,8 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
     </Button>
   );
 
+  const hideHostKey = optionScope ? undefined : props.machineKey;
+
   const renderContent = ({ expanded }: { readonly expanded: boolean }) => (
     <>
       <ModelMenuSearchInput
@@ -538,8 +600,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
               const firstSelectable = buildItemsForSearch(search).find(
                 (item) => item.type === "model" || item.type === "crew" || item.type === "new-crew",
               );
-              if (firstSelectable?.type === "model") selectModelItem(firstSelectable);
-              else if (firstSelectable) handleSelect(firstSelectable.id);
+              selectItem(firstSelectable);
             } else if (items.length > 0) {
               windowedListRef.current?.selectActive();
             }
@@ -564,11 +625,17 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
           modelRowHeight={mobile ? MODEL_MENU_ROW_HEIGHT_MOBILE : MODEL_MENU_ROW_HEIGHT}
           mobile={mobile}
           mobileExpanded={mobile && expanded}
+          isSearching={deferredSearch.trim().length > 0}
           {...(optionScope ? { ariaLabel: menuLabel } : {})}
           onActiveChange={setActiveModelItemId}
           modelFastEnabled={modelFastEnabled}
           toggleFavorite={toggleModelFavorite}
           onRemoveRecent={removeModelFromRecents}
+          // Hide writes to the host named by `machineKey`; a picker that does not
+          // know its host cannot tell whose visibility list to edit.
+          {...(hideHostKey
+            ? { onHideModel: (row: ProviderModelRow) => hideModel(row, hideHostKey) }
+            : {})}
           onReorderFavorites={(ordered) => {
             useSharedSettings.getState().reorderFavoriteModels(ordered);
             setSessionFavorites((current) => reorderModelPickerRefs(current ?? favorites, ordered));
@@ -593,7 +660,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
             );
             if (!mobile) searchRef.current?.focus();
           }}
-          onSelect={handleSelect}
+          onSelect={selectItem}
         />
       )}
     </>
@@ -604,6 +671,7 @@ export function ProviderModelMenu(props: ProviderModelMenuProps) {
       isOpen={isOpen}
       onOpenChange={handleOpenChange}
       label={menuLabel}
+      {...(!optionScope ? { fullScreen: true } : {})}
       {...(triggerAppearance === "field"
         ? { triggerClassName: "w-full min-w-0" }
         : triggerAppearance === "label"

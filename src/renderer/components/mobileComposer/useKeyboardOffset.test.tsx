@@ -308,4 +308,20 @@ describe("useKeyboardOffset", () => {
 
     expect(result.current).toEqual({ liftOffset: 300, visibilityOffset: 300 });
   });
+
+  it("skips visualViewport listeners and returns zero when disabled", () => {
+    setWindowHeight(800);
+    const visualViewport = installVisualViewport({ height: 800 });
+    const addListenerSpy = vi.spyOn(visualViewport.viewport, "addEventListener");
+    const { result } = renderHook(() => useKeyboardGeometry(false));
+
+    expect(result.current).toEqual({ liftOffset: 0, visibilityOffset: 0 });
+    expect(addListenerSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      visualViewport.viewport.height = 480;
+      visualViewport.dispatch();
+    });
+    expect(result.current).toEqual({ liftOffset: 0, visibilityOffset: 0 });
+  });
 });

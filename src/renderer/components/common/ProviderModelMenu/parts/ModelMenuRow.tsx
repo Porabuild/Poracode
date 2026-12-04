@@ -1,7 +1,7 @@
 import type { PointerEventHandler, ReactNode, Ref } from "react";
 import { Tooltip, Button } from "@heroui/react";
 import { useLingui } from "@lingui/react/macro";
-import { GripVertical, Zap } from "lucide-react";
+import { EyeOff, GripVertical, Star, X, Zap } from "lucide-react";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import {
@@ -9,6 +9,8 @@ import {
   modelPriceExplanation,
 } from "@/renderer/components/providers/modelDescription";
 import { joinModelRowHints } from "@/shared/modelLabels";
+import { ResponsiveContextMenu } from "@/renderer/components/common/ResponsiveContextMenu";
+import type { ContextMenuEntry } from "@/renderer/components/common/ContextMenu";
 import type { ProviderModelRow } from "./types";
 import { ModelShortcutActions } from "./ModelShortcutActions";
 import { splitModelLabel } from "./splitModelLabel";
@@ -19,11 +21,15 @@ interface ModelMenuRowProps {
   rowHeight: number;
   isSelected: boolean;
   isActive: boolean;
+  mobile?: boolean;
   modelFastEnabled: (providerKind: string, modelId: string) => boolean;
+  onPointerDown?: PointerEventHandler<HTMLDivElement>;
   onPointerMove: PointerEventHandler<HTMLDivElement>;
   onSelect: () => void;
   toggleFavorite: () => void;
   removeRecent?: () => void;
+  /** Hides the model from the picker; omitted when the row cannot be hidden. */
+  hideModel?: () => void;
   rowRef?: Ref<HTMLDivElement>;
   dragHandle?: ReactNode;
   isDragging?: boolean;
@@ -84,11 +90,14 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
     rowHeight,
     isSelected,
     isActive,
+    mobile = false,
     modelFastEnabled,
+    onPointerDown,
     onPointerMove,
     onSelect,
     toggleFavorite,
     removeRecent,
+    hideModel,
     rowRef,
     dragHandle,
     isDragging,
@@ -128,6 +137,26 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
       ) : null}
     </>
   );
+  const contextMenuItems: ContextMenuEntry[] = [
+    ...(item.hideFavoriteToggle
+      ? []
+      : [
+          {
+            id: "favorite",
+            label: item.isFavorite ? t`Remove from favorites` : t`Add to favorites`,
+            icon: <Star className="size-3.5" fill={item.isFavorite ? "currentColor" : "none"} />,
+          },
+        ]),
+    ...(removeRecent
+      ? [{ id: "remove-recent", label: t`Remove from recent`, icon: <X className="size-3.5" /> }]
+      : []),
+    ...(hideModel
+      ? [
+          ...(item.hideFavoriteToggle && !removeRecent ? [] : [{ type: "separator" as const }]),
+          { id: "hide", label: t`Hide model`, icon: <EyeOff className="size-3.5" /> },
+        ]
+      : []),
+  ];
   const content = (
     <span className="flex min-w-0 flex-1 items-center gap-1.5">
       {nameLine}
@@ -139,15 +168,17 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
     </span>
   );
 
-  return (
+  const row = (
     <div
       ref={rowRef}
       id={domId}
       role="option"
       aria-selected={isSelected}
+      aria-label={item.runtimeLabel ? `${item.label} · ${item.runtimeLabel}` : undefined}
       data-active={isActive ? "true" : undefined}
       className={`poracode-menu-item group mx-1.5 flex cursor-default items-center text-foreground ${isDragging ? "opacity-40" : ""}`}
       style={{ height: rowHeight }}
+      onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onMouseDown={(event) => {
         if (!(event.target instanceof Element) || !event.target.closest("button"))
@@ -171,7 +202,7 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
           className="size-3 shrink-0"
         />
       ) : null}
-      {item.tooltipDescription || item.priceLine ? (
+      {!mobile && (item.tooltipDescription || item.priceLine) ? (
         <Tooltip delay={1000}>
           <Tooltip.Trigger className="min-w-0 flex-1" role="none" tabIndex={-1}>
             {content}
@@ -198,10 +229,26 @@ export function ModelMenuRow(props: ModelMenuRowProps) {
       ) : null}
       <ModelShortcutActions
         isFavorite={item.isFavorite}
+        mobile={mobile}
         {...(!item.hideFavoriteToggle ? { toggleFavorite } : {})}
         {...(removeRecent ? { removeRecent } : {})}
       />
       {dragHandle}
     </div>
+  );
+
+  if (contextMenuItems.length === 0) return row;
+  return (
+    <ResponsiveContextMenu
+      items={contextMenuItems}
+      label={name}
+      onAction={(key) => {
+        if (key === "favorite") toggleFavorite();
+        else if (key === "remove-recent") removeRecent?.();
+        else if (key === "hide") hideModel?.();
+      }}
+    >
+      {row}
+    </ResponsiveContextMenu>
   );
 }

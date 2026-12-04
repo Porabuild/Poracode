@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -190,6 +191,67 @@ class RemoteRequestSchedulerTest {
         testScheduler.runCurrent()
         assertEquals(0, scheduler.stats(origin).queuedInteractive)
         held.release()
+    }
+
+    @Test
+    fun bufferedReadReplacesTruncatedBodyAndGatewayErrorsWhileSendIsSingleDispatch() = runTest {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val api = RemoteApiClient(
+                endpoint = server.url("/").toString().trimEnd('/'), accessToken = "fixture",
+                client = OkHttpClient.Builder().callTimeout(5, TimeUnit.SECONDS).build(),
+            )
+            val query = """{"procedure":"getGitStatus","payload":{}}"""
+            server.enqueue(MockResponse().setBody("incomplete response").setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
+            server.enqueue(MockResponse().setBody("complete response"))
+            assertEquals("complete response", api.requestText("/api/git/call", "POST", jsonBody = query))
+            server.enqueue(MockResponse().setResponseCode(502).setBody("Bad gateway"))
+            server.enqueue(MockResponse().setBody("complete catalog"))
+            assertEquals("complete catalog", api.requestText("/api/snapshot"))
+            server.enqueue(MockResponse().setResponseCode(429).addHeader("Retry-After", "0").setBody("{}"))
+            server.enqueue(MockResponse().setBody("complete query"))
+            assertEquals("complete query", api.requestText("/api/git/call", "POST", jsonBody = query))
+            server.enqueue(MockResponse().setResponseCode(502).setBody("Bad gateway"))
+            val refused = runCatching { api.requestText("/api/threads/t/send", "POST", jsonBody = "{}") }.exceptionOrNull()
+            assertEquals(502, (refused as RemoteClientException).status)
+            assertEquals(7, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun cancellationAfterGrantBeforeDispatchReleasesLease() = runTest {
+        val scheduler = RemoteRequestScheduler(
+            limits = RemoteRequestSchedulerLimits(maxTotal = 1, maxBulk = 1, maxBackground = 1),
+        )
+        val origin = "https://host.local"
+        val held = scheduler.tryAcquire(origin, RemoteRequestPriority.Interactive)!!
+        val second = async {
+            val lease = scheduler.acquire(origin, RemoteRequestPriority.Interactive)
+            // If the resumed continuation is dispatched, give the lease straight back.
+            lease.release()
+            lease
+        }
+        testScheduler.runCurrent()
+        assertEquals(1, scheduler.stats(origin).queuedInteractive)
+
+        // Granting the queued waiter resumes its continuation, but the test
+        // dispatcher has not dispatched that resume yet.
+        held.release()
+        assertEquals(0, scheduler.stats(origin).queuedInteractive)
+        assertEquals(1, scheduler.stats(origin).activeInteractive)
+
+        // Cancel before dispatch: the caller never receives the granted lease.
+        second.cancel()
+        testScheduler.runCurrent()
+
+        assertEquals(0, scheduler.stats(origin).activeTotal())
+        assertEquals(0, scheduler.stats(origin).queuedInteractive)
+        val fresh = scheduler.tryAcquire(origin, RemoteRequestPriority.Interactive)
+        assertNotNull(fresh)
+        fresh!!.release()
     }
 
     private fun RemoteRequestSchedulerStats.activeTotal(): Int =

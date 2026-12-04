@@ -298,7 +298,7 @@ describe("off-main remote HTTP bridge end to end", () => {
 
     await expect(harness.client.fetch(`${server.origin}/huge`)).rejects.toMatchObject({
       status: 0,
-      code: "network",
+      code: "too-large",
     });
   });
 

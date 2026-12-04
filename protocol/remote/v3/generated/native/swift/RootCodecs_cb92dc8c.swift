@@ -1,7 +1,7 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
-  static let routeU2EProjectU2DCommandU2EResponse: RemoteRootCodec<RouteprojectU2DCommandResponse_2351864622> = .init(id: "route.project-command.response", schema: RemoteSchemas.schema_2351864622b834c7)
+  static let routeU2EProjectU2DCommandU2EResponse: RemoteRootCodec<RouteprojectU2DCommandResponse_c5f8cbdf9c> = .init(id: "route.project-command.response", schema: RemoteSchemas.schema_c5f8cbdf9ca49fdb)
 }
 
 public extension RemoteRootCodecs {
@@ -9,7 +9,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EProjectU2DListU2EResponse: RemoteRootCodec<RouteprojectU2DListResponse_d983c015b3> = .init(id: "route.project-list.response", schema: RemoteSchemas.schema_d983c015b3a1ad0b)
+  static let routeU2EProjectU2DListU2EResponse: RemoteRootCodec<RouteprojectU2DListResponse_2ec259bb2a> = .init(id: "route.project-list.response", schema: RemoteSchemas.schema_2ec259bb2a4a0c79)
 }
 
 public extension RemoteRootCodecs {
@@ -109,27 +109,27 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESchedulesU2DCommandU2ERequest: RemoteRootCodec<RouteschedulesU2DCommandRequest_8be22931a5> = .init(id: "route.schedules-command.request", schema: RemoteSchemas.schema_8be22931a515cd6d)
+  static let routeU2ESchedulesU2DCommandU2ERequest: RemoteRootCodec<RouteschedulesU2DCommandRequest_10d6f6882d> = .init(id: "route.schedules-command.request", schema: RemoteSchemas.schema_10d6f6882df1e000)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESchedulesU2DCommandU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_bc1920595e> = .init(id: "route.schedules-command.response", schema: RemoteSchemas.schema_bc1920595e8cfd89)
+  static let routeU2ESchedulesU2DCommandU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_842a89b71a> = .init(id: "route.schedules-command.response", schema: RemoteSchemas.schema_842a89b71a66b37a)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESchedulesU2DReadU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_bc1920595e> = .init(id: "route.schedules-read.response", schema: RemoteSchemas.schema_bc1920595e8cfd89)
+  static let routeU2ESchedulesU2DReadU2EResponse: RemoteRootCodec<RouteschedulesU2DCommandResponse_842a89b71a> = .init(id: "route.schedules-read.response", schema: RemoteSchemas.schema_842a89b71a66b37a)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_ab483eb42e> = .init(id: "route.settings-read.response", schema: RemoteSchemas.schema_ab483eb42e0dc222)
+  static let routeU2ESettingsU2DReadU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_d4b56381c0> = .init(id: "route.settings-read.response", schema: RemoteSchemas.schema_d4b56381c0126807)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DWriteU2ERequest: RemoteRootCodec<RoutesettingsU2DWriteRequest_292a46aa73> = .init(id: "route.settings-write.request", schema: RemoteSchemas.schema_292a46aa733cc748)
+  static let routeU2ESettingsU2DWriteU2ERequest: RemoteRootCodec<RoutesettingsU2DWriteRequest_75e2ff402a> = .init(id: "route.settings-write.request", schema: RemoteSchemas.schema_75e2ff402a5d70a9)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ESettingsU2DWriteU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_ab483eb42e> = .init(id: "route.settings-write.response", schema: RemoteSchemas.schema_ab483eb42e0dc222)
+  static let routeU2ESettingsU2DWriteU2EResponse: RemoteRootCodec<RoutesettingsU2DReadResponse_d4b56381c0> = .init(id: "route.settings-write.response", schema: RemoteSchemas.schema_d4b56381c0126807)
 }
 
 public extension RemoteRootCodecs {
@@ -137,7 +137,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EShellU2DSnapshotU2EResponse: RemoteRootCodec<RouteshellU2DSnapshotResponse_2f9ed801b7> = .init(id: "route.shell-snapshot.response", schema: RemoteSchemas.schema_2f9ed801b7a74652)
+  static let routeU2EShellU2DSnapshotU2EResponse: RemoteRootCodec<RouteshellU2DSnapshotResponse_96101e963c> = .init(id: "route.shell-snapshot.response", schema: RemoteSchemas.schema_96101e963c06d97c)
 }
 
 public extension RemoteRootCodecs {
@@ -145,7 +145,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2ETerminalU2DCloseU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.terminal-close.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2ETerminalU2DCloseU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.terminal-close.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -213,7 +213,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DCloseU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.thread-close.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EThreadU2DCloseU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.thread-close.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -225,7 +225,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DCommandRequest_fbc69d99b6> = .init(id: "route.thread-command.request", schema: RemoteSchemas.schema_fbc69d99b63746de)
+  static let routeU2EThreadU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DCommandRequest_7b4bd349e4> = .init(id: "route.thread-command.request", schema: RemoteSchemas.schema_7b4bd349e4ff74a4)
 }
 
 public extension RemoteRootCodecs {
@@ -253,7 +253,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DHistoryU2DChangesU2EResponse: RemoteRootCodec<RoutethreadU2DHistoryU2DChangesResponse_8568ded764> = .init(id: "route.thread-history-changes.response", schema: RemoteSchemas.schema_8568ded764ec9ba6)
+  static let routeU2EThreadU2DHistoryU2DChangesU2EResponse: RemoteRootCodec<RoutethreadU2DHistoryU2DChangesResponse_afef511049> = .init(id: "route.thread-history-changes.response", schema: RemoteSchemas.schema_afef5110496d7821)
 }
 
 public extension RemoteRootCodecs {
@@ -265,7 +265,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DHistoryU2DItemU2EResponse: RemoteRootCodec<RoutethreadU2DHistoryU2DItemResponse_69f5ba498b> = .init(id: "route.thread-history-item.response", schema: RemoteSchemas.schema_69f5ba498bd960ff)
+  static let routeU2EThreadU2DHistoryU2DItemU2EResponse: RemoteRootCodec<RoutethreadU2DHistoryU2DItemResponse_14b515d6a4> = .init(id: "route.thread-history-item.response", schema: RemoteSchemas.schema_14b515d6a40c74d5)
 }
 
 public extension RemoteRootCodecs {
@@ -297,7 +297,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DHistoryU2EResponse: RemoteRootCodec<RoutethreadU2DHistoryResponse_d1ba4ef10f> = .init(id: "route.thread-history.response", schema: RemoteSchemas.schema_d1ba4ef10f479cd3)
+  static let routeU2EThreadU2DHistoryU2EResponse: RemoteRootCodec<RoutethreadU2DHistoryResponse_d2fa3d2744> = .init(id: "route.thread-history.response", schema: RemoteSchemas.schema_d2fa3d27440b7824)
 }
 
 public extension RemoteRootCodecs {
@@ -305,7 +305,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DInterruptU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.thread-interrupt.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EThreadU2DInterruptU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.thread-interrupt.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -333,7 +333,19 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DListU2EResponse: RemoteRootCodec<RoutethreadU2DListResponse_dfb0d1c562> = .init(id: "route.thread-list.response", schema: RemoteSchemas.schema_dfb0d1c56206a71e)
+  static let routeU2EThreadU2DListU2EResponse: RemoteRootCodec<RoutethreadU2DListResponse_d7fc035995> = .init(id: "route.thread-list.response", schema: RemoteSchemas.schema_d7fc0359957350fd)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EThreadU2DRuntimeU2DCommandU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d> = .init(id: "route.thread-runtime-command.path", schema: RemoteSchemas.schema_09b78d9c1d4c3a6b)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EThreadU2DRuntimeU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DCommandRequest_7b4bd349e4> = .init(id: "route.thread-runtime-command.request", schema: RemoteSchemas.schema_7b4bd349e4ff74a4)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EThreadU2DRuntimeU2DCommandU2EResponse: RemoteRootCodec<RoutedeviceU2DDetachResponse_badd682f35> = .init(id: "route.thread-runtime-command.response", schema: RemoteSchemas.schema_badd682f3501e022)
 }
 
 public extension RemoteRootCodecs {
@@ -365,6 +377,18 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
+  static let routeU2EThreadU2DRuntimeU2DProcedureU2ERequest: RemoteRootCodec<RouteprocedureU2DCallRequest_d566f2fb6a> = .init(id: "route.thread-runtime-procedure.request", schema: RemoteSchemas.schema_d566f2fb6a8ab583)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EThreadU2DRuntimeU2DStartU2ERequest: RemoteRootCodec<RoutethreadU2DRuntimeU2DStartRequest_7e3b795756> = .init(id: "route.thread-runtime-start.request", schema: RemoteSchemas.schema_7e3b7957563e9a16)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2EThreadU2DRuntimeU2DStartU2EResponse: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d> = .init(id: "route.thread-runtime-start.response", schema: RemoteSchemas.schema_09b78d9c1d4c3a6b)
+}
+
+public extension RemoteRootCodecs {
   static let routeU2EThreadU2DRuntimeU2DTruncateU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d> = .init(id: "route.thread-runtime-truncate.path", schema: RemoteSchemas.schema_09b78d9c1d4c3a6b)
 }
 
@@ -381,7 +405,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DSendU2ERequest: RemoteRootCodec<RoutethreadU2DSendRequest_3abe328f60> = .init(id: "route.thread-send.request", schema: RemoteSchemas.schema_3abe328f602950ea)
+  static let routeU2EThreadU2DSendU2ERequest: RemoteRootCodec<RoutethreadU2DSendRequest_ecb56a8f7a> = .init(id: "route.thread-send.request", schema: RemoteSchemas.schema_ecb56a8f7aca4d38)
 }
 
 public extension RemoteRootCodecs {
@@ -389,7 +413,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DStartU2DExistingU2ERequest: RemoteRootCodec<RoutethreadU2DStartU2DExistingRequest_76cfd2cc9b> = .init(id: "route.thread-start-existing.request", schema: RemoteSchemas.schema_76cfd2cc9bd168a0)
+  static let routeU2EThreadU2DStartU2DExistingU2ERequest: RemoteRootCodec<RoutethreadU2DRuntimeU2DStartRequest_7e3b795756> = .init(id: "route.thread-start-existing.request", schema: RemoteSchemas.schema_7e3b7957563e9a16)
 }
 
 public extension RemoteRootCodecs {
@@ -401,7 +425,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DSteerU2DClearU2ERequest: RemoteRootCodec<ProcedurelistAcpRegistryRequest_81055c9199> = .init(id: "route.thread-steer-clear.request", schema: RemoteSchemas.schema_81055c9199569630)
+  static let routeU2EThreadU2DSteerU2DClearU2ERequest: RemoteRootCodec<ProceduregetAvailableWindowsShellsRequest_81055c9199> = .init(id: "route.thread-steer-clear.request", schema: RemoteSchemas.schema_81055c9199569630)
 }
 
 public extension RemoteRootCodecs {
@@ -413,7 +437,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_04879beede> = .init(id: "route.thread-steer-set.request", schema: RemoteSchemas.schema_04879beede8bfc96)
+  static let routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_75b19a9fc3> = .init(id: "route.thread-steer-set.request", schema: RemoteSchemas.schema_75b19a9fc3600b66)
 }
 
 public extension RemoteRootCodecs {
@@ -421,29 +445,5 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_03762dd017> = .init(id: "route.thread-transfer-command.request", schema: RemoteSchemas.schema_03762dd017f2a872)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_71a61af169> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_71a61af1695a9802)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DUploadU2EPath: RemoteRootCodec<RoutethreadU2DTransferU2DUploadPath_faf4eaef48> = .init(id: "route.thread-transfer-upload.path", schema: RemoteSchemas.schema_faf4eaef48627bb6)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DUploadU2EQuery: RemoteRootCodec<RoutethreadU2DTransferU2DUploadQuery_1b36bab0d2> = .init(id: "route.thread-transfer-upload.query", schema: RemoteSchemas.schema_1b36bab0d2cb9dde)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DUploadU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DUploadResponse_70c198324a> = .init(id: "route.thread-transfer-upload.response", schema: RemoteSchemas.schema_70c198324af8bd9f)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTurnsU2EPath: RemoteRootCodec<ProcedurecancelExtractContextRequest_09b78d9c1d> = .init(id: "route.thread-turns.path", schema: RemoteSchemas.schema_09b78d9c1d4c3a6b)
-}
-
-public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTurnsU2EQuery: RemoteRootCodec<RoutethreadU2DTurnsQuery_cab926bfae> = .init(id: "route.thread-turns.query", schema: RemoteSchemas.schema_cab926bfae4fdbf9)
+  static let routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_995d42e249> = .init(id: "route.thread-transfer-command.request", schema: RemoteSchemas.schema_995d42e249d34178)
 }

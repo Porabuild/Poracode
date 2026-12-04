@@ -43,6 +43,19 @@ describe("probeCursorSdkAccountEmail", () => {
     expect(email).toBe("work@example.com");
   });
 
+  it("probes a class-based Cursor namespace with its static receiver", async () => {
+    class Cursor {
+      static async me(options?: { apiKey: string }) {
+        if (this !== Cursor || options?.apiKey !== "example-key") throw new Error("bad receiver");
+        return { userEmail: "sdk@example.com" };
+      }
+    }
+
+    await expect(probeCursorSdkAccountEmail(Cursor, "example-key")).resolves.toBe(
+      "sdk@example.com",
+    );
+  });
+
   it("does not fail the probe when Cursor.me is missing or rejects", async () => {
     await expect(probeCursorSdkAccountEmail(undefined)).resolves.toBeUndefined();
     await expect(probeCursorSdkAccountEmail({})).resolves.toBeUndefined();

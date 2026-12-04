@@ -232,6 +232,19 @@ export interface StructuredSessionHandle {
    */
   prepareSteerInterrupt?(): Promise<void>;
   /**
+   * Whether the next config needs a fresh provider process rather than a live
+   * settings update. Called before a submission so the runtime can restart
+   * (retiring this handle and resuming the provider session) instead of
+   * steering into a process whose launch-time posture disagrees. Providers
+   * whose launch posture is env/process fixed declare it; everything else
+   * keeps the ordinary live-update path. Must be false when the effective
+   * posture is unchanged.
+   */
+  requiresRestartForConfig?(
+    config: ThreadConfig,
+    agentSettings: Record<string, boolean | string> | undefined,
+  ): boolean;
+  /**
    * Delivers hidden client guidance (`text`) into the turn in flight, such as
    * the crew lead's delegation reminder. It never interrupts that turn, never
    * starts one, and never shows or echoes the text as a user message: not
@@ -259,6 +272,8 @@ export interface StructuredSessionHandle {
    * without concurrent turns omit this and keep the default force-stop path.
    */
   hasUnsettledInterruptedTurns?(): boolean;
+  /** True when the active work can only be stopped by closing this provider session. */
+  requiresSessionCloseForInterrupt?(): boolean;
   interruptTurn?(): Promise<void>;
   controlGoal?(control: ThreadGoalControl): Promise<void>;
   /** Negotiate live audio on this structured thread without launching another agent. */
@@ -829,8 +844,7 @@ export interface AgentDetector {
   detectInstall(ctx?: AgentEnvContext): Promise<AgentStatus>;
   /**
    * Resolve the provider's signed-in account when it isn't part of the
-   * detected status (e.g. Antigravity's credential sits in the OS keyring
-   * behind its language server). `status` is the provider's freshest native
+   * detected status. `status` is the provider's freshest native
    * detection result (undefined when not installed). Implementations must
    * never trigger an interactive auth flow.
    */
@@ -858,6 +872,13 @@ export interface AgentDetector {
  */
 export interface AgentAcpAuth {
   buildAcpAuthCommand(ctx?: AgentEnvContext): Promise<CommandSpec | undefined>;
+  /**
+   * Adapter-owned post-authentication verification for runtimes not backed by
+   * the first-class ACP registry instance. Return a boolean when this adapter
+   * fully owns verification for the selected runtime; return undefined to use
+   * the generic registry-instance verification and acknowledgement flow.
+   */
+  verifyAcpAuthentication?(ctx?: AgentEnvContext): Promise<boolean | undefined>;
   /**
    * Build the CLI fallback that signs the agent out. Must stay side-effect
    * free — callers inspect the spec without running it, so a builder that
@@ -1117,6 +1138,13 @@ export interface AgentUpdater {
     /** Resolved installation target, when the launcher is a symlink. */
     installPath?: string,
   ): AgentUpdaterCommand | undefined;
+  /** Keep self-updater failures on their own install channel. */
+  readonly disableBuiltInUpdateFallback?: boolean;
+  /** Select the version feed for the detected installation's release channel. */
+  resolveLatestVersionUpdateInfo?(
+    status: AgentStatus | undefined,
+    installPath: string | undefined,
+  ): AgentUpdateInfo | undefined;
   /**
    * Arguments that start the installed binary and exit 0 only when the install
    * is usable (typically `["--version"]`). After a package-manager update that
@@ -1202,6 +1230,14 @@ export interface AgentSkillSupport {
   };
 }
 
+/** Execution context used to pin capabilities to a launch or reconnect. */
+export interface AgentLaunchCapabilityContext {
+  location: ProjectLocation;
+  presentationMode?: ThreadPresentationMode;
+  config?: ThreadConfig;
+  sessionRef?: SessionRef;
+}
+
 export interface AgentAdapter
   extends
     AgentMetadata,
@@ -1215,6 +1251,9 @@ export interface AgentAdapter
     Partial<AgentAcpAuth>,
     Partial<AgentCliHookPluginSupport>,
     Partial<AgentNativePluginSupport> {
+  /** Resolve the negotiated surface for this environment and runtime. */
+  resolveLaunchCapabilities?(input: AgentLaunchCapabilityContext): AgentCapability;
+
   /** Stable normalized payload format of this actual producer, independent of thread/profile routing. */
   readonly runtimePayloadFormatOwnerKey?: string;
 
@@ -1252,6 +1291,15 @@ export interface AgentAdapter
 
   /** Maximum object/array nesting accepted in advertised tool input schemas. */
   readonly mcpMaxSchemaDepth?: number;
+
+  /**
+   * Agent-setting keys this provider needs on a structured Crossagents child
+   * launch. Declaring a key opts the provider in: the run host reads the live
+   * value for the child's own execution location and forwards exactly these
+   * keys. Undeclared providers get no settings, so a Crew child never
+   * inherits a launch-time snapshot of unrelated configuration.
+   */
+  readonly subagentAgentSettingKeys?: readonly string[];
 
   /**
    * Maximum duration (ms) a blocking host MCP tool call may hold an HTTP

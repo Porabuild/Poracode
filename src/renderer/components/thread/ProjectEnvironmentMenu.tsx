@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Description, Dropdown, Label } from "@heroui/react";
-import { dropdownVariants } from "@heroui/styles";
-import { Button } from "react-aria-components";
+import { Button } from "@/renderer/components/common/Button";
 import { useLingui } from "@lingui/react/macro";
 import { isHomeProject, isHomeProjectId } from "@/shared/homeScope";
 import type { MachineDescriptor } from "@/renderer/state/machines";
@@ -31,10 +30,9 @@ export const UNDIMMED_DISABLED_TRIGGER_CLASS =
  */
 export const PROJECT_CONTROL_ICON_CLASS = "size-3";
 
-export const PROJECT_CONTROL_LABEL_CLASS =
-  "inline-flex h-6 min-w-0 items-center gap-1.5 rounded-lg px-1.5 text-[11px] font-semibold leading-tight tracking-tight text-foreground";
+export const PROJECT_CONTROL_LABEL_CLASS = "poracode-project-control";
 
-export const PROJECT_CONTROL_TRIGGER_CLASS = `group ${PROJECT_CONTROL_LABEL_CLASS} max-w-full outline-none transition-colors hover:bg-[var(--row-hover)] focus-visible:bg-[var(--row-hover)]`;
+export const PROJECT_CONTROL_TRIGGER_CLASS = `group ${PROJECT_CONTROL_LABEL_CLASS} max-w-full outline-none`;
 
 /**
  * Where the new thread runs: the machines (Local, WSL distros, paired hosts)
@@ -128,17 +126,17 @@ export function ProjectEnvironmentMenu(
   const triggerClass = PROJECT_CONTROL_TRIGGER_CLASS;
 
   // Match the worktree control: two choices switch directly on every surface.
-  // Use the same React Aria button and styles as Dropdown.Trigger, without
-  // introducing menu semantics or the full-size HeroUI Button defaults.
+  // Use the same small ghost button as the other composer controls without
+  // introducing menu semantics.
   if (environments.length === 2) {
     const alternative = environments.find((entry) => entry !== current)!;
     return (
       <Button
         aria-label={triggerLabel}
         isDisabled={!isEntrySelectable(alternative)}
-        className={dropdownVariants().trigger({
-          className: `${triggerClass} ${UNDIMMED_DISABLED_TRIGGER_CLASS} disabled:hover:bg-transparent`,
-        })}
+        size="sm"
+        variant="ghost"
+        className={`${triggerClass} ${UNDIMMED_DISABLED_TRIGGER_CLASS} disabled:hover:bg-transparent`}
         onPress={() => select(alternative.project.id)}
       >
         {triggerContent}
@@ -153,15 +151,16 @@ export function ProjectEnvironmentMenu(
         onOpenChange={setIsOpen}
         label={t`Select machine`}
         trigger={
-          <button
-            type="button"
+          <Button
             aria-label={triggerLabel}
             aria-expanded={isOpen}
+            size="sm"
+            variant="ghost"
             className={triggerClass}
-            onClick={() => setIsOpen(true)}
+            onPress={() => setIsOpen(true)}
           >
             {triggerContent}
-          </button>
+          </Button>
         }
       >
         <div className="m-sheet-list">
@@ -194,9 +193,9 @@ export function ProjectEnvironmentMenu(
 
   return (
     <Dropdown>
-      <Dropdown.Trigger aria-label={triggerLabel} className={triggerClass}>
+      <Button aria-label={triggerLabel} size="sm" variant="ghost" className={triggerClass}>
         {triggerContent}
-      </Dropdown.Trigger>
+      </Button>
       <Dropdown.Popover placement="bottom start">
         <Dropdown.Menu
           aria-label={t`Select machine`}

@@ -1,5 +1,6 @@
 // Desktop BrowserWindow factories and tray/composer helpers. Window
 // construction is delegated to ./window/*; live refs live on desktopApp.
+import { poracodeManagedProfileNamespace } from "@/shared/poracodePaths";
 import { join } from "node:path";
 import { app, BrowserWindow, nativeTheme, type RenderProcessGoneDetails } from "electron";
 import { resolveThemeMode } from "@/shared/themeMode";
@@ -229,6 +230,8 @@ export function openThreadFromTray(
   stateOverride?: ShellStateStore,
   navigation?: ThreadWindowNavigation,
 ): void {
+  // A quit in progress creates no window: there is no backend left for it to load.
+  if (desktopApp.isQuitting) return;
   desktopApp.pendingThreadOpenRequest = { threadId, ...(navigation ? { navigation } : {}) };
   showAndFocusWindow(ensureMainWindow(true, stateOverride));
   flushTrayThreadOpen();
@@ -261,6 +264,13 @@ function commonAppWindowOptions() {
     browserUserAgent: desktopApp.browserUserAgent,
     openDevTools: process.env.PORACODE_DISABLE_DEVTOOLS !== "1",
     ...(process.env.VITE_DEV_SERVER_URL ? { devServerUrl: process.env.VITE_DEV_SERVER_URL } : {}),
+    ...(desktopApp.backendHostClient && desktopApp.poracodePaths
+      ? {
+          managedProfileNamespace: poracodeManagedProfileNamespace({
+            PORACODE_DATA_DIR: desktopApp.poracodePaths.baseDir,
+          }),
+        }
+      : {}),
     ...(desktopApp.hostServices?.capabilities
       ? { hostCapabilities: desktopApp.hostServices.capabilities }
       : {}),

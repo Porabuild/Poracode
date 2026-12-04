@@ -1,3 +1,4 @@
+import { RuntimeEventSpool } from "./runtimeEventSpool";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { coalesceRuntimeEvents } from "@/shared/coalesce";
@@ -24,7 +25,7 @@ const DEFAULT_MAX_PENDING_BYTES_PER_THREAD = 2 * 1024 * 1024;
 const DEFAULT_MAX_ENVELOPE_BYTES_PER_THREAD = 1024 * 1024;
 // Keep aggregate packing below the remote live-event cap without changing event shapes.
 const DEFAULT_MAX_ENVELOPE_BYTES_TOTAL = DEFAULT_MAX_ENVELOPE_BYTES_PER_THREAD;
-/** A canonical event above this is refused explicitly (session stop), never split. */
+/** An unsplittable canonical event above this is refused explicitly. */
 const DEFAULT_MAX_SINGLE_EVENT_BYTES = 8 * 1024 * 1024;
 /**
  * A text delta above this cannot stream live to paired clients (the host's
@@ -41,7 +42,7 @@ export interface RuntimeEventBufferOverflow {
   threadId: string;
   pendingEvents: number;
   pendingBytes: number;
-  reason: "thread" | "global" | "oversize";
+  reason: "thread" | "global" | "oversize" | "disk";
   /** True when the boundary was the host's canonical credit window. */
   creditBound?: boolean;
 }
@@ -56,7 +57,7 @@ export interface RuntimeEventBufferOptions {
   maxEnvelopeBytesPerThread?: number;
   maxEnvelopeBytesTotal?: number;
   maxSingleEventBytes?: number;
-  /** `content.delta` events above this (and within `maxSingleEventBytes`) are split losslessly. */
+  /** `content.delta` events above this are split losslessly. */
   maxLiveEventBytes?: number;
   /**
    * Remaining canonical bytes the host will credit right now. `Infinity` when
@@ -66,62 +67,38 @@ export interface RuntimeEventBufferOptions {
    */
   canonicalCapacity?: () => number;
   /**
-   * B1 producer control: called (once per thread per overflow episode) when a
-   * bounded batch exceeds a bound. The session manager stops the affected
-   * session because this runtime has no declared provider pause; the bounded
-   * batch is retained and flushed on resume, never silently dropped.
+   * Called for an oversized event or a failed temporary spool. The session
+   * manager stops the affected session and reports the failure explicitly.
    */
   onOverflow?(info: RuntimeEventBufferOverflow): void;
 }
 
 interface PendingBatch {
   events: RuntimeEvent[];
+  eventBytes: number[];
   bytes: number;
+  spool?: RuntimeEventSpool;
+  deferred?: { events: RuntimeEvent[]; eventBytes: number[]; bytes: number };
   overflowNotified: boolean;
+  enqueued: number;
+  delivered: number;
+  markers: Array<{ after: number; event: SupervisorEvent }>;
 }
 
-interface RuntimeEventChunk {
+interface ReadyChunk {
+  threadId: string;
+  batch: PendingBatch;
   events: RuntimeEvent[];
+  count: number;
   bytes: number;
+  fromSpool: boolean;
+  inputBytes: number;
 }
 
-/**
- * Coalesces runtime events per thread and flushes them as IPC envelopes. A
- * single-thread tick uses the cheap `thread-runtime-event(s)` envelope; a
- * multi-thread tick collapses into one or more `thread-runtime-events-multi`
- * envelopes so IPC round-trips stay bounded when many threads stream at once.
- *
- * Consecutive `content.delta` events for the same item and stream are merged
- * at this boundary: a token-sized delta otherwise rides a ~250-byte envelope
- * end to end (persisted copies are coalesced separately), and every consumer
- * already merges identical-shape deltas on apply, so the merged form is
- * byte-compatible downstream.
- *
- * B1: the buffer is bounded per thread and globally. The per-thread cap is
- * enforced on the HEALTHY path too (a burst larger than the cap flushes
- * immediately, chunked, instead of growing to the global cap), and while host
- * backpressure (or an exhausted credit window) pauses flushing the caps trigger
- * the overflow hook instead of growing without limit. A single event above the
- * hard single-event bound is refused explicitly; it is never split or truncated.
- * Below that bound, a `content.delta` too large to stream live to paired
- * clients is split into consecutive envelope-sized deltas that rebuild the
- * exact text (#994); every other event keeps its shape.
- *
- * Credit accounting: every emitted envelope carries its exact estimated byte
- * size to the sender, which charges that same value to the negotiated window.
- * The gate is re-read before each envelope, so a batch may be emitted partially
- * when only part of it fits; the remainder stays in the bounded batch and is
- * released when an ack/drain/resume raises capacity. A stop marker queued for a
- * thread is held behind that thread's retained content and emitted only once
- * the content is fully out, so a client never sees a stop before the events it
- * supersedes.
- */
+/** Ordered, bounded per-thread runtime queues with credit-aware delivery. */
 export class RuntimeEventBuffer {
   private readonly pending = new Map<string, PendingBatch>();
-  /** Threads held by exhausted credit or a partial/refused flush, awaiting retry. */
   private readonly waitingForCapacity = new Set<string>();
-  /** Stop markers waiting for their thread's retained batch to drain. */
-  private readonly stopMarkers = new Map<string, SupervisorEvent>();
   private readonly maxPendingEventsGlobal: number;
   private readonly maxPendingBytesGlobal: number;
   private readonly maxPendingEventsPerThread: number;
@@ -130,12 +107,17 @@ export class RuntimeEventBuffer {
   private readonly maxEnvelopeBytesTotal: number;
   private readonly maxSingleEventBytes: number;
   private readonly maxLiveEventBytes: number;
-  /** JSON escaping costs at most 6 bytes per UTF-16 unit, so merges stay live. */
   private readonly maxMergedDeltaChars: number;
   private readonly canonicalCapacity: () => number;
   private readonly onOverflow: RuntimeEventBufferOptions["onOverflow"];
   private timer: ReturnType<typeof setTimeout> | undefined;
   private paused = false;
+  private draining = false;
+  private wakeAfterDrain = false;
+  private admissionDepth = 0;
+  private notifyingOverflow = false;
+  private readonly protectedAdmissions = new Set<string>();
+  private readonly deferredOverflows: RuntimeEventBufferOverflow[] = [];
   private totalEvents = 0;
   private totalBytes = 0;
 
@@ -163,12 +145,60 @@ export class RuntimeEventBuffer {
     this.onOverflow = options.onOverflow;
   }
 
+  /** Defer synchronous stop callbacks until all already-owned events are admitted. */
+  withAdmissionTransaction<T>(work: () => T): T {
+    this.admissionDepth++;
+    try {
+      return work();
+    } finally {
+      this.admissionDepth--;
+      if (!this.admissionDepth && !this.notifyingOverflow) {
+        this.protectedAdmissions.clear();
+        this.notifyingOverflow = true;
+        try {
+          while (this.deferredOverflows.length)
+            this.reportOverflow(this.deferredOverflows.shift()!);
+        } finally {
+          this.notifyingOverflow = false;
+        }
+      }
+    }
+  }
+
   append(threadId: string, event: RuntimeEvent): void {
+    const admitted =
+      !this.pending.get(threadId)?.overflowNotified ||
+      this.notifyingOverflow ||
+      this.protectedAdmissions.has(threadId);
+    this.withAdmissionTransaction(() => this.appendEvent(threadId, event, admitted));
+  }
+
+  private appendEvent(threadId: string, event: RuntimeEvent, admitted: boolean): void {
     const bytes = estimateRuntimeEventBytes(event);
+    const splitBudget = Math.min(
+      this.maxEnvelopeBytesPerThread,
+      this.maxLiveEventBytes,
+      this.maxSingleEventBytes,
+    );
+    if (
+      event.type === "content.delta" &&
+      bytes > Math.min(this.maxLiveEventBytes, this.maxSingleEventBytes)
+    ) {
+      const fragments = splitContentDelta(event, splitBudget, bytes);
+      if (
+        fragments.length > 1 &&
+        fragments.every(
+          (fragment) => estimateRuntimeEventBytes(fragment) <= this.maxSingleEventBytes,
+        )
+      ) {
+        for (const fragment of fragments)
+          this.appendAccepted(threadId, fragment, estimateRuntimeEventBytes(fragment), admitted);
+        return;
+      }
+    }
     if (bytes > this.maxSingleEventBytes) {
-      // Explicit refusal: stop the session; the event is never split.
       const batch = this.pending.get(threadId);
-      this.reportOverflow({
+      this.deferOverflow({
         threadId,
         pendingEvents: (batch?.events.length ?? 0) + 1,
         pendingBytes: (batch?.bytes ?? 0) + bytes,
@@ -176,314 +206,400 @@ export class RuntimeEventBuffer {
       });
       return;
     }
-    if (bytes > this.maxLiveEventBytes) {
-      const fragments = splitContentDelta(
-        event,
-        Math.min(this.maxEnvelopeBytesPerThread, this.maxLiveEventBytes),
-        bytes,
-      );
-      if (fragments.length > 1) {
-        for (const fragment of fragments) {
-          this.appendAccepted(threadId, fragment, estimateRuntimeEventBytes(fragment));
-        }
-        return;
-      }
-    }
-    this.appendAccepted(threadId, event, bytes);
+    this.appendAccepted(threadId, event, bytes, admitted);
   }
 
-  private appendAccepted(threadId: string, event: RuntimeEvent, bytes: number): void {
+  private getBatch(threadId: string): PendingBatch {
     let batch = this.pending.get(threadId);
     if (!batch) {
-      batch = { events: [], bytes: 0, overflowNotified: false };
+      batch = {
+        events: [],
+        eventBytes: [],
+        bytes: 0,
+        overflowNotified: false,
+        enqueued: 0,
+        delivered: 0,
+        markers: [],
+      };
       this.pending.set(threadId, batch);
     }
-    batch.events.push(event);
-    batch.bytes += bytes;
-    this.totalEvents += 1;
-    this.totalBytes += bytes;
+    return batch;
+  }
 
-    const creditBound = this.canonicalCapacity() <= 0;
-    if (this.paused || creditBound) {
-      if (creditBound) this.waitingForCapacity.add(threadId);
-      this.enforceCaps(threadId, creditBound);
+  private appendAccepted(
+    threadId: string,
+    event: RuntimeEvent,
+    bytes: number,
+    admitted: boolean,
+  ): void {
+    const batch = this.getBatch(threadId);
+    // The disk failure already stopped this producer explicitly. Retain the
+    // failed admission and a bounded tail while it shuts down, but do not let
+    // a producer that keeps writing grow memory without limit.
+    if (
+      batch.overflowNotified &&
+      !admitted &&
+      (batch.events.length + (batch.deferred?.events.length ?? 0) >=
+        this.maxPendingEventsPerThread + 1 ||
+        batch.bytes + (batch.deferred?.bytes ?? 0) + bytes >
+          this.maxPendingBytesPerThread + this.maxSingleEventBytes ||
+        this.totalEvents >= this.maxPendingEventsGlobal + 1 ||
+        this.totalBytes + bytes > this.maxPendingBytesGlobal + this.maxSingleEventBytes)
+    )
       return;
-    }
-    if (this.exceedsThreadCap(batch) || this.exceedsAnyGlobalCap()) {
-      // A burst larger than the caps: flush now (chunked) instead of waiting
-      // for the tick, so a healthy-path spike cannot reach the host at all.
-      this.flush();
-      const held = this.pending.get(threadId);
-      if (held && (this.exceedsThreadCap(held) || this.exceedsAnyGlobalCap())) {
-        // The flush could not release the burst (credit < batch or the sender
-        // refused): the cap must still stop the producer instead of letting
-        // the batch grow without limit while waiting for credit.
-        this.enforceCaps(threadId, this.canonicalCapacity() < held.bytes);
+    batch.enqueued++;
+    if (batch.spool && !batch.overflowNotified) {
+      try {
+        batch.spool.append(threadId, event, bytes);
+      } catch (error) {
+        // Publish the failed write in the queue before invoking the reentrant stop handler.
+        this.appendDeferred(batch, event, bytes);
+        this.diskFailure(threadId, batch, error, false);
+      }
+      if (this.pending.get(threadId) === batch) {
+        this.waitingForCapacity.add(threadId);
+        if (!this.paused && this.canonicalCapacity() > 0) this.scheduleFlush();
       }
       return;
     }
-    this.timer ??= setTimeout(() => {
+    if (batch.spool || batch.deferred) this.appendDeferred(batch, event, bytes);
+    else {
+      batch.events.push(event);
+      batch.eventBytes.push(bytes);
+      batch.bytes += bytes;
+      this.totalEvents++;
+      this.totalBytes += bytes;
+    }
+    const creditBound = this.canonicalCapacity() <= 0;
+    if (creditBound) this.waitingForCapacity.add(threadId);
+    if (
+      !this.draining &&
+      !this.paused &&
+      !creditBound &&
+      (this.exceedsThreadCap(batch) || this.exceedsAnyGlobalCap())
+    )
       this.flush();
-    }, RUNTIME_EVENT_BATCH_MS);
-    this.timer.unref?.();
+    if (!this.draining) this.enforceCaps(threadId);
+    if (!this.paused && !creditBound && this.pending.has(threadId)) this.scheduleFlush();
   }
 
-  /**
-   * Host persistence backpressure. While paused, no canonical envelope is
-   * flushed; the bounded batch waits for resume. Control traffic
-   * (thread-state, exits, requests) does not travel through this buffer.
-   */
+  private appendDeferred(batch: PendingBatch, event: RuntimeEvent, bytes: number): void {
+    batch.deferred ??= { events: [], eventBytes: [], bytes: 0 };
+    batch.deferred.events.push(event);
+    batch.deferred.eventBytes.push(bytes);
+    batch.deferred.bytes += bytes;
+    this.totalEvents++;
+    this.totalBytes += bytes;
+  }
+
   setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
     if (!paused) this.flush();
   }
 
-  /**
-   * Retry held content when capacity returns. Healthy acknowledgements leave
-   * the scheduled batch intact; only an exhausted append or an unsuccessful
-   * flush needs immediate release. The live capacity callback is authoritative;
-   * the notification's remaining-byte snapshot is informational only.
-   */
   setCanonicalCapacity(_remainingBytes: number): void {
-    if (this.paused || this.waitingForCapacity.size === 0) return;
-    if (this.canonicalCapacity() > 0) this.flush();
+    if (!this.paused && this.waitingForCapacity.size > 0) {
+      if (this.draining) this.wakeAfterDrain = true;
+      else this.flush();
+    }
   }
 
   isPaused(): boolean {
     return this.paused;
   }
-
   hasPending(): boolean {
     return this.pending.size > 0;
   }
 
   pendingStats(): { events: number; bytes: number; threads: number } {
-    return { events: this.totalEvents, bytes: this.totalBytes, threads: this.pending.size };
+    let events = this.totalEvents;
+    let bytes = this.totalBytes;
+    for (const batch of this.pending.values()) {
+      events += batch.spool?.records ?? 0;
+      bytes += batch.spool?.bytes ?? 0;
+    }
+    return { events, bytes, threads: this.pending.size };
   }
 
-  /**
-   * Release one thread's retained batch ahead of a stop marker (post-batch
-   * control ordering): the batch is emitted first, so a consumer never sees a
-   * stop before the content it supersedes. Capacity-aware: whatever cannot be
-   * credited stays buffered (bounded, flushed on the next credit grant).
-   */
   releaseThread(threadId: string): void {
-    this.clearTimerIfIdle();
-    const batch = this.pending.get(threadId);
-    if (!batch) {
-      this.emitStopMarkerFor(threadId);
-      return;
-    }
-    if (this.paused) return;
-    this.emitOneThread(threadId, batch);
+    if (!this.paused && this.pending.has(threadId)) this.drain(threadId);
   }
 
-  /**
-   * Queue an explicit stop marker for one thread. The marker is emitted as its
-   * own control-class canonical envelope, but never before content the thread
-   * already produced: while any part of the thread's batch is still retained
-   * (credit or pause), the marker waits and is released the moment the batch
-   * fully drains. When nothing is retained, the marker goes out immediately.
-   */
   queueStopMarker(threadId: string, marker: SupervisorEvent): void {
-    const batch = this.pending.get(threadId);
-    if (!batch || batch.events.length === 0) {
-      this.emitStopMarker(marker);
-      return;
-    }
-    this.stopMarkers.set(threadId, marker);
-    this.flush();
+    const batch = this.getBatch(threadId);
+    batch.markers.push({ after: batch.enqueued, event: marker });
+    this.waitingForCapacity.add(threadId);
+    if (!this.paused) this.drain(threadId);
   }
 
   flush(): void {
-    // A flush consumes this batch deadline even if credit or pause retains a
-    // tail. A fired timer must never prevent the next append from scheduling.
-    if (this.timer !== undefined) {
+    this.drain();
+  }
+
+  private drain(onlyThread?: string): void {
+    if (this.draining || this.paused) return;
+    if (onlyThread === undefined && this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    if (this.paused || this.pending.size === 0) return;
-
-    const entries = [...this.pending.entries()].filter(([, batch]) => batch.events.length > 0);
-    if (entries.length === 0) return;
-
-    if (entries.length === 1) {
-      const [threadId, batch] = entries[0]!;
-      this.emitOneThread(threadId, batch);
-      return;
+    this.draining = true;
+    const blocked = new Set<string>();
+    let operations = 0;
+    try {
+      // A hard turn budget avoids monopolizing the event loop on a large spool.
+      while (!this.paused && operations < 4096) {
+        const entries =
+          onlyThread === undefined
+            ? [...this.pending.entries()]
+            : [...this.pending.entries()].filter(([id]) => id === onlyThread);
+        let progress = false;
+        let candidates: ReadyChunk[] = [];
+        let packedBytes = 256;
+        const sendCandidates = () => {
+          if (!candidates.length) return;
+          const chunks = candidates;
+          candidates = [];
+          packedBytes = 256;
+          const envelope = this.makeEnvelope(chunks);
+          const bytes = estimateEnvelopeBytes(envelope);
+          if (this.canonicalCapacity() < bytes) {
+            // Capacity can change while selecting. Try each independent prefix.
+            for (const chunk of chunks) {
+              if (this.sendChunk(chunk)) progress = true;
+              else blocked.add(chunk.threadId);
+              operations++;
+            }
+            return;
+          }
+          if (this.emit(envelope, { estimatedBytes: bytes }) === false) {
+            // A rejected multi envelope may contain only one bad thread. Probe
+            // each once, but never retry a rejected head within this drain.
+            if (chunks.length > 1) {
+              for (const chunk of chunks) {
+                if (this.sendChunk(chunk)) progress = true;
+                else blocked.add(chunk.threadId);
+                operations++;
+              }
+            } else blocked.add(chunks[0]!.threadId);
+            return;
+          }
+          for (const chunk of chunks) this.commitChunk(chunk);
+          operations++;
+          progress = true;
+        };
+        for (const [threadId, batch] of entries) {
+          if (blocked.has(threadId) || this.pending.get(threadId) !== batch) continue;
+          const marker = batch.markers[0];
+          if (marker && marker.after <= batch.delivered) {
+            sendCandidates();
+            if (this.pending.get(threadId) !== batch) continue;
+            try {
+              if (
+                this.emit(marker.event, { estimatedBytes: estimateEnvelopeBytes(marker.event) }) ===
+                false
+              )
+                blocked.add(threadId);
+              else {
+                batch.markers.shift();
+                progress = true;
+                operations++;
+                this.finishBatch(threadId, batch);
+              }
+            } catch (error) {
+              console.error("[supervisor] runtime event buffer stop marker failed:", error);
+              blocked.add(threadId);
+            }
+            continue;
+          }
+          const spoolHead = !batch.events.length && !!batch.spool?.records;
+          if (spoolHead) sendCandidates();
+          const available = Math.max(0, this.canonicalCapacity() - 256);
+          const recordsBefore = batch.spool?.records ?? 0;
+          const chunk = this.nextChunk(threadId, batch, available);
+          if (!chunk) {
+            if (recordsBefore > 0 && !batch.spool?.records) progress = true;
+            else blocked.add(threadId);
+            continue;
+          }
+          if (
+            candidates.length &&
+            packedBytes + chunk.bytes >
+              Math.min(this.maxEnvelopeBytesTotal, this.canonicalCapacity())
+          )
+            sendCandidates();
+          candidates.push(chunk);
+          packedBytes += chunk.bytes;
+          if (spoolHead || packedBytes >= this.maxEnvelopeBytesTotal) sendCandidates();
+        }
+        sendCandidates();
+        if (!progress) break;
+        // Rotate successful long queues behind their peers on the next grant.
+        if (onlyThread === undefined) {
+          for (const [id, batch] of entries)
+            if (!blocked.has(id) && this.pending.get(id) === batch) {
+              this.pending.delete(id);
+              this.pending.set(id, batch);
+            }
+        }
+      }
+    } finally {
+      this.draining = false;
+      for (const id of blocked) if (this.pending.has(id)) this.waitingForCapacity.add(id);
+      if (onlyThread !== undefined && this.pending.has(onlyThread))
+        this.waitingForCapacity.add(onlyThread);
+      for (const id of this.pending.keys()) this.enforceCaps(id);
+      if (operations >= 4096 && this.pending.size && !this.paused) this.scheduleFlush();
+      this.clearTimerIfIdle();
+      const wake = this.wakeAfterDrain;
+      this.wakeAfterDrain = false;
+      if (wake && onlyThread !== undefined && !this.paused) this.flush();
     }
-    this.emitMultiThread(entries);
+  }
+
+  private nextChunk(
+    threadId: string,
+    batch: PendingBatch,
+    available: number,
+  ): ReadyChunk | undefined {
+    if (!batch.events.length && batch.spool?.records) {
+      try {
+        if (batch.spool.nextBytes() > available) return undefined;
+        const record = batch.spool.peek();
+        return {
+          threadId,
+          batch,
+          events: [record.event],
+          count: 1,
+          bytes: record.bytes,
+          fromSpool: true,
+          inputBytes: record.bytes,
+        };
+      } catch (error) {
+        this.diskFailure(threadId, batch, error, true);
+        this.finishBatch(threadId, batch);
+        return undefined;
+      }
+    }
+    if (!batch.events.length && batch.deferred) {
+      batch.events = batch.deferred.events;
+      batch.eventBytes = batch.deferred.eventBytes;
+      batch.bytes = batch.deferred.bytes;
+      delete batch.deferred;
+    }
+    const markerLimit = (batch.markers[0]?.after ?? batch.enqueued) - batch.delivered;
+    const limit = Math.min(this.maxEnvelopeBytesPerThread, available);
+    const selected: RuntimeEvent[] = [];
+    let bytes = 0;
+    let inputBytes = 0;
+    for (const event of batch.events) {
+      if (selected.length >= markerLimit) break;
+      const size = estimateRuntimeEventBytes(event);
+      if (selected.length && bytes + size > limit) break;
+      if (!selected.length && size > available) return undefined;
+      inputBytes += batch.eventBytes[selected.length]!;
+      selected.push(event);
+      bytes += size;
+      if (bytes >= limit) break;
+    }
+    if (!selected.length) return undefined;
+    const events = coalesceRuntimeEvents(selected, this.maxMergedDeltaChars);
+    return {
+      threadId,
+      batch,
+      events,
+      count: selected.length,
+      bytes: events.reduce((n, event) => n + estimateRuntimeEventBytes(event), 0),
+      fromSpool: false,
+      inputBytes,
+    };
+  }
+
+  private makeEnvelope(chunks: ReadyChunk[]): SupervisorEvent {
+    if (chunks.length === 1) {
+      const { threadId, events } = chunks[0]!;
+      return events.length === 1
+        ? { type: "thread-runtime-event", threadId, event: events[0]! }
+        : { type: "thread-runtime-events", threadId, events };
+    }
+    return {
+      type: "thread-runtime-events-multi",
+      batches: chunks.map(({ threadId, events }) => ({ threadId, events })),
+    };
+  }
+
+  private sendChunk(chunk: ReadyChunk): boolean {
+    if (this.pending.get(chunk.threadId) !== chunk.batch) return false;
+    const envelope = this.makeEnvelope([chunk]);
+    const bytes = estimateEnvelopeBytes(envelope);
+    if (
+      this.canonicalCapacity() < bytes ||
+      this.emit(envelope, { estimatedBytes: bytes }) === false
+    )
+      return false;
+    this.commitChunk(chunk);
+    return true;
+  }
+
+  private commitChunk(chunk: ReadyChunk): void {
+    const { threadId, batch } = chunk;
+    if (this.pending.get(threadId) !== batch) return;
+    let cleanupError: unknown;
+    if (chunk.fromSpool) {
+      try {
+        cleanupError = batch.spool!.consume();
+      } catch (error) {
+        this.diskFailure(threadId, batch, error, true);
+        this.finishBatch(threadId, batch);
+        return;
+      }
+      if (!batch.spool!.records) {
+        batch.spool!.close();
+        delete batch.spool;
+      }
+    } else {
+      const removed = batch.events.splice(0, chunk.count);
+      batch.eventBytes.splice(0, chunk.count);
+      this.totalEvents -= removed.length;
+      batch.bytes -= chunk.inputBytes;
+      this.totalBytes -= chunk.inputBytes;
+    }
+    batch.delivered += chunk.count;
+    if (cleanupError) this.diskFailure(threadId, batch, cleanupError, false);
+    this.finishBatch(threadId, batch);
+  }
+
+  private finishBatch(threadId: string, batch: PendingBatch): void {
+    if (this.pending.get(threadId) !== batch) return;
+    if (
+      batch.events.length ||
+      batch.spool?.records ||
+      batch.deferred?.events.length ||
+      batch.markers.length
+    )
+      return;
+    batch.spool?.close();
+    this.pending.delete(threadId);
+    this.waitingForCapacity.delete(threadId);
   }
 
   clearAllForThread(threadId: string): void {
-    this.dropThread(threadId);
-  }
-
-  /** Drop every buffered batch (session teardown; bounded, rebuildable path only). */
-  clear(): void {
-    this.pending.clear();
-    this.waitingForCapacity.clear();
-    this.stopMarkers.clear();
-    this.totalEvents = 0;
-    this.totalBytes = 0;
+    const batch = this.pending.get(threadId);
+    if (!batch) return;
+    batch.spool?.close();
+    this.totalEvents -= batch.events.length + (batch.deferred?.events.length ?? 0);
+    this.totalBytes -= batch.bytes + (batch.deferred?.bytes ?? 0);
+    this.pending.delete(threadId);
+    this.waitingForCapacity.delete(threadId);
     this.clearTimerIfIdle();
   }
 
-  /**
-   * Emit one thread's batch as chunked envelopes, consuming whole chunks while
-   * the live credit window accepts them. Whatever does not fit is retained
-   * (coalesced) for the next credit grant.
-   */
-  private emitOneThread(threadId: string, batch: PendingBatch): void {
-    const merged = coalesceRuntimeEvents(batch.events, this.maxMergedDeltaChars);
-    const chunks = this.chunkEvents(merged);
-    let emitted = 0;
-    for (const { events: chunk } of chunks) {
-      const envelope: SupervisorEvent =
-        chunk.length === 1
-          ? { type: "thread-runtime-event", threadId, event: chunk[0]! }
-          : { type: "thread-runtime-events", threadId, events: chunk };
-      if (!this.emitEnvelope(envelope)) break;
-      emitted += chunk.length;
-    }
-    this.retainTail(threadId, merged, emitted);
-  }
-
-  /**
-   * Pack per-thread chunks into multi envelopes bounded by
-   * `maxEnvelopeBytesTotal`, emitting whole envelopes while the credit window
-   * accepts them. Emitted events are counted per thread so a partially
-   * delivered multi tick retains exactly the undelivered tail.
-   */
-  private emitMultiThread(entries: ReadonlyArray<[string, PendingBatch]>): void {
-    const mergedByThread = new Map<string, RuntimeEvent[]>();
-    const emittedByThread = new Map<string, number>();
-    let current: Array<{ threadId: string; events: RuntimeEvent[] }> = [];
-    let currentBytes = 0;
-    let held = false;
-    let chunkEstimatesFresh = false;
-
-    const flushCurrent = (): boolean => {
-      if (current.length === 0) return true;
-      // Remeasure later chunks after capacity/sender callbacks can change them.
-      // The triggering chunk keeps its existing pre-flush packing estimate.
-      chunkEstimatesFresh = false;
-      const envelope: SupervisorEvent = { type: "thread-runtime-events-multi", batches: current };
-      const bytes = estimateEnvelopeBytes(envelope);
-      if (this.canonicalCapacity() < bytes) {
-        held = true;
-        return false;
-      }
-      if (this.emit(envelope, { estimatedBytes: bytes }) === false) {
-        held = true;
-        return false;
-      }
-      for (const batch of current) {
-        emittedByThread.set(
-          batch.threadId,
-          (emittedByThread.get(batch.threadId) ?? 0) + batch.events.length,
-        );
-      }
-      current = [];
-      currentBytes = 0;
-      return true;
-    };
-
-    outer: for (const [threadId, batch] of entries) {
-      const merged = coalesceRuntimeEvents(batch.events, this.maxMergedDeltaChars);
-      mergedByThread.set(threadId, merged);
-      const chunks = this.chunkEvents(merged);
-      chunkEstimatesFresh = true;
-      for (const { events: chunk, bytes } of chunks) {
-        const estimate = chunkEstimatesFresh
-          ? RUNTIME_EVENT_ENVELOPE_ESTIMATED_OVERHEAD_BYTES + bytes
-          : estimateEnvelopeBytes({ type: "thread-runtime-events", threadId, events: chunk });
-        if (current.length > 0 && currentBytes + estimate > this.maxEnvelopeBytesTotal) {
-          if (!flushCurrent()) break outer;
-        }
-        current.push({ threadId, events: chunk });
-        currentBytes += estimate;
-        if (currentBytes >= this.maxEnvelopeBytesTotal && !flushCurrent()) break outer;
-      }
-    }
-    if (!held) flushCurrent();
-
-    for (const [threadId] of entries) {
-      const merged = mergedByThread.get(threadId);
-      if (merged) {
-        this.retainTail(threadId, merged, emittedByThread.get(threadId) ?? 0);
-      } else {
-        // An earlier envelope blocked before this thread was visited. It
-        // still needs a retry if that earlier thread is released or cleared.
-        this.waitingForCapacity.add(threadId);
-      }
-    }
-  }
-
-  /**
-   * Send one envelope when the live credit window covers it and the downstream
-   * callback accepts it. The envelope's estimate is passed to the sender so the
-   * buffer gate and the sender ledger charge the same bytes.
-   */
-  private emitEnvelope(envelope: SupervisorEvent): boolean {
-    const bytes = estimateEnvelopeBytes(envelope);
-    if (this.canonicalCapacity() < bytes) return false;
-    return this.emit(envelope, { estimatedBytes: bytes }) !== false;
-  }
-
-  /**
-   * Replace a thread's batch with the coalesced representation, dropping it
-   * when every event was emitted. Undelivered events stay in order.
-   */
-  private retainTail(threadId: string, merged: readonly RuntimeEvent[], emitted: number): void {
-    const batch = this.pending.get(threadId);
-    if (!batch) return;
-    if (emitted >= merged.length) {
-      this.dropThread(threadId);
-      return;
-    }
-    const tail = emitted === 0 ? [...merged] : merged.slice(emitted);
-    const bytes = tail.reduce((sum, event) => sum + estimateRuntimeEventBytes(event), 0);
-    this.totalEvents += tail.length - batch.events.length;
-    this.totalBytes += bytes - batch.bytes;
-    batch.events = tail;
-    batch.bytes = bytes;
-    this.waitingForCapacity.add(threadId);
-  }
-
-  private dropThread(threadId: string): void {
-    this.waitingForCapacity.delete(threadId);
-    const batch = this.pending.get(threadId);
-    if (batch) {
-      this.pending.delete(threadId);
-      this.totalEvents -= batch.events.length;
-      this.totalBytes -= batch.bytes;
-      this.clearTimerIfIdle();
-    }
-    // The batch is fully out (or cleared): the thread's stop marker can no
-    // longer overtake retained content.
-    this.emitStopMarkerFor(threadId);
-  }
-
-  private emitStopMarkerFor(threadId: string): void {
-    const marker = this.stopMarkers.get(threadId);
-    if (!marker) return;
-    this.stopMarkers.delete(threadId);
-    this.emitStopMarker(marker);
-  }
-
-  private emitStopMarker(marker: SupervisorEvent): void {
-    const bytes = estimateEnvelopeBytes(marker);
-    try {
-      this.emit(marker, { estimatedBytes: bytes });
-    } catch (error) {
-      console.error("[supervisor] runtime event buffer stop marker failed:", error);
-    }
+  clear(): void {
+    for (const id of [...this.pending.keys()]) this.clearAllForThread(id);
   }
 
   private clearTimerIfIdle(): void {
-    if (this.pending.size > 0 || this.timer === undefined) return;
+    if (this.pending.size || this.timer === undefined) return;
     clearTimeout(this.timer);
     this.timer = undefined;
   }
@@ -494,98 +610,90 @@ export class RuntimeEventBuffer {
       batch.bytes > this.maxPendingBytesPerThread
     );
   }
-
   private exceedsAnyGlobalCap(): boolean {
     return (
       this.totalEvents > this.maxPendingEventsGlobal || this.totalBytes > this.maxPendingBytesGlobal
     );
   }
-
-  /**
-   * Split coalesced events into chunks <= the per-thread envelope bound. A
-   * single event above the bound is emitted alone (it was already bounded by
-   * `maxSingleEventBytes` at append time).
-   */
-  private chunkEvents(events: readonly RuntimeEvent[]): RuntimeEventChunk[] {
-    const chunks: RuntimeEventChunk[] = [];
-    let current: RuntimeEvent[] = [];
-    let currentBytes = 0;
-    for (const event of events) {
-      const bytes = estimateRuntimeEventBytes(event);
-      if (current.length > 0 && currentBytes + bytes > this.maxEnvelopeBytesPerThread) {
-        chunks.push({ events: current, bytes: currentBytes });
-        current = [];
-        currentBytes = 0;
-      }
-      current.push(event);
-      currentBytes += bytes;
-      if (currentBytes >= this.maxEnvelopeBytesPerThread) {
-        chunks.push({ events: current, bytes: currentBytes });
-        current = [];
-        currentBytes = 0;
-      }
-    }
-    if (current.length > 0) chunks.push({ events: current, bytes: currentBytes });
-    return chunks;
+  private scheduleFlush(): void {
+    this.timer ??= setTimeout(() => this.flush(), RUNTIME_EVENT_BATCH_MS);
+    this.timer.unref?.();
   }
 
-  /**
-   * The bounded batch is held (paused or credit-limited) and a cap is exceeded:
-   * report the exact bound once per thread and stop the largest paused
-   * producers until the global caps fit. A batch is never evicted here.
-   */
-  private enforceCaps(triggeredBy: string, creditBound: boolean): void {
-    const triggered = this.pending.get(triggeredBy);
-    if (
-      triggered &&
-      !triggered.overflowNotified &&
-      (triggered.events.length > this.maxPendingEventsPerThread ||
-        triggered.bytes > this.maxPendingBytesPerThread)
-    ) {
-      triggered.overflowNotified = true;
-      this.reportOverflow({
-        threadId: triggeredBy,
-        pendingEvents: triggered.events.length,
-        pendingBytes: triggered.bytes,
-        reason: "thread",
-        ...(creditBound ? { creditBound: true } : {}),
-      });
+  private enforceCaps(triggeredBy: string): void {
+    const batch = this.pending.get(triggeredBy);
+    if (batch && this.exceedsThreadCap(batch)) this.spillBatch(triggeredBy, batch);
+    while (this.exceedsAnyGlobalCap()) {
+      let largest: [string, PendingBatch] | undefined;
+      for (const entry of this.pending)
+        if (
+          entry[1].events.length &&
+          !entry[1].overflowNotified &&
+          (!largest || entry[1].bytes > largest[1].bytes)
+        )
+          largest = entry;
+      if (!largest) break;
+      this.spillBatch(...largest);
     }
-    if (
-      this.totalEvents <= this.maxPendingEventsGlobal &&
-      this.totalBytes <= this.maxPendingBytesGlobal
-    ) {
-      return;
-    }
-    // Global overflow: stop the largest held producers first; their bounded
-    // batches stay resident and flush on resume.
-    const ordered = [...this.pending.entries()]
-      .filter(([, batch]) => !batch.overflowNotified)
-      .sort((a, b) => b[1].bytes - a[1].bytes);
-    let projectedEvents = this.totalEvents;
-    let projectedBytes = this.totalBytes;
-    for (const [threadId, batch] of ordered) {
-      // An overflow hook can synchronously drain children, flush a batch or
-      // notify another producer. Never act on its stale snapshot twice.
-      if (!this.exceedsAnyGlobalCap()) break;
-      if (this.pending.get(threadId) !== batch || batch.overflowNotified) continue;
-      if (
-        projectedEvents <= this.maxPendingEventsGlobal &&
-        projectedBytes <= this.maxPendingBytesGlobal
-      ) {
-        break;
+  }
+
+  private spillBatch(threadId: string, batch: PendingBatch): void {
+    if (batch.overflowNotified || batch.spool) return;
+    try {
+      batch.spool = new RuntimeEventSpool();
+      while (batch.events.length) {
+        const event = batch.events[0]!;
+        const bytes = estimateRuntimeEventBytes(event);
+        batch.spool.append(threadId, event, bytes);
+        batch.events.shift();
+        const admittedBytes = batch.eventBytes.shift()!;
+        batch.bytes -= admittedBytes;
+        this.totalEvents--;
+        this.totalBytes -= admittedBytes;
       }
-      batch.overflowNotified = true;
-      projectedEvents -= batch.events.length;
-      projectedBytes -= batch.bytes;
-      this.reportOverflow({
-        threadId,
-        pendingEvents: batch.events.length,
-        pendingBytes: batch.bytes,
-        reason: "global",
-        ...(creditBound ? { creditBound: true } : {}),
-      });
+      this.waitingForCapacity.add(threadId);
+    } catch (error) {
+      if (batch.events.length && batch.spool?.records) {
+        batch.deferred = { events: batch.events, eventBytes: batch.eventBytes, bytes: batch.bytes };
+        batch.events = [];
+        batch.eventBytes = [];
+        batch.bytes = 0;
+      }
+      this.diskFailure(threadId, batch, error, false);
     }
+  }
+
+  private diskFailure(
+    threadId: string,
+    batch: PendingBatch,
+    error: unknown,
+    unreadable: boolean,
+  ): void {
+    const records = batch.spool?.records ?? 0;
+    const spoolBytes = batch.spool?.bytes ?? 0;
+    // Unreadable records cannot be retried; report the loss and let later
+    // independent work and the stop marker progress.
+    if (unreadable && batch.spool) {
+      batch.spool.close();
+      delete batch.spool;
+      batch.delivered += records;
+    }
+    if (batch.overflowNotified) return;
+    if (this.admissionDepth) this.protectedAdmissions.add(threadId);
+    batch.overflowNotified = true;
+    this.waitingForCapacity.add(threadId);
+    console.error("[supervisor] runtime event spool failed:", error);
+    this.deferOverflow({
+      threadId,
+      pendingEvents: batch.events.length + (batch.deferred?.events.length ?? 0) + records,
+      pendingBytes: batch.bytes + (batch.deferred?.bytes ?? 0) + spoolBytes,
+      reason: "disk",
+    });
+  }
+
+  private deferOverflow(info: RuntimeEventBufferOverflow): void {
+    if (this.admissionDepth || this.notifyingOverflow) this.deferredOverflows.push(info);
+    else this.withAdmissionTransaction(() => this.deferredOverflows.push(info));
   }
 
   private reportOverflow(info: RuntimeEventBufferOverflow): void {

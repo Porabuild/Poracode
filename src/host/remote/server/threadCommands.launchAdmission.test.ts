@@ -3,7 +3,12 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
-import { dbGetProject, dbGetThread, dbUpsertProject } from "@/host/db/projectsThreads";
+import {
+  dbGetProject,
+  dbGetThread,
+  dbUpsertProject,
+  dbUpsertThread,
+} from "@/host/db/projectsThreads";
 import {
   captureProjectExecutionScope,
   hasSameProjectExecutionScope,
@@ -111,6 +116,42 @@ describe("host-owned launch admission with real persisted history", () => {
       startPersistedThread({ callSupervisor: f.call }, f.command, f.admit),
     ).rejects.toThrow("Launch cancelled");
     expect(dbGetThread("thread")).toBeNull();
+    expect(f.call).not.toHaveBeenCalled();
+  });
+
+  it("pins a saved Grok ACP reference and refuses a retired Cursor reference before writing", async () => {
+    const f = fixture();
+    const sessionRef = {
+      providerSessionId: "11111111-2222-4333-8444-555555555555",
+      discoveredAt: project.createdAt,
+    };
+    const command = {
+      ...f.command,
+      agentKind: "grok:work",
+      config: { ...f.command.config, runtimeVariant: "sdk" },
+    };
+    await startPersistedThread({ callSupervisor: f.call }, command, f.admit);
+    const fresh = dbGetThread("thread")!;
+    dbUpsertThread({ ...fresh, sessionRef }, 0);
+    f.call.mockClear();
+    await startPersistedThread({ callSupervisor: f.call }, command, f.admit);
+    expect(f.call).toHaveBeenCalledExactlyOnceWith(
+      "startThread",
+      expect.objectContaining({
+        agentKind: "grok:work",
+        config: { ...command.config, runtimeVariant: "acp" },
+        sessionRef,
+      }),
+    );
+    expect(dbGetThread("thread")).toMatchObject({ config: { runtimeVariant: "acp" }, sessionRef });
+
+    dbUpsertThread({ ...fresh, agentKind: "cursor:work", sessionRef }, 0);
+    const retired = dbGetThread("thread");
+    f.call.mockClear();
+    await expect(
+      startPersistedThread({ callSupervisor: f.call }, command, f.admit),
+    ).rejects.toThrow("retired Cursor CLI or ACP");
+    expect(dbGetThread("thread")).toEqual(retired);
     expect(f.call).not.toHaveBeenCalled();
   });
 

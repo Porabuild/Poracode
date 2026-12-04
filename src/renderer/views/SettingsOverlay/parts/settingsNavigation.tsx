@@ -35,6 +35,7 @@ import { useLingui } from "@lingui/react/macro";
 import { isDevApp, isRemoteSession } from "@/renderer/bridge";
 import { hasClientCapability } from "@/renderer/clientRuntime";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
+import { isRetiredPickerKind } from "@/renderer/components/providers/providerManifest";
 import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import { ProviderIcon } from "@/renderer/components/providers/ProviderIcon";
 import type { SettingsSection } from "./types";
@@ -45,22 +46,43 @@ export interface SettingsDestination {
   label: string;
 }
 
-// Sections that only make sense on the desktop app; the remote (PWA) client
-// hides them and instead surfaces "Models" in place of the Agents tree. Single
-// source of truth for both the collapsed icon rail and the expanded list.
+// Sections a remote (PWA) client hides: each one changes the desktop machine
+// itself (telemetry consent, its embedded browser, app updates) or drives an
+// Electron-only service (the remote-access server). Every host-backed page —
+// the Agents tree, Skills, MCP servers, plugins, search and thread defaults —
+// reaches the paired host through the bridge, so the remote client shows it.
+// Single source of truth for both the collapsed icon rail and the expanded list.
 const DESKTOP_ONLY_SECTIONS = new Set<SettingsSection>([
   "privacy",
-  "search",
-  "threads",
-  "shortcuts",
   "remoteAccess",
   "remoteServers",
-  "agents",
-  "skills",
-  "mcpServers",
-  "plugins",
   "browser",
   "about",
+]);
+
+// Subset shared with the native iOS app's home shortcuts (`DeviceSettingsDestination`,
+// pinned by protocol/remote/v3/fixtures/client-home-shortcuts.json). Web/PWA
+// offers every visible Settings page as a client sidebar shortcut; native apps
+// adopt destinations in this list alongside their native screens.
+const NATIVE_REMOTE_SHORTCUT_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>([
+  "profile",
+  "workspaces",
+  "general",
+  "appearance",
+  "audio",
+  "notifications",
+  "terminal",
+  "git",
+  "worktrees",
+  "archived",
+  "agentsGeneral",
+  "ai",
+  "memory",
+  "crews",
+  "usage",
+  "import",
+  "remoteServers",
+  "changelog",
 ]);
 
 /** Whether this client shows `id`; the sidebar and every settings search share it. */
@@ -73,6 +95,16 @@ export function isSettingsSectionVisible(id: SettingsSection, remoteSession: boo
   );
 }
 
+/** Whether `id` may be pinned as a sidebar shortcut on this web/desktop client. */
+export function isSettingsShortcutVisible(id: SettingsSection, remoteSession: boolean): boolean {
+  return isSettingsSectionVisible(id, remoteSession);
+}
+
+/** Whether `id` is part of the narrower shortcut catalog shared with native mobile apps. */
+export function isNativeRemoteShortcutVisible(id: SettingsSection): boolean {
+  return isSettingsSectionVisible(id, true) && NATIVE_REMOTE_SHORTCUT_SECTIONS.has(id);
+}
+
 export function useSettingsNavigation() {
   const { t } = useLingui();
   const devMode = isDevApp();
@@ -81,8 +113,8 @@ export function useSettingsNavigation() {
 
   // Grouped section model — single source of truth for sidebar order in both
   // the expanded list (with group headers) and the collapsed icon rail. The
-  // "agents" group is special: its first row is the expandable agents tree
-  // (the "Models" stand-in on remote), followed by its plain sections.
+  // "agents" group is special: its first row is the expandable agents tree,
+  // followed by its plain sections.
   const sectionGroups: { id: string; label: string; sections: SettingsDestination[] }[] = [
     {
       id: "personal",
@@ -177,42 +209,64 @@ export function useSettingsNavigation() {
   return { sectionGroups, isSectionVisible };
 }
 
-export function useSettingsShortcutDestinations(): SettingsDestination[] {
+/**
+ * Every page the Settings area can open, in navigation order, with the Agents
+ * tree pages leading their group. The one source of page icons and titles.
+ */
+function useSettingsDestinations(): SettingsDestination[] {
   const { t } = useLingui();
-  const { sectionGroups, isSectionVisible } = useSettingsNavigation();
+  const { sectionGroups } = useSettingsNavigation();
   const statuses = useAgentStatusesStore((state) => state.agentStatuses);
   const wslStatuses = useAgentStatusesStore((state) => state.wslAgentStatuses);
-  const remoteSession = isRemoteSession();
-  const agents: SettingsDestination[] = [
+  const agentPages: SettingsDestination[] = [
     {
       id: "agentsGeneral",
       icon: <Bot className="size-4" />,
-      label: remoteSession ? t`Models` : t`Agents · General`,
+      label: t`Agents · General`,
     },
-    ...(!remoteSession
-      ? [
-          {
-            id: "acpRegistry" as const,
-            icon: <Boxes className="size-4" />,
-            label: t`Agent Registry`,
-          },
-          ...getSettingsInstalledAgents(statuses, wslStatuses).map((agent) => ({
-            id: `agents:${agent.kind}` as const,
-            icon: (
-              <ProviderIcon
-                kind={agent.kind}
-                icon={agent.icon}
-                fallbackLabel={agent.label}
-                className="size-4"
-              />
-            ),
-            label: agent.label,
-          })),
-        ]
-      : []),
+    {
+      id: "acpRegistry",
+      icon: <Boxes className="size-4" />,
+      label: t`Agent Registry`,
+    },
+    ...getSettingsInstalledAgents(statuses, wslStatuses)
+      .filter((agent) => !isRetiredPickerKind(agent.kind))
+      .map((agent) => ({
+        id: `agents:${agent.kind}` as const,
+        icon: (
+          <ProviderIcon
+            kind={agent.kind}
+            icon={agent.icon}
+            fallbackLabel={agent.label}
+            className="size-4"
+          />
+        ),
+        label: agent.label,
+      })),
   ];
   return sectionGroups.flatMap((group) => [
-    ...(group.id === "agents" ? agents : []),
-    ...group.sections.filter((section) => isSectionVisible(section.id)),
+    ...(group.id === "agents" ? agentPages : []),
+    ...group.sections,
   ]);
+}
+
+/**
+ * Settings pages offered as sidebar shortcuts on this desktop or web/PWA client:
+ * every page visible in Settings can be pinned locally on this device.
+ */
+export function useSettingsShortcutDestinations(): SettingsDestination[] {
+  const remoteSession = isRemoteSession();
+  return useSettingsDestinations().filter((page) =>
+    isSettingsShortcutVisible(page.id, remoteSession),
+  );
+}
+
+/** Narrower remote Settings shortcut catalog shared with the native iOS app fixture. */
+export function useNativeRemoteShortcutDestinations(): SettingsDestination[] {
+  return useSettingsDestinations().filter((page) => isNativeRemoteShortcutVisible(page.id));
+}
+
+/** Title of any page the Settings overlay can open, pinned as a shortcut or not. */
+export function useSettingsSectionLabel(id: SettingsSection): string | undefined {
+  return useSettingsDestinations().find((page) => page.id === id)?.label;
 }

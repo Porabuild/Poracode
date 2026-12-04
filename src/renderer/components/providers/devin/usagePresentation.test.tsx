@@ -8,7 +8,8 @@ import { ThreadUsageBubble, ThreadUsageDock } from "../../thread/ThreadUsageBubb
 import { usageProvidersForAgentInstances } from "../usageProviders";
 
 const { openUsagePanelForProvider } = vi.hoisted(() => ({
-  openUsagePanelForProvider: vi.fn<(providerId: string) => void>(),
+  openUsagePanelForProvider:
+    vi.fn<typeof import("@/renderer/actions/panelActions").openUsagePanelForProvider>(),
 }));
 
 vi.mock("@/renderer/bridge", () => ({
@@ -89,7 +90,7 @@ describe("Devin shared usage presentation", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /open usage panel/i }));
     expect(close).toHaveBeenCalledOnce();
-    expect(openUsagePanelForProvider).toHaveBeenCalledWith(meter);
+    expect(openUsagePanelForProvider).toHaveBeenCalledWith(meter, null);
     expect(
       usageProvidersForAgentInstances(useSharedSettings.getState().agentInstances)
         .filter((entry) => entry.id.startsWith("devin"))
@@ -109,6 +110,6 @@ describe("Devin shared usage presentation", () => {
     expect(screen.queryByText("13%")).not.toBeInTheDocument();
     expect(screen.queryByText("72%")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /open usage panel/i }));
-    expect(openUsagePanelForProvider).toHaveBeenCalledWith("devin:review");
+    expect(openUsagePanelForProvider).toHaveBeenCalledWith("devin:review", null);
   });
 });

@@ -118,7 +118,7 @@ enum RemoteRequestClassification {
                 return .control
             }
             if pathname == "/api/git/call" {
-                if let procedure = extractProcedureName(jsonBody),
+                if let procedure = stringField("procedure", in: jsonBody),
                    backgroundProcedures.contains(procedure)
                 {
                     return .background
@@ -162,6 +162,26 @@ enum RemoteRequestClassification {
         guard let remote = error as? RemoteClientError else { return false }
         if remote.status == 429 && retryable429Codes.contains(remote.code) { return true }
         return remote.status == 503 && remote.code == "host_busy"
+    }
+
+    static func canReplayBufferedRead(method: String, path: String, jsonBody: Data?) -> Bool {
+        let pathname = normalizePathname(path)
+        if method == "GET" { return jsonBody == nil && !pathname.hasPrefix("/forward/") }
+        guard method == "POST" else { return false }
+        switch pathname {
+        case "/api/git/call":
+            guard let procedure = stringField("procedure", in: jsonBody) else { return false }
+            return RemoteContractMetadata.retryableReadProcedures.contains(procedure)
+        case "/api/memory/catalog":
+            let action = stringField("action", in: jsonBody)
+            return action == "list" || action == "status"
+        case "/api/catalog/membership", "/api/profile/core-stats", "/api/profile/token-stats":
+            return true
+        default:
+            let parts = pathname.split(separator: "/", omittingEmptySubsequences: false)
+            return parts.count == 5 && parts[0].isEmpty && parts[1] == "api" && parts[2] == "threads" &&
+                !parts[3].isEmpty && parts[4] == "item-presentations"
+        }
     }
 
     static func parseRetryAfterMs(_ headerValue: String?, now: Date = Date()) -> Int? {
@@ -215,12 +235,11 @@ enum RemoteRequestClassification {
         return false
     }
 
-    private static func extractProcedureName(_ data: Data?) -> String? {
+    private static func stringField(_ key: String, in data: Data?) -> String? {
         guard let data,
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let procedure = obj["procedure"] as? String
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return nil }
-        return procedure
+        return obj[key] as? String
     }
 }
 

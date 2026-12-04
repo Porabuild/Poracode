@@ -1,3 +1,4 @@
+import { getProviderManifest } from "@/renderer/components/providers/providerManifest";
 import {
   settleClientSubmission,
   materializeDraftSegments,
@@ -105,7 +106,7 @@ export async function performInitialThreadLaunch(input: {
   const releasePendingInput =
     input.thread.presentationMode === "gui" &&
     hasSendablePromptContent(input.prompt, input.segments)
-      ? retainPendingThreadInput(input.thread.id)
+      ? retainPendingThreadInput(input.thread)
       : undefined;
   const releasePendingSwitch =
     input.thread.presentationMode === "gui" && input.providerSwitch
@@ -160,6 +161,11 @@ async function performInitialThreadLaunchPending(
     crewLibraryActions(crewKey).setCrewLastUsedAt(crewId, Date.now());
   }
   if (thread.config.model) {
+    const runtimeVariant = getProviderManifest(thread.agentKind)?.groupPickerRuntimes
+      ? presentation === "terminal"
+        ? "cli"
+        : thread.config.runtimeVariant
+      : undefined;
     useSharedSettings
       .getState()
       .pushRecentModel(
@@ -169,6 +175,7 @@ async function performInitialThreadLaunchPending(
         thread.config.effort,
         thread.config.fast,
         crewKey === LOCAL_NATIVE_MACHINE_KEY ? crewId : undefined,
+        ...(runtimeVariant ? ([runtimeVariant] as const) : []),
       );
   }
 

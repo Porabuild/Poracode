@@ -56,7 +56,7 @@ export function AgentInstallEnvironmentRow(props: {
 
 /**
  * A provider whose tile hosts several independently installed runtimes
- * (Antigravity's `agy` CLI plus its ACP chat artifact) reports all of them
+ * (e.g. a CLI alongside a separate chat runtime) reports all of them
  * through one environment row: one version chip, one install action for
  * whichever runtime is missing, one update action for whichever is stale.
  * Composed by the caller so the row stays presentational.
@@ -87,8 +87,7 @@ export function AgentEnvironmentRow(props: {
   onLogin: (method: AgentOwnedAuthMethod | AgentTerminalAuthMethod) => void;
   onLogout: () => void;
 
-  latestNpmVersion: string | undefined;
-  newestInstalledVersion: string | undefined;
+  latestBinaryVersion: string | undefined;
   binaryUpdatePending: boolean;
   isRedetecting: boolean;
   onUpdate: (status: AgentStatus) => void;
@@ -96,8 +95,8 @@ export function AgentEnvironmentRow(props: {
   includeAuthFallback: boolean;
   acpInstanceId: string | undefined;
   /**
-   * Identity resolved out-of-band (Antigravity's account lives behind its
-   * language server, not in the detected status). When present it overrides the
+   * Identity resolved out-of-band when a provider's account is not carried
+   * in the detected status. When present it overrides the
    * status's own `providerMetadata` for the summary line.
    */
   accountMetadata?: AgentProviderMetadata | undefined;
@@ -146,19 +145,12 @@ export function AgentEnvironmentRow(props: {
   );
 
   const installedVer = status.version;
-  const registryTargetVersion =
-    props.latestNpmVersion !== undefined &&
+  const targetVersion =
+    props.latestBinaryVersion !== undefined &&
     installedVer !== undefined &&
-    isNewerVersion(props.latestNpmVersion, installedVer)
-      ? props.latestNpmVersion
+    isNewerVersion(props.latestBinaryVersion, installedVer)
+      ? props.latestBinaryVersion
       : undefined;
-  const peerTargetVersion =
-    props.newestInstalledVersion !== undefined &&
-    installedVer !== undefined &&
-    isNewerVersion(props.newestInstalledVersion, installedVer)
-      ? props.newestInstalledVersion
-      : undefined;
-  const targetVersion = registryTargetVersion ?? peerTargetVersion;
   const updateLabel = props.runtimes
     ? props.runtimes.update?.label
     : targetVersion

@@ -31,7 +31,8 @@ export const REMOTE_BINDING_FORMAT_VERSION = 2 as const;
 // Regenerate v5 bindings; the wire protocol and binding format remain unchanged.
 // Content-defined native shard names affect build layout only; generated behavior
 // and old native readers remain valid, so the generator version stays at 7.
-export const REMOTE_GENERATOR_VERSION = 7 as const;
+// v8 publishes which HTTP procedure reads native clients may replay after a dropped response.
+export const REMOTE_GENERATOR_VERSION = 8 as const;
 
 export const REMOTE_CONTRACT_NAME = "poracode.remote" as const;
 

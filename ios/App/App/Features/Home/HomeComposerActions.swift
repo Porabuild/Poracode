@@ -70,10 +70,15 @@ extension HomeQuickComposeView {
       let settings = draft.tools.document.document,
       let target = session.threadLifecycleTarget(threadID: draft.launchThreadID)
     else { return }
-    let launchConfiguration = ComposerPluginCatalog.launchConfiguration(configuration, document: settings,
-      capabilities: selectedAgent.map { HomeComposerCatalog.capabilities(for: $0, presentationMode: draft.presentationMode) } ?? [:],
+    var launchConfiguration = ComposerPluginCatalog.launchConfiguration(configuration, document: settings,
+      capabilities: HomeComposerCatalog.capabilities(for: launchAgent, presentationMode: presentationMode,
+        runtimeVariant: configuration.runtimeVariant),
       presentation: draft.presentationMode, location: project.location,
       mentionedIDs: Set(draft.mentionedMCPs.map(\.id)))
+    if launchSeed?.handoffSourceKind != nil, HomeComposerCatalog.isGrok(launchAgent.kind),
+      presentationMode == .terminal {
+      launchConfiguration.runtimeVariant = "cli"
+    }
     draft.failureMessage = nil
     let attachments = draft.attachments
     let textSegments: [ThreadPromptSegment] = if !typedText.isEmpty {

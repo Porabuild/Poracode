@@ -23,16 +23,13 @@ export abstract class RemoteClientMediaApi extends RemoteClientThreadsApi {
     const expected = endpointUrl(this.endpoint, "/api/files/media");
     if (url.origin !== expected.origin || url.pathname !== expected.pathname)
       throw new RemoteClientError("Media owner mismatch.", 403, "invalid_media_owner");
-    return this.withScheduledSlot("background", signal, async () => {
+    return this.withScheduledRead("background", signal, async (readSignal) => {
       const response = await this.fetchImpl(url, {
         method: "GET",
         certFingerprint: this.pinnedCertFingerprint ?? null,
-        ...(signal ? { signal } : {}),
+        signal: readSignal,
       });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new RemoteClientError("Media image read failed.", response.status, "request_failed");
-      }
+      if (!response.ok) return this.rejectBinaryRead(response, "Media image read failed.");
       return new Uint8Array(await readBoundedResponseBody(response, this.maxResponseBodyBytes));
     });
   }

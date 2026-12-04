@@ -1,3 +1,4 @@
+import { userInfo } from "node:os";
 import { join } from "node:path";
 
 function getWindowsSystemCommand(name: string): string {
@@ -34,6 +35,17 @@ export function buildPosixExportPrefix(env: Record<string, string> | undefined):
   const entries = Object.entries(env).filter(([k]) => POSIX_ENV_NAME_RE.test(k));
   if (entries.length === 0) return "";
   return entries.map(([k, v]) => `export ${k}=${quotePosixShellArg(v)}`).join("; ") + "; ";
+}
+
+export function getPosixUserShell(): string {
+  if (process.env.SHELL) return process.env.SHELL;
+  try {
+    const accountShell = userInfo().shell;
+    if (accountShell && accountShell !== "/bin/false") return accountShell;
+  } catch {
+    // Fall through to the historical generic shell.
+  }
+  return "/bin/bash";
 }
 
 export function getPosixLoginShellArgs(script: string): string[] {

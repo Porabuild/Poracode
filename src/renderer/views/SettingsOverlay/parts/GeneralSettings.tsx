@@ -1,6 +1,7 @@
 import { startTransition } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { NewThreadMode } from "@/shared/contracts";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession, isWindows } from "@/renderer/bridge";
 import type { AiContentLanguage, LocaleSetting } from "@/shared/locale";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -19,6 +20,7 @@ import { SidebarShortcutsSelector } from "./SidebarShortcutsSelector";
 
 export function GeneralSettings() {
   const { t } = useLingui();
+  const compactLayout = useCompactLayout();
   const locale = useSharedSettings((state) => state.locale);
   const setLocale = useSharedSettings((state) => state.setLocale);
   const gitTextLanguage = useSharedSettings((state) => state.gitTextLanguage);
@@ -43,8 +45,8 @@ export function GeneralSettings() {
   const setNewsLineActivity = useSharedSettings((state) => state.setNewsLineActivity);
   const editorLspEnabled = useSharedSettings((state) => state.editorLspEnabled);
   const setEditorLspEnabled = useSharedSettings((state) => state.setEditorLspEnabled);
-  // System sleep and tray behavior belong to the desktop OS; a remote session
-  // can't affect them, so hide the rows there.
+  // System sleep, tray, startup, and desktop LSP belong to the desktop app; a
+  // remote browser session can't control them, so hide only those rows there.
   const remote = isRemoteSession();
   const windows = !remote && isWindows();
   const canInstallApp = useCanInstall();
@@ -127,7 +129,7 @@ export function GeneralSettings() {
         />
       </SettingRow>
 
-      {!remote && (
+      {!compactLayout && (
         <SettingRow
           anchorId="general.defaultNewThread"
           title={t`Default new thread`}
@@ -183,23 +185,21 @@ export function GeneralSettings() {
         </SettingRow>
       )}
 
-      {!remote && (
-        <SettingRow
-          anchorId="general.homeScope"
-          title={t`Home scope`}
-          description={<Trans>Show a projectless Home scope for OS-level agent sessions.</Trans>}
-        >
-          <ToggleSwitch
-            aria-label={t`Home scope`}
-            isSelected={homeScopeEnabled}
-            onChange={(selected) => {
-              startTransition(() => {
-                setHomeScopeEnabled(selected);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
+      <SettingRow
+        anchorId="general.homeScope"
+        title={t`Home scope`}
+        description={<Trans>Show a projectless Home scope for OS-level agent sessions.</Trans>}
+      >
+        <ToggleSwitch
+          aria-label={t`Home scope`}
+          isSelected={homeScopeEnabled}
+          onChange={(selected) => {
+            startTransition(() => {
+              setHomeScopeEnabled(selected);
+            });
+          }}
+        />
+      </SettingRow>
 
       <SettingRow
         anchorId="general.newsLine"

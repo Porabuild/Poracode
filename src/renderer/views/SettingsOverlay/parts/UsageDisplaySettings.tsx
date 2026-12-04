@@ -1,3 +1,4 @@
+import { useLocalUsageAccountInventory } from "@/renderer/components/providers/useLocalUsageAccountInventory";
 import { ContentSurface } from "@/renderer/components/common/ContentSurface";
 import { startTransition } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
@@ -8,14 +9,15 @@ import { SettingRow } from "./SettingsForm";
 import { SidebarUsageVisibilityPopover } from "./SidebarUsageVisibilityPopover";
 
 /**
- * Uses the existing settings owner, never the independently selected usage host.
- * Managed desktop persists locally; browser/attached sessions sync to their bridge owner.
- * Writes only display fields and preserves the owner's collection policy.
+ * Client-owned display preferences ("This device") for provider usage.
+ * Persisted on this device/app independently of the selected usage host and
+ * never synced back to a remote host's collection policy.
  */
 export function UsageDisplaySettings(props: { showHostNote?: boolean }) {
   const { t } = useLingui();
   const agentInstances = useSharedSettings((s) => s.agentInstances);
-  const providers = usageProvidersForAgentInstances(agentInstances);
+  const usageInventory = useLocalUsageAccountInventory();
+  const providers = usageProvidersForAgentInstances(agentInstances, usageInventory);
   const showInSidebar = useSharedSettings((s) => s.usage.showInSidebar);
   const sidebarHiddenProviders = useSharedSettings((s) => s.usage.sidebarHiddenProviders);
   const showEstimatedCost = useSharedSettings((s) => s.usage.showEstimatedCost);

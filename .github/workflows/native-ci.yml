@@ -2,19 +2,23 @@ name: Native clients
 
 on:
   workflow_call:
+    inputs:
+      qualification:
+        description: Full CI, or a mobile release target (ios, android, mobile for both)
+        type: string
+        default: full
   pull_request:
-    branches: [master, poracode/v2, poracode/v4-integration]
+    branches: [master]
   push:
-    branches: [master, poracode/v2, poracode/v4-integration]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # Superseded PR pushes cancel; branch pushes finish so every landed commit
-  # gets a native verdict (GitHub keeps at most one pending run per group).
+  # A newer branch push has its own diff and cannot replace a pending check for an older one.
+  group: native-${{ github.workflow }}-${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -22,41 +26,31 @@ env:
 
 jobs:
   changes:
-    name: Classify PR changes
+    name: Classify changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       android: ${{ steps.scope.outputs.native_android }}
       ios: ${{ steps.scope.outputs.native_ios }}
       contract: ${{ steps.scope.outputs.native_contract }}
       shared: ${{ steps.scope.outputs.native_shared }}
-      full: ${{ steps.mode.outputs.full }}
+      full: ${{ steps.scope.outputs.native_full }}
+      ios_ui: ${{ steps.scope.outputs.native_ios_ui }}
+      server_install: ${{ steps.scope.outputs.native_server_install }}
     steps:
-      # Only the classifier script is needed; it fetches the PR's two commits.
+      # The classifier fetches the event's two commits.
       - name: Checkout the change classifier
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts
 
       - name: Classify affected native surfaces
         id: scope
         env:
-          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+          CI_QUALIFICATION: ${{ inputs.qualification }}
         run: node scripts/ci-change-scope.mjs
-
-      - name: Select qualification depth
-        id: mode
-        env:
-          # PR events and pushes to integration branches get deterministic
-          # build, unit, contract, and real-host foundation lanes. Full proof
-          # runs on master, manual dispatches, and reusable release calls.
-          # This keeps a PR fast even when its head checks arrive as push runs.
-          FULL_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.ref == 'refs/heads/master' }}
-        run: |
-          case "$FULL_QUALIFICATION" in
-            true|false) printf 'full=%s\n' "$FULL_QUALIFICATION" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::native qualification mode is invalid"; exit 1 ;;
-          esac
 
   remote_v3_contract:
     name: Remote v3 generated artifacts
@@ -66,16 +60,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Java
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
@@ -115,16 +109,16 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Java
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           # Action default (`tools platform-tools`) no longer installs: the
           # legacy `tools` package was removed from the SDK repository, so
@@ -134,7 +128,7 @@ jobs:
           packages: ""
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
@@ -162,7 +156,7 @@ jobs:
 
       - name: Upload Android evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-native-ci-${{ github.run_attempt }}
           path: |
@@ -173,7 +167,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  # These suites need the same Swift toolchain, but no simulator build.
+  # The standalone macOS packages compile shared shims outside the iOS AppTests target.
   # Give AppTests their own job budget so a slow Swift build cannot consume it.
   ios_swift_contracts:
     name: iOS portable Swift contract suites
@@ -183,7 +177,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -214,7 +208,7 @@ jobs:
 
       - name: Upload Swift contract evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ios-swift-contracts-${{ github.run_attempt }}
           path: ${{ runner.temp }}/poracode-swift-contracts/*.log
@@ -227,19 +221,22 @@ jobs:
     if: ${{ needs.changes.outputs.ios == 'true' }}
     runs-on: macos-26
     timeout-minutes: 30
-    env:
-      IOS_DESTINATION: platform=iOS Simulator,name=iPhone 17,OS=latest
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "26.6"
 
-      # App.xcodeproj currently has no packageReferences. Do not key a cache
-      # from the unreferenced legacy Capacitor Package.resolved file.
+      # Only SwiftPM sources are shared. Xcode builds the binaries from the pinned revisions.
+      - name: Cache pinned Swift package sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/poracode-swiftpm
+          key: ios-spm-v1-${{ runner.os }}-${{ runner.arch }}-xcode-26.6-${{ hashFiles('ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+
       - name: Show Xcode toolchain
         run: |
           xcodebuild -version
@@ -251,16 +248,39 @@ jobs:
             awk -v version="$version" 'BEGIN { exit !(version + 0 >= 17) }'
           done <<< "$targets"
 
+      - name: Create the AppTests simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl list runtimes
+          simulator_id="$(xcrun simctl create "Poracode AppTests $GITHUB_RUN_ID" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-17 \
+            com.apple.CoreSimulator.SimRuntime.iOS-26-5)"
+          printf 'IOS_SIMULATOR_ID=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          printf 'IOS_DESTINATION=platform=iOS Simulator,id=%s\n' "$simulator_id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$simulator_id"
+          xcrun simctl bootstatus "$simulator_id" -b
+
       - name: Build iOS tests for Simulator
         working-directory: ios/App
+        env:
+          BUILD_UI_TESTS: ${{ needs.changes.outputs.ios_ui }}
         run: |
+          targets=(-only-testing:AppTests)
+          if [[ "$BUILD_UI_TESTS" == true ]]; then targets+=(-only-testing:NativeE2ETests); fi
           xcodebuild build-for-testing -quiet \
             -project App.xcodeproj \
             -scheme App \
-            -only-testing:AppTests \
+            "${targets[@]}" \
             -destination "$IOS_DESTINATION" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/poracode-swiftpm" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
             COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Archive the simulator test products
+        if: ${{ needs.changes.outputs.ios_ui == 'true' }}
+        # A tar preserves executable bits and framework symlinks across the artifact transfer.
+        run: tar -cf "$RUNNER_TEMP/ios-ui-products.tar" -C "$RUNNER_TEMP/PoracodeDerivedData/Build/Products" .
 
       - name: Run AppTests
         working-directory: ios/App
@@ -270,28 +290,87 @@ jobs:
             -scheme App \
             -only-testing:AppTests \
             -destination "$IOS_DESTINATION" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/poracode-swiftpm" \
+            -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/PoracodeDerivedData" \
             -resultBundlePath "$RUNNER_TEMP/AppTests.xcresult" \
             -parallel-testing-enabled NO
 
+      - name: Upload the simulator test products
+        if: ${{ needs.changes.outputs.ios_ui == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          # A shard-only retry must find the successful producer from the earlier attempt.
+          name: ios-ui-test-products
+          overwrite: true
+          path: ${{ runner.temp }}/ios-ui-products.tar
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 30
+
       - name: Upload iOS test evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-native-ci-${{ github.run_attempt }}
+          name: ${{ inputs.qualification && inputs.qualification != 'full' && 'poracode-ios-tests' || 'ios-native-ci' }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/AppTests.xcresult
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: ${{ inputs.qualification && inputs.qualification != 'full' && 14 || 7 }}
+
+      - name: Delete the AppTests simulator
+        if: ${{ always() && env.IOS_SIMULATOR_ID != '' }}
+        run: |
+          xcrun simctl shutdown "$IOS_SIMULATOR_ID" || true
+          xcrun simctl delete "$IOS_SIMULATOR_ID"
 
   ios_ui:
-    name: iOS XCUITest wire-lab journey
+    name: iOS XCUITest wire-lab journey (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [changes, ios]
-    if: ${{ needs.changes.outputs.ios == 'true' && needs.changes.outputs.full == 'true' }}
+    # Each shard starts a macOS simulator. Run the entire inventory on release or manual dispatch.
+    if: ${{ needs.changes.outputs.ios_ui == 'true' }}
     runs-on: macos-26
     timeout-minutes: 60
+    # A 14-way run spent 28.3 minutes inside one shard's cases before
+    # harness overhead. A 28-way split halves those round-robin workloads;
+    # the 30-minute XCTest budget and the full test inventory stay unchanged.
+    # The first shard also builds and runs the single real-peer qualification.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+          ]
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -304,12 +383,16 @@ jobs:
       - name: Build test native dependencies
         # The mock journey is pure Node, but the E.2 real-peer leg below runs
         # the production host, whose PTY sessions need node-pty (install runs
-        # with --ignore-scripts).
+        # with --ignore-scripts). The real-peer leg runs only on shard 1, so
+        # only that shard needs this rebuild.
+        if: ${{ matrix.shard == 1 }}
         run: scripts/ci-rebuild-node-pty.sh
 
       - name: Build the production headless host
         # Required by the E.2 real-peer family journey: the real harness boots
-        # dist/main/server.cjs with the strict checkout-shape layout.
+        # dist/main/server.cjs with the strict checkout-shape layout. That leg
+        # runs only on shard 1, so only that shard builds the host.
+        if: ${{ matrix.shard == 1 }}
         run: |
           bun run codex-protocol:gen
           bun run build:electron
@@ -323,6 +406,24 @@ jobs:
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
         with:
           xcode-version: "26.6"
+
+      - name: Download the simulator test products
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ios-ui-test-products
+          path: ${{ runner.temp }}
+
+      - name: Extract the simulator test products
+        run: |
+          products="$RUNNER_TEMP/ios-ui-products"
+          mkdir -p "$products"
+          tar -xf "$RUNNER_TEMP/ios-ui-products.tar" -C "$products"
+          runs=("$products"/*.xctestrun)
+          if [[ ${#runs[@]} -ne 1 || ! -f "${runs[0]}" ]]; then
+            echo "::error::Expected one generated simulator .xctestrun in $products"
+            exit 1
+          fi
+          printf 'NATIVE_E2E_IOS_XCTESTRUN=%s\n' "${runs[0]}" >> "$GITHUB_ENV"
 
       - name: Show Xcode toolchain
         run: |
@@ -338,22 +439,49 @@ jobs:
           xcrun simctl list runtimes
           xcrun simctl list runtimes -j | grep -q 'com.apple.CoreSimulator.SimRuntime.iOS-26-5'
 
+      - name: Install iOS simulator hardware input
+        # XCTest's simulated shortcuts can be dropped across keyboard and
+        # navigation transitions. Use matching, pinned idb release artifacts
+        # for the simulator-only mock leg.
+        run: |
+          input_root="$RUNNER_TEMP/poracode-idb"
+          mkdir -p "$input_root"
+          cd "$input_root"
+          artifact_root=https://github.com/meta/idb/releases/download/v1.7.7
+          curl --fail --silent --show-error --location --retry 3 --remote-name "$artifact_root/fb_idb-1.7.7-py3-none-any.whl"
+          curl --fail --silent --show-error --location --retry 3 --remote-name "$artifact_root/idb-companion.macos-arm64.tar.gz"
+          shasum -a 256 -c <<'CHECKSUMS'
+          df8f0babb02acb347b3da601439a2f009f3b0f74713c40c606e84c2f1294d82b  fb_idb-1.7.7-py3-none-any.whl
+          d0e4e10a7bbd85a6ce67966acb5fca0a87fd14cd026b79f8ec3ee6c338f4a166  idb-companion.macos-arm64.tar.gz
+          CHECKSUMS
+          tar -xzf idb-companion.macos-arm64.tar.gz
+          python3 -m venv client
+          client/bin/python -m pip install --disable-pip-version-check --only-binary=:all: ./fb_idb-1.7.7-py3-none-any.whl
+          client/bin/idb ui key --help > /dev/null
+          ./idb_companion --version
+          printf '%s\n' "$input_root/client/bin" "$input_root" >> "$GITHUB_PATH"
+
       # The mock leg drives the mock wire-lab harness (pure Node: no headless
-      # host needed by the journey itself). It starts the harness, builds the
-      # NativeE2ETests UI runner for the fixed simulator, injects the control
-      # URL/capability through a generated xctestrun file, runs the full
-      # NativeJourneyUITests + NativeFamilyJourneyUITests set, and prunes its
-      # own per-run artifacts. This stays the fast path.
+      # host needed by the journey itself). It uses the NativeE2ETests UI
+      # runner built alongside AppTests on the same commit, injects the
+      # control URL/capability through a generated xctestrun file, runs its
+      # compiled shard of the full NativeJourneyUITests + NativeFamilyJourneyUITests
+      # set (enumerated from the built xctestrun before the harness starts), and
+      # prunes its own per-run artifacts. This stays the fast path.
       - name: Run the iOS XCUITest wire-lab journey (mock peer)
         env:
           # Slot 1 like scripts/ci-android-api37.sh: slot 0's base port
           # (49152) is claimed by macOS system services on runner images.
           PORACODE_NATIVE_E2E_SLOT: "1"
+          NATIVE_E2E_IOS_HID: "1"
           NATIVE_E2E_STARTUP_TIMEOUT_MS: "60000"
-          # Includes clean build-for-testing time before XCUITest starts. The
-          # previous five-minute floor expired during a 12-minute CI compile
-          # and deliberately stopped the control server under every test.
+          # The harness starts after the compiled tests are enumerated.
           NATIVE_E2E_TEST_TIMEOUT_MS: "1800000"
+          # Evidence-based sharding: each job enumerates the compiled mock
+          # cases and runs exactly its own round-robin slice, keeping the
+          # unchanged 30m XCTest budget. The unsharded real-peer leg below
+          # never sets this env.
+          NATIVE_E2E_IOS_SHARD: "${{ matrix.shard }}/${{ strategy.job-total }}"
         run: node scripts/native-e2e.mjs ios-ui
 
       # E.2 real-peer leg: the same journey against the production headless
@@ -364,6 +492,10 @@ jobs:
       # credential (never a workflow env var), and injects peerMode/pairing/
       # control into the 0o600 xctestrun file.
       - name: Run the iOS real-peer family journey (real host)
+        # Real-peer qualification stays once (shard 1 only); it uses the two
+        # production-host builds above and never sets a shard env, so its
+        # -only-testing selectors run unsharded.
+        if: ${{ matrix.shard == 1 }}
         env:
           PORACODE_NATIVE_E2E_SLOT: "1"
           NATIVE_E2E_PEER_MODE: "real"
@@ -374,10 +506,12 @@ jobs:
 
       - name: Upload iOS journey evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ios-ui-journey-${{ github.run_attempt }}
-          path: .tmp/native-e2e/ios-ui-*/
+          name: ios-ui-journey-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            .tmp/native-e2e/ios-ui-*/
+            !.tmp/native-e2e/ios-ui-derived-data-*/
           if-no-files-found: warn
           retention-days: 7
 
@@ -389,7 +523,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The emulator system image, AVD and APK builds filled the hosted runner's
       # disk ("No space left on device"). Drop preinstalled toolchains these jobs
@@ -402,7 +536,7 @@ jobs:
           df -h /
 
       - name: Setup Java
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
@@ -435,7 +569,7 @@ jobs:
           test -d resources/wsl-helpers
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           # Action default (`tools platform-tools`) no longer installs: the
           # legacy `tools` package was removed from the SDK repository, so
@@ -445,7 +579,7 @@ jobs:
           packages: ""
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
@@ -489,7 +623,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Boot Android 17, install, launch, and run required instrumentation
-        uses: ReactiveCircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: "37.0"
           target: google_apis
@@ -521,7 +655,7 @@ jobs:
       # peerMode=real: the terminal-keystroke family (real PTY) and the git
       # family (real repo index); steer/permission self-skip in real mode.
       - name: Boot Android 17 and run the real-peer family journey
-        uses: ReactiveCircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: "37.0"
           target: google_apis
@@ -539,7 +673,7 @@ jobs:
 
       - name: Upload Android 17 runtime evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-api37-runtime-${{ github.run_attempt }}
           path: |
@@ -562,7 +696,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The emulator system image, AVD and APK builds filled the hosted runner's
       # disk ("No space left on device"). Drop preinstalled toolchains these jobs
@@ -575,13 +709,13 @@ jobs:
           df -h /
 
       - name: Setup Java
-        uses: actions/setup-java@c1e323688fd81a25caa38c78aa6df2d33d3e20d9 # v4
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           # Action default (`tools platform-tools`) no longer installs: the
           # legacy `tools` package was removed from the SDK repository, so
@@ -591,7 +725,7 @@ jobs:
           packages: ""
 
       - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
@@ -620,7 +754,7 @@ jobs:
         # device lost mid-run) is retried once below; that failure fails the
         # job in "Require a passing Android 14 run".
         continue-on-error: true
-        uses: ReactiveCircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           target: google_apis
@@ -643,7 +777,7 @@ jobs:
       - name: Retry the Android 14 run on a fresh emulator after an infrastructure failure
         id: api34_runtime_retry
         if: ${{ steps.api34_runtime.outcome == 'failure' && hashFiles('android/build/ci/api34-test-failure') == '' }}
-        uses: ReactiveCircus/android-emulator-runner@b530d96654c385303d652368551fb075bc2f0b6b # v2.35.0
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 34
           target: google_apis
@@ -667,7 +801,7 @@ jobs:
 
       - name: Upload Android 14 minimum-supported runtime evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-api34-runtime-${{ github.run_attempt }}
           path: |
@@ -684,7 +818,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - name: Checkout
-        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
@@ -718,6 +852,7 @@ jobs:
           FULL_QUALIFICATION: ${{ needs.changes.outputs.full }}
           NATIVE_E2E_TEST_TIMEOUT_MS: "180000"
         run: |
+          node --test scripts/native-e2e.test.mjs
           args=(
             --config tests/native-e2e/vitest.config.ts
             --exclude='**/gitBurstQualification.test.ts'
@@ -790,7 +925,7 @@ jobs:
 
       - name: Upload native E2E evidence
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-e2e-foundation-${{ github.run_attempt }}
           path: |
@@ -802,7 +937,7 @@ jobs:
   server_install_qualification:
     name: Server install qualification
     needs: changes
-    if: ${{ needs.changes.outputs.shared == 'true' && needs.changes.outputs.full == 'true' }}
+    if: ${{ needs.changes.outputs.server_install == 'true' }}
     # Plan D3: qualification runs the one reusable artifact workflow, on the
     # exact bytes the release job promotes (release.yml calls the same file).
     uses: ./.github/workflows/_server-artifact.yml
@@ -836,13 +971,15 @@ jobs:
           JOB_RESULTS: ${{ toJSON(needs) }}
           ANDROID_REQUIRED: ${{ needs.changes.outputs.android }}
           IOS_REQUIRED: ${{ needs.changes.outputs.ios }}
+          IOS_UI_REQUIRED: ${{ needs.changes.outputs.ios_ui }}
+          SERVER_INSTALL_REQUIRED: ${{ needs.changes.outputs.server_install }}
           CONTRACT_REQUIRED: ${{ needs.changes.outputs.contract }}
           SHARED_REQUIRED: ${{ needs.changes.outputs.shared }}
           FULL_REQUIRED: ${{ needs.changes.outputs.full }}
         run: |
           node - <<'NODE'
           const jobs = JSON.parse(process.env.JOB_RESULTS);
-          for (const name of ["ANDROID_REQUIRED", "IOS_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
+          for (const name of ["ANDROID_REQUIRED", "IOS_REQUIRED", "IOS_UI_REQUIRED", "SERVER_INSTALL_REQUIRED", "CONTRACT_REQUIRED", "SHARED_REQUIRED", "FULL_REQUIRED"]) {
             if (!["true", "false"].includes(process.env[name])) throw new Error(`${name} change scope is missing`);
           }
           const expected = {
@@ -853,9 +990,9 @@ jobs:
             android_api37_runtime: process.env.ANDROID_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
             ios: process.env.IOS_REQUIRED === "true",
             ios_swift_contracts: process.env.IOS_REQUIRED === "true",
-            ios_ui: process.env.IOS_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
+            ios_ui: process.env.IOS_UI_REQUIRED === "true",
             native_e2e_foundation: process.env.SHARED_REQUIRED === "true",
-            server_install_qualification: process.env.SHARED_REQUIRED === "true" && process.env.FULL_REQUIRED === "true",
+            server_install_qualification: process.env.SERVER_INSTALL_REQUIRED === "true",
           };
           for (const [name, required] of Object.entries(expected)) {
             const result = jobs[name]?.result;

@@ -92,6 +92,7 @@ import { SubagentRunManager } from "./crossagentMcp/SubagentRunManager";
 import { RoutingOverridePersistence } from "./crossagentMcp/RoutingOverridePersistence";
 import { SupervisorSettingsEditsChannel } from "./runtime/supervisorSettingsWriter";
 import {
+  defaultCrossagentRuntime,
   visibleCrossagentCapabilitiesForAdapter,
   type CrossagentVisibilitySettings,
 } from "./crossagentMcp/availability";
@@ -482,15 +483,30 @@ export class SupervisorRuntime {
     // manager's host is the thread session manager (assigned just below — the
     // closures resolve it lazily at call time).
     this.subagentRunManager = new SubagentRunManager({
+      getDefaultRuntimeVariant: (kind) => {
+        const status = this.agentStatusService.getCachedNativeStatus(kind);
+        return status?.runtimeVariants
+          ? (defaultCrossagentRuntime(status, "structured") ?? null)
+          : undefined;
+      },
       adapters: this.adapters,
       admission: this.hostResourceAdmission,
       // Validate spawn selections against the persisted status pipeline — the
       // same source list_agents/get_agent (and the composer) are served from —
       // so the executor never disagrees with the roster it advertised.
-      getStatusCapabilities: (kind) => {
+      getStatusCapabilities: (kind, runtimeVariant) => {
         const adapter = this.adapters.get(kind);
         if (!adapter) return null;
         const settings = this.sharedSettingsCache.read();
+        const status = this.agentStatusService.getCachedNativeStatus(kind);
+        if (runtimeVariant) {
+          const variant = status?.runtimeVariants?.[runtimeVariant];
+          return variant?.presentationMode === "gui" &&
+            variant.installed &&
+            variant.authState === "authenticated"
+            ? visibleCrossagentCapabilitiesForAdapter(adapter, variant.capabilities, settings)
+            : null;
+        }
         const cachedCapabilities = this.agentStatusService.getCachedCapabilities(kind);
         if (cachedCapabilities === null) return null;
         return visibleCrossagentCapabilitiesForAdapter(adapter, cachedCapabilities, settings);
@@ -509,6 +525,8 @@ export class SupervisorRuntime {
             targetAgentKind,
             projectLocation,
           ),
+        resolveAgentSettings: (adapter, location) =>
+          this.threadSessionManager.resolveAgentSettings(adapter, location),
         appendRuntimeEvent: (parentThreadId, event) =>
           this.threadSessionManager.appendSubagentRuntimeEvent(parentThreadId, event),
       },
@@ -714,8 +732,10 @@ export class SupervisorRuntime {
       cachePath: join(paths.cacheDir, "provider-usage.json"),
       cacheDir: paths.cacheDir,
       settingsPath: this.settingsPath,
+      // Provider-owned sources (e.g. a CLI quota read) may fall back to WSL, but
+      // only for distros this machine is actively using.
+      activeWslDistros: () => this.getLiveWslDistros(),
       localCollectors: createLocalUsageCollectors({
-        getActiveAntigravityWslDistros: () => this.getActiveAntigravityWslDistros(),
         getUsageRuntime: (agentKind) => this.getUsageRuntime(agentKind),
       }),
     });
@@ -970,12 +990,11 @@ export class SupervisorRuntime {
     this.settingsWriter.confirm(payload);
   }
 
-  /** Distinct WSL distros hosting a live `antigravity` session (the only
-   * locations the usage scanner needs — native scanning is host-wide). */
-  private getActiveAntigravityWslDistros(): string[] {
+  /** Distinct WSL distros hosting a live session for `agentKind`. */
+  private getActiveWslDistros(agentKind: AgentKind): string[] {
     const distros = new Set<string>();
     for (const session of this.sessions.values()) {
-      if (session.agentKind !== "antigravity" || session.ptyExited) continue;
+      if (session.agentKind !== agentKind || session.ptyExited) continue;
       if (session.projectLocation.kind === "wsl") distros.add(session.projectLocation.distro);
     }
     return [...distros];
@@ -984,23 +1003,24 @@ export class SupervisorRuntime {
   /** Actual detected runtime for supervisor-local quota collectors. */
   private async getUsageRuntime(
     agentKind: AgentKind,
-  ): Promise<{ status: AgentStatus; adapter: AgentAdapter } | undefined> {
-    const adapter = this.adapters.get(agentKind);
-    if (!adapter) return undefined;
+  ): Promise<{ status: AgentStatus } | undefined> {
+    if (!this.adapters.has(agentKind)) return undefined;
     const { windows, wsl } = await this.agentStatusService.getAgentStatuses({
-      wslDistros: this.getActiveAntigravityWslDistros(),
+      wslDistros: this.getActiveWslDistros(agentKind),
     });
     const statuses = [...windows, ...wsl].filter((entry) => entry.kind === agentKind);
     const usable = statuses.find((status) => {
       const variants = Object.values(status.runtimeVariants ?? {});
       if (variants.length > 0) {
         return variants.some(
-          (variant) => variant.installed && variant.authState === "authenticated",
+          (variant) =>
+            variant.installed &&
+            (variant.authState === "authenticated" || status.acpSessionEstablished === true),
         );
       }
       return status.installed && status.authState === "authenticated";
     });
-    return usable ? { status: usable, adapter } : undefined;
+    return usable ? { status: usable } : undefined;
   }
 
   async gitRemoveWorktree(payload: GitRemoveWorktreePayload): Promise<void> {
@@ -1313,6 +1333,16 @@ export class SupervisorRuntime {
         session.projectLocation.kind === "wsl" &&
         (distro === undefined || session.projectLocation.distro === distro),
     );
+  }
+
+  /** Distinct distros with a live session, for provider-owned cross-environment reads. */
+  private getLiveWslDistros(): string[] {
+    const distros = new Set<string>();
+    for (const session of this.sessions.values()) {
+      if (session.status === "inactive" || session.ignoreExit || session.ptyExited) continue;
+      if (session.projectLocation.kind === "wsl") distros.add(session.projectLocation.distro);
+    }
+    return [...distros];
   }
 
   dispose(): void {

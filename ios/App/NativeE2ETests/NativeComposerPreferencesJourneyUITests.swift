@@ -37,9 +37,18 @@ extension NativeFamilyJourneyUITests {
       "WSL display changes must not change the native machine's order")
     try await moveReviewerToTop()
     let reset = app.buttons["native-e2e.settings.provider-order.reset"]
-    XCTAssertTrue(reset.waitForExistence(timeout: 5)); reset.tap()
+    XCTAssertTrue(reset.waitForExistence(timeout: 5))
+    let refresh = app.buttons["native-e2e.settings.agents.discover"]
+    let list = app.collectionViews["native-e2e.settings.agents.list"]
+    for _ in 0..<3 where !reset.isHittable || (refresh.exists && reset.frame.intersects(refresh.frame)) {
+      let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.72))
+      let end = start.withOffset(CGVector(dx: 0, dy: -list.frame.height * 0.08))
+      start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+    try await poll { reset.isHittable && (!refresh.exists || !reset.frame.intersects(refresh.frame)) }
+    try await tapNativeToolbarActionAfterDisplayTransition(reset)
     let main = providerOrderRow("codex"), reviewer = providerOrderRow("fixture-reviewer")
-    try await poll { main.frame.midY < reviewer.frame.midY }
+    try await poll { !reset.exists && main.frame.midY < reviewer.frame.midY }
     try await moveReviewerToTop()
     preferenceProof("machine-specific-provider-order")
     let localOperations = Array(try await preferenceOperationIDs().dropFirst(journalStart))
@@ -103,7 +112,9 @@ extension NativeFamilyJourneyUITests {
     XCTAssertGreaterThanOrEqual(handles.count, 2, "Native ordering exposes its reorder handles")
     let sorted = handles.allElementsBoundByIndex.sorted { $0.frame.midY < $1.frame.midY }
     guard sorted.count >= 2 else { return }
-    sorted[1].press(forDuration: 0.8, thenDragTo: sorted[0])
+    let source = sorted[1].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    let destination = sorted[0].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+    source.press(forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.3)
     let main = providerOrderRow("codex"), reviewer = providerOrderRow("fixture-reviewer")
     try await poll { reviewer.frame.midY < main.frame.midY }
     bar.buttons["Done"].tap()
@@ -135,8 +146,13 @@ extension NativeFamilyJourneyUITests {
     let more = app.buttons.matching(NSPredicate(format: "identifier IN %@", [
       "native-e2e.session-menu", "native-e2e.sidebar.more-tools",
     ])).firstMatch
-    if !more.isHittable { app.buttons["native-e2e.sidebar-toggle"].tap() }
-    XCTAssertTrue(more.waitForExistence(timeout: 10)); more.tap()
+    let sidebar = app.buttons["native-e2e.sidebar-toggle"]
+    // The sheet can remain in the hierarchy after Close is tapped. Wait for
+    // dismissal before deciding whether the sidebar needs to be opened.
+    try await poll { !prompt.exists && (more.isHittable || sidebar.isHittable) }
+    if !more.isHittable { sidebar.tap() }
+    try await poll { more.isHittable }
+    more.tap()
     app.buttons["Settings"].tap()
     let models = app.buttons["Models"].firstMatch
     for _ in 0..<4 { if models.isHittable { break }; app.swipeUp() }

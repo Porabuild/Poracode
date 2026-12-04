@@ -1,13 +1,18 @@
 import { stripAnsi } from "@/shared/ansi";
 import { normalizeAntigravityAcpModelSelection } from "@/shared/agents/antigravity";
 import type { AgentCapability, LabeledOption } from "@/shared/contracts";
-import { spawnAgentPty } from "@/supervisor/oneShotSpawn";
-import { buildAgentCommand, prepareAgentLocationEnvironment, type DetectProbeCtx } from "../base";
+import {
+  prepareAgentLocationEnvironment,
+  readAgentCommandOutput,
+  type DetectProbeCtx,
+} from "../base";
+import { getAgentProbeCwd } from "../probeCwd";
 
 const TEXT_MODEL_HINT = /\b(?:claude|gemini|gpt|opus|sonnet|haiku|flash|pro|oss)\b/i;
 const MARKER_RE = /^\s*(?:[-*\u2022]\s+|\d+[.)]\s+|\[[ xX]\]\s*)/;
-const EFFORT_ORDER = ["Low", "Medium", "High"];
-const DEFAULT_EFFORT_SLUGS = ["low", "medium", "high"];
+const EFFORT_ORDER = ["Low", "Medium", "High", "XHigh", "Max"];
+const DEFAULT_EFFORT_SLUGS = ["low", "medium", "high", "xhigh", "max"];
+const BARE_PROVIDER_LABEL_RE = /^(?:google(?:\s+deepmind)?|anthropic|openai)$/i;
 
 type AntigravityModelCapabilities = Pick<
   AgentCapability,
@@ -32,6 +37,10 @@ export interface AntigravityModelVariant {
   provider?: string;
 }
 
+// Legacy display-name <-> CLI-slug translation table for previously persisted
+// thread configs (pre-1.1.5 `agy` used `"Gemini 3.5 Flash (Medium)"` display
+// strings). Never used as a default/fallback model catalog — live models are
+// discovered dynamically from `agy models` and `agy acp`.
 export const ANTIGRAVITY_KNOWN_MODEL_VARIANTS: AntigravityModelVariant[] = [
   {
     model: "Gemini 3.6 Flash",
@@ -119,6 +128,7 @@ function labelFromId(id: string): string {
     .filter(Boolean)
     .map((part) => {
       const lower = part.toLowerCase();
+      if (lower === "xhigh") return "XHigh";
       if (/^(gpt|oss|glm|ai)$/.test(lower)) return lower.toUpperCase();
       return lower.charAt(0).toUpperCase() + lower.slice(1);
     })
@@ -142,14 +152,29 @@ export function splitModelEffort(value: string): { model: string; effort: string
   return model && effort ? { model, effort } : undefined;
 }
 
+function normalizeDisplayLabel(
+  labelCandidate: string | undefined,
+  effort: string | undefined,
+): string | undefined {
+  if (!labelCandidate || BARE_PROVIDER_LABEL_RE.test(labelCandidate)) return undefined;
+  if (effort) {
+    const parts = splitModelEffort(labelCandidate);
+    if (parts && parts.effort.toLowerCase() === effort.toLowerCase()) {
+      return parts.model;
+    }
+  }
+  return labelCandidate;
+}
+
 function splitCliModel(
   value: string,
   provider?: string,
   effortSlugs: readonly string[] = DEFAULT_EFFORT_SLUGS,
+  labelCandidate?: string,
 ): AntigravityModelVariant | undefined {
   const cleaned = cleanModelId(value);
   const parts = splitModelEffort(cleaned);
-  if (!parts) return splitSlugModel(cleaned, provider, effortSlugs);
+  if (!parts) return splitSlugModel(cleaned, provider, effortSlugs, labelCandidate);
   return {
     ...parts,
     cliModel: `${parts.model} (${parts.effort})`,
@@ -186,8 +211,11 @@ function splitSlugModel(
   value: string,
   provider?: string,
   effortSlugs: readonly string[] = DEFAULT_EFFORT_SLUGS,
+  labelCandidate?: string,
 ): AntigravityModelVariant | undefined {
-  if (!/^[a-z0-9.]+(?:-[a-z0-9.]+)+$/i.test(value)) return undefined;
+  if (!/^[a-z0-9._-]+$/i.test(value) || (!labelCandidate && !value.includes("-"))) {
+    return undefined;
+  }
 
   const normalized = value.toLowerCase();
   const effortSlug = [...effortSlugs]
@@ -197,20 +225,23 @@ function splitSlugModel(
   const effort = effortSlug ? labelFromId(effortSlug) : undefined;
   const baseSlug = effortSlug ? normalized.slice(0, -(effortSlug.length + 1)) : normalized;
   const known = ANTIGRAVITY_KNOWN_MODEL_VARIANTS.find((variant) => variant.cliSlug === normalized);
+  const displayLabel = normalizeDisplayLabel(labelCandidate, effort);
+  const slugFallbackLabel = modelFromSlug(baseSlug);
 
   if (!effort) {
     if (known) {
       const resolvedProvider = provider ?? known.provider;
       return {
         model: normalized,
-        label: known.model,
+        label: displayLabel ?? known.model,
         cliModel: normalized,
         ...(resolvedProvider ? { provider: resolvedProvider } : {}),
       };
     }
 
-    const label = modelFromSlug(baseSlug);
-    const resolvedProvider = provider ?? providerFromModel(label);
+    const label = displayLabel ?? slugFallbackLabel;
+    const resolvedProvider =
+      provider ?? providerFromModel(label) ?? providerFromModel(slugFallbackLabel);
     return {
       model: baseSlug,
       label,
@@ -219,8 +250,9 @@ function splitSlugModel(
     };
   }
 
-  const label = known?.model ?? modelFromSlug(baseSlug);
-  const resolvedProvider = provider ?? known?.provider ?? providerFromModel(label);
+  const label = displayLabel ?? known?.model ?? slugFallbackLabel;
+  const resolvedProvider =
+    provider ?? known?.provider ?? providerFromModel(label) ?? providerFromModel(slugFallbackLabel);
   return {
     model: baseSlug,
     label,
@@ -241,10 +273,13 @@ function candidateFromObject(
 ): AntigravityModelVariant | undefined {
   const idValue = value.id ?? value.modelId ?? value.model ?? value.value ?? value.name;
   if (typeof idValue !== "string") return undefined;
+  const labelValue = value.displayName ?? value.label;
+  const labelCandidate =
+    typeof labelValue === "string" && labelValue.trim() ? labelValue.trim() : undefined;
   const providerValue = value.description ?? value.provider ?? value.vendor;
   const provider =
     typeof providerValue === "string" && providerValue.trim() ? providerValue.trim() : undefined;
-  return splitCliModel(idValue, provider, effortSlugs);
+  return splitCliModel(idValue, provider, effortSlugs, labelCandidate);
 }
 
 function collectJsonModels(
@@ -277,10 +312,10 @@ function candidateFromTextCells(
   const normalized = cells.map(cleanModelId).filter(Boolean);
   if (normalized.length === 0) return undefined;
   if (normalized.every((cell) => /^:?-{3,}:?$/.test(cell))) return undefined;
-  const [id, _labelCandidate, descriptionCandidate] = normalized;
+  const [id, labelCandidate, descriptionCandidate] = normalized;
   if (!id || /^(?:id|model|name)$/i.test(id)) return undefined;
   if (!/[\w./-]/.test(id) && !TEXT_MODEL_HINT.test(id)) return undefined;
-  return splitCliModel(id, descriptionCandidate, effortSlugs);
+  return splitCliModel(id, descriptionCandidate, effortSlugs, labelCandidate);
 }
 
 function textLineToCandidate(
@@ -413,16 +448,38 @@ export function buildAntigravityAcpModelCapabilities(
 }
 
 export function parseAntigravityEffortsHelp(raw: string): string[] {
-  const effortLine = stripAnsi(raw)
-    .split(/\r\n|\r|\n/)
-    .find((line) => /--effort\b/.test(line));
-  const values = /\(([^()]*\|[^()]*)\)/.exec(effortLine ?? "")?.[1];
+  const lines = stripAnsi(raw).split(/\r\n|\r|\n/);
+  const effortIndex = lines.findIndex((line) => /--effort\b/.test(line));
+  if (effortIndex < 0) return [];
+  const block = [lines[effortIndex] ?? ""];
+  for (let i = effortIndex + 1; i < lines.length; i += 1) {
+    const next = lines[i] ?? "";
+    if (!next.trim() || /^\s*-/.test(next)) break;
+    block.push(next);
+  }
+  const values = /\(([^()]*\|[^()]*)\)/.exec(block.join(" "))?.[1];
   return values
     ? values
         .split("|")
         .map((value) => value.trim().toLowerCase())
         .filter(Boolean)
     : [];
+}
+
+function launchDialectFromParsed(
+  help: string,
+  effortSlugs: readonly string[],
+  variants: readonly AntigravityModelVariant[],
+): AntigravityLaunchDialect {
+  const emitsStableSlugs = variants.some(
+    (variant) =>
+      variant.cliModel === variant.cliModel.toLowerCase() &&
+      /^[a-z0-9._]+(?:-[a-z0-9._]+)*$/.test(variant.cliModel),
+  );
+  return {
+    separateModelEffort:
+      /(?:^|\s)--model\b/m.test(help) && effortSlugs.length > 0 && emitsStableSlugs,
+  };
 }
 
 export function detectAntigravityLaunchDialect(
@@ -435,16 +492,7 @@ export function detectAntigravityLaunchDialect(
     modelsRaw,
     effortSlugs.length > 0 ? effortSlugs : DEFAULT_EFFORT_SLUGS,
   );
-  const emitsStableSlugs = variants.some(
-    (variant) =>
-      variant.cliModel === variant.cliModel.toLowerCase() &&
-      /^[a-z0-9.]+(?:-[a-z0-9.]+)+$/.test(variant.cliModel),
-  );
-
-  return {
-    separateModelEffort:
-      /(?:^|\s)--model\b/m.test(help) && effortSlugs.length > 0 && emitsStableSlugs,
-  };
+  return launchDialectFromParsed(help, effortSlugs, variants);
 }
 
 export function parseAntigravityModelVariantsOutput(
@@ -463,9 +511,9 @@ export function parseAntigravityModelVariantsOutput(
     // `agy models` is documented as a shell subcommand but not as JSON-only.
   }
 
-  // PTY probes can leave spinner redraws separated by bare carriage returns
-  // immediately before the first model row. Treat every redraw boundary as a
-  // line boundary so that first row is not swallowed by the spinner text.
+  // Spinner redraws can be separated by bare carriage returns immediately
+  // before the first model row. Treat every redraw boundary as a line boundary
+  // so that first row is not swallowed by the spinner text.
   const lines = text.split(/\r\n|\r|\n/);
   return dedupeVariants(
     lines
@@ -485,31 +533,38 @@ export async function probeAntigravityRuntime(
     return { dialect: { separateModelEffort: false } };
   }
   const executablePath = ctx.executablePath;
-  const readProbe = async (args: string[]) => {
-    await prepareAgentLocationEnvironment(ctx.location, { signal: ctx.signal });
-    const spec = buildAgentCommand(ctx.location, executablePath, args, undefined, ctx.probeEnv);
-    try {
-      return {
-        ok: true,
-        output: await spawnAgentPty(spec, "", 10_000, ctx.signal),
-      };
-    } catch {
-      return { ok: false, output: "" };
-    }
-  };
+  await prepareAgentLocationEnvironment(ctx.location, { signal: ctx.signal });
+  const posixCwd = ctx.location.kind === "posix" ? getAgentProbeCwd(ctx.location) : undefined;
+  const readProbe = (args: string[]) =>
+    readAgentCommandOutput(ctx.location, executablePath, args, {
+      timeoutMs: 15_000,
+      ...(posixCwd ? { posixCwd } : {}),
+      ...(ctx.probeEnv ? { env: ctx.probeEnv } : {}),
+      ...(ctx.signal ? { signal: ctx.signal } : {}),
+    });
   const [modelsResult, helpResult] = await Promise.all([
     readProbe(["models"]),
     readProbe(["--help"]),
   ]);
-  const helpRaw = helpResult.ok ? helpResult.output : "";
-  const modelsRaw = modelsResult.ok ? modelsResult.output : "";
-  const dialect = detectAntigravityLaunchDialect(helpRaw, modelsRaw);
+  // `agy --help` writes its flag reference to stderr (Go's `flag` package).
+  const helpRaw = [helpResult.stdout, helpResult.stderr].filter(Boolean).join("\n");
+  // `agy models` prints its progress spinner to stderr and the clean model
+  // table to stdout; fall back to stderr only when stdout is empty.
+  const modelsRaw = modelsResult.ok
+    ? modelsResult.stdout.trim()
+      ? modelsResult.stdout
+      : modelsResult.stderr
+    : "";
+  const help = stripAnsi(helpRaw);
+  const probedEfforts = parseAntigravityEffortsHelp(help);
+  const variants = modelsResult.ok
+    ? parseAntigravityModelVariantsOutput(
+        modelsRaw,
+        probedEfforts.length > 0 ? probedEfforts : DEFAULT_EFFORT_SLUGS,
+      )
+    : [];
+  const dialect = launchDialectFromParsed(help, probedEfforts, variants);
   if (!modelsResult.ok) return { dialect };
-  const probedEfforts = helpResult.ok ? parseAntigravityEffortsHelp(helpRaw) : [];
-  const variants = parseAntigravityModelVariantsOutput(
-    modelsRaw,
-    probedEfforts.length > 0 ? probedEfforts : DEFAULT_EFFORT_SLUGS,
-  );
   return {
     dialect,
     ...(variants.length > 0 ? { capabilities: buildAntigravityModelCapabilities(variants) } : {}),

@@ -37,7 +37,7 @@ internal class RichChatComposerControlCatalog(
     private val userHiddenModels: JsonObject? = null,
 ) {
     val agentLabel: String = agentStatus.label
-    private val capabilities = resolvedGuiCapabilities(agentStatus)
+    private val capabilities = resolvedGuiCapabilities(agentStatus, configuration.runtimeVariant)
 
     val contextSizeReloadStopsSubagents: Boolean
         get() = (capabilities["contextSizeReloadStopsSubagents"] as? JsonPrimitive)?.booleanOrNull == true
@@ -79,7 +79,7 @@ internal class RichChatComposerControlCatalog(
             capabilities,
             userHiddenModels,
             agentStatus.kind,
-            runtimeVariant = ModelVisibility.declaredGuiVariant(agentStatus),
+            runtimeVariant = configuration.runtimeVariant ?: ModelVisibility.declaredGuiVariant(agentStatus),
         )
         val visibleIds = ModelVisibility.visiblePickerIds(
             advertised.map(RichChatComposerOption::id),
@@ -414,7 +414,12 @@ internal class RichChatComposerControlCatalog(
             "modelFamilies",
         )
 
-        fun resolvedGuiCapabilities(status: AgentStatusEntry): JsonObject {
+        fun resolvedGuiCapabilities(status: AgentStatusEntry, selectedVariant: String? = null): JsonObject {
+            if (selectedVariant != null) {
+                val variant = ((status.raw["runtimeVariants"] as? JsonObject)?.get(selectedVariant) as? JsonObject)
+                return variant?.takeIf { it["presentationMode"].stringValue() == "gui" }
+                    ?.get("capabilities") as? JsonObject ?: JsonObject(emptyMap())
+            }
             val resolved = status.capabilities.toMutableMap()
             val presentation = resolved["presentationCapabilities"] as? JsonObject
             val gui = presentation?.get("gui") as? JsonObject

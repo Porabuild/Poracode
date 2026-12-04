@@ -46,6 +46,12 @@ export interface AttemptExecutionState {
   sessionRef?: SessionRef;
   /** Reopen exactly this session; never silently replace it with a fresh conversation. */
   resumeSessionRef?: SessionRef;
+  /**
+   * Execution location this attempt's provider process actually resolved.
+   * Live settings are projected against it, so a steer never reads another
+   * machine's values.
+   */
+  resolvedProjectLocation?: ProjectLocation;
 }
 
 interface AttemptCallbacks {
@@ -58,6 +64,32 @@ interface AttemptCallbacks {
 export interface SubagentAttemptEnvironment {
   resolveAgentProjectLocation: typeof resolveAgentProjectLocation;
   primeProjectShellEnv: typeof primeProjectShellEnv;
+}
+
+/**
+ * Provider-neutral projection of live host settings onto the keys a provider
+ * explicitly declares for its structured child launches. Undeclared providers
+ * get nothing, so this wiring cannot change their Crew behavior; declared keys
+ * without a host value are omitted rather than sent as `undefined`.
+ */
+export function declaredSubagentAgentSettings(
+  adapter: {
+    capabilities: {
+      agentSettingsDefaults?: Record<string, boolean | string> | undefined;
+    };
+    subagentAgentSettingKeys?: readonly string[] | undefined;
+  },
+  resolveSettings: () => Record<string, boolean | string>,
+): Record<string, boolean | string> | undefined {
+  const keys = adapter.subagentAgentSettingKeys;
+  if (!keys || keys.length === 0) return undefined;
+  const settings = resolveSettings();
+  const forwarded: Record<string, boolean | string> = {};
+  for (const key of keys) {
+    const value = settings[key];
+    if (value !== undefined) forwarded[key] = value;
+  }
+  return Object.keys(forwarded).length > 0 ? forwarded : undefined;
 }
 
 /** Executes one resolved structured or one-shot attempt for a logical run. */
@@ -188,6 +220,9 @@ export class SubagentAttemptRunner {
         state.plan.projectLocation,
         attempt.config.executionEnvironment,
       );
+      // Remember the real execution location for this generation so a later
+      // steer projects live settings against the same machine.
+      state.resolvedProjectLocation = projectLocation;
       if (projectLocation.kind !== "wsl") {
         await this.environment.primeProjectShellEnv(projectLocation.path);
       }
@@ -241,6 +276,15 @@ export class SubagentAttemptRunner {
       );
       if (!active()) return;
 
+      // Opt-in only: a provider that declares keys gets their LIVE host values
+      // for this child's own execution location; every other provider's input
+      // stays byte-identical to before.
+      const declaredSettings = this.host.resolveAgentSettings
+        ? declaredSubagentAgentSettings(adapter, () =>
+            this.host.resolveAgentSettings!(adapter, projectLocation),
+          )
+        : undefined;
+
       const handle = await resources.acquire(
         async () =>
           adapter.createStructuredSession?.({
@@ -262,6 +306,7 @@ export class SubagentAttemptRunner {
             // runtime — not the provider — supplies `baseSpawnEnv`, so a structured
             // subagent child spawns with the provider's updater/telemetry opt-outs.
             ...(adapter.baseSpawnEnv ? { baseSpawnEnv: adapter.baseSpawnEnv } : {}),
+            ...(declaredSettings ? { agentSettings: declaredSettings } : {}),
             ...(mcpAccess ?? {}),
           }),
         (created) => {
@@ -270,7 +315,10 @@ export class SubagentAttemptRunner {
           if (this.attempts.get(state) === resources) {
             state.handle = created;
             if (resources.retiring)
-              state.pendingDisposal = { handle: created, custody: resources.disposal };
+              state.pendingDisposal = {
+                handle: created,
+                custody: resources.disposal,
+              };
           }
         },
       );

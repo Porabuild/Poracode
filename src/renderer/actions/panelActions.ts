@@ -161,8 +161,10 @@ export function openUsagePanel(): void {
 }
 
 /** Open Usage with one provider temporarily promoted, without changing the saved order. */
-export function openUsagePanelForProvider(providerId: string): void {
-  useUsageScopeStore.getState().setPreferredProviderId(providerId);
+export function openUsagePanelForProvider(providerId: string, desktopId?: string | null): void {
+  const scope = useUsageScopeStore.getState();
+  if (desktopId !== undefined) scope.setDesktopId(desktopId);
+  scope.setPreferredProviderId(providerId);
   openUsagePanelSurface();
 }
 

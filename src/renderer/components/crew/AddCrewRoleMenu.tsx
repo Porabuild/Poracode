@@ -11,7 +11,12 @@ import type { CrewMemberSelection } from "@/shared/crew";
 export function AddCrewRoleMenu(props: {
   providers: ProviderModelMenuProvider[];
   isDisabled: boolean;
-  selectionFor: (agentKind: string, model: string) => CrewMemberSelection | undefined;
+  selectionFor: (
+    agentKind: string,
+    model: string,
+    selectionIntent?: "family" | "exact",
+    runtimeVariant?: string,
+  ) => CrewMemberSelection | undefined;
   onAdd: (selection: CrewMemberSelection) => void;
 }) {
   const { t } = useLingui();
@@ -27,7 +32,12 @@ export function AddCrewRoleMenu(props: {
         currentModel=""
         isDisabled={props.isDisabled || !hasModels}
         onChange={(next) => {
-          const selection = props.selectionFor(next.agentKind, next.model);
+          const selection = props.selectionFor(
+            next.agentKind,
+            next.model,
+            next.selectionIntent,
+            next.runtimeVariant,
+          );
           if (!selection) return;
           props.onAdd(selection);
         }}

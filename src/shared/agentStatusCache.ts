@@ -10,7 +10,7 @@ import {
 } from "./contracts/agent";
 
 // The supervisor, passive owner inventory, and renderer migration share this
-// codec. v67-v84 have compatible shapes; provider-owned policies invalidate only
+// codec. v67-v88 have compatible shapes; provider-owned policies invalidate only
 // changed derivations. Older/future generations still refuse in full. v71 adds
 // the optional workflow-mode capability fields; only Claude rows are re-probed.
 // v72 refreshes Pi models from the user's scoped settings.
@@ -32,9 +32,19 @@ import {
 // v84 re-probes Cursor so cached sub-provider grouping filed under the old
 // third-party denylist (DeepSeek under Cursor Models) is rebuilt from the
 // Cursor-family allowlist.
+// v85 re-probes Antigravity after the built-in `agy acp` runtime replaced the
+// registry-only Chat derivation and account metadata source.
+// v86 re-probes Antigravity after removing the registry artifact lane and
+// hardcoded default CLI models, fixing non-PTY `agy models` / `--help`
+// dynamic discovery (auto mode, XHigh/Max efforts, display labels), and
+// preserving empty effort lists on effort-less ACP models.
+// v87 re-probes Antigravity so built-in `agy acp` adds synthetic `never`
+// ("Bypass Permissions") approval policy, defaultApprovalPolicy, and
+// bypassPermissions when the server advertises only supervised/auto modes.
 // Provider-only changes advance the producer and provider policy together;
 // incompatible shared changes also advance the minimum compatible generation.
-export const STATUS_CACHE_VERSION = 84;
+// v88 refreshes provider and profile labels after the Grok Build rename.
+export const STATUS_CACHE_VERSION = 88;
 const MINIMUM_COMPATIBLE_STATUS_CACHE_VERSION = 67;
 
 export interface AgentStatusCacheSnapshot {

@@ -3,6 +3,13 @@ import { SubagentSpawnError } from "./errors";
 import type { SpawnAgentRequest, SpawnAgentSelection } from "./types";
 import type { DispatchSelectionProvenance } from "./dispatchTrace";
 
+export function readRuntimeVariant(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim())
+    throw new SubagentSpawnError("runtimeVariant must be a non-empty runtime id");
+  return value;
+}
+
 export function parseResultMode(args: Record<string, unknown>): "compact" | undefined {
   if (args.result_mode !== undefined && args.result_mode !== "compact") {
     throw new SubagentSpawnError("result_mode must be compact");
@@ -55,8 +62,10 @@ export function parseSpawnRequest(
           `fallbacks[${index}].permissions must be full-access for subagents`,
         );
       }
+      const runtimeVariant = readRuntimeVariant(fallback.runtimeVariant);
       return {
         agent: fallbackAgent,
+        ...(runtimeVariant ? { runtimeVariant } : {}),
         ...(typeof fallback.model === "string" ? { model: fallback.model } : {}),
         ...(typeof fallback.reasoning === "string" ? { effort: fallback.reasoning } : {}),
         ...(typeof fallback.fast === "boolean" ? { fast: fallback.fast } : {}),
@@ -69,6 +78,7 @@ export function parseSpawnRequest(
     fallbacks = inheritedFallbacks;
   }
 
+  const runtimeVariant = readRuntimeVariant(args.runtimeVariant);
   const explicitRetryMode =
     args.retry_on === "any-failure"
       ? "any-failure"
@@ -100,6 +110,7 @@ export function parseSpawnRequest(
       : {}),
     ...(crewRole ? { crewRole } : {}),
     agent,
+    ...(runtimeVariant ? { runtimeVariant } : {}),
     prompt,
     ...(args.result_mode === "compact" ? { resultMode: "compact" as const } : {}),
     ...(typeof args.model === "string" ? { model: args.model } : {}),

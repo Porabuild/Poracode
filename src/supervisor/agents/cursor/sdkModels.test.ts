@@ -219,7 +219,7 @@ describe("cursorSdkCapabilitiesFromModels", () => {
         },
       ],
       subProviders: [
-        { id: "cursor", label: "Cursor Models" },
+        { id: "cursor", label: "Grok Build Models" },
         { id: "other", label: "Other models" },
       ],
       modelSubProvider: {

@@ -136,6 +136,8 @@ export interface InstallGrokPluginOptions {
    * config; production calls leave this undefined.
    */
   globalGrokDirOverride?: string;
+  /** Separate staging keeps profile uninstall from removing another account’s forwarder. */
+  stagingName?: string;
 }
 
 export async function installGrokPlugin(
@@ -170,10 +172,11 @@ export async function installGrokPlugin(
       manifest,
       options.resolvedNodePath,
       options.globalGrokDirOverride,
+      options.stagingName,
     );
   }
 
-  const pluginDir = getNativePluginBaseDir("grok", ctx?.baseDir);
+  const pluginDir = getNativePluginBaseDir(options?.stagingName ?? "grok", ctx?.baseDir);
   mkdirSync(pluginDir, { recursive: true });
   copyPluginAssetsIfStale(sourceDir, pluginDir);
   copyForwardRuntimeFile(pluginDir);
@@ -215,8 +218,9 @@ async function installGrokPluginWsl(
   manifest: PluginManifest,
   resolvedNodePath: string,
   globalGrokDirOverride: string | undefined,
+  stagingName = "grok",
 ): Promise<{ ok: true; paths: GrokPluginPaths; version: string } | { ok: false; reason: string }> {
-  const staged = await stagePluginAssetsToWsl(distro, sourceDir, "grok", {
+  const staged = await stagePluginAssetsToWsl(distro, sourceDir, stagingName, {
     includeForwardRuntime: true,
   });
   if (!staged.ok) return staged;
@@ -262,11 +266,12 @@ const GROK_VERIFY_ASSETS = ["plugin.json", "forward.mjs", FORWARD_RUNTIME_FILE] 
 
 export async function isGrokPluginInstalled(
   ctx?: AgentEnvContext,
+  target?: Pick<InstallGrokPluginOptions, "globalGrokDirOverride" | "stagingName">,
 ): Promise<{ installed: boolean; version?: string }> {
   if (isWslPluginContext(ctx)) {
-    const wsl = getWslPluginBaseDirs(ctx.wslDistro, "grok");
+    const wsl = getWslPluginBaseDirs(ctx.wslDistro, target?.stagingName ?? "grok");
     if (!wsl) return { installed: false };
-    const grokDir = wslGlobalGrokDir(ctx.wslDistro);
+    const grokDir = target?.globalGrokDirOverride ?? wslGlobalGrokDir(ctx.wslDistro);
     const io = resolvePluginVerificationIo("wsl", { distro: ctx.wslDistro });
     const hookFile = grokDir ? `${grokDir}/${GLOBAL_HOOK_DIR_NAME}/${GLOBAL_HOOK_FILENAME}` : "";
     return verifyStagedPluginAt(wsl.linuxBase, "wsl", {
@@ -275,25 +280,39 @@ export async function isGrokPluginInstalled(
       distro: ctx.wslDistro,
     });
   }
-  const hookFile = join(nativeGlobalGrokDir(), GLOBAL_HOOK_DIR_NAME, GLOBAL_HOOK_FILENAME);
-  return verifyStagedPluginAt(getNativePluginBaseDir("grok", ctx?.baseDir), "native", {
-    assets: GROK_VERIFY_ASSETS,
-    extraCheck: () => hookFileMatchesPoracode(hookFile),
-  });
+  const hookFile = join(
+    target?.globalGrokDirOverride ?? nativeGlobalGrokDir(),
+    GLOBAL_HOOK_DIR_NAME,
+    GLOBAL_HOOK_FILENAME,
+  );
+  return verifyStagedPluginAt(
+    getNativePluginBaseDir(target?.stagingName ?? "grok", ctx?.baseDir),
+    "native",
+    {
+      assets: GROK_VERIFY_ASSETS,
+      extraCheck: () => hookFileMatchesPoracode(hookFile),
+    },
+  );
 }
 
-export async function uninstallGrokPlugin(ctx?: AgentEnvContext): Promise<void> {
+export async function uninstallGrokPlugin(
+  ctx?: AgentEnvContext,
+  target?: Pick<InstallGrokPluginOptions, "globalGrokDirOverride" | "stagingName">,
+): Promise<void> {
   if (isWslPluginContext(ctx)) {
-    const hookDir = `${wslGlobalGrokDir(ctx.wslDistro)}/${GLOBAL_HOOK_DIR_NAME}`;
+    const hookDir = `${target?.globalGrokDirOverride ?? wslGlobalGrokDir(ctx.wslDistro)}/${GLOBAL_HOOK_DIR_NAME}`;
     await removeManagedHookFileWsl(ctx.wslDistro, `${hookDir}/${GLOBAL_HOOK_FILENAME}`);
     await removeManagedHookFileWsl(ctx.wslDistro, `${hookDir}/${LEGACY_GLOBAL_HOOK_FILENAME}`);
-    await removeStagedPluginDir("grok", ctx);
+    await removeStagedPluginDir(target?.stagingName ?? "grok", ctx);
     return;
   }
-  const hookDir = join(nativeGlobalGrokDir(), GLOBAL_HOOK_DIR_NAME);
+  const hookDir = join(
+    target?.globalGrokDirOverride ?? nativeGlobalGrokDir(),
+    GLOBAL_HOOK_DIR_NAME,
+  );
   removeManagedHookFile(join(hookDir, GLOBAL_HOOK_FILENAME));
   removeManagedHookFile(join(hookDir, LEGACY_GLOBAL_HOOK_FILENAME));
-  await removeStagedPluginDir("grok", ctx);
+  await removeStagedPluginDir(target?.stagingName ?? "grok", ctx);
 }
 
 /**
@@ -303,9 +322,9 @@ export async function uninstallGrokPlugin(ctx?: AgentEnvContext): Promise<void> 
  * user-authored entry.
  */
 const PORACODE_GROK_HOOK_RE =
-  /agent-plugins(?:[/\\]+)grok(?:[/\\]+)(?:forward\.mjs|poracode-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)grok(?:-profile-[\w.%-]+)?(?:[/\\]+)(?:forward\.mjs|poracode-hook\.(?:sh|cmd|ps1))/;
 const MANAGED_GROK_HOOK_RE =
-  /agent-plugins(?:[/\\]+)grok(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook\.(?:sh|cmd|ps1))/;
+  /agent-plugins(?:[/\\]+)grok(?:-profile-[\w.%-]+)?(?:[/\\]+)(?:forward\.mjs|(?:poracode|lightcode)-hook\.(?:sh|cmd|ps1))/;
 
 function removeManagedHookFile(path: string): void {
   try {

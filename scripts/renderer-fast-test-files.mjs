@@ -181,7 +181,7 @@ export const rendererFastTestFiles = [
   "src/renderer/components/providers/commitGen.test.ts",
   "src/renderer/components/providers/conflictResolver.launch.test.ts",
   "src/renderer/components/providers/conflictResolver.test.ts",
-  "src/renderer/components/providers/cursor/index.test.tsx",
+  "src/renderer/components/providers/cursor/sdkRenderer.test.tsx",
   "src/renderer/components/providers/devin/modelFamilyPresentation.test.ts",
   "src/renderer/components/providers/devin/modelPickerPricing.test.ts",
   "src/renderer/components/providers/devin/profileConfigUi.test.ts",

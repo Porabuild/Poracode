@@ -15,6 +15,7 @@ export function PanelTabDragButton(props: {
   label: string;
   className: string;
   "aria-pressed"?: boolean;
+  "data-tab-active"?: "true";
   onPress: () => void;
   children: ReactNode;
 }) {
@@ -35,6 +36,9 @@ export function PanelTabDragButton(props: {
       tabIndex={0}
       aria-label={props.label}
       {...(props["aria-pressed"] === undefined ? {} : { "aria-pressed": props["aria-pressed"] })}
+      {...(props["data-tab-active"] === undefined
+        ? {}
+        : { "data-tab-active": props["data-tab-active"] })}
       title={props.label}
       className={props.className}
       onClick={(event) => {

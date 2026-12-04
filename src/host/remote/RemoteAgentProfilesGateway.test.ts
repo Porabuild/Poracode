@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentInstanceConfig } from "@/shared/contracts";
 import { defaultSharedSettings, type SharedSettings } from "@/shared/settings";
 import { isEncryptedSecret, REDACTED_SECRET_VALUE } from "@/shared/secretFormat";
+import { pickRemoteSettings } from "@/shared/remote";
 import type { SettingsMutationResult } from "@/shared/settingsTransactions";
 import { createRemoteAgentProfilesGateway, redactAgentProfile } from "./RemoteAgentProfilesGateway";
 
@@ -85,18 +86,80 @@ describe("RemoteAgentProfilesGateway", () => {
         id: "work",
         displayName: "Work",
         environment: {
-          CURSOR_API_KEY: { value: "secret-key-123", sensitive: true },
+          CURSOR_API_KEY: { value: "secret-key-123" },
         },
       },
     });
 
-    expect(result.instance?.environment).toEqual({
-      CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE, sensitive: true },
+    expect(result.instance).toMatchObject({
+      driver: "grok",
+      environment: { CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE, sensitive: true } },
     });
     const storedKey = getSettings().agentInstances?.work?.environment?.CURSOR_API_KEY;
     expect(storedKey?.sensitive).toBe(true);
     expect(isEncryptedSecret(storedKey?.value ?? "")).toBe(true);
     expect(storedKey?.value).not.toContain("secret-key-123");
+    const sync = pickRemoteSettings(getSettings());
+    expect(sync).not.toHaveProperty("agentInstances");
+    expect(JSON.stringify(sync)).not.toContain(storedKey!.value);
+    expect(JSON.stringify(result)).not.toContain(storedKey!.value);
+  });
+
+  it("redacts a legacy SDK alias without a sensitive flag and exposes only the canonical key name", () => {
+    const { gateway } = makeHarness({
+      agentInstances: {
+        old: {
+          id: "old",
+          driver: "cursor",
+          environment: { GROK_BUILD_API_KEY: { value: "private-old-value" } },
+        },
+      },
+    });
+    expect(gateway.read()).toEqual({
+      profiles: {
+        old: {
+          id: "old",
+          driver: "grok",
+          environment: {
+            CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE, sensitive: true },
+          },
+        },
+      },
+    });
+  });
+
+  it("creates a keyless Grok profile and attaches, preserves, then removes only its SDK key", async () => {
+    const { gateway, getSettings } = makeHarness();
+    await expect(
+      gateway.command({
+        kind: "create",
+        payload: { driver: "grok", id: "work", displayName: "Work" },
+      }),
+    ).resolves.toMatchObject({ instance: { driver: "grok", id: "work", displayName: "Work" } });
+    expect(getSettings().agentInstances.work?.environment).toBeUndefined();
+    await gateway.command({
+      kind: "set-environment",
+      instanceId: "work",
+      environment: {
+        CURSOR_API_KEY: { value: "new-key" },
+      },
+    });
+    const saved = getSettings().agentInstances.work?.environment?.CURSOR_API_KEY?.value;
+    expect(isEncryptedSecret(saved ?? "")).toBe(true);
+    await gateway.command({
+      kind: "set-environment",
+      instanceId: "work",
+      environment: {
+        CURSOR_API_KEY: { value: REDACTED_SECRET_VALUE },
+      },
+    });
+    expect(getSettings().agentInstances.work?.environment?.CURSOR_API_KEY?.value).toBe(saved);
+    await gateway.command({ kind: "set-environment", instanceId: "work", environment: {} });
+    expect(gateway.read().profiles.work).toEqual({
+      driver: "grok",
+      id: "work",
+      displayName: "Work",
+    });
   });
 
   it("rejects duplicate ids, unknown drivers, and redacted/ciphertext secrets on create", async () => {

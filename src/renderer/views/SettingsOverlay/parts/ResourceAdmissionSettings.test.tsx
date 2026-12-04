@@ -1,5 +1,5 @@
 import { fireEvent, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { ResourceAdmissionSettings } from "./ResourceAdmissionSettings";
@@ -70,5 +70,30 @@ describe("ResourceAdmissionSettings", () => {
     fireEvent.blur(input);
 
     expect(useSharedSettings.getState().hostResourceAdmission.maxActiveAgentSessions).toBe(5);
+  });
+
+  it("supports controlled value and onChange for remote host editing without mutating local store", () => {
+    const onChange = vi.fn<(key: string, next: number) => void>();
+    render(
+      <ResourceAdmissionSettings
+        value={{
+          maxActiveAgentSessions: 12,
+          maxActiveTerminalShells: 3,
+          maxActiveGenerationHelpers: 1,
+        }}
+        onChange={onChange}
+      />,
+    );
+
+    const input = screen.getByLabelText(
+      "Max active agent sessions, 0 for unlimited",
+    ) as HTMLInputElement;
+    expect(input.value).toBe("12");
+
+    fireEvent.change(input, { target: { value: "9" } });
+    fireEvent.blur(input);
+
+    expect(onChange).toHaveBeenCalledWith("maxActiveAgentSessions", 9);
+    expect(useSharedSettings.getState().hostResourceAdmission).toEqual(zeroLimits);
   });
 });

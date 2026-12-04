@@ -46,6 +46,8 @@ export function ResponsiveMenuSurface(props: {
   readonly dialogClassName?: string;
   /** Additional class for the compact bottom sheet. */
   readonly sheetClassName?: string;
+  /** Open the compact bottom sheet at full screen height by default. */
+  readonly fullScreen?: boolean;
   /** Let a menu with its own content header keep one shared header on compact surfaces. */
   readonly hideSheetHeader?: boolean;
   /** Applied to `Popover.Trigger` (desktop) / the trigger wrapper (mobile). */
@@ -96,6 +98,7 @@ export function ResponsiveMenuSurface(props: {
       <BottomSheet
         isOpen={props.isOpen}
         label={props.label}
+        {...(props.fullScreen ? { fullScreen: true } : {})}
         {...(props.sheetClassName ? { sheetClassName: props.sheetClassName } : {})}
         onClose={() => props.onOpenChange(false)}
       >

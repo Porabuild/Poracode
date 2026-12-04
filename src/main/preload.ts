@@ -188,6 +188,7 @@ function resolveHostCapabilities(): import("@/shared/hostControlProtocol").HostS
 }
 
 const homeDir = resolveHomeDir();
+const managedProfileNamespace = resolveArgValue("--lc-managed-profile-namespace=");
 const bridge: ElectronHostBridge = {
   clientRuntimeVersion: PORACODE_CLIENT_RUNTIME_VERSION,
   platform: process.platform,
@@ -232,6 +233,7 @@ const bridge: ElectronHostBridge = {
   channel: resolveChannel(),
   hostCapabilities: resolveHostCapabilities(),
   ...(homeDir ? { homeDir } : {}),
+  ...(managedProfileNamespace ? { managedProfileNamespace } : {}),
   electronVersion: process.versions.electron ?? "unknown",
   nodeVersion: process.versions.node,
   posthogEnableDev: resolveArgBoolean("--lc-posthog-enable-dev="),

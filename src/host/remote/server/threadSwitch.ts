@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import {
+  resolveProviderRuntimeStart,
+  savedProviderRuntimeRefusal,
+} from "@/shared/providerRuntimeSelection";
 import { isHostResourceAdmissionRefusal } from "@/shared/hostResourceAdmission";
 import {
   THREAD_LAUNCH_FAILED_REFUSAL_CODE,
@@ -10,14 +14,11 @@ import type {
   StartThreadPayload,
   StartThreadResult,
   Thread,
-  ThreadConfig,
-  ThreadPresentationMode,
   ThreadStatusSource,
 } from "@/shared/contracts";
-import { dbGetThreads, dbUpsertThread } from "@/host/db";
+import { dbRetargetThread } from "@/host/db";
 import { RemoteHttpError } from "../auth";
 import type { RemoteServerContext } from "./context";
-import { sortOrderForThread } from "./snapshots";
 
 const remoteThreadSwitchTails = new Map<string, Promise<void>>();
 
@@ -46,11 +47,10 @@ async function serializeRemoteThreadSwitch<Result>(
  * variant of `/api/threads/start`). The durable row must name the new provider
  * BEFORE the supervisor call: the supervisor emits the new session's first
  * state events during the awaited call, and `persistThreadStateEvent` drops
- * any state whose `agentKind` disagrees with the row. The renderer retarget is
- * dispatched first too — the desktop renderer's store is the last writer for
- * the threads table (its persist rewrites every column), so a late mirror is a
- * clobber window. The caller runs this inside its idempotent closure, so a
- * replayed command id returns the stored response without repeating any of it.
+ * any state whose `agentKind` disagrees with the row. The renderer retarget
+ * follows the durable change. The caller runs this inside its idempotent
+ * closure, so a replayed command id returns the stored response without
+ * repeating any of it.
  * `markDispatched` is invoked at the first real effect — after the pre-effect
  * validation below, immediately before the row retarget — so a pure rejection
  * never marks the command dispatched.
@@ -68,48 +68,20 @@ export async function applyRemoteThreadSwitch(
   const run = async () => {
     prepared?.admit();
     const controlIsCurrent = ctx.options.captureThreadControlState?.(threadId, 0);
-    const current = dbGetThreads().find((thread) => thread.id === supervisorPayload.threadId);
-    if (!current) {
-      throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
-    }
-    if (
-      current.presentationMode !== "gui" &&
-      !(prepared && current.presentationMode === undefined)
-    ) {
-      throw new RemoteHttpError(
-        "provider_switch_requires_gui",
-        "Only GUI threads can switch provider in place.",
-        409,
-      );
-    }
-    if (current.agentKind !== supervisorPayload.providerSwitch?.fromAgentKind) {
-      throw new RemoteHttpError(
-        "provider_switch_stale",
-        "The thread provider changed before this switch could start.",
-        409,
-      );
-    }
-
-    // Validation is pure and stays inside the per-thread serialization; the
-    // dispatch marker belongs past it, at the first real effect — the durable
-    // row retarget below. The caller's receipt then records a rejected
-    // validation as a definite failure instead of an uncertain dispatch.
-    markDispatched();
-    const { previous, switched } = retargetRemoteThreadForSwitch(supervisorPayload.threadId, {
-      agentKind: supervisorPayload.agentKind,
-      ...(supervisorPayload.agentInstanceId !== undefined
-        ? { agentInstanceId: supervisorPayload.agentInstanceId }
-        : {}),
-      config: supervisorPayload.config,
-      ...(supervisorPayload.presentationMode
-        ? { presentationMode: supervisorPayload.presentationMode }
-        : {}),
-    });
+    const { previous, switched } = retargetRemoteThreadForSwitch(
+      supervisorPayload,
+      markDispatched,
+      prepared !== undefined,
+    );
+    const target = {
+      ...supervisorPayload,
+      agentKind: switched.agentKind,
+      config: switched.config,
+      presentationMode: switched.presentationMode,
+    };
     await Promise.resolve()
       .then(() =>
-        ctx.options.dispatchThreadCommand?.(
-          switchRetargetCommand(supervisorPayload, previous.projectId),
-        ),
+        ctx.options.dispatchThreadCommand?.(switchRetargetCommand(target, previous.projectId)),
       )
       .catch((error: unknown) => {
         console.warn("[remote] provider switch projection failed:", error);
@@ -130,13 +102,13 @@ export async function applyRemoteThreadSwitch(
     try {
       const launch = prepared
         ? {
-            ...supervisorPayload,
+            ...target,
             ...ctx.options.resolveMcpLaunchSnapshot?.(
               previous.projectId,
-              supervisorPayload.config.mcpServerOverrides,
+              target.config.mcpServerOverrides,
             ),
           }
-        : supervisorPayload;
+        : target;
       if (ctx.options.runThreadMutation) {
         result = await ctx.options.callSupervisor("startThread", launch, {
           skipThreadMutation: true,
@@ -165,9 +137,16 @@ export async function applyRemoteThreadSwitch(
         }
         throw error;
       }
-      await restoreFailedSwitch(ctx, previous, switched, supervisorPayload.prompt).catch(
-        (restoreError: unknown) =>
-          console.warn("[remote] provider switch restore failed:", restoreError),
+      await restoreFailedSwitch(
+        ctx,
+        previous,
+        switched,
+        supervisorPayload.prompt,
+        refusedBeforeLaunch ||
+          error instanceof WorkspaceLaunchUnavailableError ||
+          isPlainThreadStartPreEffectFailure(error),
+      ).catch((restoreError: unknown) =>
+        console.warn("[remote] provider switch restore failed:", restoreError),
       );
       throw error;
     }
@@ -188,49 +167,54 @@ async function restoreFailedSwitch(
   previous: Thread,
   switched: Thread,
   prompt: string,
+  launchRefused: boolean,
 ): Promise<void> {
-  const threads = dbGetThreads();
-  const current = threads.find((thread) => thread.id === switched.id);
-  if (
-    !current ||
-    current.createdAt !== switched.createdAt ||
-    current.agentKind !== switched.agentKind ||
-    current.agentInstanceId !== switched.agentInstanceId ||
-    current.presentationMode !== switched.presentationMode ||
-    !isDeepStrictEqual(current.config, switched.config)
-  )
-    return;
-  const {
-    sessionRef: _closedSessionRef,
-    agentInstanceId: _discardedInstance,
-    slashCommands: _discardedCommands,
-    sessionConfigOptions: _discardedOptions,
-    errorMessage: _discardedError,
-    threadStatusSource: _discardedStatusSource,
-    presentationMode: _discardedPresentation,
-    activeTurnStartedAt: _closedTurn,
-    ...metadata
-  } = current;
-  const restored: Thread = {
-    ...metadata,
-    agentKind: previous.agentKind,
-    ...(previous.agentInstanceId !== undefined
-      ? { agentInstanceId: previous.agentInstanceId }
-      : {}),
-    config: previous.config,
-    ...(previous.threadStatusSource ? { threadStatusSource: previous.threadStatusSource } : {}),
-    ...(previous.presentationMode ? { presentationMode: previous.presentationMode } : {}),
-    status:
-      current.archived ||
-      current.status === "inactive" ||
-      previous.status === "working" ||
-      previous.status === "launching"
-        ? "inactive"
-        : previous.status,
-    attention: "none",
-    canResumeWithConfig: false,
-  };
-  dbUpsertThread(restored, sortOrderForThread(threads, restored.id));
+  const restored = dbRetargetThread(switched.id, (current) => {
+    if (
+      current.createdAt !== switched.createdAt ||
+      current.agentKind !== switched.agentKind ||
+      current.agentInstanceId !== switched.agentInstanceId ||
+      current.presentationMode !== switched.presentationMode ||
+      current.sessionRef !== undefined ||
+      !isDeepStrictEqual(current.config, switched.config)
+    )
+      return undefined;
+    const {
+      agentInstanceId: _discardedInstance,
+      slashCommands: _discardedCommands,
+      sessionConfigOptions: _discardedOptions,
+      errorMessage: _discardedError,
+      threadStatusSource: _discardedStatusSource,
+      presentationMode: _discardedPresentation,
+      activeTurnStartedAt: _closedTurn,
+      interruptedTurn: _interruptedTurn,
+      ...metadata
+    } = current;
+    // A confirmed refusal leaves the source session alone. A retired reference
+    // remains evidence of the original session even when it cannot be resumed.
+    const retainReference = launchRefused || savedProviderRuntimeRefusal(previous) !== undefined;
+    return {
+      ...metadata,
+      agentKind: previous.agentKind,
+      ...(previous.agentInstanceId !== undefined
+        ? { agentInstanceId: previous.agentInstanceId }
+        : {}),
+      config: previous.config,
+      ...(retainReference && previous.sessionRef ? { sessionRef: previous.sessionRef } : {}),
+      ...(previous.threadStatusSource ? { threadStatusSource: previous.threadStatusSource } : {}),
+      ...(previous.presentationMode ? { presentationMode: previous.presentationMode } : {}),
+      status:
+        current.archived ||
+        current.status === "inactive" ||
+        previous.status === "working" ||
+        previous.status === "launching"
+          ? "inactive"
+          : previous.status,
+      attention: "none",
+      canResumeWithConfig: retainReference && previous.canResumeWithConfig,
+    };
+  });
+  if (!restored) return;
   ctx.publishThreadsChanged([restored.id]);
   await ctx.options.dispatchThreadCommand?.({
     kind: "start",
@@ -266,58 +250,79 @@ function switchRetargetCommand(
   };
 }
 
-/**
- * Flip an existing thread's durable row to a new provider for an in-place
- * switch. Mirrors the renderer's `applyProviderSwitch` exactly: identity and
- * transcript survive; the session ref, instance, slash commands, error, and
- * done-markers of the provider being left behind are dropped — and because
- * `dbUpsertThread` writes every column unconditionally, the dropped keys really
- * clear. Returns the previous row so the caller can restore it if the launch
- * fails.
- */
+/** Validate and replace the saved owner within the same database transaction. */
 export function retargetRemoteThreadForSwitch(
-  threadId: string,
-  input: {
-    agentKind: string;
-    agentInstanceId?: string;
-    config: ThreadConfig;
-    presentationMode?: ThreadPresentationMode;
-  },
+  payload: StartThreadPayload & { threadId: string },
+  markDispatched: () => void,
+  prepared: boolean,
 ): { previous: Thread; switched: Thread } {
-  const threads = dbGetThreads();
-  const previous = threads.find((entry) => entry.id === threadId);
-  if (!previous) {
+  let previous: Thread | undefined;
+  const switched = dbRetargetThread(payload.threadId, (current) => {
+    if (
+      current.presentationMode !== "gui" &&
+      !(prepared && current.presentationMode === undefined)
+    ) {
+      throw new RemoteHttpError(
+        "provider_switch_requires_gui",
+        "Only GUI threads can switch provider in place.",
+        409,
+      );
+    }
+    const { selection, refusal } = resolveProviderRuntimeStart(payload, current, true);
+    if (
+      current.agentKind !== payload.providerSwitch?.fromAgentKind ||
+      current.agentKind === selection.agentKind
+    ) {
+      throw new RemoteHttpError(
+        "provider_switch_stale",
+        "The thread provider changed before this switch could start.",
+        409,
+      );
+    }
+    if (payload.sessionRef || refusal) {
+      throw new RemoteHttpError(
+        "unsupported_runtime_selection",
+        refusal ?? "A provider switch must start a fresh session.",
+        400,
+      );
+    }
+    const {
+      sessionRef: _droppedSessionRef,
+      agentInstanceId: _droppedInstanceId,
+      slashCommands: _droppedSlashCommands,
+      sessionConfigOptions: _droppedSessionOptions,
+      errorMessage: _droppedError,
+      doneAt: _droppedDoneAt,
+      threadStatusSource: _droppedStatusSource,
+      interruptedTurn: _interruptedTurn,
+      ...rest
+    } = current;
+    const now = new Date().toISOString();
+    const presentationMode = selection.presentationMode ?? current.presentationMode ?? "terminal";
+    previous = current;
+    markDispatched();
+    return {
+      ...rest,
+      agentKind: selection.agentKind,
+      ...(selection.agentInstanceId !== undefined
+        ? { agentInstanceId: selection.agentInstanceId }
+        : {}),
+      config: selection.config,
+      presentationMode,
+      ...(presentationMode !== "terminal"
+        ? { threadStatusSource: "server" as ThreadStatusSource }
+        : {}),
+      status: "launching",
+      attention: "none",
+      canResumeWithConfig: false,
+      done: false,
+      updatedAt: now,
+      activeTurnStartedAt: now,
+    };
+  });
+  if (!previous || !switched) {
     throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
   }
-  const {
-    sessionRef: _droppedSessionRef,
-    agentInstanceId: _droppedInstanceId,
-    slashCommands: _droppedSlashCommands,
-    sessionConfigOptions: _droppedSessionOptions,
-    errorMessage: _droppedError,
-    doneAt: _droppedDoneAt,
-    threadStatusSource: _droppedStatusSource,
-    ...rest
-  } = previous;
-  const now = new Date().toISOString();
-  const presentationMode = input.presentationMode ?? previous.presentationMode ?? "terminal";
-  const switched: Thread = {
-    ...rest,
-    agentKind: input.agentKind,
-    ...(input.agentInstanceId !== undefined ? { agentInstanceId: input.agentInstanceId } : {}),
-    config: input.config,
-    presentationMode,
-    ...(presentationMode !== "terminal"
-      ? { threadStatusSource: "server" as ThreadStatusSource }
-      : {}),
-    status: "launching",
-    attention: "none",
-    canResumeWithConfig: false,
-    done: false,
-    updatedAt: now,
-    activeTurnStartedAt: now,
-  };
-  dbUpsertThread(switched, sortOrderForThread(threads, threadId));
   return { previous, switched };
 }
 

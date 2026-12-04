@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 import type {
   GitHubAccountRef,
   McpServer,
@@ -6,6 +7,11 @@ import type {
   ProjectScripts,
   Thread,
 } from "@/shared/contracts";
+import { RemoteClientError, RemoteDesktopClient, type RemoteFetch } from "@/shared/remote/client";
+import {
+  remoteMcpSettingsCommandSchema,
+  type RemoteMcpSettingsCommand,
+} from "@/shared/remote/contract/routeSchemas";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useFileEditorStore } from "@/renderer/state/fileEditorStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
@@ -25,25 +31,33 @@ import {
   relocateProject,
   updateProjectGhAccount,
   updateProjectIcon,
-  updateProjectMcpServers,
   updateProjectScripts,
   deleteProject,
 } from "./projectActions";
 
-const { runProjectCommand, serverRuntime, toast } = vi.hoisted(() => ({
-  runProjectCommand: vi.fn<(desktopId: string, command: unknown) => Promise<void>>(),
-  serverRuntime: {} as Record<string, { status: string } | undefined>,
-  toast: {
-    danger: vi.fn<(message: string) => void>(),
-    success: vi.fn<(message: string) => void>(),
-  },
-}));
+const { runProjectCommand, commandMcpServers, projectSettings, serverRuntime, toast } = vi.hoisted(
+  () => ({
+    commandMcpServers: vi.fn<(command: RemoteMcpSettingsCommand) => Promise<McpServer[]>>(),
+    projectSettings: vi.fn<(id: string) => Promise<{ mcpServers: McpServer[] }>>(),
+    runProjectCommand: vi.fn<(desktopId: string, command: unknown) => Promise<void>>(),
+    serverRuntime: {} as Record<string, { status: string } | undefined>,
+    toast: {
+      danger: vi.fn<(message: string) => void>(),
+      success: vi.fn<(message: string) => void>(),
+    },
+  }),
+);
 
 vi.mock("@heroui/react", () => ({ toast }));
 
 vi.mock("@/renderer/state/remoteServersStore", () => ({
   useRemoteServersStore: {
-    getState: () => ({ runProjectCommand, runtime: serverRuntime }),
+    getState: () => ({
+      runProjectCommand,
+      runtime: serverRuntime,
+      withClient: (_id: string, run: (client: object) => unknown) =>
+        run({ commandMcpServers, projectSettings }),
+    }),
   },
 }));
 
@@ -68,6 +82,8 @@ describe("remote project actions", () => {
     forgetPendingCatalogEdit("project", project.id);
     runProjectCommand.mockReset().mockResolvedValue(undefined);
     serverRuntime["desktop-1"] = { status: "online" };
+    commandMcpServers.mockReset().mockResolvedValue([]);
+    projectSettings.mockReset().mockResolvedValue({ mcpServers: [] });
     toast.danger.mockReset();
     toast.success.mockReset();
     useAppStore.setState({ projects: [project], threads: [] });
@@ -283,107 +299,106 @@ describe("remote project actions", () => {
     expect(useAppStore.getState().projects[0]?.scripts).toEqual(initialScripts);
   });
 
-  it("applies MCP settings only after the remote host accepts them", async () => {
-    let accept: (() => void) | undefined;
-    runProjectCommand.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          accept = resolve;
-        }),
-    );
-    const mcpServers: McpServer[] = [
-      {
-        id: "memory-id",
-        name: "memory-server",
-        description: "Memory tools",
-        enabled: true,
-        timeoutMs: 30_000,
-        transport: { type: "stdio", command: "node", args: ["server.js"], env: {} },
-      },
-    ];
+  const mcpServer: McpServer = {
+    id: "memory-id",
+    name: "memory-server",
+    description: "Memory tools",
+    enabled: true,
+    timeoutMs: 30_000,
+    transport: { type: "stdio", command: "node", args: ["server.js"], env: {} },
+  };
 
-    updateProjectMcpServers(project.id, mcpServers);
+  it("saves only the changed MCP row and reloads the owner's confirmed list", async () => {
+    const peer = { ...mcpServer, id: "peer", name: "peer" };
+    const edited = { ...mcpServer, enabled: false };
+    const peerEdit = { ...peer, timeoutMs: 42_000 };
+    const peerAddition = { ...peer, id: "addition", name: "addition" };
+    const accept = Promise.withResolvers<McpServer[]>();
+    commandMcpServers.mockReturnValueOnce(accept.promise);
+    projectSettings.mockResolvedValueOnce({ mcpServers: [edited, peerEdit, peerAddition] });
+    useAppStore.setState({ projects: [{ ...project, mcpServers: [mcpServer, peer] }] });
 
-    expect(useAppStore.getState().projects).toStrictEqual([project]);
-    accept?.();
-    await vi.waitFor(() =>
-      expect(useAppStore.getState().projects[0]?.mcpServers).toEqual(mcpServers),
-    );
-    expect(runProjectCommand).toHaveBeenCalledWith("desktop-1", {
-      kind: "update",
-      projectId: "remote-project",
-      patch: { mcpServers },
-    });
-  });
-
-  it("saveProjectMcpServers resolves only after the host confirms the change", async () => {
-    let accept: (() => void) | undefined;
-    runProjectCommand.mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          accept = resolve;
-        }),
-    );
-    const mcpServers: McpServer[] = [
-      {
-        id: "memory-id",
-        name: "memory-server",
-        description: "Memory tools",
-        enabled: true,
-        timeoutMs: 30_000,
-        transport: { type: "stdio", command: "node", args: ["server.js"], env: {} },
-      },
-    ];
-
-    let settled = false;
-    const request = saveProjectMcpServers(project.id, mcpServers).then(() => {
-      settled = true;
-    });
-    await vi.waitFor(() => expect(runProjectCommand).toHaveBeenCalledOnce());
-
-    // The seam is real: while the host command is in flight the save has not
-    // resolved and the row is untouched — a sequenced follow-up write (the
-    // source half of a move) can safely wait on this.
-    expect(settled).toBe(false);
-    expect(useAppStore.getState().projects).toStrictEqual([project]);
-
-    accept?.();
+    const request = saveProjectMcpServers(project.id, [edited, peer], [mcpServer, peer]);
+    expect(useAppStore.getState().projects[0]?.mcpServers).toEqual([mcpServer, peer]);
+    expect(projectSettings).not.toHaveBeenCalled();
+    accept.resolve([]);
     await request;
-    expect(settled).toBe(true);
-    expect(useAppStore.getState().projects[0]?.mcpServers).toEqual(mcpServers);
-  });
-
-  it("refuses a save when the destination project disappeared instead of confirming a no-op", async () => {
-    useAppStore.setState({ projects: [] });
-    await expect(saveProjectMcpServers(project.id, [])).rejects.toThrow("Project not found.");
-    expect(runProjectCommand).not.toHaveBeenCalled();
-  });
-
-  it("saveProjectMcpServers rejects when the host refuses and leaves the row untouched", async () => {
-    const expectedProjects = structuredClone([project]);
-    runProjectCommand.mockRejectedValueOnce(
-      new Error("mcp_redaction_without_existing_secret: The MCP server change is invalid."),
-    );
-
-    await expect(saveProjectMcpServers(project.id, [])).rejects.toThrow(
-      "mcp_redaction_without_existing_secret",
-    );
-    expect(useAppStore.getState().projects).toStrictEqual(expectedProjects);
-    expect(runProjectCommand).toHaveBeenCalledWith("desktop-1", {
-      kind: "update",
-      projectId: "remote-project",
-      patch: { mcpServers: null },
+    expect(commandMcpServers).toHaveBeenCalledExactlyOnceWith({
+      kind: "compare-and-set-project",
+      scope: { kind: "project", projectId: "remote-project" },
+      serverId: mcpServer.id,
+      expected: mcpServer,
+      desired: edited,
     });
+    expect(runProjectCommand).not.toHaveBeenCalled();
+    expect(useAppStore.getState().projects[0]?.mcpServers).toEqual([
+      edited,
+      peerEdit,
+      peerAddition,
+    ]);
   });
 
-  it("keeps the fire-and-forget MCP save fully handled: refusal toasts once and keeps the row", async () => {
-    runProjectCommand.mockRejectedValueOnce(new Error("remote server offline"));
+  it("refuses a save when the project disappeared", async () => {
+    useAppStore.setState({ projects: [] });
+    await expect(saveProjectMcpServers(project.id, [], [])).rejects.toThrow("Project not found.");
+    expect(commandMcpServers).not.toHaveBeenCalled();
+  });
 
-    updateProjectMcpServers(project.id, []);
+  it("does not retry or downgrade when the pre-upgrade command contract refuses a save", async () => {
+    const [upsert, remove, move] = remoteMcpSettingsCommandSchema.options;
+    const oldContract = z.discriminatedUnion("kind", [upsert, remove, move]);
+    const fetcher = vi.fn<RemoteFetch>(async (_url, init) => {
+      const parsed = oldContract.safeParse(
+        typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      );
+      return Response.json(
+        parsed.success
+          ? { servers: [] }
+          : { error: { code: "invalid_request", message: "Request payload is invalid." } },
+        { status: parsed.success ? 200 : 400 },
+      );
+    });
+    const client = new RemoteDesktopClient("https://old-host.example", "credential", fetcher);
+    commandMcpServers.mockImplementation((command) => client.commandMcpServers(command));
+    projectSettings.mockResolvedValueOnce({ mcpServers: [mcpServer] });
+    await expect(saveProjectMcpServers(project.id, [], [mcpServer])).rejects.toMatchObject({
+      status: 400,
+      code: "invalid_request",
+    });
+    expect(commandMcpServers).toHaveBeenCalledExactlyOnceWith({
+      kind: "compare-and-set-project",
+      scope: { kind: "project", projectId: "remote-project" },
+      serverId: mcpServer.id,
+      expected: mcpServer,
+      desired: null,
+    });
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(String(fetcher.mock.calls[0]?.[0])).toBe(
+      "https://old-host.example/api/settings/mcp-servers/command",
+    );
+    expect(fetcher.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(runProjectCommand).not.toHaveBeenCalled();
+    expect(useAppStore.getState().projects[0]?.mcpServers).toEqual([mcpServer]);
+  });
 
-    await vi.waitFor(() => expect(toast.danger).toHaveBeenCalledWith("remote server offline"));
-    expect(toast.danger).toHaveBeenCalledOnce();
-    expect(useAppStore.getState().projects).toStrictEqual([project]);
+  it("requires absence for a new project MCP row and reloads the winning row on conflict", async () => {
+    const winner = { ...mcpServer, description: "Added on host" };
+    commandMcpServers.mockRejectedValueOnce(
+      new RemoteClientError("The project MCP server changed.", 409, "mcp_project_edit_conflict"),
+    );
+    projectSettings.mockResolvedValueOnce({ mcpServers: [winner] });
+
+    await expect(saveProjectMcpServers(project.id, [mcpServer], [])).rejects.toThrow(
+      "Provider settings changed. Reload before saving.",
+    );
+    expect(commandMcpServers).toHaveBeenCalledExactlyOnceWith({
+      kind: "compare-and-set-project",
+      scope: { kind: "project", projectId: "remote-project" },
+      serverId: mcpServer.id,
+      expected: null,
+      desired: mcpServer,
+    });
+    expect(useAppStore.getState().projects[0]?.mcpServers).toEqual([winner]);
   });
 
   it("persists the GitHub account on the remote host before applying it locally", async () => {
@@ -626,7 +641,7 @@ describe("local project icon action", () => {
     expect(useAppStore.getState().projects[0]?.icon).toBe("auto");
 
     updateProjectIcon(localProject.id, undefined);
-    expect(useAppStore.getState().projects).toStrictEqual([localProject]);
+    expect(useAppStore.getState().projects[0]?.icon).toBeUndefined();
     expect(runProjectCommand).not.toHaveBeenCalled();
   });
 
@@ -642,7 +657,11 @@ describe("local project icon action", () => {
       },
     ];
 
-    await expect(saveProjectMcpServers(localProject.id, mcpServers)).resolves.toBeUndefined();
+    await expect(saveProjectMcpServers(localProject.id, mcpServers, [])).resolves.toBeUndefined();
+    expect(useAppStore.getState().projects[0]?.mcpServers).toEqual(mcpServers);
+    await expect(saveProjectMcpServers(localProject.id, [], [])).rejects.toThrow(
+      "Provider settings changed.",
+    );
     expect(useAppStore.getState().projects[0]?.mcpServers).toEqual(mcpServers);
     expect(runProjectCommand).not.toHaveBeenCalled();
   });

@@ -1,3 +1,4 @@
+import { SENSITIVE_AGENT_SETTING_KEYS } from "../../../agentSecrets";
 import { kotlinQuote as quote } from "./emitterCommon";
 import { KOTLIN_SCHEDULE_CASES, KOTLIN_SCHEDULE_HELPERS } from "./emitScheduleSemantics";
 import type { NativeBindingIr } from "./types";
@@ -73,7 +74,10 @@ object RemoteSchemaValidator {
 }
 object RemotePortableTransform {
     fun applyPreValidation(ids: List<String>, value: JsonElement): JsonElement = if ("string.trim" in ids && value is JsonPrimitive && value.isString) JsonPrimitive(RemoteECMAScriptTrim.trim(value.content)) else value
-    fun applyPostValidation(ids: List<String>, value: JsonElement): JsonElement { var output = value; for (id in ids) when (id) { "string.trim" -> Unit; "push.routing.client-connection-id.lowercase" -> if (output is JsonPrimitive && output.isString) output = JsonPrimitive(output.content.lowercase()); "agent-settings.strip-sensitive" -> if (output is JsonObject) { val agents = output.toMutableMap(); val cursor = (agents["cursor"] as? JsonObject)?.toMutableMap(); if (cursor != null) { cursor.remove("sdkApiKey"); agents["cursor"] = JsonObject(cursor) }; output = JsonObject(agents) } }; return output }
+    private val sensitiveAgentSettings = mapOf(${Object.entries(SENSITIVE_AGENT_SETTING_KEYS)
+      .map(([kind, keys]) => `${quote(kind)} to listOf(${[...keys].map(quote).join(", ")})`)
+      .join(", ")})
+    fun applyPostValidation(ids: List<String>, value: JsonElement): JsonElement { var output = value; for (id in ids) when (id) { "string.trim" -> Unit; "push.routing.client-connection-id.lowercase" -> if (output is JsonPrimitive && output.isString) output = JsonPrimitive(output.content.lowercase()); "agent-settings.strip-sensitive" -> if (output is JsonObject) { val agents = output.toMutableMap(); for ((kind, keys) in sensitiveAgentSettings) { val values = (agents[kind] as? JsonObject)?.toMutableMap() ?: continue; for (key in keys) values.remove(key); agents[kind] = JsonObject(values) }; output = JsonObject(agents) } }; return output }
 }
 object RemoteSemanticValidator {
     val supportedIds: Set<String> = setOf(

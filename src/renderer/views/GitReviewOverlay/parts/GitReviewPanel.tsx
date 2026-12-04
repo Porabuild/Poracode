@@ -20,13 +20,19 @@ import { useIsPanelTabVisible } from "@/renderer/state/panelDockSelectors";
 import { refreshGitProject, refreshSinglePr } from "@/renderer/state/gitRefresh";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { BranchSelector } from "@/renderer/components/common";
-import { overlaySidebarSurfaceClass } from "@/renderer/components/layout/sidebarChrome";
+import {
+  overlaySidebarSurfaceClass,
+  panelHeaderIconButtonClass,
+} from "@/renderer/components/layout/sidebarChrome";
 import { MobilePageHeaderActions } from "@/renderer/components/layout/MobilePageHeaderActions";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { SidebarContext } from "@/renderer/views/MainView/parts/AppShell/AppShell";
 import { GitReviewSidebar } from "./GitReviewSidebar/GitReviewSidebar";
 import { GitReviewTouchMenus } from "./GitReviewTouchMenus";
 import { addGitRemote, initGitRepository } from "./initGitRepository";
+
+const branchPillClass =
+  "inline-flex min-w-0 items-center gap-1.5 rounded-3xl bg-[color-mix(in_oklab,var(--foreground)_4%,transparent)] px-2 py-0.5";
 
 const alwaysExpanded = {
   isCollapsed: false,
@@ -246,18 +252,20 @@ export function GitReviewPanel(props: {
         ) : null}
         {/* Header — full when standalone, slim git-actions-only bar when parent provides its own header */}
         {hideToolbar ? null : hideHeader ? (
-          <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] pl-1.5 pr-3 text-xs leading-tight">
+          <div className="flex h-7 shrink-0 items-center gap-1.5 pl-2 pr-2.5 text-xs leading-tight">
             {gitStatus?.branch ? (
               <>
                 {statusKey ? (
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <GitBranch className="size-3 shrink-0 text-muted/50" />
-                    <Tooltip delay={300}>
-                      <Tooltip.Trigger className="min-w-0 flex-1" tabIndex={-1} role="none">
-                        <span className="block truncate text-muted">{gitStatus.branch}</span>
-                      </Tooltip.Trigger>
-                      <Tooltip.Content placement="bottom">{gitStatus.branch}</Tooltip.Content>
-                    </Tooltip>
+                    <span className={branchPillClass}>
+                      <GitBranch className="size-3 shrink-0 text-muted/60" />
+                      <Tooltip delay={300}>
+                        <Tooltip.Trigger className="min-w-0 flex-1" tabIndex={-1} role="none">
+                          <span className="block truncate text-muted">{gitStatus.branch}</span>
+                        </Tooltip.Trigger>
+                        <Tooltip.Content placement="bottom">{gitStatus.branch}</Tooltip.Content>
+                      </Tooltip>
+                    </span>
                   </div>
                 ) : (
                   <BranchSelector
@@ -275,11 +283,11 @@ export function GitReviewPanel(props: {
                     trigger={
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded px-1.5 py-1 hover:bg-foreground/5"
+                        className={`${branchPillClass} max-w-full cursor-pointer transition-colors hover:bg-[var(--row-hover)] hover:text-foreground`}
                         aria-label={t`Switch branch`}
                       >
-                        <GitBranch className="size-3 shrink-0 text-muted/50" />
-                        <span className="block flex-1 truncate text-left text-muted">
+                        <GitBranch className="size-3 shrink-0 text-muted/60" />
+                        <span className="block truncate text-left text-muted">
                           {gitStatus.branch}
                         </span>
                       </button>
@@ -298,62 +306,50 @@ export function GitReviewPanel(props: {
             {onRemove && (
               <button
                 type="button"
-                className={`rounded p-1 text-muted transition-colors ${threadRemoveAction === "archive" ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
+                className={`${panelHeaderIconButtonClass} ${threadRemoveAction === "archive" ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
                 title={threadRemoveAction === "archive" ? t`Archive` : t`Delete`}
                 onClick={onRemove}
               >
                 {threadRemoveAction === "archive" ? (
-                  <Archive className="size-3" />
+                  <Archive className="size-3.5" />
                 ) : (
-                  <Trash2 className="size-3" />
+                  <Trash2 className="size-3.5" />
                 )}
               </button>
             )}
             <button
               type="button"
-              className={`rounded p-1 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${wrapLines ? "text-foreground" : "text-muted"}`}
+              className={`${panelHeaderIconButtonClass} ${wrapLines ? "text-foreground" : ""}`}
               title={wrapLines ? t`No wrap` : t`Wrap lines`}
               onClick={() => setWrapLines((v) => !v)}
             >
-              <WrapText className="size-3" />
+              <WrapText className="size-3.5" />
             </button>
             <button
               type="button"
-              className="rounded p-1 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className={panelHeaderIconButtonClass}
               title={t`Refresh`}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw className={`size-3 ${refreshing ? "animate-spin" : ""}`} />
+              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>
         ) : (
-          <div className="flex h-7 shrink-0 items-center gap-1.5 border-b border-[color:var(--border)] px-3 text-xs leading-tight">
-            <div className="min-w-0">
-              <Tooltip delay={300}>
-                <Tooltip.Trigger tabIndex={-1} role="none">
-                  <div className="max-w-[100px] truncate font-medium text-foreground">
-                    {project.name}
-                  </div>
-                </Tooltip.Trigger>
-                <Tooltip.Content placement="bottom">{project.name}</Tooltip.Content>
-              </Tooltip>
-            </div>
-            {gitStatus?.branch && (
+          <div className="flex h-8 shrink-0 items-center gap-1.5 pl-2.5 pr-2 text-xs leading-tight">
+            {gitStatus?.branch ? (
               <>
                 {statusKey ? (
-                  <>
-                    <GitBranch className="ml-1 size-3 shrink-0 text-muted/50" />
-                    <div className="min-w-0">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className={branchPillClass}>
+                      <GitBranch className="size-3 shrink-0 text-muted/60" />
                       <Tooltip delay={300}>
-                        <Tooltip.Trigger tabIndex={-1} role="none">
-                          <div className="max-w-[100px] truncate text-muted">
-                            {gitStatus.branch}
-                          </div>
+                        <Tooltip.Trigger className="min-w-0 flex-1" tabIndex={-1} role="none">
+                          <span className="block truncate text-muted">{gitStatus.branch}</span>
                         </Tooltip.Trigger>
                         <Tooltip.Content placement="bottom">{gitStatus.branch}</Tooltip.Content>
                       </Tooltip>
-                    </div>
-                  </>
+                    </span>
+                  </div>
                 ) : (
                   <BranchSelector
                     className="min-w-0 flex-1"
@@ -370,11 +366,11 @@ export function GitReviewPanel(props: {
                     trigger={
                       <button
                         type="button"
-                        className="ml-1 flex min-w-0 cursor-pointer items-center gap-1 rounded px-1.5 hover:bg-foreground/5"
+                        className={`${branchPillClass} max-w-full cursor-pointer transition-colors hover:bg-[var(--row-hover)] hover:text-foreground`}
                         aria-label={t`Switch branch`}
                       >
-                        <GitBranch className="size-3 shrink-0 text-muted/50" />
-                        <span className="max-w-[200px] truncate text-muted">
+                        <GitBranch className="size-3 shrink-0 text-muted/60" />
+                        <span className="block truncate text-left text-muted">
                           {gitStatus.branch}
                         </span>
                       </button>
@@ -382,58 +378,61 @@ export function GitReviewPanel(props: {
                   />
                 )}
                 {((gitStatus.behind ?? 0) > 0 || (gitStatus.ahead ?? 0) > 0) && (
-                  <span className="shrink-0 text-muted/50">
+                  <span className="shrink-0 tabular-nums text-muted/50">
                     ↓{gitStatus.behind ?? 0} ↑{gitStatus.ahead ?? 0}
                   </span>
                 )}
               </>
+            ) : (
+              <div className="min-w-0 flex-1 truncate font-medium text-foreground">
+                {project.name}
+              </div>
             )}
-            <div className="flex-1" />
             {onRemove && (
               <button
                 type="button"
-                className={`rounded p-0.5 text-muted transition-colors ${threadRemoveAction === "archive" ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
+                className={`${panelHeaderIconButtonClass} ${threadRemoveAction === "archive" ? "hover:bg-warning/10 hover:text-warning" : "hover:bg-danger/10 hover:text-danger"}`}
                 title={threadRemoveAction === "archive" ? t`Archive` : t`Delete`}
                 onClick={onRemove}
               >
                 {threadRemoveAction === "archive" ? (
-                  <Archive className="size-3" />
+                  <Archive className="size-3.5" />
                 ) : (
-                  <Trash2 className="size-3" />
+                  <Trash2 className="size-3.5" />
                 )}
               </button>
             )}
             <button
               type="button"
-              className={`rounded p-0.5 transition-colors hover:bg-[var(--row-hover)] hover:text-foreground ${wrapLines ? "text-foreground" : "text-muted"}`}
+              className={`${panelHeaderIconButtonClass} ${wrapLines ? "text-foreground" : ""}`}
               title={wrapLines ? t`No wrap` : t`Wrap lines`}
               onClick={() => setWrapLines((v) => !v)}
             >
-              <WrapText className="size-3" />
+              <WrapText className="size-3.5" />
             </button>
             <button
               type="button"
-              className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className={panelHeaderIconButtonClass}
               title={t`Refresh`}
               onClick={() => void handleRefresh()}
             >
-              <RefreshCw className={`size-3 ${refreshing ? "animate-spin" : ""}`} />
+              <RefreshCw className={`size-3.5 ${refreshing ? "animate-spin" : ""}`} />
             </button>
             <button
               type="button"
-              className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className={panelHeaderIconButtonClass}
               title={t`Open as page`}
               onClick={onExpandToOverlay}
             >
-              <Maximize2 className="size-3" />
+              <Maximize2 className="size-3.5" />
             </button>
             <button
               type="button"
-              className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+              className={panelHeaderIconButtonClass}
               title={t`Hide`}
               onClick={onClose}
             >
-              <PanelRightClose className="size-3" />
+              <PanelRightClose className="size-3.5" />
             </button>
           </div>
         )}

@@ -580,6 +580,25 @@ describe("createAcpGenericAdapter", () => {
     await expect(verifyAcpGenericAuthentication(baseInstance)).resolves.toBe(false);
   });
 
+  it("forwards preserveEmptyModelEfforts to probeAcpCapabilities when requested", async () => {
+    vi.mocked(probeAcpCapabilities).mockResolvedValueOnce({
+      models: [{ id: "plain-model", label: "Plain Model" }],
+      efforts: ["low", "high"],
+      modelEfforts: { "plain-model": [] },
+    });
+    const adapter = createAcpGenericAdapter(baseInstance, {
+      preserveEmptyModelEfforts: true,
+    });
+    const status = await adapter.detectInstall();
+    expect(vi.mocked(probeAcpCapabilities)).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Array),
+      expect.any(String),
+      expect.objectContaining({ preserveEmptyModelEfforts: true }),
+    );
+    expect(status.capabilities.modelEfforts).toEqual({ "plain-model": [] });
+  });
+
   it("logs out in the requested WSL environment", async () => {
     await logoutAcpGenericInstance(baseInstance, {
       envKind: "wsl",

@@ -1359,6 +1359,33 @@ describe("AppControlsMcpIngress", () => {
     expect(settings.agentInstances[instanceId]).toBeUndefined();
     expect(settings.providerOrder).toEqual(["another-provider"]);
 
+    const grokId = "mcp-grok";
+    await expect(
+      profiles({
+        action: "create",
+        driver: "grok",
+        id: grokId,
+        displayName: "Grok",
+      }),
+    ).resolves.toMatchObject({ payload: { saved: true, instanceId: grokId } });
+    expect(settings.agentInstances[grokId]?.environment).toBeUndefined();
+    const grok = await profiles({ action: "get", instanceId: grokId });
+    expect(grok.payload).toMatchObject({ driver: "grok", agentKind: "grok:mcp-grok" });
+    await expect(
+      profiles({
+        action: "set_environment",
+        instanceId: grokId,
+        revision: grok.payload?.revision,
+        environment: { GROK_BUILD_API_KEY: { value: "mcp-grok-test-secret" } },
+      }),
+    ).resolves.toMatchObject({ payload: { saved: true, instanceId: grokId } });
+    const grokWithSdk = await profiles({ action: "get", instanceId: grokId });
+    expect(grokWithSdk.payload).toMatchObject({
+      environment: [{ name: "CURSOR_API_KEY", sensitive: true }],
+    });
+    expect(assertCanPersistSecrets).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(grokWithSdk.payload)).not.toMatch(/mcp-grok-test-secret|lc-safe:/u);
+
     const openCodeId = "mcp-opencode-local";
     const openCodeConfig = {
       connection: "local",

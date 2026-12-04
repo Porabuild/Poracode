@@ -79,7 +79,13 @@ export function resolveSubagentExecution(adapter: {
  * permission rule in `buildSubagentOneShotCommand`.
  */
 export function buildUnrestrictedChildConfig(
-  child: { model: string; effort?: string; fast?: boolean; contextSize?: string },
+  child: {
+    model: string;
+    runtimeVariant?: string;
+    effort?: string;
+    fast?: boolean;
+    contextSize?: string;
+  },
   targetCapabilities: Pick<
     AgentCapability,
     "approvalPolicies" | "sandboxModes" | "bypassPermissions"
@@ -88,6 +94,7 @@ export function buildUnrestrictedChildConfig(
 ): ThreadConfig {
   return {
     model: child.model,
+    ...(child.runtimeVariant ? { runtimeVariant: child.runtimeVariant } : {}),
     ...(child.effort ? { effort: child.effort } : {}),
     ...(typeof child.fast === "boolean" ? { fast: child.fast } : {}),
     ...(child.contextSize ? { contextSize: child.contextSize } : {}),
@@ -101,12 +108,24 @@ export function buildUnrestrictedChildConfig(
   };
 }
 
+export function spawnableRuntime(agent: SpawnableAgent, variant: string | undefined) {
+  if (!variant) return agent;
+  return agent.runtimeVariants && Object.hasOwn(agent.runtimeVariants, variant)
+    ? agent.runtimeVariants[variant]
+    : undefined;
+}
+
 /** Composer-shaped choices for a connected provider the caller can spawn. */
 export interface SpawnableAgent {
   provider: { value: string; label: string };
   models: SpawnableAgentModel[];
   reasoningOptions: Array<{ value: string; label: string }>;
   defaultModel: string;
+  defaultRuntimeVariant?: string;
+  runtimeVariants?: Record<
+    string,
+    Pick<SpawnableAgent, "models" | "defaultModel" | "reasoningOptions">
+  >;
   permissions: {
     options: Array<{ value: "full-access"; label: string }>;
     default: "full-access";
@@ -129,15 +148,27 @@ export interface SpawnableAgent {
 export function rankingCandidateOf(
   agent: Omit<SpawnableAgent, "preference">,
 ): CrossagentRankingCandidate {
-  return {
-    provider: agent.provider.value,
-    defaultModel: agent.defaultModel,
-    models: agent.models.map((model) => ({
+  const rankingModels = (models: SpawnableAgentModel[]) =>
+    models.map((model) => ({
       id: model.value,
       efforts: model.reasoning.values,
       ...(model.reasoning.default ? { defaultEffort: model.reasoning.default } : {}),
       fastAvailable: model.fast?.available === true,
-    })),
+    }));
+  return {
+    provider: agent.provider.value,
+    defaultModel: agent.defaultModel,
+    models: rankingModels(agent.models),
+    ...(agent.runtimeVariants
+      ? {
+          runtimeVariants: Object.fromEntries(
+            Object.entries(agent.runtimeVariants).map(([id, choice]) => [
+              id,
+              { defaultModel: choice.defaultModel, models: rankingModels(choice.models) },
+            ]),
+          ),
+        }
+      : {}),
   };
 }
 
@@ -148,6 +179,8 @@ export interface SpawnableAgentSummary {
   execution: CrossagentExecution;
   defaultModel: string;
   modelCount: number;
+  defaultRuntimeVariant?: string;
+  runtimeVariants?: string[];
   rank: number;
   preferenceSource: CrossagentRankSource;
   usageCount: number;
@@ -161,6 +194,7 @@ export interface SpawnableAgentSummary {
 /** Provider/model selection for one subagent attempt. */
 export interface SpawnAgentSelection {
   agent: string;
+  runtimeVariant?: string;
   model?: string;
   effort?: string;
   fast?: boolean;
@@ -187,6 +221,7 @@ export interface ExplicitSpawnAgentSelection {
  */
 export interface CrewRoleOptionSnapshot {
   provider: string;
+  runtimeVariant?: string;
   model: string;
   contextSize?: string;
   effort?: string;
@@ -327,6 +362,22 @@ export interface SubagentRunHost {
     targetAgentKind: AgentKind,
     projectLocation: ProjectLocation,
   ): Promise<{ mcpServers?: ResolvedMcpServer[] }>;
+  /**
+   * Live host agent settings for the target provider on the child's execution
+   * location, so a provider that declares
+   * {@link SubagentRunHost} keys launches with the user's current
+   * configuration (never a launch-time snapshot). Structural param keeps this
+   * module free of an `AgentAdapter` import.
+   */
+  resolveAgentSettings?(
+    adapter: {
+      kind: AgentKind;
+      capabilities: {
+        agentSettingsDefaults?: Record<string, boolean | string> | undefined;
+      };
+    },
+    location?: ProjectLocation,
+  ): Record<string, boolean | string>;
   /** Append a (re-tagged) runtime event into the parent thread's event stream. */
   appendRuntimeEvent(parentThreadId: string, event: RuntimeEvent): void;
 }

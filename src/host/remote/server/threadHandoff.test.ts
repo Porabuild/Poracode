@@ -225,6 +225,41 @@ describe("host-owned provider handoff", () => {
     );
   });
 
+  it("keeps a retired Cursor conversation when handing off to a fresh generic provider", async () => {
+    dbUpsertThread(
+      {
+        ...source,
+        agentKind: "cursor:work",
+        config: { model: "retired-model" },
+        sessionRef: { providerSessionId: "retired-cli", discoveredAt: source.createdAt },
+      },
+      11,
+    );
+    const retired = dbGetThread(sourceThreadId)!;
+    expect(retired.config.runtimeVariant).toBe("retired");
+    const f = fixture({
+      beforeLaunch: (payload) => {
+        expect(payload).toMatchObject({
+          agentKind: targetKind,
+          config: request().config,
+          providerSwitch: { fromAgentKind: retired.agentKind },
+        });
+        expect(payload.sessionRef).toBeUndefined();
+        expect(dbGetThread(sourceThreadId)).toMatchObject({
+          agentKind: targetKind,
+          config: request().config,
+        });
+      },
+    });
+    await expect(
+      handoffHostThread(f.ctx, directory, request({ withoutContext: true })),
+    ).resolves.toMatchObject({ threadId: sourceThreadId, mode: "in_place" });
+    expect(dbGetThread(sourceThreadId)?.sessionRef).toBeUndefined();
+    expect((await dbGetThreadRuntimeItems(sourceThreadId)).map((item) => item.id)).toEqual([
+      "first-message",
+    ]);
+  });
+
   it("stores actual Chat history for a fork when transcript access is disabled", async () => {
     const f = fixture({ disableReadThread: true });
     const result = await handoffHostThread(f.ctx, directory, request({ intent: "fork" }));

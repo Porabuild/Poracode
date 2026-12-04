@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentKind, ProviderRevertAnchor } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
-import type { AgentAdapter, StructuredSessionHandle } from "../agents/base";
+import {
+  StructuredSessionUnavailableError,
+  type AgentAdapter,
+  type StructuredSessionHandle,
+} from "../agents/base";
 import type { WindowsShellPreference } from "../shellPreference";
 import type { SessionRuntime } from "./sessionTypes";
 import { unwrapConfirmedIpcThreadLaunchFailure } from "./threadSession/unpublishedStartFailure";
@@ -1184,6 +1188,29 @@ describe("ThreadSessionManager start guards", () => {
       name: "StructuredRuntimeDiagnosticError",
       message: "Structured runtime session creation failed.",
     });
+    expect(captureSupervisorException).not.toHaveBeenCalled();
+  });
+
+  it("preserves explicit structured session refusals without falling back to a process launch", async () => {
+    captureSupervisorException.mockClear();
+    const adapter = createAdapter("codex", createStructuredSession(Promise.resolve()));
+    const refusal = new StructuredSessionUnavailableError(
+      "The saved conversation cannot be resumed.",
+    );
+    vi.mocked(adapter.createStructuredSession!).mockRejectedValueOnce(refusal);
+    const manager = createManager("codex", adapter);
+
+    await expect(
+      manager.startThread({
+        threadId: "factory-refusal",
+        projectLocation: { kind: "windows", path: "C:\\repo" },
+        agentKind: "codex",
+        config: { model: "codex/model" },
+        prompt: "",
+        initialSize: { cols: 80, rows: 24 },
+        presentationMode: "gui",
+      }),
+    ).rejects.toBe(refusal);
     expect(captureSupervisorException).not.toHaveBeenCalled();
   });
 

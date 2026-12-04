@@ -98,6 +98,7 @@ export type ComposerControl =
       kind: "provider-model";
       providers: ProviderModelMenuProvider[];
       currentAgentKind: string;
+      currentRuntimeVariant?: string;
       currentModel: string;
       crewSection?: ProviderModelCrewSection;
       lockedAgentKind?: string;
@@ -211,10 +212,15 @@ function getOptionLabel(option: OptionMenuOption): string {
 
 function resolveControlProbeLabel(control: ComposerControl, thinkingLabel: string): string {
   if (control.kind === "provider-model") {
+    // The probe must measure what the trigger displays: with an active crew
+    // the trigger shows the crew name, not the lead model label.
+    if (control.crewSection?.current?.name) return control.crewSection.current.name;
     const provider =
       control.providers.find(
         (candidate) =>
           candidate.kind === control.currentAgentKind &&
+          (!control.currentRuntimeVariant ||
+            candidate.runtimeVariant === control.currentRuntimeVariant) &&
           (control.presentationMode === undefined ||
             candidate.presentationMode === control.presentationMode),
       ) ??
@@ -298,6 +304,12 @@ export function ThreadComposer(props: {
   onStop?: (() => void) | undefined;
   controls: ComposerControl[];
   leadingControls?: ReactNode | ((wrapLevel: number) => ReactNode);
+  /**
+   * Compact dock only: the action leading the collapsed pill. Rendered beside
+   * the shell so it can sit outside the collapsed-input tap overlay; the mobile
+   * styles hide it whenever the composer is expanded.
+   */
+  collapsedLeadingAction?: ReactNode;
   afterControls?: ReactNode | ((wrapLevel: number) => ReactNode);
   toolbarLayoutKey?: string;
   /** Render only the composer toolbar (no prompt shell). Used by utility settings surfaces. */
@@ -331,6 +343,7 @@ export function ThreadComposer(props: {
     onStop,
     controls,
     leadingControls,
+    collapsedLeadingAction,
     afterControls,
     toolbarLayoutKey,
     toolbarOnly = false,
@@ -352,11 +365,16 @@ export function ThreadComposer(props: {
     [],
   );
   const mobileComposer = compact && isCompactClientSurface();
-  const mobileOverflowControls = mobileComposer
+  const mobileOverflowCandidates = mobileComposer
     ? controls
         .map((control, index) => ({ control, index }))
         .filter(({ control }) => shouldMoveComposerControlToMobileOverflow(control))
     : [];
+  // Only fold controls into the overflow sheet when 2+ controls collapse into
+  // one trigger; replacing a single icon button with "..." saves no space.
+  const mobileOverflowControls =
+    mobileOverflowCandidates.length > 1 ? mobileOverflowCandidates : [];
+  const hasMobileOverflow = mobileOverflowControls.length > 0;
   const probeContentCacheRef = useRef<{ key: string; content: ReactNode } | undefined>(undefined);
   const derivedToolbarLayoutKey = controls
     .map((control) => {
@@ -367,7 +385,7 @@ export function ThreadComposer(props: {
               `${provider.modelPickerKey ?? provider.kind}:${provider.capabilities.models.map((model) => `${model.id}:${model.label}`).join(",")}`,
           )
           .join(";");
-        return `provider-model:${control.currentAgentKind}:${control.currentModel}:${control.presentationMode ?? ""}:${control.hideLabelOnWrap ? "hide" : "show"}:${providersKey}`;
+        return `provider-model:${control.currentAgentKind}:${control.currentModel}:${control.presentationMode ?? ""}:${control.currentRuntimeVariant ?? ""}:${control.hideLabelOnWrap ? "hide" : "show"}:${providersKey}:${control.crewSection?.current?.name ?? ""}`;
       }
       if (control.kind === "effort-context") {
         return `effort-context:${control.effortValue ?? ""}:${control.contextValue ?? ""}:${control.thinkingValue ?? ""}:${control.familySelection ? modelFamilyMenuSummary(control.familySelection) : ""}:${control.hideLabelOnWrap ? "hide" : "show"}`;
@@ -522,6 +540,9 @@ export function ThreadComposer(props: {
           key={`provider-model-${index}`}
           providers={control.providers}
           currentAgentKind={control.currentAgentKind}
+          {...(control.currentRuntimeVariant
+            ? { currentRuntimeVariant: control.currentRuntimeVariant }
+            : {})}
           currentModel={control.currentModel}
           {...(control.crewSection ? { crewSection: control.crewSection } : {})}
           showFamilySelectionSummary={false}
@@ -770,7 +791,7 @@ export function ThreadComposer(props: {
   const renderControlsList = (targetWrapLevel: number, forceShowLabels = false) =>
     controls.map((control, index) => {
       const rendered = renderControlItem(control, index, targetWrapLevel, forceShowLabels);
-      return mobileComposer && shouldMoveComposerControlToMobileOverflow(control) ? (
+      return hasMobileOverflow && shouldMoveComposerControlToMobileOverflow(control) ? (
         <div key={`mobile-overflow-source-${index}`} className="poracode-mobile-overflow-source">
           {rendered}
         </div>
@@ -815,12 +836,14 @@ export function ThreadComposer(props: {
 
   const renderProbeControlsList = (targetWrapLevel: number, forceShowLabels = false) => {
     const rendered = controls.flatMap((control, index) =>
-      mobileComposer && targetWrapLevel >= 3 && shouldMoveComposerControlToMobileOverflow(control)
+      hasMobileOverflow &&
+      targetWrapLevel >= 3 &&
+      shouldMoveComposerControlToMobileOverflow(control)
         ? []
         : [renderProbeControlItem(control, index, targetWrapLevel, forceShowLabels)],
     );
-    if (mobileComposer && targetWrapLevel >= 3 && mobileOverflowControls.length > 0) {
-      rendered.push(<div key="probe-mobile-overflow" className="size-9 shrink-0" />);
+    if (hasMobileOverflow && targetWrapLevel >= 3) {
+      rendered.push(<div key="probe-mobile-overflow" className="size-8 shrink-0" />);
     }
     return rendered;
   };
@@ -1144,6 +1167,9 @@ export function ThreadComposer(props: {
         <div ref={editorHostRef} data-composer-input-anchor="">
           {renderEditor()}
         </div>
+        {collapsedLeadingAction ? (
+          <div className="poracode-composer-collapsed-add">{collapsedLeadingAction}</div>
+        ) : null}
         {toolbar}
       </div>
     </div>

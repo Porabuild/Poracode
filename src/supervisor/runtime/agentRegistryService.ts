@@ -709,8 +709,31 @@ export class AgentRegistryService {
     }
     const adapter = this.deps.adapters.get(payload.agentKind);
     if (!adapter) return { source: "unknown" };
+    const { agentKind, wslDistro } = payload;
+    const cached = wslDistro
+      ? this.agentStatusService.getCachedWslStatus(agentKind, wslDistro)
+      : this.agentStatusService.getCachedNativeStatus?.(agentKind);
+    let status = cached;
+    if (
+      !status &&
+      (adapter.resolveLatestVersionUpdateInfo || (wslDistro && adapter.update?.brew))
+    ) {
+      const refreshed = await this.agentStatusService.refreshAgentStatuses({
+        wslDistros: wslDistro ? [wslDistro] : [],
+        scope: {
+          agentKinds: [agentKind],
+          envs: [wslDistro ? { kind: "wsl", distro: wslDistro } : { kind: "native" }],
+        },
+      });
+      status = (wslDistro ? refreshed.wsl : refreshed.windows).find(
+        (entry) =>
+          entry.kind === agentKind &&
+          (!wslDistro || entry.envDistro?.toLowerCase() === wslDistro.toLowerCase()),
+      );
+    }
     return getLatestVersionForAdapter(adapter, {
-      getNativeStatus: () => this.agentStatusService.getCachedNativeStatus?.(payload.agentKind),
+      getStatus: () => status,
+      ...(wslDistro ? { wslDistro } : {}),
       baseDir: this.deps.baseDir,
     });
   }
@@ -738,10 +761,12 @@ export class AgentRegistryService {
     if (cached && Date.now() - cached.at < ACCOUNT_TTL_MS) return { account: cached.value };
 
     const wslDistros = payload.wslDistros ?? [];
-    const { windows } = await this.agentStatusService.getAgentStatuses({ wslDistros });
-    const native = windows.find((status) => status.kind === payload.agentKind && status.installed);
+    const { windows, wsl } = await this.agentStatusService.getAgentStatuses({ wslDistros });
+    const detected =
+      windows.find((status) => status.kind === payload.agentKind && status.installed) ??
+      wsl.find((status) => status.kind === payload.agentKind && status.installed);
     const account = await adapter
-      .resolveAccount({ ...(native ? { status: native } : {}), wslDistros })
+      .resolveAccount({ ...(detected ? { status: detected } : {}), wslDistros })
       .catch((error) => {
         console.warn(`[supervisor] ${payload.agentKind} account probe failed:`, error);
         return undefined;
@@ -900,7 +925,16 @@ export class AgentRegistryService {
     // and don't need an ack.
     const instanceId =
       extractAcpGenericInstanceId(payload.agentKind) ?? adapter.firstClassAcpRegistryId;
-    if (instanceId !== undefined) {
+    const adapterVerified = await adapter.verifyAcpAuthentication?.(executionCtx ?? ctx);
+    control?.signal.throwIfAborted();
+    if (adapterVerified !== undefined) {
+      if (!adapterVerified) {
+        this.deps.sharedSettingsCache.invalidate();
+        this.refreshAgentRegistryAdapters();
+        if (!control) void this.refreshAffectedAgentStatus(payload.agentKind);
+        throw new Error(msg("acp.authenticationUnverified", { agent: adapter.label }));
+      }
+    } else if (instanceId !== undefined) {
       const instance = readAcpRegistrySettings(this.deps.settingsPath).agentInstances[instanceId];
       const verified =
         instance !== undefined &&

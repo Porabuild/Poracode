@@ -25,7 +25,7 @@ import {
   dbSyncChanges,
   dbTruncateThreadRuntimeAfter,
   dbUpsertProject,
-  dbUpsertThread,
+  dbUpsertReplicaThread,
 } from "@/host/db";
 import type { BackendDatabaseCall } from "@/shared/backendHostProtocol";
 import { handleMemoryCommand } from "@/host/memory/runtime";
@@ -58,7 +58,7 @@ export async function callDatabaseRpc(call: BackendDatabaseCall): Promise<unknow
     case "dbUpsertProject":
       return dbUpsertProject(call.payload, 0);
     case "dbUpsertThread":
-      return dbUpsertThread(call.payload, 0);
+      return dbUpsertReplicaThread(call.payload, 0);
     case "dbDeleteThread":
       return dbDeleteThread(call.payload.threadId);
     case "dbDeleteProject":

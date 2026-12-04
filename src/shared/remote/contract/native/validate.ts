@@ -134,6 +134,8 @@ function parseRoute(value: unknown, index: number): NativeRouteIr {
 
 function parseProcedure(value: unknown, index: number): NativeProcedureIr {
   const item = record(value, `procedures[${index}]`);
+  if (item.retryableRead !== undefined && item.retryableRead !== true)
+    throw new Error(`procedures[${index}].retryableRead must be true when declared`);
   const result = record(item.result, `procedures[${index}].result`);
   const kind = string(result.kind, `procedures[${index}].result.kind`);
   if (kind !== "json" && kind !== "omitted")
@@ -146,6 +148,7 @@ function parseProcedure(value: unknown, index: number): NativeProcedureIr {
     scope: string(item.scope, `procedures[${index}].scope`),
     owner: string(item.owner, `procedures[${index}].owner`),
     ...(item.timeout === undefined ? {} : { timeout: string(item.timeout, "timeout") }),
+    ...(item.retryableRead === true ? { retryableRead: true as const } : {}),
     request: schema(item.request, `procedures[${index}].request`),
     result:
       kind === "json"

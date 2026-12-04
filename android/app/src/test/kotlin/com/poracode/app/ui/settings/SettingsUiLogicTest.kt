@@ -22,6 +22,13 @@ import org.junit.Test
 
 class SettingsUiLogicTest {
     @Test
+    fun usageLabelsDistinguishTheGrokBuildProviders() {
+        assertEquals("Grok Build SDK", SettingsUsagePresentation.providerLabel("cursor"))
+        assertEquals("Grok Build SDK - work", SettingsUsagePresentation.providerLabel("cursor:work"))
+        assertEquals("Grok Build CLI", SettingsUsagePresentation.providerLabel("grok"))
+    }
+
+    @Test
     fun accessRequiresExactProtocolReadinessAndScopes() {
         assertFalse(SettingsUiAccess.from(null).hasSelection)
         val lease = SettingsHostLease(

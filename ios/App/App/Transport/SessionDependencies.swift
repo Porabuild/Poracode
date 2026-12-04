@@ -241,6 +241,8 @@ protocol SessionLiveSocket: AnyObject {
     func start(lastSeenSeq: Int?) async
     /// `start` resuming a cached cursor still bound to its event-stream epoch.
     func start(lastSeenSeq: Int?, lastSeenEpoch: String?) async
+    /// `start` restoring offline baseline across background suspend so retries keep Offline.
+    func start(lastSeenSeq: Int?, lastSeenEpoch: String?, startsOffline: Bool) async
     func stop() async
     func suspendForBackground() async
     func resumeFromForeground() async
@@ -253,6 +255,10 @@ protocol SessionLiveSocket: AnyObject {
     /// Declarations of the actual upgrade attempt this socket sent, or nil
     /// before one exists / for sockets without the declaration surface.
     func upgradeDeclarations() async -> RemoteSocketUpgradeDeclarations?
+
+    /// Generation-safe, user-triggered reconnect through the socket's own
+    /// ladder. Default no-op for sockets without a live reconnect surface.
+    func reconnectNow() async
 
     // Browser Mirror multiplexing. Declared as requirements so calls through
     // `any SessionLiveSocket` dispatch to the conformer, with defaults below keeping
@@ -267,9 +273,15 @@ protocol SessionLiveSocket: AnyObject {
 extension SessionLiveSocket {
     func upgradeDeclarations() async -> RemoteSocketUpgradeDeclarations? { nil }
 
+    func reconnectNow() async {}
+
     /// Sockets without an event-stream cursor ignore the epoch.
     func start(lastSeenSeq: Int?, lastSeenEpoch _: String?) async {
         await start(lastSeenSeq: lastSeenSeq)
+    }
+
+    func start(lastSeenSeq: Int?, lastSeenEpoch: String?, startsOffline _: Bool) async {
+        await start(lastSeenSeq: lastSeenSeq, lastSeenEpoch: lastSeenEpoch)
     }
 
     /// Sockets that do not carry Git-state interests ignore them.
@@ -312,6 +324,14 @@ final class RemoteWebSocketClientBox: SessionLiveSocket {
 
     func start(lastSeenSeq: Int?, lastSeenEpoch: String?) async {
         await client.start(lastSeenSeq: lastSeenSeq, lastSeenEpoch: lastSeenEpoch)
+    }
+
+    func start(lastSeenSeq: Int?, lastSeenEpoch: String?, startsOffline: Bool) async {
+        await client.start(
+            lastSeenSeq: lastSeenSeq,
+            lastSeenEpoch: lastSeenEpoch,
+            startsOffline: startsOffline
+        )
     }
 
     func stop() async {
@@ -361,6 +381,10 @@ final class RemoteWebSocketClientBox: SessionLiveSocket {
 
     func upgradeDeclarations() async -> RemoteSocketUpgradeDeclarations? {
         await client.upgradeDeclarations
+    }
+
+    func reconnectNow() async {
+        await client.reconnectNow()
     }
 
     func wraps(_ raw: RemoteWebSocketClient) -> Bool {

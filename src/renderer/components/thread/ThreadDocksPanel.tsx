@@ -3,6 +3,7 @@ import { DragDropProvider, type DragEndEvent } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
 import { GripVertical } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
+import { Button } from "@/renderer/components/common/Button";
 import type { ProjectLocation } from "@/shared/contracts";
 import { threadCrewBinding } from "@/shared/crew";
 import {
@@ -34,6 +35,10 @@ import { ThreadTodoDock } from "./ThreadTodoDock";
 import { PanelActivity } from "@/renderer/components/layout/panelMotion";
 import { useThreadVideos } from "./threadVideos";
 import { useThreadGalleryImages } from "./useThreadGalleryImages";
+import {
+  ensureThreadHistoryIndexLoaded,
+  useThreadHistoryIndexEntry,
+} from "@/renderer/state/threadHistoryIndex";
 import { selectThreadGoalDockItem } from "./threadGoalState";
 import {
   useThreadDocksSummary,
@@ -84,6 +89,8 @@ function ThreadDocksContent({
   const gallery = useThreadGalleryImages(threadId, { lightbox: true, requestPending: visible });
   const videos = useThreadVideos(threadId);
   const { files, artifacts } = useThreadFilesAndArtifacts(threadId);
+  const historyIndex = useThreadHistoryIndexEntry(threadId);
+  const loadedItemIds = useAppStore((s) => s.runtimeItemIdsByThread[threadId]);
   const thread = useThread(threadId);
   const crewBinding = threadCrewBinding(thread?.config);
   const threadExists = thread !== undefined;
@@ -168,6 +175,12 @@ function ThreadDocksContent({
     if (!docksShowing) lastScrolledFocusRef.current = null;
   }, [docksShowing]);
 
+  const indexMissing = historyIndex === undefined;
+  useEffect(() => {
+    if (visible && loadedItemIds !== undefined && indexMissing)
+      ensureThreadHistoryIndexLoaded(threadId);
+  }, [visible, threadId, loadedItemIds, indexMissing]);
+
   // A bubble click names the active section. Scroll only when that selection
   // changes (once its members mount) so later updates do not fight scrolling.
   const focusedDockMounted = focus !== null && content[focus] !== null;
@@ -227,6 +240,26 @@ function ThreadDocksContent({
             ))}
           </div>
         </DragDropProvider>
+        {historyIndex?.status === "loading" ? (
+          <p role="status" className="px-1 py-2 text-xs text-foreground-muted">
+            <Trans>Loading earlier messages…</Trans>
+          </p>
+        ) : null}
+        {historyIndex?.status === "failed" ? (
+          <div className="flex items-center gap-2 px-1 py-2">
+            <p role="status" className="min-w-0 flex-1 text-xs text-foreground-muted">
+              <Trans>Failed to load earlier messages.</Trans>
+            </p>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-6 min-w-0 px-2 text-xs text-foreground"
+              onPress={() => ensureThreadHistoryIndexLoaded(threadId)}
+            >
+              <Trans>Retry</Trans>
+            </Button>
+          </div>
+        ) : null}
       </div>
     </div>
   );

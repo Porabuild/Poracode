@@ -1,12 +1,6 @@
 import { antigravityNativeMcpConfig } from "./nativeMcp";
-import type {
-  AgentCapability,
-  AgentInstanceConfig,
-  PromptSegment,
-  ProjectLocation,
-} from "@/shared/contracts";
-import { ANTIGRAVITY_ACP_REGISTRY_ID } from "@/shared/agents/antigravity";
-import { capabilitiesForPresentation } from "@/shared/agentSelection";
+import type { AgentCapability, PromptSegment, ProjectLocation } from "@/shared/contracts";
+import { ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION } from "@/shared/agents/antigravity";
 import { compareVersions } from "@/shared/changelog";
 import { isHomeScopeLocation } from "@/shared/homeScope";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
@@ -21,13 +15,9 @@ import {
   type AgentAdapter,
   inheritBaseSpawnEnv,
 } from "../base";
-import { probeAntigravityAccount } from "./antigravityAccountProbe";
+import { verifyAcpGenericAuthentication } from "../acp-generic";
 import { buildAntigravityArgs, buildAntigravityModelArgs } from "./argv";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL_ID,
-  createAntigravityDetectionSpec,
-  defaultAntigravityCapabilities,
-} from "./detection";
+import { createAntigravityDetectionSpec, defaultAntigravityCapabilities } from "./detection";
 import {
   describeAntigravityLocation,
   detectAntigravityInvalidSessionRef,
@@ -43,7 +33,11 @@ import {
   detectAntigravityTerminalStatus,
   syncAntigravityConfigFromTerminalState,
 } from "./terminal";
-import { applyAntigravityAcpStatus, createAntigravityAcpRuntime } from "./acp";
+import {
+  applyAntigravityAcpStatus,
+  createAntigravityAcpRuntime,
+  createAntigravityCliAcpInstance,
+} from "./acp";
 
 export { detectAntigravityInvalidSessionRef } from "./session";
 
@@ -51,34 +45,79 @@ export function shouldUseAntigravityPrintPty(version: string | undefined): boole
   return !version || compareVersions(version, "1.1.1") < 0;
 }
 
-export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): AgentAdapter {
-  const acpRuntime = createAntigravityAcpRuntime(acpInstance);
-  const createAcpSession = acpRuntime?.createStructuredSession;
-  const buildAcpAuthCommand = acpRuntime?.buildAcpAuthCommand;
-  let terminalCapabilities: AgentCapability = defaultAntigravityCapabilities;
-  let capabilities: AgentCapability = acpRuntime
-    ? {
-        ...defaultAntigravityCapabilities,
-        presentationModes: ["terminal", "gui"],
-        mcpScope: { terminal: "none", gui: "launch" },
-        presentationCapabilities: { gui: acpRuntime.capabilities },
-      }
-    : defaultAntigravityCapabilities;
+interface AntigravityEnvState {
+  terminalCapabilities: AgentCapability;
+  capabilities: AgentCapability;
+  supportsSeparateModelEffort: boolean;
+  usePtyForPrint: boolean;
+  cliRuntimeInstalled: boolean;
+  acpRuntimeInstalled: boolean;
+  defaultModel: string | undefined;
+}
+
+function createInitialEnvState(): AntigravityEnvState {
+  return {
+    terminalCapabilities: defaultAntigravityCapabilities,
+    capabilities: defaultAntigravityCapabilities,
+    supportsSeparateModelEffort: false,
+    usePtyForPrint: true,
+    // `true` until the first probe keeps the CLI lane before status refresh lands.
+    cliRuntimeInstalled: true,
+    // Starts `false` so a read before the first probe cannot claim Chat is installed.
+    acpRuntimeInstalled: false,
+    defaultModel: undefined,
+  };
+}
+
+function envKeyForLocation(location: ProjectLocation): string {
+  return location.kind === "wsl" ? `wsl:${location.distro}` : "native";
+}
+
+function envKeyForContext(ctx: { envKind?: string; wslDistro?: string } | undefined): string {
+  return ctx?.envKind === "wsl" && ctx.wslDistro ? `wsl:${ctx.wslDistro}` : "native";
+}
+
+export function createAntigravityAdapter(): AgentAdapter {
+  const cliAcpInstance = createAntigravityCliAcpInstance();
+  const cliAcpRuntime = createAntigravityAcpRuntime(cliAcpInstance);
+  const envStates = new Map<string, AntigravityEnvState>([["native", createInitialEnvState()]]);
+  const probeDialectByEnv = new Map<
+    string,
+    { separateModelEffort: boolean; defaultModel?: string }
+  >();
   let preSpawnConversationIds = new Set<string>();
   let preSpawnLastConversationForCwd: string | undefined;
   let preSpawnStartedAt = 0;
-  let supportsSeparateModelEffort = false;
-  let usePtyForPrint = true;
-  // Detection updates this; `true` until the first probe keeps the CLI lane
-  // for anything that reads the adapter before a status refresh lands.
-  let cliRuntimeInstalled = true;
-  // Detection updates this too. Starts `false` so a read before the first
-  // probe cannot claim a Chat runtime that may not be installed.
-  let acpRuntimeInstalled = false;
-  let defaultModel = ANTIGRAVITY_DEFAULT_MODEL_ID;
-  const detectionSpec = createAntigravityDetectionSpec((probe) => {
-    supportsSeparateModelEffort = probe.dialect.separateModelEffort;
-    defaultModel = probe.capabilities?.models[0]?.id ?? ANTIGRAVITY_DEFAULT_MODEL_ID;
+
+  const getOrCreateEnvState = (key: string): AntigravityEnvState => {
+    let state = envStates.get(key);
+    if (!state) {
+      state = createInitialEnvState();
+      envStates.set(key, state);
+    }
+    return state;
+  };
+  const stateForLocation = (location?: ProjectLocation): AntigravityEnvState => {
+    if (location) {
+      const exact = envStates.get(envKeyForLocation(location));
+      if (exact) return exact;
+    }
+    const native = envStates.get("native")!;
+    if (native.cliRuntimeInstalled || native.acpRuntimeInstalled) return native;
+    for (const candidate of envStates.values()) {
+      if (candidate.cliRuntimeInstalled || candidate.acpRuntimeInstalled) return candidate;
+    }
+    return native;
+  };
+
+  const detectionSpec = createAntigravityDetectionSpec((probe, ctx) => {
+    const key = envKeyForLocation(ctx.location);
+    probeDialectByEnv.set(key, {
+      separateModelEffort: probe.dialect.separateModelEffort,
+      ...(probe.capabilities?.models[0]?.id
+        ? { defaultModel: probe.capabilities.models[0].id }
+        : {}),
+    });
   });
 
   return {
@@ -87,7 +126,6 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
     label: detectionSpec.label,
     binary: detectionSpec.binary,
     mcpRequiresConnectionFailureIsolation: true,
-    firstClassAcpRegistryId: ANTIGRAVITY_ACP_REGISTRY_ID,
     skillSupport: {
       roots: [
         {
@@ -97,10 +135,11 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
           projectPath: ".agent/skills",
         },
         {
-          // Antigravity loads `{workspace}/.agents/skills/{name}/SKILL.md`
-          // (verified against the shipped binary); no global `.agents` scan.
+          // Antigravity scans both `~/.agents/skills` (since 1.5.16, lower
+          // precedence than `~/.gemini`) and `{workspace}/.agents/skills`.
           id: "agents",
           label: "Shared agent skills",
+          globalPath: ".agents/skills",
           projectPath: ".agents/skills",
         },
       ],
@@ -119,7 +158,7 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
     },
     ...(detectionSpec.update ? { update: detectionSpec.update } : {}),
     get capabilities() {
-      return capabilities;
+      return stateForLocation().capabilities;
     },
     // BROWSER=/bin/true keeps the WSL OAuth flow from trying to `xdg-open`
     // a browser inside the distro and hanging the PTY.
@@ -131,64 +170,96 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
     ...inheritBaseSpawnEnv(detectionSpec),
 
     async detectInstall(ctx) {
-      const [status, acpStatus] = await Promise.all([
-        detectAgentInstall(ctx, detectionSpec),
-        acpRuntime?.detectInstall(ctx),
-      ]);
-      terminalCapabilities = status.capabilities;
-      cliRuntimeInstalled = status.installed;
-      const merged = applyAntigravityAcpStatus(status, acpStatus);
-      acpRuntimeInstalled = merged.runtimeVariants?.acp?.installed === true;
-      capabilities = merged.capabilities;
-      supportsSeparateModelEffort ||= Boolean(
-        status.version && compareVersions(status.version, "1.1.5") >= 0,
+      const envKey = envKeyForContext(ctx);
+      probeDialectByEnv.delete(envKey);
+      const status = await detectAgentInstall(ctx, detectionSpec);
+      const supportsBuiltinAcp = Boolean(
+        status.installed &&
+        status.version &&
+        compareVersions(status.version, ANTIGRAVITY_BUILTIN_ACP_MIN_VERSION) >= 0,
       );
-      usePtyForPrint = shouldUseAntigravityPrintPty(status.version);
+      let acpStatus;
+      if (supportsBuiltinAcp) {
+        const builtinStatus = await cliAcpRuntime.detectInstall(ctx);
+        // An explicitly signed-out server stays selected so the user can sign
+        // in through Chat; an unknown probe means the server could not create
+        // a session for a non-auth reason and Chat is simply unavailable.
+        if (
+          builtinStatus.installed === true &&
+          (builtinStatus.acpSessionEstablished === true ||
+            builtinStatus.authState === "authenticated" ||
+            builtinStatus.authState === "missing")
+        ) {
+          acpStatus = builtinStatus;
+        }
+      }
+      const probe = probeDialectByEnv.get(envKey);
+      const state = getOrCreateEnvState(envKey);
+      state.terminalCapabilities = status.capabilities;
+      state.defaultModel = status.installed
+        ? (status.capabilities.models[0]?.id ?? probe?.defaultModel)
+        : undefined;
+      state.cliRuntimeInstalled = status.installed;
+      const merged = applyAntigravityAcpStatus(status, acpStatus);
+      state.acpRuntimeInstalled = merged.runtimeVariants?.acp?.installed === true;
+      state.capabilities = merged.capabilities;
+      state.supportsSeparateModelEffort =
+        Boolean(probe?.separateModelEffort) ||
+        Boolean(status.version && compareVersions(status.version, "1.1.5") >= 0);
+      state.usePtyForPrint = shouldUseAntigravityPrintPty(status.version);
       return merged;
     },
 
-    resolveAccount({ wslDistros }) {
-      return probeAntigravityAccount(wslDistros);
+    resolveAccount({ status }) {
+      return Promise.resolve(status?.providerMetadata);
     },
 
     buildLaunchArgv(location, config, prompt) {
       // `agy` has no flag to pre-assign a conversation id; the conversation db
       // only appears once the session starts. Snapshot the existing ids + the
       // workspace's cached "last" id so `discoverSessionRef` can pick out the
-      // brand-new conversation created for this launch. On WSL we can't read
-      // those files synchronously, so leave the snapshot empty and rely on the
-      // post-spawn start time to window the async discovery instead.
-      preSpawnStartedAt = Date.now();
-      if (location.kind === "wsl") {
-        preSpawnConversationIds = new Set();
-        preSpawnLastConversationForCwd = undefined;
-      } else {
-        preSpawnConversationIds = readAntigravityConversationIds(location);
-        preSpawnLastConversationForCwd = readAntigravityLastConversationForCwd(
-          location,
-          locationCwd(location),
+      // brand-new conversation created for this launch.
+      const state = stateForLocation(location);
+      const buildSpec = () => {
+        const args = buildAntigravityArgs(
+          config,
+          prompt,
+          undefined,
+          state.supportsSeparateModelEffort,
+          state.defaultModel,
         );
+        // Keep file tools in the selected project. Home remains projectless so it
+        // can continue to serve as an OS-level session spanning user folders.
+        if (!isHomeScopeLocation(location)) args.unshift("--new-project");
+        return { binary: "agy", args };
+      };
+      if (location.kind === "wsl") {
+        return readAntigravityLastConversationForCwdAsync(location, locationCwd(location))
+          .catch(() => undefined)
+          .then((lastConversation) => {
+            preSpawnStartedAt = Date.now();
+            preSpawnConversationIds = new Set(lastConversation ? [lastConversation] : []);
+            preSpawnLastConversationForCwd = lastConversation;
+            return buildSpec();
+          });
       }
-      const args = buildAntigravityArgs(
-        config,
-        prompt,
-        undefined,
-        supportsSeparateModelEffort,
-        defaultModel,
+      preSpawnStartedAt = Date.now();
+      preSpawnConversationIds = readAntigravityConversationIds(location);
+      preSpawnLastConversationForCwd = readAntigravityLastConversationForCwd(
+        location,
+        locationCwd(location),
       );
-      // Keep file tools in the selected project. Home remains projectless so it
-      // can continue to serve as an OS-level session spanning user folders.
-      if (!isHomeScopeLocation(location)) args.unshift("--new-project");
-      return { binary: "agy", args };
+      return buildSpec();
     },
 
-    buildResumeArgv(_location, config, prompt, sessionRef) {
+    buildResumeArgv(location, config, prompt, sessionRef) {
+      const state = stateForLocation(location);
       const args = buildAntigravityArgs(
         config,
         prompt,
         sessionRef.providerSessionId,
-        supportsSeparateModelEffort,
-        defaultModel,
+        state.supportsSeparateModelEffort,
+        state.defaultModel,
       );
       return { binary: "agy", args };
     },
@@ -204,6 +275,14 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
       // the bridge, so fall back to the cached "last" id plus a time-windowed
       // newest-by-mtime scan (anchored to the launch time) for the live case.
       if (location.kind === "wsl") {
+        // Primary: newly created conversation file on disk since launch.
+        const newest = await readNewestAntigravityConversationIdAsync(
+          location,
+          preSpawnConversationIds,
+          preSpawnStartedAt - 1000,
+        );
+        if (newest) return createKnownSessionRef(newest);
+        // Fallback: workspace cache written on exit, excluding the pre-spawn id.
         const latest = await readAntigravityLastConversationForCwdAsync(location, cwd);
         if (
           latest &&
@@ -212,12 +291,7 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
         ) {
           return createKnownSessionRef(latest);
         }
-        const newest = await readNewestAntigravityConversationIdAsync(
-          location,
-          preSpawnConversationIds,
-          preSpawnStartedAt - 1000,
-        );
-        return newest ? createKnownSessionRef(newest) : undefined;
+        return undefined;
       }
       // Primary: the conversation db created for THIS workspace. It exists as
       // soon as the interactive session starts, and the workspace match rules
@@ -270,10 +344,10 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
       return attachmentLines ? `${restStr}\n\n${attachmentLines} ` : restStr;
     },
     detectTerminalStatus(text) {
-      return detectAntigravityTerminalStatus(text, terminalCapabilities);
+      return detectAntigravityTerminalStatus(text, stateForLocation().terminalCapabilities);
     },
     syncConfigFromTerminalState(input) {
-      return syncAntigravityConfigFromTerminalState(input, terminalCapabilities);
+      return syncAntigravityConfigFromTerminalState(input, stateForLocation().terminalCapabilities);
     },
     detectInvalidSessionRef: detectAntigravityInvalidSessionRef,
     // Chat gives a subagent child what `agy -p` cannot: incremental tool
@@ -283,15 +357,18 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
     // to whichever lane the adapter can actually build (see
     // `resolveSubagentExecution`).
     get subagentExecutionPreference() {
-      if (acpRuntimeInstalled && createAcpSession) return "structured" as const;
-      return cliRuntimeInstalled ? ("one-shot" as const) : ("structured" as const);
+      const state = stateForLocation();
+      if (state.acpRuntimeInstalled) return "structured" as const;
+      return state.cliRuntimeInstalled ? ("one-shot" as const) : ("structured" as const);
     },
+
+    allowsImplicitOneShotModel: true,
 
     get defaultOneShotModel() {
-      return defaultModel;
+      return stateForLocation().defaultModel ?? "";
     },
 
-    buildOneShotCommand(model, effort, prompt, _location, fast, oneShotOptions) {
+    buildOneShotCommand(model, effort, prompt, location, fast, oneShotOptions) {
       const selection = resolveCheckedOneShotBuilderSelection(
         { model, effort, fast },
         oneShotOptions,
@@ -302,6 +379,7 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
       // refuses instead of being silently dropped.
       assertOneShotControlsMapped(selection, { effort: true, fast: { inactive: [false] } });
       if (!prompt) return undefined;
+      const state = stateForLocation(location);
       // `agy -p` persists a throwaway conversation AND rewrites
       // last_conversations.json[cwd] with its id. Running it in the project cwd
       // would race the real `--prompt-interactive` session for that cache key
@@ -312,23 +390,29 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
       return {
         command: "agy",
         args: [
-          ...buildAntigravityModelArgs(model, effort, supportsSeparateModelEffort, defaultModel),
+          ...buildAntigravityModelArgs(
+            model,
+            effort,
+            state.supportsSeparateModelEffort,
+            state.defaultModel,
+          ),
           "-p",
           prompt,
         ],
         stdin: "",
         isolateCwd: true,
-        ...(usePtyForPrint ? { pty: true } : {}),
+        ...(state.usePtyForPrint ? { pty: true } : {}),
       };
     },
 
-    buildContextExtractionCommand(sessionRef, _location, model, options) {
+    buildContextExtractionCommand(sessionRef, location, model, options) {
       const selection = resolveCheckedOneShotResumeSelection(model, options);
       // The resume lane reuses the same native model/effort args as the
       // one-shot lane; agy has no Fast lane, so false Fast is the
       // declared-inactive legacy carrier and meaningful Fast (and any
       // thinking/context carrier) refuses before the command is built.
       assertOneShotControlsMapped(selection, { effort: true, fast: { inactive: [false] } });
+      const state = stateForLocation(location);
       return {
         command: "agy",
         args: [
@@ -337,8 +421,8 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
           ...buildAntigravityModelArgs(
             model,
             selection.effort,
-            supportsSeparateModelEffort,
-            defaultModel,
+            state.supportsSeparateModelEffort,
+            state.defaultModel,
           ),
           "-p",
           EXTRACTION_PROMPT,
@@ -351,53 +435,33 @@ export function createAntigravityAdapter(acpInstance?: AgentInstanceConfig): Age
     // execution source for child work. Unlike title/commit generation this does
     // NOT isolate the cwd — a child runs in the parent's project directory.
     buildSubagentOneShotCommand({ model, effort, prompt, location }) {
+      const state = stateForLocation(location);
       return {
         command: "agy",
         args: [
           ...(!isHomeScopeLocation(location) ? ["--new-project"] : []),
-          ...buildAntigravityModelArgs(model, effort, supportsSeparateModelEffort, defaultModel),
+          ...buildAntigravityModelArgs(
+            model,
+            effort,
+            state.supportsSeparateModelEffort,
+            state.defaultModel,
+          ),
           "--dangerously-skip-permissions",
           "-p",
           prompt,
         ],
         stdin: "",
-        ...(usePtyForPrint ? { pty: true } : {}),
+        ...(state.usePtyForPrint ? { pty: true } : {}),
       };
     },
 
-    ...(createAcpSession
-      ? {
-          createStructuredSession: async (input) => {
-            if (input.presentationMode !== "gui") return undefined;
-            const acpCapabilities = capabilitiesForPresentation(capabilities, "gui");
-            const model = input.config.model;
-            const effort = input.config.effort ?? acpCapabilities?.modelDefaultEfforts?.[model];
-            const offeredEfforts = acpCapabilities?.modelEfforts?.[model];
-            if (
-              !input.sessionRef &&
-              /^(?:gemini-4-argon|gemini-3\.[678]-flash)$/.test(model) &&
-              effort &&
-              offeredEfforts?.some((value) => value.toLowerCase() === effort.toLowerCase()) &&
-              acpCapabilities?.models.some((value) => value.id === model)
-            ) {
-              // Otherwise the server starts its default model, then rebuilds
-              // the harness for our selection on the first prompt.
-              return createAcpSession({
-                ...input,
-                baseSpawnEnv: {
-                  ...input.baseSpawnEnv,
-                  AGY_ACP_DEFAULT_MODEL: `${model}-${effort.toLowerCase()}`,
-                },
-              });
-            }
-            return createAcpSession(input);
-          },
-        }
-      : {}),
-    ...(buildAcpAuthCommand
-      ? {
-          buildAcpAuthCommand: (ctx) => buildAcpAuthCommand(ctx),
-        }
-      : {}),
+    createStructuredSession: async (input) => {
+      if (input.presentationMode !== "gui") return undefined;
+      return cliAcpRuntime.createStructuredSession?.(input);
+    },
+    buildAcpAuthCommand: async (ctx) => cliAcpRuntime.buildAcpAuthCommand?.(ctx),
+    verifyAcpAuthentication: async (ctx) => {
+      return verifyAcpGenericAuthentication(cliAcpInstance, ctx);
+    },
   };
 }

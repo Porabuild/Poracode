@@ -5,7 +5,6 @@ import java.util.ArrayDeque
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -104,7 +103,11 @@ class RemoteRequestScheduler(
             val waiter = QueuedWaiter(
                 priority = priority,
                 onGrant = { lease ->
-                    if (cont.isActive) cont.resume(lease) else lease.release()
+                    if (cont.isActive) {
+                        cont.resume(lease) { _, grantedLease, _ -> grantedLease.release() }
+                    } else {
+                        lease.release()
+                    }
                 },
                 onCancel = {
                     if (cont.isActive) {
@@ -125,7 +128,7 @@ class RemoteRequestScheduler(
                 }
             }
             immediate?.let { lease ->
-                cont.resume(lease)
+                waiter.onGrant(lease)
                 return@suspendCancellableCoroutine
             }
             cont.invokeOnCancellation {
@@ -197,9 +200,11 @@ class RemoteRequestScheduler(
         priority: RemoteRequestPriority,
         maxRetries: Int = DEFAULT_REMOTE_OVERLOAD_MAX_RETRIES,
         deadlineNanos: Long? = null,
+        retryableRead: Boolean = false,
         block: suspend () -> T,
     ): T {
         var attempt = 0
+        var canReplayRead = retryableRead
         while (true) {
             val lease = acquire(origin, priority)
             try {
@@ -207,18 +212,23 @@ class RemoteRequestScheduler(
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                if (!isRetryableRemoteAdmissionError(error)) throw error
-                val retryAfterMs = (error as? RemoteClientException)?.retryAfterMs
-                val delayMs = computeOverloadRetryDelayMs(attempt, retryAfterMs)
-                noteOverload(origin, delayMs)
-                if (attempt >= maxRetries) throw error
+                val delayMs = if (isRetryableRemoteAdmissionError(error)) {
+                    val backoff = computeOverloadRetryDelayMs(attempt, (error as? RemoteClientException)?.retryAfterMs)
+                    noteOverload(origin, backoff)
+                    if (attempt >= maxRetries) throw error
+                    attempt++
+                    backoff
+                } else {
+                    if (!canReplayRead) throw error
+                    canReplayRead = false
+                    remoteReadRetryDelayMs(error) ?: throw error
+                }
                 if (deadlineNanos != null) {
                     val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
                     if (remainingMs <= delayMs) throw error
                 }
                 lease.release()
                 delay(delayMs)
-                attempt += 1
                 continue
             } finally {
                 lease.release()

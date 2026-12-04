@@ -218,4 +218,131 @@ describe("ThreadSessionManager restart admission", () => {
     });
     expect(runtime.errors).toHaveLength(1);
   });
+
+  it("restarts an idle thread whose handle needs a fresh process for the next config", async () => {
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      async (_prompt, _config, _segments, options) => {
+        options?.onPromptSubmitted?.();
+      },
+    );
+    let listener: StructuredSessionListener | undefined;
+    const replacement: StructuredSessionHandle = {
+      launchOptions: {},
+      activate: vi.fn<NonNullable<StructuredSessionHandle["activate"]>>(async () => undefined),
+      openThread: vi.fn<NonNullable<StructuredSessionHandle["openThread"]>>(
+        async () => "provider-thread",
+      ),
+      startTurn,
+      requiresRestartForConfig: vi.fn<
+        NonNullable<StructuredSessionHandle["requiresRestartForConfig"]>
+      >(() => false),
+      setListener: vi.fn<(next: StructuredSessionListener) => void>((next) => {
+        listener = next;
+      }),
+      dispose: vi.fn<() => Promise<void>>(async () => undefined),
+    };
+    const adapter = createAdapter();
+    adapter.createStructuredSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+      async () => replacement,
+    );
+    const manager = createManager(() => undefined);
+    const session = createSession(adapter);
+    const modeBoundaryStart = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      async () => undefined,
+    );
+    session.structuredSession = {
+      launchOptions: {},
+      setListener: vi.fn<(next: StructuredSessionListener) => void>(),
+      dispose: vi.fn<() => Promise<void>>(async () => undefined),
+      startTurn: modeBoundaryStart,
+      requiresRestartForConfig: vi.fn<
+        NonNullable<StructuredSessionHandle["requiresRestartForConfig"]>
+      >(() => true),
+    };
+    manager.sessions.set(THREAD_ID, session);
+
+    await manager.sendThreadInput({
+      threadId: THREAD_ID,
+      prompt: "mode switch marker",
+      config: { model: "fixture-model" },
+    });
+
+    // The retired handle never sees the prompt: the replacement does, once.
+    // The restart's provider admission settles asynchronously.
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledOnce());
+    expect(modeBoundaryStart).not.toHaveBeenCalled();
+    expect(startTurn.mock.calls[0]?.[0]).toBe("mode switch marker");
+    expect(listener).toBeDefined();
+  });
+
+  it("reports a failed mode restart without an unhandled rejection or duplicate prompt", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const adapter = createAdapter();
+      adapter.createStructuredSession = vi.fn<NonNullable<AgentAdapter["createStructuredSession"]>>(
+        async () => {
+          throw new Error("replacement launch failed");
+        },
+      );
+      const events: SupervisorEvent[] = [];
+      const manager = createManager((event) => events.push(event));
+      const session = createSession(adapter);
+      const retiredStart = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+        async () => undefined,
+      );
+      session.structuredSession = {
+        launchOptions: {},
+        setListener: vi.fn<(next: StructuredSessionListener) => void>(),
+        dispose: vi.fn<() => Promise<void>>(async () => undefined),
+        startTurn: retiredStart,
+        requiresRestartForConfig: vi.fn<
+          NonNullable<StructuredSessionHandle["requiresRestartForConfig"]>
+        >(() => true),
+      };
+      manager.sessions.set(THREAD_ID, session);
+
+      // A mode change restarts before provider admission, so a launch failure
+      // must reject the submit: reporting success here would lose the composer
+      // text while the prompt row was never painted. The launcher reports the
+      // failure as a wrapped diagnostic error.
+      await expect(
+        manager.sendThreadInput({
+          threadId: THREAD_ID,
+          prompt: "mode switch failure marker",
+          config: { model: "fixture-model" },
+        }),
+      ).rejects.toMatchObject({
+        name: "StructuredRuntimeDiagnosticError",
+        message: "Structured runtime session creation failed.",
+      });
+
+      expect(retiredStart).not.toHaveBeenCalled();
+      // The failure is reported on the thread once the router's 16ms flush
+      // timer runs; the exact wording belongs to the shared restart reporter.
+      await vi.waitFor(() =>
+        expect(
+          events.filter(
+            (event) => event.type === "thread-runtime-event" && event.event.type === "error",
+          ),
+        ).toHaveLength(1),
+      );
+      // A restart that fails before provider admission paints no prompt row,
+      // so nothing is duplicated; the retirement/launch failure is reported
+      // on the thread instead.
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "thread-runtime-event" &&
+            event.event.type === "item.started" &&
+            event.event.itemType === "user_message",
+        ),
+      ).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });

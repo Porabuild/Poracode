@@ -94,7 +94,7 @@ export function SideChatBody({
                   isIconOnly
                   size="sm"
                   variant="ghost"
-                  className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`}
+                  className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass} min-h-0 min-w-0`}
                   isDisabled={busy}
                   aria-label={transferLabel}
                   onPress={() => {
@@ -132,7 +132,7 @@ export function SideChatBody({
                   isIconOnly
                   size="sm"
                   variant="ghost"
-                  className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`}
+                  className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass} min-h-0 min-w-0`}
                   aria-label={t`Delete side chat`}
                   onPress={() => {
                     if (surface === "window") window.close();
@@ -151,7 +151,7 @@ export function SideChatBody({
               isIconOnly
               size="sm"
               variant="ghost"
-              className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass} h-auto w-auto min-h-0 min-w-0`}
+              className={`poracode-overlay-header__controls ${panelHeaderIconButtonClass} min-h-0 min-w-0`}
               aria-label={surface === "panel" ? t`Hide side chat` : t`Close side chat`}
               onPress={() => {
                 if (surface === "window") window.close();

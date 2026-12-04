@@ -28,6 +28,7 @@ import {
   disposeBoundedCatalog,
   installBoundedCatalogShellPage,
   noteBoundedCatalogMembershipEvent,
+  removeConfirmedCatalogThreads,
   requestManualPaintRefresh,
   resetBoundedCatalogForResync,
 } from "@/renderer/state/remoteServers/catalog/boundedCatalogController";
@@ -495,9 +496,10 @@ function applyActivation(activation: ManagedLoopbackActivationSnapshot | null): 
   void loadRootCatalogPageOne(activation);
 }
 
-function handleMembershipEvent(eventType: string): void {
+function handleMembershipEvent(eventType: string, deletedThreadIds?: readonly string[]): void {
   const activation = readManagedLoopbackActivation();
   if (!activation) return;
+  if (deletedThreadIds) removeConfirmedCatalogThreads(MANAGED_ROOT_CATALOG_KEY, deletedThreadIds);
   if (getManagedRootCatalogStatus().status === "failed" && shellRetryTimer === null) {
     // If an earlier shell snapshot or bounded read left status failed while the
     // loopback leg remained live, a fresh host membership change re-arms page 1

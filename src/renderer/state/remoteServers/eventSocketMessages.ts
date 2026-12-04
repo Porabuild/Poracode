@@ -27,8 +27,10 @@ import { getDesktopBrowserMirrorSocket } from "./browserBridge";
 import { markRemoteServerRowResyncPending } from "./connectionRefresh";
 import {
   noteBoundedCatalogMembershipEvent,
+  removeConfirmedCatalogThreads,
   resetBoundedCatalogForResync,
 } from "./catalog/boundedCatalogController";
+import { remoteThreadsChangedEventSchema } from "@/shared/remote";
 import { forgetBoundedHistoryForServer } from "./catalog/boundedHistoryRegistry";
 import type { EventSocketConnectionContext } from "./eventSocketContext";
 import {
@@ -369,6 +371,11 @@ export function bindEventSocketMessages(ctx: EventSocketConnectionContext): void
               ? (message.event as { type?: unknown }).type
               : undefined;
           if (typeof eventType === "string") {
+            if (eventType === "remote-threads-changed") {
+              const change = remoteThreadsChangedEventSchema.safeParse(message.event);
+              if (change.data?.deleted)
+                removeConfirmedCatalogThreads(connectionKey, change.data.threadIds);
+            }
             noteBoundedCatalogMembershipEvent(connectionKey, eventType);
             if (
               forward === null &&

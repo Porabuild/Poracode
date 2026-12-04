@@ -43,19 +43,20 @@ export type RuntimeAdmissionRefusalReason =
 export type RuntimeRefusalScope = "thread" | "global";
 
 /**
- * Contamination survives until an authoritative rebase of the thread.
+ * Contamination survives until an authoritative rebase or an explicit gap
+ * acknowledgement that permits reads with an incomplete-history notice.
  *
  * `age` and `degraded` are global refusal reasons: while bulk admission is
  * closed (backlog age or a refusing persistence state) a refused batch is a
  * canonical gap for exactly the thread that produced it, so that thread is
- * contaminated and read-refused until a deliberate rebase — a global
+ * contaminated and read-refused until a rebase or gap acknowledgement — a global
  * pause/stop alone is not per-thread evidence.
  *
  * `rebase-dropped` is not an admission refusal: a deferred authoritative
  * rebase (`thread-reset`) exhausted its bounded control retries, so the
  * pre-reset transcript and the post-reset session cannot be told apart. The
  * thread is contaminated so later events are refused instead of silently
- * appending to the old transcript; an applied rebase is the recovery.
+ * appending to the old transcript; a rebase or gap acknowledgement permits recovery.
  */
 export type RuntimeContaminationReason = RuntimeHistoryNoticeReason;
 
@@ -138,10 +139,8 @@ export class RuntimePersistenceDegradedError extends Error {
 /**
  * Typed read refusal for a thread whose canonical events were explicitly
  * refused by bounded admission. A refused event was never published, so the
- * thread's durable transcript is a strict prefix of the published domain until
- * an authoritative rebase (reset/replace/delete) makes the domains agree
- * again; serving the committed rows behind a fresh cursor would silently skip
- * the refused output.
+ * thread's durable transcript is incomplete; serving the committed rows
+ * without a notice would silently skip the refused output.
  *
  * B1 durable-gap evidence extends the same truth across host restarts: the
  * contamination is persisted (an exact `thread_runtime_gaps` row, or a
@@ -149,7 +148,7 @@ export class RuntimePersistenceDegradedError extends Error {
  * `repairRequired` is the stable machine signal for that.
  */
 export class RuntimePersistenceContaminatedError extends Error {
-  /** True whenever only an authoritative rebase (reset/replace/delete) repairs it. */
+  /** The history gap requires explicit recovery before ordinary reads can continue. */
   readonly repairRequired = true;
 
   constructor(
@@ -169,13 +168,15 @@ function contaminatedRefusalMessage(
   reason: RuntimeContaminationReason,
   refusedEvents: number,
 ): string {
+  const recovery =
+    "Use Continue with incomplete history to acknowledge the gap; missing history is not restored. If this option is unavailable, open the thread in a client that supports it.";
   if (reason === "rebase-dropped") {
-    return `Runtime persistence for thread "${threadId}" is contaminated (${reason}): the deferred authoritative rebase exhausted its bounded retries and will never apply, so later events cannot be appended to the pre-reset transcript. Repair: reset/replace/delete the thread; retrying the read cannot repair it.`;
+    return `Runtime persistence for thread "${threadId}" is contaminated (${reason}): the deferred reset could not be applied, so later events cannot be appended to the previous transcript. ${recovery}`;
   }
   if (reason === "unclean-epoch") {
-    return `Runtime persistence for thread "${threadId}" is contaminated (${reason}): a previous host session did not close cleanly, so its accepted prefix may be incomplete. Repair: reset/replace/delete the thread; retrying the read cannot repair it.`;
+    return `Runtime persistence for thread "${threadId}" is contaminated (${reason}): a previous host session did not close cleanly, so its saved history may be incomplete. ${recovery}`;
   }
-  return `Runtime persistence for thread "${threadId}" is contaminated (${reason}): ${refusedEvents} event(s) were explicitly refused and never published, so the durable transcript is a strict prefix of the published domain. Repair: reset/replace/delete the thread; retrying the read cannot repair it.`;
+  return `Runtime persistence for thread "${threadId}" is contaminated (${reason}): at least ${refusedEvents} event(s) were refused, so the saved history is incomplete. ${recovery}`;
 }
 
 /**

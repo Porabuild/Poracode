@@ -6,7 +6,10 @@ import { useProject, useThread } from "@/renderer/state/useThread";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { HostUsageStatus } from "@/renderer/components/providers/HostUsageView";
-import { useHostProviderUsage } from "@/renderer/components/providers/useHostProviderUsage";
+import {
+  threadUsageAgent,
+  useHostProviderUsage,
+} from "@/renderer/components/providers/useHostProviderUsage";
 import { ProviderUsageCircle } from "@/renderer/components/providers/ProviderUsageCircle";
 import { UsageWindowBars } from "@/renderer/components/providers/UsageWindowBars";
 import { UsageCostLine } from "@/renderer/components/providers/UsageCostLine";
@@ -25,6 +28,7 @@ import {
 import { pickUsageRings } from "@/renderer/components/providers/usageProviders";
 import { usageToneColor } from "@/renderer/components/providers/usageTone";
 import {
+  THREAD_DOCK_SUMMARY_RING_SIZE,
   ThreadDockBody,
   ThreadDockCollapseButton,
   ThreadDockHeader,
@@ -173,14 +177,15 @@ export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
 export function useThreadAgentUsage(threadId: string) {
   const thread = useThread(threadId);
   const project = useProject(thread?.projectId);
-  const remoteServerId = thread?.remoteServerId ?? project?.remoteServerId;
+  const remoteServerId =
+    thread?.remoteServerId ?? project?.remoteServerId ?? project?.location.remoteServerId;
   const {
     snapshot,
     label,
     view: host,
   } = useHostProviderUsage(
     remoteServerId,
-    thread ? { kind: thread.agentKind, instanceId: thread.agentInstanceId } : undefined,
+    thread ? threadUsageAgent(thread, project?.location) : undefined,
   );
   const reported = snapshot?.status === "ok" ? snapshot : undefined;
   const showEstimatedCost = useSharedSettings((state) => state.usage.showEstimatedCost);
@@ -267,7 +272,7 @@ export function ThreadAgentUsageDock({ usage }: { usage: ReturnType<typeof useTh
               <ProviderUsageCircle
                 kind={reported.providerId}
                 windows={reported.windows}
-                size={18}
+                size={THREAD_DOCK_SUMMARY_RING_SIZE}
                 showProviderIcon={false}
                 ringGroup={selectedRingGroup}
               />

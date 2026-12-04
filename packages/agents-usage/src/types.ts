@@ -126,9 +126,8 @@ export type UsageCredits = z.infer<typeof usageCreditsSchema>;
 export const usageStatusSchema = z.enum([
   "ok",
   "auth-missing",
-  // The provider's app/CLI must be running for usage to be readable (e.g.
-  // Antigravity reads a local language server only live). Distinct from
-  // auth-missing: the user may be signed in, the app just isn't running.
+  // The provider's app/CLI must be running for usage to be readable. Distinct
+  // from auth-missing: the user may be signed in, the app just isn't running.
   "app-not-running",
   "rate-limited",
   "quota-hit",

@@ -16,6 +16,7 @@ export function ProjectFilesPanel(props: {
   compact?: boolean;
   compactActionsVisible?: boolean;
   visible?: boolean;
+  hideCollapseButton?: boolean;
 }) {
   const overlayMode = useFileEditorStore((state) => state.overlayMode);
   const pinTab = useFileEditorStore((state) => state.pinTab);
@@ -49,6 +50,7 @@ export function ProjectFilesPanel(props: {
         onPinFile={pinTab}
         {...(props.compact ? { compact: true } : {})}
         {...(props.compactActionsVisible ? { compactActionsVisible: true } : {})}
+        {...(props.hideCollapseButton ? { hideCollapseButton: true } : {})}
       />
     </div>
   );

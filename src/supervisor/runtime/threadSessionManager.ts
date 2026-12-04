@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { normalizeAgentRuntimeStart } from "../agents/registry";
 import {
   WORKSPACE_TERMINAL_READ_LIMIT,
   type ControlWorkspaceTerminalPayload,
@@ -75,9 +76,9 @@ import {
 import { effectiveAgentSettings } from "@/shared/machineSettings";
 import { agentEnvForLocation, localMachineKey } from "@/shared/machines";
 import { applyHomeScopePermissions } from "@/shared/agents/unrestrictedPermissions";
+import { knownTerminalColumns } from "@/shared/terminalColumnHistory";
 import { TranscriptBuffer } from "@/shared/transcriptBuffer";
 import {
-  type AgentAdapter,
   createKnownSessionRef,
   defaultFormatPromptSegments,
   getRefreshedWindowsPath,
@@ -337,6 +338,7 @@ export class ThreadSessionManager {
       prepareTurn: (session, payload) => this.prepareQueuedFollowUp(session, payload),
       startStructuredTurn: (session, turn) => this.startQueuedStructuredTurn(session, turn),
       restartStructuredTurn: (session, turn) => this.restartThreadSettlingFailure(session, turn),
+      requiresConfigRestart: (session, config) => this.requiresConfigRestart(session, config),
       steer: (payload, steerOptions) => this.setPendingSteer(payload, steerOptions),
     });
     this.steerCoordinator = new SteerCoordinator({
@@ -347,6 +349,8 @@ export class ThreadSessionManager {
       startStructuredTurn: (session, turn) => {
         return this.startDirectStructuredTurn(session, turn);
       },
+      restartStructuredTurn: (session, turn) => this.restartThreadSettlingFailure(session, turn),
+      requiresConfigRestart: (session, config) => this.requiresConfigRestart(session, config),
       failStructuredSession: (session, error) => this.failStructuredSession(session, error),
       emitOptimisticUserMessage: (threadId, prompt, segments, requestedItemId, emitOptions) =>
         this.structuredTurnQueue.emitOptimisticUserMessage(
@@ -634,7 +638,7 @@ export class ThreadSessionManager {
     }
     switch (command.action) {
       case "read": {
-        const snapshot = snapshotFromLiveShell(
+        const { columnChanges: _columnChanges, ...snapshot } = snapshotFromLiveShell(
           shell,
           shell.ptyExited ? "exited" : "running",
           WORKSPACE_TERMINAL_READ_LIMIT,
@@ -842,7 +846,9 @@ export class ThreadSessionManager {
     const detail =
       info.reason === "oversize"
         ? `a single canonical event exceeded the hard event bound (${info.pendingBytes} estimated bytes)`
-        : `host persistence backpressure (${info.reason} buffer limit: ${info.pendingEvents} events, ${info.pendingBytes} estimated bytes${info.creditBound ? ", canonical credit exhausted" : ""})`;
+        : info.reason === "disk"
+          ? "runtime event backlog disk storage failed"
+          : `host persistence backpressure (${info.reason} buffer limit: ${info.pendingEvents} events, ${info.pendingBytes} estimated bytes${info.creditBound ? ", canonical credit exhausted" : ""})`;
     this.stopSessionForCanonicalOverflow(info.threadId, detail);
   }
 
@@ -1305,6 +1311,7 @@ export class ThreadSessionManager {
     let isSessionReplacement = false;
     let threadId: string | undefined;
     try {
+      payload = normalizeAgentRuntimeStart(payload);
       if (!controlled && payload.threadId) this.executionControl.assertUnowned(payload.threadId);
       if (this.disposed) {
         throw new Error("ThreadSessionManager is disposed.");
@@ -1648,9 +1655,13 @@ export class ThreadSessionManager {
         if (session.presentationMode === "gui" && session.status === "working") {
           // Capability-based: sessions that support non-interrupting steer enqueue
           // the message onto the running turn (subagents survive); others fall
-          // back to the interrupt-drain pending-steer path.
+          // back to the interrupt-drain pending-steer path. A process-fixed mode
+          // change cannot ride the live turn, so it drains into a restart.
           directInput.markStarted(session);
-          if (session.structuredSession.steerTurn) {
+          if (
+            session.structuredSession.steerTurn &&
+            !this.requiresConfigRestart(session, effectiveConfig)
+          ) {
             await this.steerCoordinator.steerStructuredTurn(session, turn);
             return;
           }
@@ -1664,6 +1675,17 @@ export class ThreadSessionManager {
           directInput.markStarted(session);
           this.steerCoordinator.stagePendingSteer(session, turn);
           void this.steerCoordinator.maybeDrainPendingSteer(session);
+          return;
+        }
+        // A process-fixed posture (for example a per-process env override) cannot
+        // be applied to the live provider process. Restart and await the
+        // replacement's admission so a pre-admission failure rejects the submit
+        // instead of reporting success while the prompt row never appears. The
+        // shared restart reporter already paints the single visible error.
+        if (this.requiresConfigRestart(session, effectiveConfig)) {
+          directInput.markStarted(session);
+          this.followUpQueue.noteDirectTurnSubmitted(session);
+          await this.restartUntilPromptSubmitted(session, turn);
           return;
         }
         directInput.markStarted(session);
@@ -2476,8 +2498,10 @@ export class ThreadSessionManager {
       if (this.shellSessions.get(payload.shellId)?.instanceId !== session.instanceId) {
         return;
       }
+      const fromCursor = session.outputLength;
+      const columns = knownTerminalColumns(pty.cols);
       session.outputLength += data.length;
-      session.outputTranscript.append(data);
+      session.outputTranscript.append(data, { fromCursor, columns });
       if (this.options.isDev) {
         this.logWriter.append(this.resolveLogPath(payload.shellId.replace(/:/g, "_")), data);
       }
@@ -2487,6 +2511,7 @@ export class ThreadSessionManager {
         data,
         outputLength: session.outputLength,
         terminalInstanceId: session.instanceId,
+        ...(columns !== null ? { terminalColumns: columns } : {}),
       });
     });
 
@@ -2604,6 +2629,7 @@ export class ThreadSessionManager {
         data: retained.data,
         processState: "exited",
         terminalSize: retained.terminalSize,
+        ...(retained.columnChanges ? { columnChanges: retained.columnChanges } : {}),
       };
     }
     if (retained) this.exitedShellSnapshots.delete(threadId);
@@ -2838,8 +2864,33 @@ export class ThreadSessionManager {
     return join(this.options.logsDir, `${threadId}.hints.log`);
   }
 
-  private resolveAgentSettings(
-    adapter: AgentAdapter,
+  /**
+   * Whether this submission needs a fresh provider process rather than a live
+   * config update. Only handles that declare the hook participate: their
+   * launch posture can be process-fixed (e.g. a per-process env override), and
+   * the current host settings decide the effective next posture. A provider
+   * that answers false keeps the ordinary live-update path.
+   */
+  private requiresConfigRestart(session: SessionRuntime, config: ThreadConfig): boolean {
+    const handle = session.structuredSession;
+    if (!handle?.requiresRestartForConfig) return false;
+    return handle.requiresRestartForConfig(
+      config,
+      this.resolveAgentSettings(session.adapter, session.projectLocation),
+    );
+  }
+
+  /**
+   * Live provider agent settings for the current host settings file. Shared with
+   * the Crossagents run host so a structured Crew child launches with the same
+   * values a top-level thread would get; the structural parameter keeps that
+   * hand-off free of a provider-specific import.
+   */
+  resolveAgentSettings(
+    adapter: {
+      kind: AgentKind;
+      capabilities: { agentSettingsDefaults?: Record<string, boolean | string> | undefined };
+    },
     location?: ProjectLocation,
   ): Record<string, boolean | string> {
     const settings = readSupervisorSharedSettings(this.options.settingsPath);

@@ -7,13 +7,14 @@ import {
   generateCommitMessageWithFallback,
   generateCommitMessageWithFallbackDetails,
   getCommitGenCandidates,
+  getCommitGenDefaults,
   getCommitGenDefaultsHint,
   resolveCommitGenConfig,
 } from "./commitGen";
 import "./claude";
 import "./copilot";
 import "./codex";
-import "./cursor";
+import "./grok";
 import "./gemini";
 
 const codexStatus: AgentStatus = {
@@ -147,10 +148,15 @@ describe("getCommitGenCandidates", () => {
 });
 
 describe("provider default hints", () => {
-  it("builds commit-generation hint text from provider registrations", () => {
+  it("builds commit-generation hints and registers one Grok Build provider", () => {
     expect(getCommitGenDefaultsHint()).toBe(
-      "Defaults: Claude -> Sonnet medium, Codex -> GPT-5.6 Terra low, Copilot -> auto, Cursor -> Composer 2.5 Fast, Gemini -> 3 Flash",
+      "Defaults: Claude -> Sonnet medium, Codex -> GPT-5.6 Terra low, Copilot -> auto, Gemini -> 3 Flash, Grok Build -> Grok 4.5",
     );
+    const defaults = getCommitGenDefaults("grok");
+    expect(defaults).toMatchObject({ label: "Grok Build", model: "grok-4.5" });
+    expect(getCommitGenDefaults("grok:work")).toBe(defaults);
+    expect(getCommitGenDefaults("cursor")).toBeUndefined();
+    expect(getCommitGenDefaults("cursor:work")).toBeUndefined();
   });
 });
 

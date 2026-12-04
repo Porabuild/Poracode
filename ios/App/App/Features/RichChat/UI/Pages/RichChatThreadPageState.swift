@@ -253,7 +253,11 @@ final class RichChatThreadPageState {
       agentKind: thread?.agentKind ?? "",
       agentInstanceID: thread?.agentInstanceId,
       label: agentStatus?.label,
-      usage: providerUsageController.providerUsage
+      usage: providerUsageController.providerUsage,
+      runtimeVariant: thread?.config.runtimeVariant,
+      providerSessionID: thread?.sessionRef?.providerSessionID,
+      environment: thread?.config.executionEnvironment,
+      location: projectLocation
     )
   }
 

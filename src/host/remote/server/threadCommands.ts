@@ -1,3 +1,9 @@
+import { retainThreadToolOverrides } from "@/shared/contracts/config";
+import {
+  normalizeProviderRuntimeSelection,
+  providerRuntimeSelectionRefusal,
+  resolveProviderRuntimeStart,
+} from "@/shared/providerRuntimeSelection";
 import { mkdirSync } from "node:fs";
 import {
   remoteProjectCommandResponseSchema,
@@ -310,15 +316,23 @@ export async function applyRemoteThreadCommand(
       return false;
     }
     case "archive":
-      await closeThreadBestEffort(ctx, command.threadId);
       updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
+      closeRemovedThread(ctx, command.threadId);
       return false;
     case "unarchive":
       updateRemoteThread(command.threadId, (thread) => applyThreadMetadataCommand(thread, command));
       return false;
     case "delete":
-      await closeThreadBestEffort(ctx, command.threadId);
+      if (ctx.threadLiveReadState.pendingRemovalIds.has(command.threadId)) {
+        throw new RemoteHttpError(
+          "thread_removal_in_progress",
+          "Thread removal is in progress.",
+          409,
+        );
+      }
       dbDeleteThread(command.threadId);
+      closeRemovedThread(ctx, command.threadId);
+      publishDeletedThreads(ctx, [command.threadId]);
       return false;
     // ── Narrow catalog mutations (mirror-free, bounded {ok:true}) ───────
     case "reorder":
@@ -383,16 +397,19 @@ export async function applyRemoteThreadCommand(
         // owning host lock prevents a new revert starting while cleanup awaits.
         dbAssertNoRunningCheckpointRevert(command.threadIds);
         const worktreeBranch = groupThreads.find((thread) => thread.worktreeBranch)?.worktreeBranch;
-        await Promise.all(
-          command.threadIds.map((threadId) => closeThreadBestEffort(ctx, threadId)),
-        );
-        await removeHostWorktree(ctx, {
-          projectId: command.projectId,
-          worktreePath: command.worktreePath,
-          ...(worktreeBranch ? { worktreeBranch } : {}),
-          expectedThreadIds: command.threadIds,
+        await withPendingThreadRemoval(ctx, command.threadIds, async () => {
+          await Promise.all(
+            command.threadIds.map((threadId) => closeThreadBestEffort(ctx, threadId)),
+          );
+          await removeHostWorktree(ctx, {
+            projectId: command.projectId,
+            worktreePath: command.worktreePath,
+            ...(worktreeBranch ? { worktreeBranch } : {}),
+            expectedThreadIds: command.threadIds,
+          });
+          for (const threadId of command.threadIds) dbDeleteThread(threadId);
+          publishDeletedThreads(ctx, command.threadIds);
         });
-        for (const threadId of command.threadIds) dbDeleteThread(threadId);
       };
       if (ctx.options.runThreadMutation)
         await withThreadMutationCustody(ctx.options.runThreadMutation, command.threadIds, remove);
@@ -418,20 +435,17 @@ export async function applyRemoteThreadCommand(
       const targetIdSet = new Set(uniqueIds);
       const runBulkRemove = async () => {
         if (command.action === "archive") {
-          const existing = dbGetThreads().filter((thread) => targetIdSet.has(thread.id));
-          await Promise.all(existing.map((thread) => closeThreadBestEffort(ctx, thread.id)));
-          const latestThreads = dbGetThreads();
-          for (const thread of latestThreads) {
+          const currentThreads = dbGetThreads();
+          for (const thread of currentThreads) {
             if (!targetIdSet.has(thread.id)) continue;
             dbUpsertThread(
               applyThreadMetadataCommand(thread, { kind: "archive", threadId: thread.id }),
-              sortOrderForThread(latestThreads, thread.id),
+              sortOrderForThread(currentThreads, thread.id),
             );
+            closeRemovedThread(ctx, thread.id);
           }
           return;
         }
-        dbAssertNoRunningCheckpointRevert(uniqueIds);
-        await Promise.all(uniqueIds.map((threadId) => closeThreadBestEffort(ctx, threadId)));
         const deletedIds = new Set<string>();
         const skippedIds = new Set<string>();
         let firstWorktreeError: Error | undefined;
@@ -494,6 +508,7 @@ export async function applyRemoteThreadCommand(
               (candidate) => candidate.worktreeBranch,
             )?.worktreeBranch;
             try {
+              await Promise.all(siblingIds.map((threadId) => closeThreadBestEffort(ctx, threadId)));
               await removeHostWorktree(ctx, {
                 projectId,
                 worktreePath,
@@ -513,16 +528,25 @@ export async function applyRemoteThreadCommand(
         for (const threadId of uniqueIds) {
           if (skippedIds.has(threadId) || deletedIds.has(threadId)) continue;
           dbDeleteThread(threadId);
+          closeRemovedThread(ctx, threadId);
           deletedIds.add(threadId);
         }
-        if (firstWorktreeError !== undefined) {
-          if (deletedIds.size > 0) ctx.publishThreadsChanged([...deletedIds]);
-          throw firstWorktreeError;
+        publishDeletedThreads(ctx, [...deletedIds]);
+        if (firstWorktreeError !== undefined) throw firstWorktreeError;
+      };
+      const remove = async () => {
+        if (command.action === "delete") {
+          dbAssertNoRunningCheckpointRevert(uniqueIds);
+          if (command.removeOwnedWorktrees) {
+            await withPendingThreadRemoval(ctx, uniqueIds, runBulkRemove);
+            return;
+          }
         }
+        await runBulkRemove();
       };
       if (ctx.options.runThreadMutation)
-        await withThreadMutationCustody(ctx.options.runThreadMutation, uniqueIds, runBulkRemove);
-      else await runBulkRemove();
+        await withThreadMutationCustody(ctx.options.runThreadMutation, uniqueIds, remove);
+      else await remove();
       return false;
     }
   }
@@ -537,6 +561,9 @@ export async function ensureRemoteThreadRunning(
 ): Promise<StartThreadResult> {
   const thread = dbGetThread(threadId);
   if (!thread) throw new RemoteHttpError("thread_not_found", "Thread not found.", 404);
+  const selection = normalizeProviderRuntimeSelection(thread);
+  const refusal = providerRuntimeSelectionRefusal(selection);
+  if (refusal) throw new RemoteHttpError("unsupported_runtime_selection", refusal, 400);
   const project = dbGetProjects().find((entry) => entry.id === thread.projectId);
   if (!project) throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
   const mcpSnapshot =
@@ -547,18 +574,41 @@ export async function ensureRemoteThreadRunning(
     projectLocation: thread.worktreePath
       ? buildWorktreeLocation(project.location, thread.worktreePath)
       : project.location,
-    agentKind: thread.agentKind,
+    agentKind: selection.agentKind,
     ...(thread.agentInstanceId ? { agentInstanceId: thread.agentInstanceId } : {}),
-    config: thread.config,
+    config: selection.config,
     prompt: "",
     initialSize,
-    ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
-    ...(thread.presentationMode ? { presentationMode: thread.presentationMode } : {}),
+    ...(selection.sessionRef ? { sessionRef: selection.sessionRef } : {}),
+    ...(selection.presentationMode ? { presentationMode: selection.presentationMode } : {}),
     ...mcpSnapshot,
   };
   return callOptions
     ? ctx.options.callSupervisor("ensureThreadRunning", launch, callOptions)
     : ctx.options.callSupervisor("ensureThreadRunning", launch);
+}
+
+/** Qualified before the remote command records dispatch or prepares a checkout. */
+export function qualifyPersistedThreadRuntimeStart(
+  command: Extract<RemoteThreadCommand, { kind: "start" }>,
+  saved = dbGetThread(command.threadId),
+) {
+  const normalized = normalizeProviderRuntimeSelection(command);
+  const config =
+    saved?.agentKind === normalized.agentKind
+      ? retainThreadToolOverrides(normalized.config, saved.config)
+      : normalized.config;
+  const start = resolveProviderRuntimeStart(
+    { ...normalized, config, sessionRef: undefined as StartThreadPayload["sessionRef"] },
+    saved ?? undefined,
+  );
+  if (start.refusal)
+    throw new RemoteHttpError(
+      "unsupported_runtime_selection",
+      start.refusal,
+      start.ownerChanged ? 409 : 400,
+    );
+  return start.selection;
 }
 
 /** Host-local admission does not replace the caller's runtime retirement ownership. */
@@ -568,6 +618,7 @@ export async function startPersistedThread(
   admitLaunch?: () => void,
   dispatchLaunch?: (payload: StartThreadPayload) => Promise<StartThreadResult>,
 ): Promise<void> {
+  command = normalizeProviderRuntimeSelection(command);
   admitLaunch?.();
   const project = dbGetProjects().find((entry) => entry.id === command.projectId);
   if (!project) {
@@ -576,7 +627,10 @@ export async function startPersistedThread(
 
   const threads = dbGetThreads();
   const now = new Date().toISOString();
-  const presentationMode = command.presentationMode ?? "terminal";
+  const saved = dbGetThread(command.threadId);
+  const selection = qualifyPersistedThreadRuntimeStart(command, saved);
+  const { config, sessionRef } = selection;
+  const presentationMode = selection.presentationMode ?? "terminal";
   // An explicit title wins below, so only a derived title reads agent statuses.
   const titlePrompt =
     command.title !== undefined
@@ -587,7 +641,6 @@ export async function startPersistedThread(
           project.location,
           titlePromptFromSegments(command.prompt, command.segments),
         );
-  const saved = dbGetThread(command.threadId);
   const worktreePath = saved?.worktreePath ?? command.worktreePath;
   if (saved?.worktreePath) {
     const key = (path: string) =>
@@ -616,10 +669,11 @@ export async function startPersistedThread(
     title: command.title ?? (makeThreadTitle(titlePrompt) || "New thread"),
     agentKind: command.agentKind,
     ...(command.agentInstanceId ? { agentInstanceId: command.agentInstanceId } : {}),
-    config: command.config,
+    config,
+    ...(sessionRef ? { sessionRef } : {}),
     status: "launching",
     attention: "none",
-    canResumeWithConfig: false,
+    canResumeWithConfig: saved?.canResumeWithConfig === true && sessionRef !== undefined,
     archived: false,
     done: false,
     starred: false,
@@ -643,7 +697,7 @@ export async function startPersistedThread(
     ? buildWorktreeLocation(project.location, worktreePath)
     : project.location;
   const mcpSnapshot =
-    host.resolveMcpLaunchSnapshot?.(command.projectId, command.config.mcpServerOverrides) ??
+    host.resolveMcpLaunchSnapshot?.(command.projectId, config.mcpServerOverrides) ??
     emptyMcpLaunchSnapshot();
   // The durable row written above IS the retained evidence: a failed supervisor
   // response does NOT prove the provider never started (the launch may have
@@ -657,11 +711,12 @@ export async function startPersistedThread(
     projectLocation,
     agentKind: command.agentKind,
     ...(command.agentInstanceId ? { agentInstanceId: command.agentInstanceId } : {}),
-    config: command.config,
+    config,
+    ...(sessionRef ? { sessionRef } : {}),
     prompt: command.prompt,
     ...(command.segments ? { segments: command.segments } : {}),
     initialSize: command.initialSize ?? DEFAULT_TERMINAL_SIZE,
-    ...(command.presentationMode ? { presentationMode: command.presentationMode } : {}),
+    ...(selection.presentationMode ? { presentationMode } : {}),
     ...(command.userMessageItemId ? { userMessageItemId: command.userMessageItemId } : {}),
     // Per-turn context reaches the launch only; the row and title above never see it.
     ...(command.clientContext ? { clientContext: command.clientContext } : {}),
@@ -682,4 +737,32 @@ function updateRemoteThread(threadId: string, update: (thread: Thread) => Thread
 
 async function closeThreadBestEffort(ctx: RemoteServerContext, threadId: string): Promise<void> {
   await ctx.options.callSupervisor("closeThread", { threadId }).catch(() => undefined);
+}
+
+function closeRemovedThread(ctx: RemoteServerContext, threadId: string): void {
+  // Dispatch the cancelling control now and make later launches join its
+  // settlement. The catalog response can leave while the runtime retires.
+  const close = closeThreadBestEffort(ctx, threadId);
+  void ctx.options.runThreadMutation?.(threadId, () => close).catch(() => undefined);
+}
+
+async function withPendingThreadRemoval(
+  ctx: RemoteServerContext,
+  threadIds: readonly string[],
+  remove: () => Promise<void>,
+): Promise<void> {
+  const finish = ctx.threadLiveReadState.beginRemoval(threadIds);
+  let completed = false;
+  try {
+    ctx.publishThreadsChanged(threadIds);
+    await remove();
+    completed = true;
+  } finally {
+    finish();
+    if (!completed) ctx.publishThreadsChanged(threadIds);
+  }
+}
+
+function publishDeletedThreads(ctx: RemoteServerContext, threadIds: string[]): void {
+  ctx.publishSupervisorEvent({ type: "remote-threads-changed", threadIds, deleted: true });
 }

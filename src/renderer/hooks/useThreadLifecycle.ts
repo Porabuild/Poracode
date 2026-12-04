@@ -3,6 +3,13 @@ import { useShallow } from "zustand/shallow";
 import { isDraftPaneId } from "@/shared/paneId";
 import { useAppStore } from "@/renderer/state/appStore";
 import { getThreadMap } from "@/renderer/state/useThread";
+import {
+  refreshPairedHostSettings,
+  useAnyPairedHostStaleThreadUnloadEnabled,
+} from "@/renderer/state/pairedHostSettings";
+import { currentRemoteServerGeneration } from "@/renderer/state/remoteServers/eventSocketRegistry";
+import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { reopenPaneThreadsIfInactive, sweepStaleThreads } from "@/renderer/actions/threadActions";
 import { STALE_THREAD_SWEEP_INTERVAL_MS } from "@/renderer/utils/gitHelpers";
@@ -15,6 +22,28 @@ export function useThreadLifecycle(storeHydrated: boolean) {
   useRunningThreadRuntime(storeHydrated);
   useRunningThreadImagePrefetch(storeHydrated);
   const staleThreadUnloadMinutes = useSharedSettings((s) => s.staleThreadUnloadMinutes);
+  const pairedHostStaleUnloadEnabled = useAnyPairedHostStaleThreadUnloadEnabled();
+  const staleUnloadEnabled = staleThreadUnloadMinutes > 0 || pairedHostStaleUnloadEnabled;
+  // Paired host settings hydrate lazily for Settings pages, but the sweep needs
+  // every online owner's idle policy even when the user never opens Settings.
+  useEffect(() => {
+    if (!storeHydrated) return;
+    const attempted = new Set<string>();
+    const hydrateOnlineHosts = () => {
+      const state = useRemoteServersStore.getState();
+      for (const server of state.servers) {
+        const key = remoteConnectionKey(server);
+        if (state.runtime[key]?.status !== "online") continue;
+        const generation = currentRemoteServerGeneration(key);
+        const attemptKey = `${key}:${generation}`;
+        if (attempted.has(attemptKey)) continue;
+        attempted.add(attemptKey);
+        refreshPairedHostSettings(key, generation);
+      }
+    };
+    hydrateOnlineHosts();
+    return useRemoteServersStore.subscribe(hydrateOnlineHosts);
+  }, [storeHydrated]);
   // The host catalog can arrive after the persisted panes and snapshot
   // readiness. Subscribe to row presence, not runtime status: status churn
   // must not retry a failed reconnect or restart an already owned session.
@@ -36,7 +65,7 @@ export function useThreadLifecycle(storeHydrated: boolean) {
   }, [residentPaneIds, storeHydrated]);
 
   useEffect(() => {
-    if (!storeHydrated || staleThreadUnloadMinutes <= 0) {
+    if (!storeHydrated || !staleUnloadEnabled) {
       return;
     }
 
@@ -47,5 +76,5 @@ export function useThreadLifecycle(storeHydrated: boolean) {
     return () => {
       clearInterval(intervalId);
     };
-  }, [storeHydrated, staleThreadUnloadMinutes]);
+  }, [storeHydrated, staleUnloadEnabled]);
 }

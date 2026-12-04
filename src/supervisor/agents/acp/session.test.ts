@@ -9,7 +9,7 @@ import {
   type SessionNotification,
 } from "@agentclientprotocol/sdk/unstable";
 import type { CreateStructuredSessionInput } from "../base";
-import type { ThreadConfig } from "@/shared/contracts";
+import type { RuntimeEvent, ThreadConfig } from "@/shared/contracts";
 import {
   isAcpHomeScopeLocation,
   resolveAcpGlobalSkillFallbackHostFsPath,
@@ -5008,10 +5008,47 @@ describe("ACP orphan turns — agent-initiated work after prompt() settled", () 
     const { connection, listener, session } = makeConfigSyncSession();
     session.handleSessionUpdate(thoughtChunk("mid-flight"));
 
+    expect(session.requiresSessionCloseForInterrupt()).toBe(false);
     await session.interruptTurn();
 
     expect(connection.cancel).toHaveBeenCalledWith({ sessionId: "session-1" });
     expect(statusUpdates(listener).at(-1)).toBe("idle");
+  });
+
+  it("requires session close for autonomous work when cancel only targets prompts", async () => {
+    const { connection, listener, session } = makeConfigSyncSession({
+      behavior: { closeOnOrphanTurnInterrupt: true },
+    });
+    let finishPrompt!: (response: { stopReason: string }) => void;
+    connection.prompt.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishPrompt = resolve;
+        }),
+    );
+    const prompt = session.startTurn("start work", { model: "model-a" });
+    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+    expect(session.requiresSessionCloseForInterrupt()).toBe(false);
+    finishPrompt({ stopReason: "end_turn" });
+    await prompt;
+    expect(session.requiresSessionCloseForInterrupt()).toBe(false);
+
+    listener.onRuntimeEvent.clear();
+    session.handleSessionUpdate(thoughtChunk("reporting a background command result"));
+    expect(session.requiresSessionCloseForInterrupt()).toBe(true);
+    const events = listener.onRuntimeEvent.calls.map(([event]) => event as RuntimeEvent);
+    const turn = events.find((event) => event.type === "turn.started");
+    expect(turn).toMatchObject({ type: "turn.started", turnId: expect.any(String) });
+
+    session.forceCompleteTurn();
+
+    expect(listener.onRuntimeEvent.calls.at(-1)?.[0]).toMatchObject({
+      type: "turn.completed",
+      turnId: turn?.turnId,
+      state: "cancelled",
+    });
+    expect(session.requiresSessionCloseForInterrupt()).toBe(false);
+    expect(connection.prompt).toHaveBeenCalledOnce();
   });
 
   it("lets a real prompt supersede an orphan turn without an idle flicker", async () => {

@@ -1,7 +1,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -22,7 +21,6 @@ import { threadProductProperties } from "@/renderer/analytics/posthog";
 import { captureProductEvent } from "@/renderer/analytics/productAnalytics";
 import { readBridge } from "@/renderer/bridge";
 import { formatElapsed } from "@/renderer/utils/formatTime";
-import { isIosTouchScroll } from "@/renderer/utils/iosScroll";
 import { writeStoredString } from "@/renderer/utils/localStorage";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
@@ -61,6 +59,8 @@ import {
 } from "./items/imageViewSource";
 import { isToolLikeItem } from "./items/toolCallCategorization";
 import { useTimelineMeasurements } from "./useTimelineMeasurements";
+import { useIosChatScroll } from "./useIosChatScroll";
+import { HistoryPagingFeedback } from "./HistoryPagingFeedback";
 import { useNewPromptScroll } from "./useNewPromptScroll";
 import { PROMPT_FLOOR_CSS_VAR, usePromptReserveFloor } from "./usePromptReserveFloor";
 import { type HistoryStartReached } from "./underfilledHistory";
@@ -110,6 +110,7 @@ interface MessageListProps {
   onPointerDownCapture?: PointerEventHandler<HTMLDivElement>;
   onKeyDownCapture?: KeyboardEventHandler<HTMLDivElement>;
   onStartReached?: HistoryStartReached;
+  onHistoryLoadingChange?: (loading: boolean) => void;
   drawDistance?: number;
   /** End inset for an overlaying composer, kept in LegendList's scroll math. */
   bottomInset?: number;
@@ -151,7 +152,6 @@ const DEFAULT_ROW_ESTIMATE_PX = 59;
  * newly entering rows, leaving transient blank gaps.
  */
 const IOS_TOUCH_DRAW_DISTANCE_PX = 1600;
-const IOS_MOMENTUM_SETTLE_MS = 240;
 const CONTENT_TAIL_PADDING_PX = 8;
 const INLINE_IMAGE_ROW_CHROME_PX = 27;
 // Grid mosaics sit inside Surface (py-2 = 16px) + row wrapper (pb-1 = 4px) without inline baseline descender.
@@ -187,6 +187,7 @@ export function MessageList({
   onPointerDownCapture,
   onKeyDownCapture,
   onStartReached,
+  onHistoryLoadingChange,
   drawDistance,
   bottomInset,
   canRevertCheckpoints = true,
@@ -203,55 +204,14 @@ export function MessageList({
   const onContentHeightNotification = onContentHeightChange ?? parentActions?.onContentHeightChange;
   const listRef = useRef<LegendListRef | null>(null);
   const scrollElementRef = useRef<HTMLDivElement | null>(null);
-  const iosTouchScroll = isIosTouchScroll();
-  const [scrollNodeForIos, setScrollNodeForIos] = useState<HTMLDivElement | null>(null);
-  const [iosTouchScrolling, setIosTouchScrolling] = useState(false);
-
-  useEffect(() => {
-    if (!iosTouchScroll || !scrollNodeForIos) return;
-    let touchActive = false;
-    let momentumTimer: number | null = null;
-    const clearMomentumTimer = () => {
-      if (momentumTimer !== null) {
-        window.clearTimeout(momentumTimer);
-        momentumTimer = null;
-      }
-    };
-    const armMomentumSettle = () => {
-      clearMomentumTimer();
-      momentumTimer = window.setTimeout(() => {
-        momentumTimer = null;
-        if (!touchActive) setIosTouchScrolling(false);
-      }, IOS_MOMENTUM_SETTLE_MS);
-    };
-    const onTouchStart = () => {
-      touchActive = true;
-      clearMomentumTimer();
-      setIosTouchScrolling(true);
-    };
-    const onTouchEnd = () => {
-      touchActive = false;
-      armMomentumSettle();
-    };
-    const onScroll = () => {
-      if (touchActive || momentumTimer !== null) {
-        setIosTouchScrolling(true);
-        if (!touchActive) armMomentumSettle();
-      }
-    };
-    scrollNodeForIos.addEventListener("touchstart", onTouchStart, { passive: true });
-    scrollNodeForIos.addEventListener("touchend", onTouchEnd, { passive: true });
-    scrollNodeForIos.addEventListener("touchcancel", onTouchEnd, { passive: true });
-    scrollNodeForIos.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      clearMomentumTimer();
-      scrollNodeForIos.removeEventListener("touchstart", onTouchStart);
-      scrollNodeForIos.removeEventListener("touchend", onTouchEnd);
-      scrollNodeForIos.removeEventListener("touchcancel", onTouchEnd);
-      scrollNodeForIos.removeEventListener("scroll", onScroll);
-      setIosTouchScrolling(false);
-    };
-  }, [iosTouchScroll, scrollNodeForIos]);
+  const {
+    iosTouchScroll,
+    iosTouchScrolling,
+    iosScrollElement,
+    setScrollNodeForIos,
+    requestOlderHistory,
+    historyPhase,
+  } = useIosChatScroll(threadId, onStartReached);
   const { anchoredEndSpace, anchorKey, newPromptReady, cancelAnimation } = useNewPromptScroll({
     threadId,
     entries,
@@ -276,7 +236,8 @@ export function MessageList({
         }
       : {}),
     scrollElementRef,
-    onStartReached,
+    touchScrollElement: onStartReached ? iosScrollElement : null,
+    onStartReached: requestOlderHistory,
     onContentHeightChange: () => {
       if (!newPromptReady) onContentHeightNotification?.();
     },
@@ -339,6 +300,7 @@ export function MessageList({
       iosTouchScroll,
       scrollContentRef,
       setScrollContainer,
+      setScrollNodeForIos,
       snapshotMeasurements,
       resetUnderfilledHistory,
     ],
@@ -682,6 +644,15 @@ export function MessageList({
           : {})}
         style={{ width: "100%", ...scrollStyle }}
       />
+      {historyPhase && iosScrollElement ? (
+        <HistoryPagingFeedback
+          scrollElement={iosScrollElement}
+          bottomInset={bottomInset ?? 0}
+          phase={historyPhase}
+          {...(onHistoryLoadingChange ? { onLoadingChange: onHistoryLoadingChange } : {})}
+          onRetry={() => void requestOlderHistory?.()}
+        />
+      ) : null}
       <RevertCheckpointDialog
         isOpen={pendingRevert !== null}
         dontAskAgain={dontAskAgain}

@@ -1,4 +1,5 @@
 import { channel } from "node:diagnostics_channel";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve as resolvePath } from "node:path";
@@ -28,6 +29,10 @@ import { dbReadCommittedRuntimeItemImageBlob } from "./runtimeInlineImageReads";
 import { isPersistedInlineImageStub } from "./runtimeInlineImages";
 import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
 import { readRuntimePayloadOrigin } from "./runtimePayloadOrigins";
+import {
+  createSchema53PayloadOriginDatabase,
+  migrateSchema53FixtureThrough,
+} from "./runtimePayloadOrigins.testFixtures";
 import { RuntimePersistenceController } from "./runtimePersistenceController";
 import { applyThreadRuntimeEventsNow } from "./runtimeItemsWriter";
 import type { RuntimeEvent } from "@/shared/contracts";
@@ -60,7 +65,10 @@ const WRITE_WORKER_STARTUP_TIMEOUT_MS = 5_000;
 const WRITE_WORKER_EXIT_TIMEOUT_MS = 5_000;
 const WRITE_GATE_TIMEOUT_MS = 5_000;
 
-async function startWriteWorker(workerPath = writeWorkerPath): Promise<Worker> {
+async function startWriteWorker(
+  workerPath = writeWorkerPath,
+  databasePath = dbPath,
+): Promise<Worker> {
   const startup: { worker?: Worker } = {};
   const workers = channel("worker_threads");
   const captureWorker = (event: unknown) => {
@@ -69,7 +77,7 @@ async function startWriteWorker(workerPath = writeWorkerPath): Promise<Worker> {
   // Node publishes the new worker synchronously during enablement.
   workers.subscribe(captureWorker);
   try {
-    enableAsyncDatabaseWrites(dbPath, workerPath);
+    enableAsyncDatabaseWrites(databasePath, workerPath);
   } finally {
     workers.unsubscribe(captureWorker);
   }
@@ -185,6 +193,148 @@ afterAll(() => {
 });
 
 describe("AsyncDatabaseWrites worker offload", () => {
+  it("writes a migrated SDK thread without changing an unrelated draft or unresolved history", async () => {
+    closeDatabase();
+    const legacyPath = join(tempDbDir, "schema-80.sqlite");
+    const legacy = createSchema53PayloadOriginDatabase(legacyPath);
+    const savedRef = '{"providerSessionId":"sdk:existing","discoveredAt":"2026-07-27T00:00:00Z"}';
+    try {
+      migrateSchema53FixtureThrough(legacy, 80);
+      // The exact pre-upgrade fixture already has durable items on thread-1.
+      legacy.prepare("UPDATE threads SET agent_kind = 'cursor:work' WHERE id = 'thread-1'").run();
+      legacy
+        .prepare(
+          "UPDATE threads SET agent_kind = 'cursor:work', session_ref = ? WHERE id = 'thread-2'",
+        )
+        .run(savedRef);
+      legacy.exec(`
+        INSERT INTO threads (id, project_id, title, agent_kind, config, status, attention, created_at, updated_at)
+        VALUES ('unsent', 'project-1', 'Unsent draft', 'cursor:work', '{"model":"fixture"}',
+          'inactive', 'none', '2026-01-01', '2026-01-01')
+      `);
+    } finally {
+      legacy.close();
+    }
+
+    initDatabase(legacyPath);
+    await startWriteWorker(writeWorkerPath, legacyPath);
+    const historyBefore = dbReadThreadRuntimeItems("thread-1");
+    expect(historyBefore.length).toBeGreaterThan(0);
+    // Directly await the worker receipt so the inline writer cannot mask failure.
+    await getAsyncDatabaseWrites()!.writeSingle("thread-2", [
+      {
+        type: "item.started",
+        threadId: "thread-2",
+        itemId: "worker-sdk",
+        itemType: "assistant_message",
+      },
+      {
+        type: "content.delta",
+        threadId: "thread-2",
+        itemId: "worker-sdk",
+        stream: "assistant_text",
+        delta: "worker verified",
+      },
+    ]);
+    await closeAsyncDatabaseWrites();
+    closeDatabase();
+
+    initDatabase(legacyPath);
+    expect(dbReadThreadRuntimeItems("thread-2")[0]?.streams.assistant_text).toBe("worker verified");
+    expect(dbReadThreadRuntimeItems("thread-1")).toEqual(historyBefore);
+    expect(dbReadThreadRuntimeItems("unsent")).toEqual([]);
+    expect(
+      getSqlite()
+        .prepare(`SELECT id, agent_kind, session_ref,
+      json_extract(config, '$.runtimeVariant') AS variant FROM threads ORDER BY id`)
+        .all(),
+    ).toEqual([
+      {
+        id: "thread-1",
+        agent_kind: "grok:work",
+        session_ref: null,
+        variant: "history-without-session",
+      },
+      { id: "thread-2", agent_kind: "grok:work", session_ref: savedRef, variant: "sdk" },
+      { id: "unsent", agent_kind: "grok:work", session_ref: null, variant: "sdk" },
+    ]);
+  });
+
+  it("preserves a same-thread burst larger than the queue bound while a worker write is in flight", async () => {
+    await startWriteWorker();
+    const writer = getAsyncDatabaseWrites()!;
+    const signals: string[] = [];
+    const controller = new RuntimePersistenceController({
+      write: applyThreadRuntimeEventsNow,
+      flushIntervalMs: 60_000,
+      onSignal: (signal) => signals.push(signal.kind),
+      resolveAsyncWriters: () => ({
+        writeAsync: (id, events) => writer.writeSingle(id, events),
+        atomicBatchWriterAsync: (batches) => writer.writeBatches(batches),
+      }),
+    });
+    const threadId = "thread-1";
+    const part = (index: number) => `${String(index).padStart(3, "0")}:${"x".repeat(250_000)}`;
+    try {
+      controller.admit(threadId, [
+        { type: "item.started", threadId, itemId: "cmd-0", itemType: "command_execution" },
+      ]);
+      const initial = controller.commitThreadPrefixAsync(threadId);
+      void initial.catch(() => {});
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const events: RuntimeEvent[] = Array.from({ length: 70 }, (_, index): RuntimeEvent[] => [
+        ...(index === 0
+          ? []
+          : [
+              {
+                type: "item.started" as const,
+                threadId,
+                itemId: `cmd-${index}`,
+                itemType: "command_execution" as const,
+              },
+            ]),
+        {
+          type: "content.delta",
+          threadId,
+          itemId: `cmd-${index}`,
+          stream: "command_output",
+          delta: part(index),
+        },
+      ]).flat();
+      expect(controller.admit(threadId, events)).toMatchObject({
+        kind: "accepted",
+        acceptedEvents: events.length,
+        refusedEvents: 0,
+      });
+      expect(
+        controller.admit(threadId, [
+          {
+            type: "item.started",
+            threadId,
+            itemId: "user",
+            itemType: "user_message",
+            payload: { content: [{ kind: "text", text: "next" }] },
+          },
+        ]),
+      ).toMatchObject({ kind: "accepted", refusedEvents: 0 });
+      await initial;
+      await controller.commitThreadPrefixAsync(threadId);
+      const items = dbReadThreadRuntimeItems(threadId);
+      expect(items.map((item) => item.id)).toEqual([
+        ...Array.from({ length: 70 }, (_, index) => `cmd-${index}`),
+        "user",
+      ]);
+      const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+      expect(items.slice(0, 70).map((item) => hash(item.streams.command_output ?? ""))).toEqual(
+        Array.from({ length: 70 }, (_, index) => hash(part(index))),
+      );
+      expect(controller.getContamination(threadId)).toBeNull();
+      expect(signals).not.toContain("stop");
+      expect(items[70]?.payload).toMatchObject({ content: [{ kind: "text", text: "next" }] });
+    } finally {
+      controller.stopTimers();
+    }
+  });
   it("commits multi-thread runtime batches, usage ledger updates, and fence flushes on the dedicated worker thread", async () => {
     await startWriteWorker();
 

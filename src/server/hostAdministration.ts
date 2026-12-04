@@ -15,8 +15,10 @@ import {
 import type { McpServer, McpLaunchSnapshot } from "@/shared/contracts/mcpServer";
 import {
   AGENT_PROFILE_DRIVERS,
+  agentProfileCredentialName,
   agentProfileDriver,
   isAgentProfileDriver,
+  normalizeAgentProfileEnvironment,
 } from "@/shared/contracts/agentProfiles";
 import { assertAgentProfileDependencies } from "@/shared/agentProfileDependencies";
 import {
@@ -228,7 +230,11 @@ export function createHostAdministration(options: {
             );
         };
         const directoryContext = { ...context, assertActive: assertDirectory };
-        const target = { projectId: project.project.id, agentKind: input.agentKind };
+        const target = {
+          projectId: project.project.id,
+          agentKind: input.agentKind,
+          ...(input.runtimeVariant ? { runtimeVariant: input.runtimeVariant } : {}),
+        };
         if (input.action === "run-directory-options") {
           const choices = await runs.execute(
             { ...target, action: "run-options" },
@@ -437,7 +443,8 @@ export function createHostAdministration(options: {
         return hostAdminProfileCreationCheckSchema.parse({
           checked: true,
           profileId: next.instance.id,
-          driver: next.instance.driver,
+          // This preflight receipt echoes the exact spelling requested by older CLIs.
+          driver: input.profile.driver,
         });
       }
       case "plugins-list":
@@ -484,7 +491,9 @@ export function createHostAdministration(options: {
           const instance = current.agentInstances[input.instanceId];
           if (!instance || !isAgentProfileDriver(instance.driver))
             throw new Error("Profile not found. Run providers list.");
-          const names = new Set(input.names);
+          const names = new Set(
+            input.names.map((name) => agentProfileCredentialName(instance.driver, name) ?? name),
+          );
           const environment = Object.fromEntries(
             Object.entries(instance.environment ?? {}).filter(([name]) => !names.has(name)),
           );
@@ -631,11 +640,14 @@ export function createHostAdministration(options: {
           if (input.environment !== undefined) {
             const environment = {
               ...before.environment,
-              ...Object.fromEntries(
-                Object.entries(input.environment).map(([name, value]) => [
-                  name,
-                  { value, sensitive: true },
-                ]),
+              ...normalizeAgentProfileEnvironment(
+                before.driver,
+                Object.fromEntries(
+                  Object.entries(input.environment).map(([name, value]) => [
+                    name,
+                    { value, sensitive: true },
+                  ]),
+                ),
               ),
             };
             next = applyProfileEnvironment(

@@ -24,6 +24,7 @@ import fs from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { parse as parseBabel } from "@babel/parser";
 import { parse as parseJsonc } from "jsonc-parser";
+import { isLeafCollectedTest } from "./local-test-leaf.mjs";
 
 const UNIT_TEST_FILE = /\.test\.tsx?$/;
 const PERF_TEST_FILE = /\.perf\.test\.ts$/;
@@ -46,7 +47,10 @@ const LOCK_FILES = new Set([
 
 // Selector tests mention nearly every path on purpose; they are not runtime
 // consumers of those paths.
-const CONSUMER_SCAN_EXCLUDED = new Set(["scripts/local-test-impact.test.mjs"]);
+const CONSUMER_SCAN_EXCLUDED = new Set([
+  "scripts/local-test-impact.test.mjs",
+  "scripts/local-test-leaf.test.mjs",
+]);
 
 // Qualification suites whose prerequisites are staged artifacts. Keep them
 // opt-in with an explicit command instead of guessing from prose.
@@ -620,6 +624,108 @@ function dynamicBoundMatches(root, importerPath, changedPath, bound, aliases) {
   return Boolean(bound.prefix || bound.suffix);
 }
 
+const DYNAMIC_CANDIDATE_LIMIT = 2000;
+// Documented generated roots only: a source directory named `build` (for
+// example `src/build/`) must stay scannable.
+const DYNAMIC_WALK_GENERATED_ROOTS = new Set([
+  "dist",
+  "coverage",
+  ".build",
+  "tmp",
+  ".tmp",
+  ".poracode",
+  "tui/dist",
+]);
+
+function dataOnlyDynamicBound(bound) {
+  return bound.suffix.toLowerCase().endsWith(".po");
+}
+
+function dynamicBoundCandidates(root, importerPath, bound, aliases) {
+  if (!bound.prefix) return null;
+  const prefixBase = aliasBase(root, importerPath, bound.prefix, aliases);
+  if (!prefixBase) return null;
+  const prefixRelative = toPosix(relative(root, prefixBase));
+  if (prefixRelative === ".." || prefixRelative.startsWith("../")) return null;
+  const directoryPrefix = /[\\/]$/u.test(bound.prefix);
+  const lastSeparator = prefixBase.lastIndexOf(sep);
+  const startDirectory = directoryPrefix
+    ? prefixBase
+    : prefixBase.slice(0, Math.max(0, lastSeparator));
+  const normalizedPrefix = prefixRelative.replace(/\/+$/u, "");
+  const pathPrefix =
+    directoryPrefix && normalizedPrefix ? `${normalizedPrefix}/` : normalizedPrefix;
+  let startRelative = toPosix(relative(root, startDirectory));
+  if (startRelative === ".") startRelative = "";
+  if (startRelative === ".." || startRelative.startsWith("../")) return null;
+  if (
+    [...DYNAMIC_WALK_GENERATED_ROOTS].some(
+      (generated) => startRelative === generated || startRelative.startsWith(`${generated}/`),
+    )
+  )
+    return null;
+  const candidates = [];
+  const pending = [startRelative];
+  while (pending.length > 0) {
+    const directory = pending.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(join(root, directory), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const child = directory ? `${directory}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        const skip =
+          entry.name === "node_modules" ||
+          entry.name === ".git" ||
+          DYNAMIC_WALK_GENERATED_ROOTS.has(child);
+        if (!skip) pending.push(child);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (!child.startsWith(pathPrefix)) continue;
+      if (!suffixMatches(child, bound.suffix)) continue;
+      candidates.push(child);
+      if (candidates.length > DYNAMIC_CANDIDATE_LIMIT) return null;
+    }
+  }
+  return candidates.sort();
+}
+
+function dynamicImportReaches(root, starts, changedPath, aliases, importGraphFor) {
+  const pending = [...starts];
+  const seen = new Set();
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current || seen.has(current)) continue;
+    seen.add(current);
+    if (current === changedPath) return true;
+    if (!isExistingFile(root, current)) continue;
+    const graph = importGraphFor(current);
+    for (const specifier of graph.specifiers) {
+      if (importCandidates(root, current, specifier, aliases).includes(changedPath)) return true;
+      const resolved = resolveImport(root, current, specifier, aliases);
+      if (resolved) pending.push(resolved);
+    }
+    if (!graph.unresolved) continue;
+    if (graph.bounds === null || graph.bounds.unknown) return true;
+    for (const bound of graph.bounds.bounds) {
+      if (dynamicBoundMatches(root, current, changedPath, bound, aliases)) return true;
+      if (bound.exact !== null) {
+        pending.push(...importCandidates(root, current, bound.exact, aliases));
+        continue;
+      }
+      if (dataOnlyDynamicBound(bound)) continue;
+      const candidates = dynamicBoundCandidates(root, current, bound, aliases);
+      if (candidates === null) return true;
+      pending.push(...candidates);
+    }
+  }
+  return false;
+}
+
 function tuiAliases(root) {
   let config;
   try {
@@ -837,7 +943,7 @@ function createContext(root) {
   let rawIndex = null;
   let nodeHelpers = null;
   let tuiIncomplete = null;
-  const tuiDynamicBounds = new Map();
+  const importGraphs = new Map();
   const defaultAdjacency = new Map();
   const tuiAdjacency = new Map();
   const importTexts = new Map();
@@ -851,6 +957,20 @@ function createContext(root) {
       }
     }
     return importTexts.get(path);
+  };
+  const importGraphFor = (file) => {
+    let graph = importGraphs.get(file);
+    if (graph === undefined) {
+      const text = readImportText(file);
+      const unresolved = hasUnresolvedDynamicImport(text);
+      graph = {
+        specifiers: [...importSpecifiers(text)],
+        unresolved,
+        bounds: unresolved ? dynamicImportBounds(text) : null,
+      };
+      importGraphs.set(file, graph);
+    }
+    return graph;
   };
 
   const ensureTuiClosure = () => {
@@ -954,28 +1074,53 @@ function createContext(root) {
       const closure = ensureTuiClosure();
       const consumers = new Set(closure.get(path) ?? []);
       for (const [file, owners] of closure) {
-        const text = readImportText(file);
-        if (!hasUnresolvedDynamicImport(text)) continue;
-        let bounds = tuiDynamicBounds.get(file);
-        if (bounds === undefined) {
-          bounds = dynamicImportBounds(text);
-          tuiDynamicBounds.set(file, bounds);
-        }
+        const graph = importGraphFor(file);
+        if (!graph.unresolved) continue;
+        const bounds = graph.bounds;
         if (bounds === null || bounds.unknown) {
           for (const owner of owners) consumers.add(owner);
           continue;
         }
+        let reached = false;
         for (const bound of bounds.bounds) {
           if (dynamicBoundMatches(root, file, path, bound, aliases)) {
-            for (const owner of owners) consumers.add(owner);
+            reached = true;
+            break;
+          }
+          if (bound.exact !== null) {
+            if (
+              dynamicImportReaches(
+                root,
+                importCandidates(root, file, bound.exact, aliases),
+                path,
+                aliases,
+                importGraphFor,
+              )
+            ) {
+              reached = true;
+              break;
+            }
+            continue;
+          }
+          if (dataOnlyDynamicBound(bound)) continue;
+          const candidates = dynamicBoundCandidates(root, file, bound, aliases);
+          if (candidates === null) {
+            reached = true;
+            break;
+          }
+          if (
+            candidates.length > 0 &&
+            dynamicImportReaches(root, candidates, path, aliases, importGraphFor)
+          ) {
+            reached = true;
             break;
           }
         }
+        if (reached) for (const owner of owners) consumers.add(owner);
       }
       if (!isExistingFile(root, path)) {
         for (const [file, owners] of closure) {
-          const text = readImportText(file);
-          for (const specifier of importSpecifiers(text)) {
+          for (const specifier of importGraphFor(file).specifiers) {
             if (importCandidates(root, file, specifier, aliases).includes(path)) {
               for (const owner of owners) consumers.add(owner);
             }
@@ -986,8 +1131,8 @@ function createContext(root) {
     },
     tuiGraphIncomplete() {
       if (tuiIncomplete !== null) return tuiIncomplete;
-      tuiIncomplete = [...ensureTuiClosure().keys()].some((path) =>
-        hasUnresolvedDynamicImport(readImportText(path)),
+      tuiIncomplete = [...ensureTuiClosure().keys()].some(
+        (path) => importGraphFor(path).unresolved,
       );
       return tuiIncomplete;
     },
@@ -1270,6 +1415,16 @@ export function planLocalTests(changes, root = process.cwd()) {
     }
 
     if (isCollectedUnitTest(path)) {
+      if (
+        entries.length === 1 &&
+        !tuiTouched &&
+        rootConsumers.length === 0 &&
+        nodeConsumers.length === 0 &&
+        isLeafCollectedTest(repositoryRoot, path)
+      ) {
+        testPaths.add(path);
+        continue;
+      }
       relatedPaths.add(path);
       continue;
     }

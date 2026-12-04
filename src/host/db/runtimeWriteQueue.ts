@@ -1,3 +1,4 @@
+import { RuntimeScratchReadError, RuntimeWriteQueueSpill } from "./runtimeWriteQueueSpill";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { payloadItemIdForRuntimeEvent } from "./runtimeItemCommitListeners";
@@ -28,6 +29,7 @@ import {
   type RuntimeFlushOutcome,
   type RuntimeFlushPlan,
   type RuntimeFlushRecovery,
+  type PendingRuntimeEvent,
   type RuntimeWriteFlush,
 } from "./runtimeWriteQueueFlush";
 
@@ -54,9 +56,9 @@ export type {
  *   and merges consecutive same-item/same-stream deltas.
  * - Admission is bounded by count and estimated bytes per thread and globally,
  *   and by age at the controller level. A count/byte bound is relieved before it
- *   refuses: the controller's synchronous capacity relief commits pending events
- *   (preempting read fences that pin them) and the same event is retried, so a
- *   burst only waits on SQLite. Acceptance stops at the first event that still
+ *   refuses: the controller relieves capacity and retries the same event. When
+ *   a worker owns a prefix, unposted stream text can be parked in a private
+ *   temporary database without changing the order or the logical byte count. Acceptance stops at the first event that still
  *   does not fit (relief could not free room, e.g. storage failed) and the
  *   remaining events are refused (reported by the caller, never silently
  *   evicted). The refusal reason names the exact binding constraint and scope.
@@ -70,6 +72,11 @@ export type {
  *   normal per-thread capacity. Above the hard bound the event is explicitly
  *   refused (`reason: "oversize"`) and the caller stops that producer; the
  *   event is never split or truncated.
+ * - When a parked head cannot fit after bounded relief, a queue-wide synchronous
+ *   one-event write slot provides separate transient working memory, at most
+ *   `maxSingleEventBytes` estimated bytes (UTF-16 text may use twice that). It
+ *   is never admission capacity; serialization already needs a single-event
+ *   working copy. The parked row remains authoritative until write success.
  * - Nothing already pending is removed to make room. `discard` is the only
  *   removal path besides a committed flush, and callers use it only for a
  *   deletion or an authoritative rebase that explicitly supersedes the prefix.
@@ -110,11 +117,14 @@ export interface RuntimeQueueBounds {
 
 /**
  * Synchronous capacity relief for a bound that would refuse admission. Commits
- * pending events (only the thread for `thread` scope, every pending thread for
- * `global`) and returns true only when at least one event committed, so the
- * admission loop always makes progress.
+ * pending events or parks eligible text under byte pressure, returning true
+ * only when capacity was freed so the admission loop makes progress.
  */
-type RuntimeCapacityRelief = (threadId: string, scope: RuntimeRefusalScope) => boolean;
+type RuntimeCapacityRelief = (
+  threadId: string,
+  scope: RuntimeRefusalScope,
+  byteDeficit: number,
+) => boolean;
 
 export const DEFAULT_RUNTIME_QUEUE_BOUNDS: RuntimeQueueBounds = {
   maxPendingEventsGlobal: 100_000,
@@ -184,9 +194,16 @@ export class RuntimeWriteQueue {
   private capacityRevision = 0;
   private pendingEventsValue = 0;
   private pendingBytesValue = 0;
+  private retainedPlanBytesValue = 0;
+  private readonly retainedPlanBytesByThread = new Map<string, number>();
   private reservations: RuntimeAdmissionReservations | null = null;
-  private readonly flushRecovery: RuntimeFlushRecovery = { retryIndividually: false };
+  private flushRecovery: RuntimeFlushRecovery = { retryIndividually: false };
   private readonly asyncInFlightByThread = new Map<string, Promise<void>>();
+  private readonly inFlightThrough = new Map<string, number>();
+  private planningPrefixes = new Map<string, number>();
+  private spill: RuntimeWriteQueueSpill | null = null;
+  private workingSlot: { threadId: string; bytes: number } | null = null;
+  private readonly syncWriteThreads = new Set<string>();
 
   constructor(
     private readonly write: RuntimeWriteFlush,
@@ -215,7 +232,7 @@ export class RuntimeWriteQueue {
       revision: this.capacityRevision,
       throughPersistSeq: this.nextPersistSeq - 1,
       pendingEvents: this.pendingEventsValue,
-      pendingBytes: this.pendingBytesValue,
+      pendingBytes: this.pendingBytes(),
       reservedEvents: this.reservations?.events ?? 0,
       reservedBytes: this.reservations?.bytes ?? 0,
       bounds: this.bounds,
@@ -240,7 +257,7 @@ export class RuntimeWriteQueue {
       cost,
       generation: this.queueGeneration,
       pendingEvents: this.pendingEventsValue,
-      pendingBytes: this.pendingBytesValue,
+      pendingBytes: this.pendingBytes(),
       threadPendingEvents: this.pendingEvents(threadId),
       threadPendingBytes: this.pendingBytes(threadId),
     });
@@ -336,11 +353,9 @@ export class RuntimeWriteQueue {
       let entry = this.pending.get(threadId);
       const reservedThread = this.reservations?.forThread(threadId);
       const threadEvents = entry?.events.length ?? 0;
-      const threadBytes = entry?.estimatedBytes ?? 0;
+      const threadBytes = this.pendingBytes(threadId);
       const globalBytesLeft =
-        this.bounds.maxPendingBytesGlobal -
-        this.pendingBytesValue -
-        (this.reservations?.bytes ?? 0);
+        this.bounds.maxPendingBytesGlobal - this.pendingBytes() - (this.reservations?.bytes ?? 0);
       const globalEventsLeft =
         this.bounds.maxPendingEventsGlobal -
         this.pendingEventsValue -
@@ -355,6 +370,7 @@ export class RuntimeWriteQueue {
       const usesOversizeSlot =
         !oversizeEvent &&
         threadEvents === 0 &&
+        threadBytes === 0 &&
         (reservedThread?.eventCount ?? 0) === 0 &&
         bytes > this.bounds.maxPendingBytesPerThread;
       const fitsThreadBytes =
@@ -368,7 +384,21 @@ export class RuntimeWriteQueue {
       const fitsThread = fitsThreadCount && fitsThreadBytes;
 
       if (!oversizeEvent && (!fitsThread || !fitsGlobal)) {
-        if (this.relieveCapacity?.(threadId, fitsGlobal ? "thread" : "global")) continue;
+        const scope = fitsGlobal ? "thread" : "global";
+        // Count pressure retains the ordinary synchronous relief behavior.
+        const deficit =
+          !fitsThreadCount || globalEventsLeft < 1
+            ? 0
+            : scope === "thread"
+              ? Math.max(
+                  0,
+                  threadBytes +
+                    (reservedThread?.eventBytes ?? 0) +
+                    bytes -
+                    this.bounds.maxPendingBytesPerThread,
+                )
+              : Math.max(0, bytes - globalBytesLeft);
+        if (this.relieveCapacity?.(threadId, scope, deficit)) continue;
       }
 
       if (oversizeEvent || !fitsThread || !fitsGlobal) {
@@ -406,10 +436,12 @@ export class RuntimeWriteQueue {
           firstPersistSeq: persistSeq,
           lastPersistSeq: persistSeq,
           forceFlush: false,
+          spilledCount: 0,
+          spillCursor: 0,
         };
         this.pending.set(threadId, entry);
       }
-      entry.events.push({ event, persistSeq, bytes, enqueuedAt: now });
+      entry.events.push({ event, persistSeq, bytes, residentBytes: bytes, enqueuedAt: now });
       entry.estimatedBytes += bytes;
       this.pendingEventsValue += 1;
       this.pendingBytesValue += bytes;
@@ -502,10 +534,28 @@ export class RuntimeWriteQueue {
    * the entry is retained untouched.
    */
   flushThread(threadId: string): RuntimeFlushOutcome {
-    return this.flushThreadThrough(threadId, this.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER, {
-      maxEvents: Number.MAX_SAFE_INTEGER,
-      maxBytes: Number.MAX_SAFE_INTEGER,
-    });
+    const through = this.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER;
+    if (!this.pending.get(threadId)?.spilledCount) {
+      return this.flushThreadThrough(threadId, through, {
+        maxEvents: Number.MAX_SAFE_INTEGER,
+        maxBytes: Number.MAX_SAFE_INTEGER,
+      });
+    }
+    let totalEvents = 0;
+    let totalBytes = 0;
+    for (;;) {
+      const outcome = this.flushThreadThrough(threadId, through);
+      totalEvents += outcome.committedEvents;
+      totalBytes += outcome.committedBytes;
+      if (outcome.kind !== "committed" || !outcome.remainingWithinThrough) {
+        return {
+          ...outcome,
+          kind: outcome.kind === "empty" && totalEvents > 0 ? "committed" : outcome.kind,
+          committedEvents: totalEvents,
+          committedBytes: totalBytes,
+        };
+      }
+    }
   }
 
   /**
@@ -520,7 +570,7 @@ export class RuntimeWriteQueue {
     chunk: RuntimeFlushChunkBounds = DEFAULT_RUNTIME_FLUSH_CHUNK,
     busyTimeoutMs?: number,
   ): RuntimeFlushOutcome {
-    if (this.asyncInFlightByThread.has(threadId)) {
+    if (this.asyncInFlightByThread.has(threadId) || this.syncWriteThreads.has(threadId)) {
       return {
         kind: "failed",
         persistSeq: this.committedThrough(threadId),
@@ -536,8 +586,17 @@ export class RuntimeWriteQueue {
     const through = Math.min(throughSeq, this.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER);
     let plan: RuntimeFlushPlan | null;
     try {
-      plan = planRuntimeFlush(threadId, this.pending.get(threadId), through, chunk);
-      if (plan) this.write(threadId, plan.events, busyTimeoutMs);
+      plan = this.withPlanning(() =>
+        planRuntimeFlush(
+          threadId,
+          this.pending.get(threadId),
+          through,
+          chunk,
+          this.materialize,
+          this.prepareHydration,
+        ),
+      );
+      if (plan) this.writeSync(threadId, plan.events, busyTimeoutMs);
     } catch (error) {
       return {
         kind: "failed",
@@ -546,6 +605,22 @@ export class RuntimeWriteQueue {
         committedBytes: 0,
         remainingWithinThrough: true,
         error,
+      };
+    }
+    if (!plan) {
+      const fallback = this.flushParkedHead(threadId, through, busyTimeoutMs);
+      if (fallback) return fallback;
+    }
+    if (!plan && this.pending.get(threadId)?.events.some((item) => item.persistSeq <= through)) {
+      return {
+        kind: "failed",
+        persistSeq: this.committedThrough(threadId),
+        committedEvents: 0,
+        committedBytes: 0,
+        remainingWithinThrough: true,
+        error: Object.assign(new Error("Insufficient capacity to hydrate runtime text."), {
+          code: "SQLITE_BUSY",
+        }),
       };
     }
     if (!plan) {
@@ -571,20 +646,29 @@ export class RuntimeWriteQueue {
   /** Oldest-first bounded prefixes; the optional atomic writer commits a group. */
   flushBudgeted(options: RuntimeBudgetedFlushOptions): RuntimeBudgetedFlushResult {
     const pendingView =
-      this.asyncInFlightByThread.size > 0
-        ? new Map([...this.pending.entries()].filter(([id]) => !this.asyncInFlightByThread.has(id)))
+      this.asyncInFlightByThread.size || this.syncWriteThreads.size
+        ? new Map(
+            [...this.pending.entries()].filter(
+              ([id]) => !this.asyncInFlightByThread.has(id) && !this.syncWriteThreads.has(id),
+            ),
+          )
         : this.pending;
-    return flushRuntimeQueueBudgeted(
-      {
-        pending: pendingView,
-        pins: this.pins,
-        write: this.write,
-        atomicBatchWriter: this.atomicBatchWriter,
-        recovery: this.flushRecovery,
-        acknowledge: (plan) => this.acknowledgeFlush(plan),
-      },
-      options,
+    const result = this.withPlanning(() =>
+      flushRuntimeQueueBudgeted(
+        {
+          pending: pendingView,
+          pins: this.pins,
+          write: this.writeSync,
+          atomicBatchWriter: this.atomicBatchWriter ? this.atomicWriteSync : undefined,
+          recovery: this.flushRecovery,
+          acknowledge: (plan) => this.acknowledgeFlush(plan),
+          materialize: this.materialize,
+          prepare: this.prepareHydration,
+        },
+        options,
+      ),
     );
+    return this.finishBudgetedWithParkedHead(result, options);
   }
 
   hasAsyncWriteInFlight(threadId?: string): boolean {
@@ -603,11 +687,17 @@ export class RuntimeWriteQueue {
     }
   }
 
-  private reserveThreadInFlight(threadId: string, promise: Promise<void>): () => void {
+  private reserveThreadInFlight(
+    threadId: string,
+    promise: Promise<void>,
+    lastSeq: number,
+  ): () => void {
     this.asyncInFlightByThread.set(threadId, promise);
+    this.inFlightThrough.set(threadId, lastSeq);
     return () => {
       if (this.asyncInFlightByThread.get(threadId) === promise) {
         this.asyncInFlightByThread.delete(threadId);
+        this.inFlightThrough.delete(threadId);
       }
     };
   }
@@ -616,7 +706,7 @@ export class RuntimeWriteQueue {
    * Off-thread worker-backed budgeted flush, plus a per-thread chunk helper
    * used by async fences and mutations while the worker writer is active.
    */
-  flushBudgetedAsync(
+  async flushBudgetedAsync(
     options: RuntimeBudgetedFlushOptions & { readonly excludeThreadIds?: ReadonlySet<string> },
     writers: {
       readonly writeAsync: RuntimeAsyncWriteFlush;
@@ -625,33 +715,47 @@ export class RuntimeWriteQueue {
   ): Promise<RuntimeBudgetedFlushResult> {
     const generation = this.queueGeneration;
     const filteredPending =
-      options.excludeThreadIds || this.asyncInFlightByThread.size > 0
+      options.excludeThreadIds ||
+      this.asyncInFlightByThread.size > 0 ||
+      this.syncWriteThreads.size > 0
         ? new Map(
             [...this.pending.entries()].filter(
               ([id]) =>
                 !this.asyncInFlightByThread.has(id) &&
+                !this.syncWriteThreads.has(id) &&
                 !(options.excludeThreadIds?.has(id) ?? false),
             ),
           )
         : this.pending;
-    return flushRuntimeQueueBudgetedAsync(
-      {
-        pending: filteredPending,
-        pins: this.pins,
-        writeAsync: writers.writeAsync,
-        atomicBatchWriterAsync: writers.atomicBatchWriterAsync,
-        recovery: this.flushRecovery,
-        isThreadInFlight: (threadId) => this.asyncInFlightByThread.has(threadId),
-        reserveThreadInFlight: (threadId, promise) => this.reserveThreadInFlight(threadId, promise),
-        isPlanCurrent: (plan) =>
-          generation === this.queueGeneration &&
-          this.pending.get(plan.threadId) === plan.entry &&
-          plan.entry.events.length >= plan.eventCount &&
-          plan.entry.events[plan.eventCount - 1]?.persistSeq === plan.lastSeq,
-        acknowledge: (plan) => this.acknowledgeFlush(plan),
-      },
-      options,
+    const result = await this.withPlanning(() =>
+      flushRuntimeQueueBudgetedAsync(
+        {
+          pending: filteredPending,
+          pins: this.pins,
+          writeAsync: writers.writeAsync,
+          atomicBatchWriterAsync: writers.atomicBatchWriterAsync,
+          recovery: this.flushRecovery,
+          isGenerationCurrent: () => generation === this.queueGeneration,
+          isThreadInFlight: (threadId) => this.asyncInFlightByThread.has(threadId),
+          reserveThreadInFlight: (threadId, promise, lastSeq) =>
+            this.reserveThreadInFlight(threadId, promise, lastSeq),
+          isEntryCurrent: (threadId, entry) =>
+            generation === this.queueGeneration && this.pending.get(threadId) === entry,
+          isPlanCurrent: (plan) =>
+            generation === this.queueGeneration &&
+            this.pending.get(plan.threadId) === plan.entry &&
+            plan.entry.events.length >= plan.eventCount &&
+            plan.entry.events[plan.eventCount - 1]?.persistSeq === plan.lastSeq,
+          acknowledge: (plan) => this.acknowledgeFlush(plan),
+          materialize: this.materialize,
+          prepare: this.prepareHydration,
+          withPlanning: (fn) => this.withPlanning(fn),
+        },
+        options,
+      ),
     );
+    if (generation !== this.queueGeneration) return result;
+    return this.finishBudgetedWithParkedHead(result, options, options.excludeThreadIds);
   }
 
   async flushThreadThroughAsync(
@@ -663,15 +767,34 @@ export class RuntimeWriteQueue {
     while (this.hasAsyncWriteInFlight(threadId)) {
       await this.waitForAsyncWriteInFlight(threadId);
     }
+    if (this.syncWriteThreads.has(threadId)) {
+      return {
+        kind: "failed",
+        persistSeq: this.committedThrough(threadId),
+        committedEvents: 0,
+        committedBytes: 0,
+        remainingWithinThrough: true,
+        error: Object.assign(new Error("Runtime write is in flight."), { code: "SQLITE_BUSY" }),
+      };
+    }
     const generation = this.queueGeneration;
     const through = Math.min(throughSeq, this.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER);
     const settled = Promise.withResolvers<void>();
     let release: (() => void) | null = null;
     let plan: RuntimeFlushPlan | null;
     try {
-      plan = planRuntimeFlush(threadId, this.pending.get(threadId), through, chunk);
+      plan = this.withPlanning(() =>
+        planRuntimeFlush(
+          threadId,
+          this.pending.get(threadId),
+          through,
+          chunk,
+          this.materialize,
+          this.prepareHydration,
+        ),
+      );
       if (plan) {
-        release = this.reserveThreadInFlight(threadId, settled.promise);
+        release = this.reserveThreadInFlight(threadId, settled.promise, plan.lastSeq);
         await writeAsync(threadId, plan.events);
       }
     } catch (error) {
@@ -688,6 +811,22 @@ export class RuntimeWriteQueue {
     }
     release?.();
     settled.resolve();
+    if (!plan && generation === this.queueGeneration) {
+      const fallback = this.flushParkedHead(threadId, through);
+      if (fallback) return fallback;
+    }
+    if (!plan && this.pending.get(threadId)?.events.some((item) => item.persistSeq <= through)) {
+      return {
+        kind: "failed",
+        persistSeq: this.committedThrough(threadId),
+        committedEvents: 0,
+        committedBytes: 0,
+        remainingWithinThrough: true,
+        error: Object.assign(new Error("Insufficient capacity to hydrate runtime text."), {
+          code: "SQLITE_BUSY",
+        }),
+      };
+    }
     if (!plan) {
       return {
         kind: "empty",
@@ -710,16 +849,168 @@ export class RuntimeWriteQueue {
       persistSeq: plan.lastSeq,
       committedEvents: plan.eventCount,
       committedBytes: plan.inputBytes,
-      remainingWithinThrough:
-        plan.entry.events.length > 0 && plan.entry.events[0]!.persistSeq <= through,
+      remainingWithinThrough: (() => {
+        const next = this.pending.get(threadId)?.events[0];
+        return next !== undefined && next.persistSeq <= through;
+      })(),
     };
+  }
+
+  /** Track synchronous writers too, including reentrant callbacks. */
+  private readonly writeSync: RuntimeWriteFlush = (threadId, events, busyTimeoutMs) => {
+    this.syncWriteThreads.add(threadId);
+    try {
+      this.write(threadId, events, busyTimeoutMs);
+    } finally {
+      this.syncWriteThreads.delete(threadId);
+    }
+  };
+
+  private readonly atomicWriteSync: RuntimeAtomicBatchWriter = (batches) => {
+    for (const batch of batches) this.syncWriteThreads.add(batch.threadId);
+    try {
+      return this.atomicBatchWriter!(batches);
+    } finally {
+      for (const batch of batches) this.syncWriteThreads.delete(batch.threadId);
+    }
+  };
+
+  /** A last-resort write uses a separate, exclusive one-event working slot. */
+  private flushParkedHead(
+    threadId: string,
+    through: number,
+    busyTimeoutMs?: number,
+  ): RuntimeFlushOutcome | null {
+    const entry = this.pending.get(threadId);
+    const item = entry?.events[0];
+    if (
+      !entry ||
+      !item ||
+      item.persistSeq > through ||
+      !item.spilled ||
+      item.residentBytes >= item.bytes ||
+      item.event.type !== "content.delta" ||
+      !this.spill ||
+      item.bytes > this.bounds.maxSingleEventBytes ||
+      this.workingSlot ||
+      this.asyncInFlightByThread.size > 0 ||
+      this.syncWriteThreads.size > 0 ||
+      this.retainedPlanBytesValue > 0 ||
+      this.planningPrefixes.size > 0
+    )
+      return null;
+    const extra = item.bytes - item.residentBytes;
+    const globalDeficit =
+      this.pendingBytes() + (this.reservations?.bytes ?? 0) + extra >
+      this.bounds.maxPendingBytesGlobal;
+    const threadDeficit =
+      !entry.forceFlush &&
+      this.pendingBytes(threadId) +
+        (this.reservations?.forThread(threadId).eventBytes ?? 0) +
+        extra >
+        this.bounds.maxPendingBytesPerThread;
+    if (!globalDeficit && !threadDeficit) return null;
+    // A grant can still arrive and free this domain; never borrow its space.
+    if (
+      (globalDeficit && (this.reservations?.bytes ?? 0) > 0) ||
+      (threadDeficit && (this.reservations?.forThread(threadId).eventBytes ?? 0) > 0)
+    )
+      return null;
+    const generation = this.queueGeneration;
+    this.workingSlot = { threadId, bytes: item.bytes };
+    try {
+      const event = { ...item.event, delta: this.readSpilledText(item.persistSeq) };
+      const plan: RuntimeFlushPlan = {
+        threadId,
+        entry,
+        events: [event],
+        eventCount: 1,
+        inputBytes: item.bytes,
+        outputBytes: estimateRuntimeEventBytes(event),
+        lastSeq: item.persistSeq,
+        oversizeBytes: 0,
+      };
+      this.writeSync(threadId, plan.events, busyTimeoutMs);
+      if (
+        generation === this.queueGeneration &&
+        this.pending.get(threadId) === entry &&
+        entry.events[0] === item
+      )
+        this.acknowledgeFlush(plan);
+      const next = this.pending.get(threadId)?.events[0];
+      return {
+        kind: "committed",
+        persistSeq: item.persistSeq,
+        committedEvents: 1,
+        committedBytes: item.bytes,
+        remainingWithinThrough: next !== undefined && next.persistSeq <= through,
+      };
+    } catch (error) {
+      return {
+        kind: "failed",
+        persistSeq: this.committedThrough(threadId),
+        committedEvents: 0,
+        committedBytes: 0,
+        remainingWithinThrough: true,
+        error,
+      };
+    } finally {
+      this.workingSlot = null;
+    }
+  }
+
+  private finishBudgetedWithParkedHead(
+    result: RuntimeBudgetedFlushResult,
+    options: RuntimeBudgetedFlushOptions,
+    excluded?: ReadonlySet<string>,
+  ): RuntimeBudgetedFlushResult {
+    if (
+      result.committedEvents ||
+      (result.failure && !(result.failure.error instanceof RuntimeScratchReadError)) ||
+      options.maxThreads <= 0 ||
+      options.maxBytes <= 0 ||
+      result.elapsedMs >= options.maxMs
+    )
+      return result;
+    const order = [...this.pending].sort((a, b) => a[1].firstEnqueuedAt - b[1].firstEnqueuedAt);
+    for (const [threadId] of order) {
+      if (excluded?.has(threadId)) continue;
+      const outcome = this.flushParkedHead(
+        threadId,
+        this.pins.get(threadId) ?? Number.MAX_SAFE_INTEGER,
+      );
+      if (!outcome) continue;
+      if (outcome.kind === "failed") {
+        if (!(outcome.error instanceof RuntimeScratchReadError)) {
+          result.failure = { threadId, error: outcome.error };
+          break;
+        }
+        result.failure ??= { threadId, error: outcome.error };
+        continue;
+      } else {
+        result.flushedThreads += 1;
+        result.committedEvents += outcome.committedEvents;
+        result.committedBytes += outcome.committedBytes;
+      }
+      break;
+    }
+    result.remainingThreads = this.pending.size;
+    return result;
   }
 
   /** The sole flush acknowledgement path, invoked only after actual COMMIT. */
   private acknowledgeFlush(plan: RuntimeFlushPlan): void {
+    const items = plan.entry.events.slice(0, plan.eventCount);
+    const residentBytes = items.reduce((sum, item) => sum + item.residentBytes, 0);
+    for (const item of items) {
+      if (item.spilled) {
+        this.releaseSpilled(item);
+        plan.entry.spilledCount -= 1;
+      }
+    }
     acknowledgeRuntimeFlush(this.pending, plan);
     this.pendingEventsValue -= plan.eventCount;
-    this.pendingBytesValue -= plan.inputBytes;
+    this.pendingBytesValue -= residentBytes;
     if (plan.oversizeBytes > 0) {
       this.oversizeEvents -= 1;
       this.oversizeBytes -= plan.oversizeBytes;
@@ -782,6 +1073,7 @@ export class RuntimeWriteQueue {
   discard(threadId: string): number {
     const entry = this.pending.get(threadId);
     const discarded = entry?.events.length ?? 0;
+    if (entry) this.retainDiscardedPlan(threadId, entry);
     const hadReservations = this.reservations?.discardThread(threadId) ?? false;
     const changed =
       entry !== undefined ||
@@ -795,6 +1087,7 @@ export class RuntimeWriteQueue {
       this.oversizeBytes -= entry.estimatedBytes;
       if (this.oversizeBytes < 0) this.oversizeBytes = 0;
     }
+    for (const item of entry?.events ?? []) this.releaseSpilled(item);
     this.pending.delete(threadId);
     this.committedByThread.delete(threadId);
     this.pins.delete(threadId);
@@ -817,8 +1110,187 @@ export class RuntimeWriteQueue {
   }
 
   pendingBytes(threadId?: string): number {
-    if (threadId !== undefined) return this.pending.get(threadId)?.estimatedBytes ?? 0;
-    return this.pendingBytesValue;
+    if (threadId !== undefined)
+      return (
+        (this.pending.get(threadId)?.estimatedBytes ?? 0) +
+        (this.retainedPlanBytesByThread.get(threadId) ?? 0)
+      );
+    return this.pendingBytesValue + this.retainedPlanBytesValue;
+  }
+
+  private retainDiscardedPlan(threadId: string, entry: PendingRuntimeThread): void {
+    const through = this.inFlightThrough.get(threadId);
+    const settled = this.asyncInFlightByThread.get(threadId);
+    if (through === undefined || !settled) return;
+    const bytes = entry.events.reduce(
+      (sum, item) => sum + (item.persistSeq <= through ? item.residentBytes : 0),
+      0,
+    );
+    if (bytes === 0) return;
+    this.retainedPlanBytesValue += bytes;
+    this.retainedPlanBytesByThread.set(
+      threadId,
+      (this.retainedPlanBytesByThread.get(threadId) ?? 0) + bytes,
+    );
+    void settled.then(() => {
+      this.retainedPlanBytesValue -= bytes;
+      const remaining = (this.retainedPlanBytesByThread.get(threadId) ?? 0) - bytes;
+      if (remaining === 0) this.retainedPlanBytesByThread.delete(threadId);
+      else this.retainedPlanBytesByThread.set(threadId, remaining);
+      this.capacityChanged("plan-released", threadId);
+    });
+  }
+
+  /** Original logical bytes, for persistence outcomes and gap accounting. */
+  pendingLogicalBytes(threadId?: string): number {
+    const entries = threadId === undefined ? this.pending.values() : [this.pending.get(threadId)];
+    let total = 0;
+    for (const entry of entries) for (const item of entry?.events ?? []) total += item.bytes;
+    return total;
+  }
+
+  /** Park only enough unposted stream text to satisfy byte pressure. */
+  spillQueuedText(
+    threadId?: string,
+    byteDeficit = Number.MAX_SAFE_INTEGER,
+    protectedPrefix?: { threadId: string; through: number },
+  ): boolean {
+    if ((!protectedPrefix && this.asyncInFlightByThread.size === 0) || byteDeficit <= 0)
+      return false;
+    let freed = 0;
+    const entries =
+      threadId === undefined
+        ? this.pending.entries()
+        : [[threadId, this.pending.get(threadId)] as const];
+    try {
+      for (const [id, entry] of entries) {
+        if (!entry || entry.forceFlush) continue;
+        const through = Math.max(
+          this.inFlightThrough.get(id) ?? 0,
+          this.planningPrefixes.get(id) ?? 0,
+          protectedPrefix?.threadId === id ? protectedPrefix.through : 0,
+        );
+        let cursor = entry.spillCursor;
+        let firstProtected: number | undefined;
+        while (cursor < entry.events.length && freed < byteDeficit) {
+          const item = entry.events[cursor]!;
+          if (
+            item.persistSeq <= through ||
+            item.event.type !== "content.delta" ||
+            item.event.delta.length === 0
+          ) {
+            if (item.persistSeq <= through) firstProtected ??= cursor;
+            cursor += 1;
+            continue;
+          }
+          const reduced = { ...item.event, delta: "" };
+          const residentBytes = estimateRuntimeEventBytes(reduced);
+          if (residentBytes < item.residentBytes) {
+            (this.spill ??= new RuntimeWriteQueueSpill()).put(item.persistSeq, item.event.delta);
+            const saved = item.residentBytes - residentBytes;
+            item.event = reduced;
+            if (!item.spilled) entry.spilledCount += 1;
+            item.spilled = true;
+            item.residentBytes = residentBytes;
+            entry.estimatedBytes -= saved;
+            this.pendingBytesValue -= saved;
+            freed += saved;
+          }
+          cursor += 1;
+        }
+        entry.spillCursor = firstProtected ?? cursor;
+        if (freed >= byteDeficit) break;
+      }
+    } catch {
+      // Scratch storage is optional. Retain any successfully parked entries and
+      // retry admission/ordinary relief; main database failures keep their semantics.
+      if (this.spill?.records === 0) {
+        this.spill.close();
+        this.spill = null;
+      }
+    }
+    if (freed > 0) this.capacityChanged("spilled", threadId);
+    return freed > 0;
+  }
+
+  private readonly prepareHydration = (
+    threadId: string,
+    entry: PendingRuntimeThread,
+    count: number,
+  ): boolean => {
+    const selected = entry.events.slice(0, count);
+    this.planningPrefixes.set(
+      threadId,
+      Math.max(this.planningPrefixes.get(threadId) ?? 0, selected[count - 1]!.persistSeq),
+    );
+    const extra = selected.reduce(
+      (sum, item) => sum + (item.spilled ? item.bytes - item.residentBytes : 0),
+      0,
+    );
+    if (extra <= 0) return true;
+    const globalDeficit = () =>
+      this.pendingBytes() +
+      (this.reservations?.bytes ?? 0) +
+      extra -
+      this.bounds.maxPendingBytesGlobal;
+    const threadDeficit = () =>
+      this.pendingBytes(threadId) +
+      (this.reservations?.forThread(threadId).eventBytes ?? 0) +
+      extra -
+      this.bounds.maxPendingBytesPerThread;
+    const protectedPrefix = { threadId, through: selected[count - 1]!.persistSeq };
+    if (threadDeficit() > 0 && !entry.forceFlush)
+      this.spillQueuedText(threadId, threadDeficit(), protectedPrefix);
+    if (globalDeficit() > 0) this.spillQueuedText(undefined, globalDeficit(), protectedPrefix);
+    return globalDeficit() <= 0 && (entry.forceFlush || threadDeficit() <= 0);
+  };
+
+  /** Keep every selected prefix resident through synchronous batch planning, including callbacks. */
+  private withPlanning<T>(fn: () => T): T {
+    const previous = this.planningPrefixes;
+    this.planningPrefixes = new Map(previous);
+    try {
+      return fn();
+    } finally {
+      this.planningPrefixes = previous;
+    }
+  }
+
+  private readonly materialize = (
+    item: PendingRuntimeEvent,
+    entry: PendingRuntimeThread,
+  ): RuntimeEvent => {
+    if (!item.spilled) return item.event;
+    if (item.event.type !== "content.delta" || !this.spill)
+      throw new RuntimeScratchReadError(new Error("Invalid spilled runtime event."));
+    if (item.residentBytes === item.bytes) return item.event;
+    const event = { ...item.event, delta: this.readSpilledText(item.persistSeq) };
+    const extra = item.bytes - item.residentBytes;
+    item.event = event;
+    item.residentBytes = item.bytes;
+    entry.estimatedBytes += extra;
+    this.pendingBytesValue += extra;
+    entry.spillCursor = Math.min(entry.spillCursor, entry.events.indexOf(item));
+    this.capacityChanged("hydrated");
+    return event;
+  };
+
+  private readSpilledText(seq: number): string {
+    try {
+      if (!this.spill) throw new Error("Runtime scratch store is unavailable.");
+      return this.spill.get(seq);
+    } catch (error) {
+      throw new RuntimeScratchReadError(error);
+    }
+  }
+
+  private releaseSpilled(item: PendingRuntimeEvent): void {
+    if (!item.spilled || !this.spill) return;
+    this.spill.delete(item.persistSeq);
+    if (this.spill.records === 0) {
+      this.spill.close();
+      this.spill = null;
+    }
   }
 
   /** Events at or below the thread's pin that are still uncommitted. */
@@ -847,7 +1319,7 @@ export class RuntimeWriteQueue {
     return {
       pendingThreads: this.pending.size,
       pendingEvents: this.pendingEventsValue,
-      pendingEstimatedBytes: this.pendingBytesValue,
+      pendingEstimatedBytes: this.pendingBytes(),
       oldestPendingAgeMs: this.pending.size === 0 ? null : this.oldestPendingAgeMs(),
       admittedEvents: this.admittedEvents,
       admittedBytes: this.admittedBytes,
@@ -863,17 +1335,21 @@ export class RuntimeWriteQueue {
 
   /** Test/close helper: forget all pending entries without writing them. */
   clear(): void {
+    for (const [threadId, entry] of this.pending) this.retainDiscardedPlan(threadId, entry);
     this.pending.clear();
     this.committedByThread.clear();
     this.pins.clear();
     this.asyncInFlightByThread.clear();
+    this.inFlightThrough.clear();
+    this.spill?.close();
+    this.spill = null;
     this.oversizeEvents = 0;
     this.oversizeBytes = 0;
     this.pendingEventsValue = 0;
     this.pendingBytesValue = 0;
     this.reservations = null;
     this.queueGeneration += 1;
-    this.flushRecovery.retryIndividually = false;
+    this.flushRecovery = { retryIndividually: false };
     this.capacityChanged("reset");
   }
 

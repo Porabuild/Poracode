@@ -13,6 +13,7 @@ import { __resetBrowserBridgeForTest, syncDesktopBrowserBridgeClient } from "./b
 vi.mock("@/renderer/browser/remoteBridge", () => ({ setRemoteBridgeClient: vi.fn<() => void>() }));
 vi.mock("@/renderer/browser/remoteSettingsSync", () => ({
   applyDesktopSettings: vi.fn<() => void>(),
+  refreshDesktopSettings: vi.fn<() => Promise<void>>(() => Promise.resolve()),
   resetDesktopSettings: vi.fn<() => void>(),
 }));
 

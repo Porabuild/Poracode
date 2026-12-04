@@ -42,7 +42,7 @@ function spawnWorker(script: string): ChildProcess {
 }
 
 describe("awaitProcessTermination", () => {
-  it("waits for a SIGTERM-resistant worker to exit after escalation", async () => {
+  it("waits for a SIGTERM-resistant worker to exit after an event loop stall", async () => {
     const child = spawnWorker(
       [
         "const fs = require('node:fs');",
@@ -55,7 +55,10 @@ describe("awaitProcessTermination", () => {
     const output = readLines(child);
     try {
       await output.waitFor(READY);
-      await awaitProcessTermination(child, { graceMs: 100 });
+      const graceMs = 500;
+      const termination = awaitProcessTermination(child, { graceMs });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, graceMs * 3);
+      await termination;
       expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
       await closed;
       await output.drain();
@@ -108,20 +111,21 @@ describe("awaitProcessTermination", () => {
         detached: true,
         stdio: ["ignore", "pipe", "ignore"],
       });
-      const closed = once(child, "close");
+      let descendant = 0;
       try {
         const [data] = await once(child.stdout!, "data");
-        expect(Number(String(data).trim())).toBeGreaterThan(0);
-        await closed;
+        descendant = Number(String(data).trim());
+        expect(descendant).toBeGreaterThan(0);
+        await once(child, "exit");
         await awaitProcessTermination(child, { ownedProcessGroup: true, graceMs: 500 });
         expect(() => process.kill(-child.pid!, 0)).toThrow(/ESRCH/);
       } finally {
-        if (child.pid !== undefined) {
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {}
-        }
-        await closed;
+        try {
+          process.kill(-child.pid!, "SIGKILL");
+        } catch {}
+        try {
+          if (descendant) process.kill(descendant, "SIGKILL");
+        } catch {}
       }
     },
   );

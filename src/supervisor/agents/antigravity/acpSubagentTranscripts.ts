@@ -116,27 +116,52 @@ function parseTranscriptToolCall(raw: unknown): TranscriptToolCall | undefined {
   return { name, args };
 }
 
+function parseSingleSubagentSpec(rec: Record<string, unknown>): SubagentSpec {
+  const role = readNonEmptyString(rec, "Role") ?? readNonEmptyString(rec, "role");
+  const typeName =
+    readNonEmptyString(rec, "TypeName") ??
+    readNonEmptyString(rec, "typeName") ??
+    readNonEmptyString(rec, "type") ??
+    "research";
+  const prompt = readNonEmptyString(rec, "Prompt") ?? readNonEmptyString(rec, "prompt");
+  const rawModel = readNonEmptyString(rec, "Model") ?? readNonEmptyString(rec, "model");
+  const model = rawModel && rawModel.toLowerCase() !== "inherit" ? rawModel : undefined;
+  return {
+    typeName,
+    ...(role ? { role } : {}),
+    ...(prompt ? { prompt } : {}),
+    ...(model ? { model } : {}),
+  };
+}
+
+export function hasInvokeSubagentArray(args: Record<string, unknown>): boolean {
+  return Array.isArray(args.Subagents ?? args.subagents);
+}
+
 export function parseInvokeSubagentSpecs(args: Record<string, unknown>): SubagentSpec[] {
   const rawSubagents = args.Subagents ?? args.subagents;
-  if (!Array.isArray(rawSubagents)) return [];
-  const specs: SubagentSpec[] = [];
-  for (const item of rawSubagents) {
-    const rec = asRecord(item);
-    if (!rec) continue;
-    const role = readNonEmptyString(rec, "Role") ?? readNonEmptyString(rec, "role");
-    const typeName =
-      readNonEmptyString(rec, "TypeName") ?? readNonEmptyString(rec, "type") ?? "research";
-    const prompt = readNonEmptyString(rec, "Prompt") ?? readNonEmptyString(rec, "prompt");
-    const rawModel = readNonEmptyString(rec, "Model") ?? readNonEmptyString(rec, "model");
-    const model = rawModel && rawModel.toLowerCase() !== "inherit" ? rawModel : undefined;
-    specs.push({
-      typeName,
-      ...(role ? { role } : {}),
-      ...(prompt ? { prompt } : {}),
-      ...(model ? { model } : {}),
-    });
+  if (Array.isArray(rawSubagents)) {
+    const specs: SubagentSpec[] = [];
+    for (const item of rawSubagents) {
+      const rec = asRecord(item);
+      if (!rec) continue;
+      specs.push(parseSingleSubagentSpec(rec));
+    }
+    return specs;
   }
-  return specs;
+  // agy 1.5.18+ can pass a single flat subagent spec directly on `invoke_subagent`
+  // (`{ Prompt, Role, TypeName, Model }`) instead of wrapping it in `Subagents: [...]`.
+  const hasExplicitType = Boolean(
+    readNonEmptyString(args, "TypeName") ??
+    readNonEmptyString(args, "typeName") ??
+    readNonEmptyString(args, "type"),
+  );
+  const hasRoleAndPrompt = Boolean(
+    (readNonEmptyString(args, "Role") ?? readNonEmptyString(args, "role")) &&
+    (readNonEmptyString(args, "Prompt") ?? readNonEmptyString(args, "prompt")),
+  );
+  if (!hasExplicitType && !hasRoleAndPrompt) return [];
+  return [parseSingleSubagentSpec(args)];
 }
 
 export function parseCreatedSubagents(
@@ -178,6 +203,7 @@ export function mapChildTranscriptToolCall(tc: TranscriptToolCall): MappedChildT
 
   if (
     name === "view_file" ||
+    name === "read_file" ||
     name === "client_view_file" ||
     name === "list_dir" ||
     name === "view_file_outline" ||
@@ -186,6 +212,8 @@ export function mapChildTranscriptToolCall(tc: TranscriptToolCall): MappedChildT
     const path =
       readNonEmptyString(args, "AbsolutePath") ??
       readNonEmptyString(args, "absolute_path") ??
+      readNonEmptyString(args, "Path") ??
+      readNonEmptyString(args, "path") ??
       readNonEmptyString(args, "DirectoryPath") ??
       readNonEmptyString(args, "File");
     const line =

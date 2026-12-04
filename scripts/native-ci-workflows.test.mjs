@@ -38,6 +38,17 @@ void test("the remote-v3 contract and core lint jobs lock the committed operatio
   assert.match(coreLock.run, /tests\/native-e2e\/vitest\.config\.ts/u);
 });
 
+void test("core lint runs the native supervisor's interruption regressions", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
+  );
+  const step = workflow.jobs.lint.steps.find(
+    (item) => item.name === "Native test supervisor regressions",
+  );
+  assert.ok(step, "the required lint job must run native supervisor regression tests");
+  assert.match(step.run, /node --test .*scripts\/native-e2e-signals\.test\.mjs/u);
+});
+
 void test("Linux setups recover mirror DNS failures without hiding install errors", async () => {
   const workflow = parse(
     await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"),
@@ -99,7 +110,7 @@ void test("Linux setups recover mirror DNS failures without hiding install error
         [
           "#!/bin/sh",
           'case "$1" in',
-          '  sed) shift; [ "$1" = "-i" ] || exit 2; shift; expr="$1"; shift; [ "$1" = "/etc/apt/apt-mirrors.txt" ] || exit 2; sed "$expr" "$MIRROR_FILE" > "$MIRROR_FILE.tmp" && mv "$MIRROR_FILE.tmp" "$MIRROR_FILE" ;;',
+          '  sed) shift; [ "$1" = "-i" ] || exit 2; shift; expr="$1"; shift; [ "$1" = "/etc/apt/apt-mirrors.txt" ] || exit 2; sed "$expr" "$MIRROR_FILE" > "$MIRROR_FILE.new" && mv "$MIRROR_FILE.new" "$MIRROR_FILE" ;;',
           '  tee) [ "$2" = "-a" ] && [ "$3" = "/etc/hosts" ] || exit 2; cat >> "$HOSTS_FILE" ;;',
           '  apt-get) printf "%s\\n" "$*" >> "$CALLS_FILE"; [ "$FAIL_APT" != "$2" ] ;;',
           "  *) exit 3 ;;",
@@ -257,10 +268,27 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
   const iosBuild = workflow.jobs.ios.steps.find(
     (item) => item.name === "Build iOS tests for Simulator",
   );
+  const iosSimulator = workflow.jobs.ios.steps.find(
+    (item) => item.name === "Create the AppTests simulator",
+  );
+  assert.ok(
+    workflow.jobs.ios.steps.indexOf(iosSimulator) < workflow.jobs.ios.steps.indexOf(iosBuild),
+  );
+  assert.match(iosSimulator.run, /simctl create/u);
+  assert.match(iosSimulator.run, /SimRuntime\.iOS-26-5/u);
+  assert.match(iosSimulator.run, /IOS_DESTINATION=platform=iOS Simulator,id=%s/u);
+  assert.match(iosSimulator.run, /simctl bootstatus/u);
   assert.match(iosBuild.run, /-only-testing:AppTests/u);
+  assert.match(iosBuild.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosBuild.run, /COMPILER_INDEX_STORE_ENABLE=NO/u);
   const iosTest = workflow.jobs.ios.steps.find((item) => item.name === "Run AppTests");
+  assert.match(iosTest.run, /-destination "\$IOS_DESTINATION"/u);
   assert.match(iosTest.run, /-parallel-testing-enabled NO/u);
+  const iosCleanup = workflow.jobs.ios.steps.find(
+    (item) => item.name === "Delete the AppTests simulator",
+  );
+  assert.match(iosCleanup.if, /always\(\)/u);
+  assert.match(iosCleanup.run, /simctl delete "\$IOS_SIMULATOR_ID"/u);
   const contractSteps = workflow.jobs.remote_v3_contract.steps;
   const gradleCacheIdx = contractSteps.findIndex((item) =>
     item.uses?.startsWith("gradle/actions/setup-gradle@"),
@@ -269,6 +297,68 @@ void test("Android unit tests use two isolated JVM forks and Gradle build cachin
     (item) => item.name === "Compile generated Swift and Kotlin runtime fixtures",
   );
   assert.ok(gradleCacheIdx >= 0 && gradleCacheIdx < compileIdx);
+});
+
+void test("AppTests create and clean up their own simulator", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
+  );
+  const steps = workflow.jobs.ios.steps;
+  const create = steps.find((step) => step.name === "Create the AppTests simulator");
+  const cleanup = steps.find((step) => step.name === "Delete the AppTests simulator");
+  const temporaryRoot = fileURLToPath(new URL("../tmp/", import.meta.url));
+  await mkdir(temporaryRoot, { recursive: true });
+  const temporary = await mkdtemp(join(temporaryRoot, "ios-app-tests-simulator-"));
+  try {
+    const bin = join(temporary, "bin");
+    const envFile = join(temporary, "github-env");
+    const callsFile = join(temporary, "calls");
+    await mkdir(bin);
+    await writeFile(
+      join(bin, "xcrun"),
+      [
+        "#!/bin/sh",
+        'printf "%s\\n" "$*" >> "$CALLS_FILE"',
+        'if [ "$2" = "create" ]; then printf "%s\\n" "test-simulator-id"; fi',
+        'if [ "$2" = "shutdown" ]; then exit 1; fi',
+        'if [ "$2" = "boot" ] && [ "$FAIL_BOOT" = "1" ]; then exit 1; fi',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      GITHUB_ENV: envFile,
+      GITHUB_RUN_ID: "42",
+      CALLS_FILE: callsFile,
+    };
+    for (const failBoot of ["0", "1"]) {
+      await writeFile(envFile, "");
+      await writeFile(callsFile, "");
+      const result = spawnSync("bash", ["-c", create.run], {
+        env: { ...env, FAIL_BOOT: failBoot },
+        encoding: "utf8",
+      });
+      assert.equal(result.status, failBoot === "1" ? 1 : 0, result.stderr);
+      assert.equal(
+        await readFile(envFile, "utf8"),
+        "IOS_SIMULATOR_ID=test-simulator-id\nIOS_DESTINATION=platform=iOS Simulator,id=test-simulator-id\n",
+      );
+      const calls = await readFile(callsFile, "utf8");
+      assert.match(calls, /simctl create Poracode AppTests 42 .*iPhone-17 .*iOS-26-5/u);
+      assert.match(calls, /simctl boot test-simulator-id/u);
+      if (failBoot === "0") assert.match(calls, /simctl bootstatus test-simulator-id -b/u);
+      const deleted = spawnSync("bash", ["-c", cleanup.run], {
+        env: { ...env, IOS_SIMULATOR_ID: "test-simulator-id" },
+        encoding: "utf8",
+      });
+      assert.equal(deleted.status, 0, deleted.stderr);
+      assert.match(await readFile(callsFile, "utf8"), /simctl delete test-simulator-id/u);
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 void test("API 37 workflow preserves shell state, joins its harness, and propagates failures", async () => {
@@ -601,99 +691,6 @@ void test("native host load suites are isolated without serializing the whole fo
   assert.match(upload.with.path, /native-load-junit\.xml/u);
 });
 
-void test("physical-device workflow is dispatch-only on separately labeled self-hosted jobs", async () => {
-  const workflow = parse(
-    await readFile(
-      new URL("../.github/workflows/physical-device-qualification.yml", import.meta.url),
-      "utf8",
-    ),
-  );
-  // Dispatch-only: never triggered by push/PR, never a workflow_call building
-  // block, so no required gate can pull a physical device into CI.
-  assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
-  assert.deepEqual(Object.keys(workflow.jobs).sort(), ["android_device", "ios_device"]);
-  // Separate labeled self-hosted jobs: distinct device pools, one job per
-  // platform.
-  const runsOn = Object.values(workflow.jobs).map((job) => job["runs-on"]);
-  for (const labels of runsOn) {
-    assert.ok(Array.isArray(labels), "self-hosted jobs are selected by a label list");
-    assert.equal(labels[0], "self-hosted");
-  }
-  assert.notDeepEqual(runsOn[0], runsOn[1], "each platform targets its own labeled runner pool");
-  // A device is a shared resource: queue dispatches instead of cancelling a
-  // mid-run device grab.
-  assert.equal(workflow.concurrency["cancel-in-progress"], false);
-  // Evidence uploads fire on success and failure but not cancellation.
-  for (const job of Object.values(workflow.jobs)) {
-    const uploads = job.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@"));
-    assert.ok(uploads.length >= 1, "each job uploads evidence");
-    for (const upload of uploads) {
-      assert.ok(
-        typeof upload.if === "string" && upload.if.includes("!cancelled()"),
-        "evidence uploads must run on success and failure",
-      );
-      assert.ok(!upload.if.includes("always()"), "evidence uploads must not run on cancellation");
-    }
-  }
-});
-
-void test("physical-device workflow reuses the real-peer families and never carries pairing secrets", async () => {
-  const workflow = parse(
-    await readFile(
-      new URL("../.github/workflows/physical-device-qualification.yml", import.meta.url),
-      "utf8",
-    ),
-  );
-  const serialized = JSON.stringify(workflow);
-  // Pairing credentials are harness-minted in-repo; no workflow input, env,
-  // or secret may carry them.
-  assert.ok(!serialized.includes("NATIVE_E2E_PAIRING_URL"));
-  assert.ok(!serialized.includes("pairingUrl"));
-  assert.ok(!/\bsecrets\./.test(serialized));
-  assert.ok(!serialized.includes("workflow_call"));
-
-  const ios = workflow.jobs.ios_device;
-  const iosRun = ios.steps.find((step) => step.run?.includes("node scripts/native-e2e.mjs ios-ui"));
-  assert.ok(iosRun, "the iOS job drives the ios-ui journey");
-  assert.equal(iosRun.env.NATIVE_E2E_PEER_MODE, "real");
-  assert.ok(iosRun.env.NATIVE_E2E_IOS_PHYSICAL_UDID, "the physical selector env is wired");
-  assert.ok(iosRun.env.NATIVE_E2E_DEVICE_HOST, "the device-reachable host env is wired");
-  assert.equal(iosRun.env.NATIVE_E2E_DEVICE_FORWARD, "1", "the opt-in forwarder is enabled");
-  for (const family of [
-    "testTerminalKeystrokeFamilyWritesToPty",
-    "testGitFamilyReachesHostFromWorkspace",
-  ]) {
-    assert.ok(
-      iosRun.env.NATIVE_E2E_IOS_ONLY_TESTING.includes(family),
-      `the real-peer scope must include ${family}`,
-    );
-  }
-  assert.ok(
-    ios.steps.some((step) => step.run?.includes("dist/main/server.cjs")),
-    "the iOS job builds the production host the real-peer journey requires",
-  );
-  assert.ok(
-    ios.steps.some((step) => step.name === "Resolve the physical iOS target" && step.run),
-    "missing dispatch inputs must fail the job before any device work",
-  );
-
-  const android = workflow.jobs.android_device;
-  const androidRun = android.steps.find((step) =>
-    step.run?.includes("scripts/ci-android-device.sh"),
-  );
-  assert.ok(androidRun, "the Android job runs the physical-device script");
-  assert.ok(androidRun.env.ANDROID_SERIAL, "the Android job pins ANDROID_SERIAL");
-  const serialStep = android.steps.find(
-    (step) => step.name === "Resolve the physical Android serial",
-  );
-  assert.match(serialStep.run, /\^\[A-Za-z0-9\._:-\]\+\$/u);
-  assert.match(serialStep.run, /printf 'ANDROID_SERIAL=%s\\n'/u);
-  assert.ok(
-    android.steps.some((step) => step.run?.includes("dist/main/server.cjs")),
-    "the Android job builds the production host the real-peer journey requires",
-  );
-});
-
 void test("physical Android script pins the serial, requires API >= 34, and hands off to the real-peer journey", async () => {
   const script = await readFile(new URL("./ci-android-device.sh", import.meta.url), "utf8");
   // No emulator machinery on the physical lane: strip comments and assert
@@ -930,4 +927,70 @@ void test("promote-ios-appstore workflow pins checksum-verified asc CLI and prom
   assert.equal(cleanupStep.if, "${{ always() }}");
   assert.match(cleanupStep.run, /poracode-app-store-connect\.p8/u);
   assert.match(cleanupStep.run, /\.asc/u);
+});
+
+void test("iOS UI mock journey is sharded across twenty-eight jobs with a single real-peer qualification", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
+  );
+  const job = workflow.jobs.ios_ui;
+  const shardExpression = "${{ matrix.shard }}/${{ strategy.job-total }}";
+  assert.equal(job.strategy["fail-fast"], false);
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: 28 }, (_, index) => index + 1),
+  );
+  assert.ok(job.name.endsWith(`(shard ${shardExpression})`));
+  assert.equal(job["timeout-minutes"], 60, "the job-level timeout stays unchanged");
+
+  const steps = job.steps;
+  const mock = steps.find((item) => item.name?.includes("mock peer"));
+  const real = steps.find((item) => item.name?.includes("real host"));
+  const installHardwareInput = steps.find(
+    (item) => item.name === "Install iOS simulator hardware input",
+  );
+  const buildNative = steps.find((item) => item.name === "Build test native dependencies");
+  const buildHost = steps.find((item) => item.name === "Build the production headless host");
+  const upload = steps.find((item) => item.name === "Upload iOS journey evidence");
+  assert.ok(mock && real && installHardwareInput && buildNative && buildHost && upload);
+
+  // Mock leg is sharded; the unchanged 30m XCTest budget stays.
+  assert.equal(mock.env.NATIVE_E2E_IOS_SHARD, shardExpression);
+  assert.equal(mock.env.NATIVE_E2E_IOS_HID, "1");
+  assert.ok(steps.indexOf(installHardwareInput) < steps.indexOf(mock));
+  assert.match(installHardwareInput.run, /shasum -a 256 -c/u);
+  assert.equal(mock.env.NATIVE_E2E_TEST_TIMEOUT_MS, "1800000");
+  assert.equal(mock.run, "node scripts/native-e2e.mjs ios-ui");
+
+  // The two builds and the real-peer leg run only on shard 1 (real peer once).
+  for (const step of [buildNative, buildHost, real]) {
+    assert.equal(step.if, "${{ matrix.shard == 1 }}", `${step.name} must be gated to shard 1`);
+  }
+  // Real-peer leg never sets a shard and keeps its two selectors + 30m budget.
+  assert.equal(real.env.NATIVE_E2E_IOS_SHARD, undefined);
+  assert.equal(real.env.NATIVE_E2E_IOS_HID, undefined);
+  assert.equal(real.env.NATIVE_E2E_TEST_TIMEOUT_MS, "1800000");
+  assert.match(real.env.NATIVE_E2E_IOS_ONLY_TESTING, /testTerminalKeystrokeFamilyWritesToPty/u);
+  assert.match(real.env.NATIVE_E2E_IOS_ONLY_TESTING, /testGitFamilyReachesHostFromWorkspace/u);
+  assert.equal(steps.filter((item) => item.name?.includes("real host")).length, 1);
+
+  // Per-shard artifact names are unique.
+  assert.match(
+    upload.with.name,
+    /ios-ui-journey-\$\{\{ matrix\.shard \}\}-\$\{\{ github\.run_attempt \}\}/u,
+  );
+  assert.deepEqual(upload.with.path.trim().split("\n"), [
+    ".tmp/native-e2e/ios-ui-*/",
+    "!.tmp/native-e2e/ios-ui-derived-data-*/",
+  ]);
+});
+
+void test("native required gate keeps depending on the aggregate ios_ui matrix result", async () => {
+  const workflow = parse(
+    await readFile(new URL("../.github/workflows/native-ci.yml", import.meta.url), "utf8"),
+  );
+  assert.ok(workflow.jobs.native_gate.needs.includes("ios_ui"));
+  const gate = workflow.jobs.native_gate.steps.at(-1);
+  assert.match(gate.run, /ios_ui/u);
+  assert.match(gate.run, /jobs\[name\]\?\.result/u);
 });

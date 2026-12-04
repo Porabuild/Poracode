@@ -1,3 +1,12 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "@/renderer/i18n/i18n";
+import { isRemoteSession, readBridge } from "@/renderer/bridge";
+import { hasAnyClientBridge } from "@/renderer/clientRuntime";
+import {
+  SETTINGS_TRANSACTION_VERSION,
+  settingsEditSchema,
+  settingsSubjectId,
+} from "@/shared/settingsTransactions";
 import type { McpServer } from "@/shared/contracts";
 import {
   flushSharedSettings,
@@ -22,7 +31,7 @@ import {
 export interface McpServersSink {
   servers: McpServer[];
   loadServers?: () => Promise<McpServer[]>;
-  saveServers: (servers: McpServer[]) => Promise<void>;
+  saveServers: (servers: McpServer[], previous: McpServer[]) => Promise<void>;
 }
 
 /** The source's current list — authoritative when it exposes a fresh read. */
@@ -51,7 +60,7 @@ export async function updateServerRow(
     return update(item);
   });
   if (!found) return;
-  await sink.saveServers(next);
+  await sink.saveServers(next, current);
 }
 
 /**
@@ -62,28 +71,57 @@ export async function updateServerRow(
 export async function removeServerRow(sink: McpServersSink, serverId: string): Promise<void> {
   const current = await readCurrentServers(sink);
   if (!current.some((item) => item.id === serverId)) return;
-  await sink.saveServers(current.filter((item) => item.id !== serverId));
+  await sink.saveServers(
+    current.filter((item) => item.id !== serverId),
+    current,
+  );
 }
 
-/**
- * Fresh read + confirmed save for the shared-settings Global source, wired by
- * the settings surfaces. Both operations wait for the owner settings to
- * hydrate first: an unhydrated read is empty-by-default (committing against it
- * would clobber the real configuration), and `flushSharedSettings` skips the
- * bridge write until hydration, so a commit before hydration could not be
- * confirmed. Reads always hit the live store — never a captured projection.
- */
-export function sharedSettingsServerPersistence(): {
-  loadServers: () => Promise<McpServer[]>;
-  saveServers: (servers: McpServer[]) => Promise<void>;
-} {
+/** Global MCP changes are explicit edits. The managed desktop host checks the
+ * list that the editor saw and commits only if its revision is still current. */
+export function sharedSettingsServerPersistence(): Required<
+  Pick<McpServersSink, "loadServers" | "saveServers">
+> {
   return {
     loadServers: async () => {
       await whenSharedSettingsHydrated();
+      if (hasAnyClientBridge() && !isRemoteSession()) {
+        return (await readBridge().getSharedSettings()).mcpServers;
+      }
       return useSharedSettings.getState().mcpServers;
     },
-    saveServers: async (servers) => {
+    saveServers: async (servers, previous) => {
       await whenSharedSettingsHydrated();
+      if (hasAnyClientBridge() && !isRemoteSession()) {
+        const bridge = readBridge();
+        const snapshot = await bridge.settingsTransactionSnapshot();
+        const subject = { kind: "field", field: "mcpServers" } as const;
+        const expectedRevision = snapshot.revisions[settingsSubjectId(subject)];
+        if (
+          !expectedRevision ||
+          JSON.stringify(snapshot.settings.mcpServers) !== JSON.stringify(previous)
+        ) {
+          throw new Error(i18n._(msg`Provider settings changed. Reload before saving.`));
+        }
+        const result = await bridge.settingsTransactionMutate({
+          version: SETTINGS_TRANSACTION_VERSION,
+          authorityId: snapshot.authorityId,
+          edits: [
+            settingsEditSchema.parse({
+              subject,
+              expectedRevision,
+              operation: "set",
+              value: servers,
+            }),
+          ],
+        });
+        if (result.status === "overloaded") throw new Error(i18n._(msg`Settings unavailable`));
+        if (result.status === "conflict") {
+          throw new Error(i18n._(msg`Provider settings changed. Reload before saving.`));
+        }
+        useSharedSettings.setState({ mcpServers: servers });
+        return;
+      }
       useSharedSettings.getState().setMcpServers(servers);
       await flushSharedSettings();
     },

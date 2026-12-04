@@ -14,11 +14,13 @@ import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtime
 import { dbApplyThreadRuntimeEvents } from "@/host/db/runtimeItems";
 import {
   beginRuntimeFence,
+  markRuntimeRebaseDropped,
   releaseRuntimeFence,
   resetRuntimePersistenceForTests,
 } from "@/host/db/runtimePersistenceRuntime";
 import {
   RuntimePersistenceBusyError,
+  RuntimePersistenceContaminatedError,
   RuntimePersistenceDegradedError,
 } from "@/host/db/runtimePersistenceTypes";
 import {
@@ -184,13 +186,59 @@ describe.skipIf(!sqliteAvailable)("thread route persistence-refusal mapping", ()
     });
     expect(busy.status).toBe(503);
     expect(busy.headers.get("retry-after")).toBe("1");
-    await expect(busy.json()).resolves.toEqual({
+    await expect(busy.json()).resolves.toMatchObject({ error: { code: "persistence_busy" } });
+
+    truncateImpl = () => {
+      throw new RuntimePersistenceContaminatedError(THREAD, "thread-bytes", 3, 512, 250);
+    };
+    const contaminated = await post(`/api/threads/${THREAD}/runtime/truncate`, { itemId: "a" });
+    expect(contaminated.status).toBe(503);
+    expect(contaminated.headers.get("retry-after")).toBe("1");
+    await expect(contaminated.json()).resolves.toMatchObject({
       error: {
-        code: "persistence_busy",
-        message:
-          'Host persistence is busy for thread "thread-refusals" (mutation): too many queued waiters. Retry shortly.',
+        code: "persistence_contaminated",
+        message: expect.stringContaining("Continue with incomplete history"),
       },
     });
+
+    truncateImpl = () => {
+      throw new RuntimePersistenceDegradedError(THREAD, 1, 64, "storage", 500);
+    };
+    const degraded = await post(`/api/threads/${THREAD}/runtime/truncate`, { itemId: "a" });
+    expect(degraded.status).toBe(503);
+    expect(degraded.headers.get("retry-after")).toBe("1");
+    await expect(degraded.json()).resolves.toMatchObject({
+      error: { code: "persistence_degraded" },
+    });
+  });
+
+  it("returns actionable contamination guidance to both clients without exposing other threads", async () => {
+    const otherThread = "other-contaminated-thread";
+    dbUpsertThread({ ...testThread(), id: otherThread }, 0);
+    markRuntimeRebaseDropped(THREAD);
+    markRuntimeRebaseDropped(otherThread);
+    const secondToken = await exchangePairingUrl(
+      server.issueIndependentPairingUrl("Second client"),
+    );
+
+    for (const clientToken of [token, secondToken]) {
+      for (const path of [
+        `/api/threads/${THREAD}/history`,
+        `/api/threads/${THREAD}/history/items?limit=10`,
+      ]) {
+        const response = await fetch(new URL(path, info.httpBaseUrl), {
+          headers: { ...headers(), authorization: `Bearer ${clientToken}` },
+        });
+        expect(response.status).toBe(503);
+        expect(response.headers.get("retry-after")).toBe("1");
+        const body = (await response.json()) as { error: { code: string; message: string } };
+        expect(body.error.code).toBe("persistence_contaminated");
+        expect(body.error.message).toContain(`thread "${THREAD}"`);
+        expect(body.error.message).toContain("Continue with incomplete history");
+        expect(body.error.message).toContain("open the thread in a client that supports it");
+        expect(body.error.message).not.toContain(otherThread);
+      }
+    }
   });
 
   it("maps a typed checkpoint-revert refusal to 503 and preserves the uncertain receipt", async () => {

@@ -3,7 +3,9 @@ import type { Project, Thread } from "@/shared/contracts";
 import { RemoteBoundedReadProtocolError, type RemoteDesktopClient } from "@/shared/remote/client";
 import { __resetRemoteServersStoreForTest, useRemoteServersStore } from "../../remoteServersStore";
 import {
+  __resetBoundedCatalogForTest,
   boundedCatalogRemovalMark,
+  configureBoundedCatalogController,
   installBoundedCatalogShellPage,
   noteBoundedCatalogMembershipEvent,
   resetBoundedCatalogForResync,
@@ -1237,6 +1239,295 @@ describe("boundedCatalogController", () => {
       { timeout: 2000 },
     );
     expect(turnsCalls[0]?.cursor).toBe("ct1.4");
+  });
+});
+
+/**
+ * Stale-continuation ownership: every controller continuation is fenced by the
+ * attempt that started it, immediately after its await and before rows, errors
+ * or walk/resume state can reach the store. These tests pin the remaining
+ * inventory/paint paths on thread AND project kinds, including the transient
+ * commit (the first write), not only the settled catalog.
+ */
+describe("bounded catalog stale attempt ownership", () => {
+  const KEY = "stale-attempt-ownership";
+  const CONSUMER: BoundedCatalogConsumer = {
+    id: "stale-attempt-ownership-test",
+    ownsConnection: (connectionKey) => connectionKey === KEY,
+  };
+
+  interface Deferred<T> {
+    readonly promise: Promise<T>;
+    resolve(value: T): void;
+    reject(error: unknown): void;
+  }
+
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((next, fail) => {
+      resolve = next;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+
+  interface StaleHarness {
+    readonly deps: BoundedCatalogDeps;
+    readonly threadCommits: Thread[][];
+    readonly projectCommits: Project[][];
+    readonly errors: Array<{ kind?: string; error: unknown }>;
+    readonly threadInventoryReads: number;
+    readonly projectInventoryReads: number;
+    readonly threads: Thread[];
+    readonly projects: Project[];
+    resolveThreadPage(rows: readonly Thread[]): void;
+    rejectThreadPage(error: unknown): void;
+    resolveProjectPage(rows: readonly Project[]): void;
+    rejectProjectPage(error: unknown): void;
+  }
+
+  function makeStaleHarness(): StaleHarness {
+    const firstThreadPage = deferred<unknown>();
+    const firstProjectPage = deferred<unknown>();
+    let threadInventoryReads = 0;
+    let projectInventoryReads = 0;
+    let runtimeThreads: Thread[] = [];
+    let runtimeProjects: Project[] = [];
+    const threadCommits: Thread[][] = [];
+    const projectCommits: Project[][] = [];
+    const errors: Array<{ kind?: string; error: unknown }> = [];
+
+    const threadPage = (rows: readonly Thread[], nextCursor: string | null = null) => ({
+      negotiation: "bounded" as const,
+      page: {
+        threads: [...rows],
+        runtimeSummariesByThread: {},
+        nextCursor,
+        reads: "bounded-v1" as const,
+      },
+    });
+    const projectPage = (rows: readonly Project[], nextCursor: string | null = null) => ({
+      projects: [...rows],
+      projectsNextCursor: nextCursor,
+      reads: "bounded-v1" as const,
+    });
+
+    const client = {
+      boundedThreadListPage: async (options?: { mode?: string }) => {
+        if (options?.mode === "inventory") {
+          threadInventoryReads += 1;
+          if (threadInventoryReads === 1) return firstThreadPage.promise;
+        }
+        return threadPage([]);
+      },
+      boundedProjectListPage: async (options?: { mode?: string }) => {
+        if (options?.mode === "inventory") {
+          projectInventoryReads += 1;
+          if (projectInventoryReads === 1) return firstProjectPage.promise;
+        }
+        return projectPage([]);
+      },
+      boundedCatalogMembership: async (request: {
+        threadIds?: readonly string[];
+        projectIds?: readonly string[];
+      }) => ({
+        existingThreadIds: [...(request.threadIds ?? [])],
+        existingProjectIds: [...(request.projectIds ?? [])],
+      }),
+    };
+
+    const deps: BoundedCatalogDeps = {
+      connectionIdentity: () => ({ generation: 1, identity: KEY, client: client as never }),
+      runtimeThreads: () => runtimeThreads,
+      runtimeProjects: () => runtimeProjects,
+      runtimeStatus: () => "online",
+      commitThreadRows: (_key, rows) => {
+        runtimeThreads = [...rows];
+        threadCommits.push([...rows]);
+      },
+      commitProjectRows: (_key, rows) => {
+        runtimeProjects = [...rows];
+        projectCommits.push([...rows]);
+      },
+      removeThreadRows: () => {},
+      removeProjectRows: () => {},
+      withClient: (_key, invoke) => invoke(client as never),
+      reportProtocolError: (_key, error, kind) => {
+        errors.push({ ...(kind === undefined ? {} : { kind }), error });
+      },
+      appliedThreadSeq: () => undefined,
+      connectionSeq: () => 0,
+      bumpConnectionSeq: () => {},
+      protectedThreadIds: () => new Set(),
+      isForeground: () => true,
+    };
+
+    return {
+      deps,
+      threadCommits,
+      projectCommits,
+      errors,
+      get threadInventoryReads() {
+        return threadInventoryReads;
+      },
+      get projectInventoryReads() {
+        return projectInventoryReads;
+      },
+      get threads() {
+        return runtimeThreads;
+      },
+      get projects() {
+        return runtimeProjects;
+      },
+      resolveThreadPage: (rows) => firstThreadPage.resolve(threadPage(rows)),
+      rejectThreadPage: (error) => firstThreadPage.reject(error),
+      resolveProjectPage: (rows) => firstProjectPage.resolve(projectPage(rows)),
+      rejectProjectPage: (error) => firstProjectPage.reject(error),
+    };
+  }
+
+  function installStaleConnection(harness: StaleHarness): void {
+    configureBoundedCatalogController(CONSUMER, harness.deps);
+    installBoundedCatalogShellPage(
+      KEY,
+      {
+        snapshotSeq: 1,
+        projects: [proj],
+        threads: [threadRow("t-0")],
+        runtimeSummariesByThread: {},
+        reads: "bounded-v1",
+        threadsNextCursor: null,
+        projectsNextCursor: null,
+        updatedAt: "now",
+      },
+      boundedCatalogRemovalMark(),
+    );
+  }
+
+  function protocolError(): Error {
+    return new RemoteBoundedReadProtocolError(
+      "reads_echo_mismatch",
+      "The host echoed an unknown reads capability.",
+    );
+  }
+
+  beforeEach(() => {
+    vi.useRealTimers();
+    __resetBoundedCatalogForTest();
+  });
+
+  afterEach(() => {
+    __resetBoundedCatalogForTest();
+  });
+
+  it("drops a superseded thread inventory page before its rows paint", async () => {
+    const harness = makeStaleHarness();
+    installStaleConnection(harness);
+    await vi.waitFor(() => expect(harness.threadInventoryReads).toBe(1));
+    const commitsBefore = harness.threadCommits.length;
+
+    resetBoundedCatalogForResync(KEY);
+    harness.resolveThreadPage([threadRow("t-ghost")]);
+    await flushAsyncWork();
+
+    expect(
+      harness.threadCommits
+        .slice(commitsBefore)
+        .some((rows) => rows.some((row) => row.id === "t-ghost")),
+    ).toBe(false);
+    expect(harness.threads.map((row) => row.id)).toEqual(["t-0"]);
+    expect(harness.errors).toEqual([]);
+  });
+
+  it("drops a superseded project inventory page before its rows paint", async () => {
+    const harness = makeStaleHarness();
+    installStaleConnection(harness);
+    await vi.waitFor(() => expect(harness.projectInventoryReads).toBe(1));
+    const commitsBefore = harness.projectCommits.length;
+
+    resetBoundedCatalogForResync(KEY);
+    harness.resolveProjectPage([
+      {
+        id: "p-ghost",
+        name: "Ghost",
+        location: { kind: "posix", path: "/tmp/ghost" },
+        createdAt: "2026-01-01T00:00:00.000Z",
+      },
+    ]);
+    await flushAsyncWork();
+
+    expect(
+      harness.projectCommits
+        .slice(commitsBefore)
+        .some((rows) => rows.some((row) => row.id === "p-ghost")),
+    ).toBe(false);
+    expect(harness.projects.map((row) => row.id)).toEqual([proj.id]);
+    expect(harness.errors).toEqual([]);
+  });
+
+  it.each(["threads", "projects"] as const)(
+    "drops a superseded %s inventory error instead of reporting it",
+    async (kind) => {
+      const harness = makeStaleHarness();
+      installStaleConnection(harness);
+      await vi.waitFor(() =>
+        expect(
+          kind === "threads" ? harness.threadInventoryReads : harness.projectInventoryReads,
+        ).toBe(1),
+      );
+
+      resetBoundedCatalogForResync(KEY);
+      if (kind === "threads") harness.rejectThreadPage(protocolError());
+      else harness.rejectProjectPage(protocolError());
+      await flushAsyncWork();
+
+      expect(harness.errors).toEqual([]);
+    },
+  );
+
+  it.each(["threads", "projects"] as const)(
+    "reports a current %s inventory error and keeps the retry owning the attempt",
+    async (kind) => {
+      const harness = makeStaleHarness();
+      installStaleConnection(harness);
+      await vi.waitFor(() =>
+        expect(
+          kind === "threads" ? harness.threadInventoryReads : harness.projectInventoryReads,
+        ).toBe(1),
+      );
+      const readsBefore =
+        kind === "threads" ? harness.threadInventoryReads : harness.projectInventoryReads;
+
+      if (kind === "threads") harness.rejectThreadPage(protocolError());
+      else harness.rejectProjectPage(protocolError());
+      await flushAsyncWork();
+
+      expect(harness.errors).toHaveLength(1);
+      expect(harness.errors[0]?.kind).toBe(kind);
+      // The failed page is not discarded: a fresh shell install resumes the
+      // same attempt's walk from the preserved slot and reads again.
+      installStaleConnection(harness);
+      await vi.waitFor(() => {
+        const readsAfter =
+          kind === "threads" ? harness.threadInventoryReads : harness.projectInventoryReads;
+        expect(readsAfter).toBeGreaterThan(readsBefore);
+      });
+    },
+  );
+
+  it("commits a current thread inventory page and a current project inventory page", async () => {
+    const harness = makeStaleHarness();
+    installStaleConnection(harness);
+    await vi.waitFor(() => expect(harness.threadInventoryReads).toBe(1));
+    harness.resolveThreadPage([threadRow("t-0"), threadRow("t-1")]);
+    await vi.waitFor(() => expect(harness.projectInventoryReads).toBe(1));
+    harness.resolveProjectPage([proj]);
+    await flushAsyncWork();
+
+    expect(harness.threads.map((row) => row.id)).toEqual(["t-0", "t-1"]);
+    expect(harness.projects.map((row) => row.id)).toEqual([proj.id]);
+    expect(harness.errors).toEqual([]);
   });
 });
 

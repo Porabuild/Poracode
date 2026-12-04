@@ -73,7 +73,6 @@ import {
   closeOpenTurnItems,
   createAcpMapperState,
   getDetachedSubAgentToolCallIdForNotification,
-  mapAcpGoalSlashCommand,
   mapAcpSessionUpdate,
   attributeAcpCommandTerminal,
   type AcpMapperState,
@@ -247,6 +246,8 @@ export interface AcpSessionBehavior {
   promptUsageReportsContext?: boolean;
   /** Stop painting message and thought chunks as soon as the user cancels. */
   suppressOutputAfterInterrupt?: boolean;
+  /** Close the session to stop an orphan turn when cancel only targets a pending prompt. */
+  closeOnOrphanTurnInterrupt?: boolean;
   /** Keep noisy provider diagnostics out of the parent process console. */
   suppressStderrLogging?: boolean;
   /**
@@ -292,7 +293,7 @@ export interface AcpStructuredSessionOptions {
    */
   sessionUpdateTransform?: (notification: SessionNotification) => SessionNotification;
   /** Paint canonical state for this provider's `/goal` command family. */
-  goalCommands?: boolean;
+  goalCommandMapper?: (prompt: string, state: AcpMapperState) => RuntimeEvent[];
   extensionSessionUpdateTransform?: import("../base/types").AcpExtensionSessionUpdateTransform;
   /** Vendor capability requests sent on ACP initialize. */
   initializeMeta?: Record<string, unknown>;
@@ -510,7 +511,9 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     options?: StartTurnOptions,
   ) => Promise<void>;
 
-  private readonly goalCommands: boolean;
+  private readonly goalCommandMapper:
+    | ((prompt: string, state: AcpMapperState) => RuntimeEvent[])
+    | undefined;
 
   private extensionNotificationHandler?: import("../base/types").AcpExtensionNotificationHandler;
 
@@ -947,7 +950,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
     if (options?.sessionUpdateTransform) {
       this.sessionUpdateTransform = options.sessionUpdateTransform;
     }
-    this.goalCommands = options?.goalCommands === true;
+    this.goalCommandMapper = options?.goalCommandMapper;
     if (options?.extensionSessionUpdateTransform) {
       this.extensionSessionUpdateTransform = options.extensionSessionUpdateTransform;
     }
@@ -1963,10 +1966,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
       { type: "turn.started", threadId: this.threadId, turnId: this.currentTurnId },
       ...this.userMessageItemEvents(userItemId, prompt, segments),
     ]);
-    if (this.goalCommands) {
-      const goalEvents = mapAcpGoalSlashCommand(prompt, this.ensureMapperState());
-      if (goalEvents.length > 0) this.emitRuntimeEvents(goalEvents);
-    }
+    this.emitGoalCommandEvents(prompt);
 
     // Signal working state immediately
     this.emitListenerUpdate({ status: "working", attention: "working" });
@@ -2299,6 +2299,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
         userMessageItemId: userItemId,
       });
     }
+    this.emitGoalCommandEvents(prompt);
 
     if (isTextOnlyPrompt(blocks)) {
       const response = this.connection.prompt({
@@ -2322,6 +2323,12 @@ export class AcpStructuredSession implements StructuredSessionHandle {
    * ordinary prompt. Entries pushed while awaiting join this same drain because
    * `promptInFlight` stays true until `runStartTurn` completes.
    */
+  private emitGoalCommandEvents(prompt: string): void {
+    if (!this.goalCommandMapper) return;
+    const goalEvents = this.goalCommandMapper(prompt, this.ensureMapperState());
+    if (goalEvents.length > 0) this.emitRuntimeEvents(goalEvents);
+  }
+
   private async drainPendingSteers(
     result: PromptResponse,
     turnId: string,
@@ -2378,6 +2385,10 @@ export class AcpStructuredSession implements StructuredSessionHandle {
       );
     }
     return registry.invoke(actionId, payload);
+  }
+
+  requiresSessionCloseForInterrupt(): boolean {
+    return this.behavior.closeOnOrphanTurnInterrupt === true && this.orphanTurnId !== undefined;
   }
 
   async interruptTurn(): Promise<void> {
@@ -2438,7 +2449,7 @@ export class AcpStructuredSession implements StructuredSessionHandle {
 
   forceCompleteTurn(): void {
     this.pendingSteers = [];
-    this.completeOrphanTurn({ silent: true });
+    this.completeOrphanTurn({ silent: true, state: "cancelled" });
     if (!this.currentTurnId) return;
     this.foregroundTurnAwaitingSubagents = false;
     this.completeTurn(this.ensureMapperState(), "cancelled");

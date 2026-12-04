@@ -84,6 +84,19 @@ export function supportsInstalledFonts(): boolean {
   );
 }
 
+export async function queryInstalledFontPermission(): Promise<PermissionState | null> {
+  if (!supportsInstalledFonts() || typeof navigator === "undefined") return null;
+  if (typeof navigator.permissions?.query !== "function") return null;
+  try {
+    const status = await navigator.permissions.query({
+      name: "local-fonts",
+    } as unknown as PermissionDescriptor);
+    return status.state;
+  } catch {
+    return null;
+  }
+}
+
 export async function listInstalledFontFamilies(): Promise<string[]> {
   const query = (window as LocalFontWindow).queryLocalFonts;
   if (!query) return [];

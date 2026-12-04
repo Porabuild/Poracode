@@ -3,11 +3,11 @@ import type { AgentStatus } from "@/shared/contracts";
 import { agentEnvForStatus, agentEnvKey } from "@/shared/machines";
 
 /**
- * One `@cursor/sdk` npm install serves every Cursor kind in an environment —
- * the main `cursor` kind and each `cursor:<profile>` kind — so an install or
+ * One `@cursor/sdk` npm install serves Grok Build and all its profiles in one
+ * environment, so an install or
  * update started on one settings surface is in flight for all of them. Keeping
  * the pending state in a shared store (keyed by environment) instead of inside
- * `SdkPackageRow` means it survives navigating between the main Cursor page
+ * `SdkPackageRow` means it survives navigating between the main Grok Build page
  * and profile pages: a remounted row still shows the spinner and blocks a
  * second launch while the slower kinds finish re-detecting.
  */

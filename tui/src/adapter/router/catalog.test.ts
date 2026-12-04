@@ -959,3 +959,57 @@ test("websearch provider catalog answers an empty list instead of 404", async ()
     data: [],
   });
 });
+
+test("lists two GUI runtimes under one provider and restores the legacy SDK choice", async () => {
+  const home = await mkdtemp(join(tmpdir(), "poracode-runtime-model-"));
+  const previous = process.env.PORACODE_TUI_HOME;
+  process.env.PORACODE_TUI_HOME = home;
+  try {
+    await Bun.write(
+      join(home, TUI_LAST_MODEL_FILE_NAME),
+      JSON.stringify({
+        version: 1,
+        provider: "cursor:work",
+        model: "shared",
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    const root = guiStatus({ kind: "grok:work", label: "Work" });
+    const capabilities = { ...root.capabilities, models: [{ id: "shared", label: "Shared" }] };
+    const runtime = {
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+      capabilities,
+    } as const;
+    root.runtimeVariants = {
+      acp: { ...runtime, presentationMode: "gui" },
+      sdk: { ...runtime, presentationMode: "gui" },
+      cli: { ...runtime, presentationMode: "terminal" },
+    };
+    root.sessionRuntimeRouting = { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" };
+    const client = {
+      agentStatuses: async () => ({ windows: [root], wsl: [] }),
+      settings: async () => ({ agentSettings: {} }),
+    } as unknown as RemoteDesktopClient;
+    const { value } = S.router(client, home);
+    const models = await value.handle(new Request("http://poracode.invalid/api/model"));
+    const data = ((await models.json()) as ModelListOutput).data;
+    expect(
+      data
+        .filter((model) => model.providerID !== "poracode")
+        .map(({ providerID, id }) => [providerID, id]),
+    ).toEqual([
+      ["grok:work", "poracode-runtime:acp:shared"],
+      ["grok:work", "poracode-runtime:sdk:shared"],
+    ]);
+    const config = await value.handle(new Request("http://poracode.invalid/api/config"));
+    expect(await config.json()).toMatchObject([
+      { info: { model: { providerID: "grok:work", model: "poracode-runtime:sdk:shared" } } },
+    ]);
+  } finally {
+    if (previous === undefined) delete process.env.PORACODE_TUI_HOME;
+    else process.env.PORACODE_TUI_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});

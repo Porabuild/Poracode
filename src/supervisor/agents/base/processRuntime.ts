@@ -7,6 +7,7 @@ import type { ProjectLocation } from "@/shared/contracts";
 import { terminateChildProcessTree } from "@/shared/processTree";
 import {
   getPosixLoginShellArgs,
+  getPosixUserShell,
   getWindowsSystemCommand,
   getWslCommand,
   quotePowerShellLiteral,
@@ -242,7 +243,7 @@ export function resolveExecutablePath(command: string): string | undefined {
   }
 
   const result = spawnSync(
-    process.env.SHELL || "/bin/bash",
+    getPosixUserShell(),
     getPosixLoginShellArgs(`command -v ${quotePosixShellArg(command)}`),
     {
       cwd: homedir(),
@@ -750,13 +751,13 @@ export function primeProjectShellEnv(cwd: string): Promise<Record<string, string
   if (process.platform === "win32") {
     return primeWindowsProjectShellEnv(cwd);
   }
-  const key = `${process.env.SHELL || "/bin/bash"}\0${cwd}`;
+  const key = `${getPosixUserShell()}\0${cwd}`;
   const existing = projectShellEnvCache.get(key);
   if (existing) return existing;
 
   const promise = (async () => {
     const parsed = await runPrimedEnvProbe(
-      process.env.SHELL || "/bin/bash",
+      getPosixUserShell(),
       getPosixLoginShellArgs(buildPrimedEnvProbe()),
       { cwd },
     );
@@ -891,11 +892,13 @@ async function runPrimedEnvProbe(
   options: { cwd?: string } = {},
 ): Promise<Record<string, string> | undefined> {
   try {
-    const { stdout } = await execFileAsync(command, args, {
+    const execution = execFileAsync(command, args, {
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
       windowsHide: true,
       timeout: 15_000,
     });
+    execution.child?.stdin?.end();
+    const { stdout } = await execution;
     return parsePrimedEnvProbeOutput(stdout ?? "");
   } catch {
     return undefined;
@@ -955,15 +958,11 @@ export async function primeExecutablePathCache(commands: readonly string[]): Pro
   ];
   const script = probeLines.join("; ");
   try {
-    const { stdout } = await execFileAsync(
-      process.env.SHELL || "/bin/bash",
-      getPosixLoginShellArgs(script),
-      {
-        cwd: homedir(),
-        windowsHide: true,
-        timeout: 15_000,
-      },
-    );
+    const { stdout } = await execFileAsync(getPosixUserShell(), getPosixLoginShellArgs(script), {
+      cwd: homedir(),
+      windowsHide: true,
+      timeout: 15_000,
+    });
     const ts = Date.now();
     const allLines = (stdout ?? "").split(/\r?\n/g);
     const markerIdx = allLines.indexOf(PRIMED_ENV_MARKER);
@@ -1037,7 +1036,7 @@ export async function resolveExecutablePathAsync(command: string): Promise<strin
         : parseCommandOutputLine(
             (
               await execFileAsync(
-                process.env.SHELL || "/bin/bash",
+                getPosixUserShell(),
                 getPosixLoginShellArgs(`command -v ${quotePosixShellArg(command)}`),
                 {
                   cwd: homedir(),

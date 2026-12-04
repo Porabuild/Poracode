@@ -51,6 +51,19 @@ enum BoundedResponseReader {
 /// session reuse) while enforcing `maxBytes` per chunk, redirect refusal, and
 /// TLS leaf pinning.
 enum StreamingHTTPBody {
+    static func performScheduled(
+        session: URLSession, request: URLRequest, endpoint: String, path: String,
+        maxBytes: Int, resourceTimeout: TimeInterval
+    ) async throws -> (Data, URLResponse) {
+        let method = request.httpMethod ?? "GET"
+        let priority = RemoteRequestClassification.classifyPriority(method: method, path: path, jsonBody: request.httpBody)
+        return try await perform(
+            session: session, request: request, maxBytes: maxBytes, resourceTimeout: resourceTimeout,
+            retryableSafeRead: RemoteRequestClassification.canReplayBufferedRead(method: method, path: path, jsonBody: request.httpBody),
+            schedule: (RemoteRequestClassification.originKey(for: endpoint), priority)
+        )
+    }
+
     static func configureTimeouts(
         _ configuration: URLSessionConfiguration,
         request: URLRequest,
@@ -69,32 +82,61 @@ enum StreamingHTTPBody {
         maxBytes: Int,
         resourceTimeout: TimeInterval? = nil,
         usesPairingPins: Bool = true,
-        retryableSafeRead: Bool = false
+        retryableSafeRead: Bool = false,
+        schedule: (origin: String, priority: RemoteRequestPriority)? = nil
     ) async throws -> (Data, URLResponse) {
-        let isSafeGet = retryableSafeRead && request.httpMethod?.uppercased() == "GET"
-        var attempt = 0
+        var canRetry = retryableSafeRead
+        var attemptRequest = request
+        var attemptResourceTimeout = resourceTimeout
+        let deadline = ProcessInfo.processInfo.systemUptime + (resourceTimeout ?? request.timeoutInterval)
         while true {
             do {
-                return try await performOnce(
+                let result = try await performOnce(
                     session: session,
-                    request: request,
+                    request: attemptRequest,
                     maxBytes: maxBytes,
-                    resourceTimeout: resourceTimeout,
-                    usesPairingPins: usesPairingPins
+                    resourceTimeout: attemptResourceTimeout,
+                    usesPairingPins: usesPairingPins,
+                    schedule: schedule
                 )
-            } catch let failure as StreamingAttemptFailure {
-                if isSafeGet,
-                   attempt == 0,
-                   !failure.receivedResponseHeaders,
-                   !Task.isCancelled,
-                   isStaleKeepAliveDrop(failure.underlying, url: request.url)
-                {
-                    attempt += 1
-                    continue
-                }
-                throw failure.underlying
+                guard canRetry,
+                      let http = result.1 as? HTTPURLResponse,
+                      let delay = readRetryDelayMs(http, data: result.0, schedule: schedule),
+                      ProcessInfo.processInfo.systemUptime + Double(delay) / 1000 < deadline
+                else { return result }
+                try await Task.sleep(for: .milliseconds(delay))
+            } catch {
+                guard canRetry, !Task.isCancelled, isStaleKeepAliveDrop(error, url: request.url) else { throw error }
             }
+            try Task.checkCancellation()
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw URLError(.timedOut) }
+            attemptRequest.timeoutInterval = min(request.timeoutInterval, remaining)
+            attemptResourceTimeout = remaining
+            canRetry = false
         }
+    }
+
+    private static func readRetryDelayMs(
+        _ http: HTTPURLResponse,
+        data: Data,
+        schedule: (origin: String, priority: RemoteRequestPriority)?
+    ) -> Int? {
+        guard (502...504).contains(http.statusCode) || http.statusCode == 429 else { return nil }
+        let hint = RemoteRequestClassification.parseRetryAfterMs(http.value(forHTTPHeaderField: "Retry-After"))
+        let code = (try? JSONDecoding.decode(RemoteHttpErrorPayload.self, from: data))?.error.code ?? "request_failed"
+        let admission = schedule != nil && RemoteRequestClassification.isRetryableAdmissionError(
+            RemoteClientError(message: "", status: http.statusCode, code: code)
+        )
+        guard admission || (code == "request_failed" && (http.statusCode != 429 || hint != nil)) || (http.statusCode == 503 &&
+            ["persistence_read_refused", "persistence_busy", "persistence_degraded", "persistence_unavailable"].contains(code))
+        else { return nil }
+        let delay = RemoteRequestClassification.computeOverloadRetryDelayMs(attempt: 0, retryAfterMs: hint)
+        if admission, let schedule {
+            RemoteRequestScheduler.shared.noteOverload(origin: schedule.origin, pauseMs: delay)
+        }
+        guard (hint ?? 0) <= RemoteRequestClassification.maxOverloadDelayMs else { return nil }
+        return delay
     }
 
     private static func isStaleKeepAliveDrop(_ error: Error, url: URL?) -> Bool {
@@ -110,8 +152,16 @@ enum StreamingHTTPBody {
         request: URLRequest,
         maxBytes: Int,
         resourceTimeout: TimeInterval?,
-        usesPairingPins: Bool
+        usesPairingPins: Bool,
+        schedule: (origin: String, priority: RemoteRequestPriority)?
     ) async throws -> (Data, URLResponse) {
+        let lease: RemoteRequestLease?
+        if let schedule {
+            lease = try await RemoteRequestScheduler.shared.acquire(origin: schedule.origin, priority: schedule.priority)
+        } else {
+            lease = nil
+        }
+        defer { lease?.release() }
         let leased = StreamingSessionPool.shared.multiplexer(
             for: session,
             request: request,
@@ -134,11 +184,6 @@ enum StreamingHTTPBody {
             handle.cancel()
         }
     }
-}
-
-private struct StreamingAttemptFailure: Error {
-    let underlying: Error
-    let receivedResponseHeaders: Bool
 }
 
 private final class StreamingTaskHandle: @unchecked Sendable {
@@ -256,7 +301,6 @@ private final class StreamingSessionMultiplexer: NSObject, URLSessionDataDelegat
         let invalidateOnComplete: Bool
         var data = Data()
         var response: URLResponse?
-        var receivedResponseHeaders = false
         var continuation: CheckedContinuation<(Data, URLResponse), Error>?
         weak var task: URLSessionDataTask?
         var finished = false
@@ -377,7 +421,6 @@ private final class StreamingSessionMultiplexer: NSObject, URLSessionDataDelegat
             return
         }
         state.response = response
-        state.receivedResponseHeaders = true
         if let http = response as? HTTPURLResponse,
            let lengthHeader = http.value(forHTTPHeaderField: "Content-Length"),
            let declared = Int(lengthHeader),
@@ -387,13 +430,10 @@ private final class StreamingSessionMultiplexer: NSObject, URLSessionDataDelegat
             lock.unlock()
             completionHandler(.cancel)
             cont?.resume(
-                throwing: StreamingAttemptFailure(
-                    underlying: RemoteClientError(
-                        message: "Remote response body too large.",
-                        status: http.statusCode,
-                        code: "response_too_large"
-                    ),
-                    receivedResponseHeaders: true
+                throwing: RemoteClientError(
+                    message: "Remote response body too large.",
+                    status: http.statusCode,
+                    code: "response_too_large"
                 )
             )
             return
@@ -420,12 +460,7 @@ private final class StreamingSessionMultiplexer: NSObject, URLSessionDataDelegat
             let cont = finishLocked(id: dataTask.taskIdentifier, state: state)
             lock.unlock()
             task?.cancel()
-            cont?.resume(
-                throwing: StreamingAttemptFailure(
-                    underlying: error,
-                    receivedResponseHeaders: state.receivedResponseHeaders
-                )
-            )
+            cont?.resume(throwing: error)
         }
     }
 
@@ -435,7 +470,6 @@ private final class StreamingSessionMultiplexer: NSObject, URLSessionDataDelegat
             lock.unlock()
             return
         }
-        let receivedHeaders = state.receivedResponseHeaders
         let shouldInvalidate = state.invalidateOnComplete
         let data = state.data
         let response = state.response
@@ -452,22 +486,12 @@ private final class StreamingSessionMultiplexer: NSObject, URLSessionDataDelegat
             } else {
                 mapped = error
             }
-            cont?.resume(
-                throwing: StreamingAttemptFailure(
-                    underlying: mapped,
-                    receivedResponseHeaders: receivedHeaders
-                )
-            )
+            cont?.resume(throwing: mapped)
             return
         }
         if shouldInvalidate { session.finishTasksAndInvalidate() }
         guard let response else {
-            cont?.resume(
-                throwing: StreamingAttemptFailure(
-                    underlying: RemoteClientError.invalidResponse("Missing HTTP response."),
-                    receivedResponseHeaders: receivedHeaders
-                )
-            )
+            cont?.resume(throwing: RemoteClientError.invalidResponse("Missing HTTP response."))
             return
         }
         cont?.resume(returning: (data, response))

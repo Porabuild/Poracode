@@ -8,7 +8,9 @@ import type {
 } from "@/shared/contracts";
 import type { SharedSettings } from "@/shared/settings";
 import {
+  agentStatusForPresentation,
   capabilitiesForPresentation,
+  runtimeVariantForSession,
   resolveComposerPresentationMode,
 } from "@/shared/agentSelection";
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
@@ -33,7 +35,11 @@ export async function resolveHostThreadLaunchDefaults(
     SharedSettings,
     "enabledMcpServers" | "disabledBuiltInMcpServers" | "lastPresentationModeByAgent"
   >,
-  options: { presentationMode?: ThreadPresentationMode; unattended?: boolean } = {},
+  options: {
+    presentationMode?: ThreadPresentationMode;
+    unattended?: boolean;
+    runtimeVariant?: string;
+  } = {},
 ): Promise<{ presentationMode: ThreadPresentationMode; config: Partial<ThreadConfig> }> {
   let agent;
   try {
@@ -49,9 +55,21 @@ export async function resolveHostThreadLaunchDefaults(
     (options.unattended === false
       ? resolveComposerPresentationMode(agent, settings?.lastPresentationModeByAgent ?? {})
       : "gui");
+  if (
+    options.runtimeVariant &&
+    (!agent ||
+      !runtimeVariantForSession(agent, presentationMode, undefined, options.runtimeVariant)
+        ?.installed)
+  ) {
+    throw new Error(
+      `Runtime ${options.runtimeVariant} is unavailable for ${agentKind} in ${presentationMode}.`,
+    );
+  }
   if (!agent) return { presentationMode, config: {} };
-  const capabilities =
-    options.presentationMode || options.unattended === false
+  const capabilities = options.runtimeVariant
+    ? agentStatusForPresentation(agent, presentationMode, undefined, options.runtimeVariant)
+        .capabilities
+    : options.presentationMode || options.unattended === false
       ? capabilitiesForPresentation(agent.capabilities, presentationMode)
       : agent.capabilities;
   return {

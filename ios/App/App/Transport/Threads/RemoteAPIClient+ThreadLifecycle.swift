@@ -1,6 +1,10 @@
 import Foundation
 
 extension RemoteAPIClient: ThreadLifecycleRawHTTPExecuting {
+  func supportsThreadRuntimeSelection() async throws -> Bool {
+    try await environment().capabilities?.threadRuntimeSelection?.versions.contains(1) == true
+  }
+
   func executeThreadLifecycleRequest(_ request: ThreadLifecycleHTTPRequest) async throws -> Data {
     do {
       return try await requestData(

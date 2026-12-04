@@ -40,7 +40,10 @@ class RichChatBackgroundTasksControllerTest {
             session,
             selection,
             lifecycle,
-            actions::invoke,
+            { actionId, payload, exclusive ->
+                if (exclusive) actions.invoke(actionId, payload, true)
+                else actions.readBackgroundTaskOutput(actionId, payload)
+            },
         )
     }
 
@@ -86,6 +89,8 @@ class RichChatBackgroundTasksControllerTest {
         val result = fixture.controller.readOutput(task())
 
         assertTrue(result is RichChatOperationResult.Success)
+        assertTrue(fixture.gateway.calls.contains("session-action-read:background-task.output.v1"))
+        assertFalse(fixture.gateway.calls.any { it.startsWith("session-action-invoke:") })
         val ready = (result as RichChatOperationResult.Success).value as RichChatBackgroundTaskOutput.Ready
         assertEquals("tail", ready.output)
         assertEquals(42.0, ready.totalBytes, 0.0)
@@ -226,6 +231,35 @@ class RichChatBackgroundTasksControllerTest {
     }
 
     @Test
+    fun cancelingTheClosedSheetReadUnblocksTheReopenedSheet() = runTest {
+        val fixture = Fixture()
+        val oldReply = CompletableDeferred<JsonObject>()
+        var calls = 0
+        fixture.gateway.sessionActionInvokeHandler = { _, _ ->
+            if (++calls == 1) oldReply.await() else outputJson("fresh tail")
+        }
+        fixture.advertise()
+
+        val closingRead = async { fixture.controller.readOutput(task()) }
+        testScheduler.advanceUntilIdle()
+        val reopenedRead = async { fixture.controller.readOutput(task()) }
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, calls)
+
+        closingRead.cancel()
+        testScheduler.advanceUntilIdle()
+
+        assertFalse("the old host reply remains held", oldReply.isCompleted)
+        assertTrue("the reopened reader must finish before the old reply", reopenedRead.isCompleted)
+        assertTrue(reopenedRead.await() is RichChatOperationResult.Success)
+        assertEquals(2, calls)
+        assertEquals(
+            RichChatBackgroundTaskOutput.Ready("fresh tail", 42.0, false),
+            fixture.controller.output.value.output,
+        )
+    }
+
+    @Test
     fun staleSelectionResponseNeverPublishes() = runTest {
         val fixture = Fixture()
         val gate = CompletableDeferred<JsonObject>()
@@ -281,6 +315,9 @@ class RichChatBackgroundTasksControllerTest {
         testScheduler.advanceUntilIdle()
         assertTrue(fixture.controller.stop.value.pending)
         assertTrue(read.isActive)
+        assertTrue(fixture.gateway.calls.contains("session-action-read:background-task.output.v1"))
+        assertTrue(fixture.gateway.calls.contains("session-action-invoke:background-task.stop.v1"))
+        assertFalse(fixture.gateway.calls.contains("session-action-read:background-task.stop.v1"))
 
         stopGate.complete(buildJsonObject { })
         testScheduler.advanceUntilIdle()
@@ -507,6 +544,8 @@ class RichChatBackgroundTasksControllerTest {
             RichChatOperationFailure.InvalidRequest,
             (fixture.controller.stop(bare) as RichChatOperationResult.Failed).failure,
         )
-        assertTrue(fixture.gateway.calls.none { it.startsWith("session-action-invoke") })
+        assertTrue(fixture.gateway.calls.none {
+            it.startsWith("session-action-invoke") || it.startsWith("session-action-read")
+        })
     }
 }

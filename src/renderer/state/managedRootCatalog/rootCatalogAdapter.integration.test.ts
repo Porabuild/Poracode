@@ -33,8 +33,10 @@ import {
 import { PreloadIpcTransport } from "@/renderer/hostTransport/preloadIpcTransport";
 import {
   installManagedRootCatalogRuntime,
+  MANAGED_ROOT_CATALOG_KEY,
   __resetManagedRootCatalogRuntimeForTest,
 } from "./rootCatalogAdapter";
+import { noteBoundedCatalogMembershipEvent } from "@/renderer/state/remoteServers/catalog/boundedCatalogController";
 import { getManagedRootCatalogStatus } from "./rootCatalogStore";
 
 vi.mock("@heroui/react", () => import("./catalogToast.testFixtures"));
@@ -350,10 +352,14 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     expect(rootThreads().some((thread) => thread.id === pinnedId)).toBe(true);
 
     // The catalog only requests membership for rows omitted by a completed
-    // inventory pass. Hold the real HTTP answer for the deleted row so we can
-    // observe the renderer before it learns what the host confirmed.
+    // inventory pass. Remove the host row behind the renderer (no deleted-thread
+    // event), then ask the controller to reconcile membership: hold the real
+    // HTTP answer for the deleted row so we can observe the renderer before it
+    // learns what the host confirmed.
     const doomedId = threadId(THREAD_COUNT - 1);
     expect(rootThreads().some((thread) => thread.id === doomedId)).toBe(true);
+    getSqlite().prepare("DELETE FROM threads WHERE id = ?").run(doomedId);
+    noteBoundedCatalogMembershipEvent(MANAGED_ROOT_CATALOG_KEY, "remote-threads-changed");
     const readMembership = client.boundedCatalogMembership.bind(client);
     const releaseMembership = Promise.withResolvers<void>();
     let doomedMembership: Awaited<ReturnType<typeof readMembership>> | undefined;
@@ -368,7 +374,6 @@ describe("managed root catalog over real HTTP + SQLite", () => {
         return answer;
       });
     try {
-      await client.sendThreadCommand({ kind: "delete", threadId: doomedId });
       await vi.waitFor(() => expect(doomedMembership).toBeDefined(), { timeout: 30_000 });
       expect(doomedMembership?.existingThreadIds).not.toContain(doomedId);
       expect(
@@ -533,19 +538,9 @@ describe("managed root catalog over real HTTP + SQLite", () => {
     expect(result.page).toEqual(result.successorPageOne);
   }, 60_000);
 
-  it("currently paints a retired inventory row after activation restarts", async () => {
+  it("ignores a retired inventory response after activation restarts", async () => {
     const result = await observeRestart("inventory");
-    expect(result.retiredThreadPainted).toBe(true);
-    expect(result.page).toContainEqual(result.retiredThread);
+    expect(result.retiredThreadPainted).toBe(false);
+    expect(result.page).toEqual(result.successorPageOne);
   }, 60_000);
-
-  it.runIf(process.env.PORACODE_TEST_RETIRED_INVENTORY === "1")(
-    "ignores a retired inventory response after activation restarts (known bug)",
-    async () => {
-      const result = await observeRestart("inventory");
-      expect(result.retiredThreadPainted).toBe(false);
-      expect(result.page).toEqual(result.successorPageOne);
-    },
-    60_000,
-  );
 });

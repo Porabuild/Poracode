@@ -6,6 +6,7 @@ import {
   runtimeHistoryBoundary,
   runtimeHistorySourceStart,
 } from "./runtimeHistoryBoundary";
+import { forgetThreadHistoryIndex } from "./threadHistoryIndexStore";
 
 /**
  * A snapshot's leading goal can be separately pinned by the host. Only its
@@ -138,6 +139,7 @@ export function mergeMissedOlderSnapshotItems(
   // Prepending more ordinary history invalidates the old before-position;
   // recover its exact source boundary on the next explicit read.
   boundary.generation = {};
+  forgetThreadHistoryIndex(threadId);
   boundary.needsRebase = true;
   boundary.scan = null;
   boundary.sparseControlIds = new Set(sparse);

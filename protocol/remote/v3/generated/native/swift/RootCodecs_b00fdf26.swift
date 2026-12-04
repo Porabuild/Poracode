@@ -21,23 +21,23 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EPrU2DWatchU2DReadU2EResponse: RemoteRootCodec<RouteprU2DWatchU2DReadResponse_92ee84dada> = .init(id: "route.pr-watch-read.response", schema: RemoteSchemas.schema_92ee84dadabef210)
+  static let routeU2EPrU2DWatchU2DReadU2EResponse: RemoteRootCodec<RouteprU2DWatchU2DReadResponse_25a2337c10> = .init(id: "route.pr-watch-read.response", schema: RemoteSchemas.schema_25a2337c1028e814)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EPrU2DWatchU2DScopedU2DUpsertU2ERequest: RemoteRootCodec<RouteprU2DWatchU2DScopedU2DUpsertRequest_dcb895209e> = .init(id: "route.pr-watch-scoped-upsert.request", schema: RemoteSchemas.schema_dcb895209e6467d1)
+  static let routeU2EPrU2DWatchU2DScopedU2DUpsertU2ERequest: RemoteRootCodec<RouteprU2DWatchU2DScopedU2DUpsertRequest_0a671e5175> = .init(id: "route.pr-watch-scoped-upsert.request", schema: RemoteSchemas.schema_0a671e51750de355)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EPrU2DWatchU2DScopedU2DUpsertU2EResponse: RemoteRootCodec<RouteprU2DWatchU2DScopedU2DUpsertResponse_03b0a880c7> = .init(id: "route.pr-watch-scoped-upsert.response", schema: RemoteSchemas.schema_03b0a880c77f4089)
+  static let routeU2EPrU2DWatchU2DScopedU2DUpsertU2EResponse: RemoteRootCodec<RouteprU2DWatchU2DScopedU2DUpsertResponse_47664bd7bc> = .init(id: "route.pr-watch-scoped-upsert.response", schema: RemoteSchemas.schema_47664bd7bc060eb7)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EPrU2DWatchU2DUpsertU2ERequest: RemoteRootCodec<RouteprU2DWatchU2DUpsertRequest_39a57fc9a7> = .init(id: "route.pr-watch-upsert.request", schema: RemoteSchemas.schema_39a57fc9a7427f91)
+  static let routeU2EPrU2DWatchU2DUpsertU2ERequest: RemoteRootCodec<RouteprU2DWatchU2DUpsertRequest_28b6baf71f> = .init(id: "route.pr-watch-upsert.request", schema: RemoteSchemas.schema_28b6baf71f325cd2)
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EPrU2DWatchU2DUpsertU2EResponse: RemoteRootCodec<RouteprU2DWatchU2DScopedU2DUpsertResponse_03b0a880c7> = .init(id: "route.pr-watch-upsert.response", schema: RemoteSchemas.schema_03b0a880c77f4089)
+  static let routeU2EPrU2DWatchU2DUpsertU2EResponse: RemoteRootCodec<RouteprU2DWatchU2DScopedU2DUpsertResponse_47664bd7bc> = .init(id: "route.pr-watch-upsert.response", schema: RemoteSchemas.schema_47664bd7bc060eb7)
 }
 
 public extension RemoteRootCodecs {
@@ -73,5 +73,5 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EProjectU2DCommandU2ERequest: RemoteRootCodec<RouteprojectU2DCommandRequest_3e58e9f152> = .init(id: "route.project-command.request", schema: RemoteSchemas.schema_3e58e9f152d76240)
+  static let routeU2EProjectU2DCommandU2ERequest: RemoteRootCodec<RouteprojectU2DCommandRequest_c4f666b2ef> = .init(id: "route.project-command.request", schema: RemoteSchemas.schema_c4f666b2efe6da2a)
 }

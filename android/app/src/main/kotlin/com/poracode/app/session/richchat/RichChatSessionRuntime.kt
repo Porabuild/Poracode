@@ -54,7 +54,10 @@ class RichChatSessionRuntime(
         session,
         chat.selection,
         lifecycle,
-        sessionActions::invoke,
+        { actionId, payload, exclusive ->
+            if (exclusive) sessionActions.invoke(actionId, payload, true)
+            else sessionActions.readBackgroundTaskOutput(actionId, payload)
+        },
     )
     /** One selected delegated parent watch, shared by phone dock and inspector. */
     val delegatedWatch = RichChatDelegatedWatchController(

@@ -1,45 +1,63 @@
+import { createHash } from "node:crypto";
 import { collectCursorFromApiKey, type HostPort, type UsageSnapshot } from "@poracode/agents-usage";
 import { cursorProfileKind } from "@/shared/contracts";
 import type { SharedSettings } from "@/shared/settings";
-import type { UsageProfileSource } from "../../runtime/usageProfileTypes";
+import type { UsageProfileCollector, UsageProfileSource } from "../../runtime/usageProfileTypes";
+import { readCursorSdkEnvironmentKey } from "./sdkLoaderSupport";
 
-export function createCursorUsageProfileSource(settings: SharedSettings): UsageProfileSource {
-  const profiles = readCursorUsageProfiles(settings);
-  const baseProfile = readCursorSdkUsageProfile(settings);
+export function createCursorUsageProfileSource(
+  settings: SharedSettings,
+  host: HostPort,
+): UsageProfileSource {
+  const savedKey = settings.agentSettings.grok?.sdkApiKey;
+  const baseKey =
+    (typeof savedKey === "string" && savedKey.trim()) || readCursorSdkEnvironmentKey(host.env);
   return {
-    collectors: [...profiles.values(), ...(baseProfile ? [baseProfile] : [])].map((profile) => ({
-      providerId: profile.providerId,
-      collect: (host) => collectCursorProfile(profile, host),
-    })),
+    collectors: [
+      sdkUsageCollector("cursor", baseKey),
+      ...[...readCursorUsageProfiles(settings).values()].map(({ providerId, apiKey }) =>
+        sdkUsageCollector(providerId, apiKey),
+      ),
+    ],
   };
 }
 
-/**
- * Cursor profiles cannot isolate `cursor-agent login`, so each profile's usage
- * is the User API key's own billing period — the same exchange cursor-agent
- * performs when `CURSOR_API_KEY` is set.
- */
+function sdkUsageCollector(providerId: string, apiKey: string | undefined): UsageProfileCollector {
+  // v1 binds SDK quota to the exact key. Legacy CLI and unbound profile rows
+  // have no such identity and must not survive an upgrade or credential change.
+  const identity = createHash("sha256")
+    .update(JSON.stringify(["cursor-sdk-usage-v1", apiKey ?? null]))
+    .digest("hex");
+  return {
+    providerId,
+    cacheIdentity: async () => identity,
+    collect: (host) =>
+      apiKey
+        ? collectCursorProfile({ providerId, apiKey }, host)
+        : Promise.resolve({
+            providerId,
+            status: "auth-missing",
+            windows: [],
+            fetchedAt: host.now(),
+          }),
+  };
+}
 
 export interface CursorUsageProfile {
   providerId: string;
   apiKey: string;
 }
 
-/** The main Cursor tile uses the saved SDK key when one is configured. */
-export function readCursorSdkUsageProfile(
-  settings: SharedSettings,
-): CursorUsageProfile | undefined {
-  const apiKey = settings.agentSettings.cursor?.sdkApiKey;
-  if (typeof apiKey !== "string" || !apiKey.trim()) return undefined;
-  return { providerId: "cursor", apiKey: apiKey.trim() };
-}
-
 /** Enabled Cursor profile instances as usage providers, keyed by provider id. */
 export function readCursorUsageProfiles(settings: SharedSettings): Map<string, CursorUsageProfile> {
   const profiles = new Map<string, CursorUsageProfile>();
   for (const instance of Object.values(settings.agentInstances)) {
-    if (instance.enabled === false || instance.driver !== "cursor") continue;
-    const apiKey = instance.environment?.CURSOR_API_KEY?.value.trim();
+    if (instance.enabled === false || (instance.driver !== "cursor" && instance.driver !== "grok"))
+      continue;
+    const apiKey = readCursorSdkEnvironmentKey({
+      GROK_BUILD_API_KEY: instance.environment?.GROK_BUILD_API_KEY?.value,
+      CURSOR_API_KEY: instance.environment?.CURSOR_API_KEY?.value,
+    });
     if (!apiKey) continue;
     profiles.set(cursorProfileKind(instance.id), {
       providerId: cursorProfileKind(instance.id),

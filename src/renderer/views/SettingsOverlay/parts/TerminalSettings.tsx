@@ -2,11 +2,14 @@ import { startTransition, useEffect, useState } from "react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type { TerminalPosition } from "@/shared/contracts";
 import {
+  availableWindowsShellListSchema,
   WINDOWS_SHELL_AUTO,
   type AvailableWindowsShell,
   type CliPickerTarget,
 } from "@/shared/settings";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { isRemoteSession, isWindows, readBridge } from "@/renderer/bridge";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import {
   Card,
@@ -19,7 +22,8 @@ import {
   ToggleSwitch,
 } from "@/renderer/components/common";
 import { TerminalFontSetting } from "./TerminalFontSetting";
-import { SettingRow, SettingsPage } from "./SettingsForm";
+import { SettingRow, SettingsPage, SettingsScopeSection } from "./SettingsForm";
+import { useScopedHostSettings, type SettingsHostTarget } from "./useScopedHostSettings";
 import {
   cliPickerTargetOptions,
   fontSizeOptions,
@@ -28,8 +32,16 @@ import {
   useLocalizedOptions,
 } from "./settingsOptions";
 
-export function TerminalSettings() {
+export interface TerminalSettingsProps extends SettingsHostTarget {
+  /** Human-readable name of the target host shown on the Host section badge. */
+  hostLabel?: string;
+  /** Platform of the selected host, used to decide whether Windows shells apply. */
+  hostPlatform?: "win32" | "darwin" | "linux";
+}
+
+export function TerminalSettings(props: TerminalSettingsProps = {}) {
   const { t } = useLingui();
+  const compactLayout = useCompactLayout();
   const terminalPosition = useSharedSettings((state) => state.terminalPosition);
   const setTerminalPosition = useSharedSettings((state) => state.setTerminalPosition);
   const windowsShellPath = useSharedSettings((state) => state.windowsShellPath);
@@ -58,26 +70,56 @@ export function TerminalSettings() {
   const terminalPositionOpts = useLocalizedOptions(terminalPositionOptions);
   const cliPickerTargetOpts = useLocalizedOptions(cliPickerTargetOptions);
   const remote = isRemoteSession();
-  const windows = !remote && isWindows();
-  const [availableWindowsShells, setAvailableWindowsShells] = useState<
-    AvailableWindowsShell[] | null
-  >(null);
+  const host = useScopedHostSettings(props);
+  const connectionKey = props.connectionKey;
+  const isWindowsHost = host.remote ? props.hostPlatform === "win32" : !remote && isWindows();
+
+  const activeShellPath = host.remote ? host.settings?.windowsShellPath : windowsShellPath;
+  const activeInternalShellPath = host.remote
+    ? host.settings?.windowsInternalShellPath
+    : windowsInternalShellPath;
+  const activeShellArguments = host.remote
+    ? host.settings?.windowsShellArguments
+    : windowsShellArguments;
+  const hasWindowsShellSettings =
+    activeShellPath !== undefined &&
+    activeInternalShellPath !== undefined &&
+    activeShellArguments !== undefined;
+
+  const [shellsState, setShellsState] = useState<{
+    scope: string;
+    shells: AvailableWindowsShell[];
+  } | null>(null);
+  const shellScope = host.remote ? (connectionKey ?? "unavailable") : "local";
 
   useEffect(() => {
-    if (!windows) return;
+    if (!isWindowsHost || (host.remote && !hasWindowsShellSettings)) return;
     let cancelled = false;
-    void readBridge()
-      .getAvailableWindowsShells()
+    const loadShells =
+      host.remote && connectionKey
+        ? useRemoteServersStore
+            .getState()
+            .withClient(connectionKey, (client) =>
+              client.callRemoteProcedure("getAvailableWindowsShells", {}),
+            )
+            .then((raw) => availableWindowsShellListSchema.parse(raw))
+        : host.remote
+          ? Promise.resolve<AvailableWindowsShell[]>([])
+          : readBridge().getAvailableWindowsShells();
+    void loadShells
       .then((shells) => {
-        if (!cancelled) setAvailableWindowsShells(shells);
+        if (!cancelled) setShellsState({ scope: shellScope, shells });
       })
       .catch(() => {
-        if (!cancelled) setAvailableWindowsShells([]);
+        if (!cancelled) setShellsState({ scope: shellScope, shells: [] });
       });
     return () => {
       cancelled = true;
     };
-  }, [windows]);
+  }, [isWindowsHost, host.remote, hasWindowsShellSettings, connectionKey, shellScope]);
+
+  const shellsReady = shellsState?.scope === shellScope;
+  const detectedWindowsShells = shellsReady ? shellsState.shells : [];
 
   const shellOptionLabel = (shell: AvailableWindowsShell, recommended: boolean) => {
     switch (shell.kind) {
@@ -91,8 +133,6 @@ export function TerminalSettings() {
         return t`Command Prompt`;
     }
   };
-  const detectedWindowsShells = availableWindowsShells ?? [];
-  const shellsReady = availableWindowsShells !== null;
   const buildShellControl = (configuredPath: string, shells: AvailableWindowsShell[]) => {
     const selectedShell = shells.find(
       (shell) => shell.path.toLowerCase() === configuredPath.toLowerCase(),
@@ -116,15 +156,18 @@ export function TerminalSettings() {
         null,
     };
   };
-  const terminalShellControl = buildShellControl(windowsShellPath, detectedWindowsShells);
+  const terminalShellControl = buildShellControl(
+    activeShellPath ?? WINDOWS_SHELL_AUTO,
+    detectedWindowsShells,
+  );
   const internalShellControl = buildShellControl(
-    windowsInternalShellPath,
+    activeInternalShellPath ?? WINDOWS_SHELL_AUTO,
     detectedWindowsShells.filter((shell) => shell.kind !== "cmd"),
   );
 
-  return (
-    <SettingsPage title={t`Terminal`}>
-      {!remote && (
+  const clientControls = (
+    <>
+      {!compactLayout && (
         <SettingRow
           anchorId="terminal.terminalPosition"
           title={t`Terminal position`}
@@ -144,77 +187,7 @@ export function TerminalSettings() {
         </SettingRow>
       )}
 
-      {windows && (
-        <Card
-          variant="transparent"
-          className="items-stretch gap-4 rounded-none border-y border-[var(--hairline)] px-0 py-4"
-        >
-          <CardHeader className="gap-1 px-0">
-            <CardTitle className="text-[11px] font-semibold uppercase tracking-wide text-muted">
-              {t`Windows shells`}
-            </CardTitle>
-            <CardDescription className="text-xs">
-              <Trans>Choose shells for the Terminal panel and Poracode's internal commands.</Trans>
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 p-0">
-            <SettingRow
-              anchorId="terminal.windowsShell"
-              title={t`Terminal panel shell`}
-              description={<Trans>Used for new interactive Terminal-panel sessions.</Trans>}
-            >
-              <Select
-                aria-label={t`Terminal panel shell`}
-                className="w-[320px] shrink-0"
-                isDisabled={!shellsReady || terminalShellControl.options.length === 0}
-                options={terminalShellControl.options}
-                value={terminalShellControl.value}
-                onChange={setWindowsShellPath}
-              />
-            </SettingRow>
-
-            <SettingRow
-              anchorId="terminal.windowsInternalShell"
-              title={t`Internal commands and agents`}
-              description={
-                <Trans>
-                  Used for agents, authentication, installs, and Poracode's internal commands.
-                </Trans>
-              }
-            >
-              <Select
-                aria-label={t`Internal commands and agents`}
-                className="w-[320px] shrink-0"
-                isDisabled={!shellsReady || internalShellControl.options.length === 0}
-                options={internalShellControl.options}
-                value={internalShellControl.value}
-                onChange={setWindowsInternalShellPath}
-              />
-            </SettingRow>
-
-            <SettingRow
-              anchorId="terminal.windowsShellArguments"
-              title={t`Terminal shell arguments`}
-              description={
-                <Trans>
-                  Additional arguments passed to each new Terminal-panel shell. Quote values
-                  containing spaces.
-                </Trans>
-              }
-            >
-              <Input
-                aria-label={t`Terminal shell arguments`}
-                className="w-[320px] shrink-0 font-mono text-xs"
-                placeholder={t`e.g. -NoProfile`}
-                value={windowsShellArguments}
-                onChange={(event) => setWindowsShellArguments(event.currentTarget.value)}
-              />
-            </SettingRow>
-          </CardContent>
-        </Card>
-      )}
-
-      {!remote && (
+      {!compactLayout && (
         <SettingRow
           anchorId="terminal.autoShowTerminalPanel"
           title={t`Auto-show terminal panel`}
@@ -236,53 +209,49 @@ export function TerminalSettings() {
         </SettingRow>
       )}
 
-      {!remote && (
-        <SettingRow
-          anchorId="terminal.collapseTerminalComposer"
-          title={t`Collapse terminal composer`}
-          description={
-            <Trans>
-              Start the composer collapsed in terminal-native threads. A collapsed composer routes
-              browser element picks straight to the terminal.
-            </Trans>
-          }
-        >
-          <ToggleSwitch
-            aria-label={t`Collapse terminal composer`}
-            isSelected={collapseTerminalComposer}
-            onChange={(selected) => {
-              startTransition(() => {
-                setCollapseTerminalComposer(selected);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
+      <SettingRow
+        anchorId="terminal.collapseTerminalComposer"
+        title={t`Collapse terminal composer`}
+        description={
+          <Trans>
+            Start the composer collapsed in terminal-native threads. A collapsed composer routes
+            browser element picks straight to the terminal.
+          </Trans>
+        }
+      >
+        <ToggleSwitch
+          aria-label={t`Collapse terminal composer`}
+          isSelected={collapseTerminalComposer}
+          onChange={(selected) => {
+            startTransition(() => {
+              setCollapseTerminalComposer(selected);
+            });
+          }}
+        />
+      </SettingRow>
 
-      {!remote && (
-        <SettingRow
-          anchorId="terminal.cliPickerTarget"
-          title={t`Browser pick target (CLI threads)`}
-          description={
-            <Trans>
-              Where a browser element-picker selection goes in terminal-native threads. A collapsed
-              composer always routes to the terminal.
-            </Trans>
-          }
-        >
-          <Select
-            aria-label={t`Browser pick target for CLI threads`}
-            className="w-[160px] shrink-0"
-            options={cliPickerTargetOpts}
-            value={cliPickerTarget}
-            onChange={(value) => {
-              startTransition(() => {
-                setCliPickerTarget(value as CliPickerTarget);
-              });
-            }}
-          />
-        </SettingRow>
-      )}
+      <SettingRow
+        anchorId="terminal.cliPickerTarget"
+        title={t`Browser pick target (CLI threads)`}
+        description={
+          <Trans>
+            Where a browser element-picker selection goes in terminal-native threads. A collapsed
+            composer always routes to the terminal.
+          </Trans>
+        }
+      >
+        <Select
+          aria-label={t`Browser pick target for CLI threads`}
+          className="w-[160px] shrink-0"
+          options={cliPickerTargetOpts}
+          value={cliPickerTarget}
+          onChange={(value) => {
+            startTransition(() => {
+              setCliPickerTarget(value as CliPickerTarget);
+            });
+          }}
+        />
+      </SettingRow>
 
       <TerminalFontSetting />
 
@@ -345,6 +314,120 @@ export function TerminalSettings() {
           }}
         />
       </SettingRow>
+    </>
+  );
+
+  return (
+    <SettingsPage title={t`Terminal`} bodyClassName={isWindowsHost ? "space-y-6" : "space-y-4"}>
+      {isWindowsHost ? (
+        <>
+          <SettingsScopeSection
+            title={t`This device`}
+            description={t`Saved on this app and unaffected when you switch hosts.`}
+          >
+            {clientControls}
+          </SettingsScopeSection>
+
+          <SettingsScopeSection
+            divided
+            title={t`Host`}
+            {...(props.hostLabel ? { badge: props.hostLabel } : {})}
+            description={t`Stored on the selected host and shared across its sessions.`}
+          >
+            {host.remote && !host.settings ? (
+              <p role="status" className="text-xs text-muted">
+                <Trans>Settings unavailable</Trans>
+              </p>
+            ) : hasWindowsShellSettings ? (
+              <Card
+                variant="transparent"
+                className="items-stretch gap-4 rounded-none border-y border-[var(--hairline)] px-0 py-4"
+              >
+                <CardHeader className="gap-1 px-0">
+                  <CardTitle className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                    {t`Windows shells`}
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    <Trans>
+                      Choose shells for the Terminal panel and Poracode's internal commands.
+                    </Trans>
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4 p-0">
+                  <SettingRow
+                    anchorId="terminal.windowsShell"
+                    title={t`Terminal panel shell`}
+                    description={<Trans>Used for new interactive Terminal-panel sessions.</Trans>}
+                  >
+                    <Select
+                      aria-label={t`Terminal panel shell`}
+                      className="w-[320px] shrink-0"
+                      isDisabled={!shellsReady || terminalShellControl.options.length === 0}
+                      options={terminalShellControl.options}
+                      value={terminalShellControl.value}
+                      onChange={(value) => {
+                        if (host.remote) host.update({ windowsShellPath: value });
+                        else setWindowsShellPath(value);
+                      }}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    anchorId="terminal.windowsInternalShell"
+                    title={t`Internal commands and agents`}
+                    description={
+                      <Trans>
+                        Used for agents, authentication, installs, and Poracode's internal commands.
+                      </Trans>
+                    }
+                  >
+                    <Select
+                      aria-label={t`Internal commands and agents`}
+                      className="w-[320px] shrink-0"
+                      isDisabled={!shellsReady || internalShellControl.options.length === 0}
+                      options={internalShellControl.options}
+                      value={internalShellControl.value}
+                      onChange={(value) => {
+                        if (host.remote) host.update({ windowsInternalShellPath: value });
+                        else setWindowsInternalShellPath(value);
+                      }}
+                    />
+                  </SettingRow>
+
+                  <SettingRow
+                    anchorId="terminal.windowsShellArguments"
+                    title={t`Terminal shell arguments`}
+                    description={
+                      <Trans>
+                        Additional arguments passed to each new Terminal-panel shell. Quote values
+                        containing spaces.
+                      </Trans>
+                    }
+                  >
+                    <Input
+                      aria-label={t`Terminal shell arguments`}
+                      className="w-[320px] shrink-0 font-mono text-xs"
+                      placeholder={t`e.g. -NoProfile`}
+                      value={activeShellArguments}
+                      onChange={(event) => {
+                        const next = event.currentTarget.value;
+                        if (host.remote) host.update({ windowsShellArguments: next });
+                        else setWindowsShellArguments(next);
+                      }}
+                    />
+                  </SettingRow>
+                </CardContent>
+              </Card>
+            ) : (
+              <p role="status" className="text-xs text-muted">
+                <Trans>Update this host to configure Windows shells remotely.</Trans>
+              </p>
+            )}
+          </SettingsScopeSection>
+        </>
+      ) : (
+        clientControls
+      )}
     </SettingsPage>
   );
 }

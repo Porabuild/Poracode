@@ -63,7 +63,11 @@ export interface SubagentRunManagerDeps {
    * serves the roster. `null` explicitly denies a provider; `undefined` falls
    * back to live adapter capabilities when no cached status exists.
    */
-  getStatusCapabilities?: (kind: AgentKind) => AgentCapability | null | undefined;
+  getDefaultRuntimeVariant?: (kind: AgentKind) => string | null | undefined;
+  getStatusCapabilities?: (
+    kind: AgentKind,
+    runtimeVariant?: string,
+  ) => AgentCapability | null | undefined;
   /**
    * Optional join deadline for the whole child teardown, including creation,
    * startup and interrupt. Production uses the shared lifecycle constant.
@@ -511,6 +515,28 @@ export class SubagentRunManager {
   }
 
   /**
+   * Refuse a live steer whose provider would need a fresh process for the
+   * currently effective settings. Contributor-mode consent is a per-process
+   * posture, so steering an opted-out child into more work would run it under
+   * the posture it launched with. The live child is left running; a genuine
+   * continuation opens a fresh writer through the ordinary path instead.
+   */
+  private assertSteerPostureCurrent(record: RunRecord, attemptIndex: number): void {
+    const handle = record.handle;
+    const attempt = record.plan.attempts[attemptIndex];
+    if (!handle?.requiresRestartForConfig || !attempt) return;
+    const resolveSettings = this.deps.host.resolveAgentSettings;
+    if (!resolveSettings) return;
+    const location = record.resolvedProjectLocation ?? record.plan.projectLocation;
+    const settings = resolveSettings(attempt.adapter, location);
+    if (handle.requiresRestartForConfig(attempt.config, settings)) {
+      throw new SubagentSpawnError(
+        "This subagent's provider settings changed; start a fresh continuation instead of steering the running child",
+      );
+    }
+  }
+
+  /**
    * Continue a completed provider session, or correct a live child. Sessions with a native
    * `steerTurn` enqueue it onto the running turn. Every other structured
    * session takes the same interrupt-and-restart path the main thread uses:
@@ -551,10 +577,11 @@ export class SubagentRunManager {
             roleRequest,
           )
         : undefined;
+    const attemptIndex = record.attemptIndex;
+    this.assertSteerPostureCurrent(record, attemptIndex);
     const steering: SteerState = { completion: "none" };
     record.steerGeneration += 1;
     record.steering = steering;
-    const attemptIndex = record.attemptIndex;
     const config = record.plan.attempts[attemptIndex]!.config;
     try {
       if (handle.steerTurn) {

@@ -22,6 +22,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Thread } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { remoteImageRef } from "@/shared/remote";
 import type { RemoteEnvironmentImageBytes } from "@/shared/remote/clientEnvironmentImages";
@@ -78,9 +79,19 @@ function seedThread(projectId = "project", remoteServerId?: string): void {
       {
         id: threadId,
         projectId,
+        title: "Managed image gallery",
         agentKind: "acp-generic",
+        config: { model: "fixture-model" },
+        status: "idle",
+        attention: "none",
+        archived: false,
+        done: false,
+        starred: false,
+        canResumeWithConfig: false,
+        createdAt: "2026-01-01T00:00:00Z",
+        updatedAt: "2026-01-01T00:00:00Z",
         ...(remoteServerId !== undefined ? { remoteServerId } : {}),
-      },
+      } satisfies Thread,
     ],
     projects: [{ id: projectId, location: { kind: "posix", path: "/fixture" } }],
     runtimeItemIdsByThread: { [threadId]: ["ref-only", "inline-first"] },

@@ -70,6 +70,34 @@ await test("collected test-only changes use the native related graph, preserving
   });
 });
 
+await test("a single changed leaf test runs exactly that file", (t) => {
+  const root = tempRoot(t);
+  write(root, "src/leaf.test.ts", "// test\n");
+  assert.deepEqual(plan(root, ["src/leaf.test.ts"]), {
+    mode: "files",
+    paths: ["src/leaf.test.ts"],
+    reason: "test files: src/leaf.test.ts",
+  });
+  assert.deepEqual(plan(root, [{ path: "src/leaf.test.ts", status: "added" }]), {
+    mode: "files",
+    paths: ["src/leaf.test.ts"],
+    reason: "test files: src/leaf.test.ts",
+  });
+});
+
+await test("a TUI test importing the changed root test keeps the related graph", (t) => {
+  const root = tempRoot(t);
+  write(root, "src/shared/leaf.test.ts", "// test\n");
+  write(root, "tui/src/consumer.test.ts", 'import "../../src/shared/leaf.test";\n');
+  assert.deepEqual(plan(root, ["src/shared/leaf.test.ts"]), {
+    mode: "related",
+    paths: ["src/shared/leaf.test.ts"],
+    reason: "related to src/shared/leaf.test.ts",
+    tuiTests: ["tui/src/consumer.test.ts"],
+    separateCommands: ["bun run tui:test"],
+  });
+});
+
 await test("a mixed source and test edit goes through one related invocation", (t) => {
   const root = tempRoot(t);
   write(root, "src/mixed.ts", "export const value = 1;\n");
@@ -345,8 +373,132 @@ await test("computed TUI imports match true directory prefixes and ignore prefix
   assert.equal(plan(disjoint, ["src/shared/dynamic.ts"]).tuiTests, undefined);
 });
 
+await test("bounded computed TUI imports follow re-export bridges and stay selective", (t) => {
+  const root = tempRoot(t);
+  write(root, "src/shared/value.ts", "export const value = 1;\n");
+  write(root, "src/shared/other.ts", "export const other = 1;\n");
+  write(root, "tui/src/bridge.ts", 'export { value } from "../../src/shared/value.ts";\n');
+  write(
+    root,
+    "tui/src/consumer.test.ts",
+    'const bridge = await import("./brid" + "ge.ts");\nexpect(bridge.value).toBe(1);\n',
+  );
+
+  const hit = plan(root, ["src/shared/value.ts"]);
+  assert.deepEqual(hit.tuiTests, []);
+  assert.ok(hit.separateCommands.includes("bun run tui:test"));
+
+  const miss = plan(root, ["src/shared/other.ts"]);
+  assert.equal(miss.tuiTests, undefined);
+  assert.equal(miss.separateCommands, undefined);
+
+  const nested = tempRoot(t);
+  write(nested, "src/shared/deep.ts", "export const deep = 1;\n");
+  write(nested, "tui/src/outer.test.ts", 'await import("./brid" + "ge.ts");\n');
+  write(
+    nested,
+    "tui/src/bridge.ts",
+    'const inner = await import("./mix" + "ed.ts");\nexport const deep = inner.deep;\n',
+  );
+  write(nested, "tui/src/mixed.ts", 'export { deep } from "../../src/shared/deep.ts";\n');
+
+  const nestedHit = plan(nested, ["src/shared/deep.ts"]);
+  assert.deepEqual(nestedHit.tuiTests, []);
+  assert.ok(nestedHit.separateCommands.includes("bun run tui:test"));
+
+  const patterned = tempRoot(t);
+  write(patterned, "src/shared/value.ts", "export const value = 1;\n");
+  write(patterned, "src/shared/other.ts", "export const other = 1;\n");
+  write(
+    patterned,
+    "tui/src/bridges/value.ts",
+    'export { value } from "../../../src/shared/value.ts";\n',
+  );
+  write(
+    patterned,
+    "tui/src/pattern.test.ts",
+    'const name = "value";\nawait import(`./bridges/${name}.ts`);\n',
+  );
+
+  const patternedHit = plan(patterned, ["src/shared/value.ts"]);
+  assert.deepEqual(patternedHit.tuiTests, []);
+  assert.ok(patternedHit.separateCommands.includes("bun run tui:test"));
+
+  const patternedMiss = plan(patterned, ["src/shared/other.ts"]);
+  assert.equal(patternedMiss.tuiTests, undefined);
+  assert.equal(patternedMiss.separateCommands, undefined);
+
+  const nestedPattern = tempRoot(t);
+  write(nestedPattern, "src/shared/deep.ts", "export const deep = 1;\n");
+  write(
+    nestedPattern,
+    "tui/src/pattern.test.ts",
+    'const name = "value";\nawait import(`./bridges/${name}.ts`);\n',
+  );
+  write(
+    nestedPattern,
+    "tui/src/bridges/value.ts",
+    'const inner = await import("./nested/" + "value.ts");\nexport const value = inner.value;\n',
+  );
+  write(
+    nestedPattern,
+    "tui/src/bridges/nested/value.ts",
+    'export { value } from "../../../../src/shared/deep.ts";\n',
+  );
+
+  const nestedPatternHit = plan(nestedPattern, ["src/shared/deep.ts"]);
+  assert.deepEqual(nestedPatternHit.tuiTests, []);
+  assert.ok(nestedPatternHit.separateCommands.includes("bun run tui:test"));
+
+  const prefixed = tempRoot(t);
+  write(prefixed, "src/shared/value.ts", "export const value = 1;\n");
+  write(
+    prefixed,
+    "tui/src/bridge/mod.ts",
+    'export { value } from "../../../src/shared/value.ts";\n',
+  );
+  write(
+    prefixed,
+    "tui/src/prefix.test.ts",
+    'const name = "ge";\nawait import("./brid" + name + "/mod.ts");\n',
+  );
+
+  const prefixedHit = plan(prefixed, ["src/shared/value.ts"]);
+  assert.deepEqual(prefixedHit.tuiTests, []);
+  assert.ok(prefixedHit.separateCommands.includes("bun run tui:test"));
+
+  const sourceBuild = tempRoot(t);
+  write(sourceBuild, "src/shared/value.ts", "export const value = 1;\n");
+  write(sourceBuild, "src/build/bridge.ts", 'export { value } from "../shared/value.ts";\n');
+  write(
+    sourceBuild,
+    "tui/src/build.test.ts",
+    'const name = "bridge";\nawait import(`../../src/build/${name}.ts`);\n',
+  );
+
+  const sourceBuildHit = plan(sourceBuild, ["src/shared/value.ts"]);
+  assert.deepEqual(sourceBuildHit.tuiTests, []);
+  assert.ok(sourceBuildHit.separateCommands.includes("bun run tui:test"));
+
+  const opaque = tempRoot(t);
+  write(opaque, "src/shared/value.ts", "export const value = 1;\n");
+  write(opaque, "src/shared/unrelated.ts", "export const unrelated = 1;\n");
+  write(opaque, "tui/src/consumer.test.ts", 'await import("./brid" + "ge.ts");\n');
+  write(opaque, "tui/src/bridge.ts", "export const load = (target: string) => import(target);\n");
+
+  const opaqueHit = plan(opaque, ["src/shared/value.ts"]);
+  assert.deepEqual(opaqueHit.tuiTests, []);
+  assert.ok(opaqueHit.separateCommands.includes("bun run tui:test"));
+
+  const opaqueUnrelated = plan(opaque, ["src/shared/unrelated.ts"]);
+  assert.deepEqual(opaqueUnrelated.tuiTests, []);
+  assert.ok(opaqueUnrelated.separateCommands.includes("bun run tui:test"));
+});
+
 await test("dynamic locale template keeps root tests selective and locale files TUI-owned", () => {
   const rootTest = planReal("src/shared/utilitySelection.test.ts");
+  assert.equal(rootTest.mode, "files");
+  assert.deepEqual(rootTest.paths, ["src/shared/utilitySelection.test.ts"]);
   assert.equal(rootTest.tuiTests, undefined);
   const locale = planReal("src/renderer/locales/en/messages.po");
   assert.deepEqual(locale.tuiTests, []);
@@ -413,8 +565,8 @@ await test("perf test suffixes follow the real Vitest include/exclude split", (t
   write(root, "src/a.perf.test.tsx", "// root unit\n");
   write(root, "src/a.chromium.test.ts", "// root unit\n");
   write(root, "src/a.perf.test.ts", "// perf config\n");
-  assert.equal(plan(root, ["src/a.perf.test.tsx"]).mode, "related");
-  assert.equal(plan(root, ["src/a.chromium.test.ts"]).mode, "related");
+  assert.equal(plan(root, ["src/a.perf.test.tsx"]).mode, "files");
+  assert.equal(plan(root, ["src/a.chromium.test.ts"]).mode, "files");
   assert.deepEqual(plan(root, ["src/a.perf.test.ts"]), {
     mode: "none",
     paths: [],
@@ -430,7 +582,7 @@ await test("website/src stays in the root unit projects; other website files rep
   write(root, "website/src/lib/model.test.ts", "// test\n");
   write(root, "website/src/lib/model.ts", "export const model = 1;\n");
   write(root, "website/public/asset.css", "/* asset */\n");
-  assert.equal(plan(root, ["website/src/lib/model.test.ts"]).mode, "related");
+  assert.equal(plan(root, ["website/src/lib/model.test.ts"]).mode, "files");
   assert.equal(plan(root, ["website/src/lib/model.ts"]).mode, "related");
   assert.deepEqual(plan(root, ["website/public/asset.css"]), {
     mode: "none",

@@ -12,9 +12,22 @@ const bridgeMock = vi.hoisted(() => ({
   isRemoteSession: vi.fn<() => boolean>(() => false),
 }));
 
+const scopedHostMock = vi.hoisted(() => ({
+  settings: null as Record<string, unknown> | null,
+  update: vi.fn<(patch: unknown) => void>(),
+}));
+
 vi.mock("@/renderer/bridge", () => ({
   isMac: bridgeMock.isMac,
   isRemoteSession: bridgeMock.isRemoteSession,
+}));
+
+vi.mock("./useScopedHostSettings", () => ({
+  useScopedHostSettings: (target: { connectionKey?: string; unavailable?: boolean }) => ({
+    remote: Boolean(target.connectionKey || target.unavailable),
+    settings: target.unavailable ? null : scopedHostMock.settings,
+    update: scopedHostMock.update,
+  }),
 }));
 
 import { ThreadSettings } from "./ThreadSettings";
@@ -23,37 +36,97 @@ describe("ThreadSettings", () => {
   beforeEach(() => {
     bridgeMock.isMac.mockReturnValue(false);
     bridgeMock.isRemoteSession.mockReturnValue(false);
+    scopedHostMock.settings = null;
+    scopedHostMock.update.mockReset();
     localStorage.clear();
     useSharedSettings.setState({ followUpBehavior: "steer" });
   });
 
-  it("shows desktop thread lifecycle controls in local sessions", () => {
-    render(<ThreadSettings />);
+  it("shows client and host thread controls split by scope in local sessions", () => {
+    render(<ThreadSettings hostLabel="Local" />);
 
-    expect(screen.getByText("Unload idle threads after")).toBeInTheDocument();
-    expect(screen.getByText("Auto-archive done threads after")).toBeInTheDocument();
+    expect(screen.getByText("This device")).toBeInTheDocument();
+    expect(screen.getByText("Host")).toBeInTheDocument();
+    expect(screen.getByText("Local")).toBeInTheDocument();
+    expect(screen.getByText("Follow-up behavior")).toBeInTheDocument();
     expect(screen.getByText("Default thread removal")).toBeInTheDocument();
     expect(screen.getByText("Confirm before deleting threads")).toBeInTheDocument();
+    expect(screen.getByText("Unload idle threads after")).toBeInTheDocument();
+    expect(screen.getByText("Auto-archive done threads after")).toBeInTheDocument();
+    expect(screen.getByText("Mark done when the pull request merges")).toBeInTheDocument();
     expect(screen.getByText("Max active agent sessions")).toBeInTheDocument();
     expect(screen.getByText("Max active terminal shells")).toBeInTheDocument();
     expect(screen.getByText("Max active generation helpers")).toBeInTheDocument();
-    expect(screen.getByText("Follow-up behavior")).toBeInTheDocument();
     expect(screen.getByText(/Ctrl\+Enter uses the opposite action/u)).toBeInTheDocument();
   });
 
-  it("hides desktop thread lifecycle controls in remote sessions", () => {
+  it("shows client and host controls on a connected remote host", () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    scopedHostMock.settings = {
+      staleThreadUnloadMinutes: 45,
+      autoArchiveDoneAfterDays: 7,
+      autoMarkDoneOnPrMerge: true,
+      hostResourceAdmission: {
+        maxActiveAgentSessions: 4,
+        maxActiveTerminalShells: 2,
+        maxActiveGenerationHelpers: 1,
+      },
+    };
+
+    render(<ThreadSettings connectionKey="mac-1" hostLabel="Mac Studio" />);
+
+    expect(screen.getByText("Follow-up behavior")).toBeInTheDocument();
+    expect(screen.getByText("Default thread removal")).toBeInTheDocument();
+    expect(screen.getByText("Confirm before deleting threads")).toBeInTheDocument();
+    expect(screen.getByText("Mac Studio")).toBeInTheDocument();
+    expect(screen.getByText("Unload idle threads after")).toBeInTheDocument();
+    expect(screen.getByText("Auto-archive done threads after")).toBeInTheDocument();
+    expect(screen.getByText("Mark done when the pull request merges")).toBeInTheDocument();
+    expect(screen.getByText("Max active agent sessions")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("switch", { name: "Mark done when the pull request merges" }));
+    expect(scopedHostMock.update).toHaveBeenCalledWith({ autoMarkDoneOnPrMerge: false });
+  });
+
+  it("hides omitted additive host settings on an older remote host while keeping client controls", () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    scopedHostMock.settings = {
+      autoArchiveDoneAfterDays: 5,
+    };
+
+    render(<ThreadSettings connectionKey="legacy-host" hostLabel="Legacy" />);
+
+    expect(screen.getByText("Follow-up behavior")).toBeInTheDocument();
+    expect(screen.getByText("Default thread removal")).toBeInTheDocument();
+    expect(screen.getByText("Confirm before deleting threads")).toBeInTheDocument();
+    expect(screen.getByText("Auto-archive done threads after")).toBeInTheDocument();
+    expect(screen.queryByText("Unload idle threads after")).not.toBeInTheDocument();
+    expect(screen.queryByText("Mark done when the pull request merges")).not.toBeInTheDocument();
+    expect(screen.queryByText("Max active agent sessions")).not.toBeInTheDocument();
+  });
+
+  it("shows Settings unavailable when a remote host omits all host thread settings", () => {
+    bridgeMock.isRemoteSession.mockReturnValue(true);
+    scopedHostMock.settings = {};
+
+    render(<ThreadSettings connectionKey="legacy-host" hostLabel="Legacy" />);
+
+    expect(screen.getByText("Follow-up behavior")).toBeInTheDocument();
+    expect(screen.getByText("Legacy")).toBeInTheDocument();
+    expect(screen.getByText("Settings unavailable")).toBeInTheDocument();
+  });
+
+  it("keeps This device interactive when the selected remote host is unavailable", () => {
     bridgeMock.isRemoteSession.mockReturnValue(true);
 
-    render(<ThreadSettings />);
+    render(<ThreadSettings unavailable hostLabel="Offline Host" />);
 
-    expect(screen.queryByText("Unload idle threads after")).not.toBeInTheDocument();
-    expect(screen.queryByText("Auto-archive done threads after")).not.toBeInTheDocument();
-    expect(screen.queryByText("Default thread removal")).not.toBeInTheDocument();
-    expect(screen.queryByText("Confirm before deleting threads")).not.toBeInTheDocument();
-    expect(screen.queryByText("Max active agent sessions")).not.toBeInTheDocument();
-    expect(screen.queryByText("Max active terminal shells")).not.toBeInTheDocument();
-    expect(screen.queryByText("Max active generation helpers")).not.toBeInTheDocument();
     expect(screen.getByText("Follow-up behavior")).toBeInTheDocument();
+    expect(screen.getByText("Default thread removal")).toBeInTheDocument();
+    expect(screen.getByText("Confirm before deleting threads")).toBeInTheDocument();
+    expect(screen.getByText("Offline Host")).toBeInTheDocument();
+    expect(screen.getByText("Settings unavailable")).toBeInTheDocument();
+    expect(screen.queryByText("Unload idle threads after")).not.toBeInTheDocument();
   });
 
   it("lets users choose the queued follow-up action", async () => {

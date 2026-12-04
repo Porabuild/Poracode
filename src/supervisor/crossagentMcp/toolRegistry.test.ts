@@ -1,3 +1,5 @@
+import { defaultCrossagentRuntime } from "./availability";
+import { prepareWorkerTurn } from "./continuationPlan";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentKind, AgentStatus } from "@/shared/contracts";
 import type { AgentAdapter } from "@/supervisor/agents/base";
@@ -10,6 +12,8 @@ import {
   TOOLS,
 } from "./toolRegistry";
 import type { SubagentToolContext } from "./toolRegistry";
+import { resolveSelectionArgs } from "./toolSpawn";
+import { prepareSubagentRun } from "./spawnPlan";
 import type { SpawnableAgent } from "./types";
 
 function makeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
@@ -37,11 +41,131 @@ function makeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
 }
 
 describe("buildSpawnableAgents", () => {
+  it("advertises one profile and keeps same-model ACP and SDK choices distinct through launch", () => {
+    const kind = "grok:work";
+    const status = makeStatus({ kind, label: "Work" });
+    const caps = {
+      ...status.capabilities,
+      models: [{ id: "shared", label: "Shared" }],
+    };
+    const installed = {
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+    } as const;
+    status.runtimeVariants = {
+      acp: { ...installed, presentationMode: "gui", capabilities: caps },
+      sdk: {
+        ...installed,
+        presentationMode: "gui",
+        capabilities: { ...caps, modelEfforts: { shared: ["high"] } },
+      },
+      cli: { ...installed, presentationMode: "terminal", capabilities: caps },
+    };
+    status.sessionRuntimeRouting = {
+      prefixes: { "sdk:": "sdk" },
+      fallbackRuntime: "acp",
+    };
+    const adapters = new Map<AgentKind, AgentAdapter>([
+      [
+        kind,
+        {
+          kind,
+          label: "Work",
+          capabilities: caps,
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
+      ],
+    ]);
+    const agents = buildSpawnableAgents(adapters, [status]);
+    expect(agents).toHaveLength(1);
+    expect(Object.keys(agents[0]!.runtimeVariants!)).toEqual(["acp", "sdk"]);
+    expect(
+      resolveSelectionArgs({ provider: "cursor:work", model: "shared", reasoning: "high" }, agents)
+        .args,
+    ).toMatchObject({
+      provider: kind,
+      model: "shared",
+      runtimeVariant: "sdk",
+      reasoning: "high",
+    });
+    expect(() =>
+      resolveSelectionArgs({ provider: kind, model: "shared", runtimeVariant: "cli" }, agents),
+    ).toThrow(/not currently available/);
+    const plan = prepareSubagentRun(
+      {
+        adapters,
+        getStatusCapabilities: (_kind, runtime) =>
+          runtime ? status.runtimeVariants?.[runtime]?.capabilities : undefined,
+      },
+      {
+        projectLocation: { kind: "windows", path: "C:/repo" },
+        config: { model: "lead" },
+      },
+      {
+        agent: kind,
+        model: "shared",
+        runtimeVariant: "sdk",
+        prompt: "Check the fixture",
+        fallbacks: [{ agent: kind, model: "shared", runtimeVariant: "acp" }],
+      },
+    );
+    expect(plan.attempts.map(({ config }) => [config.model, config.runtimeVariant])).toEqual([
+      ["shared", "sdk"],
+      ["shared", "acp"],
+    ]);
+    status.runtimeVariants.acp!.authState = "missing";
+    const mixedAuth = buildSpawnableAgents(adapters, [status]);
+    expect(mixedAuth[0]?.defaultRuntimeVariant).toBe("sdk");
+    expect(resolveSelectionArgs({ provider: kind, model: "shared" }, mixedAuth).args).toMatchObject(
+      {
+        provider: kind,
+        model: "shared",
+        runtimeVariant: "sdk",
+      },
+    );
+    expect(() =>
+      resolveSelectionArgs(
+        {
+          provider: kind,
+          model: "shared",
+          runtimeVariant: "acp",
+        },
+        mixedAuth,
+      ),
+    ).toThrow(/not currently available/);
+
+    const deps = {
+      adapters,
+      getDefaultRuntimeVariant: () => defaultCrossagentRuntime(status, "structured"),
+      getStatusCapabilities: (_kind: AgentKind, runtime?: string) => {
+        const variant = runtime ? status.runtimeVariants?.[runtime] : undefined;
+        return variant?.authState === "authenticated" ? variant.capabilities : null;
+      },
+    };
+    const parent = {
+      projectLocation: { kind: "windows" as const, path: "C:/repo" },
+      config: { model: "lead" },
+    };
+    expect(
+      prepareSubagentRun(deps, parent, {
+        agent: kind,
+        model: "shared",
+        prompt: "Check the fixture",
+      }).attempts[0]?.config.runtimeVariant,
+    ).toBe("sdk");
+    expect(() =>
+      prepareWorkerTurn(deps, parent, { plan, attemptIndex: 1 }, "Continue", false),
+    ).toThrow("Runtime acp is unavailable");
+  });
+
   it("attaches a tier to each model", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()]);
@@ -77,11 +201,15 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const status = makeStatus();
-    status.capabilities.modelEfforts = { "claude-opus-4": ["low", "high", "xhigh"] };
+    status.capabilities.modelEfforts = {
+      "claude-opus-4": ["low", "high", "xhigh"],
+    };
     status.capabilities.defaultEffort = "high";
     status.capabilities.fastModels = ["claude-opus-4"];
     const [provider] = buildSpawnableAgents(adapters, [status]);
@@ -103,7 +231,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()]);
@@ -153,7 +283,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     expect(
@@ -168,7 +300,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     expect(
@@ -184,7 +318,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     expect(
@@ -209,7 +345,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()], {
@@ -224,7 +362,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()], {
@@ -240,7 +380,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()], {
@@ -254,11 +396,15 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
       [
         "kimi" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const claude = makeStatus();
@@ -317,7 +463,13 @@ function makeToolContext(): {
 } {
   const provider = (id: string, model: string): SpawnableAgent => ({
     provider: { value: id, label: id },
-    models: [{ value: model, label: model, reasoning: { values: ["high"], default: "high" } }],
+    models: [
+      {
+        value: model,
+        label: model,
+        reasoning: { values: ["high"], default: "high" },
+      },
+    ],
     reasoningOptions: [{ value: "high", label: "High" }],
     defaultModel: model,
     permissions: {
@@ -515,7 +667,10 @@ describe("provider discovery", () => {
     ctx.listSpawnableAgents = async () => [full];
     const result = await dispatchTool("get_agent", { id: "codex", model: "gpt-5.5" }, ctx);
     expect(result.isError).not.toBe(true);
-    expect(JSON.parse(resultText(result))).toEqual({ ...full, models: [provider.models[0]] });
+    expect(JSON.parse(resultText(result))).toEqual({
+      ...full,
+      models: [provider.models[0]],
+    });
     const all = await dispatchTool("get_agent", { id: "codex" }, ctx);
     expect(JSON.parse(resultText(all))).toEqual(full);
     expect(full.models).toHaveLength(2);
@@ -660,7 +815,9 @@ describe("subagent tool registration", () => {
       properties: {
         prompt: expect.anything(),
         user_requested: { type: "boolean" },
-        tasks: { items: { properties: { user_requested: { type: "boolean" } } } },
+        tasks: {
+          items: { properties: { user_requested: { type: "boolean" } } },
+        },
         role: {
           type: "string",
           description:
@@ -673,11 +830,18 @@ describe("subagent tool registration", () => {
         role: expect.anything(),
         user_requested: { type: "boolean" },
         tasks: {
-          items: { properties: { role: expect.anything(), user_requested: { type: "boolean" } } },
+          items: {
+            properties: {
+              role: expect.anything(),
+              user_requested: { type: "boolean" },
+            },
+          },
         },
       },
     });
-    expect(byName.get("get_agent")!.inputSchema).toMatchObject({ required: ["id"] });
+    expect(byName.get("get_agent")!.inputSchema).toMatchObject({
+      required: ["id"],
+    });
     expect(byName.get("set_routing_preference")!.inputSchema).toMatchObject({
       required: ["tags", "provider"],
     });
@@ -691,8 +855,12 @@ describe("subagent tool registration", () => {
         run_ids: expect.anything(),
       }),
     });
-    expect(byName.get("get_status")!.inputSchema).toMatchObject({ required: ["run_id"] });
-    expect(byName.get("cancel")!.inputSchema).toMatchObject({ required: ["run_id"] });
+    expect(byName.get("get_status")!.inputSchema).toMatchObject({
+      required: ["run_id"],
+    });
+    expect(byName.get("cancel")!.inputSchema).toMatchObject({
+      required: ["run_id"],
+    });
     const steerSchema = byName.get("steer_agent")!.inputSchema;
     expect(steerSchema.required).toEqual(["run_id", "prompt"]);
     expect(steerSchema.required).not.toContain("name");
@@ -781,10 +949,20 @@ describe("subagent tool registration", () => {
     expect(calls).toEqual([
       {
         timeoutMs: 30_000,
-        options: { outputMode: "quiet", fullOutput: false, afterOutputChars: 0 },
+        options: {
+          outputMode: "quiet",
+          fullOutput: false,
+          afterOutputChars: 0,
+        },
       },
       { timeoutMs: 480_000, options: { fullOutput: true } },
-      { options: { outputMode: "quiet", fullOutput: false, afterOutputChars: 25 } },
+      {
+        options: {
+          outputMode: "quiet",
+          fullOutput: false,
+          afterOutputChars: 25,
+        },
+      },
     ]);
   });
 
@@ -933,7 +1111,13 @@ describe("subagent tool registration", () => {
           fast: { available: true },
         })),
         ...(agent.preference
-          ? { preference: { ...agent.preference, reasoning: "low", fast: false } }
+          ? {
+              preference: {
+                ...agent.preference,
+                reasoning: "low",
+                fast: false,
+              },
+            }
           : {}),
       }));
     ctx.runManager = {
@@ -1025,7 +1209,9 @@ describe("subagent tool registration", () => {
 
   it("advertises, spawns, and waits for sixteen parallel tasks", async () => {
     const { ctx } = makeToolContext();
-    const runs = Array.from({ length: 16 }, (_, index) => ({ runId: `run-${index}` }));
+    const runs = Array.from({ length: 16 }, (_, index) => ({
+      runId: `run-${index}`,
+    }));
     const results = runs.map(({ runId }) => ({
       run_id: runId,
       status: "completed" as const,
@@ -1033,7 +1219,10 @@ describe("subagent tool registration", () => {
     }));
     const spawnMany = vi.fn<SubagentRunManager["spawnMany"]>(() => runs);
     const waitForMany = vi.fn<SubagentRunManager["waitForMany"]>(async () => results);
-    ctx.runManager = { spawnMany, waitForMany } as unknown as SubagentRunManager;
+    ctx.runManager = {
+      spawnMany,
+      waitForMany,
+    } as unknown as SubagentRunManager;
 
     for (const [name, field] of [
       ["spawn_agent", "tasks"],
@@ -1198,7 +1387,9 @@ describe("subagent tool registration", () => {
 
   it("validates and routes steering with parent ownership", async () => {
     const { ctx } = makeToolContext();
-    const steer = vi.fn<SubagentRunManager["steer"]>(async (runId) => ({ runId }));
+    const steer = vi.fn<SubagentRunManager["steer"]>(async (runId) => ({
+      runId,
+    }));
     ctx.runManager = { steer } as unknown as SubagentRunManager;
     expect((await dispatchTool("steer_agent", { run_id: "r", prompt: "  " }, ctx)).isError).toBe(
       true,
@@ -1210,7 +1401,10 @@ describe("subagent tool registration", () => {
       { run_id: "r", prompt: "focus on tests", background: true },
       ctx,
     );
-    expect(JSON.parse(result.content[0]!.text)).toEqual({ run_id: "r", status: "accepted" });
+    expect(JSON.parse(result.content[0]!.text)).toEqual({
+      run_id: "r",
+      status: "accepted",
+    });
     expect(steer).toHaveBeenCalledWith(
       "r",
       "focus on tests",
@@ -1504,7 +1698,9 @@ describe("quiet monitoring contract", () => {
     "advertises output_mode on %s",
     (name) => {
       expect(TOOLS.find((tool) => tool.name === name)?.inputSchema).toMatchObject({
-        properties: { output_mode: { type: "string", enum: ["quiet", "progress"] } },
+        properties: {
+          output_mode: { type: "string", enum: ["quiet", "progress"] },
+        },
       });
     },
   );
@@ -1533,7 +1729,11 @@ describe("quiet monitoring contract", () => {
 
   it("passes quiet through foreground single/batch spawn and cursor-based single/batch reads", async () => {
     const { ctx } = makeToolContext();
-    const result = { status: "running" as const, output: "", total_output_chars: 0 };
+    const result = {
+      status: "running" as const,
+      output: "",
+      total_output_chars: 0,
+    };
     const waitFor = vi.fn<SubagentRunManager["waitFor"]>(async () => result);
     const waitForMany = vi.fn<SubagentRunManager["waitForMany"]>(async () => [
       { run_id: "a", ...result },
@@ -1546,7 +1746,7 @@ describe("quiet monitoring contract", () => {
       waitForMany,
       getStatus,
     } as unknown as SubagentRunManager;
-    const now = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
     try {
       for (const shape of [{ prompt: "go" }, { tasks: [{ prompt: "go" }] }]) {
         expect(
@@ -1554,7 +1754,7 @@ describe("quiet monitoring contract", () => {
         ).not.toBe(true);
       }
     } finally {
-      now.mockRestore();
+      clock.mockRestore();
     }
     expect(waitFor).toHaveBeenLastCalledWith("a", 480000, "parent-1", {
       outputMode: "quiet",
@@ -1644,7 +1844,11 @@ describe("compact result spawn contract", () => {
     ctx.runManager = { spawnMany } as unknown as SubagentRunManager;
     await dispatchTool(
       "spawn_agent",
-      { result_mode: "compact", background: true, tasks: [{ prompt: "one" }, { prompt: "two" }] },
+      {
+        result_mode: "compact",
+        background: true,
+        tasks: [{ prompt: "one" }, { prompt: "two" }],
+      },
       ctx,
     );
     expect(spawnMany.mock.calls[0]![1].map((task) => task.resultMode)).toEqual([
@@ -1671,7 +1875,9 @@ it("advertises workflow-specific retries and continuation", () => {
   expect(workflow.inputSchema).toMatchObject({
     properties: {
       tasks: { items: { properties: { retry_on: { enum: ["startup"] } } } },
-      timeout_s: { description: expect.stringContaining("run_workflow action=wait") },
+      timeout_s: {
+        description: expect.stringContaining("run_workflow action=wait"),
+      },
     },
   });
 });

@@ -77,6 +77,18 @@ describe("authenticated host agent management", () => {
     });
   });
 
+  it("forwards the selected WSL distro in a read-scoped update check", async () => {
+    const { call, callSupervisor } = await fixture("viewer");
+    const payload = { agentKind: "grok", wslDistro: "Ubuntu" };
+    const latest = { version: "2.0.9", source: "version-url" };
+    callSupervisor.mockResolvedValueOnce(latest as never);
+
+    const response = await call("getLatestAgentVersion", payload);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ result: latest });
+    expect(callSupervisor).toHaveBeenCalledWith("getLatestAgentVersion", payload);
+  });
+
   it("lists the addressed host's ACP registry for an operator", async () => {
     const { call, callSupervisor } = await fixture("operator");
     const registry = { version: "1", agents: [] };

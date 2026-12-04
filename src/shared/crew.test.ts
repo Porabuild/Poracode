@@ -31,16 +31,39 @@ const binding = {
 };
 
 describe("crew schemas", () => {
-  it("uses closed v1 bindings and accepts loose future bindings for preservation", () => {
+  it("uses closed bindings and accepts loose future bindings for preservation", () => {
     expect(threadCrewBindingSchema.safeParse(binding).success).toBe(true);
     expect(threadCrewBindingSchema.safeParse({ ...binding, unknown: true }).success).toBe(false);
-    const future = { version: 2, futureField: { retained: true } };
+    const future = { version: 3, futureField: { retained: true } };
     expect(threadConfigCrewSchema.parse(future)).toEqual(future);
     expect(threadConfigCrewSchema.parse(null)).toBeNull();
   });
 });
 
 describe("crew helpers", () => {
+  it("reads a released v1 binding and pins a legacy profile role to its SDK", () => {
+    const crew = threadConfigCrewSchema.parse({
+      ...binding,
+      version: 1,
+      roles: [
+        {
+          ...builder,
+          selection: { agentKind: "cursor:work", model: "shared" },
+          fallbacks: [builder.selection],
+        },
+      ],
+    });
+    expect(threadCrewBinding({ crew })).toMatchObject({
+      version: CREW_BINDING_VERSION,
+      roles: [
+        {
+          selection: { agentKind: "grok:work", model: "shared", runtimeVariant: "sdk" },
+          fallbacks: [builder.selection],
+        },
+      ],
+    });
+  });
+
   it("normalizes labels, briefs, duplicate ids and labels", () => {
     const roleWithoutBrief = {
       id: builder.id,
@@ -74,8 +97,8 @@ describe("crew helpers", () => {
     });
     expect(threadCrewBinding(undefined)).toBeUndefined();
     expect(threadCrewBinding({ crew: null })).toBeUndefined();
-    expect(threadCrewBinding({ crew: { version: 2, futureField: "preserve" } })).toBeUndefined();
-    expect(hasUnsupportedCrewBinding({ crew: { version: 2 } })).toBe(true);
+    expect(threadCrewBinding({ crew: { version: 3, futureField: "preserve" } })).toBeUndefined();
+    expect(hasUnsupportedCrewBinding({ crew: { version: 3 } })).toBe(true);
     expect(hasUnsupportedCrewBinding({ crew: binding })).toBe(false);
   });
 

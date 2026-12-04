@@ -6,7 +6,7 @@ import type {
   CrossagentRoutingSnapshotEntry,
 } from "@/shared/crossagentRanking";
 import type { AgentAdapter } from "@/supervisor/agents/base";
-import type { CrossagentVisibilitySettings } from "./availability";
+import { crossagentRuntimeSurfaces, type CrossagentVisibilitySettings } from "./availability";
 import { rankingCandidateOf, resolveSubagentExecution, type SpawnableAgent } from "./types";
 
 /**
@@ -27,12 +27,18 @@ export function listCrossagentEligibleProviders(
 ): CrossagentRoutingProviderEntry[] {
   const out: CrossagentRoutingProviderEntry[] = [];
   for (const status of statuses) {
-    if (!status.installed || status.authState !== "authenticated") continue;
+    if (!status.installed) continue;
     if (settings.disabledAgents.includes(status.kind)) continue;
     const adapter = adapters.get(status.kind);
     if (!adapter) continue;
     const execution = resolveSubagentExecution(adapter);
     if (!execution) continue;
+    if (
+      execution === "structured" && status.runtimeVariants
+        ? crossagentRuntimeSurfaces(status, execution).length === 0
+        : status.authState !== "authenticated"
+    )
+      continue;
     out.push({ kind: status.kind, label: status.label, execution });
   }
   return out;

@@ -15,7 +15,10 @@ beforeEach(() => {
   runtime.native = false;
   useSharedSettings.setState({ terminalFontFamily: "" });
 });
-afterEach(() => Reflect.deleteProperty(window, "queryLocalFonts"));
+afterEach(() => {
+  Reflect.deleteProperty(window, "queryLocalFonts");
+  Reflect.deleteProperty(window.navigator, "permissions");
+});
 function inventory(
   query = vi.fn<() => Promise<Array<{ family: string }>>>(async () => [
     { family: "Menlo" },
@@ -33,6 +36,26 @@ describe("TerminalFontSetting", () => {
     render(<TerminalFontSetting />);
     await waitFor(() => expect(query).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByText("Loading fonts…")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Show font suggestions" }));
+    expect(await screen.findByRole("option", { name: "Menlo" })).toBeInTheDocument();
+  });
+
+  it("automatically enumerates fonts in a browser after access is granted", async () => {
+    const query = inventory();
+    Object.defineProperty(window.navigator, "permissions", {
+      configurable: true,
+      value: {
+        query: vi.fn<(descriptor: PermissionDescriptor) => Promise<PermissionStatus>>(
+          async () => ({ state: "granted" }) as PermissionStatus,
+        ),
+      },
+    });
+
+    render(<TerminalFontSetting />);
+
+    await waitFor(() => expect(query).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.queryByText("Loading fonts…")).toBeNull());
+    expect(screen.queryByRole("button", { name: "Load installed fonts" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show font suggestions" }));
     expect(await screen.findByRole("option", { name: "Menlo" })).toBeInTheDocument();
   });

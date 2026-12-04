@@ -1,20 +1,11 @@
 package com.poracode.app.ui.home
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -39,7 +30,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poracode.app.R
 import com.poracode.app.model.ClientConnectionId
@@ -61,7 +51,6 @@ import com.poracode.app.storage.HomeShortcut
 import com.poracode.app.storage.HomeWorkspaceHostInput
 import com.poracode.app.storage.HomeWorkspacePreferences
 import com.poracode.app.storage.PinnedSettingsShortcut
-import com.poracode.app.transport.RemoteWebSocketClient
 import com.poracode.app.ui.GitSummaryResolver
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.richchat.RichChatComposerDraftStore
@@ -78,6 +67,8 @@ internal fun HomeScreen(
     onRefreshModelVisibility: () -> Unit,
     threads: List<HostPresentation.UnifiedThreadItem>,
     onRefresh: () -> Unit,
+    onAckGlobalError: (String) -> Unit,
+    onReconnect: (ClientConnectionId) -> Unit,
     onUnpair: () -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
@@ -113,7 +104,7 @@ internal fun HomeScreen(
     notificationBanner: RemoteUserNotificationBanner?,
     onOpenNotification: (Long) -> Unit,
     onDismissNotification: (Long) -> Unit,
-    providerUsageControl: @Composable (RemoteThread?, com.poracode.app.model.AgentStatusEntry?) -> Unit = { _, _ -> },
+    providerUsageControl: @Composable (RemoteThread?, com.poracode.app.model.AgentStatusEntry?, com.poracode.app.model.ProjectLocation?) -> Unit = { _, _, _ -> },
 ) {
     val deviceState by deviceSettings.state.collectAsStateWithLifecycle()
     val workspaceState by workspaces.state.collectAsStateWithLifecycle()
@@ -160,10 +151,7 @@ internal fun HomeScreen(
     var moveInFlight by remember { mutableStateOf(false) }
     var moveFailed by remember { mutableStateOf(false) }
     val moveOpenThreadToWorktree: (Boolean) -> Unit = { bringChanges ->
-        val item = threads.firstOrNull {
-            it.id == state.openThreadId || it.thread.id == state.openThreadId ||
-                it.id == selectedPresentedThreadId
-        }
+        val item = findOpenHomeThread(state, threads, selectedPresentedThreadId)
         val target = openProjectTarget(state)
         if (item != null && target != null && !moveInFlight) {
             moveInFlight = true
@@ -210,6 +198,7 @@ internal fun HomeScreen(
         )
     }
 
+    val failurePopupHostState = rememberHomeFailurePopups(state.globalError, state.connectionError, onAckGlobalError)
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -283,13 +272,8 @@ internal fun HomeScreen(
             enabled = !layout.isSplit && state.openThreadId != null,
             onBack = onCloseThread,
         )
-        val openItem = threads.firstOrNull {
-            it.id == state.openThreadId || it.thread.id == state.openThreadId ||
-                it.id == selectedPresentedThreadId
-        }
-        val openHostOnline = openItem != null &&
-            openItem.connectionId == state.hostCatalog.selectedConnectionId &&
-            state.socketState == RemoteWebSocketClient.ConnectionState.Online
+        val openItem = findOpenHomeThread(state, threads, selectedPresentedThreadId)
+        val (openHostOnline, openHostOffline) = homeThreadConnectionStatus(state, openItem?.connectionId)
 
         val threadDetail: @Composable (
             showBack: Boolean,
@@ -346,6 +330,8 @@ internal fun HomeScreen(
                 projectName = openItem?.project?.name,
                 hostName = openItem?.hostName,
                 hostOnline = openHostOnline,
+                hostOffline = openHostOffline,
+                onReconnect = { openItem?.connectionId?.let(onReconnect) },
                 project = openItem?.project,
                 projectRuntime = projectRuntime,
                 browserMirror = browserMirror,
@@ -476,23 +462,16 @@ internal fun HomeScreen(
             }
         }
 
-        AnimatedContent(
-            targetState = notificationBanner,
-            modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
-            transitionSpec = {
-                (fadeIn() + slideInVertically { -it / 2 }) togetherWith
-                    (fadeOut() + slideOutVertically { -it / 2 })
-            },
-            label = "remote-user-notification",
-        ) { banner ->
-            if (banner != null) {
-                RemoteUserNotificationBannerView(
-                    banner = banner,
-                    onOpen = { onOpenNotification(banner.id) },
-                    onDismiss = { onDismissNotification(banner.id) },
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 520.dp),
-                )
-            }
+        if (!layout.isSplit && state.openThreadId == null) {
+            HomeFailurePopups(failurePopupHostState, Modifier.align(Alignment.BottomCenter))
         }
+
+        HomeTopOverlays(
+            notificationBanner = notificationBanner,
+            onOpenNotification = onOpenNotification,
+            onDismissNotification = onDismissNotification,
+            failurePopupHostState = failurePopupHostState.takeIf { layout.isSplit },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
     }
 }

@@ -33,7 +33,7 @@ export async function loadCursorSdk(
   if (environment.kind === "wsl") {
     return cursorSdkFailure(
       "cross_environment_unsupported",
-      "The Cursor SDK must run inside the target WSL distribution; it cannot be imported into the Windows supervisor process.",
+      "The Grok Build SDK must run inside the target WSL distribution; it cannot be imported into the Windows supervisor process.",
       true,
       { distro: environment.distro },
     );
@@ -43,7 +43,7 @@ export async function loadCursorSdk(
   if (!isSupportedCursorSdkNodeVersion(nodeVersion)) {
     return cursorSdkFailure(
       "node_incompatible",
-      "The Cursor SDK requires Node.js 22.13 or later.",
+      "The Grok Build SDK requires Node.js 22.13 or later.",
       true,
       {
         detectedVersion: nodeVersion,
@@ -58,7 +58,7 @@ export async function loadCursorSdk(
   if (!platformHelperName) {
     return cursorSdkFailure(
       "platform_unsupported",
-      `The Cursor SDK does not publish a platform helper for ${platform}-${arch}.`,
+      `The Grok Build SDK does not publish a platform helper for ${platform}-${arch}.`,
       false,
       { platform, arch },
     );
@@ -146,7 +146,7 @@ async function loadDiscoveredCursorSdk(
     }
     return cursorSdkFailure(
       "module_load_failed",
-      "The installed Cursor SDK could not be imported.",
+      "The installed Grok Build SDK could not be imported.",
       true,
       {
         reason: safeCursorSdkErrorSummary(error),
@@ -159,7 +159,7 @@ async function loadDiscoveredCursorSdk(
   if (!validatedModule.ok) {
     return cursorSdkFailure(
       "module_api_incompatible",
-      "The installed package does not expose the expected public Cursor SDK API.",
+      "The installed package does not expose the expected public Grok Build SDK API.",
       true,
       { missingExports: validatedModule.missing },
     );
@@ -170,7 +170,7 @@ async function loadDiscoveredCursorSdk(
   if (!authSource) {
     return cursorSdkFailure(
       "auth_missing",
-      "The Cursor SDK requires an API key; the installed cursor-agent login cannot be reused.",
+      "The Grok Build SDK requires an API key. Configure it in Poracode or set CURSOR_API_KEY.",
       true,
       {
         environmentVariable: "CURSOR_API_KEY",

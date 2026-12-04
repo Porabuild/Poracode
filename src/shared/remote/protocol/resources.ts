@@ -231,14 +231,16 @@ export const remoteProjectsChangedEventSchema = z
   });
 export type RemoteProjectsChangedEvent = z.infer<typeof remoteProjectsChangedEventSchema>;
 
-/** Broadcast after durable thread metadata changes so remote clients refresh
- * the shell snapshot. `viewedThreadIds` is the explicit-read signal: unlike a
+/** Broadcast when a thread's catalog projection changes so remote clients
+ * refresh their rows. `viewedThreadIds` is the explicit-read signal: unlike a
  * normal persisted `idle` status, it authorizes clients to clear a locally
  * derived `finished` badge. */
 export const remoteThreadsChangedEventSchema = z.object({
   type: z.literal("remote-threads-changed"),
   threadIds: z.array(z.string().min(1)),
   viewedThreadIds: z.array(z.string().min(1)).optional(),
+  // Every listed row has been durably deleted. Older clients reconcile as usual.
+  deleted: z.literal(true).optional(),
 });
 export type RemoteThreadsChangedEvent = z.infer<typeof remoteThreadsChangedEventSchema>;
 

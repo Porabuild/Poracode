@@ -33,7 +33,6 @@ import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
 import { parseMachineKey } from "@/shared/machines";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
-import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { buildProviderModelMenuProviders } from "@/renderer/components/thread/buildModelPickerControls";
 import {
   capabilitiesForPresentation,
@@ -83,7 +82,10 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
   const statuses = distro
     ? pools.wsl.filter((status) => status.envDistro === distro)
     : pools.windows;
-  const providerOrder = useSharedSettings((state) => state.providerOrder);
+  const providerOrder = useHostSetting(
+    machine?.host === "remote" ? machine.desktopId : undefined,
+    "providerOrder",
+  );
   const hiddenModels = useHostSetting(
     machine?.host === "remote" ? machine.desktopId : undefined,
     "hiddenModels",
@@ -108,9 +110,10 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
   // can be re-admitted after hiding, exactly like the composer's running model.
   const unfilteredLeadProviders = buildProviderModelMenuProviders(installed, {
     presentationMode: "gui",
-    filterAgent: (agent) =>
-      canLeadCrew(capabilitiesForPresentation(agent.capabilities, "gui"), "gui"),
-  });
+    includeRuntimeVariants: true,
+  }).filter((provider) =>
+    canLeadCrew(capabilitiesForPresentation(provider.capabilities, "gui"), "gui"),
+  );
   function visibleLeadProviders(currentLead: CrewMemberSelection | undefined) {
     return unfilteredLeadProviders.map((provider) => ({
       ...provider,
@@ -120,7 +123,10 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
           hiddenModels[provider.hiddenModelsKey ?? provider.kind],
         ),
         provider.capabilities,
-        currentLead?.agentKind === provider.kind ? currentLead.model : undefined,
+        currentLead?.agentKind === provider.kind &&
+          (!currentLead.runtimeVariant || currentLead.runtimeVariant === provider.runtimeVariant)
+          ? currentLead.model
+          : undefined,
       ),
     }));
   }
@@ -142,6 +148,7 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
     return {
       agentKind: provider.kind,
       model: model.id,
+      ...(provider.runtimeVariant ? { runtimeVariant: provider.runtimeVariant } : {}),
       ...(selected.reasoning.default ? { effort: selected.reasoning.default } : {}),
       fast: defaultFastEnabled(provider.kind),
     };

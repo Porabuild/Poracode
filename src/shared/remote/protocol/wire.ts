@@ -141,6 +141,14 @@ export const remoteSettingsSchema = sharedSettingsSchema
       .optional(),
     wslCrews: sharedSettingsSchema.shape.wslCrews.removeDefault().optional(),
     autoArchiveDoneAfterDays: sharedSettingsSchema.shape.autoArchiveDoneAfterDays.optional(),
+    // Additive host-owned lifecycle, admission, and Windows shell policies.
+    // Older hosts omit them; remote edits keep the fields sparse.
+    autoMarkDoneOnPrMerge: sharedSettingsSchema.shape.autoMarkDoneOnPrMerge.optional(),
+    staleThreadUnloadMinutes: sharedSettingsSchema.shape.staleThreadUnloadMinutes.optional(),
+    hostResourceAdmission: sharedSettingsSchema.shape.hostResourceAdmission.optional(),
+    windowsShellPath: sharedSettingsSchema.shape.windowsShellPath.optional(),
+    windowsInternalShellPath: sharedSettingsSchema.shape.windowsInternalShellPath.optional(),
+    windowsShellArguments: sharedSettingsSchema.shape.windowsShellArguments.optional(),
     prCreateMode: sharedSettingsSchema.shape.prCreateMode.optional(),
     // Optional for backward-compatible reads from remote-v3 hosts released
     // before native clients could edit usage card ordering and collapse state.

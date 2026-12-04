@@ -15,7 +15,7 @@ import {
 export const metadata: Metadata = createPageMetadata({
   title: "About Poracode — Open-source AI coding agent desktop app",
   description:
-    "Learn what Poracode is: an open-source desktop workspace for Claude Code, Codex, Gemini, Cursor, OpenCode, and ACP coding agents.",
+    "Learn what Poracode is: an open-source desktop workspace for Claude Code, Codex, Gemini, Grok Build, OpenCode, and ACP coding agents.",
   path: "/about",
 });
 
@@ -105,7 +105,7 @@ export default function AboutPage() {
                 Agent choice without lock-in
               </h2>
               <p>
-                The app supports Claude Code, OpenAI Codex, Gemini, Cursor, OpenCode, and agents
+                The app supports Claude Code, OpenAI Codex, Gemini, Grok Build, OpenCode, and agents
                 available through the Agent Client Protocol registry. Developers can keep different
                 agents side by side and use the one that fits each task without moving their whole
                 workflow between separate applications.

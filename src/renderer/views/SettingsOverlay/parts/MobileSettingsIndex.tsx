@@ -4,6 +4,8 @@ import {
   Archive,
   Bell,
   Bot,
+  Boxes,
+  Box,
   CalendarClock,
   ChevronRight,
   Cable,
@@ -11,10 +13,14 @@ import {
   Download,
   Gauge,
   GitFork,
+  Keyboard,
   LifeBuoy,
+  MessageSquare,
   MonitorCog,
   Mic,
   Palette,
+  Puzzle,
+  Search,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -64,8 +70,9 @@ export function MobileSettingsIndex(props: {
   readonly onOpenSection: (section: SettingsSection) => void;
 }) {
   const { t } = useLingui();
-  // A remote client edits these on its paired host; only its own preferences
-  // stay on this device.
+  // Skills, MCP servers, plugins, search and thread defaults belong to the host
+  // that runs the agents, so like Crews and Git they live with the paired
+  // host's pages. Keybindings act on this device's keyboard and stay local.
   const remote = isRemoteSession();
 
   if (props.screen === "desktop") {
@@ -105,6 +112,13 @@ export function MobileSettingsIndex(props: {
         onPress: () => props.onOpenSection("ai"),
       },
       {
+        key: "skills",
+        icon: Box,
+        label: t`Skills`,
+        hint: t`Shared skills across agents`,
+        onPress: () => props.onOpenSection("skills"),
+      },
+      {
         key: "memory",
         icon: Brain,
         label: t`Memory`,
@@ -119,11 +133,25 @@ export function MobileSettingsIndex(props: {
         onPress: () => props.onOpenSection("mcpServers"),
       },
       {
+        key: "plugins",
+        icon: Puzzle,
+        label: t`Plugins`,
+        hint: t`Skill and MCP bundles`,
+        onPress: () => props.onOpenSection("plugins"),
+      },
+      {
         key: "agentsGeneral",
         icon: Bot,
         label: t`Agents`,
         hint: t`Enabled agents, model visibility and order`,
         onPress: () => props.onOpenSection("agentsGeneral"),
+      },
+      {
+        key: "acpRegistry",
+        icon: Boxes,
+        label: t`Agent Registry`,
+        hint: t`Install agents from the ACP registry`,
+        onPress: () => props.onOpenSection("acpRegistry"),
       },
       {
         key: "crews",
@@ -149,6 +177,23 @@ export function MobileSettingsIndex(props: {
         onPress: () => props.onOpenSection("git"),
       });
     }
+
+    rows.push(
+      {
+        key: "threads",
+        icon: MessageSquare,
+        label: t`Threads`,
+        hint: t`Follow-up and archive behavior`,
+        onPress: () => props.onOpenSection("threads"),
+      },
+      {
+        key: "search",
+        icon: Search,
+        label: t`Search`,
+        hint: t`File search exclusions`,
+        onPress: () => props.onOpenSection("search"),
+      },
+    );
 
     if (props.showArchived) {
       rows.push({
@@ -192,7 +237,7 @@ export function MobileSettingsIndex(props: {
       section: "general",
       icon: Settings2,
       label: t`General`,
-      hint: remote ? t`Language and sidebar shortcuts` : t`Thread defaults and home scope`,
+      hint: remote ? t`Language, home scope, and shortcuts` : t`Thread defaults and home scope`,
     },
     {
       section: "appearance",
@@ -217,6 +262,12 @@ export function MobileSettingsIndex(props: {
       icon: TerminalSquare,
       label: t`Terminal`,
       hint: t`Fonts and scrolling`,
+    },
+    {
+      section: "shortcuts",
+      icon: Keyboard,
+      label: t`Shortcuts`,
+      hint: t`Keyboard shortcuts on this device`,
     },
     ...(remote
       ? []
@@ -246,13 +297,14 @@ export function MobileSettingsIndex(props: {
               onPress={() => props.onOpenSection(section.section)}
             />
           ))}
+          {/* The hint is one truncated line on a phone; the index it opens names the host. */}
           <MobileSettingsRow
             icon={MonitorCog}
             label={t`Desktop Settings`}
             hint={
               remote
-                ? t`Schedules, AI, agents, crews, and Git on the paired desktop`
-                : t`Schedules, AI, agents, and archived threads on the paired desktop`
+                ? t`Agents, skills, MCP, plugins, usage, and more`
+                : t`Schedules, agents, skills, MCP, plugins, and more`
             }
             disabled={!props.hasDesktop}
             onPress={props.onOpenDesktop}

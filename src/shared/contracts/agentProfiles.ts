@@ -11,9 +11,11 @@ import {
   baseAgentKind,
   type AgentDriverKind,
   type AgentInstanceConfig,
+  type AgentInstanceEnvVar,
 } from "./agentInstance";
 import { validateDevinProfileConfig } from "../agents/devin/profileConfig";
 import { geminiProfileDriver } from "../agents/gemini/profileConfig";
+import { grokProfileDriver } from "../agents/grok/profile";
 import { opencodeProfileDriver } from "../agents/opencode/profileConfig";
 
 /**
@@ -36,14 +38,20 @@ import { opencodeProfileDriver } from "../agents/opencode/profileConfig";
  * and the supervisor owns their settings. They are deliberately absent here.
  */
 export interface AgentProfileDriver {
-  /** `AgentInstanceConfig.driver` value, and the agent-kind prefix. */
+  /** Canonical `AgentInstanceConfig.driver` value and primary agent-kind prefix. */
   driver: string;
+  /** Former saved driver names that remain valid runtime kind prefixes. */
+  legacyDrivers?: readonly string[];
   /**
    * Env var holding the profile credential for providers that authenticate
    * with a single secret. Providers whose profiles carry free-form
    * environments (Claude) omit it.
    */
   credentialEnvVar?: string;
+  /** Accepted credential aliases collapsed to the canonical spelling on read and write. */
+  credentialEnvVarAliases?: readonly string[];
+  /** Structured runtime variants whose model visibility is saved per profile and surface. */
+  modelVisibilityRuntimeVariants?: readonly string[];
   /** Validate an explicitly authored config before a new profile is saved. */
   validateConfig?(config: unknown): void;
   /** Provider-declared direct dependencies; shared code never parses their config. */
@@ -55,7 +63,7 @@ export const AGENT_PROFILE_DRIVERS: readonly AgentProfileDriver[] = [
   { driver: "claude", validateConfig: parseClaudeProfileInstanceConfig },
   { driver: "codex", validateConfig: parseCodexProfileInstanceConfig },
   opencodeProfileDriver,
-  { driver: "cursor", credentialEnvVar: "CURSOR_API_KEY" },
+  grokProfileDriver,
   geminiProfileDriver,
   {
     driver: "devin",
@@ -65,7 +73,11 @@ export const AGENT_PROFILE_DRIVERS: readonly AgentProfileDriver[] = [
   },
 ];
 
-const BY_DRIVER = new Map(AGENT_PROFILE_DRIVERS.map((entry) => [entry.driver, entry]));
+const BY_DRIVER = new Map(
+  AGENT_PROFILE_DRIVERS.flatMap((entry) =>
+    [entry.driver, ...(entry.legacyDrivers ?? [])].map((driver) => [driver, entry] as const),
+  ),
+);
 
 export function agentProfileDriver(driver: string): AgentProfileDriver | undefined {
   return BY_DRIVER.get(driver);
@@ -74,6 +86,59 @@ export function agentProfileDriver(driver: string): AgentProfileDriver | undefin
 /** True for providers whose instances are profiles of a built-in agent. */
 export function isAgentProfileDriver(driver: string): boolean {
   return BY_DRIVER.has(driver);
+}
+
+export function isAgentProfileCredential(driver: string, name: string): boolean {
+  return agentProfileCredentialName(driver, name) !== undefined;
+}
+
+export function agentProfileCredentialName(driver: string, name: string): string | undefined {
+  const profile = agentProfileDriver(driver);
+  return profile?.credentialEnvVar === name || profile?.credentialEnvVarAliases?.includes(name)
+    ? profile?.credentialEnvVar
+    : undefined;
+}
+
+/** Preserve saved secret bytes and prefer the canonical entry when both names exist. */
+export function normalizeAgentProfileEnvironment(
+  driver: string,
+  environment: Record<string, AgentInstanceEnvVar>,
+): Record<string, AgentInstanceEnvVar> {
+  const profile = agentProfileDriver(driver);
+  const name = profile?.credentialEnvVar;
+  if (!name) return environment;
+  const aliases = (profile.credentialEnvVarAliases ?? []).filter((alias) =>
+    Object.hasOwn(environment, alias),
+  );
+  const credential = environment[name] ?? (aliases[0] ? environment[aliases[0]] : undefined);
+  if (!credential || (aliases.length === 0 && credential.sensitive === true)) return environment;
+  const canonical = { ...environment, [name]: { ...credential, sensitive: true } };
+  for (const alias of aliases) delete canonical[alias];
+  return canonical;
+}
+
+/** Normalize the saved owner without changing either runtime's persisted kind. */
+export function normalizeAgentProfileInstance(instance: AgentInstanceConfig): AgentInstanceConfig {
+  const profile = agentProfileDriver(instance.driver);
+  if (!profile) return instance;
+  const environment = instance.environment
+    ? normalizeAgentProfileEnvironment(profile.driver, instance.environment)
+    : undefined;
+  if (instance.driver === profile.driver && environment === instance.environment) return instance;
+  return {
+    ...instance,
+    driver: profile.driver,
+    ...(environment === undefined ? {} : { environment }),
+  };
+}
+
+/** Primary and retained runtime kinds owned by this settings row. Availability
+ * is established separately by the supervisor registry. */
+export function agentProfileOwnedKinds(instance: AgentInstanceConfig): readonly AgentDriverKind[] {
+  const profile = agentProfileDriver(instance.driver);
+  return [profile?.driver ?? instance.driver, ...(profile?.legacyDrivers ?? [])].map((driver) =>
+    agentProfileKind(driver, instance.id),
+  );
 }
 
 /** `("claude", "work")` → `"claude:work"`. */

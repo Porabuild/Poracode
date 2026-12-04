@@ -1,3 +1,4 @@
+import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
 import { dirname, join } from "node:path";
 import { retirePendingThreadState } from "@/host/remote/server/pendingInterruptedTurns";
 import {
@@ -306,9 +307,15 @@ export class BackendHostCore {
         // `child.send`, so no provider process can run without a durable
         // marker.
         prepareStartThread: (payload) => {
-          const prepared = options.supervisor.prepareStartThread
+          const requested = options.supervisor.prepareStartThread
             ? options.supervisor.prepareStartThread(payload)
             : payload;
+          const saved = requested.threadId ? dbGetThread(requested.threadId) : undefined;
+          const selected = saved
+            ? resolveProviderRuntimeStart(requested, saved, requested.providerSwitch !== undefined)
+            : undefined;
+          if (selected?.refusal) throw new Error(selected.refusal);
+          const prepared = selected?.selection ?? requested;
           // A launch that lets the supervisor allocate the id (no threadId yet)
           // cannot be touched before dispatch; its first canonical event still
           // arms and touches before acceptance through admission.

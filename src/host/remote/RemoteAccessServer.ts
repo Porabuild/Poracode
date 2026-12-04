@@ -789,10 +789,7 @@ export class RemoteAccessServer {
     assertRemoteThreadCommandExperimentSafe(command);
     await applyRemoteThreadCommand(this.context, command);
     try {
-      if (command.kind !== "prepare-worktree")
-        this.publishThreadsChanged(
-          command.kind === "delete-worktree-group" ? command.threadIds : [command.threadId],
-        );
+      if (command.kind === "fork") this.publishThreadsChanged([command.threadId]);
     } catch (error) {
       console.warn("[remote] thread lifecycle committed but catalog publication failed:", error);
     }

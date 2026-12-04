@@ -13,7 +13,11 @@ describe("profile labels", () => {
       });
 
       it('"grok"', () => {
-        expect(providerLabel("grok")).toBe("Grok");
+        expect(providerLabel("grok")).toBe("Grok Build");
+      });
+
+      it('"cursor"', () => {
+        expect(providerLabel("cursor")).toBe("Grok Build SDK");
       });
 
       it('"acp-generic"', () => {
@@ -31,6 +35,10 @@ describe("profile labels", () => {
     describe("labels scoped accounts from their base provider", () => {
       it('"claude:work"', () => {
         expect(accountLabel("claude:work")).toBe("Claude - work");
+      });
+
+      it('"cursor:work"', () => {
+        expect(accountLabel("cursor:work")).toBe("Grok Build SDK - work");
       });
 
       it('"claude:z-ai"', () => {

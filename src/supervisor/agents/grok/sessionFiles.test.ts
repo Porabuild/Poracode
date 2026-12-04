@@ -104,4 +104,12 @@ describe("grok session materialization (native)", async () => {
       sessionId: SESSION_ID,
     });
   });
+
+  it("preserves old opaque refs for resume without reusing them as new UUIDs", async () => {
+    const ref = "legacy-session-title";
+    await expect(resolveGrokSessionArg(location, projectDir, ref)).resolves.toEqual({
+      kind: "resume",
+      sessionId: ref,
+    });
+  });
 });

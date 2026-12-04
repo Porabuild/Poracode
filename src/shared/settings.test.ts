@@ -3,7 +3,9 @@ import {
   defaultSharedSettings,
   normalizeKeepAwakeConditions,
   normalizeSharedSettings,
+  normalizeSharedSettingsState,
   normalizeSidebarShortcutOrder,
+  pickAntigravityAcpAliasMigratedFields,
   normalizeThreadDocksOrder,
   reorderVisibleThreadDocks,
   sharedSettingsSchema,
@@ -798,7 +800,7 @@ describe("shared settings defaults", () => {
     expect(migrated.hiddenModels.qwen).toEqual(["qwen3.8-max"]);
   });
 
-  it("adopts an existing generic Antigravity ACP install without duplicate provider settings", () => {
+  it("retires an existing generic Antigravity ACP install while preserving migrated provider settings", () => {
     const legacyKind = "acp-generic:antigravity-acp";
     const legacyId = "antigravity-acp";
     const migrated = normalizeSharedSettings({
@@ -851,11 +853,10 @@ describe("shared settings defaults", () => {
       commitGenProvider: legacyKind,
     });
 
-    expect(migrated.acpRegistryInstalledAgents["antigravity-acp"]).toMatchObject({
-      adapterKind: "antigravity",
-      installKind: "first-class",
-      version: "1.0.0",
-    });
+    // The retired artifact leaves nothing behind: no install record, no
+    // instance registration, no auto-install opt-out. Chat is the built-in
+    // agy acp lane, so only the user-facing kind-keyed settings migrate.
+    expect(migrated.acpRegistryInstalledAgents["antigravity-acp"]).toBeUndefined();
     expect(migrated.providerConfigs.antigravity).toMatchObject({
       model: "gemini",
       effort: "medium",
@@ -867,11 +868,10 @@ describe("shared settings defaults", () => {
     });
     expect(migrated.providerOrder).toEqual(["claude", "antigravity"]);
     // The chat provider's disable must not disable the whole provider: the
-    // adopted chat runtime is disabled (and auto-install opts out) while the
-    // CLI surface stays available.
+    // dead kind's entry is dropped while the CLI surface stays available.
     expect(migrated.disabledAgents).toEqual([]);
-    expect(migrated.agentInstances[legacyId]).toMatchObject({ enabled: false });
-    expect(migrated.acpRegistryAutoInstallOptOuts).toEqual([legacyId]);
+    expect(migrated.agentInstances[legacyId]).toBeUndefined();
+    expect(migrated.acpRegistryAutoInstallOptOuts).toEqual([]);
     expect(migrated.favoriteModels[0]?.agentKind).toBe("antigravity");
     expect(migrated.commitGenProvider).toBe("antigravity");
     expect(migrated.hiddenModels.antigravity).toEqual(["legacy-model", "cli-model"]);
@@ -887,6 +887,40 @@ describe("shared settings defaults", () => {
         antigravity: { chatMachine: true, terminalMachine: true },
       },
     });
+  });
+
+  it("drops first-class-rewritten artifact remnants even with no legacy keys left", () => {
+    // Users who already ran the intermediate adoption migration carry an
+    // install record rewritten to adapterKind antigravity / installKind
+    // first-class plus a surviving instance registration — and no legacy
+    // kind keys anywhere. The drop must still fire on those remnants alone.
+    const migrated = normalizeSharedSettings({
+      acpRegistryInstalledAgents: {
+        "antigravity-acp": {
+          id: "antigravity-acp",
+          name: "Google Antigravity",
+          version: "1.0.0",
+          installedAt: "2026-08-01T00:00:00.000Z",
+          adapterKind: "antigravity",
+          installKind: "first-class",
+        },
+      },
+      agentInstances: {
+        "antigravity-acp": {
+          id: "antigravity-acp",
+          driver: "acp-generic",
+          enabled: false,
+          config: { binary: "antigravity-acp", args: [], cwd: "project", authMode: "none" },
+        },
+      },
+      acpRegistryAutoInstallOptOuts: ["antigravity-acp"],
+      providerConfigs: { antigravity: { model: "gemini" } },
+    });
+
+    expect(migrated.acpRegistryInstalledAgents["antigravity-acp"]).toBeUndefined();
+    expect(migrated.agentInstances["antigravity-acp"]).toBeUndefined();
+    expect(migrated.acpRegistryAutoInstallOptOuts).toEqual([]);
+    expect(migrated.providerConfigs.antigravity).toMatchObject({ model: "gemini" });
   });
 
   it("normalizes persisted Antigravity ACP model variants", () => {
@@ -1034,7 +1068,9 @@ describe("machine-scoped settings normalization", () => {
     });
     expect(normalized.machineSettings).toStrictEqual({
       "local/wsl:Ubuntu": { providerOrder: ["codex"] },
-      local: { agentSettings: { cursor: { structuredRuntime: "acp" } } },
+      // Legacy cursor settings migrate to the canonical Grok SDK kind; the
+      // retired structuredRuntime carrier is dropped, so the entry is empty.
+      local: { agentSettings: { grok: {} } },
     });
   });
 
@@ -1362,5 +1398,76 @@ describe("opencode2 -> opencode settings migration", () => {
         disabledAgents: ["opencode"],
       }).disabledAgents,
     ).toEqual(["opencode"]);
+  });
+
+  it("persists utility model/effort normalization and migrates wslCrews + utility selection bindings across Antigravity ACP reload", () => {
+    const raw = {
+      commitGenProvider: "acp-generic:antigravity-acp",
+      commitGenModel: "gemini-3.5-flash-low",
+      commitGenEffort: "",
+      commitGenSelection: {
+        model: "gemini-3.5-flash",
+        effort: "Medium",
+        selectionBinding: {
+          version: 1,
+          kind: "family-member",
+          owner: { agentKind: "acp-generic:antigravity-acp", presentationMode: "gui" },
+          model: "gemini-3.5-flash",
+          inertValues: { effort: "Medium" },
+        },
+      },
+      wslCrews: {
+        Ubuntu: [
+          {
+            id: "crew-wsl-1",
+            name: "WSL Crew",
+            policy: "crew-only",
+            lead: {
+              agentKind: "acp-generic:antigravity-acp",
+              model: "gemini-3.5-flash-low",
+            },
+            roles: [
+              {
+                id: "role-1",
+                label: "Reviewer",
+                selection: {
+                  agentKind: "acp-generic:antigravity-acp",
+                  model: "gemini-3.5-flash-low",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const first = normalizeSharedSettingsState(raw);
+    expect(first.acpAliasMigrated).toBe(true);
+    expect(first.settings.commitGenProvider).toBe("antigravity");
+    expect(first.settings.commitGenModel).toBe("gemini-3.5-flash");
+    expect(first.settings.commitGenEffort).toBe("Medium");
+    expect(first.settings.commitGenSelection?.selectionBinding?.owner.agentKind).toBe(
+      "antigravity",
+    );
+    expect(first.settings.wslCrews.Ubuntu?.[0]?.lead).toMatchObject({
+      agentKind: "antigravity",
+      model: "gemini-3.5-flash",
+      effort: "Medium",
+    });
+
+    // Simulate persistAcpRegistrySettingsMigrations overlay onto raw JSON, then reload.
+    const persisted = { ...raw, ...pickAntigravityAcpAliasMigratedFields(first.settings) };
+    const second = normalizeSharedSettingsState(persisted);
+    expect(second.acpAliasMigrated).toBe(false);
+    expect(second.settings.commitGenProvider).toBe("antigravity");
+    expect(second.settings.commitGenModel).toBe("gemini-3.5-flash");
+    expect(second.settings.commitGenEffort).toBe("Medium");
+    expect(second.settings.commitGenSelection?.selectionBinding?.owner.agentKind).toBe(
+      "antigravity",
+    );
+    expect(second.settings.wslCrews.Ubuntu?.[0]?.lead).toMatchObject({
+      agentKind: "antigravity",
+      model: "gemini-3.5-flash",
+      effort: "Medium",
+    });
   });
 });

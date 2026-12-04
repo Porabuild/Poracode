@@ -142,66 +142,127 @@ describe("searchSettings", () => {
     );
   });
 
-  it("hides desktop-only settings in remote sessions", () => {
-    const anchors = searchSettings("auto", t, { remoteSession: true }).map((r) => r.anchor);
-    expect(anchors).not.toContain("threads.autoArchiveDoneAfter");
-    expect(anchors).not.toContain("usage.autoRefreshMinutes");
-    expect(anchors).not.toContain("terminal.autoShowTerminalPanel");
-    expect(
-      searchSettings("side-by-side", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("general.defaultNewThread");
-    expect(
-      searchSettings("home scope", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("general.homeScope");
-    expect(searchSettings("lsp", t, { remoteSession: true }).map((r) => r.anchor)).not.toContain(
-      "general.editorLsp",
+  it("finds normalized client and host-backed settings in remote sessions", () => {
+    const remote = { remoteSession: true };
+    expect(searchSettings("skills", t, remote).map((r) => r.anchor)).toContain("skills.manage");
+    expect(searchSettings("mcp", t, remote).map((r) => r.anchor)).toContain("mcpServers.manage");
+    expect(searchSettings("scope", t, remote).map((r) => r.anchor)).toContain(
+      "mcpServers.projects",
     );
-    expect(
-      searchSettings("quick remove", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("threads.defaultThreadRemoval");
-    expect(
-      searchSettings("confirm delete", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("threads.confirmThreadDelete");
-    expect(searchSettings("panel", t, { remoteSession: true }).map((r) => r.anchor)).not.toContain(
+    expect(searchSettings("plugins", t, remote).map((r) => r.anchor)).toContain(
+      "plugins.marketplace",
+    );
+    expect(searchSettings("auto", t, remote).map((r) => r.anchor)).toContain(
+      "usage.autoRefreshMinutes",
+    );
+    expect(searchSettings("follow-up", t, remote).map((r) => r.anchor)).toContain(
+      "threads.followUpBehavior",
+    );
+    expect(searchSettings("quick remove", t, remote).map((r) => r.anchor)).toContain(
+      "threads.defaultThreadRemoval",
+    );
+    expect(searchSettings("confirm delete", t, remote).map((r) => r.anchor)).toContain(
+      "threads.confirmThreadDelete",
+    );
+    expect(searchSettings("unload idle", t, remote).map((r) => r.anchor)).toContain(
+      "threads.unloadIdleThreadsAfter",
+    );
+    expect(searchSettings("auto", t, remote).map((r) => r.anchor)).toContain(
+      "threads.autoArchiveDoneAfter",
+    );
+    expect(searchSettings("agent sessions", t, remote).map((r) => r.anchor)).toContain(
+      "threads.maxActiveAgentSessions",
+    );
+    expect(searchSettings("terminal shells", t, remote).map((r) => r.anchor)).toContain(
+      "threads.maxActiveTerminalShells",
+    );
+    expect(searchSettings("generation helpers", t, remote).map((r) => r.anchor)).toContain(
+      "threads.maxActiveGenerationHelpers",
+    );
+    expect(searchSettings("side-by-side", t, remote).map((r) => r.anchor)).toContain(
+      "general.defaultNewThread",
+    );
+    expect(searchSettings("home scope", t, remote).map((r) => r.anchor)).toContain(
+      "general.homeScope",
+    );
+    expect(searchSettings("panel", t, remote).map((r) => r.anchor)).toContain(
       "terminal.terminalPosition",
     );
-    expect(searchSettings("picker", t, { remoteSession: true }).map((r) => r.anchor)).not.toContain(
+    expect(searchSettings("auto", t, remote).map((r) => r.anchor)).toContain(
+      "terminal.autoShowTerminalPanel",
+    );
+    expect(searchSettings("picker", t, remote).map((r) => r.anchor)).toContain(
       "terminal.cliPickerTarget",
     );
-    expect(searchSettings("glass", t, { remoteSession: true }).map((r) => r.anchor)).not.toContain(
+    expect(searchSettings("glass", t, remote).map((r) => r.anchor)).toContain(
       "appearance.translucentSidebar",
     );
-    expect(
-      searchSettings("review mode", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("git.gitReviewMode");
-    expect(
-      searchSettings("cookies", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("browser.allowDataAccess");
-    expect(
-      searchSettings("agent sessions", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("threads.maxActiveAgentSessions");
-    expect(
-      searchSettings("terminal shells", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("threads.maxActiveTerminalShells");
-    expect(
-      searchSettings("generation helpers", t, { remoteSession: true }).map((r) => r.anchor),
-    ).not.toContain("threads.maxActiveGenerationHelpers");
+    expect(searchSettings("review mode", t, remote).map((r) => r.anchor)).toContain(
+      "git.gitReviewMode",
+    );
   });
 
-  it("hides Windows-only settings on other desktop platforms", () => {
+  it("hides genuinely desktop-only OS and embedded-browser settings in remote sessions", () => {
+    const remote = { remoteSession: true };
+    for (const anchor of [
+      "browser.allowDataAccess",
+      "privacy.nativeCrashDumps",
+      "general.editorLsp",
+      "general.preventSleep",
+      "general.preventScreenLock",
+      "general.closeToTray",
+      "appearance.sidebarFrosting",
+    ]) {
+      expect(SETTINGS_SEARCH_INDEX.find((entry) => entry.anchor === anchor)?.desktopOnly).toBe(
+        true,
+      );
+    }
+    expect(searchSettings("lsp", t, remote).map((r) => r.anchor)).not.toContain(
+      "general.editorLsp",
+    );
+    expect(searchSettings("sleep", t, remote).map((r) => r.anchor)).not.toContain(
+      "general.preventSleep",
+    );
+    expect(searchSettings("screen lock", t, remote).map((r) => r.anchor)).not.toContain(
+      "general.preventScreenLock",
+    );
+    expect(searchSettings("tray", t, remote).map((r) => r.anchor)).not.toContain(
+      "general.closeToTray",
+    );
+    expect(searchSettings("frosting", t, remote).map((r) => r.anchor)).not.toContain(
+      "appearance.sidebarFrosting",
+    );
+    expect(searchSettings("cookies", t, remote).map((r) => r.anchor)).not.toContain(
+      "browser.allowDataAccess",
+    );
+  });
+
+  it("exposes Windows shell settings only when a Windows host is available, locally or remotely", () => {
     const nonWindows = searchSettings("windows terminal shell", t, { windows: false }).map(
       (result) => result.anchor,
     );
-    const windows = searchSettings("windows terminal shell", t, { windows: true }).map(
+    const localWindows = searchSettings("windows terminal shell", t, { windows: true }).map(
       (result) => result.anchor,
     );
+    const remoteWindows = searchSettings("windows terminal shell", t, {
+      remoteSession: true,
+      windows: true,
+    }).map((result) => result.anchor);
+    const remoteNonWindows = searchSettings("windows terminal shell", t, {
+      remoteSession: true,
+      windows: false,
+    }).map((result) => result.anchor);
 
     expect(nonWindows).not.toContain("terminal.windowsShell");
     expect(nonWindows).not.toContain("terminal.windowsInternalShell");
     expect(nonWindows).not.toContain("terminal.windowsShellArguments");
-    expect(windows).toContain("terminal.windowsShell");
-    expect(windows).toContain("terminal.windowsInternalShell");
-    expect(windows).toContain("terminal.windowsShellArguments");
+    expect(remoteNonWindows).not.toContain("terminal.windowsShell");
+    expect(localWindows).toContain("terminal.windowsShell");
+    expect(localWindows).toContain("terminal.windowsInternalShell");
+    expect(localWindows).toContain("terminal.windowsShellArguments");
+    expect(remoteWindows).toContain("terminal.windowsShell");
+    expect(remoteWindows).toContain("terminal.windowsInternalShell");
+    expect(remoteWindows).toContain("terminal.windowsShellArguments");
     expect(searchSettings("powershell", t).map((result) => result.anchor)).not.toContain(
       "terminal.windowsShell",
     );

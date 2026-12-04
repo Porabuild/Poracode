@@ -57,6 +57,9 @@ function harness(initial: ThreadStatus = "working") {
   const steer = vi.fn<
     (payload: SetPendingSteerPayload, options?: SteerSubmissionOptions) => Promise<void>
   >(async () => {});
+  const requiresConfigRestart = vi.fn<(session: SessionRuntime, config: unknown) => boolean>(
+    () => false,
+  );
   const queue = new FollowUpQueueCoordinator({
     sessions,
     emit,
@@ -65,6 +68,7 @@ function harness(initial: ThreadStatus = "working") {
     prepareTurn: prepare,
     startStructuredTurn: start,
     restartStructuredTurn: restart,
+    requiresConfigRestart,
     steer,
   });
   queues.push(queue);
@@ -101,6 +105,7 @@ function harness(initial: ThreadStatus = "working") {
     prepare,
     start,
     restart,
+    requiresConfigRestart,
     steer,
     status,
     event,
@@ -385,6 +390,42 @@ describe("follow-up queue lifecycle", () => {
     expect(h.emit).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: "thread-follow-up-queue", threadId: "thread" }),
     );
+  });
+
+  it("restarts exactly once for a queued turn whose launch posture changed", async () => {
+    // The live process cannot adopt the new mode; the queue-owned restart
+    // branch must own the row so it settles on the replacement's admission.
+    const h = harness();
+    h.session.sessionRef = { providerSessionId: "provider-session" } as never;
+    h.requiresConfigRestart.mockReturnValue(true);
+    h.restart.mockImplementationOnce(async () => {
+      h.queue.onStructuredRuntimeEvent(h.session, {
+        type: "turn.started",
+        threadId: h.session.threadId,
+        turnId: "replacement-turn",
+      });
+    });
+    await h.add("new mode");
+    h.complete("initial");
+    await flush();
+    expect(h.requiresConfigRestart).toHaveBeenCalled();
+    expect(h.restart).toHaveBeenCalledTimes(1);
+    expect(h.restart.mock.calls[0]?.[1].prompt).toBe("new mode");
+    expect(h.start).not.toHaveBeenCalled();
+    expect(h.state()).toBe(null);
+  });
+
+  it("retains the row when a launch-posture restart is refused", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = harness();
+    h.session.sessionRef = { providerSessionId: "provider-session" } as never;
+    h.requiresConfigRestart.mockReturnValue(true);
+    h.restart.mockRejectedValueOnce(new Error("retirement failed"));
+    await h.add("new mode");
+    h.complete("initial");
+    await flush();
+    expect(h.restart).toHaveBeenCalledTimes(1);
+    expect(h.state()?.items.map((item) => item.prompt)).toEqual(["new mode"]);
   });
 
   it("restarts a disposed structured session instead of calling its old startTurn", async () => {

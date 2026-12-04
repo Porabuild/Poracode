@@ -16,6 +16,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
@@ -119,7 +121,7 @@ class BoundedCatalogPinLifecycleTest {
     }
 
     @Test
-    fun openRowSurvivesASuccessfulPassAndAHostDeletionUntilClosed() = runBlocking {
+    fun openRowSurvivesGenericMembershipEventsUntilDeletionIsConfirmed() = runBlocking {
         server.dispatcher = dispatcher(total = 3)
         server.start()
         val session = buildSession()
@@ -165,20 +167,19 @@ class BoundedCatalogPinLifecycleTest {
         assertFalse(membershipThreadIds.flatten().contains("t1"))
         assertTrue(session.state.value.snapshot!!.threads.any { it.id == "t1" })
 
-        // Closing is the owner release; the next completed pass converges the
-        // deleted row through the authoritative membership confirmation.
-        session.closeThread()
-        awaitCondition { session.state.value.openThreadId == null }
-        val passesAfterClose = requestCounts["thread-inventory"]?.get() ?: 0
+        // A confirmed live deletion bypasses the open row's inventory pin.
         sockets.latest!!.emitEvent(
             seq = 45,
-            event = buildJsonObject { put("type", "remote-threads-changed") },
+            event = buildJsonObject {
+                put("type", "remote-threads-changed")
+                put("threadIds", JsonArray(listOf(JsonPrimitive("t1"))))
+                put("deleted", true)
+            },
         )
         awaitCondition(timeoutMs = 10_000) {
-            (requestCounts["thread-inventory"]?.get() ?: 0) > passesAfterClose &&
-                session.state.value.snapshot!!.threads.none { it.id == "t1" }
+            session.state.value.snapshot!!.threads.none { it.id == "t1" }
         }
-        assertTrue(membershipThreadIds.flatten().contains("t1"))
+        assertFalse("t1" in session.state.value.catalog.pinnedThreadIds)
     }
 
     @Test

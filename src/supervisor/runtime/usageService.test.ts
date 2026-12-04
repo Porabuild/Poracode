@@ -11,7 +11,13 @@ import {
   type UsageSnapshot,
 } from "@poracode/agents-usage";
 import type { SupervisorEvent } from "@/shared/ipc";
+import type { SharedSettings } from "@/shared/settings";
+import { grokProfileHomePath } from "../agents/grok/profile";
+import { createGrokUsageProfileSource } from "../agents/grok/usageProfiles";
+import { createMuseUsageProfileSource } from "../agents/muse/usageProfiles";
 import type { LocalUsageCollector } from "./localUsageCollectors";
+import type { UsageProfileSource } from "./usageProfileTypes";
+import { createUsageProfileSourceReader } from "./usageProfileRegistry";
 import { UsageService } from "./usageService";
 import { createNodeHttpClient } from "./usageHttpClient";
 
@@ -19,7 +25,7 @@ const NOW = 1_700_000_000_000;
 
 /**
  * Stub the supervisor-local collectors so unit tests never touch disk or spawn a
- * process (opencode reads SQLite, antigravity probes a language server). Each
+ * process (opencode reads SQLite, antigravity invokes `agy -p /usage`). Each
  * returns auth-missing.
  */
 function stubLocalCollectors(): LocalUsageCollector[] {
@@ -35,6 +41,35 @@ const CLAUDE_BODY = JSON.stringify({
   five_hour: { utilization: 0.4, resets_at: "2026-05-29T12:00:00Z" },
   seven_day: { utilization: 0.1 },
 });
+
+/**
+ * Provider-owned sources are real by default, but Muse's reads the installed
+ * CLI. Generic service tests must never spawn it, so its runner is stubbed
+ * here while every other provider keeps its production registration.
+ */
+function stubProfileSources(): (
+  settings: SharedSettings,
+  host: HostPort,
+) => readonly UsageProfileSource[] {
+  const reader = createUsageProfileSourceReader({ activeWslDistros: () => [] });
+  const stubMuse = createMuseUsageProfileSource({
+    activeWslDistros: () => [],
+    deps: {
+      resolveNativeExecutable: async () => undefined,
+      activeWslDistros: () => [],
+      resolveWslExecutable: async () => undefined,
+      readCliAccountIdentity: async () => "{}",
+      readWslAccountIdentity: async () => "{}",
+      run: async () => ({ ok: false, stdout: "", stderr: "" }),
+    },
+  });
+  return (settings, host) => [
+    ...reader(settings, host).filter(
+      (source) => !source.collectors.some((collector) => collector.providerId === "muse"),
+    ),
+    stubMuse,
+  ];
+}
 
 function makeHost(tokens: Record<string, OAuthToken | undefined>): HostPort {
   return {
@@ -176,6 +211,7 @@ describe("UsageService", () => {
         cachePath,
         host: makeHost({}),
         localCollectors: stubLocalCollectors(),
+        profileSources: stubProfileSources(),
       });
 
       const result = await service.getProviderUsage({ providerIds: ["cursor"] });
@@ -465,6 +501,7 @@ describe("UsageService", () => {
       emit: () => {},
       cachePath: tempCachePath(),
       host,
+      profileSources: stubProfileSources(),
     });
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     const afterRefresh = calls;
@@ -528,6 +565,7 @@ describe("UsageService", () => {
       cachePath: tempCachePath(),
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
     await service.refreshProviderUsage({});
     const afterFirst = calls;
@@ -541,6 +579,7 @@ describe("UsageService", () => {
       emit: () => {},
       cachePath: tempCachePath(),
       host: makeHost({}),
+      profileSources: stubProfileSources(),
     });
     const result = await service.refreshProviderUsage({ providerIds: ["ghost"] });
     expect(result.snapshots).toHaveLength(0);
@@ -813,6 +852,7 @@ describe("UsageService", () => {
       settingsPath,
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
 
     const result = await service.refreshProviderUsage({ providerIds: ["claude:home"] });
@@ -827,7 +867,7 @@ describe("UsageService", () => {
     expect(result.snapshots[0]?.windows.find((w) => w.id === "session-5h")?.usedPercent).toBe(0.4);
   });
 
-  it("collects Cursor profile usage from the profile API key", async () => {
+  it("collects Grok Build SDK profile usage from the isolated profile API key", async () => {
     const settingsPath = tempCachePath();
     writeFileSync(
       settingsPath,
@@ -848,6 +888,7 @@ describe("UsageService", () => {
     const authorizations: Array<string | undefined> = [];
     const host: HostPort = {
       now: () => NOW,
+      env: { GROK_BUILD_API_KEY: "crsr_other_account" },
       credentials: {
         getOAuthToken: () => Promise.resolve(undefined),
         getSecret: () => Promise.resolve(undefined),
@@ -894,6 +935,7 @@ describe("UsageService", () => {
       settingsPath,
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
 
     const result = await service.refreshProviderUsage({ providerIds: ["cursor:work"] });
@@ -904,30 +946,50 @@ describe("UsageService", () => {
     expect(result.snapshots[0]).toMatchObject({
       providerId: "cursor:work",
       status: "ok",
-      plan: "Cursor Pro",
+      plan: "Grok Build Pro",
     });
     expect(result.snapshots[0]?.windows.find((w) => w.id === "cursor-auto")?.usedPercent).toBe(10);
   });
 
-  it("uses the main Cursor SDK API key instead of the machine CLI login", async () => {
+  it.each([
+    ["saved SDK key", "crsr_saved", { GROK_BUILD_API_KEY: "crsr_other" }, "crsr_saved"],
+    [
+      "current environment key",
+      undefined,
+      { GROK_BUILD_API_KEY: " crsr_env ", CURSOR_API_KEY: "crsr_other" },
+      "crsr_env",
+    ],
+    [
+      "compatible environment alias",
+      undefined,
+      { CURSOR_API_KEY: " crsr_legacy_env " },
+      "crsr_legacy_env",
+    ],
+  ] as const)("uses the %s for the main SDK usage account", async (_source, saved, env, key) => {
     const settingsPath = tempCachePath();
     writeFileSync(
       settingsPath,
-      JSON.stringify({ agentSettings: { cursor: { sdkApiKey: "crsr_personal" } } }),
+      JSON.stringify({ agentSettings: { grok: { sdkApiKey: saved } } }),
       "utf8",
     );
 
     const urls: string[] = [];
+    const authorizations: Array<string | undefined> = [];
+    const cliToken = vi.fn<HostPort["credentials"]["getOAuthToken"]>(async () => ({
+      accessToken: "cli-enterprise-session",
+    }));
     const host: HostPort = {
       now: () => NOW,
+      env,
       credentials: {
-        getOAuthToken: () => Promise.resolve({ accessToken: "cli-enterprise-session" }),
+        getOAuthToken: cliToken,
         getSecret: () => Promise.resolve(undefined),
       },
       http: {
         request: (request) => {
           urls.push(request.url);
           if (request.url === CURSOR_API_KEY_EXCHANGE_ENDPOINT) {
+            authorizations.push(request.headers?.Authorization);
             return Promise.resolve({
               status: 200,
               headers: {},
@@ -971,10 +1033,13 @@ describe("UsageService", () => {
       settingsPath,
       host,
       localCollectors: stubLocalCollectors(),
+      profileSources: stubProfileSources(),
     });
 
     const result = await service.refreshProviderUsage({ providerIds: ["cursor"] });
 
+    expect(cliToken).not.toHaveBeenCalled();
+    expect(authorizations).toEqual([`Bearer ${key}`]);
     expect(urls).toEqual([
       CURSOR_API_KEY_EXCHANGE_ENDPOINT,
       CURSOR_PERIOD_USAGE_ENDPOINT,
@@ -984,10 +1049,398 @@ describe("UsageService", () => {
     expect(result.snapshots[0]).toMatchObject({
       providerId: "cursor",
       status: "ok",
-      plan: "Cursor Pro",
+      plan: "Grok Build Pro",
       authenticatedAs: "personal@example.com",
     });
     expect(result.snapshots[0]?.windows.find((w) => w.id === "cursor-auto")?.usedPercent).toBe(6);
+  });
+
+  it("reports auth missing on the target host even if a retired CLI session or ambient SDK key exists", async () => {
+    vi.stubEnv("GROK_BUILD_API_KEY", "crsr_ambient_wrong_host");
+    const cliToken = vi.fn<HostPort["credentials"]["getOAuthToken"]>(async () => ({
+      accessToken: "retired-cli",
+    }));
+    const request = vi.fn<HostPort["http"]["request"]>();
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host: {
+        now: () => NOW,
+        env: { GROK_BUILD_API_KEY: " ", CURSOR_API_KEY: "" },
+        credentials: { getOAuthToken: cliToken, getSecret: async () => undefined },
+        http: { request },
+      },
+      localCollectors: [],
+    });
+    try {
+      expect(
+        (await service.refreshProviderUsage({ providerIds: ["cursor"] })).snapshots,
+      ).toMatchObject([{ providerId: "cursor", status: "auth-missing", windows: [] }]);
+      expect(cliToken).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("retires v20 legacy CLI usage and rejects the persisted SDK quota after a key change", async () => {
+    const cachePath = tempCachePath();
+    const settingsPath = tempCachePath();
+    writeFileSync(settingsPath, JSON.stringify({ usage: { autoRefresh: false } }));
+    const cached = {
+      providerId: "cursor",
+      status: "ok",
+      authenticatedAs: "old-cli@example.com",
+      fetchedAt: NOW,
+      windows: [{ id: "cursor-auto", label: "Cursor Models", usedPercent: 23 }],
+    };
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        version: 20,
+        snapshots: [cached, { ...cached, providerId: "claude" }],
+      }),
+    );
+    const keys: string[] = [];
+    const make = (key: string) =>
+      new UsageService({
+        emit: () => {},
+        cachePath,
+        settingsPath,
+        host: {
+          ...makeHost({ cursor: { accessToken: "retired-cli" } }),
+          env: { GROK_BUILD_API_KEY: key },
+          http: {
+            request: async (request) => {
+              if (request.url === CURSOR_API_KEY_EXCHANGE_ENDPOINT) {
+                keys.push(request.headers?.Authorization ?? "");
+                return {
+                  status: 200,
+                  headers: {},
+                  body: JSON.stringify({ accessToken: "sdk-jwt" }),
+                };
+              }
+              return {
+                status: 200,
+                headers: {},
+                body: JSON.stringify({ planUsage: { autoPercentUsed: 42 } }),
+              };
+            },
+          },
+        },
+        localCollectors: [],
+        profileSources: stubProfileSources(),
+      });
+    const first = make("crsr_first");
+    const services = [first];
+    try {
+      expect(
+        (await first.getProviderUsage({ providerIds: ["claude", "cursor"] })).snapshots.map(
+          (snapshot) => snapshot.providerId,
+        ),
+      ).toEqual(["claude"]);
+      expect(
+        (await first.refreshProviderUsage({ providerIds: ["cursor"] })).snapshots,
+      ).toMatchObject([{ providerId: "cursor", status: "ok" }]);
+      const same = make("crsr_first");
+      services.push(same);
+      expect((await same.getProviderUsage({ providerIds: ["cursor"] })).fromCache).toBe(true);
+      const changed = make("crsr_second");
+      services.push(changed);
+      expect((await changed.getProviderUsage({ providerIds: ["cursor"] })).snapshots).toEqual([]);
+      expect(keys).toEqual(["Bearer crsr_first"]);
+      expect(readFileSync(cachePath, "utf8")).not.toContain("crsr_first");
+    } finally {
+      services.forEach((service) => service.stop());
+    }
+  });
+
+  it("isolates simultaneous Work and Personal usage for both CLI/ACP and SDK", async () => {
+    const home = tempCachePath();
+    const settingsPath = tempCachePath();
+    const env = { PORACODE_DATA_DIR: join(home, "host-data"), GROK_BUILD_API_KEY: "crsr_machine" };
+    const profiles = [
+      {
+        id: "work",
+        displayName: "Work",
+        sdk: "crsr_work",
+        grok: "cli-work",
+        cliUsage: 14,
+        sdkUsage: 37,
+      },
+      {
+        id: "personal",
+        displayName: "Personal",
+        sdk: "crsr_personal",
+        grok: "cli-personal",
+        cliUsage: 51,
+        sdkUsage: 72,
+      },
+    ];
+    for (const profile of profiles) {
+      const ownedHome = join(home, grokProfileHomePath(profile.id, env).slice(2));
+      mkdirSync(ownedHome, { recursive: true });
+      writeFileSync(join(ownedHome, "auth.json"), JSON.stringify({ access_token: profile.grok }));
+    }
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        agentInstances: Object.fromEntries([
+          ...profiles.map(({ id, displayName, sdk }) => [
+            id,
+            {
+              id,
+              driver: "grok",
+              displayName,
+              environment: { CURSOR_API_KEY: { value: sdk, sensitive: true } },
+            },
+          ]),
+          ["signed-out", { id: "signed-out", driver: "grok" }],
+        ]),
+      }),
+    );
+    const machineToken = vi.fn<HostPort["credentials"]["getOAuthToken"]>(async () => ({
+      accessToken: "wrong-machine-cli",
+    }));
+    const machineCookie = vi.fn<HostPort["credentials"]["getSecret"]>(
+      async () => "wrong-machine-cookie",
+    );
+    const resultFor = (data: unknown) => ({ status: 200, headers: {}, body: JSON.stringify(data) });
+    const unexpected: Array<string | undefined> = [];
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      settingsPath,
+      host: {
+        now: () => NOW,
+        env,
+        homeDirectory: () => home,
+        credentials: { getOAuthToken: machineToken, getSecret: machineCookie },
+        http: {
+          request: async (request) => {
+            const bearer = request.headers?.Authorization;
+            if (request.url === CURSOR_API_KEY_EXCHANGE_ENDPOINT) {
+              const profile = profiles.find((entry) => bearer === `Bearer ${entry.sdk}`);
+              if (profile) return resultFor({ accessToken: `sdk-${profile.id}` });
+            }
+            if (request.url === CURSOR_PERIOD_USAGE_ENDPOINT) {
+              const profile = profiles.find((entry) => bearer === `Bearer sdk-${entry.id}`);
+              if (profile) return resultFor({ planUsage: { autoPercentUsed: profile.sdkUsage } });
+            }
+            if (request.url === CURSOR_PLAN_INFO_ENDPOINT)
+              return resultFor({ planInfo: { planName: "pro" } });
+            const profile = profiles.find((entry) => bearer === `Bearer ${entry.grok}`);
+            if (profile) {
+              return request.url.endsWith("/settings")
+                ? resultFor({ subscription_tier_display: profile.displayName })
+                : resultFor({ config: { creditUsagePercent: profile.cliUsage } });
+            }
+            unexpected.push(bearer);
+            return { status: 403, headers: {}, body: "" };
+          },
+        },
+      },
+      localCollectors: [],
+      profileSources: (settings, host) => [
+        ...stubProfileSources()(settings, host).filter(
+          (source) =>
+            !source.collectors.some((collector) => collector.providerId.startsWith("grok:")),
+        ),
+        createGrokUsageProfileSource(settings, host, { platform: "linux" }),
+      ],
+    });
+    try {
+      const response = await service.refreshProviderUsage({
+        providerIds: [
+          "grok:work",
+          "grok:personal",
+          "cursor:work",
+          "cursor:personal",
+          "grok:signed-out",
+          "cursor:signed-out",
+        ],
+      });
+      const snapshots = Object.fromEntries(
+        response.snapshots.map((snapshot) => [snapshot.providerId, snapshot]),
+      );
+      expect(
+        Object.fromEntries(
+          Object.entries(snapshots).map(([id, snapshot]) => [id, snapshot.windows[0]?.usedPercent]),
+        ),
+      ).toEqual({
+        "grok:work": 14,
+        "grok:personal": 51,
+        "cursor:work": 37,
+        "cursor:personal": 72,
+        "grok:signed-out": undefined,
+      });
+      expect(snapshots["grok:signed-out"]?.status).toBe("auth-missing");
+      expect(machineToken).not.toHaveBeenCalled();
+      expect(machineCookie).not.toHaveBeenCalled();
+      expect(unexpected).toEqual([]);
+    } finally {
+      service.stop();
+    }
+  });
+
+  it("retires ambiguous Grok profile usage and isolates Windows and WSL logout and distro changes", async () => {
+    const home = tempCachePath();
+    const settingsPath = tempCachePath();
+    const cachePath = tempCachePath();
+    const env = { PORACODE_DATA_DIR: join(home, "host-data") };
+    const credentials = [
+      { id: "work", scope: "native", usedPercent: 12 },
+      { id: "personal", scope: "native", usedPercent: 25 },
+      { id: "work", scope: "Ubuntu", usedPercent: 63 },
+      { id: "personal", scope: "Ubuntu", usedPercent: 91 },
+      { id: "work", scope: "Debian", usedPercent: 38 },
+    ];
+    const authPath = (id: string, scope: string) => {
+      const ownedHome = join(
+        scope === "native" ? home : join(home, scope),
+        grokProfileHomePath(id, env).slice(2),
+      );
+      mkdirSync(ownedHome, { recursive: true });
+      return join(ownedHome, "auth.json");
+    };
+    for (const { id, scope } of credentials) {
+      writeFileSync(authPath(id, scope), JSON.stringify({ access_token: `${scope}-${id}` }));
+    }
+    writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        agentInstances: {
+          work: { id: "work", driver: "grok" },
+          personal: { id: "personal", driver: "grok" },
+        },
+        usage: { autoRefresh: false },
+      }),
+    );
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        version: 20,
+        profileIdentities: { "grok:work": "legacy-native-only-identity" },
+        snapshots: [
+          {
+            providerId: "grok:work",
+            status: "ok",
+            fetchedAt: NOW,
+            windows: [{ id: "weekly", label: "Legacy", usedPercent: 99 }],
+          },
+        ],
+      }),
+    );
+    let distros = ["Ubuntu"];
+    const readWsl = vi.fn<(distro: string, authFile: string) => Promise<string>>(
+      async (distro, authFile) => join(home, distro, authFile.slice(2)),
+    );
+    const machineToken = vi.fn<HostPort["credentials"]["getOAuthToken"]>(async () => ({
+      accessToken: "wrong-machine",
+    }));
+    const machineCookie = vi.fn<HostPort["credentials"]["getSecret"]>(async () => "wrong-cookie");
+    const events: SupervisorEvent[] = [];
+    const service = new UsageService({
+      emit: (event) => events.push(event),
+      cachePath,
+      settingsPath,
+      localCollectors: [],
+      host: {
+        now: () => NOW,
+        env,
+        homeDirectory: () => home,
+        credentials: { getOAuthToken: machineToken, getSecret: machineCookie },
+        http: {
+          request: async (request) => {
+            const account = credentials.find(
+              ({ id, scope }) => request.headers?.Authorization === `Bearer ${scope}-${id}`,
+            );
+            if (!account) throw new Error("Unscoped credential");
+            const data = request.url.endsWith("/settings")
+              ? { subscription_tier_display: "Grok Build" }
+              : { config: { creditUsagePercent: account.usedPercent } };
+            return { status: 200, headers: {}, body: JSON.stringify(data) };
+          },
+        },
+      },
+      profileSources: (settings, host) => [
+        createGrokUsageProfileSource(settings, host, {
+          platform: "win32",
+          activeWslDistros: () => distros,
+          resolveWslAuthPath: readWsl,
+        }),
+      ],
+    });
+    try {
+      expect((await service.getProviderUsage({ providerIds: ["grok:work"] })).snapshots).toEqual(
+        [],
+      );
+      const ubuntu = ["grok:work@wsl:Ubuntu", "grok:personal@wsl:Ubuntu"];
+      const native = ["grok:work@native", "grok:personal@native"];
+      const providerIds = ["grok:work", ...native, ...ubuntu];
+      const first = await service.refreshProviderUsage({ providerIds });
+      expect(
+        Object.fromEntries(
+          first.snapshots.map((row) => [row.providerId, row.windows[0]?.usedPercent]),
+        ),
+      ).toEqual({
+        "grok:work": undefined,
+        "grok:work@native": 12,
+        "grok:personal@native": 25,
+        "grok:work@wsl:Ubuntu": 63,
+        "grok:personal@wsl:Ubuntu": 91,
+      });
+      expect(first.snapshots.find((row) => row.providerId === "grok:work")?.status).toBe(
+        "unsupported",
+      );
+      expect(readWsl).toHaveBeenCalledWith(
+        "Ubuntu",
+        `${grokProfileHomePath("work", env)}/auth.json`,
+      );
+      expect(readWsl).not.toHaveBeenCalledWith("Debian", expect.any(String));
+      rmSync(authPath("work", "Ubuntu"));
+      const loggedOut = await service.getProviderUsage({ providerIds });
+      expect(loggedOut.snapshots.map((row) => row.providerId)).toEqual([
+        "grok:work",
+        ...native,
+        "grok:personal@wsl:Ubuntu",
+      ]);
+      const repolled = await service.refreshProviderUsage({ providerIds: ubuntu });
+      expect(repolled.snapshots.find((row) => row.providerId === ubuntu[0])).toMatchObject({
+        status: "auth-missing",
+        windows: [],
+      });
+      distros = ["Debian"];
+      await service.reconcileProfileSources();
+      const last = events.at(-1);
+      expect(last?.type).toBe("provider-usage-all");
+      const remaining = last?.type === "provider-usage-all" ? last.snapshots : [];
+      expect(remaining.some((row) => ubuntu.includes(row.providerId))).toBe(false);
+      const switched = await service.refreshProviderUsage({
+        providerIds: [ubuntu[0]!, "grok:work@wsl:Debian", native[0]!],
+      });
+      expect(
+        switched.snapshots.map((row) => [row.providerId, row.windows[0]?.usedPercent]),
+      ).toEqual([
+        ["grok:work@wsl:Debian", 38],
+        ["grok:work@native", 12],
+      ]);
+      const settings = JSON.parse(readFileSync(settingsPath, "utf8")) as SharedSettings;
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          ...settings,
+          usage: { autoRefresh: false, disabledProviders: ["grok:work"] },
+        }),
+      );
+      const enabled = await service.getProviderUsage({});
+      expect(enabled.snapshots.map((row) => row.providerId)).toEqual(["grok:personal@native"]);
+      expect(machineToken).not.toHaveBeenCalled();
+      expect(machineCookie).not.toHaveBeenCalled();
+    } finally {
+      service.stop();
+    }
   });
 
   it("does not re-poll a rate-limited provider until its Retry-After backoff clears", async () => {
@@ -1012,7 +1465,12 @@ describe("UsageService", () => {
         },
       },
     };
-    const service = new UsageService({ emit: () => {}, cachePath: tempCachePath(), host });
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host,
+      profileSources: stubProfileSources(),
+    });
 
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     expect(calls).toBe(1);
@@ -1049,7 +1507,12 @@ describe("UsageService", () => {
           ),
       },
     };
-    const service = new UsageService({ emit: () => {}, cachePath: tempCachePath(), host });
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host,
+      profileSources: stubProfileSources(),
+    });
 
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     status = 429;
@@ -1079,7 +1542,12 @@ describe("UsageService", () => {
         request: () => Promise.resolve({ status: 200, headers: {}, body: CLAUDE_BODY }),
       },
     };
-    const service = new UsageService({ emit: () => {}, cachePath: tempCachePath(), host });
+    const service = new UsageService({
+      emit: () => {},
+      cachePath: tempCachePath(),
+      host,
+      profileSources: stubProfileSources(),
+    });
 
     await service.refreshProviderUsage({ providerIds: ["claude"] });
     token = undefined;
@@ -1145,6 +1613,7 @@ describe("UsageService", () => {
       emit: () => {},
       cachePath: tempCachePath(),
       host: makeHost({}),
+      profileSources: stubProfileSources(),
     });
 
     const refreshed = await service.refreshProviderUsage({ providerIds: ["claude"] });

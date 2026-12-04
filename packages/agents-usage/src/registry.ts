@@ -3,12 +3,10 @@ import { collectClaude } from "./collectors/claude";
 import { collectCodex } from "./collectors/codex";
 import { collectCommandCode } from "./collectors/commandcode";
 import { collectCopilot } from "./collectors/copilot";
-import { collectCursor } from "./collectors/cursor";
 import { collectFactory } from "./collectors/factory";
 import { collectGemini } from "./collectors/gemini";
 import { collectGrok } from "./collectors/grok";
 import { collectKimi } from "./collectors/kimi";
-import { collectMuse } from "./collectors/muse";
 import { collectQoder } from "./collectors/qoder";
 import { collectQwen } from "./collectors/qwen";
 import { collectZai } from "./collectors/zai";
@@ -43,7 +41,13 @@ const COPILOT_COLLECTOR: UsageCollector = {
 
 const CURSOR_COLLECTOR: UsageCollector = {
   descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.cursor,
-  collect: collectCursor,
+  // The host's SDK-key source overrides this descriptor for its own account.
+  collect: async (host) => ({
+    providerId: "cursor",
+    status: "auth-missing",
+    windows: [],
+    fetchedAt: host.now(),
+  }),
 };
 
 const GROK_COLLECTOR: UsageCollector = {
@@ -76,11 +80,6 @@ const KIMI_COLLECTOR: UsageCollector = {
   collect: collectKimi,
 };
 
-const MUSE_COLLECTOR: UsageCollector = {
-  descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.muse,
-  collect: collectMuse,
-};
-
 const QWEN_COLLECTOR: UsageCollector = {
   descriptor: BUILT_IN_USAGE_PROVIDER_DESCRIPTORS.qwen,
   collect: collectQwen,
@@ -91,8 +90,12 @@ const QODER_COLLECTOR: UsageCollector = {
   collect: collectQoder,
 };
 
-// The supervisor collects Antigravity quota from its running language server
-// or a native runtime report. See
+// Muse quota is provider-owned: the supervisor's Muse profile source runs the
+// CLI's `muse usage --json` and composes optional dashboard billed spend. See
+// src/supervisor/agents/muse/usage.ts.
+
+// The supervisor collects Antigravity quota through the vendor-supported CLI
+// `/usage` report. See
 // src/supervisor/agents/antigravity/antigravityUsageScanner.ts.
 
 const BUILT_IN: UsageCollector[] = [
@@ -107,7 +110,6 @@ const BUILT_IN: UsageCollector[] = [
   FACTORY_COLLECTOR,
   ZAI_COLLECTOR,
   KIMI_COLLECTOR,
-  MUSE_COLLECTOR,
   QWEN_COLLECTOR,
   QODER_COLLECTOR,
 ];

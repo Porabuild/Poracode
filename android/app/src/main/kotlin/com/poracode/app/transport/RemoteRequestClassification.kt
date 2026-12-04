@@ -1,6 +1,7 @@
 package com.poracode.app.transport
 
 import com.poracode.app.model.RemoteClientException
+import com.poracode.remote.v3.generated.RemoteContractMetadata
 import java.net.URI
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -51,6 +52,7 @@ private val RETRYABLE_429_ADMISSION_CODES = setOf(
 )
 
 private val ENVIRONMENT_PROXY_PREFIX = Regex("^/api/environments/[^/]+/proxy(/.*)?$")
+private val THREAD_ITEM_PRESENTATIONS_PATH = Regex("^/api/threads/[^/]+/item-presentations$")
 
 private fun normalizePathname(rawPath: String): String {
     val noQuery = rawPath.substringBefore('?')
@@ -70,11 +72,11 @@ private fun isControlThreadPath(pathname: String): Boolean {
     return false
 }
 
-private fun extractProcedureName(jsonBody: String?): String? {
+private fun stringField(jsonBody: String?, key: String): String? {
     if (jsonBody.isNullOrBlank()) return null
     val parsed = runCatching { Json.parseToJsonElement(jsonBody) as? JsonObject }.getOrNull()
         ?: return null
-    return (parsed["procedure"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+    return (parsed[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 }
 
 fun classifyRemoteRequestPriority(
@@ -95,7 +97,7 @@ fun classifyRemoteRequestPriority(
             return RemoteRequestPriority.Control
         }
         if (pathname == "/api/git/call") {
-            val procedure = extractProcedureName(jsonBody)
+            val procedure = stringField(jsonBody, "procedure")
             if (procedure != null && procedure in BACKGROUND_REMOTE_PROCEDURES) {
                 return RemoteRequestPriority.Background
             }
@@ -121,6 +123,32 @@ fun classifyRemoteRequestPriority(
     }
 
     return RemoteRequestPriority.Interactive
+}
+
+/** Pure reads on the paired API. POST subscriptions, ticket grants and mutations are single dispatch. */
+internal fun canReplayRemoteRead(method: String, path: String, jsonBody: String?): Boolean {
+    val pathname = normalizePathname(path)
+    if (method == "GET") return jsonBody == null && !pathname.startsWith("/forward/")
+    if (method != "POST") return false
+    return when (pathname) {
+        "/api/git/call" -> stringField(jsonBody, "procedure") in RemoteContractMetadata.retryableReadProcedures
+        "/api/memory/catalog" -> when (stringField(jsonBody, "action")) {
+            "list", "status" -> true
+            else -> false
+        }
+        "/api/catalog/membership", "/api/profile/core-stats", "/api/profile/token-stats" -> true
+        else -> THREAD_ITEM_PRESENTATIONS_PATH.matches(pathname)
+    }
+}
+
+internal fun remoteReadRetryDelayMs(error: Throwable): Long? {
+    if (error !is RemoteClientException) return null
+    val transient = (error.status == 0 && error.code == "network") ||
+        (error.status in 502..504 && error.code == "request_failed") ||
+        (error.status == 429 && error.code == "request_failed" && error.retryAfterMs != null) ||
+        (error.status == 503 && error.code in setOf("persistence_read_refused", "persistence_busy", "persistence_degraded", "persistence_unavailable"))
+    if (!transient || (error.retryAfterMs ?: 0L) > MAX_OVERLOAD_DELAY_MS) return null
+    return computeOverloadRetryDelayMs(0, error.retryAfterMs)
 }
 
 fun originKeyForEndpoint(endpoint: String): String = runCatching {

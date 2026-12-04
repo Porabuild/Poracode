@@ -158,13 +158,13 @@ sealed interface ProcedurepluginCatalogRequestU2DOptionU2D2U2DTarget_750540082b 
 data class ProcedurepluginCatalogRequestU2DOptionU2D2_413c12edf5(
     @SerialName("action") val action: ProcedurepluginCatalogRequestU2DOptionU2D2U2DAction_b9817a8a76,
     @SerialName("target") val target: ProcedurepluginCatalogRequestU2DOptionU2D2U2DTarget_750540082b,
-    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DVersion_7f9f5a0d72,
+    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
             RemoteFieldDescriptor("action", "ProcedurepluginCatalogRequestU2DOptionU2D2U2DAction_b9817a8a76", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("target", "ProcedurepluginCatalogRequestU2DOptionU2D2U2DTarget_750540082b", true, false, null, null, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }
@@ -393,12 +393,12 @@ sealed interface ProcedurepluginCatalogRequest_ded6409c4e {
 @Serializable
 data class ProcedurepluginCatalogResultU2DArtwork_9d92cfef95(
     @SerialName("dataUrl") val dataUrl: RemoteField<String> = RemoteField.Missing,
-    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DVersion_7f9f5a0d72,
+    @SerialName("version") val version: ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72,
 ) {
     companion object {
         val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
             RemoteFieldDescriptor("dataUrl", "String", false, false, null, null, null, 32768, null, null, "^data:image\\/png;base64,[A-Za-z0-9+/]+={0,2}\$", null, listOf()),
-            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DCrewU2DOptionU2D1U2DOptionU2D1U2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("version", "ProcedureconnectThreadVoiceRequestU2DConfigU2DSelectionBindingU2DVersion_7f9f5a0d72", true, false, null, null, null, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

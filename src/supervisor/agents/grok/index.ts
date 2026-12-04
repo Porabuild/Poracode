@@ -1,6 +1,20 @@
-import { grokNativeMcpConfig } from "./nativeMcp";
 import { randomUUID } from "node:crypto";
-import type { PromptSegment } from "@/shared/contracts";
+import { join } from "node:path";
+import { msg } from "@/shared/messages";
+import { grokProfileDriver } from "@/shared/agents/grok/profile";
+import {
+  normalizeAgentProfileInstance,
+  type AgentInstanceConfig,
+  type AgentStatus,
+  type ProjectLocation,
+  type PromptSegment,
+  type SessionRef,
+  type ThreadConfig,
+} from "@/shared/contracts";
+import { toWslUncPath } from "@/shared/wsl";
+import { poracodeManagedProfileStem } from "@/shared/poracodePaths";
+import { capabilitiesForPresentation } from "@/shared/agentSelection";
+import { isEncryptedSecret, isRedactedSecret } from "@/shared/secretFormat";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
 import {
   createAcpStructuredSession,
@@ -16,17 +30,29 @@ import {
   detectProbeLocation,
   iterm2ProgressOscHint,
   prepareAgentLocationEnvironment,
+  quotePosixShellArg,
+  quotePowerShellLiteral,
   type AgentAdapter,
   type AgentEnvContext,
   type CreateStructuredSessionInput,
 } from "../base";
 import { resolveAgentBinaryPath } from "../binaryResolver";
+import { createGrokSdkSession, shouldUseGrokSdkSession } from "../cursor";
+import { cursorSdkGuiCapabilities } from "../cursor/sdkModels";
+import type { GrokSdkCredentials } from "../cursor/sdkCredentials";
+import { applyGrokSdkProbe, probeGrokSdkRuntime } from "../cursor/sdkDetection";
 import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/installerBase";
 import { buildGrokAcpArgs, buildGrokArgs } from "./argv";
 import { resolveGrokAcpModel, resolveGrokCliModel, withGrokCliModel } from "./fastMode";
 import { isGrokBuildFastModelId } from "./modelId";
+import { grokNativeMcpConfig } from "./nativeMcp";
 import { createGrokAcpSessionUpdateTransform } from "./acpTransform";
-import { buildGrokCommand, grokDefaultCapabilities, grokDetectionSpec } from "./detection";
+import {
+  buildGrokCommand,
+  grokDefaultCapabilities,
+  grokDetectionSpec,
+  probeGrokAuth,
+} from "./detection";
 import {
   installGrokPlugin,
   isGrokPluginInstalled,
@@ -39,6 +65,16 @@ import {
   resolveGrokSessionArg,
   snapshotGrokPreSpawnSessions,
 } from "./sessionFiles";
+
+import { grokUpdater } from "./update";
+import {
+  cachedGrokProfileHome,
+  grokCliEnv,
+  grokProfileArgs,
+  grokProfileEnv,
+  grokProfileHomePath,
+  prepareGrokProfileHome,
+} from "./profile";
 
 const GROK_PLUGIN_VERSION = readBundledGrokPluginVersion();
 
@@ -63,30 +99,126 @@ export function readGrokPromptUsageCost(
   return undefined;
 }
 
-export function createGrokAdapter(): AgentAdapter {
-  let capabilities = grokDefaultCapabilities;
+export function createGrokProfileAdapter(instance: AgentInstanceConfig): AgentAdapter {
+  const { id, environment } = normalizeAgentProfileInstance(instance);
+  const apiKey = environment?.[grokProfileDriver.credentialEnvVar]?.value.trim();
+  return createGrokAdapterForProfile({
+    id,
+    label: `${grokDetectionSpec.label} ${instance.displayName ?? id}`,
+    homePath: grokProfileHomePath(id),
+    stagingName: poracodeManagedProfileStem("grok-profile", id),
+    sdkCredentials: {
+      kind: "profile",
+      ...(apiKey && !isEncryptedSecret(apiKey) && !isRedactedSecret(apiKey) ? { apiKey } : {}),
+    },
+  });
+}
+
+function createGrokAdapterForProfile(profile?: {
+  id: string;
+  label: string;
+  homePath: string;
+  stagingName: string;
+  sdkCredentials: GrokSdkCredentials;
+}): AgentAdapter {
+  const kind = profile ? `grok:${profile.id}` : grokDetectionSpec.kind;
+  const label = profile?.label ?? grokDetectionSpec.label;
+  const homeFor = profile
+    ? (location: ProjectLocation) => prepareGrokProfileHome(profile.homePath, location)
+    : undefined;
+  const cachedHomeFor = profile
+    ? (location: ProjectLocation) => cachedGrokProfileHome(profile.homePath, location)
+    : undefined;
+  async function pluginTarget(ctx?: AgentEnvContext) {
+    if (!profile || !homeFor) return undefined;
+    return {
+      globalGrokDirOverride: await homeFor(detectProbeLocation(ctx)),
+      stagingName: profile.stagingName,
+    };
+  }
+  async function buildRuntimeCommand(location: ProjectLocation, args: string[]) {
+    const home = await homeFor?.(location);
+    return buildGrokCommand(
+      location,
+      grokProfileArgs(home, location, args),
+      resolveAgentBinaryPath(location, "grok"),
+      home ? grokProfileEnv(home, location) : grokCliEnv,
+    );
+  }
+  const detectedByEnv = new Map<
+    string,
+    { cli: AgentStatus; status: AgentStatus; sdkOnly: boolean }
+  >();
+  const sdkCredentials = profile?.sdkCredentials ?? { kind: "base" };
+  function environment(location: ProjectLocation): string {
+    return location.kind === "wsl" ? `wsl:${location.distro}` : location.kind;
+  }
+  function cliCapabilities(location: ProjectLocation) {
+    return detectedByEnv.get(environment(location))?.cli.capabilities ?? grokDefaultCapabilities;
+  }
+  function routesToSdk(
+    location: ProjectLocation,
+    config: Pick<ThreadConfig, "runtimeVariant">,
+    sessionRef?: SessionRef,
+  ): boolean {
+    // Older Grok sessions were ACP, regardless of the current draft. The
+    // SDK-only default applies exclusively to fresh config without a choice.
+    const variant = config.runtimeVariant;
+    if (sessionRef || variant !== undefined) {
+      return shouldUseGrokSdkSession(
+        variant === undefined ? {} : { runtimeVariant: variant },
+        sessionRef,
+      );
+    }
+    return detectedByEnv.get(environment(location))?.sdkOnly === true;
+  }
+  function requireTerminalRuntime(
+    location: ProjectLocation,
+    config: ThreadConfig,
+    sessionRef?: SessionRef,
+  ) {
+    if (routesToSdk(location, config, sessionRef)) {
+      throw new Error(msg("cursor.terminalUnavailable"));
+    }
+  }
 
   return {
-    nativeMcpConfig: (ctx) => (ctx.envKind === "wsl" ? undefined : grokNativeMcpConfig()),
-    kind: grokDetectionSpec.kind,
-    label: grokDetectionSpec.label,
+    nativeMcpConfig: (ctx) => {
+      if (!cachedHomeFor) return ctx.envKind === "wsl" ? undefined : grokNativeMcpConfig();
+      const location = detectProbeLocation(ctx);
+      const home = cachedHomeFor(location);
+      if (!home) return undefined;
+      return grokNativeMcpConfig(
+        location.kind === "wsl"
+          ? toWslUncPath(location.distro, `${home}/config.toml`)
+          : join(home, "config.toml"),
+      );
+    },
+    kind,
+    label,
     binary: grokDetectionSpec.binary,
     supportsDeferredMcpAuthorization: true,
     skillSupport: {
       roots: [
         {
           id: "grok",
-          label: grokDetectionSpec.label,
-          globalPath: ".grok/skills",
+          label,
+          globalPath: profile ? "skills" : ".grok/skills",
           projectPath: ".grok/skills",
-          globalOverride: { env: "GROK_HOME", path: "skills" },
+          ...(profile
+            ? { globalBasePath: profile.homePath }
+            : { globalOverride: { env: "GROK_HOME", path: "skills" } }),
         },
-        {
-          id: "claude",
-          label: "Claude-compatible skills",
-          globalPath: ".claude/skills",
-          projectPath: ".claude/skills",
-        },
+        ...(!profile
+          ? [
+              {
+                id: "claude",
+                label: "Claude-compatible skills",
+                globalPath: ".claude/skills",
+                projectPath: ".claude/skills",
+              },
+            ]
+          : []),
         {
           // Grok "scans `.agents/skills/` at each tier (alongside `.grok/`)"
           // per the shipped binary's own help text.
@@ -98,13 +230,32 @@ export function createGrokAdapter(): AgentAdapter {
       ],
       invocation: "slash",
       precedence: {
-        global: ["grok", "agents", "claude"],
-        project: ["grok", "agents", "claude"],
+        global: profile ? ["grok", "agents"] : ["grok", "agents", "claude"],
+        project: profile ? ["grok", "agents"] : ["grok", "agents", "claude"],
       },
     },
-    ...(grokDetectionSpec.update ? { update: grokDetectionSpec.update } : {}),
-    get capabilities() {
-      return capabilities;
+    ...(!profile && grokDetectionSpec.update
+      ? { update: grokDetectionSpec.update, ...grokUpdater }
+      : {}),
+    capabilities: grokDefaultCapabilities,
+    resolveLaunchCapabilities({ location, presentationMode, config, sessionRef }) {
+      const detected = detectedByEnv.get(environment(location));
+      const sdk = routesToSdk(location, config ?? {}, sessionRef);
+      const mode = presentationMode ?? (sdk ? "gui" : "terminal");
+      if (mode === "gui" && sdk) {
+        return (
+          detected?.status.runtimeVariants?.sdk?.capabilities ?? {
+            ...grokDefaultCapabilities,
+            ...cursorSdkGuiCapabilities([]),
+            supportsOneShot: false,
+            presentationModes: ["gui"],
+          }
+        );
+      }
+      const cli = capabilitiesForPresentation(cliCapabilities(location), mode);
+      return mode === "gui"
+        ? { ...cli, presentationMode: "gui", liveInputMode: "server", supportsDirectInput: false }
+        : cli;
     },
     // WSL OAuth/login flows open a browser; neutralise so PTY does not hang.
     spawnEnv: { wsl: { BROWSER: "/bin/true" } },
@@ -131,17 +282,20 @@ export function createGrokAdapter(): AgentAdapter {
       return true;
     },
     async isPluginInstalled(ctx) {
-      return isGrokPluginInstalled(ctx);
+      return isGrokPluginInstalled(ctx, await pluginTarget(ctx));
     },
     async installPlugin(ctx) {
       const node = await resolveInstallNodePath(ctx);
       if (!node.ok) return node;
-      const result = await installGrokPlugin(ctx, { resolvedNodePath: node.nodePath });
+      const result = await installGrokPlugin(ctx, {
+        resolvedNodePath: node.nodePath,
+        ...(await pluginTarget(ctx)),
+      });
       if (!result.ok) return result;
       return { ok: true, version: result.version };
     },
     async uninstallPlugin(ctx) {
-      await uninstallGrokPlugin(ctx);
+      await uninstallGrokPlugin(ctx, await pluginTarget(ctx));
     },
     // No `pluginLaunchExtras` env/args needed — Grok auto-loads
     // `~/.grok/hooks/poracode-status.json` written at install time, and
@@ -151,17 +305,62 @@ export function createGrokAdapter(): AgentAdapter {
     },
 
     async detectInstall(ctx) {
-      const status = await detectAgentInstall(ctx, grokDetectionSpec);
-      capabilities = status.capabilities;
+      const location = detectProbeLocation(ctx);
+      const detectCli = async () => {
+        const home = await homeFor?.(location);
+        if (!home) return detectAgentInstall(ctx, grokDetectionSpec);
+        const { update: _update, ...spec } = grokDetectionSpec;
+        const env = grokProfileEnv(home, location);
+        const loginArgs = grokProfileArgs(
+          home,
+          location,
+          location.kind === "wsl" ? ["login", "--device-auth"] : ["login"],
+        );
+        const quote = location.kind === "windows" ? quotePowerShellLiteral : quotePosixShellArg;
+        const status = await detectAgentInstall(ctx, {
+          ...spec,
+          kind,
+          label,
+          baseSpawnEnv: env,
+          loginCommand: ["grok", ...loginArgs.map(quote)].join(" "),
+          authProbes: [probeGrokAuth],
+        });
+        return {
+          ...status,
+          preferTerminalLogin: true,
+          authLogoutSupported: status.installed,
+          authMethods: [
+            {
+              id: "grok-profile-login",
+              type: "terminal" as const,
+              name: `Sign in to ${label}`,
+              args: loginArgs,
+              env,
+            },
+          ],
+        };
+      };
+      const [cli, sdk] = await Promise.all([detectCli(), probeGrokSdkRuntime(ctx, sdkCredentials)]);
+      const status = applyGrokSdkProbe(cli, sdk);
+      detectedByEnv.set(environment(location), {
+        cli,
+        status,
+        sdkOnly:
+          status.runtimeVariants?.acp?.installed === false &&
+          sdk.installed &&
+          sdk.authState === "authenticated",
+      });
       return status;
     },
 
     async buildLaunchArgv(location, config, prompt, sessionRef, _launchOptions) {
+      requireTerminalRuntime(location, config, sessionRef);
       const cwd = location.kind === "wsl" ? location.linuxPath : location.path;
       // Snapshot existing session dirs so discoverSessionRef can identify the
       // new UUID Grok creates if the pre-assigned `-s` id is ever ignored and
       // the PTY ends up creating its own session.
-      await snapshotGrokPreSpawnSessions(location, cwd);
+      const home = await homeFor?.(location);
+      await snapshotGrokPreSpawnSessions(location, cwd, home);
 
       // Resolve the session ID before spawning the PTY: resume a known one
       // with `-r`, otherwise pre-assign a fresh UUID with `-s` (grok 0.2.118,
@@ -172,11 +371,11 @@ export function createGrokAdapter(): AgentAdapter {
       const known = sessionRef?.providerSessionId;
       const sessionId = known ?? randomUUID();
       const sessionArg = known
-        ? await resolveGrokSessionArg(location, cwd, known)
+        ? await resolveGrokSessionArg(location, cwd, known, home)
         : ({ kind: "new", sessionId } as const);
 
       const args = buildGrokArgs(
-        withGrokCliModel(config, capabilities.fastModels),
+        withGrokCliModel(config, cliCapabilities(location).fastModels),
         prompt,
         sessionArg,
       );
@@ -185,37 +384,50 @@ export function createGrokAdapter(): AgentAdapter {
       // discoverSessionRef stays wired up as the fallback.
       return {
         binary: "grok",
-        args,
+        args: grokProfileArgs(home, location, args),
+        env: home ? grokProfileEnv(home, location) : grokCliEnv,
         sessionRef: createKnownSessionRef(sessionId),
       };
     },
 
     async buildResumeArgv(location, config, prompt, sessionRef) {
+      requireTerminalRuntime(location, config, sessionRef);
+      const home = await homeFor?.(location);
       const cwd = location.kind === "wsl" ? location.linuxPath : location.path;
       const known = sessionRef?.providerSessionId;
       const args = buildGrokArgs(
-        withGrokCliModel(config, capabilities.fastModels),
+        withGrokCliModel(config, cliCapabilities(location).fastModels),
         prompt,
-        known ? await resolveGrokSessionArg(location, cwd, known) : undefined,
+        known ? await resolveGrokSessionArg(location, cwd, known, home) : undefined,
       );
-      return { binary: "grok", args };
+      return {
+        binary: "grok",
+        args: grokProfileArgs(home, location, args),
+        env: home ? grokProfileEnv(home, location) : grokCliEnv,
+      };
     },
 
     async createStructuredSession(input: CreateStructuredSessionInput) {
+      if (input.presentationMode === "terminal") return undefined;
+      if (routesToSdk(input.projectLocation, input.config, input.sessionRef)) {
+        return createGrokSdkSession(input, sdkCredentials);
+      }
       await prepareAgentLocationEnvironment(input.projectLocation);
-      const acpArgs = buildGrokAcpArgs(withGrokCliModel(input.config, capabilities.fastModels));
-      const command = buildGrokCommand(
-        input.projectLocation,
-        [...acpArgs, "agent", "stdio"],
-        resolveAgentBinaryPath(input.projectLocation, "grok"),
+      const acpArgs = buildGrokAcpArgs(
+        withGrokCliModel(input.config, cliCapabilities(input.projectLocation).fastModels),
       );
+      const command = await buildRuntimeCommand(input.projectLocation, [
+        ...acpArgs,
+        "agent",
+        "stdio",
+      ]);
       const sessionInput: CreateStructuredSessionInput = {
         ...input,
         // Grok ACP proxies ReadFile through the client, including SKILL.md
         // loads from ~/.grok/bundled/skills and ~/.grok/skills. Without a
         // home-dir carve-out the shared fs bridge rejects those paths as
         // outside the project and every global/bundled skill fails.
-        acpFsAgentHomeDirs: [".grok"],
+        acpFsAgentHomeDirs: [profile ? profile.homePath.slice(2) : ".grok"],
         acpSessionUpdateTransform: createGrokAcpSessionUpdateTransform(),
       };
       const overrides = {
@@ -224,29 +436,20 @@ export function createGrokAdapter(): AgentAdapter {
       };
       return input.projectLocation.kind === "wsl"
         ? createAcpStructuredSession(command, sessionInput, overrides)
-        : await createSharedAcpStructuredSession(
-            command,
-            sessionInput,
-            { scope: grokDetectionSpec.kind },
-            overrides,
-          );
+        : await createSharedAcpStructuredSession(command, sessionInput, { scope: kind }, overrides);
     },
-    shutdown: () => shutdownSharedAcpProcesses(grokDetectionSpec.kind),
+    shutdown: () => shutdownSharedAcpProcesses(kind),
 
     async buildAcpAuthCommand(ctx?: AgentEnvContext) {
       const location = detectProbeLocation(ctx);
       await prepareAgentLocationEnvironment(location, { signal: ctx?.signal });
-      return buildGrokCommand(
-        location,
-        ["--no-auto-update", "agent", "stdio"],
-        resolveAgentBinaryPath(location, "grok"),
-      );
+      return buildRuntimeCommand(location, ["--no-auto-update", "agent", "stdio"]);
     },
 
     async buildAcpLogoutCommand(ctx?: AgentEnvContext) {
       const location = detectProbeLocation(ctx);
       await prepareAgentLocationEnvironment(location, { signal: ctx?.signal });
-      return buildGrokCommand(location, ["logout"], resolveAgentBinaryPath(location, "grok"));
+      return buildRuntimeCommand(location, ["logout"]);
     },
 
     createInitialSessionRef() {
@@ -258,8 +461,8 @@ export function createGrokAdapter(): AgentAdapter {
     // stable ID). Subsequent CLI resumes then use precise `-r <id>` and the
     // Chat (ACP) + Terminal tabs share the exact same Grok session.
     initialSessionRefDiscoveryDelayMs: 1200,
-    discoverSessionRef: makeGrokDiscoverSessionRef(),
-    watchSessionRef: makeGrokWatchSessionRef(),
+    discoverSessionRef: makeGrokDiscoverSessionRef(homeFor),
+    watchSessionRef: makeGrokWatchSessionRef(cachedHomeFor),
 
     buildDirectInput(prompt) {
       // Grok TUI may batch pasted input (especially on fresh/resumed sessions);
@@ -301,23 +504,35 @@ export function createGrokAdapter(): AgentAdapter {
     // default model (grok-4.5 remains selectable), so utility runs use the same
     // live catalog default.
     defaultOneShotModel: "grok-4.6",
-    buildOneShotCommand(model, effort, prompt, _location, fast, oneShotOptions) {
+    buildOneShotCommand(model, effort, prompt, location, fast, oneShotOptions) {
       const selection = resolveCheckedOneShotBuilderSelection(
         { model, effort, fast },
         oneShotOptions,
       );
+      const target = location ?? detectProbeLocation(undefined);
       // Fast uses the advertised sibling model, never an invented CLI flag.
-      const resolvedModel = resolveGrokCliModel(selection, capabilities.fastModels);
+      const resolvedModel = resolveGrokCliModel(selection, cliCapabilities(target).fastModels);
       assertOneShotControlsMapped(selection, {
         effort: true,
         fast: resolvedModel && isGrokBuildFastModelId(resolvedModel) ? true : { inactive: [false] },
       });
-      if (!prompt) return undefined;
+      if (!prompt || detectedByEnv.get(environment(target))?.cli.installed === false)
+        return undefined;
       const args = ["--no-auto-update", "-p", prompt];
       if (resolvedModel) args.push("-m", resolvedModel);
       if (effort) args.push("--reasoning-effort", effort);
       args.push("--always-approve");
-      return { command: "grok", args, stdin: "" };
+      const invocation = { command: "grok", args, stdin: "", env: grokCliEnv };
+      if (!homeFor) return invocation;
+      return homeFor(target).then((home) => ({
+        ...invocation,
+        args: grokProfileArgs(home, target, args),
+        env: grokProfileEnv(home, target),
+      }));
     },
   };
+}
+
+export function createGrokAdapter(): AgentAdapter {
+  return createGrokAdapterForProfile();
 }

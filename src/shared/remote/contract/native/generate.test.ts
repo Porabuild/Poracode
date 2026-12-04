@@ -75,9 +75,9 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
   let rootsSnapshot: readonly NativeSchemaRoot[] | undefined;
   const spy = vi.spyOn(schemaGraphModule, "buildNativeSchemaGraph").mockImplementation((roots) => {
     interceptedCalls += 1;
-    if (roots.length === 622) rootsSnapshot = structuredClone([...roots]);
+    if (roots.length === 630) rootsSnapshot = structuredClone([...roots]);
     const graph = realBuildGraph(roots);
-    if (roots.length === 622) snapshot = structuredClone(graph);
+    if (roots.length === 630) snapshot = structuredClone(graph);
     return graph;
   });
   try {
@@ -91,7 +91,7 @@ function buildAuthorityArtifacts(): AuthorityArtifacts {
     );
     if (interceptedCalls !== 1 || snapshot === undefined || rootsSnapshot === undefined) {
       throw new Error(
-        `authoritative build must construct exactly one 622-root schema graph (saw ${interceptedCalls} builds)`,
+        `authoritative build must construct exactly one 630-root schema graph (saw ${interceptedCalls} builds)`,
       );
     }
     return { output, graph: snapshot, roots: rootsSnapshot };
@@ -129,24 +129,105 @@ describe("remote v3 native binding generator", () => {
         formatVersion: 5,
         protocolVersion: 15,
         bindingFormatVersion: 2,
-        generatorVersion: 7,
+        generatorVersion: 8,
         outputHash,
-        sourceHash: "sha256:6f50d877932513398e6593729906bd53a7df341c22750484060c234612596292",
-        manifestHash: "sha256:d497d2d7a7342cb2f7d21370f6abb514ec08f9024ffa152546cbb2b4da7735c2",
+        // Optional readonly workspace-grant fields change generated bindings
+        // without advertising mutation support or changing wire versions.
+        // Selection-binding integration: protocol 13 adds the strict
+        // selection/binding schemas to the wire and moves the authoritative
+        // hashes with them. The canonical schedule/PR-watch selection config
+        // and the seven persisted AI-utility selections move the IR source
+        // hash again. The seven additive media routes then regenerate
+        // both authority hashes and all native mirrors from the combined source.
+        // Master adds optional profile/theme/import fields; v2 adds the capability-gated
+        // flat reorder command. Host-scoped usage adds two procedures and four roots.
+        // Regenerate native authority from all combined schemas.
+        // Optional context-reload facts also add one generated Swift chunk.
+        // Optional core PR state preserves the previous details-only result shape.
+        // Background task timing, progress and Stop add two structural types.
+        // Optional question-answer metadata adds three structural types and two Swift chunks.
+        // The additive prompt-rail history route adds one route, its response root and
+        // their native mirrors; native adoption stays planned in native-parity.json.
+        // Source-host reviews add one route, twenty-four procedures, and their native mirrors;
+        // device workspaces add fourteen routes; saved-message search and fork instructions add roots;
+        // review labels, reviewers, reactions, drafts and commit diffs add nine procedures;
+        // the optional review-thread diff side adds one field; optional async reply source IDs
+        // preserve wire versions; the optional `deferBodies` history query parameter adds one
+        // structural type (its literal).
+        // Optional response-only quota ring IDs add two structural types.
+        // Optional sessionId on the token-exchange result moves the source hash only.
+        // Optional crew favorites/usage and model recency move only the source hash.
+        // The optional `ready.epoch` and the eventEpoch/lastSeenEpoch handshake
+        // parameters move both hashes without changing counts or wire versions.
+        // The optional shell snapshotEpoch moves the source hash only.
+        // The optional open-string runtime error `reason` moves the source hash only.
+        // The optional cut-off marker adds one structural union; older peers omit it.
+        // Host-owned Hex voice transcription adds one typed procedure and schema roots.
+        // The optional mediaFileRequest `disposition` attachment literal moves the source hash.
+        // Background PR polling adds one read procedure and its typed status result.
+        // Additive background-task category/command display metadata adds one
+        // structural enum and moves the source hash without changing wire versions.
+        // Host agent management adds four desktop procedures and their request/result roots;
+        // registry listing is an operate-scoped long mutation because it can install/update agents.
+        // The additive remote-forge-activity broadcast event moves both authority
+        // hashes and grows only the replayable-event count.
+        // Link metadata adds one read procedure, two roots and structural types.
+        // Thread transfer adds two operate-scoped routes (command and raw upload)
+        // with their request, query and result roots and structural types.
+        // Optional agent-statuses `detecting` moves only the source hash.
+        // Worktree creation adds an optional checkout-pool diagnostic and a longer client deadline.
+        // Remote agent management exposes ACP install/remove/auth/logout/account resolution.
+        // Optional period activity snapshots (`recent`) on ProfileCoreStats and ProfileTokenStats
+        // add five structural types and move only the source hash while keeping older hosts valid.
+        // Hex completion waiting adds two structural types and one Swift shard.
+        // The additive device-create-duo route and optional foldable fields
+        // regenerate both authority hashes and the native mirrors.
+        // The additive device-adopt-session route (renderer adoption of an
+        // agent-opened lease) does the same.
+        // Memory sync and catalog management are additive operator routes.
+        // Optional environment settings and MCP OAuth completion add six structural types.
+        // Guarded Notes saves add revision metadata and typed save outcomes.
+        // Batched worktree source-branch reads add one read procedure and its request/result roots.
+        // Additive optional cost-history fields (`cacheSavingsUsd`, `categoryCostUsd`,
+        // `dayProviders`, `dayModels`) add three structural types while keeping older peers valid.
+        // Remote agent settings allowlists 10 additive desktop procedures (config defaults,
+        // native MCP/hook setup, agent plugins, credentials, model providers) with 4 semantic validators.
+        // Remote agent profile management adds agent-profiles-read and agent-profiles-command.
+        // Agent-plugin packages gained additive optional latestVersion/updating fields.
+        // Protocol 15 adds the model_switch item type and the optional
+        // previousTurnModel/model start+payload fields; both authority hashes
+        // move and the native mirrors re-chunk.
+        // Bulk thread removal adds the remove-threads command schema and
+        // bulkThreadRemoval capability, moving the source hash and adding three
+        // structural types while re-chunking Swift into one fewer shard.
+        // Optional UsageWindow.breakdown adds one structural type and moves the source hash.
+        // Additive optional subagent viewerId/leaseMs fields keep older peers
+        // valid but move the source hash.
+        // Read-only news line preferences add optional settings fields.
+        // Optional column history adds two types to the internal PTY snapshot.
+        // Optional terminal-width metadata (ready columnChanges, cursorSync
+        // terminalColumns, baseline-chunk terminalColumns) keeps wire
+        // versions and moves the source hash while re-chunking both shards.
+        // Additive host settings (autoMarkDoneOnPrMerge, staleThreadUnloadMinutes,
+        // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
+        // add one read procedure, two roots, five structural types, and one Kotlin shard.
+        // The conditional project MCP command adds three structural types.
+        sourceHash: "sha256:91ac816d4092eeef8c85db3fa10ab5a0746f7366f1737b119f00e963240829cf",
+        manifestHash: "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
         counts: {
-          routes: 128,
-          procedures: 194,
+          routes: 131,
+          procedures: 195,
           voidProcedureResults: 67,
-          jsonProcedureResults: 127,
+          jsonProcedureResults: 128,
           webSocketClientVariants: 11,
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 12,
-          schemaRoots: 622,
-          structuralTypes: 1645,
+          schemaRoots: 630,
+          structuralTypes: 1656,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 181,
+          swiftFiles: 179,
           kotlinFiles: 152,
           stateMachines: 5,
         },
@@ -234,7 +315,7 @@ describe("remote v3 native binding generator", () => {
     expect(() => parseNativeBindingIr({ ...ir, bindingFormatVersion: 3 }, manifest)).toThrow(
       /unsupported binding format/,
     );
-    expect(() => parseNativeBindingIr({ ...ir, generatorVersion: 6 }, manifest)).toThrow(
+    expect(() => parseNativeBindingIr({ ...ir, generatorVersion: 7 }, manifest)).toThrow(
       /unsupported generator version/,
     );
     expect(() =>
@@ -417,7 +498,7 @@ describe("remote v3 native binding generator", () => {
       const parsed = parsedAuthority();
       const roots = collectNativeSchemaRoots(parsed);
       const authoritativeIds = roots.map(({ id }) => id).sort();
-      expect(authoritativeIds).toHaveLength(622);
+      expect(authoritativeIds).toHaveLength(630);
       expect(
         authoritativeIds.filter((id) =>
           /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id),
@@ -435,7 +516,17 @@ describe("remote v3 native binding generator", () => {
         compareUnicodeCodePoints(left.id, right.id);
       for (const language of ["swift", "kotlin"] as const) {
         const adapters = rootAdapters(graph, language);
-        expect(adapters).toHaveLength(622);
+        expect(adapters).toHaveLength(630);
+        expect(
+          adapters
+            .map((adapter) => adapter.id)
+            .filter((id) => /^procedure\.(getProviderUsage|refreshProviderUsage)\./.test(id)),
+        ).toEqual([
+          "procedure.getProviderUsage.request",
+          "procedure.getProviderUsage.result",
+          "procedure.refreshProviderUsage.request",
+          "procedure.refreshProviderUsage.result",
+        ]);
         const source = Object.entries(output)
           .filter(([path]) => path.startsWith(`${language}/RootCodecs`))
           .map(([, contents]) => contents)

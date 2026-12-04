@@ -32,7 +32,6 @@ const EXPECTED_PROVIDER_ORDER = [
   "commandcode",
   "opencode",
   "pi",
-  "cursor",
   "copilot",
   "factory",
   "fx",
@@ -55,6 +54,8 @@ describe("renderer provider manifests", () => {
     expect(i18n._(getProviderManifest("copilot")!.label)).toBe("GitHub Copilot");
     expect(i18n._(getProviderManifest("factory")!.label)).toBe("Factory Droid");
     expect(i18n._(getProviderManifest("pi")!.label)).toBe("Pi");
+    expect(getProviderManifest("cursor")).toBeUndefined();
+    expect(i18n._(getProviderManifest("grok")!.label)).toBe("Grok Build");
   });
 
   it("inherits base-provider ranks for scoped kinds and leaves unknown providers at the tail", () => {

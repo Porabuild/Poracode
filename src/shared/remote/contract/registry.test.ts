@@ -31,18 +31,18 @@ describe("remote contract registry", () => {
     });
   });
 
-  it("covers exactly the 128 routes and 194 procedures with no duplicates", () => {
-    expect(REMOTE_HTTP_ROUTES).toHaveLength(128);
-    expect(REMOTE_PROCEDURE_CONTRACTS).toHaveLength(194);
-    expect(new Set(REMOTE_HTTP_ROUTES.map((route) => route.id)).size).toBe(128);
+  it("covers exactly the 131 routes and 195 procedures with no duplicates", () => {
+    expect(REMOTE_HTTP_ROUTES).toHaveLength(131);
+    expect(REMOTE_PROCEDURE_CONTRACTS).toHaveLength(195);
+    expect(new Set(REMOTE_HTTP_ROUTES.map((route) => route.id)).size).toBe(131);
     expect(new Set(REMOTE_HTTP_ROUTES.map((route) => `${route.method} ${route.path}`)).size).toBe(
-      128,
+      131,
     );
-    expect(new Set(REMOTE_PROCEDURE_CONTRACTS.map((procedure) => procedure.name)).size).toBe(194);
-    expect(REMOTE_CONTRACT_INVENTORY.routes).toBe(128);
-    expect(REMOTE_CONTRACT_INVENTORY.procedures).toBe(194);
+    expect(new Set(REMOTE_PROCEDURE_CONTRACTS.map((procedure) => procedure.name)).size).toBe(195);
+    expect(REMOTE_CONTRACT_INVENTORY.routes).toBe(131);
+    expect(REMOTE_CONTRACT_INVENTORY.procedures).toBe(195);
     expect(REMOTE_CONTRACT_INVENTORY.voidProcedureResults).toBe(67);
-    expect(REMOTE_CONTRACT_INVENTORY.jsonProcedureResults).toBe(127);
+    expect(REMOTE_CONTRACT_INVENTORY.jsonProcedureResults).toBe(128);
     expect(REMOTE_CONTRACT_INVENTORY.blockedProcedureResults).toEqual([]);
     expect(BLOCKED_PROCEDURE_RESULTS).toEqual([]);
   });
@@ -78,6 +78,9 @@ describe("remote contract registry", () => {
       expect(procedure.scope).toBe(spec.scope);
       expect(procedure.owner).toBe(spec.owner);
       expect(procedure.timeout).toBe("timeout" in spec ? spec.timeout : undefined);
+      expect(procedure.retryableRead).toBe(
+        "retryableRead" in spec ? spec.retryableRead : undefined,
+      );
       expect(ipcProcedureMap[procedure.name as keyof typeof ipcProcedureMap]).toBeDefined();
       expect(procedure.requestSchema).toBe(
         ipcProcedureMap[procedure.name as keyof typeof ipcProcedureMap].payloadSchema,

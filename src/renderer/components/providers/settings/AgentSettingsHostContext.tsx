@@ -1,8 +1,7 @@
 import { createContext, useContext, type ReactNode } from "react";
 import { msg } from "@lingui/core/macro";
-import { assertAgentProfileDependencies } from "@/shared/agentProfileDependencies";
 import {
-  agentProfileKind,
+  agentProfileOwnedKinds,
   type AgentInstanceConfig,
   type CreateProfilePayload,
   type Project,
@@ -28,6 +27,7 @@ import {
   type AgentManagementHost,
 } from "./agentManagementHost";
 import type { IpcProcedurePayload, IpcProcedureResult } from "@/shared/ipc";
+import { editLocalAgentProfile } from "./localAgentProfiles";
 
 const EMPTY_AGENT_SETTINGS: Record<string, boolean | string> = Object.freeze({});
 const EMPTY_HIDDEN_MODELS: Record<string, string[]> = Object.freeze({});
@@ -251,59 +251,17 @@ export function createAgentSettingsHost(params: {
         useSharedSettings.getState().setAgentInstance(instance);
         return instance;
       },
-      updateProfile: async (instanceId, patch, options) => {
-        const store = useSharedSettings.getState();
-        const previous = store.agentInstances[instanceId];
-        if (!previous) throw new Error(i18n._(msg`Agent profile not found.`));
-        const candidate: AgentInstanceConfig = {
-          ...previous,
-          ...(patch.displayName !== undefined ? { displayName: patch.displayName } : {}),
-          ...(patch.config !== undefined ? { config: patch.config } : {}),
-          ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        };
-        store.setAgentInstance(candidate);
-        if (options?.flush === false) return candidate;
-        try {
-          await flushSharedSettings({ requireSuccess: true });
-          return candidate;
-        } catch (error) {
-          useSharedSettings.getState().setAgentInstance(previous);
-          await flushSharedSettings().catch(() => undefined);
-          throw error;
-        }
-      },
+      updateProfile: (instanceId, patch) =>
+        editLocalAgentProfile(instanceId, { kind: "update", patch }),
       setProfileEnvironment: async (payload) => {
         const instance = await readBridge().setProfileEnvironment(payload);
         useSharedSettings.getState().setAgentInstance(instance);
         return instance;
       },
       removeProfile: async (instanceId) => {
-        const snapshot = useSharedSettings.getState();
-        const existing = snapshot.agentInstances[instanceId];
-        if (!existing) throw new Error(i18n._(msg`Agent profile not found.`));
-        const { [instanceId]: _removed, ...remaining } = snapshot.agentInstances;
-        assertAgentProfileDependencies(snapshot.agentInstances, remaining);
-        try {
-          snapshot.removeAgentInstance(instanceId);
-          await flushSharedSettings({ requireSuccess: true });
-        } catch (error) {
-          useSharedSettings.setState({
-            agentInstances: snapshot.agentInstances,
-            providerConfigs: snapshot.providerConfigs,
-            providerModelPreferences: snapshot.providerModelPreferences,
-            hiddenModels: snapshot.hiddenModels,
-            agentSettings: snapshot.agentSettings,
-            lastPresentationModeByAgent: snapshot.lastPresentationModeByAgent,
-            disabledAgents: snapshot.disabledAgents,
-            favoriteModels: snapshot.favoriteModels,
-            recentModels: snapshot.recentModels,
-            providerOrder: snapshot.providerOrder,
-          });
-          throw error;
-        }
-        useAgentStatusesStore
-          .getState()
-          .removeAgentStatus(agentProfileKind(existing.driver, existing.id));
+        const existing = await editLocalAgentProfile(instanceId, { kind: "remove" });
+        const { removeAgentStatus } = useAgentStatusesStore.getState();
+        for (const kind of agentProfileOwnedKinds(existing)) removeAgentStatus(kind);
       },
     };
   }

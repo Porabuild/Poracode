@@ -112,23 +112,23 @@ export function FileGroup(props: {
   return (
     <div>
       <div
-        className={`group/header flex w-full items-center gap-1 py-1 text-xs font-semibold uppercase tracking-[0.08em] text-muted ${rowPadX}`}
+        className={`group/header flex w-full items-center gap-1 py-1 text-xs font-medium text-muted ${rowPadX}`}
         {...longPressHandlers}
       >
         <button
           type="button"
-          className="flex cursor-default items-center gap-1"
+          className="flex cursor-pointer items-center gap-1 text-muted transition-colors hover:text-foreground"
           onClick={() => setExpanded((v) => !v)}
         >
           {expanded ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-          {title}
-          <span className="font-normal tabular-nums text-muted/60">({count})</span>
+          <span>{title}</span>
+          <span className="font-normal tabular-nums text-muted/60">{count}</span>
         </button>
         <span className="ml-auto flex items-center gap-0.5">
           {touch ? (
             <DiffStat
               animated
-              className="flex items-center gap-0.5 text-[11px] leading-4 font-medium font-normal tabular-nums"
+              className="flex items-center gap-0.5 text-[11px] leading-4 font-medium tabular-nums"
               insertions={totalInsertions}
               deletions={totalDeletions}
             />
@@ -136,7 +136,7 @@ export function FileGroup(props: {
             <>
               <DiffStat
                 animated
-                className="mr-1.5 flex items-center gap-0.5 text-[10px] leading-4 font-medium font-normal group-hover/header:hidden"
+                className="mr-1 flex items-center gap-0.5 text-[10px] leading-4 font-medium tabular-nums group-hover/header:hidden"
                 insertions={totalInsertions}
                 deletions={totalDeletions}
               />
@@ -144,7 +144,7 @@ export function FileGroup(props: {
                 {staged ? (
                   <button
                     type="button"
-                    className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                    className="rounded-3xl p-1 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                     title={t`Unstage all`}
                     onClick={() => void handleUnstageAll()}
                   >
@@ -154,7 +154,7 @@ export function FileGroup(props: {
                   <>
                     <button
                       type="button"
-                      className="rounded p-0.5 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
+                      className="rounded-3xl p-1 text-muted transition-colors hover:bg-[var(--row-hover)] hover:text-foreground"
                       title={t`Stage all`}
                       onClick={() => void handleStageAll()}
                     >
@@ -162,7 +162,7 @@ export function FileGroup(props: {
                     </button>
                     <button
                       type="button"
-                      className="rounded p-0.5 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
+                      className="rounded-3xl p-1 text-muted transition-colors hover:bg-danger/10 hover:text-danger"
                       title={t`Revert all`}
                       onClick={() => setRevertAllOpen(true)}
                     >
@@ -209,9 +209,9 @@ export function FileGroup(props: {
           getKey={(file) => `${file.staged ? "s" : "u"}:${file.path}`}
           scrollElement={scrollElement}
           scrollContentElement={scrollContentElement}
-          estimateSize={touch ? 44 : 24}
-          gap={inlineDiffs ? 0 : 1}
-          divided={inlineDiffs}
+          estimateSize={touch ? 44 : 26}
+          gap={1}
+          divided={false}
           persistentKeys={expandedFiles}
           renderItem={(file) =>
             inlineDiffs ? (

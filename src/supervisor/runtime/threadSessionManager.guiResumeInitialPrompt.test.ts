@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node-pty";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentKind, PromptSegment, SessionRef } from "@/shared/contracts";
 import type { AppThreadRequestsPayload } from "@/shared/contracts/appThreadRequests";
@@ -206,6 +207,54 @@ function createManager(
   managersToDispose.push(manager);
   return manager;
 }
+
+it("pins the terminal launch view and submits its deferred prompt exactly once", async () => {
+  const gui = createStructuredSession();
+  const { adapter } = createAdapter(gui);
+  adapter.capabilities = { ...adapter.capabilities, presentationModes: ["gui", "terminal"] };
+  adapter.resolveLaunchCapabilities = ({ presentationMode }) =>
+    presentationMode === "terminal"
+      ? { ...adapter.capabilities, presentationMode, liveInputMode: "terminal" }
+      : adapter.capabilities;
+  adapter.buildLaunchArgv = () => ({ binary: "fixture-agent", args: [] });
+  adapter.shouldDeferPromptToTerminal = () => true;
+  adapter.isReadyForInitialPrompt = (text) => text.includes("ready");
+  adapter.buildDirectInput = (text) => [text, "\r"];
+  let onData: ((text: string) => void) | undefined;
+  const write = vi.fn<(text: string) => void>();
+  const onExit = vi.fn<() => { dispose(): void }>(() => ({ dispose() {} }));
+  vi.mocked(spawn).mockReturnValueOnce({
+    pid: 123,
+    kill() {},
+    onData(listener: (text: string) => void) {
+      onData = listener;
+      return { dispose() {} };
+    },
+    onExit,
+    write,
+  } as unknown as ReturnType<typeof spawn>);
+  const manager = createManager(adapter, () => {});
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "initial terminal prompt",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "terminal",
+  });
+  expect(onData).toBeDefined();
+  onData?.("ready");
+  onData?.("ready");
+  await waitFor(
+    () => write.mock.calls.flat().includes("initial terminal prompt"),
+    "terminal prompt",
+  );
+  expect(write.mock.calls.flat().filter((text) => text === "initial terminal prompt")).toHaveLength(
+    1,
+  );
+  expect(gui.startTurn).not.toHaveBeenCalled();
+});
 
 function runtimeEvents(events: SupervisorEvent[]): unknown[] {
   return events.flatMap((event) =>

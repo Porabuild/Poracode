@@ -59,7 +59,7 @@ function probeKey(status: AgentStatus, runtime: CombinedRuntimeUpdate, hostKey: 
   }
   const key =
     runtime.channel.kind === "agent-binary"
-      ? `${status.kind}:agent-binary`
+      ? `${statusKey(status)}:agent-binary`
       : `${status.kind}:acp-registry:${runtime.channel.agentId}`;
   return hostScopedKey(hostKey, key);
 }
@@ -113,7 +113,13 @@ async function probeLatestVersion(
   host: AgentManagementHost,
 ): Promise<string | undefined> {
   if (runtime.channel.kind === "agent-binary") {
-    return (await host.getLatestAgentVersion({ agentKind: status.kind })).version;
+    const { wslDistro } = statusUpdateScope(status);
+    return (
+      await host.getLatestAgentVersion({
+        agentKind: status.kind,
+        ...(wslDistro ? { wslDistro } : {}),
+      })
+    ).version;
   }
   if (runtime.channel.kind === "npm-package") {
     return (
@@ -137,7 +143,11 @@ export function useCombinedProviderRuntimeUpdates(
   statuses: readonly AgentStatus[],
   registryVersions: Readonly<Record<string, string>> = {},
   host: AgentManagementHost = LOCAL_AGENT_MANAGEMENT_HOST,
-  providerList?: { resolveProject: (status: AgentStatus) => Project | undefined },
+  providerList?: {
+    resolveProject?: (status: AgentStatus) => Project | undefined;
+    /** A detail page can own a subset of the runtimes exposed in the provider list. */
+    runtimeIds?: readonly string[];
+  },
 ) {
   const { t } = useLingui();
   const [latestByProbe, setLatestByProbe] = useState<Readonly<Record<string, string>>>({});
@@ -154,7 +164,9 @@ export function useCombinedProviderRuntimeUpdates(
   }
 
   function runtimesFor(status: AgentStatus) {
-    return resolveRuntimes(status)?.({ agentStatus: status }) ?? [];
+    const runtimes = resolveRuntimes(status)?.({ agentStatus: status }) ?? [];
+    const runtimeIds = providerList?.runtimeIds;
+    return runtimeIds ? runtimes.filter((runtime) => runtimeIds.includes(runtime.id)) : runtimes;
   }
 
   function installedVersionFor(status: AgentStatus, runtime: CombinedRuntimeUpdate) {
@@ -167,8 +179,7 @@ export function useCombinedProviderRuntimeUpdates(
 
   const probes = new Map<string, { status: AgentStatus; runtime: CombinedRuntimeUpdate }>();
   for (const status of statuses) {
-    const runtimes = resolveRuntimes(status)?.({ agentStatus: status }) ?? [];
-    for (const runtime of runtimes) {
+    for (const runtime of runtimesFor(status)) {
       if (
         runtime.channel.kind === "npm-package" &&
         (!runtime.installed || !runtime.channel.commandForVersion)
@@ -219,7 +230,7 @@ export function useCombinedProviderRuntimeUpdates(
       return { supported: false, runtimes: [], updateAvailable: false, pending: false };
     }
     const key = hostScopedKey(host.key, statusKey(status));
-    const runtimes = resolver({ agentStatus: status }).map((runtime) => {
+    const runtimes = runtimesFor(status).map((runtime) => {
       const installedVersion = installedVersionFor(status, runtime);
       const probedLatestVersion =
         (runtime.channel.kind === "acp-registry"
@@ -272,7 +283,7 @@ export function useCombinedProviderRuntimeUpdates(
     }
 
     async function installAndRediscover(): Promise<Map<string, string>> {
-      const project = providerList?.resolveProject(status);
+      const project = providerList?.resolveProject?.(status);
       if (!project) throw new Error(t`Add a project before updating an agent.`);
       const command = commandForVersion?.(project, version);
       if (!command || !(await runPackageCommand(project, updateLabel, command))) {
@@ -337,10 +348,9 @@ export function useCombinedProviderRuntimeUpdates(
   }
 
   async function updateStatus(status: AgentStatus, options: UpdateOptions = {}): Promise<void> {
-    const resolver = resolveRuntimes(status);
-    if (!resolver) return;
+    const runtimes = runtimesFor(status);
+    if (runtimes.length === 0) return;
     const key = hostScopedKey(host.key, statusKey(status));
-    const runtimes = resolver({ agentStatus: status });
     try {
       const resolved = await Promise.all(
         runtimes.map(async (runtime) => {

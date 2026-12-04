@@ -141,7 +141,10 @@ describe("AccountBillingCycles", () => {
     expect(screen.queryByText("model-fast")).not.toBeInTheDocument();
     expect(screen.queryByTestId("account-cycle-codex")).not.toBeInTheDocument();
 
-    const trigger = screen.getByText("Cursor Models").closest("[tabindex='0']");
+    // Older stored SDK usage retains the vendor label, but the UI uses the
+    // canonical section name for the same billing window.
+    expect(screen.queryByText("Cursor Models")).not.toBeInTheDocument();
+    const trigger = screen.getByText("Grok Build Models").closest("[tabindex='0']");
     expect(trigger).not.toBeNull();
     fireEvent.keyDown(document.body, { key: "Tab" });
     act(() => {
@@ -286,6 +289,48 @@ describe("ProfileAccountBillingCycles", () => {
     );
 
     expect(screen.queryByTestId("profile-account-billing-cycles")).not.toBeInTheDocument();
+  });
+
+  it("keeps a Grok profile's CLI and SDK billing distinct and honors exact account filters", () => {
+    const windows = { ...workCursorSnap, providerId: "grok:work@native" };
+    const wsl = { ...workCursorSnap, providerId: "grok:work@wsl:Team%20Linux" };
+    const sibling = { ...workCursorSnap, providerId: "grok:personal@native" };
+    useProviderUsageStore.setState({
+      snapshots: Object.fromEntries(
+        [windows, wsl, sibling, workCursorSnap, baseCursorSnap].map((snapshot) => [
+          snapshot.providerId,
+          snapshot,
+        ]),
+      ),
+    });
+    useSharedSettings.setState({
+      agentInstances: {
+        work: {
+          id: "work",
+          driver: "grok",
+          displayName: "Work",
+          environment: { CURSOR_API_KEY: { value: "fixture-sdk-key", sensitive: true } },
+        },
+      },
+    });
+    const selection = (provider: string) => (
+      <ProfileAccountBillingCycles
+        selection={{ scope: "all", window: "30d", provider }}
+        currentDeviceId="dev-local"
+      />
+    );
+    const { rerender } = render(selection("grok:work"));
+
+    expect(screen.getByText("Grok Build Work (Windows)")).toBeInTheDocument();
+    expect(screen.getByText("Grok Build Work (WSL: Team Linux)")).toBeInTheDocument();
+    expect(screen.getByText("Grok Build Work SDK")).toBeInTheDocument();
+    expect(screen.queryByTestId(`account-cycle-${sibling.providerId}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("account-cycle-cursor")).not.toBeInTheDocument();
+
+    rerender(selection(wsl.providerId));
+    expect(screen.getByTestId(`account-cycle-${wsl.providerId}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`account-cycle-${windows.providerId}`)).not.toBeInTheDocument();
+    expect(screen.queryByTestId("account-cycle-cursor:work")).not.toBeInTheDocument();
   });
 
   it("renders nothing and skips local hydration for historical non-current local devices", () => {

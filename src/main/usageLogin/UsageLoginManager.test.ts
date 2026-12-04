@@ -108,7 +108,7 @@ describe("UsageLoginManager cookie flow", () => {
         loginUrl: "https://grok.com/",
         cookieUrl: "https://grok.com/",
         authCookiePattern: /^sso(?:-rw)?$/i,
-        providerLabel: "Grok",
+        providerLabel: "Grok Build",
       }),
     );
     expect(panel.captureLoginCookies.mock.calls[0]?.[0]).not.toHaveProperty("validateSession");

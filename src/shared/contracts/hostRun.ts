@@ -17,6 +17,7 @@ export const hostRunPreparationCommandSchema = z.strictObject({
   action: z.literal("run-prepare"),
   projectId: z.string().min(1).max(200),
   agentKind: z.string().min(1).max(128),
+  runtimeVariant: z.string().min(1).max(64).optional(),
   model: z.string().min(1).max(256),
   effort: z.string().max(128).optional(),
   approvalPolicy: z.string().min(1).max(128).optional(),
@@ -34,7 +35,7 @@ export const hostRunPreparationCommandSchema = z.strictObject({
 export const hostRunCommandSchema = z.discriminatedUnion("action", [
   hostRunPreparationCommandSchema,
   hostRunPreparationCommandSchema
-    .pick({ projectId: true, agentKind: true, wslDistro: true })
+    .pick({ projectId: true, agentKind: true, wslDistro: true, runtimeVariant: true })
     .extend({ action: z.literal("run-options") }),
   z.strictObject({ action: z.literal("run-start"), runId: z.uuid() }),
   z.strictObject({ action: z.literal("run-read"), runId: z.uuid(), cursor: z.int().nonnegative() }),
@@ -56,7 +57,7 @@ export const hostRunDirectoryPreparationCommandSchema = hostRunPreparationComman
     directory: z.string().min(1).max(32768),
   });
 export const hostRunDirectoryOptionsCommandSchema = hostRunDirectoryPreparationCommandSchema
-  .pick({ directory: true, agentKind: true })
+  .pick({ directory: true, agentKind: true, runtimeVariant: true })
   .extend({ action: z.literal("run-directory-options") });
 export const hostRunDirectoryCommandSchema = z.discriminatedUnion("action", [
   hostRunDirectoryPreparationCommandSchema,
@@ -127,6 +128,7 @@ export const hostRunOptionsSchema = z.strictObject({
   scope: z.literal("controlled-run-options"),
   projectId: z.string().min(1),
   agentKind: z.string().min(1),
+  runtimeVariant: hostRunPreparationCommandSchema.shape.runtimeVariant,
   models: z.array(choice.extend({ efforts: z.array(z.string()) })),
   approvalPolicies: z.array(choice),
   sandboxModes: z.array(choice),

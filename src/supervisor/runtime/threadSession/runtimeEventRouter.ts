@@ -36,6 +36,10 @@ export class RuntimeEventRouter {
   }
 
   append(threadId: string, event: RuntimeEvent): void {
+    this.runtimeEvents.withAdmissionTransaction(() => this.appendEvent(threadId, event));
+  }
+
+  private appendEvent(threadId: string, event: RuntimeEvent): void {
     // Request custody changes at the producer boundary, even while canonical
     // delivery or a private child history is buffered for its client.
     if (event.type === "request.opened" || event.type === "request.resolved")
@@ -130,6 +134,10 @@ export class RuntimeEventRouter {
   }
 
   private publishChildren(batches: BufferedSubAgentEvents[]): void {
+    this.runtimeEvents.withAdmissionTransaction(() => this.publishChildrenInTransaction(batches));
+  }
+
+  private publishChildrenInTransaction(batches: BufferedSubAgentEvents[]): void {
     const admissions = batches
       .filter((batch) => batch.events.length > 0)
       .map((batch) => {

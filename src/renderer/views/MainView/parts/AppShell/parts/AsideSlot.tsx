@@ -48,6 +48,21 @@ export function AsideSlot(props: {
   const isHorizontal = orientation === "horizontal";
   const [lastOpenOverlay, setLastOpenOverlay] = useState(overlay);
   if (isOpen && lastOpenOverlay !== overlay) setLastOpenOverlay(overlay);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    if (!dragging) return;
+    const stop = () => setDragging(false);
+    window.addEventListener("mouseup", stop, { once: true });
+    window.addEventListener("blur", stop, { once: true });
+    return () => {
+      window.removeEventListener("mouseup", stop);
+      window.removeEventListener("blur", stop);
+    };
+  }, [dragging]);
+  const handleResizeMouseDown = (event: MouseEvent<HTMLDivElement>) => {
+    setDragging(true);
+    onResizeStart(event);
+  };
   const showHandle = isOpen && !overlay;
   // The overlay panel is `position: fixed` and clips its children, so its handle
   // lives *inside* the aside on the left edge instead of as a flex sibling —
@@ -67,7 +82,7 @@ export function AsideSlot(props: {
   let asideClassName: string;
   let asideStyle: CSSProperties;
   if (overlay) {
-    asideClassName = `fixed inset-y-0 right-0 z-50 flex flex-col overflow-hidden border-l border-[color:var(--border)] bg-[var(--content-background)] shadow-2xl transition-transform duration-300 will-change-transform ${
+    asideClassName = `fixed inset-y-0 right-0 z-50 flex flex-col overflow-hidden border-l border-[var(--hairline-soft)] bg-[var(--content-background)] shadow-2xl transition-transform duration-300 will-change-transform ${
       overlayReady ? "translate-x-0" : "translate-x-full"
     }`;
     asideStyle = {
@@ -87,17 +102,11 @@ export function AsideSlot(props: {
     // never shows through. Only the size animates here; the panel *content*
     // cross-fades on the inner layer below.
     //
-    // Drop the border *width* (not just its color) while closed: with the global
-    // `box-sizing: border-box`, a 0-width aside with a 1px border still occupies
-    // 1px of the flex row, so `main` gained/lost that pixel whenever the panel
-    // flipped to the fixed right overlay (which leaves the flow entirely) and
-    // the centered content column shifted by half a pixel. The transparent
-    // closed color is kept alongside the 0 width so the hairline still fades in
-    // and out with `border-color` (see the transition list below) instead of
-    // popping to full strength the moment the border exists.
-    const borderClass = isOpen
-      ? `${isHorizontal ? "border-t" : "border-l"} border-[color:var(--border)]`
-      : `${isHorizontal ? "border-t-0" : "border-l-0"} border-transparent`;
+    // Vertical right panels have no resting divider line to main content; the
+    // adjacent resize handle provides a hover-revealed neutral grab affordance.
+    const borderClass = isHorizontal
+      ? "border-t-0 border-transparent"
+      : "border-l-0 border-transparent";
     asideClassName = `relative overflow-hidden bg-[var(--content-background)] ${
       isHorizontal ? "min-w-0" : "min-h-0"
     } ${borderClass}`;
@@ -163,8 +172,13 @@ export function AsideSlot(props: {
       {showHandle && (
         <div
           key="handle"
-          className={isHorizontal ? "poracode-resize-handle-horizontal" : "poracode-resize-handle"}
-          onMouseDown={onResizeStart}
+          className={
+            isHorizontal
+              ? "poracode-resize-handle-horizontal"
+              : "poracode-resize-handle poracode-resize-handle--right"
+          }
+          data-dragging={dragging ? "true" : undefined}
+          onMouseDown={handleResizeMouseDown}
           onKeyDown={onResizeKeyDown}
           role="separator"
           tabIndex={0}
@@ -184,8 +198,9 @@ export function AsideSlot(props: {
           <div
             key="overlay-handle"
             className="poracode-resize-handle-overlay"
+            data-dragging={dragging ? "true" : undefined}
             style={{ top: overlayTop }}
-            onMouseDown={onResizeStart}
+            onMouseDown={handleResizeMouseDown}
             onKeyDown={onResizeKeyDown}
             role="separator"
             tabIndex={0}

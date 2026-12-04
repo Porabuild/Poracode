@@ -30,6 +30,7 @@ import { isApplyingHostOriginatedManagedRootMutation } from "@/renderer/state/ma
 import { entityHost, intentHost, type EntityHost } from "@/renderer/state/entityHost";
 import { presentThreadRemoval } from "@/renderer/state/threadRemovalPresentation";
 import { isRemoteProjectUnreachable } from "@/renderer/state/remoteServers/reachability";
+import { readPairedHostSettings } from "@/renderer/state/pairedHostSettings";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useSidebarUiStore } from "@/renderer/state/sidebarUiStore";
 import { shouldConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
@@ -41,6 +42,7 @@ import {
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { buildSidebarProjectRows } from "@/renderer/views/MainView/parts/Sidebar/parts/sidebarProjectRows";
+import { buildWorkspaceThreadOrder } from "@/renderer/views/MainView/parts/Sidebar/parts/workspaceThreadOrder";
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 import { closeThreads } from "@/renderer/utils/shellUtils";
 import {
@@ -488,6 +490,28 @@ export function switchToAdjacentThread(current: Thread, direction: "next" | "pre
   if (nextId && nextId !== current.id) openThread(nextId);
 }
 
+/**
+ * Workspace-wide twin of {@link switchToAdjacentThread} ("Next/Previous chat in
+ * workspace"): cycles every navigable thread in the active workspace instead of
+ * stopping at the current thread's project. The order comes from the shared
+ * sidebar row model — same sort mode, grouping/layout, and project order, with
+ * worktree groups expanded and the "See more" cap lifted — so collapsed and
+ * overflowed rows are reachable just as they are for the project-local command.
+ * Archived, auxiliary, disabled/hidden, and out-of-workspace rows are excluded.
+ * Wraps at both ends like the project-local command.
+ */
+export function switchToAdjacentThreadInWorkspace(
+  current: Thread,
+  direction: "next" | "previous",
+): void {
+  const orderedIds = buildWorkspaceThreadOrder();
+  const index = orderedIds.indexOf(current.id);
+  if (index === -1) return;
+  const delta = direction === "next" ? 1 : -1;
+  const nextId = orderedIds[(index + delta + orderedIds.length) % orderedIds.length];
+  if (nextId && nextId !== current.id) openThread(nextId);
+}
+
 export function reopenStoredThread(threadId: string): void {
   // A thread in its own window is started by that window. Here the pane is a
   // placeholder, so a queued launch would wait for a view that never mounts.
@@ -550,9 +574,7 @@ export async function unloadStoredThread(
 }
 
 export function sweepStaleThreads(): void {
-  const staleThreadUnloadMinutes = useSharedSettings.getState().staleThreadUnloadMinutes;
-  if (staleThreadUnloadMinutes <= 0) return;
-
+  const localStaleThreadUnloadMinutes = useSharedSettings.getState().staleThreadUnloadMinutes;
   const store = useAppStore.getState();
   const visibleThreadIds = new Set(store.view.kind === "thread" ? store.view.panes : []);
   for (const id of auxiliaryThreadIds()) visibleThreadIds.add(id);
@@ -562,12 +584,20 @@ export function sweepStaleThreads(): void {
       visibleThreadIds.add(candidate.threadId);
     }
   }
-  const staleBefore = Date.now() - staleThreadUnloadMinutes * 60_000;
+  const now = Date.now();
 
   for (const thread of store.threads) {
     if (visibleThreadIds.has(thread.id) || thread.status !== "idle" || !thread.sessionRef) {
       continue;
     }
+    const host = entityHost(thread);
+    const unloadMinutes = host?.connectionKey
+      ? (readPairedHostSettings(host.connectionKey)?.staleThreadUnloadMinutes ?? 0)
+      : localStaleThreadUnloadMinutes;
+    if (unloadMinutes <= 0) {
+      continue;
+    }
+    const staleBefore = now - unloadMinutes * 60_000;
     const updatedAtMs = new Date(thread.updatedAt).getTime();
     const lastViewedAtMs = store.lastViewedAtByThreadId[thread.id] ?? 0;
     const lastActiveMs = Math.max(updatedAtMs, lastViewedAtMs);
@@ -596,7 +626,8 @@ export function archiveThread(threadId: string): void {
   )
     return;
   closeOwnThreadWindow(threadId);
-  void unloadStoredThread(threadId).catch(() => undefined);
+  if (!isApplyingHostOriginatedManagedRootMutation())
+    void unloadStoredThread(threadId).catch(() => undefined);
   useAppStore.getState().archiveThread(threadId);
 }
 
@@ -816,7 +847,7 @@ function deleteThreadOnly(
 ): void {
   const store = useAppStore.getState();
   const thread = store.threads.find((candidate) => candidate.id === threadId) ?? record;
-  const hasHost = thread !== undefined && entityHost(thread) !== undefined;
+  const host = entityHost(thread);
   const pendingLaunch = peekPendingThreadLaunch(threadId);
   const visualHostId = thread ? readNativeVisualHostId(thread) : undefined;
   const visualThreadId = thread?.remoteId ?? threadId;
@@ -824,7 +855,7 @@ function deleteThreadOnly(
     useNativeVisualUiStore.getState().forgetThread(visualHostId, visualThreadId);
   const persistedProvisioning =
     store.provisioningWorktreeThreadIds[threadId] === true &&
-    hasHost &&
+    host !== undefined &&
     (pendingLaunch?.metadataCreated === true || pendingLaunch?.metadataCreationUncertain === true);
   if (store.provisioningWorktreeThreadIds[threadId] === true && !persistedProvisioning) {
     store.deleteThread(threadId);
@@ -839,8 +870,8 @@ function deleteThreadOnly(
     // retained uncertain launch episode. Keep the marker until command
     // success so a refused or ambiguous delete can still replay the exact
     // original launch operation.
-    if (hasHost) dropPendingThreadLaunch(threadId);
-    if (persistedProvisioning && thread) entityHost(thread)?.removeConfirmedThreads([threadId]);
+    if (host?.isCurrent()) host.removeConfirmedThreads([threadId]);
+    dropPendingThreadLaunch(threadId);
     removal?.resolve(true);
     void readBridge()
       .closeSideChatPanel?.(threadId)
@@ -865,17 +896,19 @@ function deleteThreadOnly(
   // A host-originated delete is already authoritative and deliberately
   // bypasses command echo. Retire any locally retained uncertain launch just
   // as the successful user-command path does.
-  if (hasHost) dropPendingThreadLaunch(threadId);
-  if (isApplyingHostOriginatedManagedRootMutation()) forgetVisuals();
+  if (host) dropPendingThreadLaunch(threadId);
+  const hostOriginated = isApplyingHostOriginatedManagedRootMutation();
+  if (hostOriginated) forgetVisuals();
   removal?.resolve(true);
   store.deleteThread(threadId);
   void readBridge()
     .closeSideChatPanel?.(threadId)
     .catch((error: unknown) => toast.danger(friendlyError(error)));
   dismissThreadWindow(threadId);
-  void readBridge()
-    .closeThread({ threadId })
-    .catch(() => undefined);
+  if (!hostOriginated)
+    void readBridge()
+      .closeThread({ threadId })
+      .catch(() => undefined);
   if (completion)
     void readBridge()
       .dbDeleteThread(threadId)
@@ -914,7 +947,7 @@ export function deleteThread(threadId: string, worktreePath?: string, projectId?
 
   const project = useAppStore.getState().projects.find((p) => p.id === projectId);
   if (!project) {
-    useAppStore.getState().deleteThread(threadId);
+    deleteThreadOnly(threadId);
     return;
   }
   // A bounded catalog can omit siblings. The host's pre-effect refusal lets

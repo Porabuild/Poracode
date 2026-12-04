@@ -14,12 +14,13 @@ import {
 } from "@/renderer/state/pendingThreadInput";
 
 export interface PreparedOptimisticThreadInput {
+  readonly threadBeforeSubmit: Thread;
   readonly userMessageItemId: string;
   /** Optimistic `model_switch` divider painted ahead of this input, if any. */
   readonly modelSwitchItemId: string | undefined;
   /** The model that answered the previous turn, when a divider was painted. */
   readonly previousTurnModel: string | undefined;
-  readonly releasePendingInput: (() => void) | undefined;
+  readonly releasePendingInput: () => Thread | undefined;
   readonly interruptedTurnStatementsAtSend: number;
   abortBeforeDispatch(): void;
   releaseUnconsumed(): void;
@@ -176,7 +177,7 @@ export function beginOptimisticThreadInput(
   ) {
     return undefined;
   }
-  const releasePendingInput = retainPendingThreadInput(thread.id);
+  const releasePendingInput = retainPendingThreadInput(thread);
   const interruptedTurnStatementsAtSend = threadInterruptedTurnStatements(thread.id);
   const userMessageItemId = `user-${crypto.randomUUID()}`;
   notePendingThreadInputMessage(thread.id, userMessageItemId);
@@ -215,6 +216,7 @@ export function beginOptimisticThreadInput(
     return true;
   };
   const entry: PreparedOptimisticThreadInput = {
+    threadBeforeSubmit: thread,
     userMessageItemId,
     modelSwitchItemId: modelSwitch?.itemId,
     previousTurnModel: modelSwitch?.fromModel,
@@ -224,17 +226,18 @@ export function beginOptimisticThreadInput(
       if (settled) return;
       settled = true;
       removeQueued(entry);
-      releasePendingInput();
+      const rollback = releasePendingInput();
       const latestStore = useAppStore.getState();
       latestStore.removeThreadRuntimeItem?.(thread.id, userMessageItemId);
       if (modelSwitch) latestStore.removeThreadRuntimeItem?.(thread.id, modelSwitch.itemId);
+      if (!rollback) return;
       const hostStatedMarker =
         threadInterruptedTurnStatements(thread.id) !== interruptedTurnStatementsAtSend;
       latestStore.updateThreadRuntime?.(thread.id, {
-        status: thread.status,
-        attention: thread.attention,
+        status: rollback.status,
+        attention: rollback.attention,
         canResumeWithConfig: thread.canResumeWithConfig,
-        ...(!hostStatedMarker ? { interruptedTurn: thread.interruptedTurn ?? null } : {}),
+        ...(!hostStatedMarker ? { interruptedTurn: rollback.interruptedTurn ?? null } : {}),
         forceCloseActiveTurn: true,
         ...(thread.sessionRef ? { sessionRef: thread.sessionRef } : {}),
       });

@@ -170,11 +170,17 @@ vi.mock("./parts/SkillsSettings", () => ({
     </div>
   ),
 }));
-vi.mock("./parts/PluginsSettings", () => ({
-  PluginsSettings: (props: { connectionKey?: string }) => (
-    <div data-testid="plugin-host" data-plugin-host={props.connectionKey ?? "local"} />
-  ),
-}));
+vi.mock("./parts/PluginsSettings", async () => {
+  const { useEffect } = await import("react");
+  return {
+    PluginsSettings: (props: { connectionKey?: string }) => {
+      useEffect(() => {
+        mixedMounts.plugins += 1;
+      }, []);
+      return <div data-testid="plugin-host" data-plugin-host={props.connectionKey ?? "local"} />;
+    },
+  };
+});
 vi.mock("./parts/CrewsSettings", () => ({
   CrewsSettings: (props: { machineKey?: string }) => (
     <div data-testid="crews-host" data-crews-machine={props.machineKey ?? "local"}>
@@ -184,6 +190,7 @@ vi.mock("./parts/CrewsSettings", () => ({
 }));
 
 const profileMounts = vi.hoisted(() => ({ count: 0 }));
+const mixedMounts = vi.hoisted(() => ({ threads: 0, git: 0, plugins: 0 }));
 vi.mock("./parts/ProfileSettings", async () => {
   const { useEffect } = await import("react");
   return {
@@ -201,16 +208,66 @@ vi.mock("./parts/AppearanceSettings", () => ({
 }));
 
 vi.mock("./parts/TerminalSettings", () => ({
-  TerminalSettings: () => <div>Terminal</div>,
+  TerminalSettings: (props: {
+    connectionKey?: string;
+    unavailable?: boolean;
+    hostLabel?: string;
+    hostPlatform?: string;
+  }) => (
+    <div
+      data-testid="terminal-target"
+      data-target={scopedTarget(props)}
+      data-host-label={props.hostLabel ?? ""}
+      data-host-platform={props.hostPlatform ?? ""}
+    >
+      Terminal
+    </div>
+  ),
 }));
 
-vi.mock("./parts/ThreadSettings", () => ({
-  ThreadSettings: () => <div>Threads</div>,
-}));
+vi.mock("./parts/ThreadSettings", async () => {
+  const { useEffect } = await import("react");
+  return {
+    ThreadSettings: (props: {
+      connectionKey?: string;
+      unavailable?: boolean;
+      hostLabel?: string;
+    }) => {
+      useEffect(() => {
+        mixedMounts.threads += 1;
+      }, []);
+      return (
+        <div
+          data-testid="threads-target"
+          data-target={scopedTarget(props)}
+          data-host-label={props.hostLabel ?? ""}
+        >
+          Threads
+        </div>
+      );
+    },
+  };
+});
 
-vi.mock("./parts/GitSettings", () => ({
-  GitSettings: () => <div>Git</div>,
-}));
+vi.mock("./parts/GitSettings", async () => {
+  const { useEffect } = await import("react");
+  return {
+    GitSettings: (props: { connectionKey?: string; unavailable?: boolean; hostLabel?: string }) => {
+      useEffect(() => {
+        mixedMounts.git += 1;
+      }, []);
+      return (
+        <div
+          data-testid="git-target"
+          data-target={scopedTarget(props)}
+          data-host-label={props.hostLabel ?? ""}
+        >
+          Git
+        </div>
+      );
+    },
+  };
+});
 
 vi.mock("./parts/NotificationSettings", () => ({
   NotificationSettings: () => <div>Notifications</div>,
@@ -233,7 +290,11 @@ vi.mock("./parts/AgentsGeneralSettings", () => ({
 }));
 
 vi.mock("./parts/SearchSettings", () => ({
-  SearchSettings: () => <div>Search</div>,
+  SearchSettings: (props: { connectionKey?: string; unavailable?: boolean }) => (
+    <div data-testid="search-target" data-target={scopedTarget(props)}>
+      Search
+    </div>
+  ),
 }));
 
 vi.mock("./parts/ShortcutsSettings", () => ({
@@ -305,6 +366,28 @@ function makeStatus(kind: AgentStatus["kind"], input: Partial<AgentStatus> = {})
     capabilities: baseCapabilities,
     ...input,
   };
+}
+
+/** The compact layout: every media query is unmatched except the width limit. */
+function stubCompactLayout(): void {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      media: query,
+      matches: query === "(max-width: 767px)",
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => true,
+    })),
+  );
+}
+
+/** Where a host-scoped page is pointed: a paired connection, "unavailable", or this client's host. */
+function scopedTarget(props: { connectionKey?: string; unavailable?: boolean }): string {
+  return props.connectionKey ?? (props.unavailable ? "unavailable" : "local");
 }
 
 describe("SettingsOverlay", () => {
@@ -586,19 +669,7 @@ describe("SettingsOverlay", () => {
     );
   });
   it("ports the nightly mobile settings index and keeps its drill-down local", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        media: query,
-        matches: query === "(max-width: 767px)",
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        dispatchEvent: () => true,
-      })),
-    );
+    stubCompactLayout();
 
     const { container } = render(<SettingsOverlay onClose={() => undefined} />);
     const layout = container.querySelector("[data-compact-title]");
@@ -620,19 +691,7 @@ describe("SettingsOverlay", () => {
   });
 
   it("returns direct compact settings pages to the main page", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        media: query,
-        matches: query === "(max-width: 767px)",
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        dispatchEvent: () => true,
-      })),
-    );
+    stubCompactLayout();
     const onClose = vi.fn<() => void>();
     usePanelStore.setState({ settingsSection: "remoteServers" });
 
@@ -649,19 +708,7 @@ describe("SettingsOverlay", () => {
   });
 
   it("uses the compact page history when returning from Usage settings", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        media: query,
-        matches: query === "(max-width: 767px)",
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        dispatchEvent: () => true,
-      })),
-    );
+    stubCompactLayout();
     const onClose = vi.fn<() => void>();
     const onBack = vi.fn<() => void>();
     usePanelStore.setState({ settingsSection: "usage" });
@@ -674,19 +721,7 @@ describe("SettingsOverlay", () => {
   });
 
   it("ports the nightly Desktop Settings index and returns detail pages to it", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        media: query,
-        matches: query === "(max-width: 767px)",
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        dispatchEvent: () => true,
-      })),
-    );
+    stubCompactLayout();
 
     const { container } = render(<SettingsOverlay onClose={() => undefined} />);
     const layout = container.querySelector("[data-compact-title]");
@@ -706,11 +741,16 @@ describe("SettingsOverlay", () => {
       "Provider UsageTracking and display",
       "SchedulesScheduled tasks on this desktop",
       "AI HelpersTitle, commit, and conflict models",
+      "SkillsShared skills across agents",
       "MemoryShared notes across providers",
       "MCP ServersConfigured MCP servers",
+      "PluginsSkill and MCP bundles",
       "AgentsEnabled agents, model visibility and order",
+      "Agent RegistryInstall agents from the ACP registry",
       "CrewsSaved crews for the model picker",
       "Import sessions",
+      "ThreadsFollow-up and archive behavior",
+      "SearchFile search exclusions",
       "Archived ThreadsRestore or delete",
     ]);
 
@@ -720,20 +760,42 @@ describe("SettingsOverlay", () => {
     expect(layout).toHaveAttribute("data-compact-title", "Desktop Settings");
   });
 
+  it("opens the host-backed Skills, Plugins, Search and Threads pages from the compact index", () => {
+    stubCompactLayout();
+
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
+    const layout = container.querySelector("[data-compact-title]");
+    const main = screen.getByRole("main");
+    fireEvent.click(within(main).getByRole("button", { name: /Desktop Settings/ }));
+
+    // Each page renders against the host and returns to the Desktop Settings index.
+    fireEvent.click(within(main).getByRole("button", { name: /^Skills/ }));
+    expect(screen.getByTestId("skills-host")).toHaveAttribute("data-skills-host", "local");
+    expect(layout).toHaveAttribute("data-compact-title", "Skills");
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    expect(layout).toHaveAttribute("data-compact-title", "Desktop Settings");
+
+    fireEvent.click(within(main).getByRole("button", { name: /^Plugins/ }));
+    expect(screen.getByTestId("plugin-host")).toHaveAttribute("data-plugin-host", "local");
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+
+    fireEvent.click(within(main).getByRole("button", { name: /^Search/ }));
+    expect(within(main).getByText("Search")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+
+    fireEvent.click(within(main).getByRole("button", { name: /^Threads/ }));
+    expect(within(main).getByText("Threads")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    expect(layout).toHaveAttribute("data-compact-title", "Desktop Settings");
+
+    // Keybindings belong to this device's keyboard, not to the host.
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    fireEvent.click(within(main).getByRole("button", { name: /^Shortcuts/ }));
+    expect(within(main).getByText("Shortcuts")).toBeInTheDocument();
+  });
+
   it("opens remote Desktop Settings with its machine selector in the PWA", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        media: query,
-        matches: query === "(max-width: 767px)",
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        dispatchEvent: () => true,
-      })),
-    );
+    stubCompactLayout();
     bridgeState.remote = true;
     useRemoteServersStore.setState({
       servers: [
@@ -761,15 +823,42 @@ describe("SettingsOverlay", () => {
     // Crews and Git are host settings, so they live with the paired host's pages.
     expect(within(main).queryByRole("button", { name: /^Crews/ })).toBeNull();
     expect(within(main).queryByRole("button", { name: /^Git/ })).toBeNull();
-    expect(desktopSettings).toHaveTextContent("Schedules, AI, agents, crews, and Git");
+    expect(desktopSettings).toHaveTextContent("Agents, skills, MCP, plugins, usage, and more");
     expect(within(main).getByRole("button", { name: /^General/ })).toHaveTextContent(
-      "Language and sidebar shortcuts",
+      "Language, home scope, and shortcuts",
+    );
+    // Keybindings act on this device's keyboard.
+    expect(within(main).getByRole("button", { name: /^Shortcuts/ })).toHaveTextContent(
+      "Keyboard shortcuts on this device",
     );
 
     fireEvent.click(desktopSettings);
 
+    // The index page takes its height from this flex column and scrolls inside
+    // it; in a block wrapper its last rows would be clipped on a phone.
+    expect(document.querySelector(".m-machine-scoped-content > div")).toHaveClass(
+      "flex",
+      "flex-col",
+      "h-full",
+      "min-h-0",
+    );
     expect(within(main).getByRole("button", { name: "Connections" })).toHaveTextContent("Studio");
     expect(within(main).getByRole("button", { name: /^Crews/ })).toBeInTheDocument();
+    // Skills, plugins, search and thread defaults act on the paired host too.
+    for (const name of [/^Skills/, /^Plugins/, /^Agent Registry/, /^Threads/, /^Search/]) {
+      expect(within(main).getByRole("button", { name })).toBeInTheDocument();
+    }
+    // A page outside the shared shortcut catalog still gets its own title.
+    fireEvent.click(within(main).getByRole("button", { name: /^Agent Registry/ }));
+    expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+      "data-compact-title",
+      "Agent Registry",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+      "data-compact-title",
+      "Desktop Settings",
+    );
     expect(within(main).getByRole("button", { name: /^Git/ })).toHaveTextContent(
       "Pull request defaults",
     );
@@ -956,19 +1045,7 @@ describe("SettingsOverlay", () => {
   });
 
   it("opens Schedules from the compact Desktop Settings index", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      vi.fn((query: string) => ({
-        media: query,
-        matches: query === "(max-width: 767px)",
-        onchange: null,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        dispatchEvent: () => true,
-      })),
-    );
+    stubCompactLayout();
     const onClose = vi.fn<() => void>();
 
     render(<SettingsOverlay onClose={onClose} />);
@@ -1008,18 +1085,78 @@ describe("SettingsOverlay", () => {
     expect(labels.indexOf("Changelog")).toBeGreaterThan(labels.indexOf("Remote Environments"));
   });
 
-  it("hides groups whose sections are all desktop-only on remote sessions", () => {
+  it("returns a deep link into a Desktop Settings row to that screen on a phone", () => {
+    stubCompactLayout();
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
+
+    act(() => usePanelStore.getState().openSettingsSection("import"));
+    expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+      "data-compact-title",
+      "Import",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mobile back" }));
+    expect(container.querySelector("[data-compact-title]")).toHaveAttribute(
+      "data-compact-title",
+      "Desktop Settings",
+    );
+  });
+
+  it("hides the Remote group and the desktop machine's own pages on remote sessions", () => {
     bridgeState.remote = true;
     const { container } = render(<SettingsOverlay onClose={() => undefined} />);
 
     const headers = [...container.querySelectorAll("aside p")].map((el) => el.textContent);
     expect(headers).toEqual(["Personal", "Workspace", "Agents", "About"]);
-    expect(screen.getByRole("button", { name: "Models" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Audio" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Remote Access" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Browser" })).not.toBeInTheDocument();
+    for (const name of ["Privacy", "Remote Access", "Browser", "About"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
     fireEvent.click(screen.getByRole("button", { name: "Archived Threads" }));
     expect(screen.getByText("Archived")).toBeInTheDocument();
+  });
+
+  it("lists the host-backed pages on remote sessions and renders them against the bridge host", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    useRemoteServersStore.setState({
+      servers: [
+        {
+          desktopId: "desktop-1",
+          label: "Studio",
+          endpoint: "https://desktop.example.test",
+          accessToken: "token",
+          scopes: ["session:read", "session:operate"],
+        },
+      ],
+      runtime: { "desktop-1": { status: "online", projects: [], threads: [] } },
+    });
+    const { container } = render(<SettingsOverlay onClose={() => undefined} />);
+    const nav = within(container.querySelector("aside") as HTMLElement);
+    const main = within(screen.getByRole("main"));
+
+    // The same host-backed rows the desktop lists.
+    for (const name of ["Shortcuts", "Threads", "Search", "Skills", "MCP Servers", "Plugins"]) {
+      expect(nav.getByRole("button", { name })).toBeInTheDocument();
+    }
+    fireEvent.click(nav.getByRole("button", { name: "Skills" }));
+    expect(main.getByTestId("skills-host")).toHaveAttribute("data-skills-host", "local");
+    fireEvent.click(nav.getByRole("button", { name: "MCP Servers" }));
+    expect(main.getByText("MCP settings for desktop-1")).toBeInTheDocument();
+    fireEvent.click(nav.getByRole("button", { name: "Plugins" }));
+    expect(main.getByTestId("plugin-host")).toHaveAttribute("data-plugin-host", "local");
+    fireEvent.click(nav.getByRole("button", { name: "Search" }));
+    expect(main.getByTestId("search-target")).toHaveAttribute("data-target", "desktop-1");
+    fireEvent.click(nav.getByRole("button", { name: "Threads" }));
+    expect(main.getByTestId("threads-target")).toHaveAttribute("data-target", "desktop-1");
+    fireEvent.click(nav.getByRole("button", { name: "Shortcuts" }));
+    expect(main.getByText("Shortcuts")).toBeInTheDocument();
+
+    // The Agents tree carries the registry and per-agent pages, as on the desktop.
+    expect(nav.queryByRole("button", { name: "Models" })).toBeNull();
+    fireEvent.click(nav.getByRole("button", { name: "Agents" }));
+    expect(main.getByText("No agents installed.")).toBeInTheDocument();
+    fireEvent.click(nav.getByRole("button", { name: "Agent Registry" }));
+    expect(main.getByText("Agent Registry Settings")).toBeInTheDocument();
   });
 
   it("keeps WSL-only installed agents reachable from the sidebar", () => {
@@ -1067,6 +1204,22 @@ describe("SettingsOverlay", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Agent Registry" }));
     expect(screen.getByText("Agent Registry Settings")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["cursor", "grok"],
+    ["cursor:work", "grok:work"],
+    ["claude:work", "claude:work"],
+    ["acp-generic:example", "acp-generic:example"],
+  ] as const)("opens a linked Settings page for %s as %s", (linkedKind, canonicalKind) => {
+    usePanelStore.setState({ settingsSection: `agents:${linkedKind}` });
+
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    expect(
+      within(screen.getByRole("main")).getByText(`Agent ${canonicalKind}`),
+    ).toBeInTheDocument();
+    expect(usePanelStore.getState().activeSettingsSection).toBe(`agents:${canonicalKind}`);
   });
 
   it("groups Claude profile providers under Claude Code in the agents sidebar", () => {
@@ -1370,5 +1523,165 @@ describe("SettingsOverlay", () => {
     render(<SettingsOverlay onClose={() => undefined} />);
 
     expect(screen.getByTestId("crews-host")).toHaveAttribute("data-crews-machine", "remote:mac");
+  });
+
+  it("keeps mixed Threads and Git pages mounted across host switches while updating host target", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    mixedMounts.threads = 0;
+    mixedMounts.git = 0;
+    const host = (desktopId: string, label: string, platform: "darwin" | "win32") => ({
+      desktopId,
+      label,
+      endpoint: `https://${desktopId}.example.test`,
+      accessToken: "token",
+      scopes: [],
+      platform,
+    });
+    useRemoteServersStore.setState({
+      servers: [host("pc", "PC", "win32"), host("mac", "Mac", "darwin")],
+      runtime: {
+        pc: { status: "online", projects: [], threads: [] },
+        mac: { status: "online", projects: [], threads: [] },
+      },
+    });
+    usePanelStore.getState().openSettingsSection("threads");
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "PC");
+    expect(mixedMounts.threads).toBe(1);
+
+    act(() => useSettingsHostStore.getState().choose("mac"));
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Mac");
+    expect(mixedMounts.threads).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Git/ }));
+    expect(screen.getByTestId("git-target")).toHaveAttribute("data-target", "mac");
+    expect(mixedMounts.git).toBe(1);
+
+    act(() => useSettingsHostStore.getState().choose("pc"));
+    expect(screen.getByTestId("git-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("git-target")).toHaveAttribute("data-host-label", "PC");
+    expect(mixedMounts.git).toBe(1);
+  });
+
+  it("shows the bottom host bar on Terminal only when a Windows host is available", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    const host = (desktopId: string, label: string, platform: "darwin" | "win32") => ({
+      desktopId,
+      label,
+      endpoint: `https://${desktopId}.example.test`,
+      accessToken: "token",
+      scopes: [],
+      platform,
+    });
+    useRemoteServersStore.setState({
+      servers: [host("mac-a", "Mac A", "darwin"), host("mac-b", "Mac B", "darwin")],
+      runtime: {
+        "mac-a": { status: "online", projects: [], threads: [] },
+        "mac-b": { status: "online", projects: [], threads: [] },
+      },
+    });
+    usePanelStore.getState().openSettingsSection("terminal");
+    const { rerender } = render(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.queryByTestId("machine-select")).toBeNull();
+
+    act(() => {
+      useRemoteServersStore.setState({
+        servers: [host("mac-a", "Mac A", "darwin"), host("win-pc", "Win PC", "win32")],
+        runtime: {
+          "mac-a": { status: "online", projects: [], threads: [] },
+          "win-pc": { status: "online", projects: [], threads: [] },
+        },
+      });
+    });
+    rerender(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByTestId("machine-select")).toBeInTheDocument();
+  });
+
+  it("syncs bottom MachineSelect with SettingsHostStore in remote PWA and remounts pure-host pages", () => {
+    installBrowserClientRuntime({} as PoracodeBridge);
+    bridgeState.remote = true;
+    mixedMounts.threads = 0;
+    mixedMounts.plugins = 0;
+    const host = (desktopId: string, label: string, platform: "darwin" | "win32") => ({
+      desktopId,
+      label,
+      endpoint: `https://${desktopId}.example.test`,
+      accessToken: "token",
+      scopes: [],
+      platform,
+    });
+    useRemoteServersStore.setState({
+      servers: [host("pc", "PC", "win32"), host("mac", "Mac", "darwin")],
+      runtime: {
+        pc: { status: "online", projects: [], threads: [] },
+        mac: { status: "online", projects: [], threads: [] },
+      },
+    });
+    usePanelStore.getState().openSettingsSection("threads");
+    render(<SettingsOverlay onClose={() => undefined} />);
+
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "PC");
+
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "Mac" }),
+    );
+    expect(useSettingsHostStore.getState().desktopId).toBe("mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Mac");
+    expect(mixedMounts.threads).toBe(1);
+
+    // Switching back via SettingsHostBar (on Profile) must keep Threads synchronized.
+    fireEvent.click(screen.getByRole("button", { name: /^Profile/ }));
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "PC" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Threads/ }));
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "pc");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "PC");
+
+    // Pure-host sections like Plugins must remount when switching hosts via MachineSelect.
+    fireEvent.click(screen.getByRole("button", { name: /^Plugins/ }));
+    expect(screen.getByTestId("plugin-host")).toHaveAttribute("data-plugin-host", "local");
+    expect(mixedMounts.plugins).toBe(1);
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "Mac" }),
+    );
+    expect(mixedMounts.plugins).toBe(2);
+  });
+
+  it("shows hostLabel on desktop mixed pages only when paired hosts exist", () => {
+    usePanelStore.getState().openSettingsSection("threads");
+    const { rerender } = render(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "local");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "");
+
+    act(() => {
+      useRemoteServersStore.setState({
+        servers: [
+          {
+            desktopId: "mac",
+            label: "Studio Mac",
+            endpoint: "https://mac.example.test",
+            accessToken: "token",
+            scopes: [],
+            platform: "darwin",
+          },
+        ],
+        runtime: { mac: { status: "online", projects: [], threads: [] } },
+      });
+    });
+    rerender(<SettingsOverlay onClose={() => undefined} />);
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Local");
+    fireEvent.click(
+      within(screen.getByTestId("machine-select")).getByRole("button", { name: "Studio Mac" }),
+    );
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-target", "mac");
+    expect(screen.getByTestId("threads-target")).toHaveAttribute("data-host-label", "Studio Mac");
   });
 });

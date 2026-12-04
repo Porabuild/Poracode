@@ -161,7 +161,7 @@ describe("persisted agent status cache", () => {
     localStorage.setItem(
       "poracode-agent-statuses-v1",
       JSON.stringify({
-        version: 80,
+        version: 84,
         state: {
           agentStatuses: [status],
           wslAgentStatuses: [],
@@ -211,6 +211,35 @@ describe("persisted agent status cache", () => {
     },
   );
 
+  it.each(["antigravity", "antigravity:profile"])(
+    "refreshes v82 %s statuses on persist rehydrate while keeping other providers",
+    async (kind) => {
+      const stale = makeStatus({ kind, label: "Antigravity", envKind: "windows" });
+      const unaffected = makeStatus();
+      const unaffectedWsl = makeStatus({ envKind: "wsl", envDistro: "Ubuntu" });
+      localStorage.setItem(
+        "poracode-agent-statuses-v1",
+        JSON.stringify({
+          version: 82,
+          state: {
+            agentStatuses: [stale, unaffected],
+            wslAgentStatuses: [{ ...stale, envKind: "wsl", envDistro: "Ubuntu" }, unaffectedWsl],
+            windowsLoaded: true,
+            wslLoaded: true,
+          },
+        }),
+      );
+      await useAgentStatusesStore.persist.rehydrate();
+      expect(useAgentStatusesStore.getState()).toMatchObject({
+        agentStatuses: [unaffected],
+        wslAgentStatuses: [unaffectedWsl],
+        windowsLoaded: false,
+        wslLoaded: false,
+        hasCompletedDiscovery: true,
+      });
+    },
+  );
+
   it.each(["cursor", "cursor:work"])(
     "re-probes v79 %s observations while retaining other cached providers",
     async (kind) => {
@@ -239,6 +268,35 @@ describe("persisted agent status cache", () => {
       });
       useAgentStatusesStore.getState().beginStartupDiscovery();
       expect(useAgentStatusesStore.getState().inFirstLaunchDiscovery).toBe(false);
+    },
+  );
+
+  it.each(["antigravity", "antigravity:profile"])(
+    "refreshes v82 %s statuses on persist rehydrate while keeping other providers",
+    async (kind) => {
+      const stale = makeStatus({ kind, label: "Antigravity", envKind: "windows" });
+      const unaffected = makeStatus();
+      const unaffectedWsl = makeStatus({ envKind: "wsl", envDistro: "Ubuntu" });
+      localStorage.setItem(
+        "poracode-agent-statuses-v1",
+        JSON.stringify({
+          version: 82,
+          state: {
+            agentStatuses: [stale, unaffected],
+            wslAgentStatuses: [{ ...stale, envKind: "wsl", envDistro: "Ubuntu" }, unaffectedWsl],
+            windowsLoaded: true,
+            wslLoaded: true,
+          },
+        }),
+      );
+      await useAgentStatusesStore.persist.rehydrate();
+      expect(useAgentStatusesStore.getState()).toMatchObject({
+        agentStatuses: [unaffected],
+        wslAgentStatuses: [unaffectedWsl],
+        windowsLoaded: false,
+        wslLoaded: false,
+        hasCompletedDiscovery: true,
+      });
     },
   );
 
@@ -454,7 +512,7 @@ describe("persisted agent status cache", () => {
   });
 
   it("loads a pre-upgrade snapshot with catalogs and rewrites it without them", async () => {
-    // v80 snapshots written before catalogs were stripped must still load.
+    // A previous writer can still have persisted its full slash command catalog.
     const catalog = [{ id: "review", label: "Review", description: "x".repeat(2000) }];
     const expected = makeStatus({
       kind: "claude",
@@ -465,7 +523,7 @@ describe("persisted agent status cache", () => {
       capabilities: { ...expected.capabilities, slashCommands: catalog },
     });
     const legacySnapshot = JSON.stringify({
-      version: 80,
+      version: 83,
       state: {
         agentStatuses: [legacy],
         wslAgentStatuses: [],
@@ -478,21 +536,22 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [legacy],
-      windowsLoaded: true,
-      wslLoaded: true,
+      windowsLoaded: false,
+      wslLoaded: false,
       hasCompletedDiscovery: true,
     });
-    useAgentStatusesStore.getState().setAgentStatuses([structuredClone(legacy)]);
+    useAgentStatusesStore.getState().setAgentStatuses([legacy]);
     const stored = localStorage.getItem("poracode-agent-statuses-v1")!;
     expect(stored.length).toBeLessThan(legacySnapshot.length);
     expect(stored).not.toContain("slashCommands");
-    expect(JSON.parse(stored).version).toBe(80);
+    expect(JSON.parse(stored).version).toBe(84);
+    expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("Claude Code");
     await useAgentStatusesStore.persist.rehydrate();
     expect(persistedCacheFields()).toStrictEqual({
       agentStatuses: [expected],
       wslAgentStatuses: [],
       windowsLoaded: true,
-      wslLoaded: true,
+      wslLoaded: false,
       hasCompletedDiscovery: true,
     });
   });
@@ -563,7 +622,7 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
 
     const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(80);
+    expect(options.version).toBe(84);
     expect(options.migrate).toBeTypeOf("function");
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
@@ -599,7 +658,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(80);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
     expect(useAgentStatusesStore.getState().agentStatuses.map((status) => status.kind)).toEqual([
       "opencode",
     ]);
@@ -654,7 +713,7 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(80);
+    expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
     expect(persistedCacheFields()).toEqual({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -1426,4 +1485,121 @@ it("skips first-launch discovery overlay when VITE_PORACODE_SKIP_WELCOME is set"
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("refreshes v80 antigravity statuses in native and WSL caches while keeping other providers", async () => {
+  const options = useAgentStatusesStore.persist.getOptions();
+  const staleAntigravity = makeStatus({
+    kind: "antigravity",
+    label: "Antigravity",
+    capabilities: {
+      ...makeStatus().capabilities,
+      models: [{ id: "Gemini 3.5 Flash", label: "Gemini 3.5 Flash" }],
+    },
+  });
+  const unaffected = makeStatus({ kind: "unchanged", label: "Unchanged" });
+  const previous = {
+    agentStatuses: [staleAntigravity, unaffected],
+    wslAgentStatuses: [
+      { ...staleAntigravity, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      { ...unaffected, envKind: "wsl" as const, envDistro: "Ubuntu" },
+    ],
+    windowsLoaded: true,
+    wslLoaded: true,
+  };
+  expect(options.version).toBe(84);
+  expect(await options.migrate!(previous, 80)).toMatchObject({
+    hasCompletedDiscovery: true,
+    agentStatuses: [unaffected],
+    wslAgentStatuses: [{ ...unaffected, envKind: "wsl", envDistro: "Ubuntu" }],
+    windowsLoaded: false,
+    wslLoaded: false,
+  });
+});
+
+it("refreshes v81 antigravity statuses and drops retired acp-generic:antigravity-acp rows on v82 migration", async () => {
+  const options = useAgentStatusesStore.persist.getOptions();
+  const staleAntigravity = makeStatus({
+    kind: "antigravity",
+    label: "Antigravity",
+    capabilities: {
+      ...makeStatus().capabilities,
+      models: [{ id: "gemini-3-pro", label: "Gemini 3 Pro" }],
+    },
+  });
+  const retiredRegistryAcp = makeStatus({
+    kind: "acp-generic:antigravity-acp",
+    label: "Antigravity ACP",
+  });
+  const unaffected = makeStatus({ kind: "unchanged", label: "Unchanged" });
+  const previous = {
+    agentStatuses: [staleAntigravity, retiredRegistryAcp, unaffected],
+    wslAgentStatuses: [
+      { ...staleAntigravity, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      { ...retiredRegistryAcp, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      { ...unaffected, envKind: "wsl" as const, envDistro: "Ubuntu" },
+    ],
+    windowsLoaded: true,
+    wslLoaded: true,
+  };
+  expect(options.version).toBe(84);
+  expect(await options.migrate!(previous, 81)).toMatchObject({
+    hasCompletedDiscovery: true,
+    agentStatuses: [unaffected],
+    wslAgentStatuses: [{ ...unaffected, envKind: "wsl", envDistro: "Ubuntu" }],
+    windowsLoaded: false,
+    wslLoaded: false,
+  });
+});
+
+it("refreshes v82 antigravity statuses on v83 migration while keeping other providers", async () => {
+  const options = useAgentStatusesStore.persist.getOptions();
+  const staleAntigravity = makeStatus({
+    kind: "antigravity",
+    label: "Antigravity",
+    capabilities: {
+      ...makeStatus().capabilities,
+      approvalPolicies: [
+        { id: "default", label: "Default" },
+        { id: "accept-edits", label: "Accept edits" },
+        { id: "auto", label: "Auto" },
+      ],
+      defaultApprovalPolicy: "default",
+    },
+  });
+  const unaffected = makeStatus({ kind: "unchanged", label: "Unchanged" });
+  const previous = {
+    agentStatuses: [staleAntigravity, unaffected],
+    wslAgentStatuses: [
+      { ...staleAntigravity, envKind: "wsl" as const, envDistro: "Ubuntu" },
+      { ...unaffected, envKind: "wsl" as const, envDistro: "Ubuntu" },
+    ],
+    windowsLoaded: true,
+    wslLoaded: true,
+  };
+  expect(options.version).toBe(84);
+  expect(await options.migrate!(previous, 82)).toMatchObject({
+    hasCompletedDiscovery: true,
+    agentStatuses: [unaffected],
+    wslAgentStatuses: [{ ...unaffected, envKind: "wsl", envDistro: "Ubuntu" }],
+    windowsLoaded: false,
+    wslLoaded: false,
+  });
+});
+
+it("re-probes both Grok Build integrations and SDK profiles when upgrading from v83", async () => {
+  const unrelated = makeStatus({ kind: "unchanged", label: "Unchanged" });
+  const legacy = [
+    makeStatus({ kind: "grok", label: "Grok Build" }),
+    makeStatus({ kind: "cursor", label: "Cursor" }),
+    makeStatus({ kind: "cursor:work", label: "Cursor Work" }),
+  ];
+  const migrate = useAgentStatusesStore.persist.getOptions().migrate!;
+  expect(
+    await migrate({ agentStatuses: [...legacy, unrelated], wslAgentStatuses: legacy }, 83),
+  ).toMatchObject({
+    agentStatuses: [unrelated],
+    wslAgentStatuses: [],
+    hasCompletedDiscovery: true,
+  });
 });

@@ -16,6 +16,7 @@ import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import type { PoracodeBridge } from "@/shared/ipc";
 import { toast } from "@heroui/react";
 import { McpServersManager, type McpImportProjectTarget } from "./McpServersManager";
+import type { McpServersSink } from "./mcpServersMutation";
 
 const bridge = vi.hoisted(() => ({
   platform: "win32",
@@ -54,7 +55,7 @@ function managerElement(options: {
   userServers?: McpServer[];
   workspaceServers?: McpServer[];
   workspaceLoadServers?: () => Promise<McpServer[]>;
-  workspaceSaveServers?: (servers: McpServer[]) => Promise<void>;
+  workspaceSaveServers?: McpServersSink["saveServers"];
   defaultScope?: "user" | "workspace";
   projectLocation?: McpProbePayload["projectLocation"];
   projectIcon?: string;
@@ -67,6 +68,7 @@ function managerElement(options: {
   onBuiltInDisabledChange?: (id: string, disabled: boolean) => void;
   onBuiltInToolEnabledChange?: (id: BuiltInMcpServerId, tool: string, enabled: boolean) => void;
   includeCrossagentsSettings?: boolean;
+  resolveOwnerMove?: NonNullable<Parameters<typeof McpServersManager>[0]["resolveOwnerMove"]>;
 }) {
   const {
     userServers = [],
@@ -85,6 +87,7 @@ function managerElement(options: {
     onBuiltInDisabledChange,
     onBuiltInToolEnabledChange,
     includeCrossagentsSettings,
+    resolveOwnerMove,
   } = options;
   const workspaceLocation = projectLocation ?? { kind: "windows" as const, path: "C:\\repo" };
   return (
@@ -129,6 +132,7 @@ function managerElement(options: {
           : additionalProjects
       }
       defaultScope={defaultScope}
+      {...(resolveOwnerMove ? { resolveOwnerMove } : {})}
       {...(disabledBuiltIns ? { disabledBuiltIns } : {})}
       {...(disabledBuiltInTools ? { disabledBuiltInTools } : {})}
       {...(managedBuiltIns ? { managedBuiltIns } : {})}
@@ -636,6 +640,163 @@ describe("McpServersManager", () => {
     expect(onWorkspaceChange).not.toHaveBeenCalled();
   });
 
+  it.each(["add", "rename", "move"] as const)(
+    "rejects a racing %s when a different ID has already claimed the name",
+    async (operation) => {
+      const toastDanger = vi.spyOn(toast, "danger");
+      const moving = operation === "move";
+      const adding = operation === "add";
+      const claimed = { ...server, id: "another-id", name: "CLAIMED" };
+      const workspaceLoad = vi.fn<() => Promise<McpServer[]>>(async () =>
+        adding ? [claimed] : moving ? [server] : [server, claimed],
+      );
+      const targetLoad = vi.fn<() => Promise<McpServer[]>>(async () => [claimed]);
+      const workspaceSave = vi.fn<McpServersSink["saveServers"]>(async () => undefined);
+      const targetSave = vi.fn<McpServersSink["saveServers"]>(async () => undefined);
+      render(
+        managerElement({
+          workspaceServers: adding ? [] : [server],
+          workspaceLoadServers: workspaceLoad,
+          workspaceSaveServers: workspaceSave,
+          defaultScope: "workspace",
+          additionalProjects: [
+            {
+              id: "p2",
+              name: "Second project",
+              location: { kind: "windows", path: "C:\\other" },
+              servers: [],
+              loadServers: targetLoad,
+              saveServers: targetSave,
+            },
+          ],
+        }),
+      );
+
+      fireEvent.click(
+        screen.getByRole("button", { name: adding ? "Add MCP server" : "Edit memory" }),
+      );
+      if (moving) {
+        fireEvent.click(screen.getByRole("button", { name: "Scope" }));
+        fireEvent.click(await screen.findByRole("menuitemradio", { name: /Second project/u }));
+      }
+      const dialog = screen.getByRole("dialog", {
+        name: adding ? "New MCP server" : "Edit MCP server",
+      });
+      fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), {
+        target: { value: "claimed" },
+      });
+      if (adding) {
+        fireEvent.change(within(dialog).getByRole("textbox", { name: "Command" }), {
+          target: { value: "node" },
+        });
+      }
+      fireEvent.click(within(dialog).getByRole("button", { name: adding ? "Add" : "Save" }));
+
+      await waitFor(() =>
+        expect(toastDanger).toHaveBeenCalledExactlyOnceWith(
+          "An MCP server with this name already exists.",
+        ),
+      );
+      expect(moving ? targetLoad : workspaceLoad).toHaveBeenCalledTimes(1);
+      expect(workspaceSave).not.toHaveBeenCalled();
+      expect(targetSave).not.toHaveBeenCalled();
+      expect(dialog).toBeInTheDocument();
+      toastDanger.mockRestore();
+    },
+  );
+
+  it("renames a server while preserving an unrelated row added after the editor opened", async () => {
+    const teammate = { ...server, id: "teammate-id", name: "teammate" };
+    const current = [server, teammate];
+    const saveServers = vi.fn<McpServersSink["saveServers"]>(async () => undefined);
+    render(
+      managerElement({
+        workspaceServers: [server],
+        workspaceLoadServers: async () => current,
+        workspaceSaveServers: saveServers,
+        defaultScope: "workspace",
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit memory" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "renamed" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(saveServers).toHaveBeenCalledExactlyOnceWith(
+        [{ ...server, name: "renamed" }, teammate],
+        current,
+      ),
+    );
+    expect(screen.queryByRole("dialog", { name: "Edit MCP server" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["different destination definition", { ...server, timeoutMs: 42 }, [server], false, false],
+    ["identical destination definition", server, [server], false, true],
+    ["already completed", server, [], false, false],
+    [
+      "source edit before destination save",
+      undefined,
+      [{ ...server, timeoutMs: 42 }],
+      false,
+      false,
+    ],
+    ["source edit after destination save", undefined, [server], true, false],
+  ] as const)(
+    "handles a move with %s",
+    async (scenario, targetRow, sourceRows, writesTarget, removesSource) => {
+      const toastDanger = vi.spyOn(toast, "danger");
+      const sourceLoad = vi
+        .fn<() => Promise<McpServer[]>>()
+        .mockResolvedValueOnce([...sourceRows])
+        .mockResolvedValue(writesTarget ? [{ ...server, timeoutMs: 42 }] : [...sourceRows]);
+      const sourceSave = vi.fn<McpServersSink["saveServers"]>(async () => undefined);
+      const targetSave = vi.fn<McpServersSink["saveServers"]>(async () => undefined);
+      const targetRows = targetRow ? [targetRow] : [];
+      render(
+        managerElement({
+          workspaceServers: [server],
+          workspaceLoadServers: sourceLoad,
+          workspaceSaveServers: sourceSave,
+          defaultScope: "workspace",
+          additionalProjects: [
+            {
+              id: "p2",
+              name: "Second project",
+              location: { kind: "windows", path: "C:\\other" },
+              servers: targetRows,
+              loadServers: async () => targetRows,
+              saveServers: targetSave,
+            },
+          ],
+        }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit memory" }));
+      fireEvent.click(screen.getByRole("button", { name: "Scope" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: /Second project/u }));
+      const dialog = screen.getByRole("dialog", { name: "Edit MCP server" });
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      });
+
+      const completed = removesSource || scenario === "already completed";
+      const expectedTargetCalls = writesTarget ? [[[server], []]] : [];
+      const expectedSourceCalls = removesSource ? [[[], sourceRows]] : [];
+      const expectedErrors = completed
+        ? []
+        : [["Provider settings changed. Reload before saving."]];
+      expect(targetSave.mock.calls).toEqual(expectedTargetCalls);
+      expect(sourceSave.mock.calls).toEqual(expectedSourceCalls);
+      expect(toastDanger.mock.calls).toEqual(expectedErrors);
+      expect(document.body.contains(dialog)).toBe(!completed && !writesTarget);
+      toastDanger.mockRestore();
+    },
+  );
+
   it("moves between project destinations only after both authoritative reads succeed", async () => {
     const onWorkspaceChange = vi.fn<(servers: McpServer[]) => void>();
     const onOtherChange = vi.fn<(servers: McpServer[]) => void>();
@@ -776,7 +937,7 @@ describe("McpServersManager", () => {
 
     acceptTarget();
     await waitFor(() => expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith([]));
-    expect(targetSave).toHaveBeenCalledWith([server]);
+    expect(targetSave).toHaveBeenCalledWith([server], []);
     expect(screen.queryByRole("dialog", { name: "Edit MCP server" })).not.toBeInTheDocument();
   });
 
@@ -906,10 +1067,10 @@ describe("McpServersManager", () => {
     fireEvent.click(screen.getByRole("switch", { name: "Disable memory" }));
     await act(async () => {});
 
-    expect(sourceSave).toHaveBeenCalledExactlyOnceWith([
-      { ...server, timeoutMs: 99, enabled: false },
-      teammate,
-    ]);
+    expect(sourceSave).toHaveBeenCalledExactlyOnceWith(
+      [{ ...server, timeoutMs: 99, enabled: false }, teammate],
+      [{ ...server, timeoutMs: 99 }, teammate],
+    );
     expect(onWorkspaceChange).not.toHaveBeenCalled();
   });
 
@@ -931,7 +1092,7 @@ describe("McpServersManager", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete memory" }));
     await act(async () => {});
 
-    expect(sourceSave).toHaveBeenCalledExactlyOnceWith([teammate]);
+    expect(sourceSave).toHaveBeenCalledExactlyOnceWith([teammate], [server, teammate]);
     expect(onWorkspaceChange).not.toHaveBeenCalled();
   });
 
@@ -969,10 +1130,10 @@ describe("McpServersManager", () => {
     );
     await act(async () => {});
 
-    expect(sourceSave).toHaveBeenCalledExactlyOnceWith([
-      { ...server, disabledTools: ["alpha", "beta"], timeoutMs: 99 },
-      teammate,
-    ]);
+    expect(sourceSave).toHaveBeenCalledExactlyOnceWith(
+      [{ ...server, disabledTools: ["alpha", "beta"], timeoutMs: 99 }, teammate],
+      [{ ...server, disabledTools: ["alpha"], timeoutMs: 99 }, teammate],
+    );
     expect(onWorkspaceChange).not.toHaveBeenCalled();
   });
 
@@ -998,6 +1159,29 @@ describe("McpServersManager", () => {
     expect(onWorkspaceChange).not.toHaveBeenCalled();
     expect(toastDanger).not.toHaveBeenCalled();
     toastDanger.mockRestore();
+  });
+
+  it("keeps an open editor from recreating a deleted server", async () => {
+    const sourceSave = vi.fn<(servers: McpServer[]) => Promise<void>>();
+    const danger = vi.spyOn(toast, "danger");
+    try {
+      render(
+        managerElement({
+          workspaceServers: [server],
+          workspaceLoadServers: async () => [],
+          workspaceSaveServers: sourceSave,
+          defaultScope: "workspace",
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit memory" }));
+      const dialog = screen.getByRole("dialog", { name: "Edit MCP server" });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(danger).toHaveBeenCalledWith(expect.stringContaining("Reload")));
+      expect(sourceSave).not.toHaveBeenCalled();
+      expect(dialog).toBeInTheDocument();
+    } finally {
+      danger.mockRestore();
+    }
   });
 
   it("a refused fresh read blocks the row write instead of saving the stale display list", async () => {
@@ -1304,6 +1488,88 @@ describe("McpServersManager", () => {
       expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith([]);
     });
   });
+
+  it.each(["Global", "Demo project"])(
+    "uses only the owner move for a masked server going to %s",
+    async (destination) => {
+      const toGlobal = destination === "Global";
+      const masked: McpServer = {
+        ...server,
+        transport: { type: "stdio", command: "memory", args: [], env: { TOKEN: "«redacted»" } },
+      };
+      const move = vi.fn<(id: string) => Promise<void>>().mockResolvedValue(undefined);
+      const resolveOwnerMove = vi.fn<
+        (from: string | undefined, to: string | undefined) => typeof move
+      >(() => move);
+      const onUserChange = vi.fn<(servers: McpServer[]) => void>();
+      const onWorkspaceChange = vi.fn<(servers: McpServer[]) => void>();
+      render(
+        managerElement({
+          userServers: toGlobal ? [] : [masked],
+          workspaceServers: toGlobal ? [masked] : [],
+          resolveOwnerMove,
+          onUserChange,
+          onWorkspaceChange,
+        }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit memory" }));
+      fireEvent.click(screen.getByLabelText("Scope"));
+      fireEvent.click(
+        await screen.findByRole("menuitemradio", { name: toGlobal ? /Global/u : /Demo project/u }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(resolveOwnerMove).toHaveBeenCalledExactlyOnceWith(
+        toGlobal ? "p1" : undefined,
+        toGlobal ? undefined : "p1",
+      );
+      expect(move).toHaveBeenCalledExactlyOnceWith(server.id);
+      expect(onUserChange).not.toHaveBeenCalled();
+      expect(onWorkspaceChange).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["missing", "refused"])(
+    "keeps a masked source when the owner route is %s",
+    async (route) => {
+      const danger = vi.spyOn(toast, "danger");
+      const onUserChange = vi.fn<(servers: McpServer[]) => void>();
+      const onWorkspaceChange = vi.fn<(servers: McpServer[]) => void>();
+      const masked: McpServer = {
+        ...server,
+        transport: { type: "stdio", command: "memory", args: [], env: { TOKEN: "«redacted»" } },
+      };
+      const move = vi
+        .fn<(id: string) => Promise<void>>()
+        .mockRejectedValue(new Error("Route not found."));
+      render(
+        managerElement({
+          workspaceServers: [masked],
+          onUserChange,
+          onWorkspaceChange,
+          ...(route === "refused" ? { resolveOwnerMove: () => move } : {}),
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit memory" }));
+      fireEvent.click(screen.getByLabelText("Scope"));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "Global" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+      await waitFor(() =>
+        expect(danger).toHaveBeenCalledWith(
+          route === "refused"
+            ? "Route not found."
+            : "Provider settings changed. Reload before saving.",
+        ),
+      );
+      expect(move).toHaveBeenCalledTimes(route === "refused" ? 1 : 0);
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(onUserChange).not.toHaveBeenCalled();
+      expect(onWorkspaceChange).not.toHaveBeenCalled();
+    },
+  );
 
   it("probes User servers without a project location and Workspace servers with one", async () => {
     const workspaceServer: McpServer = {

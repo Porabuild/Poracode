@@ -2,7 +2,7 @@ import { Suspense, startTransition, useEffect, useState, type ReactNode } from "
 import type { AgentStatus } from "@/shared/contracts";
 import { buildPaneLayoutFromLegacy } from "@/shared/paneLayout";
 import { buildWorktreeLocation } from "@/shared/worktree";
-import { readBridge } from "@/renderer/bridge";
+import { isRemoteSession, readBridge } from "@/renderer/bridge";
 import { isBrowserClientRuntime } from "@/renderer/clientRuntime";
 import { ensureHomeScopeProject } from "@/renderer/actions/projectActions";
 
@@ -76,7 +76,7 @@ export function MainView(props: { storeHydrated: boolean; runtimeSnapshotsReady:
   const { checked: browserConnectionChecked } = useRemoteServerConnection();
 
   useEffect(() => {
-    if (!storeHydrated || !sharedSettingsHydrated || !homeScopeEnabled) {
+    if (!storeHydrated || !sharedSettingsHydrated || !homeScopeEnabled || isRemoteSession()) {
       return;
     }
 

@@ -67,8 +67,9 @@ internal class RichChatResumeRelaunch(
                 runtime.chat.replaceFailure(refusal, null)
                 RichChatOperationResult.Success(Unit)
             }
-            failure is ThreadOperationFailure.Remote && failure.requestMayHaveCommitted -> {
-                val uncertain = RichChatOperationFailure.Remote(failure.statusCode, failure.code, true)
+            failure is ThreadOperationFailure.Remote &&
+                (failure.requestMayHaveCommitted || ThreadLifecycleUiLogic.runtimeSelectionUnsupported(failure)) -> {
+                val uncertain = RichChatOperationFailure.Remote(failure.statusCode, failure.code, failure.requestMayHaveCommitted)
                 runtime.chat.replaceFailure(refusal, uncertain)
                 RichChatOperationResult.Failed(uncertain)
             }

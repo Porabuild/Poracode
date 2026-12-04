@@ -13,13 +13,14 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { toast } from "@heroui/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { AgentStatus, Project, ThreadConfig } from "@/shared/contracts";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
 import type { SavedCrew, ThreadCrewBinding } from "@/shared/crew";
+import { CrewRosterPanel } from "@/renderer/components/crew/CrewRosterPanel";
 import { HOME_PROJECT_ID, HOME_PROJECT_NAME } from "@/shared/homeScope";
 import { selectionBindingMatches } from "@/shared/selectionBinding";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
@@ -28,13 +29,15 @@ import { useGitStore } from "@/renderer/state/gitStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { composerDraftStorage } from "@/renderer/state/composerDraftStorage";
+import { resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 
 import { liveVoice } from "@/renderer/speech/liveVoice";
 
-const { composerSpy, launchExperimentMock, newsLineMounts } = vi.hoisted(() => ({
+const { composerSpy, launchExperimentMock, newsLineMounts, crewRosterFixture } = vi.hoisted(() => ({
   composerSpy: vi.fn<(props: unknown) => void>(),
   launchExperimentMock: vi.fn<(input: unknown) => Promise<string | null>>(),
   newsLineMounts: { count: 0 },
+  crewRosterFixture: { enabled: false },
 }));
 
 vi.mock("@/renderer/components/newsLine/NewsLine", async () => {
@@ -54,17 +57,21 @@ vi.mock("@/renderer/components/newsLine/NewsLine", async () => {
 
 vi.mock("./ThreadComposer", () => ({
   ThreadComposer: (props: {
-    controls: unknown[];
+    controls: ComposerControl[];
     onPromptChange: (value: string) => void;
     onSubmit: () => void;
     afterControls?: ReactNode;
   }) => {
     composerSpy(props);
+    const crew = crewRosterFixture.enabled
+      ? props.controls.find((control) => control.kind === "crew")
+      : undefined;
     return (
       <div>
         <button type="button" onClick={() => props.onPromptChange("hello world")}>
           set-prompt
         </button>
+        {crew ? <CrewRosterPanel model={crew.model} /> : null}
         <button type="button" onClick={props.onSubmit}>
           submit
         </button>
@@ -78,6 +85,8 @@ vi.mock("@/renderer/actions/experimentActions", () => ({
 }));
 
 import "@/renderer/components/providers/bootstrap";
+import { msg } from "@lingui/core/macro";
+import { registerComposerRuntimeRequirement } from "@/renderer/components/providers/composerRuntimeRequirement";
 import { ThreadDraftView } from "./ThreadDraftView";
 import type { ComposerControl } from "./ThreadComposer";
 import { ImplicitMcpServersContext } from "../composer/implicitMcpServers";
@@ -338,37 +347,57 @@ const claudeStatus: AgentStatus = {
   },
 };
 
-const cursorStatus: AgentStatus = {
-  kind: "cursor",
-  label: "Cursor",
-  installed: true,
-  authState: "authenticated",
-  capabilities: {
-    models: [
-      { id: "composer-2", label: "Composer 2" },
-      { id: "gpt-5.5", label: "GPT-5.5" },
-    ],
-    efforts: ["low", "high"],
-    modelEfforts: { "composer-2": [], "gpt-5.5": ["low", "high"] },
-    contextSizes: [
-      { id: "272k", label: "272K" },
-      { id: "1m", label: "1M" },
-    ],
-    modelContextSizes: {
-      "gpt-5.5": ["272k", "1m"],
-    },
-    fastModels: ["composer-2", "gpt-5.5"],
-    thinkingModels: ["gpt-5.5"],
-    modes: ["agent", "plan"],
-    approvalPolicies: [{ id: "default", label: "Default" }],
-    sandboxModes: [],
-    supportsResume: true,
-    supportsDirectInput: true,
-    liveInputMode: "terminal",
-    presentationMode: "terminal",
-    presentationModes: ["terminal", "gui"],
-    settingDefs: [],
+const sdkCapabilities: AgentStatus["capabilities"] = {
+  runtimeLabel: "SDK",
+  models: [
+    { id: "composer-2", label: "Composer 2" },
+    { id: "gpt-5.5", label: "GPT-5.5" },
+  ],
+  efforts: ["low", "high"],
+  modelEfforts: { "composer-2": [], "gpt-5.5": ["low", "high"] },
+  contextSizes: [
+    { id: "272k", label: "272K" },
+    { id: "1m", label: "1M" },
+  ],
+  modelContextSizes: {
+    "gpt-5.5": ["272k", "1m"],
   },
+  fastModels: ["composer-2", "gpt-5.5"],
+  thinkingModels: ["gpt-5.5"],
+  modes: ["agent", "plan"],
+  approvalPolicies: [{ id: "default", label: "Default" }],
+  sandboxModes: [],
+  supportsResume: true,
+  supportsDirectInput: true,
+  liveInputMode: "server",
+  presentationMode: "gui",
+  presentationModes: ["gui"],
+  settingDefs: [],
+};
+
+function grokSdkStatus(capabilities = sdkCapabilities): AgentStatus {
+  return {
+    kind: "grok",
+    label: "Grok Build",
+    installed: true,
+    authState: "authenticated",
+    capabilities,
+    runtimeVariants: {
+      sdk: {
+        installed: true,
+        authState: "authenticated",
+        authUsesProviderLogin: false,
+        presentationMode: "gui",
+        capabilities,
+      },
+    },
+  };
+}
+
+const sdkStatus = grokSdkStatus();
+const sdkPickerChoice: Partial<{ runtimeVariant: string; presentationMode: "gui" }> = {
+  runtimeVariant: "sdk",
+  presentationMode: "gui",
 };
 
 const acpGenericStatus: AgentStatus = {
@@ -496,40 +525,34 @@ function installDraftComposerLayoutMetrics(): () => void {
   };
 }
 
-const singleContextThinkingCursorStatus: AgentStatus = {
-  ...cursorStatus,
-  capabilities: {
-    ...cursorStatus.capabilities,
-    models: [{ id: "claude-4.5-sonnet", label: "Sonnet 4.5" }],
-    efforts: [],
-    modelEfforts: { "claude-4.5-sonnet": [] },
-    contextSizes: [{ id: "200k", label: "200K" }],
-    modelContextSizes: {
-      "claude-4.5-sonnet": ["200k"],
-    },
-    fastModels: [],
-    thinkingModels: ["claude-4.5-sonnet"],
+const singleContextThinkingSdkStatus = grokSdkStatus({
+  ...sdkCapabilities,
+  models: [{ id: "claude-4.5-sonnet", label: "Sonnet 4.5" }],
+  efforts: [],
+  modelEfforts: { "claude-4.5-sonnet": [] },
+  contextSizes: [{ id: "200k", label: "200K" }],
+  modelContextSizes: {
+    "claude-4.5-sonnet": ["200k"],
   },
-};
+  fastModels: [],
+  thinkingModels: ["claude-4.5-sonnet"],
+});
 
-const singleEffortMultiContextCursorStatus: AgentStatus = {
-  ...cursorStatus,
-  capabilities: {
-    ...cursorStatus.capabilities,
-    models: [{ id: "claude-4.6-sonnet", label: "Sonnet 4.6" }],
-    efforts: ["medium"],
-    modelEfforts: { "claude-4.6-sonnet": ["medium"] },
-    contextSizes: [
-      { id: "200k", label: "200K" },
-      { id: "1m", label: "1M" },
-    ],
-    modelContextSizes: {
-      "claude-4.6-sonnet": ["200k", "1m"],
-    },
-    fastModels: [],
-    thinkingModels: ["claude-4.6-sonnet"],
+const singleEffortMultiContextSdkStatus = grokSdkStatus({
+  ...sdkCapabilities,
+  models: [{ id: "claude-4.6-sonnet", label: "Sonnet 4.6" }],
+  efforts: ["medium"],
+  modelEfforts: { "claude-4.6-sonnet": ["medium"] },
+  contextSizes: [
+    { id: "200k", label: "200K" },
+    { id: "1m", label: "1M" },
+  ],
+  modelContextSizes: {
+    "claude-4.6-sonnet": ["200k", "1m"],
   },
-};
+  fastModels: [],
+  thinkingModels: ["claude-4.6-sonnet"],
+});
 
 describe("ThreadDraftView", () => {
   beforeEach(() => {
@@ -574,6 +597,84 @@ describe("ThreadDraftView", () => {
     });
   });
 
+  it.each([
+    ["grok", "sdk"],
+    ["grok:work", "acp"],
+    ["grok:work", "sdk"],
+    ["grok:work", "cli"],
+  ] as const)(
+    "launches the explicit %s %s choice with the same model ID",
+    async (kind, runtimeVariant) => {
+      const fixtureModel = { id: "shared-model", label: "Shared model" };
+      const capabilities = {
+        ...dualModeCodexStatus.capabilities,
+        presentationMode: "gui" as const,
+        presentationModes: ["terminal" as const, "gui" as const],
+        presentationCapabilities: { terminal: { runtimeLabel: "CLI", models: [fixtureModel] } },
+        models: [fixtureModel],
+      };
+      const status: AgentStatus = {
+        ...dualModeCodexStatus,
+        kind,
+        label: kind === "grok" ? "Grok Build" : "Grok Build Work",
+        capabilities,
+        runtimeVariants: Object.fromEntries(
+          ["acp", "sdk"].map((runtime) => [
+            runtime,
+            {
+              installed: true,
+              presentationMode: "gui",
+              authState: "authenticated",
+              authUsesProviderLogin: runtime === "acp",
+              capabilities: { ...capabilities, runtimeLabel: runtime.toUpperCase() },
+            },
+          ]),
+        ),
+      };
+      const presentationMode = runtimeVariant === "cli" ? "terminal" : "gui";
+      const variant = runtimeVariant === "cli" ? undefined : runtimeVariant;
+      const onStart = vi.fn<(input: unknown) => void>();
+      render(<ThreadDraftView project={project} agentStatuses={[status]} onStart={onStart} />);
+      const picker = () =>
+        (
+          composerSpy.mock.lastCall?.[0] as { controls: ComposerControl[] } | undefined
+        )?.controls.find((control) => control.kind === "provider-model");
+      await waitFor(() => expect(picker()).toMatchObject({ currentModel: fixtureModel.id }));
+      act(() => {
+        const control = picker();
+        if (control?.kind !== "provider-model") throw new Error("Missing model picker");
+        control.onChange({
+          agentKind: kind,
+          model: fixtureModel.id,
+          presentationMode,
+          ...(variant ? { runtimeVariant: variant } : {}),
+        });
+      });
+      await waitFor(() =>
+        expect(picker()).toMatchObject({
+          presentationMode,
+          ...(variant ? { currentRuntimeVariant: variant } : {}),
+        }),
+      );
+      fireEvent.click(screen.getByText("set-prompt"));
+      fireEvent.click(screen.getByText("submit"));
+      await waitFor(() =>
+        expect(onStart).toHaveBeenCalledWith(
+          expect.objectContaining({
+            agentKind: kind,
+            presentationMode,
+            config: expect.objectContaining({
+              model: fixtureModel.id,
+              ...(variant ? { runtimeVariant: variant } : {}),
+            }),
+          }),
+        ),
+      );
+      const lastStart = onStart.mock.lastCall?.[0] as { config: ThreadConfig } | undefined;
+      expect(Object.hasOwn(lastStart?.config ?? {}, "runtimeVariant")).toBe(variant !== undefined);
+    },
+  );
+
   it("does not advance a client checkpoint during passive configuration reconciliation", async () => {
     const storage = composerDraftStorage()!;
     const checkpoint = await storage.checkpoint("project", project.id, {
@@ -596,6 +697,115 @@ describe("ThreadDraftView", () => {
       revision: checkpoint.revision,
     });
     save.mockRestore();
+  });
+
+  it("restores the remote project's last model after the host catalog catches up", async () => {
+    const settings = deferred<Awaited<ReturnType<RemoteDesktopClient["settings"]>>>();
+    const conn = "draft-model-host";
+    const remembered = { agentKind: "codex", model: "gpt-5.4-mini", worktreeMode: true };
+    const hostedProject: Project = {
+      ...remoteProject,
+      id: `remote:${conn}:project:project-1`,
+      remoteServerId: conn,
+      location: { ...project.location, remoteServerId: conn },
+      lastDraftConfig: remembered,
+    };
+    const previousProjects = useAppStore.getState().projects;
+    const previousFactory = useRemoteServersStore.getState().clientFactory;
+    useAppStore.setState({ projects: [hostedProject] });
+    const client = {
+      setTokenLifecycle: () => {},
+      settings: vi.fn<RemoteDesktopClient["settings"]>(() => settings.promise),
+      projectCommand: vi.fn<RemoteDesktopClient["projectCommand"]>(),
+    } as unknown as RemoteDesktopClient;
+    useRemoteServersStore.setState({
+      clientFactory: () => client,
+      servers: [
+        {
+          desktopId: conn,
+          label: "Remote",
+          endpoint: "http://draft-model-host.test/",
+          accessToken: "token",
+          scopes: [],
+        },
+      ],
+      runtime: { [conn]: { status: "online", projects: [], threads: [] } },
+    });
+    onTestFinished(() => {
+      useRemoteServersStore.setState({ clientFactory: previousFactory });
+      useAppStore.setState({ projects: previousProjects });
+    });
+    const staleCatalog = {
+      ...dualModeCodexStatus,
+      capabilities: {
+        ...dualModeCodexStatus.capabilities,
+        models: [
+          { id: "gpt-6.1-sol", label: "Sol" },
+          { id: "gpt-5.4", label: "5.4" },
+        ],
+      },
+    };
+    const renderDraft = (status: AgentStatus, lastDraftConfig: typeof remembered = remembered) => (
+      <ThreadDraftView
+        project={hostedProject}
+        lastDraftConfig={lastDraftConfig}
+        agentStatuses={[status]}
+        onStart={() => {}}
+      />
+    );
+    let view = render(renderDraft(staleCatalog));
+    const picker = () =>
+      (
+        composerSpy.mock.lastCall?.[0] as { controls: ComposerControl[] } | undefined
+      )?.controls.find((control) => control.kind === "provider-model");
+    await waitFor(() => expect(client.settings).toHaveBeenCalled());
+    expect(picker()?.currentModel).toBeFalsy();
+    expect(useAppStore.getState().projects[0]?.lastDraftConfig).toEqual(remembered);
+    await act(async () => {
+      settings.resolve({
+        ...useSharedSettings.getState(),
+        hiddenModels: { codex: ["gpt-6.1-sol"] },
+      });
+    });
+    await waitFor(() => expect(picker()?.currentModel).toBe("gpt-5.4"));
+    expect(useAppStore.getState().projects[0]?.lastDraftConfig).toEqual(remembered);
+    expect(client.projectCommand).not.toHaveBeenCalled();
+
+    view.rerender(
+      renderDraft({
+        ...staleCatalog,
+        capabilities: {
+          ...staleCatalog.capabilities,
+          models: [...staleCatalog.capabilities.models, { id: "gpt-5.4-mini", label: "5.4 Mini" }],
+        },
+      }),
+    );
+    await waitFor(() => expect(picker()?.currentModel).toBe("gpt-5.4-mini"));
+    expect(client.projectCommand).not.toHaveBeenCalled();
+
+    const hiddenRememberedModel = {
+      agentKind: "codex",
+      model: "gpt-6.1-sol",
+      worktreeMode: false,
+    };
+    view.unmount();
+    view = render(renderDraft(staleCatalog, hiddenRememberedModel));
+    await waitFor(() => expect(picker()?.currentModel).toBe("gpt-6.1-sol"));
+    expect(client.projectCommand).not.toHaveBeenCalled();
+
+    view.unmount();
+    useSharedSettings.setState({
+      providerConfigs: { codex: { model: "gpt-6.1-sol", effort: "low" } },
+    });
+    const noProjectDraft = {
+      agentKind: "codex",
+      model: "",
+      worktreeMode: false,
+    };
+    view = render(renderDraft(staleCatalog, noProjectDraft));
+    await waitFor(() => expect(picker()?.currentModel).toBe("gpt-5.4"));
+    console.log("QA phase provider default filtered");
+    expect(client.projectCommand).not.toHaveBeenCalled();
   });
 
   it("persists an explicit selection without turning a later catalog correction into another edit", async () => {
@@ -995,6 +1205,48 @@ describe("ThreadDraftView", () => {
     expect(container.querySelector(".quick-composer-control-surface")).toBeInTheDocument();
     expect(container.querySelector("[data-draft-controls]")).toBeInTheDocument();
     expect(container.querySelector("[data-draft-worktree-row]")).toBeInTheDocument();
+  });
+
+  it("uses one mode toggle and a collapsed + on a phone-sized home draft", async () => {
+    onTestFinished(() => {
+      resetAdaptiveLayoutForTest();
+      document.documentElement.removeAttribute("data-compact-layout");
+    });
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        media: query,
+        matches: query === "(max-width: 767px)",
+        onchange: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        addListener: () => undefined,
+        removeListener: () => undefined,
+        dispatchEvent: () => true,
+      })),
+    );
+    resetAdaptiveLayoutForTest();
+
+    const { container } = render(
+      <ThreadDraftView
+        project={project}
+        agentStatuses={[dualModeCodexStatus]}
+        onStart={() => {}}
+      />,
+    );
+
+    const toggle = await screen.findByRole("button", { name: /^Thread mode: (Chat|CLI)$/ });
+    expect(toggle.closest("[data-draft-controls]")).not.toBeNull();
+    expect(container.querySelector('[role="tab"]')).toBeNull();
+
+    const props = composerSpy.mock.lastCall?.[0] as {
+      compact?: boolean;
+      collapsedLeadingAction?: ReactNode;
+      leadingControls?: ReactNode;
+    };
+    expect(props.compact).toBe(true);
+    expect(props.collapsedLeadingAction).toBeTruthy();
+    expect(props.leadingControls).toBeTruthy();
   });
 
   it("defaults a new worktree to the tracking branch when local is in sync", () => {
@@ -2660,6 +2912,44 @@ describe("ThreadDraftView", () => {
     expect(remoteTypes).not.toContain("HookInstallProposal");
   });
 
+  it("suppresses the duplicate agent update dock when the runtime requirement already updates the binary", () => {
+    const kind = "fixture-binary-update-required";
+    registerComposerRuntimeRequirement(kind, (_status, presentation) =>
+      presentation === "gui"
+        ? {
+            title: msg`Update required`,
+            description: msg`Update the CLI to 1.5.4 or newer to use GUI chats.`,
+            updateAgentBinary: { label: msg`Update`, minVersion: "1.5.4" },
+          }
+        : undefined,
+    );
+    try {
+      const outdatedStatus: AgentStatus = {
+        ...codexStatus,
+        kind,
+        version: "1.5.0",
+        capabilities: {
+          ...codexStatus.capabilities,
+          presentationMode: "gui",
+          presentationModes: ["gui", "terminal"],
+        },
+      };
+      render(
+        <ThreadDraftView
+          project={project}
+          agentStatuses={[outdatedStatus]}
+          onStart={vi.fn<(input: unknown) => void>()}
+        />,
+      );
+      const props = composerSpy.mock.lastCall?.[0] as { fixedContent?: ReactNode };
+      const types = collectElementTypeNames(props.fixedContent);
+      expect(types).toContain("ThreadRuntimeInstallDock");
+      expect(types).not.toContain("ThreadAgentUpdateDock");
+    } finally {
+      registerComposerRuntimeRequirement(kind, () => undefined);
+    }
+  });
+
   it("adds the remote host update line to a remote new-thread composer", () => {
     useRemoteServersStore.setState({
       servers: [
@@ -2978,17 +3268,15 @@ describe("ThreadDraftView", () => {
 
   it("launches with a per-draft workflow mode without saving it as a default", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
-    const workflowStatus: AgentStatus = {
-      ...cursorStatus,
-      capabilities: { ...cursorStatus.capabilities, workflowModels: ["composer-2"] },
-    };
+    const workflowStatus = grokSdkStatus({ ...sdkCapabilities, workflowModels: ["composer-2"] });
 
     render(
       <ThreadDraftView
         project={project}
         agentStatuses={[workflowStatus]}
         lastDraftConfig={{
-          agentKind: "cursor",
+          agentKind: "grok",
+          runtimeVariant: "sdk",
           model: "composer-2",
           effort: "",
           fast: false,
@@ -3012,7 +3300,7 @@ describe("ThreadDraftView", () => {
     await waitFor(() => expect(workflowsControl()).toMatchObject({ value: false }));
     act(() => workflowsControl()?.onChange(true));
     await waitFor(() => expect(workflowsControl()?.value).toBe(true));
-    expect(useSharedSettings.getState().providerConfigs.cursor).not.toHaveProperty("workflows");
+    expect(useSharedSettings.getState().providerConfigs.grok).not.toHaveProperty("workflows");
 
     fireEvent.click(screen.getByText("set-prompt"));
     fireEvent.click(screen.getByText("submit"));
@@ -3027,16 +3315,17 @@ describe("ThreadDraftView", () => {
   });
 
   it("turns the draft workflow mode off when the model changes", async () => {
-    const workflowStatus: AgentStatus = {
-      ...cursorStatus,
-      capabilities: { ...cursorStatus.capabilities, workflowModels: ["composer-2", "gpt-5.5"] },
-    };
+    const workflowStatus = grokSdkStatus({
+      ...sdkCapabilities,
+      workflowModels: ["composer-2", "gpt-5.5"],
+    });
     render(
       <ThreadDraftView
         project={project}
         agentStatuses={[workflowStatus]}
         lastDraftConfig={{
-          agentKind: "cursor",
+          agentKind: "grok",
+          runtimeVariant: "sdk",
           model: "composer-2",
           effort: "",
           fast: false,
@@ -3065,7 +3354,7 @@ describe("ThreadDraftView", () => {
     act(() => {
       controls()
         .find((control) => control.kind === "provider-model")
-        ?.onChange?.({ agentKind: "cursor", model: "gpt-5.5" });
+        ?.onChange?.({ agentKind: "grok", model: "gpt-5.5", ...sdkPickerChoice });
     });
     await waitFor(() => expect(workflowsControl()).toMatchObject({ value: false }));
   });
@@ -3073,15 +3362,16 @@ describe("ThreadDraftView", () => {
   it("submits an explicit Fast-off selection in the launch config", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
     useSharedSettings.setState({
-      providerModelPreferences: { cursor: { "composer-2": { fast: false } } },
+      providerModelPreferences: { grok: { "composer-2": { fast: false } } },
     });
 
     render(
       <ThreadDraftView
         project={project}
-        agentStatuses={[cursorStatus]}
+        agentStatuses={[sdkStatus]}
         lastDraftConfig={{
-          agentKind: "cursor",
+          agentKind: "grok",
+          runtimeVariant: "sdk",
           model: "composer-2",
           effort: "",
           fast: false,
@@ -3450,6 +3740,20 @@ describe("ThreadDraftView", () => {
   });
 
   it("keeps a provider on Chat when that surface only needs an installable runtime", async () => {
+    // No built-in provider registers a composer runtime requirement anymore
+    // (Antigravity's retired with the registry artifact), so a fixture provider
+    // carries one to cover the shared keep-the-provider gate.
+    const installableKind = "fixture-install-required";
+    registerComposerRuntimeRequirement(installableKind, (_status, presentation) =>
+      presentation === "gui"
+        ? {
+            description: msg`For GUI chats, install the fixture runtime.`,
+            installLabel: msg`Install runtime`,
+            registryAgentId: "fixture-runtime",
+          }
+        : undefined,
+    );
+    const installableStatus: AgentStatus = { ...antigravityStatus, kind: installableKind };
     type ProviderModelControl = {
       kind?: string;
       currentAgentKind?: string;
@@ -3466,28 +3770,28 @@ describe("ThreadDraftView", () => {
     render(
       <ThreadDraftView
         project={project}
-        agentStatuses={[dualModeCodexStatus, antigravityStatus]}
+        agentStatuses={[dualModeCodexStatus, installableStatus]}
         onStart={vi.fn<(input: unknown) => void>()}
       />,
     );
     await waitFor(() => expect(providerModelControl()?.currentAgentKind).toBe("codex"));
     act(() => {
       providerModelControl()?.onChange?.({
-        agentKind: "antigravity",
+        agentKind: installableKind,
         model: "auto",
         presentationMode: "terminal",
       });
     });
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "CLI" })).toHaveAttribute("aria-selected", "true");
-      expect(providerModelControl()?.currentAgentKind).toBe("antigravity");
+      expect(providerModelControl()?.currentAgentKind).toBe(installableKind);
     });
 
     fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
 
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
-      expect(providerModelControl()?.currentAgentKind).toBe("antigravity");
+      expect(providerModelControl()?.currentAgentKind).toBe(installableKind);
     });
   });
 
@@ -3753,10 +4057,10 @@ describe("ThreadDraftView", () => {
     expect(useSharedSettings.getState().providerConfigs.codex?.mode).toBe("agent");
   });
 
-  it("does not show effort/context control for Cursor models without those capabilities", async () => {
+  it("does not show effort/context control for SDK models without those capabilities", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
 
-    render(<ThreadDraftView project={project} agentStatuses={[cursorStatus]} onStart={onStart} />);
+    render(<ThreadDraftView project={project} agentStatuses={[sdkStatus]} onStart={onStart} />);
 
     await waitFor(() => {
       const props = composerSpy.mock.lastCall?.[0] as {
@@ -3775,15 +4079,16 @@ describe("ThreadDraftView", () => {
     });
   });
 
-  it("normalizes saved Cursor effort variants into base model plus effort", async () => {
+  it("restores a saved SDK model and reasoning effort", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
 
     act(() => {
       useSharedSettings.setState({
         providerConfigs: {
-          cursor: {
-            model: "gpt-5.5-high",
-            effort: "",
+          grok: {
+            model: "gpt-5.5",
+            effort: "high",
+            runtimeVariant: "sdk",
             mode: "agent",
             approvalPolicy: "default",
           },
@@ -3791,7 +4096,7 @@ describe("ThreadDraftView", () => {
       });
     });
 
-    render(<ThreadDraftView project={project} agentStatuses={[cursorStatus]} onStart={onStart} />);
+    render(<ThreadDraftView project={project} agentStatuses={[sdkStatus]} onStart={onStart} />);
 
     await waitFor(() => {
       const props = composerSpy.mock.lastCall?.[0] as {
@@ -3808,10 +4113,10 @@ describe("ThreadDraftView", () => {
     });
   });
 
-  it("enables Thinking by default when switching to a supported Cursor model", async () => {
+  it("enables Thinking by default when switching to a supported SDK model", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
 
-    render(<ThreadDraftView project={project} agentStatuses={[cursorStatus]} onStart={onStart} />);
+    render(<ThreadDraftView project={project} agentStatuses={[sdkStatus]} onStart={onStart} />);
 
     await waitFor(() => {
       const props = composerSpy.mock.lastCall?.[0] as {
@@ -3837,7 +4142,7 @@ describe("ThreadDraftView", () => {
     );
 
     act(() => {
-      providerModel?.onChange?.({ agentKind: "cursor", model: "gpt-5.5" });
+      providerModel?.onChange?.({ agentKind: "grok", model: "gpt-5.5", ...sdkPickerChoice });
     });
 
     await waitFor(() => {
@@ -3857,13 +4162,13 @@ describe("ThreadDraftView", () => {
     });
   });
 
-  it("does not expose a single Cursor context option as a dropdown control", async () => {
+  it("does not expose a single SDK context option as a dropdown control", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
 
     render(
       <ThreadDraftView
         project={project}
-        agentStatuses={[singleContextThinkingCursorStatus]}
+        agentStatuses={[singleContextThinkingSdkStatus]}
         onStart={onStart}
       />,
     );
@@ -3887,13 +4192,13 @@ describe("ThreadDraftView", () => {
     });
   });
 
-  it("does not expose a single Cursor reasoning option as a dropdown control", async () => {
+  it("does not expose a single SDK reasoning option as a dropdown control", async () => {
     const onStart = vi.fn<(input: unknown) => void>();
 
     render(
       <ThreadDraftView
         project={project}
-        agentStatuses={[singleEffortMultiContextCursorStatus]}
+        agentStatuses={[singleEffortMultiContextSdkStatus]}
         onStart={onStart}
       />,
     );
@@ -5240,6 +5545,120 @@ describe("ThreadDraftView model family drafts", () => {
       expect(useAppStore.getState().projects[0]?.lastDraftConfig?.crew).toBeNull();
     });
   });
+
+  it.each(["gui", "terminal"] as const)(
+    "offers the Crew lead runtimes for the %s presentation and preserves the role selections",
+    async (presentationMode) => {
+      const fixtureModel = { id: "shared-model", label: "Shared model" };
+      const capabilities: AgentStatus["capabilities"] = {
+        ...sdkCapabilities,
+        models: [fixtureModel],
+        presentationModes: ["gui", "terminal"],
+        presentationCapabilities: { terminal: { runtimeLabel: "CLI", models: [fixtureModel] } },
+        mcpScope: { gui: "launch", terminal: "launch" },
+      };
+      const status: AgentStatus = {
+        kind: "grok:work",
+        label: "Grok Build Work",
+        installed: true,
+        authState: "authenticated",
+        capabilities,
+        runtimeVariants: {
+          acp: {
+            installed: true,
+            authState: "authenticated",
+            authUsesProviderLogin: true,
+            presentationMode: "gui",
+            capabilities: { ...capabilities, runtimeLabel: "ACP" },
+          },
+          sdk: {
+            installed: true,
+            authState: "authenticated",
+            authUsesProviderLogin: false,
+            presentationMode: "gui",
+            capabilities: { ...capabilities, runtimeLabel: "SDK" },
+          },
+        },
+      };
+      const member = { agentKind: status.kind, model: fixtureModel.id };
+      const savedCrew = {
+        ...leadRestoreCrew({
+          ...member,
+          runtimeVariant: presentationMode === "gui" ? "acp" : "cli",
+        }),
+        roles: [
+          {
+            id: "scout",
+            label: "Scout",
+            selection: { ...member, runtimeVariant: "acp" },
+            fallbacks: [{ ...member, runtimeVariant: "sdk" }],
+          },
+        ],
+      };
+      const lastDraftConfig = {
+        ...member,
+        mode: "agent" as const,
+        ...(presentationMode === "gui" ? { runtimeVariant: "acp" } : {}),
+        crew: leadRestoreBinding(savedCrew),
+      };
+      const draftProject = { ...project, lastDraftConfig };
+      crewRosterFixture.enabled = true;
+      onTestFinished(() => {
+        crewRosterFixture.enabled = false;
+      });
+      useAppStore.setState({ projects: [draftProject] });
+      useSharedSettings.setState({
+        crews: [savedCrew],
+        lastPresentationModeByAgent: { [status.kind]: presentationMode },
+      });
+      const onStart = vi.fn<(input: unknown) => void>();
+      render(
+        <ThreadDraftView
+          project={draftProject}
+          agentStatuses={[status]}
+          lastDraftConfig={lastDraftConfig}
+          onStart={onStart}
+        />,
+      );
+
+      const leadButton = await screen.findByRole("button", { name: "Model for Lead" });
+      fireEvent.click(leadButton);
+      const listbox = await screen.findByRole("listbox", { name: "Models" });
+      expect(within(listbox).getAllByText(status.label)).toHaveLength(1);
+      const terminal = presentationMode === "terminal";
+      expect(within(listbox).getAllByRole("option")).toHaveLength(terminal ? 1 : 2);
+      const selectedRuntime = terminal ? "CLI" : "ACP";
+      expect(
+        within(listbox).getByRole("option", { name: `Shared model · ${selectedRuntime}` }),
+      ).toHaveAttribute("aria-selected", "true");
+      if (terminal) return;
+      fireEvent.click(within(listbox).getByRole("option", { name: "Shared model · SDK" }));
+      await waitFor(() => {
+        expect(useAppStore.getState().projects[0]?.lastDraftConfig).toMatchObject({
+          ...member,
+          runtimeVariant: "sdk",
+          crew: { roles: savedCrew.roles },
+        });
+        expect(screen.queryByRole("listbox")).toBeNull();
+      });
+
+      fireEvent.click(screen.getByText("set-prompt"));
+      fireEvent.click(screen.getByText("submit"));
+      await waitFor(() => {
+        expect(onStart).toHaveBeenCalledWith(
+          expect.objectContaining({
+            agentKind: member.agentKind,
+            presentationMode: "gui",
+            config: expect.objectContaining({
+              model: member.model,
+              runtimeVariant: "sdk",
+              crew: expect.objectContaining({ roles: savedCrew.roles }),
+            }),
+          }),
+        );
+      });
+    },
+  );
 
   it("switches to a saved Crew lead provider and applies explicit effort and Fast overrides", async () => {
     const claudeGuiStatus: AgentStatus = {

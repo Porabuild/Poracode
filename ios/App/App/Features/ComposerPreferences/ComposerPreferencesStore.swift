@@ -36,9 +36,11 @@ struct ComposerProjectPreference: Sendable {
     document = value
   }
 
-  func providerConfiguration(for owner: ModelSelectionOwner) -> ThreadConfig? {
-    guard !incompatible, let value = map("providerConfigs")[identity(owner)],
-      let record = decodeRecord(value), sameProvider(record.owner, owner) else { return nil }
+  func providerConfiguration(for owner: ModelSelectionOwner, runtimeVariant: String? = nil) -> ThreadConfig? {
+    guard !incompatible else { return nil }
+    let configs = map("providerConfigs")
+    let value = configs[identity(owner, runtimeVariant: runtimeVariant)] ?? legacySdkIdentity(owner, runtimeVariant).flatMap { configs[$0] }
+    guard let value, let record = decodeRecord(value), sameProvider(record.owner, owner) else { return nil }
     return ModelSelectionBindings.validated(record.configuration, owner: owner)
   }
 
@@ -79,16 +81,18 @@ struct ComposerProjectPreference: Sendable {
     }
   }
 
-  func modelPreferences(for owner: ModelSelectionOwner) -> [String: ComposerModelPreference] {
+  func modelPreferences(for owner: ModelSelectionOwner, runtimeVariant: String? = nil) -> [String: ComposerModelPreference] {
     guard !incompatible else { return [:] }
-    let values = map("modelPreferences")[identity(owner)]?.objectValue ?? [:]
+    let stored = map("modelPreferences")
+    let values = (stored[identity(owner, runtimeVariant: runtimeVariant)]
+      ?? legacySdkIdentity(owner, runtimeVariant).flatMap { stored[$0] })?.objectValue ?? [:]
     var result = values.compactMapValues { value -> ComposerModelPreference? in
       guard let data = try? JSONEncoder().encode(value) else { return nil }
       return try? JSONDecoder().decode(ComposerModelPreference.self, from: data)
     }
     // Compatibility with a provider preset saved before separate per-model
     // preferences, matching resolveProviderModelPreference in the renderer.
-    if let legacy = providerConfiguration(for: owner), result[legacy.model] == nil {
+    if let legacy = providerConfiguration(for: owner, runtimeVariant: runtimeVariant), result[legacy.model] == nil {
       result[legacy.model] = .init(effort: legacy.effort?.isEmpty == false ? legacy.effort : nil, fast: legacy.fast)
     }
     return result
@@ -96,12 +100,14 @@ struct ComposerProjectPreference: Sendable {
 
   func rememberModel(_ configuration: ThreadConfig, owner: ModelSelectionOwner) {
     guard canWrite(owner), !configuration.model.isEmpty else { return }
-    var models = map("modelPreferences")[identity(owner)]?.objectValue ?? [:]
+    let stored = map("modelPreferences")
+    let key = identity(owner, runtimeVariant: configuration.runtimeVariant)
+    var models = (stored[key] ?? legacySdkIdentity(owner, configuration.runtimeVariant).flatMap { stored[$0] })?.objectValue ?? [:]
     var value = models[configuration.model]?.objectValue ?? [:]
     value["effort"] = configuration.effort.flatMap { $0.isEmpty ? nil : .string($0) }
     value["fast"] = configuration.fast.map(JSONValue.bool)
     models[configuration.model] = .object(value)
-    set("modelPreferences", key: identity(owner), value: .object(models))
+    set("modelPreferences", key: key, value: .object(models))
   }
 
   func rememberPresentation(_ mode: ThreadPresentationMode, owner: ModelSelectionOwner) {
@@ -115,13 +121,13 @@ struct ComposerProjectPreference: Sendable {
     rememberModel(configuration, owner: owner)
     rememberPresentation(owner.presentationMode, owner: owner)
     guard !homeScope else { return }
-    var reusable = ThreadConfig(model: configuration.model, effort: configuration.effort,
+    var reusable = ThreadConfig(model: configuration.model, runtimeVariant: configuration.runtimeVariant, effort: configuration.effort,
       contextSize: configuration.contextSize, fast: configuration.fast, thinking: configuration.thinking,
       mode: RichChatComposerControlCatalog.restoredDraftMode(configuration.mode, capabilities: capabilities),
       approvalPolicy: configuration.approvalPolicy, approvalsReviewer: configuration.approvalsReviewer,
       sandboxMode: configuration.sandboxMode, selectionBinding: configuration.selectionBinding)
     reusable = ModelSelectionBindings.validated(reusable, owner: owner)
-    writeRecord("providerConfigs", key: identity(owner), owner: owner, configuration: reusable)
+    writeRecord("providerConfigs", key: identity(owner, runtimeVariant: configuration.runtimeVariant), owner: owner, configuration: reusable)
   }
 
   func rememberProject(_ configuration: ThreadConfig, owner: ModelSelectionOwner,
@@ -141,9 +147,15 @@ struct ComposerProjectPreference: Sendable {
     guard let value = value.objectValue, let rawOwner = value["owner"],
       let owner = ModelSelectionOwner(wireValue: rawOwner), let rawConfig = value["configuration"],
       let data = try? JSONEncoder().encode(rawConfig),
-      let configuration = try? JSONDecoder().decode(ThreadConfig.self, from: data), !configuration.model.isEmpty,
+      var configuration = try? JSONDecoder().decode(ThreadConfig.self, from: data), !configuration.model.isEmpty,
       value["worktreeMode"] == nil || value["worktreeMode"]?.boolValue != nil else { return nil }
-    return .init(owner: owner, configuration: configuration, worktreeMode: value["worktreeMode"]?.boolValue ?? false)
+    let kind = HomeComposerCatalog.canonicalKind(owner.agentKind)
+    let canonical = ModelSelectionOwner(agentKind: kind, agentInstanceID: owner.agentInstanceID,
+      presentationMode: owner.presentationMode)
+    if kind != owner.agentKind, owner.presentationMode == .gui {
+      configuration.runtimeVariant = "sdk"
+    }
+    return .init(owner: canonical, configuration: configuration, worktreeMode: value["worktreeMode"]?.boolValue ?? false)
   }
 
   private func writeRecord(_ section: String, key: String, owner: ModelSelectionOwner,
@@ -156,7 +168,7 @@ struct ComposerProjectPreference: Sendable {
     var record = old?.objectValue ?? [:]
     let known = Set(["model", "effort", "contextSize", "fast", "thinking", "workflows", "mode", "approvalPolicy",
       "approvalsReviewer", "sandboxMode", "browserMcp", "crossagentMcp", "computerUse", "chromeMcp",
-      "mcpServerOverrides", "pluginOverrides", "executionEnvironment", "crew", "importedFrom", "selectionBinding"])
+      "mcpServerOverrides", "pluginOverrides", "executionEnvironment", "crew", "importedFrom", "selectionBinding", "runtimeVariant"])
     var fields = record["configuration"]?.objectValue?.filter { !known.contains($0.key) } ?? [:]
     fields.merge(encoded.objectValue ?? [:]) { _, new in new }
     record["owner"] = owner.wireValue
@@ -185,8 +197,15 @@ struct ComposerProjectPreference: Sendable {
   }
 
   private func map(_ section: String) -> [String: JSONValue] { document[section]?.objectValue ?? [:] }
-  private func identity(_ owner: ModelSelectionOwner) -> String {
-    key([.string(owner.agentKind), owner.agentInstanceID.map(JSONValue.string) ?? .null])
+  private func identity(_ owner: ModelSelectionOwner, runtimeVariant: String? = nil) -> String {
+    var fields: [JSONValue] = [.string(owner.agentKind), owner.agentInstanceID.map(JSONValue.string) ?? .null]
+    if let runtimeVariant { fields.append(.string(runtimeVariant)) }
+    return key(fields)
+  }
+  private func legacySdkIdentity(_ owner: ModelSelectionOwner, _ runtimeVariant: String?) -> String? {
+    guard runtimeVariant == "sdk", HomeComposerCatalog.isGrok(owner.agentKind) else { return nil }
+    return identity(.init(agentKind: "cursor" + owner.agentKind.dropFirst("grok".count),
+      agentInstanceID: owner.agentInstanceID, presentationMode: owner.presentationMode))
   }
   private func projectKey(_ connectionID: ClientConnectionID, _ projectID: String) -> String {
     key([.string(connectionID.rawValue), .string(projectID)])

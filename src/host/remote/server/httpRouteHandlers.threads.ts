@@ -1,3 +1,7 @@
+import {
+  normalizeProviderRuntimeSelection,
+  resolveProviderRuntimeStart,
+} from "@/shared/providerRuntimeSelection";
 import { reorderedThreadIds } from "./appCatalogOrder";
 import {
   checkpointRevertPayloadSchema,
@@ -6,6 +10,7 @@ import {
   controlThreadGoalPayloadSchema,
   interruptThreadPayloadSchema,
   emptyMcpLaunchSnapshot,
+  isThreadRemovalCommandKind,
   retainThreadToolOverrides,
   remoteThreadCommandSchema,
   resizeTerminalPayloadSchema,
@@ -24,6 +29,7 @@ import {
 } from "@/shared/remote/contract/routeBodies";
 import {
   isRemoteThreadCatalogCommand,
+  isRemoteThreadRuntimeSelectionPath,
   remoteRuntimeGapAcknowledgeResultSchema,
 } from "@/shared/remote";
 import { runtimeHistoryNoticeTokensEqual } from "@/shared/runtimeHistoryNotice";
@@ -69,7 +75,12 @@ import {
   applyRemoteThreadCommand,
   applyRemoteThreadSwitch,
   ensureRemoteThreadRunning,
+  qualifyPersistedThreadRuntimeStart,
 } from "./threadCommands";
+import {
+  assertOwnedThreadReopenRuntime,
+  requireThreadRuntimeSelectionRoute,
+} from "./threadRuntimeSelectionAdmission";
 import { beginHostThreadActivityTouch } from "./touchThreadActivity";
 import { isPlainThreadStartPreEffectFailure, rethrowPlainThreadStartRefusal } from "./threadSwitch";
 
@@ -107,10 +118,12 @@ type ThreadRouteId =
   | "thread-history"
   | "thread-turns"
   | "thread-start-existing"
+  | "thread-runtime-start"
   | "terminal-start"
   | "thread-runtime-truncate"
   | "thread-checkpoint-revert"
   | "thread-command"
+  | "thread-runtime-command"
   | "thread-send"
   | "thread-interrupt"
   | "thread-goal"
@@ -153,8 +166,11 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
 
   "thread-start-existing": async (call) => {
     const { ctx, req, res, url, session } = call;
+    const versionedRoute = isRemoteThreadRuntimeSelectionPath(url.pathname);
     const body = await readJsonBody(req);
-    const payload = startThreadPayloadSchema.parse(body);
+    requireThreadRuntimeSelectionRoute(body, versionedRoute);
+    const requested = startThreadPayloadSchema.parse(body);
+    const payload = normalizeProviderRuntimeSelection(requested);
     const threadId = payload.threadId;
     if (!threadId) {
       throw new RemoteHttpError(
@@ -184,11 +200,22 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
       // Legacy clients reused their creation receipt here. Reopen is an
       // ensure-running operation, so a durable completed receipt cannot
       // represent its result after a later unload or process restart.
+      if (versionedRoute) assertOwnedThreadReopenRuntime(payload, thread);
       const result = await ensureRemoteThreadRunning(ctx, threadId, payload.initialSize);
       writeJson(res, 200, result);
       return;
     }
-    const config = retainThreadToolOverrides(payload.config, thread.config);
+    const previousConfig = payload.providerSwitch
+      ? { ...thread.config, runtimeVariant: undefined }
+      : thread.config;
+    const { selection, refusal, ownerChanged } = resolveProviderRuntimeStart(
+      { ...payload, config: retainThreadToolOverrides(payload.config, previousConfig) },
+      thread,
+      payload.providerSwitch !== undefined,
+    );
+    if (refusal)
+      throw new RemoteHttpError("unsupported_runtime_selection", refusal, ownerChanged ? 409 : 400);
+    const { config } = selection;
     const mcpSnapshot =
       ctx.options.resolveMcpLaunchSnapshot?.(thread.projectId, config.mcpServerOverrides) ??
       emptyMcpLaunchSnapshot();
@@ -196,9 +223,9 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
     try {
       result = await runRemoteCommand({
         commandId: remoteCommandId(req),
-        route: url.pathname,
+        route: "/api/threads/start",
         principalId: session?.sessionId ?? null,
-        requestPayload: payload,
+        requestPayload: requested,
         // A plain restart's whole operation is the supervisor call (the B1
         // pre-launch touch is evidence, not a command effect), so an admission
         // refusal or confirmed pre-runtime launch failure is definite. A
@@ -221,7 +248,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
             );
           }
           markDispatched();
-          return ctx.options.callSupervisor("startThread", { ...payload, config, ...mcpSnapshot });
+          return ctx.options.callSupervisor("startThread", { ...selection, ...mcpSnapshot });
         },
       });
     } catch (error) {
@@ -229,6 +256,8 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
     }
     writeJson(res, 200, result);
   },
+
+  "thread-runtime-start": (call) => THREAD_ROUTE_HANDLERS["thread-start-existing"](call),
 
   "terminal-start": async ({ ctx, req, res }) => {
     // Spawns a dev shell. The id is carried in the body (`shellId`), not the
@@ -316,12 +345,18 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
 
   "thread-command": async (call) => {
     const { ctx, req, res, url, params, session } = call;
+    const versionedRoute = isRemoteThreadRuntimeSelectionPath(url.pathname);
     const commandThreadId = requirePathParam(params, "threadId");
     const body = await readJsonBody(req);
     const command = remoteThreadCommandSchema.parse({
       ...(typeof body === "object" && body !== null ? body : {}),
       threadId: commandThreadId,
     });
+    if (command.kind === "start" || versionedRoute)
+      requireThreadRuntimeSelectionRoute(
+        command.kind === "start" ? command : undefined,
+        versionedRoute,
+      );
     if (command.kind === "start" && command.providerSwitch) {
       throw new RemoteHttpError(
         "provider_switch_route_invalid",
@@ -330,6 +365,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
       );
     }
     assertRemoteThreadCommandExperimentSafe(command);
+    if (command.kind === "start") qualifyPersistedThreadRuntimeStart(command);
     if (command.kind === "import-session") {
       // Imports read host transcript files, like listing them.
       ctx.security.requireBearer(req, ["projects:manage"]);
@@ -344,7 +380,10 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
       if (command.kind === "start" && !dbGetProject(command.projectId)) {
         throw new RemoteHttpError("project_not_found", msg("remote.project.notFound"), 404);
       }
-      if (command.kind === "start") markDispatched?.();
+      if (command.kind === "start") {
+        qualifyPersistedThreadRuntimeStart(command);
+        markDispatched?.();
+      }
       if (command.kind === "start" && command.isNewWorktree && command.worktreePath) {
         await applyRemoteThreadCommand(ctx, {
           kind: "prepare-worktree",
@@ -360,6 +399,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         });
       }
       const catalogIntent = isRemoteThreadCatalogCommand(command);
+      const removesThreads = isThreadRemovalCommandKind(command.kind);
       // Catalog kinds signal their true commit boundary from inside the DB
       // intent (after the atomic write, before the throwing listener fan-out),
       // so every post-commit failure below answers as may-have-committed.
@@ -386,7 +426,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
           // Catalog mutations are host-authoritative and mirror-free: the
           // desktop renderer is not asked to understand the new kinds, and every
           // client (the desktop included) converges from the server broadcast.
-          if (!catalogIntent) {
+          if (!catalogIntent && !removesThreads) {
             const rendererCommand = (() => {
               if (command.kind !== "start") return command;
               // Per-turn client context belongs to the provider launch only;
@@ -412,12 +452,26 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
             // Every moved thread is named so a client can re-sort without a
             // catalog-wide response.
             ctx.publishThreadsChanged(reorderedThreadIds(command));
-          } else {
+          } else if (
+            command.kind !== "delete" &&
+            command.kind !== "delete-worktree-group" &&
+            !(command.kind === "remove-threads" && command.action === "delete")
+          ) {
             ctx.publishThreadsChanged(
-              command.kind === "delete-worktree-group" || command.kind === "remove-threads"
-                ? command.threadIds
-                : [command.threadId],
+              command.kind === "remove-threads" ? command.threadIds : [command.threadId],
             );
+          }
+          if (removesThreads) {
+            // Catalog convergence and HTTP confirmation are independent of
+            // the desktop window's local pane and worktree cleanup.
+            void Promise.resolve()
+              .then(() => ctx.options.dispatchThreadCommand?.(command))
+              .catch((error: unknown) => {
+                console.warn(
+                  "[remote] thread removal committed but the desktop mirror failed:",
+                  error,
+                );
+              });
           }
         }
       } catch (error) {
@@ -439,7 +493,9 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
             commandId: catalogCommand
               ? requireRemoteCommandId(req, command.kind)
               : remoteCommandId(req),
-            route: url.pathname,
+            route: versionedRoute
+              ? `/api/threads/${encodeURIComponent(commandThreadId)}/command`
+              : url.pathname,
             principalId: session?.sessionId ?? null,
             requestPayload: command,
             operation: (markDispatched) => dispatch(markDispatched),
@@ -447,6 +503,8 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         : await dispatch();
     writeJson(res, 200, result);
   },
+
+  "thread-runtime-command": (call) => THREAD_ROUTE_HANDLERS["thread-command"](call),
 
   "thread-send": async (call) => {
     const { ctx, req, res, url, params, session } = call;

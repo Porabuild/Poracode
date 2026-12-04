@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { toWslUncPath } from "@/shared/wsl";
 import type { ProjectLocation, SessionRef } from "@/shared/contracts";
 import {
   createKnownSessionRef,
@@ -25,38 +26,40 @@ function getNativeGrokSessionsRoot(): string {
 // Module-level snapshot captured right before we spawn a PTY for a fresh Grok launch.
 // This lets discoverSessionRef reliably identify the *new* session dir that Grok
 // creates for this particular launch (instead of an older one for the same cwd).
-let preSpawnSessionIds = new Set<string>();
-let preSpawnCwdKey: string | null = null;
+const preSpawnSessions = new Map<string, { dir: string | undefined; ids: Set<string> }>();
 
 function encodeCwdKey(cwd: string): string {
   // Grok stores sessions under ~/.grok/sessions/<percent-encoded-absolute-cwd>/
   return encodeURIComponent(cwd);
 }
 
-function getGrokCwdSessionsDir(location: ProjectLocation, cwd: string): string | null {
-  if (location.kind === "wsl") {
-    const home = getCachedWslHomeDirectory(location.distro);
-    if (!home) return null;
-    return `${home}/.grok/sessions/${encodeCwdKey(cwd)}`;
-  }
-  return join(getNativeGrokSessionsRoot(), encodeCwdKey(cwd));
-}
-
-async function getGrokCwdSessionsDirAsync(
-  location: ProjectLocation,
-  cwd: string,
-): Promise<string | null> {
-  if (location.kind !== "wsl") return getGrokCwdSessionsDir(location, cwd);
-  const home = await resolveWslHomeDirectoryAsync(location.distro);
-  return home ? `${home}/.grok/sessions/${encodeCwdKey(cwd)}` : null;
-}
-
-function getGrokSessionsRoot(location: ProjectLocation): string | null {
+function getGrokSessionsRoot(location: ProjectLocation, grokHome?: string): string | null {
+  if (grokHome)
+    return location.kind === "wsl" ? `${grokHome}/sessions` : join(grokHome, "sessions");
   if (location.kind === "wsl") {
     const home = getCachedWslHomeDirectory(location.distro);
     return home ? `${home}/.grok/sessions` : null;
   }
   return getNativeGrokSessionsRoot();
+}
+
+function getGrokCwdSessionsDir(
+  location: ProjectLocation,
+  cwd: string,
+  grokHome?: string,
+): string | null {
+  const root = getGrokSessionsRoot(location, grokHome);
+  return root ? `${root}/${encodeCwdKey(cwd)}` : null;
+}
+
+async function getGrokCwdSessionsDirAsync(
+  location: ProjectLocation,
+  cwd: string,
+  grokHome?: string,
+): Promise<string | null> {
+  if (location.kind !== "wsl" || grokHome) return getGrokCwdSessionsDir(location, cwd, grokHome);
+  const home = await resolveWslHomeDirectoryAsync(location.distro);
+  return home ? `${home}/.grok/sessions/${encodeCwdKey(cwd)}` : null;
 }
 
 async function sessionExistsUnderAnyCwd(
@@ -84,14 +87,14 @@ async function sessionExistsUnderAnyCwd(
 export async function snapshotGrokPreSpawnSessions(
   location: ProjectLocation,
   cwd: string,
+  grokHome?: string,
 ): Promise<void> {
   const ids = new Set<string>();
-  let cwdKey: string | null = null;
+  let dir: string | undefined;
   try {
     if (location.kind === "wsl") return;
-    const dir = getGrokCwdSessionsDir(location, cwd);
+    dir = getGrokCwdSessionsDir(location, cwd, grokHome) ?? undefined;
     if (!dir) return;
-    cwdKey = encodeCwdKey(cwd);
     const entries = await readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
       if (entry.isDirectory() && isUuid(entry.name)) {
@@ -101,8 +104,7 @@ export async function snapshotGrokPreSpawnSessions(
   } catch {
     // Best effort; discovery will still be able to pick a recent dir.
   } finally {
-    preSpawnSessionIds = ids;
-    preSpawnCwdKey = cwdKey;
+    preSpawnSessions.set(grokHome ?? "", { dir, ids });
   }
 }
 
@@ -130,24 +132,13 @@ export async function grokSessionDirMaterialized(
   location: ProjectLocation,
   cwd: string,
   sessionId: string,
+  grokHome?: string,
 ): Promise<boolean | undefined> {
-  if (location.kind === "wsl") {
-    const home = getCachedWslHomeDirectory(location.distro);
-    if (!home) return undefined;
-    const linuxRoot = `${home}/.grok/sessions`;
-    const uncRoot = `\\\\wsl.localhost\\${location.distro}${linuxRoot.replaceAll("/", "\\")}`;
-    try {
-      return await sessionExistsUnderAnyCwd(uncRoot, encodeCwdKey(cwd), sessionId);
-    } catch {
-      return undefined;
-    }
-  }
+  const root = getGrokSessionsRoot(location, grokHome);
+  if (!root) return undefined;
+  const fsRoot = location.kind === "wsl" ? toWslUncPath(location.distro, root) : root;
   try {
-    return await sessionExistsUnderAnyCwd(
-      getNativeGrokSessionsRoot(),
-      encodeCwdKey(cwd),
-      sessionId,
-    );
+    return await sessionExistsUnderAnyCwd(fsRoot, encodeCwdKey(cwd), sessionId);
   } catch {
     return undefined;
   }
@@ -164,8 +155,12 @@ export async function resolveGrokSessionArg(
   location: ProjectLocation,
   cwd: string,
   knownSessionId: string,
+  grokHome?: string,
 ): Promise<GrokSessionArg> {
-  const materialized = await grokSessionDirMaterialized(location, cwd, knownSessionId);
+  // Persisted ACP refs and resume titles are opaque. The CLI only accepts
+  // a UUID when pre-assigning a new session with -s.
+  if (!isUuid(knownSessionId)) return { kind: "resume", sessionId: knownSessionId };
+  const materialized = await grokSessionDirMaterialized(location, cwd, knownSessionId, grokHome);
   return materialized === false
     ? { kind: "new", sessionId: knownSessionId }
     : { kind: "resume", sessionId: knownSessionId };
@@ -184,10 +179,11 @@ export async function resolveGrokSessionArg(
 export async function discoverGrokSessionRef(
   location: ProjectLocation,
   cwd: string,
+  grokHome?: string,
 ): Promise<SessionRef | undefined> {
-  const dir = await getGrokCwdSessionsDirAsync(location, cwd);
+  const dir = await getGrokCwdSessionsDirAsync(location, cwd, grokHome);
   if (!dir) return undefined;
-  const key = encodeCwdKey(cwd);
+  const snapshot = preSpawnSessions.get(grokHome ?? "");
 
   const entries = await listSessionDir(location, dir);
   if (!entries) return undefined;
@@ -195,7 +191,7 @@ export async function discoverGrokSessionRef(
   const candidateNames = entries
     .filter((e) => e.type === "directory" && isUuid(e.name))
     .map((e) => e.name)
-    .filter((name) => !(preSpawnCwdKey === key && preSpawnSessionIds.has(name)));
+    .filter((name) => !(snapshot?.dir === dir && snapshot.ids.has(name)));
 
   if (candidateNames.length === 0) return undefined;
 
@@ -209,10 +205,12 @@ export async function discoverGrokSessionRef(
   return winner ? createKnownSessionRef(winner.id) : undefined;
 }
 
-export function makeGrokDiscoverSessionRef() {
+export function makeGrokDiscoverSessionRef(
+  homeFor?: (location: ProjectLocation) => Promise<string>,
+) {
   return async (location: ProjectLocation): Promise<SessionRef | undefined> => {
     const cwd = location.kind === "wsl" ? location.linuxPath : location.path;
-    return discoverGrokSessionRef(location, cwd);
+    return discoverGrokSessionRef(location, cwd, await homeFor?.(location));
   };
 }
 
@@ -223,20 +221,29 @@ export function makeGrokDiscoverSessionRef() {
  * root when that subdir doesn't exist yet so the first session creation
  * still wakes the watcher.
  */
-export function resolveGrokSessionsWatchPaths(location: ProjectLocation, cwd: string): string[] {
-  const dir = getGrokCwdSessionsDir(location, cwd);
+export function resolveGrokSessionsWatchPaths(
+  location: ProjectLocation,
+  cwd: string,
+  grokHome?: string,
+): string[] {
+  const dir = getGrokCwdSessionsDir(location, cwd, grokHome);
   if (location.kind === "wsl") {
-    const root = getGrokSessionsRoot(location);
+    const root = getGrokSessionsRoot(location, grokHome);
     return [dir ?? undefined, root ?? undefined].filter((p): p is string => Boolean(p));
   }
   if (dir && existsSync(dir)) return [dir];
-  return [getNativeGrokSessionsRoot()];
+  const root = getGrokSessionsRoot(location, grokHome);
+  return root ? [root] : [];
 }
 
-export function makeGrokWatchSessionRef() {
+export function makeGrokWatchSessionRef(
+  homeFor?: (location: ProjectLocation) => string | undefined,
+) {
   return (location: ProjectLocation, onChanged: () => void): (() => void) | undefined => {
     const cwd = location.kind === "wsl" ? location.linuxPath : location.path;
-    const paths = resolveGrokSessionsWatchPaths(location, cwd);
+    const home = homeFor?.(location);
+    if (homeFor && !home) return undefined;
+    const paths = resolveGrokSessionsWatchPaths(location, cwd, home);
     if (paths.length === 0) return undefined;
 
     const label = `grok:${location.kind === "wsl" ? "wsl:" + location.distro : location.kind}`;

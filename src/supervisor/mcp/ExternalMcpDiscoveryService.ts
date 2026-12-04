@@ -640,7 +640,7 @@ export class ExternalMcpDiscoveryService {
     const grok = joinRoot(grokHome, "config.toml");
     this.addGroup(
       groups,
-      group("grok", "Grok", grok.displayPath, this.parseTomlFile("grok", grok)),
+      group("grok", "Grok Build CLI", grok.displayPath, this.parseTomlFile("grok", grok)),
     );
 
     const antigravity = joinRoot(home, ".gemini", "config", "mcp_config.json");
@@ -723,7 +723,7 @@ export class ExternalMcpDiscoveryService {
     const grok = joinRoot(project, ".grok", "config.toml");
     this.addGroup(
       groups,
-      group("grok", "Grok", grok.displayPath, this.parseTomlFile("grok", grok)),
+      group("grok", "Grok Build CLI", grok.displayPath, this.parseTomlFile("grok", grok)),
     );
 
     const antigravity = joinRoot(project, ".agents", "mcp_config.json");

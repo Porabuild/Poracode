@@ -51,6 +51,30 @@ class GeneratedRichChatSessionGatewayTest {
     }
 
     @Test
+    fun backgroundOutputUsesReadTransportButStillRequiresOperateScope() = runTest {
+        val host = richLease()
+        val specialized = FakeSpecializedTransport()
+        val gateway = generatedGateway(host, FakeCoreGateway(), specialized)
+        val payload = buildJsonObject { put("token", "fixture") }
+
+        gateway.readBackgroundTaskOutput(host, "thread-a", "output.v1", payload)
+        gateway.invokeSessionAction(host, "thread-a", "stop.v1", payload)
+
+        assertEquals(listOf("read", "invoke"), specialized.sessionActionKinds)
+        assertEquals("thread-a", specialized.sessionActionPayloads[0].getValue("threadId").jsonPrimitive.content)
+        assertEquals("output.v1", specialized.sessionActionPayloads[0].getValue("actionId").jsonPrimitive.content)
+        assertEquals(payload, specialized.sessionActionPayloads[0].getValue("payload").jsonObject)
+
+        val readOnlyHost = richLease(scopes = setOf("session:read"))
+        val denied = generatedGateway(readOnlyHost, FakeCoreGateway(), specialized)
+        val error = expectGatewayFailure {
+            denied.readBackgroundTaskOutput(readOnlyHost, "thread-a", "output.v1", payload)
+        }
+        assertEquals("missing_scope", error.code)
+        assertEquals(listOf("read", "invoke"), specialized.sessionActionKinds)
+    }
+
+    @Test
     fun singleAttemptNetworkFailureIsAmbiguousAndNeverRetried() = runTest {
         val host = richLease()
         val core = FakeCoreGateway().apply {
@@ -461,6 +485,20 @@ private class FakeSpecializedTransport : RichChatRemoteTransport {
     var revertFailure: Exception? = null
     val queuePayloads = mutableListOf<Pair<String, JsonObject>>()
     val editPayloads = mutableListOf<Pair<String, JsonObject>>()
+    val sessionActionKinds = mutableListOf<String>()
+    val sessionActionPayloads = mutableListOf<JsonObject>()
+
+    override suspend fun invokeThreadSessionAction(payload: JsonObject): JsonObject {
+        sessionActionKinds += "invoke"
+        sessionActionPayloads += payload
+        return JsonObject(emptyMap())
+    }
+
+    override suspend fun readBackgroundTaskOutput(payload: JsonObject): JsonObject {
+        sessionActionKinds += "read"
+        sessionActionPayloads += payload
+        return JsonObject(emptyMap())
+    }
 
     override suspend fun truncateRuntime(threadId: String, itemId: String) = Unit
     override suspend fun queueFollowUp(threadId: String, payload: JsonObject) {

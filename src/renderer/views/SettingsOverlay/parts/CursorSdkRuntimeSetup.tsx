@@ -37,20 +37,12 @@ import {
 import { CursorRuntimeCardRow } from "./CursorRuntimeCard";
 import { SAVED_CREDENTIAL_MASK } from "./secretMask";
 
-/**
- * Everything the Cursor SDK runtime needs to become usable: its own npm
- * package and its own API key. Both live in the SDK card so they are never
- * confused with the Cursor CLI install and sign-in the ACP runtime uses.
- */
 export function CursorSdkRuntimeSetup(props: {
   agentKind: string;
-  profileInstanceId?: string;
   status: AgentStatus | undefined;
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
   refreshPackageStatus: () => Promise<unknown>;
-  /** Runs after the key is dropped, so the selected runtime can fall back. */
-  onApiKeyCleared: () => Promise<void> | void;
 }) {
   return (
     <>
@@ -59,34 +51,40 @@ export function CursorSdkRuntimeSetup(props: {
         status={props.status}
         refreshStatus={props.refreshPackageStatus}
       />
-      {props.profileInstanceId ? null : (
-        <SdkApiKeyRow
-          agentKind={props.agentKind}
-          isInstalled={cursorRuntimeInstallState(props.status).sdkInstalled}
-          authDescription={props.authDescription}
-          refreshStatus={props.refreshStatus}
-          onApiKeyCleared={props.onApiKeyCleared}
-        />
-      )}
+      <SdkApiKeyRow
+        agentKind={props.agentKind}
+        isInstalled={cursorRuntimeInstallState(props.status).sdkInstalled}
+        authDescription={props.authDescription}
+        refreshStatus={props.refreshStatus}
+      />
     </>
   );
 }
 
-export function CursorProfileApiKeySetup(props: {
+export function GrokProfileApiKeySetup(props: {
   agentKind: string;
   profileInstanceId: string;
+  packageStatus: AgentStatus | undefined;
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
 }) {
   return (
-    <SdkApiKeyRow
-      agentKind={props.agentKind}
-      profileInstanceId={props.profileInstanceId}
-      isInstalled
-      authDescription={props.authDescription}
-      refreshStatus={props.refreshStatus}
-      onApiKeyCleared={() => undefined}
-    />
+    <>
+      {props.packageStatus ? (
+        <SdkPackageRow
+          agentKind={props.agentKind}
+          status={props.packageStatus}
+          refreshStatus={props.refreshStatus}
+        />
+      ) : null}
+      <SdkApiKeyRow
+        agentKind={props.agentKind}
+        profileInstanceId={props.profileInstanceId}
+        isInstalled
+        authDescription={props.authDescription}
+        refreshStatus={props.refreshStatus}
+      />
+    </>
   );
 }
 
@@ -118,8 +116,8 @@ function SdkPackageRow(props: {
 
   // The install source only says the package *can* be updated in place. Probe
   // npm for the newest release inside the supported range so the button appears
-  // solely when there is something newer to install — same rule the Cursor CLI
-  // row uses. Offline / probe failure leaves it hidden.
+  // solely when there is something newer to install. Offline / probe failure
+  // leaves it hidden.
   useEffect(() => {
     if (!settingsHost.isOnline) {
       setLatestSupportedVersion(undefined);
@@ -174,13 +172,13 @@ function SdkPackageRow(props: {
         !targetVersion ||
         (project && !cursorSdkUpdateCommand(status, project, targetVersion)))
     ) {
-      toast.danger(t`Unable to update Cursor SDK.`);
+      toast.danger(t`Unable to update Grok Build SDK.`);
       return;
     }
     const releasePackage = reserveCursorSdkPackage(status, hostKey);
     if (!releasePackage) return;
     const opened = runAgentInstallCommand({
-      label: purpose === "update" ? t`Update Cursor SDK` : t`Install Cursor SDK`,
+      label: purpose === "update" ? t`Update Grok Build SDK` : t`Install Grok Build SDK`,
       command:
         purpose === "update" && status && targetVersion
           ? (targetProject) => cursorSdkUpdateCommand(status, targetProject, targetVersion) ?? ""
@@ -190,7 +188,7 @@ function SdkPackageRow(props: {
       onCommandComplete: (exitCode) => {
         if (exitCode !== 0) {
           releasePackage();
-          if (purpose === "update") toast.danger(t`Unable to update Cursor SDK.`);
+          if (purpose === "update") toast.danger(t`Unable to update Grok Build SDK.`);
           return;
         }
         const previousVersion = installState.sdkVersion;
@@ -205,11 +203,11 @@ function SdkPackageRow(props: {
               ? cursorRuntimeInstallState(refreshed).sdkVersion
               : undefined;
             if (!nextVersion || isNewerVersion(targetVersion, nextVersion)) {
-              toast.danger(t`Unable to update Cursor SDK.`);
+              toast.danger(t`Unable to update Grok Build SDK.`);
               return;
             }
             if (nextVersion !== previousVersion) {
-              toast.success(t`Cursor SDK updated to v${nextVersion}.`);
+              toast.success(t`Grok Build SDK updated to v${nextVersion}.`);
             }
           })
           .catch((error) => toast.danger(friendlyError(error)))
@@ -239,7 +237,7 @@ function SdkPackageRow(props: {
           size="sm"
           variant="tertiary"
           className="h-7 min-h-7 shrink-0 gap-1 px-2 text-[11px]"
-          aria-label={t`Install Cursor SDK`}
+          aria-label={t`Install Grok Build SDK`}
           isDisabled={!settingsHost.isOnline}
           isPending={pending}
           onPress={() => runPackageCommand("install")}
@@ -252,7 +250,7 @@ function SdkPackageRow(props: {
           size="sm"
           variant="tertiary"
           className="h-7 min-h-7 shrink-0 gap-1 px-2 text-[11px]"
-          aria-label={t`Update Cursor SDK to v${availableVersion}`}
+          aria-label={t`Update Grok Build SDK to v${availableVersion}`}
           isDisabled={!settingsHost.isOnline}
           isPending={pending}
           onPress={() => runPackageCommand("update")}
@@ -272,7 +270,6 @@ function SdkApiKeyRow(props: {
   isInstalled: boolean;
   authDescription: string;
   refreshStatus: () => Promise<unknown>;
-  onApiKeyCleared: () => Promise<void> | void;
 }) {
   const { t } = useLingui();
   const settingsHost = useAgentSettingsHost();
@@ -301,25 +298,29 @@ function SdkApiKeyRow(props: {
   const canEditApiKey = canEditKey && (props.profileInstanceId !== undefined || props.isInstalled);
   const isMasked = hasSavedApiKey && !isEditing;
 
+  const setSdkApiKey = async (value: string) => {
+    if (!props.profileInstanceId) {
+      await setAgentSecretSetting(props.agentKind, "sdkApiKey", value);
+      return;
+    }
+    const environment = { ...profileInstance?.environment };
+    if (value) environment.CURSOR_API_KEY = { value, sensitive: true };
+    else delete environment.CURSOR_API_KEY;
+    await settingsHost.setProfileEnvironment({
+      instanceId: props.profileInstanceId,
+      environment,
+    });
+  };
+
   const saveApiKey = async () => {
     const value = apiKey.trim();
     if (!canEditKey || !value || pending) return;
     setPending(true);
     try {
-      if (props.profileInstanceId) {
-        // Sealed on the target host; the same path Claude profiles use.
-        await settingsHost.setProfileEnvironment({
-          instanceId: props.profileInstanceId,
-          environment: { CURSOR_API_KEY: { value, sensitive: true } },
-        });
-      } else {
-        await setAgentSecretSetting(props.agentKind, "sdkApiKey", value);
-      }
+      await setSdkApiKey(value);
       setApiKey("");
       setIsEditing(false);
-      toast.success(
-        props.profileInstanceId ? t`Cursor profile API key saved.` : t`Cursor SDK API key saved.`,
-      );
+      toast.success(t`Grok Build SDK API key saved.`);
     } catch (error) {
       toast.danger(friendlyError(error));
       setPending(false);
@@ -338,12 +339,11 @@ function SdkApiKeyRow(props: {
     if (!canEditKey || !hasSavedApiKey || pending) return;
     setPending(true);
     try {
-      await setAgentSecretSetting(props.agentKind, "sdkApiKey", "");
+      await setSdkApiKey("");
       setApiKey("");
       setIsEditing(false);
-      await props.onApiKeyCleared();
       await props.refreshStatus();
-      toast.success(t`Cursor SDK API key removed.`);
+      toast.success(t`Grok Build SDK API key removed.`);
     } catch (error) {
       toast.danger(friendlyError(error));
     } finally {
@@ -366,9 +366,9 @@ function SdkApiKeyRow(props: {
       <div className="flex items-center gap-1.5">
         <Input
           type="password"
-          aria-label={props.profileInstanceId ? t`Cursor profile API key` : t`Cursor SDK API key`}
+          aria-label={t`Grok Build SDK API key`}
           className="min-w-0 flex-1 font-mono text-xs"
-          placeholder={isMasked ? "" : t`Paste Cursor API key`}
+          placeholder={isMasked ? "" : t`Paste API key`}
           value={isMasked ? SAVED_CREDENTIAL_MASK : apiKey}
           disabled={!canEditApiKey || pending}
           spellCheck={false}
@@ -395,21 +395,19 @@ function SdkApiKeyRow(props: {
           size="sm"
           variant="tertiary"
           isIconOnly
-          aria-label={
-            props.profileInstanceId ? t`Save Cursor profile API key` : t`Save Cursor SDK API key`
-          }
+          aria-label={t`Save Grok Build SDK API key`}
           isDisabled={!canEditApiKey || !apiKey.trim() || pending}
           onPress={() => void saveApiKey()}
         >
           {pending ? <PixelLoader size="xs" /> : <KeyRound className="size-3.5" />}
         </Button>
-        {hasSavedApiKey && !props.profileInstanceId ? (
+        {hasSavedApiKey ? (
           <Button
             size="sm"
             variant="tertiary"
             isIconOnly
-            aria-label={t`Remove Cursor SDK API key`}
-            isDisabled={pending}
+            aria-label={t`Remove Grok Build SDK API key`}
+            isDisabled={!canEditApiKey || pending}
             onPress={() => void clearApiKey()}
           >
             {pending ? <PixelLoader size="xs" /> : <Trash2 className="size-3.5 text-danger" />}

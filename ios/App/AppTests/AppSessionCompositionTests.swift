@@ -210,7 +210,9 @@ final class FakeLiveSocket: SessionLiveSocket {
   private(set) var interests: [String] = []
   private(set) var interestUpdates: [[String]] = []
   private(set) var startedWithSeq: Int?
+  private(set) var startedOffline: Bool?
   private(set) var stopCount = 0
+  private(set) var reconnectNowCount = 0
   private(set) var resumeAfterResyncSeqs: [Int] = []
   private(set) var recoverFromResyncAbortCount = 0
   private(set) var noteAuthoritativeSeqs: [Int] = []
@@ -243,14 +245,23 @@ final class FakeLiveSocket: SessionLiveSocket {
   }
 
   func start(lastSeenSeq: Int?) async {
+    await start(lastSeenSeq: lastSeenSeq, lastSeenEpoch: nil, startsOffline: false)
+  }
+
+  func start(lastSeenSeq: Int?, lastSeenEpoch _: String?, startsOffline: Bool) async {
     if let startGate { await startGate.wait() }
     startedWithSeq = lastSeenSeq
+    startedOffline = startsOffline
     resyncSuspended = false
   }
 
   func stop() async {
     stopCount += 1
     resyncSuspended = false
+  }
+
+  func reconnectNow() async {
+    reconnectNowCount += 1
   }
 
   func suspendForBackground() async {
@@ -1980,7 +1991,7 @@ final class AppSessionCompositionTests: XCTestCase {
   }
 
   func testReviewedStoredBindingsUpgradeOnlyAfterVerifiedRead() async throws {
-    for version in [9, 10, 11, 12] {
+    for version in [9, 10, 11, 12, 13, 14] {
       let gate = AsyncGate()
       let (session, repo, _) = try await makeSession { e, t in
         let api = FakeRemoteAPI(endpoint: e, accessToken: t)
@@ -2678,7 +2689,9 @@ final class AppSessionCompositionTests: XCTestCase {
       endpoints: .init(httpBaseUrl: "https://a.test", wsBaseUrl: "wss://a.test")
     )
     XCTAssertTrue(PreservedPairingUpgrade.verify(stored: stored9, environment: live10))
-    for version in [9, 10, 11, 12] {
+    // Only the current live protocol admits an upgrade; older live servers,
+    // including the reviewed 13/14 generations, stay refused.
+    for version in [9, 10, 11, 12, 13, 14] {
       var oldEnvironment = live10
       oldEnvironment.protocolVersion = version
       XCTAssertFalse(PreservedPairingUpgrade.verify(stored: stored9, environment: oldEnvironment))
@@ -2695,10 +2708,12 @@ final class AppSessionCompositionTests: XCTestCase {
     var stored10 = stored9
     stored10.protocolVersion = ProtocolConstants.remoteProtocolVersion
     XCTAssertFalse(PreservedPairingUpgrade.verify(stored: stored10, environment: live10))
-    // Reviewed previous v12 verifies only against the live current host.
-    var stored12 = stored9
-    stored12.protocolVersion = 12
-    XCTAssertTrue(PreservedPairingUpgrade.verify(stored: stored12, environment: live10))
+    // Reviewed previous v12/v13/v14 verify only against the live current host.
+    for version in [12, 13, 14] {
+      var stored = stored9
+      stored.protocolVersion = version
+      XCTAssertTrue(PreservedPairingUpgrade.verify(stored: stored, environment: live10))
+    }
     // Unreviewed future stored bindings never verify.
     var storedFuture = stored9
     storedFuture.protocolVersion = ProtocolConstants.remoteProtocolVersion + 1
@@ -3123,5 +3138,62 @@ final class PreservedUpgradeRouteURLProtocol: URLProtocol {
     self.snapshotStatus = 401
     self.snapshotBody = Data()
     self.requests = []
+  }
+}
+
+// MARK: - In-thread offline-banner Reconnect (native parity)
+
+/// The narrow session retry must route to the selected host's current socket
+/// only, fenced by host + incarnation, and never reconnect a retired host.
+@MainActor
+final class HostOfflineReconnectTests: XCTestCase {
+  func testExplicitRetryIsFencedToSelectedHostAndIncarnation() async throws {
+    let socket = FakeLiveSocket()
+    let (session, repo, _) = try await makeSession(
+      apiFactory: { e, t in
+        let api = FakeRemoteAPI(endpoint: e, accessToken: t)
+        api.environmentResult = .failure(RemoteClientError.invalidResponse("offline"))
+        return api
+      },
+      socketFactory: { _ in socket }
+    )
+    defer {
+      Task {
+        await repo.wipeSuiteForTests()
+        await session.deps.hostCatalog.wipeForTests()
+      }
+    }
+
+    let connectionID = ClientConnectionID()
+    session.state.selectedConnectionId = connectionID
+    session.state.webSocket = socket
+    let generation = session.hostIncarnation
+
+    // Correct host + incarnation: one reconnect through the socket ladder.
+    await session.reconnectSelectedHost(connectionID: connectionID, generation: generation)
+    XCTAssertEqual(socket.reconnectNowCount, 1)
+    XCTAssertTrue(session.state.webSocket === socket, "no replacement socket is opened")
+    XCTAssertEqual(session.state.selectedConnectionId, Optional(connectionID), "current thread's host is preserved")
+
+    // Rapid second tap still reaches only the same socket (the socket's own
+    // generation gate dedupes the in-flight pass into one connection).
+    await session.reconnectSelectedHost(connectionID: connectionID, generation: generation)
+    XCTAssertEqual(socket.reconnectNowCount, 2)
+    XCTAssertTrue(session.state.webSocket === socket, "rapid taps never install a second connection")
+
+    // A tap captured for a previous host must not reconnect the new host.
+    await session.reconnectSelectedHost(connectionID: ClientConnectionID(), generation: generation)
+    XCTAssertEqual(socket.reconnectNowCount, 2)
+
+    // A tap from a previous incarnation (host switch / re-pair) is stale.
+    _ = session.state.operationOwner.bumpWorkGeneration()
+    await session.reconnectSelectedHost(connectionID: connectionID, generation: generation)
+    XCTAssertEqual(socket.reconnectNowCount, 2)
+
+    // A retired session is left to the existing re-pair flow.
+    let currentGeneration = session.hostIncarnation
+    session.state.phase = .sessionExpired
+    await session.reconnectSelectedHost(connectionID: connectionID, generation: currentGeneration)
+    XCTAssertEqual(socket.reconnectNowCount, 2)
   }
 }

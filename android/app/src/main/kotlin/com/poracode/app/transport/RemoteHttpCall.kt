@@ -4,6 +4,7 @@ import com.poracode.app.model.RemoteClientException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -90,7 +91,7 @@ internal suspend fun <Value> executeRemoteRequest(
                         return
                     }
                     val tlsMismatch = TlsCertPin.isMismatch(e)
-                    if (retryableRead && !retried && !responseReceived && !tlsMismatch) {
+                    if (retryableRead && !retried && !responseReceived && !tlsMismatch && e !is SSLException) {
                         retried = true
                         attempt()
                         return
@@ -106,7 +107,7 @@ internal suspend fun <Value> executeRemoteRequest(
                             RemoteClientException(
                                 "Network request failed.",
                                 status = 0,
-                                code = "network",
+                                code = if (e is SSLException) "tls" else "network",
                             )
                         },
                     )

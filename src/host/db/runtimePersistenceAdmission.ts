@@ -22,9 +22,9 @@ import {
  * contamination records.
  *
  * Contamination is the truthful consequence of an explicit refusal: the
- * refused events were never accepted, so the thread's durable transcript is a
- * strict prefix of the published domain until an authoritative rebase. It
- * clears only through {@link clearContaminationForRebase}.
+ * refused events were never accepted, so the thread's durable transcript is
+ * incomplete until an authoritative rebase or an explicit acknowledgement
+ * permits reads with a durable notice.
  *
  * A per-thread refusal stays per-thread (only that thread is contaminated and
  * stopped); a global bound/age refusal closes bulk admission and marks the
@@ -156,7 +156,9 @@ export class RuntimePersistenceAdmission {
     const contamination = this.contaminatedThreads.get(threadId);
     if (contamination) {
       this.health.reportRefusal(contamination.reason, "thread", events.length, bytes());
-      this.durableGap?.recordGap(threadId, contamination.reason, events.length, bytes());
+      if (events.length > 0) {
+        this.markContaminated(threadId, contamination.reason, events.length, bytes());
+      }
       return {
         kind: "refused",
         reason: contamination.reason,
@@ -255,7 +257,7 @@ export class RuntimePersistenceAdmission {
     if (this.health.getState() === "refusing") {
       // A global refusal is still a canonical gap for this exact thread: the
       // refused events were never accepted or published. Mark the thread
-      // contaminated (read-refused until a deliberate rebase) instead of
+      // contaminated (read-refused until a rebase or gap acknowledgement) instead of
       // letting a later read serve the shorter transcript as complete. The
       // refusing state already raised the global stop, so no signal is
       // re-emitted here.
@@ -312,7 +314,7 @@ export class RuntimePersistenceAdmission {
   /**
    * Record the thread-level consequence of a global refusal: refused events
    * are a canonical gap, so the refusing thread is contaminated and its reads
-   * refuse typed until a deliberate rebase. A zero-event refusal has no gap.
+   * refuse typed until a rebase or gap acknowledgement. A zero-event refusal has no gap.
    */
   private markRefusalGap(
     threadId: string,
@@ -337,7 +339,7 @@ export class RuntimePersistenceAdmission {
   ): void {
     this.health.reportRefusal(reason, scope, refusedEvents, refusedBytes);
     const contaminationReason = toContaminationReason(reason);
-    if (contaminationReason) {
+    if (contaminationReason && refusedEvents > 0) {
       this.markContaminated(threadId, contaminationReason, refusedEvents, refusedBytes);
     }
     this.health.noteRefusalFailure();
@@ -369,12 +371,24 @@ export class RuntimePersistenceAdmission {
     refusedEvents: number,
     refusedBytes: number,
   ): void {
-    if (refusedEvents > 0 || reason === "rebase-dropped") {
-      this.durableGap?.recordGap(threadId, reason, refusedEvents, refusedBytes);
+    if (refusedEvents === 0 && reason !== "rebase-dropped") return;
+    let existing = this.contaminatedThreads.get(threadId);
+    if (!existing) {
+      const resolution = this.durableGap?.resolve(threadId);
+      if (resolution?.kind === "exact") {
+        existing = {
+          reason: resolution.reason,
+          refusedEvents: resolution.refusedEvents,
+          refusedBytes: resolution.refusedBytes,
+          at: this.now(),
+          supersededEvents: 0,
+        };
+      }
     }
-    const existing = this.contaminatedThreads.get(threadId);
+    const firstReason = existing?.reason ?? reason;
+    this.durableGap?.recordGap(threadId, firstReason, refusedEvents, refusedBytes);
     this.contaminatedThreads.set(threadId, {
-      reason,
+      reason: firstReason,
       refusedEvents: (existing?.refusedEvents ?? 0) + refusedEvents,
       refusedBytes: (existing?.refusedBytes ?? 0) + refusedBytes,
       at: this.now(),
@@ -433,8 +447,8 @@ export class RuntimePersistenceAdmission {
    * admission refused events here: the gap is that the pre-reset transcript
    * and the post-reset session can no longer be told apart. Marking the thread
    * contaminated makes later events refuse (and reads typed-refuse) instead of
-   * silently appending to the old transcript; an applied rebase is the
-   * recovery.
+   * silently appending to the old transcript; an applied rebase or gap
+   * acknowledgement permits recovery.
    */
   markDroppedRebase(threadId: string): void {
     this.markContaminated(threadId, "rebase-dropped", 0, 0);
@@ -450,8 +464,8 @@ export class RuntimePersistenceAdmission {
   /**
    * Record that an authoritative rebase (reset/replace/delete) was applied and
    * explicitly superseded `supersededEvents` accepted-but-uncommitted events,
-   * then clear the thread's contamination. Contamination clears only here and
-   * on an applied rebase.
+   * then clear the thread's contamination. An applied gap acknowledgement
+   * also clears this derived record through the controller.
    */
   clearContaminationForRebase(threadId: string, supersededEvents: number): void {
     this.supersededAcceptedEvents += supersededEvents;

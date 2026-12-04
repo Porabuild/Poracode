@@ -1,5 +1,5 @@
 import { getProjectAgentStatuses } from "@/shared/agentStatus";
-import { agentStatusForPresentation, authStateForPresentation } from "@/shared/agentSelection";
+import { agentStatusForPresentation, runtimeVariantForSession } from "@/shared/agentSelection";
 import type { AgentStatus, PrWatch, Project, ProjectLocation } from "@/shared/contracts";
 import type {
   IpcProcedurePayload,
@@ -50,7 +50,12 @@ export function buildPrWatchExecutionDeps(params: PrWatchExecutionParams): {
       const agentKind = watch.agentKind;
       const config = watch.config;
       if (!agentKind || !config) return null;
-      const agent = await readGuiAgent(params.call, project.location, agentKind);
+      const agent = await readGuiAgent(
+        params.call,
+        project.location,
+        agentKind,
+        config.runtimeVariant,
+      );
       if (!agent) return null;
       return { agentKind, config };
     },
@@ -107,6 +112,7 @@ async function readGuiAgent(
   call: PrWatchSupervisorCall,
   location: ProjectLocation,
   agentKind: string,
+  runtimeVariant: string | undefined,
 ): Promise<AgentStatus | undefined> {
   let statuses: { windows: AgentStatus[]; wsl: AgentStatus[] };
   try {
@@ -119,9 +125,11 @@ async function readGuiAgent(
   const agent = getProjectAgentStatuses(location, statuses.windows, statuses.wsl).find(
     (status) => status.kind === agentKind,
   );
-  if (!agent || !agent.installed) return undefined;
-  if (authStateForPresentation(agent, "gui") === "missing") return undefined;
-  const gui = agentStatusForPresentation(agent, "gui");
+  if (!agent) return undefined;
+  if (runtimeVariant && !runtimeVariantForSession(agent, "gui", undefined, runtimeVariant))
+    return undefined;
+  const gui = agentStatusForPresentation(agent, "gui", undefined, runtimeVariant);
+  if (!gui.installed || gui.authState === "missing") return undefined;
   const modes = gui.capabilities.presentationModes ?? [gui.capabilities.presentationMode];
   if (!modes.includes("gui")) return undefined;
   return gui;

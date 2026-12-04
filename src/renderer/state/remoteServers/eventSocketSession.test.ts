@@ -31,6 +31,8 @@ import {
   connectionRefreshSubject,
   forgetRefreshTokenForSubject,
   rememberRefreshToken,
+  rememberRefreshTokenForSubject,
+  remoteEnvironmentRefreshSubject,
 } from "./refreshTokens";
 import {
   startRemoteServerEventStream,
@@ -514,11 +516,46 @@ describe("remote event socket session (V5 2.1)", () => {
     await startRemoteServerEventStream(deps);
     await flushAsync(30);
 
-    // A held grant means the next attempt can recover (its refresh may win):
-    // no terminal state, the session stays installed for the slow retry.
-    expect(deps.setRemoteServerFailure).not.toHaveBeenCalled();
+    // A held grant can still recover, so the session stays installed Offline.
+    expect(deps.setRemoteServerFailure).toHaveBeenCalledWith(
+      DESKTOP_ID,
+      "offline",
+      expect.any(String),
+    );
     expect(getRemoteServerEventSocketEntry(DESKTOP_ID)).not.toBeUndefined();
     forgetRefreshTokenForSubject(connectionRefreshSubject(DESKTOP_ID));
+  });
+
+  it("keeps retrying a refused environment child that holds its own grant", async () => {
+    const { deps, store } = makeHarness();
+    const server: StartRemoteServerEventStreamDeps["server"] = {
+      ...deps.server,
+      transport: { kind: "environment", parentConnectionId: "parent-1", environmentId: "env-1" },
+    };
+    store.servers = [server];
+    store.clientFactory = () =>
+      ({
+        websocketTicket: async () => {
+          throw new RemoteClientError("Temporary refusal.", 401, "unauthorized");
+        },
+      }) as unknown as RemoteDesktopClient;
+    const subject = remoteEnvironmentRefreshSubject("parent-1", "env-1");
+    rememberRefreshTokenForSubject(subject, "child-grant");
+
+    try {
+      await startRemoteServerEventStream({ ...deps, server });
+
+      expect(getRemoteServerEventSocketEntry(DESKTOP_ID)).toMatchObject({
+        reconnectTimer: expect.anything(),
+      });
+      expect(deps.setRemoteServerFailure).toHaveBeenCalledWith(
+        DESKTOP_ID,
+        "offline",
+        expect.any(String),
+      );
+    } finally {
+      forgetRefreshTokenForSubject(subject);
+    }
   });
 
   it("advances the resume cursor only after frames are applied", async () => {
@@ -915,6 +952,31 @@ describe("boundedCatalogChanges upgrade declaration", () => {
     await startRemoteServerEventStream(deps);
     const socket = FakeSocket.instances[0]!;
     expect(new URL(socket.url).searchParams.get("catalogChanges")).toBe("bounded-v1");
+  });
+
+  it("removes a confirmed deletion after reconnect even when the thread is pinned", async () => {
+    const removeThreadRows = vi.fn<BoundedCatalogDeps["removeThreadRows"]>();
+    configureBoundedCatalogController(TEST_CONSUMER, {
+      ...controllerDeps,
+      protectedThreadIds: () => new Set(["t1"]),
+      removeThreadRows,
+    });
+    const { deps } = makeHarness();
+    await startRemoteServerEventStream(deps);
+    const socket = FakeSocket.instances[0]!;
+    const change = { type: "remote-threads-changed", threadIds: ["t1"] };
+    await deliver(socket, JSON.stringify({ type: "event", seq: 1, event: change }));
+    expect(removeThreadRows).not.toHaveBeenCalled();
+
+    socket.onclose?.();
+    await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(2));
+    const resumed = FakeSocket.instances[1]!;
+    expect(lastSeenSeqOf(resumed)).toBe(1);
+    await deliver(
+      resumed,
+      JSON.stringify({ type: "event", seq: 2, event: { ...change, deleted: true } }),
+    );
+    expect(removeThreadRows).toHaveBeenCalledExactlyOnceWith(DESKTOP_ID, ["t1"]);
   });
 
   it("never declares without the advertised capability", async () => {
