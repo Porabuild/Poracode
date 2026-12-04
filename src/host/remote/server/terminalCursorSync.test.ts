@@ -79,6 +79,38 @@ describe("TerminalCursorSyncRegistry", () => {
     expect(registry.hasReliableWatcher(wsA, "t1")).toBe(false);
     expect(registry.hasReliableWatcher(wsB, "t3")).toBe(false);
   });
+
+  it("scopes registrations per connection so one teardown cannot stale another", () => {
+    const registry = new TerminalCursorSyncRegistry();
+    const wsA = {} as import("ws").WebSocket;
+    const wsB = {} as import("ws").WebSocket;
+
+    // The same public watchId may be installed on two connections at once.
+    const epochA = registry.setReliable(wsA, "t1", { version: 1, watchId: "shared" });
+    const epochB = registry.setReliable(wsB, "t1", { version: 1, watchId: "shared" });
+    expect(registry.isCurrent(wsA, "t1", "shared", epochA)).toBe(true);
+    expect(registry.isCurrent(wsB, "t1", "shared", epochB)).toBe(true);
+    expect(registry.hasReliableWatcher(wsA, "t1")).toBe(true);
+    expect(registry.hasReliableWatcher(wsB, "t1")).toBe(true);
+
+    // An epoch minted for one connection is not current on the other, and a
+    // stale continuation holding it cannot clear this connection's watch.
+    expect(registry.isCurrent(wsA, "t1", "shared", epochB)).toBe(false);
+    expect(registry.clearReliableIfMatch(wsA, "t1", "shared", epochB)).toBe(false);
+    expect(registry.isCurrent(wsA, "t1", "shared", epochA)).toBe(true);
+
+    // Socket teardown drops only that connection's registrations.
+    registry.clearConnection(wsA);
+    expect(registry.getReliable(wsA, "t1")).toBeUndefined();
+    expect(registry.hasReliableWatcher(wsA, "t1")).toBe(false);
+    expect(registry.isCurrent(wsB, "t1", "shared", epochB)).toBe(true);
+    expect(registry.hasReliableWatcher(wsB, "t1")).toBe(true);
+
+    // The torn-down connection can reinstall independently afterwards.
+    const epochA2 = registry.setReliable(wsA, "t1", { version: 1, watchId: "shared" });
+    expect(registry.isCurrent(wsA, "t1", "shared", epochA2)).toBe(true);
+    expect(registry.isCurrent(wsB, "t1", "shared", epochB)).toBe(true);
+  });
 });
 
 describe("terminal cursor helpers", () => {
@@ -96,6 +128,20 @@ describe("terminal cursor helpers", () => {
     });
     expect(frame.data).toBe(data);
     expect(frame.data.length).toBe(toCursor - frame.cursorSync!.fromCursor);
+  });
+
+  it("clamps fromCursor at the origin when toCursor undershoots the payload", () => {
+    // Degenerate input: without Math.max(0, ...) fromCursor would go negative
+    // and fail the wire cursor schema's nonnegative bound.
+    const frame = buildCursorTaggedTerminalOutput("t1", "abc", "w1", "gen-a", 2);
+    expect(frame.cursorSync).toEqual({
+      version: 1,
+      watchId: "w1",
+      generation: "gen-a",
+      fromCursor: 0,
+      toCursor: 2,
+    });
+    expect(frame.data).toBe("abc");
   });
 
   it("tags reliable output with the observed terminal width only when provided", () => {

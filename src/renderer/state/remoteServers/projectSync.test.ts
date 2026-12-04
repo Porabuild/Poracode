@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import {
@@ -10,10 +12,18 @@ import {
 const projects = [{ id: HOME_PROJECT_ID }, { id: "p1" }, { id: "p2" }] as const;
 
 describe("isRemoteProjectSynced", () => {
-  it("syncs anything the user has not excluded", () => {
-    expect(isRemoteProjectSynced("p1", undefined)).toBe(true);
-    expect(isRemoteProjectSynced("p1", [])).toBe(true);
-    expect(isRemoteProjectSynced("p1", ["p2"])).toBe(true);
+  describe("syncs anything the user has not excluded", () => {
+    it("string (2 chars), undefined", () => {
+      expect(isRemoteProjectSynced("p1", undefined)).toBe(true);
+    });
+
+    it("string (2 chars), empty array", () => {
+      expect(isRemoteProjectSynced("p1", [])).toBe(true);
+    });
+
+    it("string (2 chars), array with 1 element", () => {
+      expect(isRemoteProjectSynced("p1", ["p2"])).toBe(true);
+    });
   });
 
   it("skips excluded projects", () => {
@@ -70,9 +80,15 @@ describe("withRemoteProjectSync", () => {
     });
   });
 
-  it("returns the same object when nothing changes", () => {
-    const current = { d1: ["p1"] };
-    expect(withRemoteProjectSync(current, "d1", "p1", false)).toBe(current);
-    expect(withRemoteProjectSync(current, "d1", "p2", true)).toBe(current);
+  describe("returns the same object when nothing changes", () => {
+    it("project is already excluded", () => {
+      const current = { d1: ["p1"] };
+      expect(withRemoteProjectSync(current, "d1", "p1", false)).toBe(current);
+    });
+
+    it("project is already synced", () => {
+      const current = { d1: ["p1"] };
+      expect(withRemoteProjectSync(current, "d1", "p2", true)).toBe(current);
+    });
   });
 });

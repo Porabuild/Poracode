@@ -128,7 +128,8 @@ describe("built-in agent registry", () => {
       const approvalPolicy =
         EXPECTED_SUBAGENT_APPROVAL_POLICY[kind as keyof typeof EXPECTED_SUBAGENT_APPROVAL_POLICY];
       expect(approvalPolicy).toBeDefined();
-      expect(buildUnrestrictedChildConfig({ model: "test" }, adapter.capabilities)).toMatchObject({
+      const childConfig = buildUnrestrictedChildConfig({ model: "test" }, adapter.capabilities);
+      expect(childConfig).toEqual({
         model: "test",
         approvalPolicy,
         ...(kind === "codex" ? { sandboxMode: "danger-full-access" } : {}),

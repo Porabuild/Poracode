@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EXPERIMENT_STORE_KEY,
   EXPERIMENT_STORE_VERSION,
@@ -12,6 +12,10 @@ import {
   type Project,
 } from "@/shared/contracts";
 import { getSqlite, closeDatabase, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbApplyExperimentIntent,
   dbPreflightExperimentIntent,
@@ -171,11 +175,17 @@ function seedLegacyThreadRows(): void {
 
 describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-experiment-intents-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(testProject("p1"), 0);
     dbUpsertProject(testProject("p2"), 1);
     seedLegacyThreadRows();
@@ -232,11 +242,23 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
 
     it("is idempotent for the exact record and refuses a different one with zero effect", () => {
       const record = experimentRecord("E1");
-      expect(dbApplyExperimentIntent(createCommand(record)).status).toBe("applied");
+      const created = dbApplyExperimentIntent(createCommand(record));
+      expect(created).toMatchObject({
+        status: "applied",
+        revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
+        stage: "created",
+        touchedThreadIds: ["c1", "c2"],
+      });
+      if (created.status !== "applied") throw new Error("create failed");
 
       const before = new Map(["c1", "c2"].map((id) => [id, rowSnapshot(id)]));
       const repeated = dbApplyExperimentIntent(createCommand(record));
-      expect(repeated).toMatchObject({ status: "applied", stage: "unchanged" });
+      expect(repeated).toMatchObject({
+        status: "applied",
+        revision: created.revision,
+        stage: "unchanged",
+        touchedThreadIds: [],
+      });
       for (const [id, snapshot] of before) expect(rowSnapshot(id)).toBe(snapshot);
 
       const conflicting = dbApplyExperimentIntent(
@@ -272,33 +294,30 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const record = experimentRecord("E1");
       const created = dbApplyExperimentIntent(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
-      const before = rowSnapshot("c1");
-
+      const before = threadRow("c1")!;
+      const worktree = { path: "/wt/c1", branch: "poracode/experiment-c1" };
       const updated: Experiment = { ...record, updatedAt: "2026-01-02T00:00:00.000Z" };
+
       const outcome = dbApplyExperimentIntent(
-        replaceCommand(updated, created.revision, [
-          { threadId: "c1", worktree: { path: "/wt/c1", branch: "poracode/experiment-c1" } },
+        replaceCommand(structuredClone(updated), created.revision, [
+          { threadId: "c1", worktree: { ...worktree } },
         ]),
       );
-      expect(outcome).toMatchObject({ status: "applied", stage: "replaced" });
 
-      const beforeColumns = JSON.parse(before) as Record<string, unknown>;
-      const after = threadRow("c1")!;
-      const changed = Object.keys(after).filter(
-        (column) => after[column] !== beforeColumns[column],
-      );
+      expect(outcome).toEqual({
+        status: "applied",
+        revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
+        stage: "replaced",
+        touchedThreadIds: ["c1"],
+      });
       // Schema56 advances the workspace fence when its worktree owner changes.
-      const allowlisted = new Set([
-        "worktree_path",
-        "worktree_branch",
-        "updated_at",
-        "workspace_grant_revision",
-      ]);
-      expect(changed.filter((column) => !allowlisted.has(column))).toEqual([]);
-      expect(changed).toContain("worktree_path");
-      expect(after.workspace_grant_revision).toBe(
-        Number(beforeColumns.workspace_grant_revision) + 1,
-      );
+      expect(threadRow("c1")).toEqual({
+        ...before,
+        worktree_path: worktree.path,
+        worktree_branch: worktree.branch,
+        updated_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+        workspace_grant_revision: Number(before.workspace_grant_revision) + 1,
+      });
 
       // A missing candidate row is a truthful conflict, never a re-insert.
       getSqlite().prepare("DELETE FROM threads WHERE id = 'c1'").run();
@@ -382,7 +401,12 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const failed = dbApplyExperimentIntent(
         replaceCommand(record, created.revision, [{ threadId: "c1", fail: true }]),
       );
-      expect(failed.status).toBe("applied");
+      expect(failed).toMatchObject({
+        status: "applied",
+        revision: created.revision,
+        stage: "replaced",
+        touchedThreadIds: ["c1"],
+      });
       expect(threadRow("c1")).toMatchObject({
         status: "error",
         attention: "error",
@@ -396,14 +420,24 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       expect(
         dbApplyExperimentIntent(
           replaceCommand(record, beforeRetire, [{ threadId: "c2", retire: "done" }]),
-        ).status,
-      ).toBe("applied");
+        ),
+      ).toMatchObject({
+        status: "applied",
+        revision: beforeRetire,
+        stage: "replaced",
+        touchedThreadIds: ["c2"],
+      });
       const doneAt = threadRow("c2")!.done_at;
       expect(doneAt).toBeTruthy();
       const retried = dbApplyExperimentIntent(
         replaceCommand(record, beforeRetire, [{ threadId: "c2", retire: "done" }]),
       );
-      expect(retried).toMatchObject({ status: "applied", stage: "unchanged" });
+      expect(retried).toMatchObject({
+        status: "applied",
+        revision: beforeRetire,
+        stage: "unchanged",
+        touchedThreadIds: ["c2"],
+      });
       expect(threadRow("c2")!.done_at).toBe(doneAt);
     });
 
@@ -429,16 +463,27 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const rebased = dbApplyExperimentIntent(
         replaceCommand({ ...record, title: "Renamed" }, current),
       );
-      expect(rebased).toMatchObject({ status: "applied", stage: "replaced" });
+      expect(rebased).toMatchObject({
+        status: "applied",
+        revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
+        stage: "replaced",
+        touchedThreadIds: [],
+      });
       expect(storedExperiments().E2).toEqual(otherRecord);
       expect((storedExperiments().E1 as Experiment).title).toBe("Renamed");
 
       // Idempotent retry after the rebase: record equals the intent, no rows
       // requested, and the current token is the stale one — it must not fail.
+      const renamedRevision = readExperimentStoreSnapshot()!.revision;
       const again = dbApplyExperimentIntent(
         replaceCommand({ ...record, title: "Renamed" }, created.revision),
       );
-      expect(again).toMatchObject({ status: "applied", stage: "unchanged" });
+      expect(again).toMatchObject({
+        status: "applied",
+        revision: renamedRevision,
+        stage: "unchanged",
+        touchedThreadIds: [],
+      });
     });
 
     it("refuses a replace for a missing record or a removed project", () => {
@@ -487,7 +532,12 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
         )
         .run();
       const applied = dbApplyExperimentIntent(removeCommand("E1", created.revision));
-      expect(applied).toMatchObject({ status: "applied", stage: "removed" });
+      expect(applied).toMatchObject({
+        status: "applied",
+        revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
+        stage: "removed",
+        touchedThreadIds: ["c1", "c2"],
+      });
       expect(threadRow("c1")).toBeUndefined();
       expect(threadRow("c2")).toBeUndefined();
       expect(storedExperiments().E1).toBeUndefined();
@@ -517,9 +567,15 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const created = dbApplyExperimentIntent(createCommand(record));
       if (created.status !== "applied") throw new Error("create failed");
       dbApplyExperimentIntent(removeCommand("E1", created.revision));
+      const removedRevision = readExperimentStoreSnapshot()!.revision;
 
       const repeated = dbApplyExperimentIntent(removeCommand("E1", "xh1:anything"));
-      expect(repeated).toMatchObject({ status: "applied", stage: "unchanged" });
+      expect(repeated).toMatchObject({
+        status: "applied",
+        revision: removedRevision,
+        stage: "unchanged",
+        touchedThreadIds: [],
+      });
 
       getSqlite()
         .prepare(
@@ -541,7 +597,12 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       const before = JSON.parse(rowSnapshot("c1")!) as Record<string, unknown>;
 
       const released = dbApplyExperimentIntent(removeCommand("E1", created.revision, "release"));
-      expect(released).toMatchObject({ status: "applied", stage: "removed" });
+      expect(released).toMatchObject({
+        status: "applied",
+        revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
+        stage: "removed",
+        touchedThreadIds: ["c1", "c2"],
+      });
       const after = threadRow("c1")!;
       expect(after.group_id).toBeNull();
       expect(after.group_name).toBeNull();
@@ -696,7 +757,12 @@ describe.skipIf(!sqliteAvailable)("experimentIntents (real sqlite)", () => {
       expect(beforeBytes).toBeGreaterThan(MAX_EXPERIMENT_STATE_BYTES);
 
       const removed = dbApplyExperimentIntent(removeCommand("E2", experimentStoreRevision(raw)));
-      expect(removed).toMatchObject({ status: "applied", stage: "removed" });
+      expect(removed).toMatchObject({
+        status: "applied",
+        revision: expect.stringMatching(/^xh1:[0-9a-f]{64}$/),
+        stage: "removed",
+        touchedThreadIds: ["c1", "c2"],
+      });
       const after = dbGetState(EXPERIMENT_STORE_KEY)!;
       expect(Buffer.byteLength(after, "utf8")).toBeLessThan(beforeBytes);
       expect(Buffer.byteLength(after, "utf8")).toBeLessThanOrEqual(MAX_EXPERIMENT_STATE_BYTES);

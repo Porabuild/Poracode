@@ -131,6 +131,13 @@ describe("provider CLI authentication supervisor routing", () => {
         wslDistro: "Ubuntu",
       }),
     ).toEqual({ authenticated: true });
+    expect(call).toHaveBeenCalledWith("refreshAgentStatuses", {
+      wslDistros: ["Ubuntu"],
+      scope: {
+        agentKinds: ["fixture:isolated"],
+        envs: [{ kind: "wsl", distro: "Ubuntu" }],
+      },
+    });
     expect(call).toHaveBeenCalledWith("controlAcpAuthentication", {
       version: 1,
       action: "start",
@@ -249,6 +256,85 @@ describe("provider CLI authentication supervisor routing", () => {
       auth.login({ action: "auth-login", agentKind: status.kind, runtime: "sdk" }),
     ).rejects.toThrow("separate credentials");
     expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes active login sessions on dispose", async () => {
+    const promptReady = "\u001b]133;B\u0007";
+    let launched = false;
+    const call = vi.fn<AdminSupervisorCall>(async (name) => {
+      if (name === "refreshAgentStatuses")
+        return { windows: [provider()], wsl: [], fromCache: false } as never;
+      if (name === "startShell") return undefined as never;
+      if (name === "readTerminalSnapshot")
+        return {
+          data: launched ? "" : promptReady,
+          generation: "fixture",
+          fromCursor: 0,
+          toCursor: launched ? 0 : promptReady.length,
+          processState: "running",
+          terminalSize: null,
+        } as never;
+      if (name === "writeTerminal") {
+        launched = true;
+        return undefined as never;
+      }
+      if (name === "closeThreadConfirmed") return { confirmed: true } as never;
+      throw new Error(`Unexpected fixture request: ${name}`);
+    });
+    const auth = new HostProviderAuth(call);
+    closing.push(() => auth.dispose());
+    const started = await auth.login({ action: "auth-login", agentKind: "fixture:isolated" });
+    if (!("sessionId" in started)) throw new Error("Expected terminal login");
+    await auth.dispose();
+    expect(call).toHaveBeenCalledWith("closeThreadConfirmed", {
+      threadId: `cli-auth:${started.sessionId}`,
+    });
+    await expect(auth.read(started.sessionId, 0)).rejects.toThrow("Login session expired");
+  });
+
+  it("retains the session when the supervisor cannot confirm the login shell exited", async () => {
+    const promptReady = "\u001b]133;B\u0007";
+    let launched = false;
+    let closes = 0;
+    const call = vi.fn<AdminSupervisorCall>(async (name) => {
+      if (name === "refreshAgentStatuses")
+        return { windows: [provider()], wsl: [], fromCache: false } as never;
+      if (name === "startShell") return undefined as never;
+      if (name === "readTerminalSnapshot")
+        return {
+          data: launched ? "" : promptReady,
+          generation: "fixture",
+          fromCursor: 0,
+          toCursor: launched ? 0 : promptReady.length,
+          processState: "running",
+          terminalSize: null,
+        } as never;
+      if (name === "writeTerminal") {
+        launched = true;
+        return undefined as never;
+      }
+      if (name === "closeThreadConfirmed") {
+        closes += 1;
+        return { confirmed: closes > 1 } as never;
+      }
+      throw new Error(`Unexpected fixture request: ${name}`);
+    });
+    const auth = new HostProviderAuth(call);
+    closing.push(() => auth.dispose());
+    const started = await auth.login({ action: "auth-login", agentKind: "fixture:isolated" });
+    if (!("sessionId" in started)) throw new Error("Expected terminal login");
+    await expect(auth.close(started.sessionId)).rejects.toThrow(
+      "Login process exit was not confirmed",
+    );
+    expect(closes).toBe(1);
+    expect(await auth.read(started.sessionId, 0)).toEqual({
+      data: "",
+      cursor: 0,
+      finished: false,
+    });
+    await auth.close(started.sessionId);
+    expect(closes).toBe(2);
+    await expect(auth.read(started.sessionId, 0)).rejects.toThrow("Login session expired");
   });
 
   it.runIf(process.platform === "win32")(

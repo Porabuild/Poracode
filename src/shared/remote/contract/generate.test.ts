@@ -1,14 +1,20 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as generator from "./generate";
 import { buildRemoteV3GeneratedFiles, buildRemoteV3IrDocument } from "./generate";
-import { checkRemoteV3Generated, writeRemoteV3Generated } from "./writeGenerated";
+import * as nativeGenerator from "./native/generate";
+import {
+  checkRemoteV3Generated,
+  generatedDirectory,
+  writeRemoteV3Generated,
+} from "./writeGenerated";
 import { REMOTE_CONTRACT_INVENTORY } from "./registry";
 import { gitStatusResultSchema, prStateSchema } from "../../contracts";
 import { compareUnicodeCodePoints } from "./unicodeOrder";
-import { REMOTE_GENERATOR_VERSION } from "./versions";
+import { REMOTE_BINDING_FORMAT_VERSION, REMOTE_GENERATOR_VERSION } from "./versions";
 
 const sampleGitStatus = {
   isRepo: true,
@@ -29,11 +35,74 @@ const sampleGitStatus = {
   totalDeletions: 1,
 };
 
-describe("remote v3 generator", () => {
-  let generatedFiles: ReturnType<typeof buildRemoteV3GeneratedFiles> | undefined;
-  const cachedGeneratedFiles = (): ReturnType<typeof buildRemoteV3GeneratedFiles> =>
-    (generatedFiles ??= buildRemoteV3GeneratedFiles());
+// One real generation shared by the artifact-currency and determinism cases:
+// the first caller spies on the generate module export, runs the real
+// one-argument checker (which builds the map internally), records that
+// successful return plus the checker result and the native binding output
+// built inside it, then restores the spies. Later callers reuse the recorded
+// values read-only; the determinism case still builds its second map
+// independently and compares the full native output (files and manifest).
+let sharedGeneration:
+  | {
+      files: ReturnType<typeof generator.buildRemoteV3GeneratedFiles>;
+      checkErrors: string[];
+      nativeOutput: ReturnType<typeof nativeGenerator.buildNativeBindingOutput>;
+    }
+  | undefined;
 
+/**
+ * Runs `build` behind a pass-through spy on the native binding generator and
+ * returns its result plus a detached copy of the single native output the
+ * build produced. Fails loudly unless exactly one build returned successfully.
+ */
+function captureNativeBindingOutput<T>(build: () => T): {
+  value: T;
+  nativeOutput: ReturnType<typeof nativeGenerator.buildNativeBindingOutput>;
+} {
+  const spy = vi.spyOn(nativeGenerator, "buildNativeBindingOutput");
+  try {
+    const value = build();
+    if (spy.mock.calls.length !== 1) {
+      throw new Error(`expected exactly 1 native binding build, saw ${spy.mock.calls.length}`);
+    }
+    const result = spy.mock.results[0];
+    if (result === undefined || result.type !== "return") {
+      throw new Error("native binding build did not return an output");
+    }
+    return { value, nativeOutput: structuredClone(result.value) };
+  } finally {
+    spy.mockRestore();
+  }
+}
+
+function generatedFilesAndCheck() {
+  if (!sharedGeneration) {
+    const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+    const spy = vi.spyOn(generator, "buildRemoteV3GeneratedFiles");
+    try {
+      const native = captureNativeBindingOutput(() => checkRemoteV3Generated(repositoryRoot));
+      if (spy.mock.calls.length !== 1) {
+        throw new Error(
+          `checkRemoteV3Generated made ${spy.mock.calls.length} generation calls, expected exactly 1`,
+        );
+      }
+      const result = spy.mock.results[0];
+      if (result === undefined || result.type !== "return") {
+        throw new Error("checkRemoteV3Generated did not return a generated-files map");
+      }
+      sharedGeneration = {
+        files: result.value,
+        checkErrors: native.value,
+        nativeOutput: native.nativeOutput,
+      };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+  return sharedGeneration;
+}
+
+describe("remote v3 generator", () => {
   it.each([
     ["android/app/build.gradle.kts", /version\("generatorVersion", (\d+)\)/],
     [
@@ -66,10 +135,13 @@ describe("remote v3 generator", () => {
     "emits stable sorted artifacts with version, hash, and inventory counts",
     { timeout: 60_000 },
     () => {
-      const first = cachedGeneratedFiles();
-      const second = buildRemoteV3GeneratedFiles();
-      expect(first).toEqual(second);
-      const ir = JSON.parse(first["ir.json"]) as {
+      const first = generatedFilesAndCheck();
+      const { value: second, nativeOutput: secondNative } = captureNativeBindingOutput(() =>
+        buildRemoteV3GeneratedFiles(),
+      );
+      expect(first.files).toEqual(second);
+      expect(secondNative).toEqual(first.nativeOutput);
+      const ir = JSON.parse(first.files["ir.json"]) as {
         doNotEdit: string;
         protocolVersion: number;
         bindingFormatVersion: number;
@@ -96,7 +168,7 @@ describe("remote v3 generator", () => {
       expect(ir.procedures.map((procedure) => procedure.name)).toEqual(
         [...ir.procedures.map((procedure) => procedure.name)].sort(compareUnicodeCodePoints),
       );
-      expect(buildRemoteV3IrDocument().sourceHash).toBe(ir.sourceHash);
+      expect(buildRemoteV3IrDocument()).toEqual(ir);
     },
   );
 
@@ -104,30 +176,33 @@ describe("remote v3 generator", () => {
     "--check is side-effect free and fails on stale, missing, and extra files",
     { timeout: 120_000 },
     () => {
-      const expected = cachedGeneratedFiles();
+      const expected = {
+        "inventory.json": '{"routes":1}\n',
+        "native/swift/Route.swift": "// Generated route\n",
+      };
       const root = mkdtempSync(join(tmpdir(), "remote-v3-"));
       try {
         writeRemoteV3Generated(root, expected);
         expect(checkRemoteV3Generated(root, expected)).toEqual([]);
 
-        const generated = join(root, "protocol/remote/v3/generated");
-        writeFileSync(join(generated, "extra.json"), "{}\n");
-        expect(
-          checkRemoteV3Generated(root, expected).some((error) => error.includes("extra")),
-        ).toBe(true);
-        rmSync(join(generated, "extra.json"));
-
-        rmSync(join(generated, "inventory.json"));
-        expect(
-          checkRemoteV3Generated(root, expected).some((error) => error.includes("missing")),
-        ).toBe(true);
+        const generated = generatedDirectory(root);
+        const extra = join(generated, "extra.json");
+        const missing = join(generated, "inventory.json");
+        const stale = join(generated, "native/swift/Route.swift");
+        writeFileSync(extra, "{}\n");
+        rmSync(missing);
+        writeFileSync(stale, "// Stale route\n");
+        expect(checkRemoteV3Generated(root, expected)).toEqual([
+          "extra generated file: extra.json",
+          "missing generated file: inventory.json",
+          "stale generated file: native/swift/Route.swift",
+        ]);
+        expect(readFileSync(extra, "utf8")).toBe("{}\n");
+        expect(existsSync(missing)).toBe(false);
+        expect(readFileSync(stale, "utf8")).toBe("// Stale route\n");
 
         writeRemoteV3Generated(root, expected);
-        writeFileSync(join(generated, "ir.json"), "{}\n");
-        expect(
-          checkRemoteV3Generated(root, expected).some((error) => error.includes("stale")),
-        ).toBe(true);
-        expect(readFileSync(join(generated, "inventory.json"), "utf8").length).toBeGreaterThan(10);
+        expect(checkRemoteV3Generated(root, expected)).toEqual([]);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -144,5 +219,28 @@ describe("remote v3 generator", () => {
     );
     expect(prStateSchema.safeParse("merged").success).toBe(true);
     expect(prStateSchema.safeParse("unknown").success).toBe(false);
+  });
+});
+
+describe("remote v3 binding-format artifacts", () => {
+  it("keeps generated IR/schema/inventory current", { timeout: 45_000 }, () => {
+    const repositoryRoot = fileURLToPath(new URL("../../../../", import.meta.url));
+    expect(REMOTE_BINDING_FORMAT_VERSION).toBe(2);
+    expect(REMOTE_GENERATOR_VERSION).toBe(8);
+    expect(generatedFilesAndCheck().checkErrors).toEqual([]);
+    const inventory = JSON.parse(
+      readFileSync(join(repositoryRoot, "protocol/remote/v3/generated/inventory.json"), "utf8"),
+    ) as {
+      inventory: typeof REMOTE_CONTRACT_INVENTORY;
+      sourceHash: string;
+      manifestHash: string;
+      bindingFormatVersion: number;
+      generatorVersion: number;
+    };
+    expect(inventory.inventory).toEqual(REMOTE_CONTRACT_INVENTORY);
+    expect(inventory.bindingFormatVersion).toBe(2);
+    expect(inventory.generatorVersion).toBe(8);
+    expect(inventory.sourceHash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(inventory.manifestHash).toMatch(/^sha256:[a-f0-9]{64}$/);
   });
 });

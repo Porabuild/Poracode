@@ -168,16 +168,22 @@ describe("mcpServerSchema", () => {
       }),
     ).toEqual({ chrome: ["chrome_click", "click"], browser: ["fill"] });
   });
-  it("normalizes disabled tools from the previous Chrome catalogue at the load boundary", () => {
+  it("normalizeBuiltInMcpDisabledTools maps the legacy Chrome catalogue to short ids", () => {
     expect(
       normalizeBuiltInMcpDisabledTools({
         chrome: ["chrome_click", "click", "chrome_eval", "disable"],
         browser: ["fill"],
       }),
     ).toEqual({ chrome: ["click", "eval", "disable"], browser: ["fill"] });
+  });
+
+  it("normalizeBuiltInMcpDisabledTools keeps a browser-only map unchanged", () => {
     expect(normalizeBuiltInMcpDisabledTools({ browser: ["fill"] })).toEqual({
       browser: ["fill"],
     });
+  });
+
+  it("normalizeBuiltInMcpDisabledTools keeps an empty map empty", () => {
     expect(normalizeBuiltInMcpDisabledTools({})).toEqual({});
   });
   it("normalizes defaults for a canonical stdio server", () => {
@@ -197,11 +203,23 @@ describe("mcpServerSchema", () => {
     });
   });
 
-  it("protects all provider-visible built-in names case-insensitively", () => {
+  it("isReservedMcpServerName accepts a mixed-case poracode name", () => {
     expect(isReservedMcpServerName("PoRaCoDe")).toBe(true);
+  });
+
+  it("isReservedMcpServerName accepts computer_use", () => {
     expect(isReservedMcpServerName("computer_use")).toBe(true);
+  });
+
+  it("isValidMcpServerName rejects the reserved browser name", () => {
     expect(isValidMcpServerName("browser")).toBe(false);
+  });
+
+  it("isValidMcpServerName accepts a custom.server name", () => {
     expect(isValidMcpServerName("custom.server")).toBe(true);
+  });
+
+  it("mcpServerSchema rejects a reserved Chrome server name", () => {
     expect(
       mcpServerSchema.safeParse({
         id: "reserved",
@@ -211,9 +229,15 @@ describe("mcpServerSchema", () => {
     ).toBe(false);
   });
 
-  it("rejects URL credentials and fragments at the MCP transport boundary", () => {
+  it("isValidMcpServerUrl accepts a versioned https URL", () => {
     expect(isValidMcpServerUrl("https://example.test/mcp?version=1")).toBe(true);
+  });
+
+  it("isValidMcpServerUrl rejects embedded URL credentials", () => {
     expect(isValidMcpServerUrl("https://user:password@example.test/mcp")).toBe(false);
+  });
+
+  it("isValidMcpServerUrl rejects a URL fragment", () => {
     expect(isValidMcpServerUrl("https://example.test/mcp#token=secret")).toBe(false);
   });
 

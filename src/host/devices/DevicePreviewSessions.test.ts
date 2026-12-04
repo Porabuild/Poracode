@@ -176,7 +176,10 @@ describe("lease-owned preview retirement and replacement", () => {
     await first.close();
     expect(next.signal.aborted).toBe(false);
     expect(f.handles[1]!.release).not.toHaveBeenCalled();
-    await expect(f.get(first.descriptor.id)).rejects.toMatchObject({ status: 410 });
+    await expect(f.get(first.descriptor.id)).rejects.toMatchObject({
+      code: "device_preview_expired",
+      status: 410,
+    });
     expect((await f.get(next.descriptor.id)).descriptor.id).toBe(next.descriptor.id);
     expect(f.lease.signal.aborted).toBe(false);
     expect(f.session.access).toBe("control");
@@ -236,10 +239,10 @@ describe("lease-owned preview retirement and replacement", () => {
     const preview = await f.open();
     await expect(
       f.manager.get("thread-b", "principal-a", f.session.id, preview.descriptor.id),
-    ).rejects.toMatchObject({ status: 410 });
+    ).rejects.toMatchObject({ code: "device_session_expired", status: 410 });
     await expect(
       f.manager.get("thread-a", "principal-b", f.session.id, preview.descriptor.id),
-    ).rejects.toMatchObject({ status: 410 });
+    ).rejects.toMatchObject({ code: "device_session_expired", status: 410 });
     await expect(
       f.manager.open(
         "thread-a",
@@ -248,7 +251,7 @@ describe("lease-owned preview retirement and replacement", () => {
         { version: 1, generation: randomUUID() },
         new AbortController().signal,
       ),
-    ).rejects.toMatchObject({ code: "stale_device_generation" });
+    ).rejects.toMatchObject({ code: "stale_device_generation", status: 409 });
     expect(() => preview.assert(true)).toThrowError(expect.objectContaining({ status: 403 }));
     f.session.expiresAt += 20_000;
     expect(preview.current().expiresAt).toBe(f.session.expiresAt);

@@ -58,6 +58,31 @@ describe("resolveCardVariant", () => {
     expect(b).toBe(a);
   });
 
+  it("joins concurrent resolves that interleave with the disk-store read", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-join-"));
+    try {
+      const held = Promise.withResolvers<{ mime: string; data: Buffer }>();
+      const calls = vi.fn<() => typeof held.promise>(() => held.promise);
+      setImageCardVariantGenerator(calls);
+      await setImageCardVariantStoreDir(dir);
+
+      // With a store installed both calls pass the inFlight check before
+      // either has created a job, then queue on the disk read; the second
+      // to resume must join the first's job instead of generating again.
+      const full = big(51);
+      const a = resolveCardVariant(full, "blob:join-51");
+      const b = resolveCardVariant(full, "blob:join-51");
+      held.resolve({ mime: "image/webp", data: Buffer.alloc(8 * 1024, 8) });
+      const [ra, rb] = await Promise.all([a, b]);
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(ra!.mime).toBe("image/webp");
+      expect(rb).toBe(ra);
+    } finally {
+      await setImageCardVariantStoreDir(null);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("falls back to full bytes when generation fails or does not shrink", async () => {
     setImageCardVariantGenerator(() => {
       throw new Error("corrupt");
@@ -173,6 +198,38 @@ describe("resolveCardVariant", () => {
       expect(await readCachedOrStoredCardVariant("blob:corrupt-target")).toBeNull();
       expect(await resolveCardVariant(full, "blob:corrupt-target")).toEqual(variant);
       expect(gen).toHaveBeenCalledTimes(1);
+    } finally {
+      await setImageCardVariantStoreDir(null);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("discards a stored variant that is not smaller than the source and regenerates", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-card-variants-stale-"));
+    try {
+      const variant = { mime: "image/webp", data: Buffer.alloc(120 * 1024, 6) };
+      const gen = vi.fn<() => typeof variant>(() => variant);
+      setImageCardVariantGenerator(gen);
+      await setImageCardVariantStoreDir(dir);
+
+      // Persist a 120 KiB variant generated from a 200 KiB source.
+      await resolveCardVariant(big(61), "blob:stale-61");
+      await setImageCardVariantStoreDir(null);
+      expect(readdirSync(dir).filter((f) => f.endsWith(".bin"))).toHaveLength(1);
+
+      // Cold restart against the same dir, with in-memory state cleared.
+      setImageCardVariantGenerator(gen);
+      await setImageCardVariantStoreDir(dir);
+      gen.mockClear();
+
+      // A 110 KiB source under the same key makes the stored 120 KiB
+      // variant stale: it must be dropped, not served, and regeneration
+      // yields the same oversized variant so the full bytes are returned.
+      const small = { mime: "image/png", data: Buffer.alloc(110 * 1024, 7) };
+      expect(await resolveCardVariant(small, "blob:stale-61")).toBe(small);
+      expect(gen).toHaveBeenCalledTimes(1);
+      expect(readdirSync(dir).filter((f) => f.endsWith(".bin"))).toHaveLength(0);
+      expect(await readCachedOrStoredCardVariant("blob:stale-61")).toBeNull();
     } finally {
       await setImageCardVariantStoreDir(null);
       rmSync(dir, { recursive: true, force: true });

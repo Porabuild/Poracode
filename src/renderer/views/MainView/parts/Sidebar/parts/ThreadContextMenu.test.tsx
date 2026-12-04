@@ -292,6 +292,7 @@ describe("ThreadContextMenu project actions", () => {
       ],
     } as never);
     const homeThread = thread({ projectId: HOME_PROJECT_ID, workspaceId: "w1" });
+    const { workspaceId: _workspaceId, ...originalThread } = homeThread;
     useAppStore.setState({ threads: [homeThread] });
 
     await renderMenu(homeThread, homeProject);
@@ -303,8 +304,18 @@ describe("ThreadContextMenu project actions", () => {
     fireEvent.contextMenu(screen.getByRole("button", { name: "row" }));
     await screen.findByRole("menu");
     fireEvent.pointerEnter(screen.getByRole("menuitem", { name: "Move to Workspace" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "All workspaces" }));
-    expect(useAppStore.getState().threads[0]?.workspaceId).toBeUndefined();
+    const unfileItem = await screen.findByRole("menuitem", { name: "All workspaces" });
+    const unfiledAt = "2026-08-02T00:00:00.000Z";
+    vi.useFakeTimers({ now: Date.parse(unfiledAt), toFake: ["Date"] });
+    try {
+      fireEvent.click(unfileItem);
+    } finally {
+      vi.useRealTimers();
+    }
+    const retainedThread = useAppStore
+      .getState()
+      .threads.find(({ id }) => id === originalThread.id);
+    expect(retainedThread).toStrictEqual({ ...originalThread, updatedAt: unfiledAt });
   });
 
   it("offers Move to Workspace only for Home threads with several workspaces", async () => {

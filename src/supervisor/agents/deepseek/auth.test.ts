@@ -24,44 +24,64 @@ vi.mock("../base", async (importOriginal) => ({
 
 afterEach(() => {
   vi.restoreAllMocks();
+  // Factory mock implementations persist after restoring namespace spies, so reset them.
+  vi.mocked(fs.readFile).mockReset();
+  vi.mocked(os.homedir).mockReset();
+  vi.mocked(batchWslCommandsAsync).mockReset();
   vi.unstubAllEnvs();
 });
 
 describe("DeepSeek credential presence", () => {
-  it.each([
-    undefined,
-    "",
-    "{}",
-    "version: 1\nrefs: {}",
-    "version: 1\nrefs: malformed",
-    "version: 1\nrefs:\n  DEEPSEEK_API_KEY: ''",
-    "version: 1\nrefs:\n  DEEPSEEK_API_KEY: 123",
-    "DEEPSEEK_API_KEY: legacy-key",
-    "version: 2\nrefs:\n  DEEPSEEK_API_KEY: future-key",
-    "version: 1\nrefs: [broken",
-    "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload:\n      token: device-id",
-  ])("does not infer sign-in from an empty, invalid, or unrelated artifact (%s)", (raw) => {
-    expect(deepSeekHasStoredCredentials(raw)).toBe(false);
+  describe("deepSeekHasStoredCredentials", () => {
+    it.each([
+      undefined,
+      "",
+      "{}",
+      "version: 1\nrefs: {}",
+      "version: 1\nrefs: malformed",
+      "version: 1\nrefs:\n  DEEPSEEK_API_KEY: ''",
+      "version: 1\nrefs:\n  DEEPSEEK_API_KEY: 123",
+      "DEEPSEEK_API_KEY: legacy-key",
+      "version: 2\nrefs:\n  DEEPSEEK_API_KEY: future-key",
+      "version: 1\nrefs: [broken",
+      "version: 1\nrecords:\n  deepseek-account-platform/device:\n    kind: grant\n    payload:\n      token: device-id",
+    ])("does not infer sign-in from an empty, invalid, or unrelated artifact (%s)", (raw) => {
+      expect(deepSeekHasStoredCredentials(raw)).toBe(false);
+    });
+
+    it("a stored API key", () => {
+      expect(
+        deepSeekHasStoredCredentials("version: 1\nrefs:\n  DEEPSEEK_API_KEY: fixture-key"),
+      ).toBe(true);
+    });
+
+    it("a stored custom model key", () => {
+      expect(
+        deepSeekHasStoredCredentials("version: 1\nrefs:\n  CUSTOM_MODEL_KEY: fixture-key"),
+      ).toBe(true);
+    });
+
+    it("a saved default Harness account grant", () => {
+      expect(
+        deepSeekHasStoredCredentials(
+          "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      issuer: https://platform.deepseek.com\n      token: fixture-grant",
+        ),
+      ).toBe(true);
+    });
   });
 
-  it("recognizes a stored API key and a saved Harness account grant", () => {
-    expect(deepSeekHasStoredCredentials("version: 1\nrefs:\n  DEEPSEEK_API_KEY: fixture-key")).toBe(
-      true,
-    );
-    expect(deepSeekHasStoredCredentials("version: 1\nrefs:\n  CUSTOM_MODEL_KEY: fixture-key")).toBe(
-      true,
-    );
-    expect(
-      deepSeekHasStoredCredentials(
-        "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      issuer: https://platform.deepseek.com\n      token: fixture-grant",
-      ),
-    ).toBe(true);
-  });
+  describe("deepSeekEnvFileHasKey", () => {
+    it("a commented key", () => {
+      expect(deepSeekEnvFileHasKey("# DEEPSEEK_API_KEY=fixture-key")).toBe(false);
+    });
 
-  it("reads dotenv syntax without treating a comment or empty value as a key", () => {
-    expect(deepSeekEnvFileHasKey("# DEEPSEEK_API_KEY=fixture-key")).toBe(false);
-    expect(deepSeekEnvFileHasKey('DEEPSEEK_API_KEY=""')).toBe(false);
-    expect(deepSeekEnvFileHasKey('export DEEPSEEK_API_KEY="fixture-key"')).toBe(true);
+    it("an empty quoted key", () => {
+      expect(deepSeekEnvFileHasKey('DEEPSEEK_API_KEY=""')).toBe(false);
+    });
+
+    it("an exported key", () => {
+      expect(deepSeekEnvFileHasKey('export DEEPSEEK_API_KEY="fixture-key"')).toBe(true);
+    });
   });
 
   it("honors the native Harness home and leaves unverified custom routes unknown", async () => {

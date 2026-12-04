@@ -16,7 +16,7 @@ describe("advisory command headings", () => {
         "completed",
         { command: "cat file.ts" },
       ]),
-    ).toMatchObject({ status: "unavailable", reason: "changed" });
+    ).toEqual({ status: "unavailable", itemId: "item", reason: "changed" });
     expect(
       Reflect.apply(presentRuntimeMcpTool, null, [
         "item",
@@ -24,7 +24,7 @@ describe("advisory command headings", () => {
         "completed",
         { name: "search", serverId: "docs", status: "success" },
       ]),
-    ).toMatchObject({ status: "unavailable", reason: "changed" });
+    ).toEqual({ status: "unavailable", itemId: "item", reason: "changed" });
   });
   it.each([
     { command: "sed -n '5,12p' src/App.tsx", cwd: "/project" },
@@ -47,6 +47,7 @@ describe("advisory command headings", () => {
     );
     expect(result.status).toBe("ready");
     if (result.status !== "ready") throw new Error("Expected heading");
+    expect(result.inputDigest).toBe(inputDigest);
     expect(result.header.command).toEqual(deriveCommandPayloadIntent(payload));
     expect(
       runtimeItemPresentationResponseSchema.safeParse({ version: 1, items: [result] }).success,
@@ -68,12 +69,25 @@ describe("advisory command headings", () => {
         digest,
       ),
     ).toEqual({ status: "unavailable", itemId: "x", reason: "changed" });
-    expect(
-      presentRuntimeCommand("x", "command_execution", "running", payload, digest),
-    ).toMatchObject({ reason: "changed" });
-    expect(presentRuntimeCommand("x", "tool_call", "completed", payload, digest)).toMatchObject({
+    expect(presentRuntimeCommand("x", "command_execution", "running", payload, digest)).toEqual({
+      status: "unavailable",
+      itemId: "x",
+      reason: "changed",
+    });
+    expect(presentRuntimeCommand("x", "tool_call", "completed", payload, digest)).toEqual({
+      status: "unavailable",
+      itemId: "x",
       reason: "unsupported",
     });
+    expect(
+      presentRuntimeCommand(
+        "x",
+        "command_execution",
+        "completed",
+        { command: "echo ok", durationMs: 0 },
+        runtimePresentationDigest("command_execution", "completed", { command: "echo ok" }),
+      ),
+    ).toEqual({ status: "unavailable", itemId: "x", reason: "changed" });
   });
 
   it("refuses excessive interpretation inputs and retains failure/duration meaning", () => {
@@ -85,13 +99,23 @@ describe("advisory command headings", () => {
         { command: "x".repeat(4 * 1024 * 1024) },
         "0".repeat(64),
       ),
-    ).toMatchObject({ reason: "too_large" });
+    ).toEqual({ status: "unavailable", itemId: "x", reason: "too_large" });
     const payload = { command: "node test.js", status: "error", durationMs: 0 };
     const digest = runtimePresentationDigest("command_execution", "completed", payload);
     expect(
       presentRuntimeCommand("x", "command_execution", "completed", payload, digest),
     ).toMatchObject({ header: { failed: true, durationMs: 0 } });
     expect(payload).toEqual({ command: "node test.js", status: "error", durationMs: 0 });
+    const failed = { command: "npm run build", exitCode: 2 };
+    const failedDigest = runtimePresentationDigest("command_execution", "completed", failed);
+    expect(
+      presentRuntimeCommand("x", "command_execution", "completed", failed, failedDigest),
+    ).toEqual({
+      status: "ready",
+      itemId: "x",
+      inputDigest: failedDigest,
+      header: { command: deriveCommandPayloadIntent(failed), failed: true },
+    });
   });
 });
 
@@ -122,8 +146,10 @@ describe("opt-in MCP tool headings", () => {
       ).toBe(false);
       expect(
         presentRuntimeMcpTool("mcp", type, "completed", { ...payload, name: "changed" }, digest),
-      ).toMatchObject({ reason: "changed" });
-      expect(presentRuntimeCommand("mcp", type, "completed", payload, digest)).toMatchObject({
+      ).toEqual({ status: "unavailable", itemId: "mcp", reason: "changed" });
+      expect(presentRuntimeCommand("mcp", type, "completed", payload, digest)).toEqual({
+        status: "unavailable",
+        itemId: "mcp",
         reason: "unsupported",
       });
     },
@@ -146,6 +172,69 @@ describe("opt-in MCP tool headings", () => {
         ordinary,
         runtimePresentationDigest("tool_call", "completed", ordinary, 2),
       ),
-    ).toMatchObject({ reason: "unsupported" });
+    ).toEqual({ status: "unavailable", itemId: "other", reason: "unsupported" });
+  });
+});
+
+describe("persisted-read integrity bounds", () => {
+  it("fences every payload field the heading displays", () => {
+    const command = { command: "npm test", cwd: "/project", status: "success", durationMs: 3 };
+    const commandDigest = runtimePresentationDigest("command_execution", "completed", command);
+    for (const drift of [
+      { cwd: "/other" },
+      { status: "error" },
+      { durationMs: 4 },
+      { actions: [{ kind: "read", path: "src/App.tsx", name: "App.tsx" }] },
+    ]) {
+      expect(
+        presentRuntimeCommand(
+          "x",
+          "command_execution",
+          "completed",
+          { ...command, ...drift },
+          commandDigest,
+        ),
+      ).toEqual({ status: "unavailable", itemId: "x", reason: "changed" });
+    }
+    const nested = { args: { command: "ls src", cwd: "/project" } };
+    const nestedDigest = runtimePresentationDigest("command_execution", "completed", nested);
+    for (const drift of [
+      { args: { command: "ls src", cwd: "/other" } },
+      { args: { command: "ls lib", cwd: "/project" } },
+    ]) {
+      expect(
+        presentRuntimeCommand("x", "command_execution", "completed", drift, nestedDigest),
+      ).toEqual({ status: "unavailable", itemId: "x", reason: "changed" });
+    }
+    const tool = { name: "search", serverId: "docs", status: "success" };
+    const toolDigest = runtimePresentationDigest("mcp_tool_call", "completed", tool, 2);
+    for (const drift of [{ serverId: "other" }, { status: "error" }]) {
+      expect(
+        presentRuntimeMcpTool("x", "mcp_tool_call", "completed", { ...tool, ...drift }, toolDigest),
+      ).toEqual({ status: "unavailable", itemId: "x", reason: "changed" });
+    }
+  });
+
+  it("answers too_large when a derived heading exceeds the response contract", () => {
+    const wideCommand = { command: `sed -n '1p' /${"a".repeat(5000)}` };
+    expect(
+      presentRuntimeCommand(
+        "x",
+        "command_execution",
+        "completed",
+        wideCommand,
+        runtimePresentationDigest("command_execution", "completed", wideCommand),
+      ),
+    ).toEqual({ status: "unavailable", itemId: "x", reason: "too_large" });
+    const wideTool = { name: `mcp__${"s".repeat(5000)}__t`, status: "success" };
+    expect(
+      presentRuntimeMcpTool(
+        "x",
+        "mcp_tool_call",
+        "completed",
+        wideTool,
+        runtimePresentationDigest("mcp_tool_call", "completed", wideTool, 2),
+      ),
+    ).toEqual({ status: "unavailable", itemId: "x", reason: "too_large" });
   });
 });

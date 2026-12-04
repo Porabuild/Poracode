@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "./runtimeItems.testFixtures";
 import { initDatabase, closeDatabase, getSqlite } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
   dbReplaceThreadRuntimeItems,
@@ -43,10 +47,17 @@ const payload = {
 
 describe.skipIf(!sqliteAvailable)("proved selected-row payload projections", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-payload-projection-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",

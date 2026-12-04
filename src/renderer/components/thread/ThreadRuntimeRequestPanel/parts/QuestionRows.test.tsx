@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import type { UserInputOption } from "@/shared/contracts";
 import { QuestionRows } from "./QuestionRows";
 
@@ -17,14 +17,14 @@ function renderChoices(
   const onSubmit = vi.fn<(ids: readonly string[]) => void>();
   return {
     ...render(
-      <AppProvider>
+      <I18nTestWrapper>
         <QuestionRows
           options={rowOptions}
           multiSelect={multiSelect}
           isDisabled={isDisabled}
           onSubmit={onSubmit}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     ),
     onSubmit,
   };

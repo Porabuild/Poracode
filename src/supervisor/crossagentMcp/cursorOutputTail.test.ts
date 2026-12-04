@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { cursorOutputTail } from "./cursorOutputTail";
 import { readRunResult } from "./runResult";
@@ -72,18 +73,21 @@ describe("bounded corrected cursor tail", () => {
         }
       }
     }
+    let permutationIndex = 0;
     for (const ordering of permutations(edits)) {
       const value = record(raw, ordering);
       for (let offset = -2; offset <= raw.length + 2; offset++) {
         if (offset === 0) continue; // Beginning reads use the display projection.
         const complete = readReleasedRunResult(value, { afterOutputChars: offset }).output;
         for (const cap of [1, 2, 3, 4, 8, 32]) {
-          expect(cursorOutputTail(raw, ordering, offset, cap)).toEqual({
-            tail: complete.slice(-cap),
-            totalChars: complete.length,
-          });
+          assert.deepStrictEqual(
+            cursorOutputTail(raw, ordering, offset, cap),
+            { tail: complete.slice(-cap), totalChars: complete.length },
+            `permutation ${permutationIndex}, offset ${offset}, cap ${cap}`,
+          );
         }
       }
+      permutationIndex++;
     }
   });
 

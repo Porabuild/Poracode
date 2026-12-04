@@ -21,39 +21,42 @@ describe("parseSkillMarketplace", () => {
     ]);
   });
 
-  it("reads installable Skills Directory entries", () => {
-    expect(
-      parseSkillsDirectoryMarketplace({
+  describe("parseSkillsDirectoryMarketplace", () => {
+    // reads installable Skills Directory entries.
+    it("a directory with installable skill entries", () => {
+      expect(
+        parseSkillsDirectoryMarketplace({
+          skills: [
+            {
+              slug: "example-secure-review",
+              name: "Secure review",
+              description: "Review code securely",
+              repository: "example/skills",
+              stars: 120,
+              votes: 14,
+              verified: true,
+            },
+          ],
+          pagination: { total: 12 },
+        }),
+      ).toEqual({
         skills: [
           {
-            slug: "example-secure-review",
+            id: "example-secure-review",
+            marketplace: "skills-directory",
             name: "Secure review",
             description: "Review code securely",
-            repository: "example/skills",
+            source: "example/skills",
+            sourceUrl: "https://github.com/example/skills",
+            skillId: "secure-review",
             stars: 120,
             votes: 14,
-            verified: true,
+            official: true,
+            rank: 1,
           },
         ],
-        pagination: { total: 12 },
-      }),
-    ).toEqual({
-      skills: [
-        {
-          id: "example-secure-review",
-          marketplace: "skills-directory",
-          name: "Secure review",
-          description: "Review code securely",
-          source: "example/skills",
-          sourceUrl: "https://github.com/example/skills",
-          skillId: "secure-review",
-          stars: 120,
-          votes: 14,
-          official: true,
-          rank: 1,
-        },
-      ],
-      total: 12,
+        total: 12,
+      });
     });
   });
 });

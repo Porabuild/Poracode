@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Experiment } from "@/shared/contracts";
 import { useExperimentStore } from "./experimentStore";

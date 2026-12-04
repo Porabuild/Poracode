@@ -9,6 +9,7 @@ import {
   MINIMAX_PRESET_ROWS,
   modelEffortsFromRows,
   modelsFromConfig,
+  PROFILE_PRESETS,
   profileUsesExternalProvider,
   QWEN_TOKEN_PLAN_PRESET_ROWS,
   rowsFromEnvironment,
@@ -241,6 +242,43 @@ describe("ClaudeProfileSettingsModel", () => {
       expect(byKey.get("ANTHROPIC_DEFAULT_OPUS_MODEL")?.value).toBe("glm-5.3[1m]");
       expect(byKey.get("ANTHROPIC_AUTH_TOKEN")?.value).toBe("lc-safe:v1:sealed");
       expect(byKey.get("MY_CUSTOM")?.value).toBe("keep");
+    });
+
+    it("keeps a typed-but-unsealed secret when the preset is applied", () => {
+      const rows = rowsFromEnvironment(
+        { ANTHROPIC_AUTH_TOKEN: { value: "sk-typed-not-yet-sealed", sensitive: true } },
+        nextRowId,
+      );
+
+      const result = environmentFromRows(applyPresetEnvRows(ZAI_PRESET_ROWS, rows, nextRowId));
+
+      expect(result.ANTHROPIC_AUTH_TOKEN).toEqual({
+        value: "sk-typed-not-yet-sealed",
+        sensitive: true,
+      });
+    });
+
+    it("wires the Kimi Code preset's credential migration through PROFILE_PRESETS", () => {
+      const kimi = PROFILE_PRESETS.find((preset) => preset.id === "kimi-code");
+      if (!kimi) throw new Error("kimi-code preset missing");
+      const rows = rowsFromEnvironment(
+        { ANTHROPIC_AUTH_TOKEN: { value: "lc-safe:v1:sealed", sensitive: true } },
+        nextRowId,
+      );
+
+      const result = environmentFromRows(
+        applyPresetEnvRows(
+          kimi.envRows,
+          rows,
+          nextRowId,
+          kimi.removeEnvKeys,
+          kimi.credentialAliases,
+        ),
+      );
+
+      expect(result).not.toHaveProperty("ANTHROPIC_AUTH_TOKEN");
+      expect(result.ANTHROPIC_API_KEY).toEqual({ value: "lc-safe:v1:sealed", sensitive: true });
+      expect(result.ANTHROPIC_MODEL).toEqual({ value: "kimi-for-coding" });
     });
   });
 });

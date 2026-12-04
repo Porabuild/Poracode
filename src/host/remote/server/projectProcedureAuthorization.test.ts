@@ -53,6 +53,16 @@ describe("project procedure authorization", () => {
     expect(payload.worktreeLocation).toEqual({ kind: "posix", path: "/worktrees/one" });
   });
 
+  it("refuses an unregistered worktreeLocation for gitAbortMerge", () => {
+    const payload: { worktreeLocation: ProjectLocation } = {
+      worktreeLocation: { kind: "posix", path: "/worktrees/ghost" },
+    };
+    expect(() => authorizeProjectProcedurePayload("gitAbortMerge", payload)).toThrow(
+      expect.objectContaining({ code: "project_location_not_registered", status: 403 }),
+    );
+    expect(payload.worktreeLocation).toEqual({ kind: "posix", path: "/worktrees/ghost" });
+  });
+
   it("binds project/canonical location independently of shared-worktree thread order and equivalent path spelling", () => {
     const a = { ...testThread(), id: "a", worktreePath: "/worktrees/one" };
     const c = { ...a, id: "c", worktreePath: "/worktrees/one/./" };
@@ -106,6 +116,14 @@ describe("project procedure authorization", () => {
     const changed = owner();
     expect(changed).toBeDefined();
     expect(changed).not.toBe(original);
+  });
+
+  it("refuses an unregistered location for workflowGetRun", () => {
+    expect(() =>
+      authorizeProjectProcedurePayload("workflowGetRun", {
+        location: { kind: "posix", path: "/elsewhere" },
+      }),
+    ).toThrow(expect.objectContaining({ code: "project_location_not_registered", status: 403 }));
   });
 
   it("preserves broad management and optional global procedures", () => {

@@ -18,29 +18,27 @@ describe("joinModelRowHints", () => {
 });
 
 describe("formatShortcutModelLabel", () => {
-  it("preserves Codex short labels", () => {
-    expect(formatShortcutModelLabel("codex", "gpt-5.5", "5.5")).toBe("5.5");
-    expect(formatShortcutModelLabel("codex", "gpt-5.4-mini", "5.4 Mini")).toBe("5.4 Mini");
+  describe("preserves Codex short labels", () => {
+    it("lowercase token (5 chars), string (7 chars), string (3 chars)", () => {
+      expect(formatShortcutModelLabel("codex", "gpt-5.5", "5.5")).toBe("5.5");
+    });
+
+    it("lowercase token (5 chars), string (12 chars), string (8 chars)", () => {
+      expect(formatShortcutModelLabel("codex", "gpt-5.4-mini", "5.4 Mini")).toBe("5.4 Mini");
+    });
   });
 
   it("keeps curated Codex labels unchanged", () => {
     expect(formatShortcutModelLabel("codex", "gpt-5.5", "GPT-5.5 High")).toBe("GPT-5.5 High");
   });
 
-  it("formats Cursor ACP bracket ids for shortcut rows without Effort or Fast", () => {
-    expect(formatShortcutFallbackLabel("cursor", "composer-2.5[fast=true]")).toBe("Composer 2.5");
+  it('kind "cursor", model "composer-2.5[fast=true]", label "Composer 2.5[fast=true]"', () => {
     expect(
       formatShortcutModelLabel("cursor", "composer-2.5[fast=true]", "Composer 2.5[fast=true]"),
     ).toBe("Composer 2.5");
-    expect(
-      formatShortcutFallbackLabel("cursor", "gpt-5.5[context=272k,reasoning=medium,fast=false]"),
-    ).toBe("GPT-5.5 · 272K");
   });
 
-  it("formats Cursor profile shortcut ids with the same rules as the base provider", () => {
-    expect(formatShortcutFallbackLabel("cursor:work", "composer-2.5[fast=true]")).toBe(
-      "Composer 2.5",
-    );
+  it('kind "cursor:work", model "composer-2.5[fast=true]", label "Composer 2.5"', () => {
     expect(formatShortcutModelLabel("cursor:work", "composer-2.5[fast=true]", "Composer 2.5")).toBe(
       "Composer 2.5",
     );
@@ -69,6 +67,24 @@ describe("formatShortcutModelLabel", () => {
   it("formats Codex-family model ids for shared menu labels", () => {
     expect(formatCodexFamilyModelLabel("gpt-5.3-codex-spark")).toBe("Codex 5.3 Spark");
     expect(formatCodexFamilyModelLabel("gpt-5.1-codex-max")).toBe("Codex 5.1 Max");
+  });
+});
+
+describe("formatShortcutFallbackLabel", () => {
+  it('kind "cursor", model "composer-2.5[fast=true]"', () => {
+    expect(formatShortcutFallbackLabel("cursor", "composer-2.5[fast=true]")).toBe("Composer 2.5");
+  });
+
+  it('kind "cursor", model "gpt-5.5[context=272k,reasoning=medium,fast=false]"', () => {
+    expect(
+      formatShortcutFallbackLabel("cursor", "gpt-5.5[context=272k,reasoning=medium,fast=false]"),
+    ).toBe("GPT-5.5 · 272K");
+  });
+
+  it('kind "cursor:work", model "composer-2.5[fast=true]"', () => {
+    expect(formatShortcutFallbackLabel("cursor:work", "composer-2.5[fast=true]")).toBe(
+      "Composer 2.5",
+    );
   });
 });
 

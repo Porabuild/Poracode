@@ -1,12 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import * as fs from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { initDatabase, closeDatabase, getSqlite } from "@/host/db/connection";
 import { dbGetThread, dbUpsertThread, dbUpsertProject } from "@/host/db";
 import { dbReadThreadRuntimeItems } from "@/host/db/runtimeItems";
+import { nativeBindingEnv } from "@/host/db/runtimeItems.testFixtures";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import {
   armRuntimeThreadForLaunch,
   beginRuntimeFence,
@@ -48,23 +61,49 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const close: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  for (const cleanup of close.splice(0).reverse()) await cleanup();
-  vi.restoreAllMocks();
-  const actual = await vi.importActual<typeof fs>("node:fs/promises");
-  vi.mocked(fs.open).mockReset().mockImplementation(actual.open);
+  const failures: unknown[] = [];
+  for (const cleanup of close.splice(0).reverse()) {
+    try {
+      await cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  try {
+    vi.restoreAllMocks();
+    const actual = await vi.importActual<typeof fs>("node:fs/promises");
+    vi.mocked(fs.open).mockReset().mockImplementation(actual.open);
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "hostRuns test cleanup failed.");
+});
+
+let template: ClosedDatabaseTemplate;
+beforeAll(() => {
+  template = createClosedDatabaseTemplate(nativeBindingEnv);
+  return () => template.cleanup();
 });
 
 async function fixture(resume = false, withFiles = false) {
   mkdirSync(resolve("tmp/cli-run-workflow-20261021"), { recursive: true });
   const root = mkdtempSync(resolve("tmp/cli-run-workflow-20261021/test-"));
   const owner = HostOwnerController.acquire(join(root, "profile"), "headless");
-  const owned = await owner.initialize({ mode: "headless" });
-  initDatabase(owned.paths.dbPath);
   close.push(async () => {
-    closeDatabase();
-    await owner.close();
-    await fs.rm(root, { recursive: true, force: true });
+    try {
+      closeDatabase();
+    } finally {
+      try {
+        await owner.close();
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
   });
+  const owned = await owner.initialize({ mode: "headless" });
+  if (!existsSync(owned.paths.dbPath)) template.copyInto(dirname(owned.paths.dbPath));
+  initDatabase(owned.paths.dbPath);
   dbUpsertProject(
     {
       id: "project",
@@ -369,9 +408,16 @@ it.each([false, true])(
 it("keeps unpublished attachment copies owned across a reclaim scan", async () => {
   const f = await fixture(false, true);
   const save = f.save.getMockImplementation()!;
+  let scannedCopy: { path: string; contents: string; rowBeforeScan: Thread | null } | undefined;
+  let firstPublication: { copy: typeof scannedCopy } | undefined;
+  f.changed.mockImplementation(() => {
+    if (!firstPublication && dbGetThread(f.prepared.threadId)) {
+      firstPublication = { copy: scannedCopy };
+    }
+  });
   f.save.mockImplementation(async (input) => {
     const path = await save(input);
-    expect(dbGetThread(input.threadId)).toBeNull();
+    const rowBeforeScan = dbGetThread(input.threadId);
     const scanned = Promise.withResolvers<void>();
     const reclaim = new AttachmentReclaimService({
       attachmentsDir: dirname(dirname(path)),
@@ -387,14 +433,25 @@ it("keeps unpublished attachment copies owned across a reclaim scan", async () =
     } finally {
       await reclaim.dispose();
     }
-    expect(readFileSync(path, "utf8")).toBe("File contents 世界");
+    scannedCopy = { path, contents: readFileSync(path, "utf8"), rowBeforeScan };
     return path;
   });
   const starting = f.runs.execute({ action: "run-start", runId: f.prepared.runId }, f.context);
   await f.launched.promise;
-  expect(dbGetThread(f.prepared.threadId)).not.toBeNull();
+  const publishedRow = dbGetThread(f.prepared.threadId);
   f.completed();
   await starting;
+  expect(publishedRow).not.toBeNull();
+  expect(f.save).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ threadId: f.prepared.threadId }),
+  );
+  expect(firstPublication).toEqual({
+    copy: {
+      path: await f.save.mock.results[0]!.value,
+      contents: "File contents 世界",
+      rowBeforeScan: null,
+    },
+  });
 });
 
 it.each(["changed", "copy-error"] as const)(

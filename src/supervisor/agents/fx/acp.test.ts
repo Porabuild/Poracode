@@ -28,18 +28,26 @@ function readUpdate(value: SessionNotification): Record<string, unknown> {
 }
 
 describe("resolveFxAcpMode", () => {
-  it("uses the approval-policy mode when available", () => {
-    expect(
-      resolveFxAcpMode({ model: "m", approvalPolicy: "bypassPermissions" }, [
-        "auto",
-        "ask",
-        "full-access",
-      ]),
-    ).toBe("full-access");
-    expect(
-      resolveFxAcpMode({ model: "m", approvalPolicy: "ask" }, ["auto", "ask", "full-access"]),
-    ).toBe("ask");
-    expect(resolveFxAcpMode({ model: "m" }, ["auto", "ask", "full-access"])).toBe("auto");
+  describe("uses the approval-policy mode when available", () => {
+    it("bypassPermissions policy selects full-access", () => {
+      expect(
+        resolveFxAcpMode({ model: "m", approvalPolicy: "bypassPermissions" }, [
+          "auto",
+          "ask",
+          "full-access",
+        ]),
+      ).toBe("full-access");
+    });
+
+    it("ask policy selects ask", () => {
+      expect(
+        resolveFxAcpMode({ model: "m", approvalPolicy: "ask" }, ["auto", "ask", "full-access"]),
+      ).toBe("ask");
+    });
+
+    it("no approval policy falls back to auto", () => {
+      expect(resolveFxAcpMode({ model: "m" }, ["auto", "ask", "full-access"])).toBe("auto");
+    });
   });
 
   it("falls back to fx 0.0.13's code id for full access", () => {

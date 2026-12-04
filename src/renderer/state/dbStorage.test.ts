@@ -630,6 +630,7 @@ describe("dbStorage persistence error reporting", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("reports a rejected preference write instead of silently dropping it", async () => {

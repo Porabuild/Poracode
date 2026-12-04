@@ -194,39 +194,56 @@ describe("structured auth error reason", () => {
     expect(isRuntimeAuthError(dock)).toBe(false);
   });
 
-  it("ignores reasons it does not know and warnings", () => {
-    expect(
-      isRuntimeAuthError({ sourceItemId: "future", message: "Request failed", reason: "quota" }),
-    ).toBe(false);
-    expect(
-      isRuntimeAuthError({
-        sourceItemId: "notice",
-        message: "Request failed",
-        severity: "warning",
-        reason: "auth_required",
-      }),
-    ).toBe(false);
+  describe("isRuntimeAuthError", () => {
+    describe("ignores reasons it does not know and warnings", () => {
+      it('sourceItemId "future", reason "quota"', () => {
+        expect(
+          isRuntimeAuthError({
+            sourceItemId: "future",
+            message: "Request failed",
+            reason: "quota",
+          }),
+        ).toBe(false);
+      });
+
+      it('sourceItemId "notice", severity "warning", reason "auth_required"', () => {
+        expect(
+          isRuntimeAuthError({
+            sourceItemId: "notice",
+            message: "Request failed",
+            severity: "warning",
+            reason: "auth_required",
+          }),
+        ).toBe(false);
+      });
+    });
   });
 });
 
 describe("isAuthErrorMessage", () => {
   it.each([
-    "Failed to authenticate. API Error: 401 Invalid authentication credentials",
-    "Not logged in · Please run /login",
-    "Session expired. Please run /login to sign in again.",
-    "authentication_failed",
-    "API Error: 401",
-    "oauth_org_not_allowed",
-  ])("recognizes %q as an auth error", (msg) => {
+    {
+      name: "invalid credentials with a 401 error",
+      msg: "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+    },
+    { name: "a login prompt", msg: "Not logged in · Please run /login" },
+    {
+      name: "an expired session login prompt",
+      msg: "Session expired. Please run /login to sign in again.",
+    },
+    { name: "the authentication_failed code", msg: "authentication_failed" },
+    { name: "a standalone API 401 error", msg: "API Error: 401" },
+    { name: "the oauth_org_not_allowed code", msg: "oauth_org_not_allowed" },
+  ])("recognizes $name as an auth error", ({ msg }) => {
     expect(isAuthErrorMessage(msg)).toBe(true);
   });
 
   it.each([
-    "Network error: request failed",
-    "Rate limit exceeded",
-    "Internal server error",
-    "Claude turn failed.",
-  ])("does not flag %q as an auth error", (msg) => {
+    { name: "a network request error", msg: "Network error: request failed" },
+    { name: "a rate limit error", msg: "Rate limit exceeded" },
+    { name: "an internal server error", msg: "Internal server error" },
+    { name: "a failed Claude turn", msg: "Claude turn failed." },
+  ])("does not flag $name as an auth error", ({ msg }) => {
     expect(isAuthErrorMessage(msg)).toBe(false);
   });
 });

@@ -31,23 +31,29 @@ describe("model provider contracts", () => {
   it.each(["file:///etc/passwd", "https://secret:token@example.com/v1", "javascript:alert(1)"])(
     "rejects unsafe endpoint %s",
     (baseURL) => {
-      expect(
-        manageModelProvidersPayloadSchema.safeParse({
-          ...save,
-          provider: { ...save.provider, baseURL },
-        }).success,
-      ).toBe(false);
+      const result = manageModelProvidersPayloadSchema.safeParse({
+        ...save,
+        provider: { ...save.provider, baseURL },
+      });
+      expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual(
+        [{ code: "custom", path: ["provider", "baseURL"] }],
+      );
     },
   );
-  it.each(["route\u0000child", "__proto__", "constructor", "route\nchild"])(
-    "rejects unsafe route %s",
-    (id) => {
-      expect(
-        manageModelProvidersPayloadSchema.safeParse({ ...save, provider: { ...save.provider, id } })
-          .success,
-      ).toBe(false);
-    },
-  );
+  it.each([
+    ["route\u0000child", "invalid_format"],
+    ["__proto__", "custom"],
+    ["constructor", "custom"],
+    ["route\nchild", "invalid_format"],
+  ] as const)("rejects unsafe route %s", (id, issueCode) => {
+    const result = manageModelProvidersPayloadSchema.safeParse({
+      ...save,
+      provider: { ...save.provider, id },
+    });
+    expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual([
+      { code: issueCode, path: ["provider", "id"] },
+    ]);
+  });
   it("keeps credentials write-only in results", () => {
     const result = manageModelProvidersResultSchema.parse({
       ok: true,

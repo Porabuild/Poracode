@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   advanceInventoryWalk,
@@ -77,8 +79,15 @@ describe("boundedCatalogAlgorithm", () => {
     expect(candidates).toEqual(["gone"]);
   });
 
-  it("chunks ids into membership batches", () => {
-    expect(chunkCatalogIds([], 200)).toEqual([]);
-    expect(chunkCatalogIds(["a", "b", "c"], 2)).toEqual([["a", "b"], ["c"]]);
+  describe("chunkCatalogIds", () => {
+    describe("chunks ids into membership batches", () => {
+      it("[] / 200", () => {
+        expect(chunkCatalogIds([], 200)).toEqual([]);
+      });
+
+      it('["a", "b", "c"] / 2', () => {
+        expect(chunkCatalogIds(["a", "b", "c"], 2)).toEqual([["a", "b"], ["c"]]);
+      });
+    });
   });
 });

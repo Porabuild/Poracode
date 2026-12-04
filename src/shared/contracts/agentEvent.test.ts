@@ -8,23 +8,35 @@ import {
 
 describe("agentEvent contract", () => {
   describe("intentToState", () => {
-    it("maps state-changing intents to (status, attention) pairs", () => {
+    it("intentToState maps session.turn_started to working", () => {
       expect(intentToState("session.turn_started")).toEqual({
         status: "working",
         attention: "working",
       });
+    });
+
+    it("intentToState maps session.needs_approval to needs_approval", () => {
       expect(intentToState("session.needs_approval")).toEqual({
         status: "needs_approval",
         attention: "needs_approval",
       });
+    });
+
+    it("intentToState maps session.needs_reply to needs_reply", () => {
       expect(intentToState("session.needs_reply")).toEqual({
         status: "needs_reply",
         attention: "needs_reply",
       });
+    });
+
+    it("intentToState maps session.turn_finished to idle and none", () => {
       expect(intentToState("session.turn_finished")).toEqual({
         status: "idle",
         attention: "none",
       });
+    });
+
+    it("intentToState maps session.turn_errored to error", () => {
       expect(intentToState("session.turn_errored")).toEqual({
         status: "error",
         attention: "error",

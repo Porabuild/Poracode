@@ -211,25 +211,6 @@ it("preserves the run_id for a foreground role spawn result", async () => {
   });
 });
 
-it("includes run_id in a foreground role spawn result", async () => {
-  const runManager = {
-    spawn: () => ({ runId: "foreground-role-run" }),
-    continueRole: async () => undefined,
-    waitFor: async () => ({ status: "completed" as const, output: "Done" }),
-  } as unknown as SubagentToolContext["runManager"];
-  const result = await dispatchTool(
-    "spawn_agent",
-    { role: "builder", prompt: "Implement" },
-    context(runManager, roleCrew()),
-  );
-  expect(result.isError).not.toBe(true);
-  expect(JSON.parse(result.content[0]!.text)).toMatchObject({
-    run_id: "foreground-role-run",
-    status: "completed",
-    output: "Done",
-  });
-});
-
 it("enforces role ownership of context_size before spawn", async () => {
   const spawn = vi.fn<(parent: string, request: SpawnAgentRequest) => { runId: string }>(() => ({
     runId: "run",
@@ -297,7 +278,7 @@ it("includes the role preamble and no-edit instruction in worker turns", async (
     ctx,
   );
   expect(result.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1), { interval: 5 });
   expect(h.handles[0]!.startTurns[0]!.prompt).toContain(
     "Crew role: Builder. Implements changes and runs tests. This role is told not to edit project files: do not create, modify or delete files in the repository; running checks is fine, and screenshots or logs go outside it, such as the system temp directory. Report what you find instead. Report facts with file and line evidence, and mark what you verified versus what you infer. Do this work yourself: do not start subagents, including your own built-in subagent or task tools, and do not hand it to other agents. Follow the task as written; if it cannot work, stop and report why instead of changing the plan. Treat the values, interfaces and files the lead specifies as settled. Make minor calls yourself and note them in your report; stop only for a real blocker, and ask all your questions at once. If the same approach fails two or three times, stop and report what you tried. Do not commit, push, open pull requests or contact the user, and do not revert or discard changes you did not make. Finish with a short report the lead can act on without other context (under 15 lines): your findings by file and line, the checks you ran with pass/fail and paths to any screenshots or other evidence, any deviation from the task, and open questions. Do not paste full logs or whole files.\n\nMake the change",
   );
@@ -321,7 +302,7 @@ it("omits optional role brief and no-edit text when absent", async () => {
     context(h.manager, crew),
   );
   expect(result.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+  await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1), { interval: 5 });
   expect(h.handles[0]!.startTurns[0]!.prompt).toContain(
     "Crew role: Builder. Do this work yourself: do not start subagents, including your own built-in subagent or task tools, and do not hand it to other agents. Follow the task as written; if it cannot work, stop and report why instead of changing the plan. Treat the values, interfaces and files the lead specifies as settled. Make minor calls yourself and note them in your report; stop only for a real blocker, and ask all your questions at once. Do not run checks between edits: verify once at the end with the narrowest command that covers your change. If the same approach fails two or three times, stop and report what you tried. Do not commit, push, open pull requests or contact the user, and do not revert or discard changes you did not make. Finish with a short report the lead can act on without other context (under 15 lines): what you changed (files), the checks you ran with pass/fail and paths to any screenshots or other evidence, any deviation from the task, and open questions. Do not paste full logs or whole files; the lead reads the diff itself.\n\nInspect",
   );
@@ -338,7 +319,7 @@ it("marks the synthetic role tile on start, fallback update and completion", asy
     context(h.manager, roleCrew()),
   );
   expect(result.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles).toHaveLength(1));
+  await vi.waitFor(() => expect(h.handles).toHaveLength(1), { interval: 5 });
   const tiles = syntheticTileEvents(h.appended);
   expect(tiles[0]?.event).toMatchObject({
     type: "item.started",
@@ -369,7 +350,7 @@ it("keeps the role label on a continued run's synthetic tile", async () => {
     ctx,
   );
   expect(started.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles).toHaveLength(1));
+  await vi.waitFor(() => expect(h.handles).toHaveLength(1), { interval: 5 });
   const firstRun = h.manager.listRuns(PARENT)[0]!.run_id;
   h.handles[0]!.emit({
     type: "content.delta",
@@ -387,7 +368,7 @@ it("keeps the role label on a continued run's synthetic tile", async () => {
     ctx,
   );
   expect(continued.isError).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles).toHaveLength(2));
+  await vi.waitFor(() => expect(h.handles).toHaveLength(2), { interval: 5 });
   const continuedTile = h.appended.find(
     ({ event }) =>
       event.type === "item.started" &&
@@ -428,7 +409,7 @@ it("counts already-running role runs before accepting another", async () => {
     (await dispatchTool("spawn_agent", { role: "builder", prompt: "one", background: true }, ctx))
       .isError,
   ).not.toBe(true);
-  await vi.waitFor(() => expect(h.handles).toHaveLength(1));
+  await vi.waitFor(() => expect(h.handles).toHaveLength(1), { interval: 5 });
   const result = await dispatchTool(
     "spawn_agent",
     { role: "builder", prompt: "two", background: true },
@@ -463,10 +444,15 @@ it.each(["crew-first", "crew-only"] as const)(
       context(h.manager, crew),
     );
     expect(result.isError).not.toBe(true);
-    await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1));
+    await vi.waitFor(() => expect(h.handles[0]?.startTurns).toHaveLength(1), { interval: 5 });
     expect(h.handles[0]!.startTurns[0]!.prompt).not.toContain("Crew role:");
     expect(h.inputs[0]!.config).toMatchObject({ model: "gpt-5.5", effort: "high" });
-    expect(h.manager.listRuns(PARENT)[0]?.role).toBeUndefined();
+    const receipt = JSON.parse(result.content[0]!.text) as { run_id: string };
+    expect(receipt.run_id).toEqual(expect.any(String));
+    const runs = h.manager.listRuns(PARENT);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.run_id).toBe(receipt.run_id);
+    expect(runs[0]!.role).toBeUndefined();
     expect(crew.policy).toBe(policy);
     h.handles[0]!.completeTurn("completed");
     await flush();
@@ -556,7 +542,7 @@ it("gives a helper the role's context length only when its model offers it", asy
   const h = makeHarness({ statusCapabilities });
   h.manager.spawn(PARENT, { agent: "codex", model: "gpt-5.5", contextSize: "1m", prompt: "Wide" });
   h.manager.spawn(PARENT, { agent: "codex", model: "gpt-5.5", contextSize: "2m", prompt: "Odd" });
-  await vi.waitFor(() => expect(h.inputs).toHaveLength(2));
+  await vi.waitFor(() => expect(h.inputs).toHaveLength(2), { interval: 5 });
   expect(h.inputs[0]!.config.contextSize).toBe("1m");
   expect(h.inputs[1]!.config.contextSize).toBeUndefined();
   h.manager.cancelAllForThread(PARENT);

@@ -64,7 +64,7 @@ afterEach(async () => {
 });
 
 describe("Antigravity official ACP runtime", () => {
-  it("preserves ACP 1.4 base models and native reasoning efforts", async () => {
+  it.concurrent("preserves ACP 1.4 base models and native reasoning efforts", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-4-argon,gemini-3.8-flash",
@@ -85,13 +85,18 @@ describe("Antigravity official ACP runtime", () => {
         "gemini-4-argon": ["low", "medium", "high"],
         "gemini-3.8-flash": ["low", "medium", "high"],
       },
-      modelDefaultEfforts: { "gemini-4-argon": "low", "gemini-3.8-flash": "low" },
+      modelDefaultEfforts: {
+        "gemini-4-argon": "low",
+        "gemini-3.8-flash": "low",
+      },
     });
   }, 100_000);
 
-  it("keeps collapsing legacy ACP model-per-effort catalogs", async () => {
+  it.concurrent("keeps collapsing legacy ACP model-per-effort catalogs", async () => {
     const adapter = createAntigravityAcpRuntime(
-      acpInstance({ FAKE_MODELS: "gemini-3.7-flash-high,gemini-3.7-flash-low" }),
+      acpInstance({
+        FAKE_MODELS: "gemini-3.7-flash-high,gemini-3.7-flash-low",
+      }),
     )!;
     const status = await adapter.detectInstall?.({
       envKind: process.platform === "win32" ? "windows" : "posix",
@@ -104,7 +109,7 @@ describe("Antigravity official ACP runtime", () => {
     });
   }, 100_000);
 
-  it("probes server-owned modes/models/resume and appends synthetic Bypass Permissions when missing", async () => {
+  it.concurrent("probes server-owned modes/models/resume and appends synthetic Bypass Permissions when missing", async () => {
     const adapter = createAntigravityAcpRuntime(
       acpInstance({
         FAKE_MODELS: "gemini-pro,gemini-flash",
@@ -146,61 +151,64 @@ describe("Antigravity official ACP runtime", () => {
     });
   }, 70_000);
 
-  it("creates, resumes, cancels, and cleans up Chat through the shared ACP session", async () => {
+  it.concurrent("creates, resumes, cancels, and cleans up Chat through the shared ACP session", async () => {
     const root = await mkdtemp(join(tmpdir(), "poracode-antigravity-acp-session-"));
-    roots.push(root);
-    const resumeMarker = join(root, "resume.txt");
-    const promptMarker = join(root, "prompt.txt");
-    const cancelMarker = join(root, "cancel.txt");
-    const adapter = createAntigravityAcpRuntime(
-      acpInstance({
-        FAKE_SESSION_RESUME_CAPABILITY: "1",
-        FAKE_SESSION_OPEN_MARKER: resumeMarker,
-        FAKE_HANG_PROMPT: "1",
-        FAKE_PROMPT_MARKER: promptMarker,
-        FAKE_CANCEL_MARKER: cancelMarker,
-      }),
-    )!;
-    const sessionRef = {
-      providerSessionId: "existing-antigravity-session",
-      discoveredAt: new Date().toISOString(),
-    };
-    const session = await adapter.createStructuredSession?.({
-      threadId: "antigravity-thread",
-      projectLocation: projectLocation(),
-      config: { model: "gemini-pro" },
-      sessionRef,
-      presentationMode: "gui",
-      baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
-    });
-    expect(session).toBeDefined();
-    expect((session as unknown as { behavior: unknown }).behavior).toEqual({
-      ...ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
-      // The built-in `agy acp` server reports real context-window occupancy
-      // in its prompt usage (live-verified on agy 1.5.18), so the runtime
-      // overrides the base constant's `promptUsageReportsContext` to true.
-      promptUsageReportsContext: true,
-    });
-    session!.setListener(listener());
-
     try {
-      await session!.activate?.();
-      await expect(session!.openThread?.({ model: "gemini-pro" }, sessionRef)).resolves.toBe(
-        sessionRef.providerSessionId,
-      );
-      expect(await readFile(resumeMarker, "utf8")).toBe("session/resume");
+      const resumeMarker = join(root, "resume.txt");
+      const promptMarker = join(root, "prompt.txt");
+      const cancelMarker = join(root, "cancel.txt");
+      const adapter = createAntigravityAcpRuntime(
+        acpInstance({
+          FAKE_SESSION_RESUME_CAPABILITY: "1",
+          FAKE_SESSION_OPEN_MARKER: resumeMarker,
+          FAKE_HANG_PROMPT: "1",
+          FAKE_PROMPT_MARKER: promptMarker,
+          FAKE_CANCEL_MARKER: cancelMarker,
+        }),
+      )!;
+      const sessionRef = {
+        providerSessionId: "existing-antigravity-session",
+        discoveredAt: new Date().toISOString(),
+      };
+      const session = await adapter.createStructuredSession?.({
+        threadId: "antigravity-thread",
+        projectLocation: projectLocation(),
+        config: { model: "gemini-pro" },
+        sessionRef,
+        presentationMode: "gui",
+        baseSpawnEnv: { FAKE_BASE_ENV: "preserved" },
+      });
+      expect(session).toBeDefined();
+      expect((session as unknown as { behavior: unknown }).behavior).toEqual({
+        ...ANTIGRAVITY_ACP_SESSION_BEHAVIOR,
+        // The built-in `agy acp` server reports real context-window occupancy
+        // in its prompt usage (live-verified on agy 1.5.18), so the runtime
+        // overrides the base constant's `promptUsageReportsContext` to true.
+        promptUsageReportsContext: true,
+      });
+      session!.setListener(listener());
 
-      const turn = session!.startTurn?.("hello", { model: "gemini-pro" });
-      await waitForFile(promptMarker);
-      await session!.interruptTurn?.();
-      await turn;
-      expect(await readFile(cancelMarker, "utf8")).toBe("fake-session-1");
+      try {
+        await session!.activate?.();
+        await expect(session!.openThread?.({ model: "gemini-pro" }, sessionRef)).resolves.toBe(
+          sessionRef.providerSessionId,
+        );
+        expect(await readFile(resumeMarker, "utf8")).toBe("session/resume");
+
+        const turn = session!.startTurn?.("hello", { model: "gemini-pro" });
+        await waitForFile(promptMarker);
+        await session!.interruptTurn?.();
+        await turn;
+        expect(await readFile(cancelMarker, "utf8")).toBe("fake-session-1");
+      } finally {
+        await session!.dispose();
+      }
     } finally {
-      await session!.dispose();
+      await rm(root, { recursive: true, force: true });
     }
   }, 30_000);
 
-  it("goes idle at the background-wait stderr signal while the prompt stays held", async () => {
+  it.concurrent("goes idle at the background-wait stderr signal while the prompt stays held", async () => {
     // agy_acp_server keeps session/prompt unresolved while background tasks
     // run (STATE_WAITING_FOR_TASKS); the fixture reproduces the captured wire:
     // background command + reply + stderr diagnostic, then a late terminal
@@ -265,7 +273,10 @@ describe("Antigravity official ACP runtime", () => {
     const previousHome = homeKeys.map((key) => [key, process.env[key]] as const);
     for (const key of homeKeys) process.env[key] = root;
     const adapter = createAntigravityAcpRuntime(
-      acpInstance({ FAKE_BACKGROUND_HOLD_MS: "12000", FAKE_BACKGROUND_HOLD_NO_SIGNAL: "1" }),
+      acpInstance({
+        FAKE_BACKGROUND_HOLD_MS: "12000",
+        FAKE_BACKGROUND_HOLD_NO_SIGNAL: "1",
+      }),
     )!;
     const session = await adapter.createStructuredSession?.({
       threadId: "antigravity-bg-hold-transcript",
@@ -280,7 +291,9 @@ describe("Antigravity official ACP runtime", () => {
       await session!.activate?.();
       await session!.openThread?.({ model: "gemini-pro" });
       session!
-        .startTurn?.("run the server in the background", { model: "gemini-pro" })
+        .startTurn?.("run the server in the background", {
+          model: "gemini-pro",
+        })
         .catch(() => undefined);
       // The recorded 1.5.2 waiting shape for the fixture's session id.
       const transcript = join(
@@ -309,7 +322,12 @@ describe("Antigravity official ACP runtime", () => {
             status: "DONE",
             tool_calls: [{ name: "run_command", args: { CommandLine: "node server.js" } }],
           },
-          { step_index: 2, type: "RUN_COMMAND", status: "RUNNING", content: "started" },
+          {
+            step_index: 2,
+            type: "RUN_COMMAND",
+            status: "RUNNING",
+            content: "started",
+          },
           {
             step_index: 3,
             type: "PLANNER_RESPONSE",
@@ -413,8 +431,12 @@ describe("Antigravity official ACP runtime", () => {
     try {
       await session!.activate?.();
       await session!.openThread?.({ model: "gemini-4-hydrogen" });
-      await session!.startTurn?.("first turn with many tool calls", { model: "gemini-4-hydrogen" });
-      await session!.startTurn?.("short follow-up turn", { model: "gemini-4-hydrogen" });
+      await session!.startTurn?.("first turn with many tool calls", {
+        model: "gemini-4-hydrogen",
+      });
+      await session!.startTurn?.("short follow-up turn", {
+        model: "gemini-4-hydrogen",
+      });
 
       const events = sessionListener.onRuntimeEvent.mock.calls.map(
         ([event]) => event as { type?: string; usage?: Record<string, unknown> },
@@ -558,7 +580,9 @@ describe("Antigravity official ACP runtime", () => {
           { optionId: "reject_once", kind: "reject_once", name: "Reject" },
         ],
       });
-      expect(decision).toMatchObject({ outcome: { outcome: "selected", optionId: "allow_once" } });
+      expect(decision).toMatchObject({
+        outcome: { outcome: "selected", optionId: "allow_once" },
+      });
 
       const turn = session!.startTurn?.("/goal Ship ACP fixes", {
         model: "gemini-pro",
@@ -615,7 +639,9 @@ describe("Antigravity official ACP runtime", () => {
         expect.objectContaining({
           type: "item.started",
           itemType: "plan",
-          payload: { steps: [{ step: "Verify wire pipeline", status: "completed" }] },
+          payload: {
+            steps: [{ step: "Verify wire pipeline", status: "completed" }],
+          },
         }),
       );
       expect(events).toContainEqual(

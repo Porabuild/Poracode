@@ -35,6 +35,15 @@ describe("computer use instructions", () => {
     );
   });
 
+  // This is the consent gate for foreground takeover: without it an agent that
+  // failed to load the core skill has no rule stopping it from taking over the
+  // user's desktop whenever it judges background input insufficient.
+  it("takes over only when the user asked for it, announced first", () => {
+    expect(COMPUTER_USE_MCP_INSTRUCTIONS).toContain(
+      'mode:"foreground" and activate_window are takeovers; use them only when the user asked for a takeover, and tell them first.',
+    );
+  });
+
   // A browser window is the case that used to dead-end into takeover: it
   // refuses background coordinate input, so the instructions have to name the
   // element route that does work.
@@ -73,6 +82,15 @@ describe("computer use instructions", () => {
   it("tells the agent to ask for a takeover rather than take one", () => {
     expect(COMPUTER_USE_MCP_INSTRUCTIONS).toContain(
       "stop and ask the user for a takeover instead of taking one",
+    );
+  });
+
+  // Enable/disable bracket the session that drives the overlay badge, the
+  // Escape shortcut, Locked Computer Use, and keep-awake; the ingress test
+  // pins only the bare tool names, not when they must be called.
+  it("brackets desktop control with enable and disable", () => {
+    expect(COMPUTER_USE_MCP_INSTRUCTIONS).toContain(
+      "Call computer_use.enable before the first control action and computer_use.disable before pausing, waiting, or finishing.",
     );
   });
 

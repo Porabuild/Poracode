@@ -21,16 +21,18 @@ afterEach(() => vi.restoreAllMocks());
 describe("Command Code native ACP", () => {
   const modes = ["default", "auto-accept", "plan", "dont-ask", "bypass"];
 
-  it.each([
-    [undefined, false],
-    ["unknown", false],
-    ["1.70.0", false],
-    ["1.73.4", false],
-    ["1.74.0", true],
-    ["1.79.2", true],
-    ["2.0.0", true],
-  ])("gates native ACP for version %s", (version, supported) => {
-    expect(commandCodeSupportsAcp(version)).toBe(supported);
+  describe("commandCodeSupportsAcp", () => {
+    it.each([
+      [undefined, false],
+      ["unknown", false],
+      ["1.70.0", false],
+      ["1.73.4", false],
+      ["1.74.0", true],
+      ["1.79.2", true],
+      ["2.0.0", true],
+    ])("gates native ACP for version %s", (version, supported) => {
+      expect(commandCodeSupportsAcp(version)).toBe(supported);
+    });
   });
 
   it.each([
@@ -96,7 +98,9 @@ describe("Command Code native ACP", () => {
         scenario === "rejected plan mode" ? 1 : 0,
       );
       expect(connection.prompt).not.toHaveBeenCalled();
-      expect(listener.onUpdate).toHaveBeenCalledWith(expect.objectContaining({ config: previous }));
+      expect(listener.onUpdate.calls).toContainEqual([
+        expect.objectContaining({ config: previous }),
+      ]);
     },
   );
 

@@ -188,49 +188,91 @@ describe("sharedSettingsStore", () => {
   it("rejects an explicit persistence confirmation when the queued host write failed", async () => {
     let rejectWrite!: (error: unknown) => void;
     const refusal = new Error("Profile dependency is unavailable");
-    const setSharedSettings = vi.fn<() => Promise<void>>(
-      () =>
-        new Promise((_resolve, reject) => {
+    let ownerSettings = normalizeSharedSettings({ themeMode: "system" });
+    let refuse = true;
+    const setSharedSettings = async (settings: SharedSettings) => {
+      if (refuse) {
+        return new Promise<void>((_resolve, reject) => {
           rejectWrite = reject;
-        }),
-    );
+        });
+      }
+      ownerSettings = settings;
+    };
     window.poracode = { setSharedSettings } as unknown as typeof window.poracode;
+    applyExternalSharedSettings(ownerSettings);
     useSharedSettings.getState().setThemeMode("light");
     const confirmation = flushSharedSettings({ requireSuccess: true });
     queueMicrotask(() => rejectWrite(refusal));
     await expect(confirmation).rejects.toBe(refusal);
     // Passive drain callers retain their previous non-throwing contract.
     await expect(waitForPendingSharedSettings()).resolves.toBeUndefined();
+    expect(ownerSettings.themeMode).toBe("system");
+
+    applyExternalSharedSettings(ownerSettings);
+    expect(useSharedSettings.getState().themeMode).toBe("system");
+    expect(JSON.parse(localStorage.getItem("poracode-shared-settings")!)).toMatchObject({
+      themeMode: "system",
+    });
+
+    refuse = false;
+    useSharedSettings.getState().setScrollSpeed(3);
+    await flushSharedSettings({ requireSuccess: true });
+    expect(ownerSettings).toMatchObject({ themeMode: "system", scrollSpeed: 3 });
   });
 
   it("serializes whole-document writes and coalesces queued updates to the newest state", async () => {
-    const releases: Array<() => void> = [];
-    const writes: SharedSettings[] = [];
-    const setSharedSettings = vi.fn<(settings: SharedSettings) => Promise<void>>((settings) => {
-      writes.push(settings);
-      return new Promise<void>((resolve) => releases.push(resolve));
+    let releaseFirst!: () => void;
+    let releaseLast!: () => void;
+    let lastStarted!: () => void;
+    const firstWrite = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
     });
+    const lastWrite = new Promise<void>((resolve) => {
+      releaseLast = resolve;
+    });
+    const lastRequest = new Promise<void>((resolve) => {
+      lastStarted = resolve;
+    });
+    const commits: Array<Pick<SharedSettings, "themeMode" | "scrollSpeed">> = [];
+    const setSharedSettings = async ({ themeMode, scrollSpeed }: SharedSettings) => {
+      if (themeMode === "light") {
+        await firstWrite;
+      } else if (themeMode === "dark") {
+        lastStarted();
+        await lastWrite;
+      }
+      commits.push({ themeMode, scrollSpeed });
+    };
     window.poracode = { setSharedSettings } as unknown as typeof window.poracode;
+    applyExternalSharedSettings(normalizeSharedSettings({ themeMode: "system", scrollSpeed: 1 }));
 
     useSharedSettings.getState().setThemeMode("light");
     useSharedSettings.getState().setThemeMode("system");
+    useSharedSettings.getState().setScrollSpeed(3);
     useSharedSettings.getState().setThemeMode("dark");
-    await Promise.resolve();
-    expect(setSharedSettings).toHaveBeenCalledTimes(1);
-    expect(writes[0]?.themeMode).toBe("light");
-
-    releases.shift()!();
-    await vi.waitFor(() => expect(setSharedSettings).toHaveBeenCalledTimes(2));
-    expect(writes[1]?.themeMode).toBe("dark");
     let drained = false;
     const barrier = waitForPendingSharedSettings().then(() => {
       drained = true;
     });
+    // Even the last request must wait until the first is committed.
+    let lastDispatched = false;
+    void lastRequest.then(() => {
+      lastDispatched = true;
+    });
     await Promise.resolve();
+    expect(lastDispatched).toBe(false);
+    expect(commits).toEqual([]);
+
+    releaseFirst();
+    await lastRequest;
+    expect(commits).toEqual([{ themeMode: "light", scrollSpeed: 1 }]);
     expect(drained).toBe(false);
-    releases.shift()!();
+    releaseLast();
     await barrier;
-    expect(drained).toBe(true);
+    expect(commits).toEqual([
+      { themeMode: "light", scrollSpeed: 1 },
+      { themeMode: "dark", scrollSpeed: 3 },
+    ]);
   });
 
   it("updates the stale thread unload timing", () => {
@@ -239,6 +281,15 @@ describe("sharedSettingsStore", () => {
   });
 
   it("marks owner-pushed settings hydrated without echo", async () => {
+    const ownerThemes: SharedSettings["themeMode"][] = [];
+    const setSharedSettings = async ({ themeMode }: SharedSettings) => {
+      ownerThemes.push(themeMode);
+    };
+    window.poracode = { setSharedSettings } as unknown as typeof window.poracode;
+    useSharedSettings.getState().setThemeMode("system");
+    await waitForPendingSharedSettings();
+    expect(ownerThemes).toEqual(["system"]);
+
     useSharedSettings.setState({ sharedSettingsHydrated: false });
     let done = false;
     const waiter = whenSharedSettingsHydrated().then(() => {
@@ -246,11 +297,13 @@ describe("sharedSettingsStore", () => {
     });
     applyExternalSharedSettings({ themeMode: "light" });
     await waiter;
+    await waitForPendingSharedSettings();
     expect(done).toBe(true);
     expect(useSharedSettings.getState()).toMatchObject({
       themeMode: "light",
       sharedSettingsHydrated: true,
     });
+    expect(ownerThemes).toEqual(["system"]);
   });
 
   it("updates and persists follow-up behavior", () => {
@@ -522,10 +575,10 @@ describe("sharedSettingsStore", () => {
         { agentKind: "agent", modelId: "last", presentationMode: "terminal" },
       ],
     }).favoriteModels;
-    useSharedSettings.setState({ favoriteModels: saved });
     const ordered = [saved[2]!, saved[0]!];
+    const expected = structuredClone([saved[2]!, saved[1]!, saved[0]!]);
+    useSharedSettings.setState({ favoriteModels: saved });
     useSharedSettings.getState().reorderFavoriteModels(ordered);
-    const expected = [saved[2], saved[1], saved[0]];
     expect(useSharedSettings.getState().favoriteModels).toEqual(expected);
     const disk = JSON.parse(localStorage.getItem("poracode-shared-settings")!);
     expect(normalizeSharedSettings(disk).favoriteModels).toEqual(expected);
@@ -535,9 +588,10 @@ describe("sharedSettingsStore", () => {
     // A drag started before a favorite was removed must not restore it, and
     // a newly added favorite must retain its existing slot.
     const added = { agentKind: "agent", modelId: "new", presentationMode: "terminal" as const };
+    const expectedAfterStaleMove = structuredClone([saved[0]!, added]);
     useSharedSettings.setState({ favoriteModels: [saved[0]!, added] });
     useSharedSettings.getState().reorderFavoriteModels(ordered);
-    expect(useSharedSettings.getState().favoriteModels).toEqual([saved[0], added]);
+    expect(useSharedSettings.getState().favoriteModels).toEqual(expectedAfterStaleMove);
     expect(writes).not.toHaveBeenCalled();
     writes.mockRestore();
   });
@@ -550,16 +604,26 @@ describe("sharedSettingsStore", () => {
         { agentKind: "other", modelId: "model", presentationMode: "terminal" },
       ],
     }).recentModels;
-    useSharedSettings.setState({ recentModels: saved });
+    const expected = structuredClone(saved.slice(1));
+    const expectedUsage = [
+      { agentKind: "agent", modelId: "model", fast: false, count: 2, lastUsedAt: 123 },
+    ];
+    const expectedFavorites = structuredClone([saved[1]!]);
+    useSharedSettings.setState({
+      recentModels: saved,
+      agentSelectionUsage: structuredClone(expectedUsage),
+      favoriteModels: structuredClone(expectedFavorites),
+    });
     const usage = useSharedSettings.getState().agentSelectionUsage;
     const favorites = useSharedSettings.getState().favoriteModels;
     useSharedSettings.getState().removeRecentModels([saved[0]!]);
-    const expected = saved.slice(1);
     expect(useSharedSettings.getState().recentModels).toEqual(expected);
     const disk = JSON.parse(localStorage.getItem("poracode-shared-settings")!);
     expect(normalizeSharedSettings(disk).recentModels).toEqual(expected);
     expect(useSharedSettings.getState().agentSelectionUsage).toBe(usage);
+    expect(useSharedSettings.getState().agentSelectionUsage).toEqual(expectedUsage);
     expect(useSharedSettings.getState().favoriteModels).toBe(favorites);
+    expect(useSharedSettings.getState().favoriteModels).toEqual(expectedFavorites);
     const writes = vi.spyOn(Storage.prototype, "setItem");
     useSharedSettings.getState().removeRecentModels([saved[0]!]);
     expect(writes).not.toHaveBeenCalled();

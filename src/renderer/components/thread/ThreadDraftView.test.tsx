@@ -4012,64 +4012,48 @@ describe("ThreadDraftView", () => {
   });
 
   it("keeps simultaneously open draft configs independent while saving defaults for later drafts", async () => {
+    const first = "Launch first draft";
+    const second = "Launch second draft";
     render(
       <>
         <ThreadDraftView
           project={project}
           agentStatuses={[dualModeCodexStatus]}
           onStart={vi.fn<(input: unknown) => void>()}
+          submitLabel={first}
         />
         <ThreadDraftView
           project={project}
           agentStatuses={[dualModeCodexStatus]}
           onStart={vi.fn<(input: unknown) => void>()}
+          submitLabel={second}
         />
       </>,
     );
 
-    await waitFor(() => {
-      const recentCalls = composerSpy.mock.calls.slice(-2) as Array<
-        [
-          {
-            controls: Array<{
-              label?: string;
-              onChange?: (selected: boolean) => void;
-            }>;
-          },
-        ]
-      >;
-      expect(recentCalls).toHaveLength(2);
-      expect(recentCalls.every(([props]) => props.controls.some((c) => c.label === "Work"))).toBe(
-        true,
-      );
-    });
-
-    const firstDraftProps = composerSpy.mock.calls.at(-2)?.[0] as {
-      controls: Array<{
-        label?: string;
-        onChange?: (selected: boolean) => void;
-      }>;
+    type DraftProps = {
+      submitLabel: string;
+      controls: Array<{ label?: string; onChange?: (selected: boolean) => void }>;
     };
-    const firstModeToggle = firstDraftProps.controls.find((control) => control.label === "Work");
-
-    composerSpy.mockClear();
-    act(() => {
-      firstModeToggle?.onChange?.(true);
-    });
+    const modeToggle = (draft: string, label: string) => {
+      const call = composerSpy.mock.calls.findLast(
+        ([props]) => (props as DraftProps).submitLabel === draft,
+      );
+      return (call?.[0] as DraftProps | undefined)?.controls.find(
+        (control) => control.label === label,
+      );
+    };
 
     await waitFor(() => {
-      expect(composerSpy).toHaveBeenCalled();
-      const lastProps = composerSpy.mock.lastCall?.[0] as {
-        controls: Array<{ label?: string }>;
-      };
-      expect(lastProps.controls.some((control) => control.label === "Plan")).toBe(true);
+      expect(modeToggle(first, "Work")?.onChange).toBeTypeOf("function");
+      expect(modeToggle(second, "Work")).toBeDefined();
     });
-
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      modeToggle(first, "Work")?.onChange?.(true);
     });
 
-    expect(composerSpy.mock.calls).toHaveLength(1);
+    expect(modeToggle(first, "Plan")).toBeDefined();
+    expect(modeToggle(second, "Work")).toBeDefined();
     expect(useSharedSettings.getState().providerConfigs.codex?.mode).toBe("agent");
   });
 

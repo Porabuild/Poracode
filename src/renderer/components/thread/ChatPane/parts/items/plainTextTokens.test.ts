@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { tokenizePlainText } from "./plainTextTokens";
 import { parsePathRefUrl, pathRefUrl } from "./markdownPathRefs";
@@ -33,20 +35,29 @@ describe("explicit Markdown path references", () => {
     ]);
   });
 
-  it("keeps the pre-existing sentinel forms compatible", () => {
-    expect(parsePathRefUrl("poracode:path:src/main.ts%3A12-18")).toEqual({
-      kind: "file",
-      path: "src/main.ts",
-      line: 12,
-      endLine: 18,
+  describe("parsePathRefUrl", () => {
+    // keeps the pre-existing sentinel forms compatible.
+    it("a path sentinel with lines", () => {
+      expect(parsePathRefUrl("poracode:path:src/main.ts%3A12-18")).toEqual({
+        kind: "file",
+        path: "src/main.ts",
+        line: 12,
+        endLine: 18,
+      });
     });
-    expect(parsePathRefUrl("poracode:folder:src%2Fcomponents")).toEqual({
-      kind: "folder",
-      path: "src/components",
+
+    it("a folder sentinel", () => {
+      expect(parsePathRefUrl("poracode:folder:src%2Fcomponents")).toEqual({
+        kind: "folder",
+        path: "src/components",
+      });
     });
-    expect(parsePathRefUrl("https://poracode.local/path/src%2Fmain.ts")).toEqual({
-      kind: "file",
-      path: "src/main.ts",
+
+    it("an https sentinel", () => {
+      expect(parsePathRefUrl("https://poracode.local/path/src%2Fmain.ts")).toEqual({
+        kind: "file",
+        path: "src/main.ts",
+      });
     });
   });
 
@@ -69,5 +80,57 @@ describe("explicit Markdown path references", () => {
       { kind: "text", value: "." },
     ]);
     expect(parsePathRefUrl("https://example.test/path/file.pdf")).toBeNull();
+  });
+
+  describe("tokenizePlainText", () => {
+    it.each<[string, string, ReturnType<typeof tokenizePlainText>]>([
+      [
+        "/tmp/report.pdf",
+        "Open `/tmp/report.pdf` to review it.",
+        [
+          { kind: "text", value: "Open `" },
+          { kind: "file", path: "/tmp/report.pdf" },
+          { kind: "text", value: "` to review it." },
+        ],
+      ],
+      [
+        "/tmp/report.csv",
+        "Open `/tmp/report.csv` to review it.",
+        [
+          { kind: "text", value: "Open `" },
+          { kind: "file", path: "/tmp/report.csv" },
+          { kind: "text", value: "` to review it." },
+        ],
+      ],
+      [
+        "/tmp/report.png",
+        "Open `/tmp/report.png` to review it.",
+        [
+          { kind: "text", value: "Open `" },
+          { kind: "file", path: "/tmp/report.png" },
+          { kind: "text", value: "` to review it." },
+        ],
+      ],
+      [
+        "/tmp/report.docx",
+        "Open `/tmp/report.docx` to review it.",
+        [
+          { kind: "text", value: "Open `" },
+          { kind: "file", path: "/tmp/report.docx" },
+          { kind: "text", value: "` to review it." },
+        ],
+      ],
+      [
+        "/tmp/report.xlsx",
+        "Open `/tmp/report.xlsx` to review it.",
+        [
+          { kind: "text", value: "Open `" },
+          { kind: "file", path: "/tmp/report.xlsx" },
+          { kind: "text", value: "` to review it." },
+        ],
+      ],
+    ])("lazy fallback sentence for %s", (_path, sentence, expected) => {
+      expect(tokenizePlainText(sentence, undefined)).toEqual(expected);
+    });
   });
 });

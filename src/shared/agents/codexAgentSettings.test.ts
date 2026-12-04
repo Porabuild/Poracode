@@ -7,9 +7,14 @@ import {
 } from "./codexAgentSettings";
 
 describe("resolveCodexAgentSettings", () => {
-  it("returns nothing for missing or empty settings", () => {
-    expect(resolveCodexAgentSettings(undefined)).toEqual({});
-    expect(resolveCodexAgentSettings({ subagentModel: "  ", maxSubagents: "" })).toEqual({});
+  describe("returns nothing for missing or empty settings", () => {
+    it("undefined", () => {
+      expect(resolveCodexAgentSettings(undefined)).toEqual({});
+    });
+
+    it("object with subagentModel, maxSubagents", () => {
+      expect(resolveCodexAgentSettings({ subagentModel: "  ", maxSubagents: "" })).toEqual({});
+    });
   });
 
   it("reads trimmed values", () => {
@@ -54,9 +59,14 @@ describe("resolveCodexAgentSettings", () => {
 });
 
 describe("parseMaxSubagents", () => {
-  it("accepts whole numbers within the limit", () => {
-    expect(parseMaxSubagents("1")).toBe(1);
-    expect(parseMaxSubagents(" 64 ")).toBe(64);
+  describe("accepts whole numbers within the limit", () => {
+    it("digit string (1 chars)", () => {
+      expect(parseMaxSubagents("1")).toBe(1);
+    });
+
+    it("padded string (4 chars)", () => {
+      expect(parseMaxSubagents(" 64 ")).toBe(64);
+    });
   });
 
   it.each(["", "0", "65", "-1", "2.5", "abc"])("rejects %j", (raw) => {

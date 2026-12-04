@@ -10,6 +10,17 @@ function createdChange(diff: string) {
   return { path: ownedPath, kind: { type: "add" }, diff };
 }
 
+function startedFileChangeItemId(events: ReturnType<typeof mapCodexNotification>): string {
+  const started = events[0];
+  if (started?.type !== "item.started") {
+    throw new Error("expected the file_change lifecycle to open with item.started");
+  }
+  expect(started.itemId).toMatch(
+    /^file_change-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+  );
+  return started.itemId;
+}
+
 describe("Codex app-server created file summaries", () => {
   it("normalizes the genuine add through started and completed without altering source bytes", () => {
     const state = createCodexMapperState("owned-thread");
@@ -26,19 +37,22 @@ describe("Codex app-server created file summaries", () => {
       },
       state,
     );
-    expect(started).toHaveLength(1);
-    const startedItem = started.find((event) => event.type === "item.started")!;
-    expect(started[0]).toMatchObject({
-      type: "item.started",
-      itemType: "file_change",
-      payload: {
-        path: ownedPath,
-        changeKind: "create",
-        diffSummary: { added: 3, removed: 0 },
-        status: "running",
-        args: { changes: [createdChange(createdContent)] },
+    const itemId = startedFileChangeItemId(started);
+    expect(started).toEqual([
+      {
+        type: "item.started",
+        threadId: "owned-thread",
+        itemId,
+        itemType: "file_change",
+        payload: {
+          path: ownedPath,
+          changeKind: "create",
+          diffSummary: { added: 3, removed: 0 },
+          args: { changes: [createdChange(createdContent)] },
+          status: "running",
+        },
       },
-    });
+    ]);
     const completed = mapCodexNotification(
       "item/completed",
       {
@@ -47,18 +61,20 @@ describe("Codex app-server created file summaries", () => {
       },
       state,
     );
-    expect(completed).toHaveLength(1);
-    expect(completed[0]).toMatchObject({
-      type: "item.completed",
-      itemId: startedItem.itemId,
-      payload: {
-        path: ownedPath,
-        changeKind: "create",
-        diffSummary: { added: 3, removed: 0 },
-        status: "success",
-        result: { changes: [createdChange(createdContent)] },
+    expect(completed).toEqual([
+      {
+        type: "item.completed",
+        threadId: "owned-thread",
+        itemId,
+        payload: {
+          path: ownedPath,
+          changeKind: "create",
+          diffSummary: { added: 3, removed: 0 },
+          status: "success",
+          result: { changes: [createdChange(createdContent)] },
+        },
       },
-    });
+    ]);
     expect(changes).toEqual([createdChange(createdContent)]);
   });
 
@@ -76,17 +92,34 @@ describe("Codex app-server created file summaries", () => {
       },
       createCodexMapperState("owned-thread"),
     );
-    expect(events).toHaveLength(2);
-    const startedItem = events.find((event) => event.type === "item.started")!;
-    expect(events[0]).toMatchObject({
-      type: "item.started",
-      payload: { changeKind: "create", diffSummary: { added: 3, removed: 0 } },
-    });
-    expect(events[1]).toMatchObject({
-      type: "item.completed",
-      itemId: startedItem.itemId,
-      payload: { changeKind: "create", diffSummary: { added: 3, removed: 0 } },
-    });
+    const itemId = startedFileChangeItemId(events);
+    expect(events).toEqual([
+      {
+        type: "item.started",
+        threadId: "owned-thread",
+        itemId,
+        itemType: "file_change",
+        payload: {
+          path: ownedPath,
+          changeKind: "create",
+          diffSummary: { added: 3, removed: 0 },
+          args: { changes: [createdChange(createdContent)] },
+          status: "running",
+        },
+      },
+      {
+        type: "item.completed",
+        threadId: "owned-thread",
+        itemId,
+        payload: {
+          path: ownedPath,
+          changeKind: "create",
+          diffSummary: { added: 3, removed: 0 },
+          status: "success",
+          result: { changes: [createdChange(createdContent)] },
+        },
+      },
+    ]);
   });
 
   it.each([
@@ -132,10 +165,31 @@ describe("Codex app-server created file summaries", () => {
     ).toEqual({ added: 1, removed: 2 });
   });
 
-  it("keeps empty and malformed changes absent, and untagged legacy patches on the existing path", () => {
-    for (const changes of [undefined, null, {}, [], [createdChange("")], [null, {}, { diff: 1 }]]) {
-      expect(readCodexChangesDiffSummary(changes)).toBeUndefined();
-    }
+  it("returns no diff summary when changes is undefined", () => {
+    expect(readCodexChangesDiffSummary(undefined)).toBeUndefined();
+  });
+
+  it("returns no diff summary when changes is null", () => {
+    expect(readCodexChangesDiffSummary(null)).toBeUndefined();
+  });
+
+  it("returns no diff summary when changes is not an array", () => {
+    expect(readCodexChangesDiffSummary({})).toBeUndefined();
+  });
+
+  it("returns no diff summary for an empty changes array", () => {
+    expect(readCodexChangesDiffSummary([])).toBeUndefined();
+  });
+
+  it("returns no diff summary for an add change with an empty diff", () => {
+    expect(readCodexChangesDiffSummary([createdChange("")])).toBeUndefined();
+  });
+
+  it("returns no diff summary when every change entry is malformed", () => {
+    expect(readCodexChangesDiffSummary([null, {}, { diff: 1 }])).toBeUndefined();
+  });
+
+  it("counts an untagged legacy patch diff without a kind", () => {
     expect(readCodexChangesDiffSummary([{ diff: "@@ -1 +1 @@\n-before\n+after\n" }])).toEqual({
       added: 1,
       removed: 1,

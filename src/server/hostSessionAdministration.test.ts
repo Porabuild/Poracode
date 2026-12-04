@@ -79,15 +79,7 @@ describe("local persisted session administration", () => {
         status: "idle" as const,
         starred: true,
       };
-      metadata.update.mockImplementation((_id, update) => {
-        const next = update(fresh);
-        expect(next.title).toBe("Concurrent title");
-        expect(next.status).toBe("idle");
-        expect(next.config).toEqual(fresh.config);
-        expect(next.sessionRef).toEqual(fresh.sessionRef);
-        expect(next.starred).toBe(kind !== "done");
-        return next;
-      });
+      metadata.update.mockImplementation((_id, update) => update(fresh));
       const pending = administerSession(
         { action: "sessions-update", threadId: f.thread.id, change: { kind } },
         f.context,
@@ -104,6 +96,15 @@ describe("local persisted session administration", () => {
       expect(f.call).toHaveBeenCalledExactlyOnceWith("closeThreadConfirmed", {
         threadId: f.thread.id,
       });
+      expect(metadata.update).toHaveBeenCalledExactlyOnceWith(f.thread.id, expect.any(Function));
+      const saved = metadata.update.mock.results[0]!;
+      expect(saved.type).toBe("return");
+      const next = saved.value;
+      expect(next.title).toBe("Concurrent title");
+      expect(next.status).toBe("idle");
+      expect(next.config).toEqual(fresh.config);
+      expect(next.sessionRef).toEqual(fresh.sessionRef);
+      expect(next.starred).toBe(kind !== "done");
     },
   );
 

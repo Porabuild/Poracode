@@ -889,23 +889,50 @@ describe("relay end-to-end", () => {
     await openRawHost(relayInfo.port, "srv-capped");
 
     // The raw host never answers, so all 16 admitted requests stay pending.
-    const unawaited: Array<Promise<Response>> = [];
+    // Abort them before the shared afterEach disposes the relay — on success
+    // and on assertion failure — so their client sockets join instead of
+    // lingering past teardown. allSettled attaches rejection handlers up
+    // front so an early network failure cannot surface as unhandled; after
+    // the abort every request must reject with AbortError — a fulfillment or
+    // any other rejection means it failed before cleanup.
+    const abort = new AbortController();
+    const admitted: Array<Promise<Response>> = [];
     for (let index = 0; index < 16; index += 1) {
-      unawaited.push(
-        fetch(`http://127.0.0.1:${relayInfo.port}/s/srv-capped/api/snapshot?i=${index}`).catch(
-          () => undefined as unknown as Response,
-        ),
+      admitted.push(
+        fetch(`http://127.0.0.1:${relayInfo.port}/s/srv-capped/api/snapshot?i=${index}`, {
+          signal: abort.signal,
+        }),
       );
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    const settled = Promise.allSettled(admitted);
+    let earlyFailures: string[] = [];
+    try {
+      const { pending } = relayRuntime(relay);
+      await vi.waitFor(() => expect(pending.size).toBe(16), { timeout: 5000 });
 
-    const overflow = await fetch(
-      `http://127.0.0.1:${relayInfo.port}/s/srv-capped/api/snapshot?overflow`,
-    );
-    expect(overflow.status).toBe(429);
-    await expect(overflow.text()).resolves.toContain("relay admission limit");
-    const state = relayRuntime(relay) as unknown as { pending: Map<string, unknown> };
-    expect(state.pending.size).toBe(16);
+      const overflow = await fetch(
+        `http://127.0.0.1:${relayInfo.port}/s/srv-capped/api/snapshot?overflow`,
+        { signal: AbortSignal.timeout(5000) },
+      );
+      expect(overflow.status).toBe(429);
+      await expect(overflow.text()).resolves.toBe("relay admission limit");
+      expect(pending.size).toBe(16);
+    } finally {
+      abort.abort();
+      const results = await settled;
+      earlyFailures = results.flatMap((result, index) => {
+        if (result.status === "fulfilled") return [`#${index} fulfilled`];
+        const reason = result.reason as { name?: string; message?: string };
+        return reason?.name === "AbortError"
+          ? []
+          : [
+              `#${index} rejected early: ${reason?.name ?? "unknown"}: ${reason?.message ?? String(reason)}`,
+            ];
+      });
+    }
+    // Reached only when the try block did not throw, so a primary assertion
+    // failure is never masked by this cleanup check.
+    expect(earlyFailures).toEqual([]);
   });
 
   it("caps concurrent channels per visitor with a 1013 close (32 per client)", async () => {

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it } from "vitest";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import { resolvePrAskAgent, type PrAskAgentInput } from "./resolvePrAskAgent";

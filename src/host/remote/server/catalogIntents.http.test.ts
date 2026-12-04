@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, RemoteThreadCommand, Thread } from "@/shared/contracts";
 import {
   dbGetProjects,
@@ -17,9 +17,14 @@ import {
 } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
 import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
+import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
+import { CATALOG_READS_CAPABILITY } from "@/shared/remote/catalogReadContract";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
@@ -37,6 +42,12 @@ import {
  */
 
 const servers: RemoteAccessServer[] = [];
+let template: ClosedDatabaseTemplate | undefined;
+
+afterAll(() => {
+  template?.cleanup();
+  template = undefined;
+});
 
 function testProject(id: string, name = id): Project {
   return {
@@ -203,7 +214,8 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-catalog-http-"));
-    initDatabase(join(dir, "state.sqlite"));
+    template ??= createClosedDatabaseTemplate(nativeBindingEnv);
+    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
     ["p1", "p2", "p3", "p4"].forEach((id, index) =>
       dbUpsertProject(testProject(id, `Project ${id}`), index),
     );
@@ -835,6 +847,17 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
   it("writes only the workspace column even when a second client changed other fields meanwhile", async () => {
     // A second client (or host-side flow) edited the same row after this
     // client built its projection.
+    const projectBefore = {
+      ...testProject("p1", "Project p1"),
+      lastDraftConfig: { agentKind: "claude", model: "sonnet", effort: "high" },
+    } satisfies Project;
+    const otherProject = {
+      ...testProject("p2", "Project p2"),
+      workspaceId: "workspace-other",
+      lastDraftConfig: { agentKind: "claude", model: "haiku" },
+    } satisfies Project;
+    dbUpsertProject(projectBefore, 0);
+    dbUpsertProject(otherProject, 1);
     dbUpsertThread(
       testThread("t1", "p1", {
         title: "Renamed by client B",
@@ -863,9 +886,10 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
       },
       "catalog-project-workspace-1",
     );
-    expect(project.status).toBe(200);
-    expect(project.body).toMatchObject({ ok: true, project: { workspaceId: "workspace-7" } });
-    expect(Object.hasOwn(project.body, "projects")).toBe(false);
+    expect(project).toEqual({
+      status: 200,
+      body: { ok: true, project: { ...projectBefore, workspaceId: "workspace-7" } },
+    });
 
     const thread = await postCommand(
       info,
@@ -903,15 +927,25 @@ describe.skipIf(!sqliteAvailable)("managed catalog host intents over real HTTP",
       },
       "catalog-project-workspace-clear-1",
     );
-    expect(cleared.status).toBe(200);
-    expect(
-      (
-        getSqlite().prepare("SELECT workspace_id FROM projects WHERE id = 'p1'").get() as {
-          workspace_id: string | null;
-        }
-      ).workspace_id,
-    ).toBeNull();
-    expect(dbGetProjects().find((entry) => entry.id === "p1")?.name).toBe("Project p1");
+    expect(cleared).toEqual({ status: 200, body: { ok: true, project: projectBefore } });
+    expect(getSqlite().prepare("SELECT workspace_id FROM projects WHERE id = 'p1'").get()).toEqual({
+      workspace_id: null,
+    });
+    const read = await fetch(
+      new URL(`/api/projects?reads=${CATALOG_READS_CAPABILITY}&projectLimit=4`, info.httpBaseUrl),
+      { headers: { authorization: `Bearer ${operatorToken}` } },
+    );
+    expect(read.status).toBe(200);
+    expect(await read.json()).toEqual({
+      reads: CATALOG_READS_CAPABILITY,
+      projects: [
+        projectBefore,
+        otherProject,
+        testProject("p3", "Project p3"),
+        testProject("p4", "Project p4"),
+      ],
+      projectsNextCursor: null,
+    });
   });
 
   it("persists lastDraftConfig without clobbering a concurrently renamed project", async () => {

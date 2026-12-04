@@ -125,11 +125,12 @@ describe.skipIf(!sqliteAvailable)("catalog page bound semantics", () => {
   });
 
   it("accepts a 2 MiB JSON config under a 4 MiB client cap (the parent's catalog repro)", () => {
+    const model = "y".repeat(2 * 1024 * 1024);
     dbUpsertThread(
       threadFixture(99, {
         id: "thread-big",
         title: "big",
-        config: { model: "y".repeat(2 * 1024 * 1024) },
+        config: { model },
       }),
       -1,
     );
@@ -138,8 +139,9 @@ describe.skipIf(!sqliteAvailable)("catalog page bound semantics", () => {
       negotiation("&limit=1&maxBytes=4194304"),
       undefined,
     );
-    const parsed = JSON.parse(body) as { threads: { id: string }[] };
+    const parsed = JSON.parse(body) as { threads: Pick<Thread, "id" | "config">[] };
     expect(parsed.threads.map((thread) => thread.id)).toEqual(["thread-big"]);
+    expect(parsed.threads[0]?.config.model === model, "complete 2 MiB model").toBe(true);
     expect(serializedWireByteLength(body)).toBeLessThanOrEqual(4_194_304);
   });
 

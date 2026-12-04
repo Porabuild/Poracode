@@ -116,14 +116,108 @@ it("binds browser waiting to the same operation and target", async () => {
   const f = fixture();
   const started = f.start();
   await administerIntegrationLogin(started, f.context, f.options);
-  await administerIntegrationLogin({ ...started, action: "mcp-auth-wait" }, f.context, f.options);
+  const waited = await administerIntegrationLogin(
+    { ...started, action: "mcp-auth-wait" },
+    f.context,
+    f.options,
+  );
+  expect(waited).toMatchObject({
+    version: 1,
+    action: "wait",
+    operationId: started.operationId,
+    target: { scope: "saved-user", serverId: "tools" },
+    authorization: { status: "authorized" },
+  });
   expect(
-    f.call.mock.calls.some(
+    f.call.mock.calls.filter(
       ([name, input]) =>
         name === "controlMcpAuthentication" &&
         controlMcpAuthenticationPayloadSchema.parse(input).action === "wait",
     ),
-  ).toBe(true);
+  ).toEqual([
+    [
+      "controlMcpAuthentication",
+      {
+        version: 1,
+        operationId: started.operationId,
+        action: "wait",
+        target: { scope: "saved-user", serverId: "tools" },
+      },
+    ],
+  ]);
+});
+
+it("confirms plugin account login for the connected account", async () => {
+  const f = fixture();
+  const operationId = randomUUID();
+  const started = await administerIntegrationLogin(
+    {
+      action: "plugin-account-start",
+      operationId,
+      pluginName: "notes",
+      serverName: "tools",
+      label: "Work",
+    },
+    f.context,
+    f.options,
+  );
+  expect(started).toMatchObject({
+    version: 1,
+    action: "start",
+    operationId,
+    target: {
+      scope: "plugin-service",
+      pluginName: "notes",
+      serverName: "tools",
+      accountId: f.accountId,
+    },
+    authorization: { status: "authorized" },
+  });
+  expect(
+    f.call.mock.calls.filter(
+      ([name, input]) =>
+        name === "controlMcpAuthentication" &&
+        controlMcpAuthenticationPayloadSchema.parse(input).action === "start",
+    ),
+  ).toEqual([
+    [
+      "controlMcpAuthentication",
+      {
+        version: 1,
+        operationId,
+        action: "start",
+        target: {
+          scope: "plugin-service",
+          pluginName: "notes",
+          serverName: "tools",
+          label: "Work",
+        },
+      },
+    ],
+  ]);
+  const waited = await administerIntegrationLogin(
+    {
+      action: "plugin-account-wait",
+      operationId,
+      pluginName: "notes",
+      serverName: "tools",
+      accountId: f.accountId,
+    },
+    f.context,
+    f.options,
+  );
+  expect(waited).toMatchObject({
+    version: 1,
+    action: "wait",
+    operationId,
+    target: {
+      scope: "plugin-service",
+      pluginName: "notes",
+      serverName: "tools",
+      accountId: f.accountId,
+    },
+    authorization: { status: "authorized" },
+  });
 });
 
 it("refuses stale definitions and manual Authorization before discovery", async () => {
@@ -261,9 +355,33 @@ it("refuses a different target without returning its authorization URL", async (
       } as never;
     return result as never;
   });
-  await expect(administerIntegrationLogin(input, f.context, f.options)).rejects.toThrow(
-    "different integration authentication target",
+  const failure = await administerIntegrationLogin(input, f.context, f.options).catch(
+    (error: unknown) => error,
   );
+  expect(failure).toMatchObject({
+    message: "The supervisor returned a different integration authentication target.",
+  });
+});
+
+it("rejects a result for a different operation and cancels its own", async () => {
+  const f = fixture();
+  const input = f.start();
+  f.call.mockImplementation(async (name, payload) => {
+    const result = f.reply(name, payload);
+    if (
+      name === "controlMcpAuthentication" &&
+      controlMcpAuthenticationPayloadSchema.parse(payload).action === "start"
+    )
+      return { ...(result as Record<string, unknown>), operationId: randomUUID() } as never;
+    return result as never;
+  });
+  await expect(administerIntegrationLogin(input, f.context, f.options)).rejects.toThrow(
+    "different integration authentication operation",
+  );
+  expect(f.call.mock.calls.at(-1)).toEqual([
+    "controlMcpAuthentication",
+    { version: 1, operationId: input.operationId, action: "cancel" },
+  ]);
 });
 
 it("requires persistent credential authority before starting, while cancellation stays available", async () => {

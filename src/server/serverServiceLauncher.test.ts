@@ -88,6 +88,31 @@ describe("immutable native service launcher admission", () => {
     expect(() => readServiceLauncher(f.root, "arm64")).toThrow("win32-arm64");
     expect(() => readServiceLauncher(f.root, "ia32")).toThrow("architecture");
   });
+  it("accepts a staged win32-arm64 artifact for its own target", () => {
+    const f = fixture();
+    const bytes = Buffer.from(f.bytes);
+    bytes.writeUInt16LE(0xaa64, 68);
+    const directory = join(f.directory, "win32-arm64");
+    mkdirSync(directory, { recursive: true });
+    const file = join(directory, "service-launcher-v1.exe");
+    writeFileSync(file, bytes);
+    f.save({
+      ...f.manifest,
+      targets: {
+        ...f.manifest.targets,
+        "win32-arm64": {
+          relativePath: "win32-arm64/service-launcher-v1.exe",
+          bytes: bytes.length,
+          sha256: hash(bytes),
+        },
+      },
+    });
+    expect(readServiceLauncher(f.root, "arm64")).toMatchObject({
+      path: file,
+      target: "win32-arm64",
+      artifact: { sha256: hash(bytes) },
+    });
+  });
   it("rejects a changed helper even when its size remains identical", () => {
     const f = fixture();
     f.bytes[200] = 1;
@@ -112,6 +137,14 @@ describe("immutable native service launcher admission", () => {
     const moved = join(f.root, "other resources");
     renameSync(f.directory, moved);
     symlinkSync(moved, f.directory, "junction");
+    expect(() => readServiceLauncher(f.root, "x64")).toThrow("no usable");
+  });
+  it("refuses an aliased helper directory instead of adopting another artifact tree", () => {
+    const f = fixture();
+    const moved = join(f.root, "other arch dir");
+    const archDir = join(f.directory, "win32-x64");
+    renameSync(archDir, moved);
+    symlinkSync(moved, archDir, "junction");
     expect(() => readServiceLauncher(f.root, "x64")).toThrow("no usable");
   });
   it("refuses a traversal or private extra selector in a manifest entry", () => {

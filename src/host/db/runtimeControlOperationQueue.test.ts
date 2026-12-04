@@ -72,6 +72,49 @@ describe("RuntimeControlOperationQueue bounded retry semantics", () => {
     expect(queue.hasPending()).toBe(false);
   });
 
+  it("keeps FIFO order through a backoff window, then reports the recovered result", async () => {
+    let nowMs = 1_000;
+    const completed: RuntimeControlWriteResult[] = [];
+    const dropped: RuntimeControlWriteResult[] = [];
+    const ran: string[] = [];
+    let flakyRuns = 0;
+    const queue = new RuntimeControlOperationQueue({
+      now: () => nowMs,
+      maxAttempts: 3,
+      backoffMs: [100],
+      execute: (operation): RuntimeControlWriteResult => {
+        ran.push(operation.describe);
+        if (operation.describe !== "flaky") return { ok: true };
+        flakyRuns += 1;
+        return flakyRuns === 1 ? failing("storage") : { ok: true };
+      },
+      onDropped: (_operation, result) => dropped.push(result),
+    });
+    queue.enqueue({
+      describe: "flaky",
+      run: () => undefined,
+      onCompleted: (result) => completed.push(result),
+    });
+    queue.enqueue({ describe: "next", run: () => undefined });
+
+    await processDue(queue);
+    // "flaky" failed once and is backing off; due "next" must not overtake.
+    expect(ran).toEqual(["flaky"]);
+    expect(queue.pendingCount()).toBe(2);
+
+    nowMs += 50;
+    await processDue(queue);
+    expect(ran).toEqual(["flaky"]);
+    expect(queue.pendingCount()).toBe(2);
+
+    nowMs += 50;
+    await processDue(queue);
+    expect(ran).toEqual(["flaky", "flaky", "next"]);
+    expect(completed).toEqual([{ ok: true }]);
+    expect(dropped).toEqual([]);
+    expect(queue.hasPending()).toBe(false);
+  });
+
   it("drops a fatal-class failure on the first attempt without retrying", async () => {
     const completed: RuntimeControlWriteResult[] = [];
     let runs = 0;
@@ -92,6 +135,40 @@ describe("RuntimeControlOperationQueue bounded retry semantics", () => {
     expect(runs).toBe(1);
     expect(completed).toHaveLength(1);
     expect(completed[0]).toMatchObject({ ok: false, errorClass: "fatal" });
+    expect(queue.hasPending()).toBe(false);
+  });
+
+  it("retries an execute that throws as a storage-class failure and reports it once", async () => {
+    let nowMs = 1_000;
+    const completed: RuntimeControlWriteResult[] = [];
+    const dropped: RuntimeControlWriteResult[] = [];
+    const thrown = new Error("execute blew up");
+    let runs = 0;
+    const queue = new RuntimeControlOperationQueue({
+      now: () => nowMs,
+      maxAttempts: 2,
+      backoffMs: [10],
+      execute: () => {
+        runs += 1;
+        throw thrown;
+      },
+      onDropped: (_operation, result) => dropped.push(result),
+    });
+    queue.enqueue({
+      describe: "throwing",
+      run: () => undefined,
+      onCompleted: (result) => completed.push(result),
+    });
+
+    await processDue(queue);
+    expect(runs).toBe(1);
+    expect(queue.hasPending()).toBe(true);
+
+    nowMs += 10;
+    await processDue(queue);
+    expect(runs).toBe(2);
+    expect(completed).toEqual([{ ok: false, errorClass: "storage", error: thrown }]);
+    expect(dropped).toEqual([{ ok: false, errorClass: "storage", error: thrown }]);
     expect(queue.hasPending()).toBe(false);
   });
 
@@ -127,6 +204,37 @@ describe("RuntimeControlOperationQueue bounded retry semantics", () => {
     nowMs += 50;
     await processDue(queue);
     expect(order).toEqual(["replaced", "replaced", "second"]);
+    expect(queue.hasPending()).toBe(false);
+  });
+
+  it("keeps a replaced operation's attempt count so coalescing cannot extend its retry bound", async () => {
+    let nowMs = 1_000;
+    const dropped: RuntimeControlWriteResult[] = [];
+    const ran: string[] = [];
+    const queue = new RuntimeControlOperationQueue({
+      now: () => nowMs,
+      maxAttempts: 2,
+      backoffMs: [10],
+      execute: (operation): RuntimeControlWriteResult => {
+        ran.push(operation.describe);
+        return failing("storage");
+      },
+      onDropped: (_operation, result) => dropped.push(result),
+    });
+    queue.enqueue({ key: "k", describe: "first", run: () => undefined });
+    await processDue(queue);
+    expect(ran).toEqual(["first"]);
+    expect(queue.hasPending()).toBe(true);
+
+    nowMs += 10;
+    // The same-key replacement inherits the failed attempt, so its failure is
+    // the second and final one rather than a fresh retry budget.
+    queue.enqueue({ key: "k", describe: "replaced", run: () => undefined });
+    await processDue(queue);
+
+    expect(ran).toEqual(["first", "replaced"]);
+    expect(dropped).toHaveLength(1);
+    expect(dropped[0]).toMatchObject({ ok: false, errorClass: "storage" });
     expect(queue.hasPending()).toBe(false);
   });
 

@@ -107,20 +107,6 @@ describe("GitWorktreeService branch validation", () => {
     vi.clearAllMocks();
   });
 
-  it.each(["feature/valid", "poracode/candidate-1", "release/v1.2.3"])(
-    "accepts a valid branch name: %s",
-    (branch) => {
-      expect(isValidGitBranchName(branch)).toBe(true);
-    },
-  );
-
-  it.each(["", "@", "HEAD", "-candidate", "candidate..one", "candidate.lock", "bad\u0000ref"])(
-    "rejects an invalid branch name locally: %s",
-    (branch) => {
-      expect(isValidGitBranchName(branch)).toBe(false);
-    },
-  );
-
   it("does not invoke Git while resolving an invalid stale branch owner", async () => {
     const service = new GitWorktreeService();
 
@@ -315,5 +301,45 @@ describe("GitWorktreeService experiment batches", () => {
     expect(
       mocks.execGit.mock.calls.some(([, args]) => args[0] === "worktree" && args[1] === "remove"),
     ).toBe(false);
+  });
+});
+
+describe("isValidGitBranchName", () => {
+  it.each([
+    "feature/valid",
+    "poracode/candidate-1",
+    "release/v1.2.3",
+    "topic.locked/child",
+    "café/版本",
+  ])("accepts a valid branch name: %j", (branch) => {
+    expect(isValidGitBranchName(branch)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "@",
+    "HEAD",
+    "-candidate",
+    "candidate..one",
+    "candidate.lock",
+    "bad\u0000ref",
+    "topic.lock/child",
+    "topic/.hidden",
+    "candidate.",
+    "candidate@{one",
+    "candidate one",
+    "candidate\u007fone",
+    "candidate~one",
+    "candidate^one",
+    "candidate:one",
+    "candidate?one",
+    "candidate*one",
+    "candidate[one",
+    "candidate\\one",
+    "/topic",
+    "topic/",
+    "topic//child",
+  ])("rejects an invalid branch name locally: %j", (branch) => {
+    expect(isValidGitBranchName(branch)).toBe(false);
   });
 });

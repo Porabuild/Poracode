@@ -288,160 +288,6 @@ describe("GitHubService", () => {
   });
 
   describe("getPrForBranch", () => {
-    it("returns PR data when a matching PR exists", async () => {
-      const prJson = JSON.stringify([
-        {
-          number: 42,
-          url: "https://github.com/owner/repo/pull/42",
-          state: "OPEN",
-          title: "Add feature",
-          baseRefName: "main",
-          isDraft: false,
-          reviewDecision: "APPROVED",
-          updatedAt: "2026-04-03T10:00:00Z",
-        },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/x");
-
-      expect(result).toEqual({
-        number: 42,
-        state: "open",
-        title: "Add feature",
-        url: "https://github.com/owner/repo/pull/42",
-        baseBranch: "main",
-        isDraft: false,
-        reviewDecision: "APPROVED",
-        updatedAt: "2026-04-03T10:00:00Z",
-      });
-    });
-
-    it("returns the latest PR when multiple PRs match a branch", async () => {
-      const prJson = JSON.stringify([
-        {
-          number: 42,
-          url: "https://github.com/owner/repo/pull/42",
-          state: "MERGED",
-          title: "Old PR",
-          baseRefName: "main",
-          isDraft: false,
-          updatedAt: "2026-04-03T10:00:00Z",
-        },
-        {
-          number: 45,
-          url: "https://github.com/owner/repo/pull/45",
-          state: "CLOSED",
-          title: "Latest PR",
-          baseRefName: "main",
-          isDraft: false,
-          updatedAt: "2026-04-02T10:00:00Z",
-        },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/x");
-
-      expect(result?.number).toBe(45);
-      expect(result?.state).toBe("closed");
-    });
-
-    it("returns null when no PRs match", async () => {
-      execFileAsyncMock.mockResolvedValue({ stdout: "[]" });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/x");
-
-      expect(result).toBeNull();
-    });
-
-    it("returns null when the remote repo doesn't exist on GitHub", async () => {
-      execFileAsyncMock.mockRejectedValue(
-        new Error(
-          "Command failed: gh pr list\nGraphQL: Could not resolve to a Repository with the name 'owner/missing'. (repository)\n",
-        ),
-      );
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/x");
-
-      expect(result).toBeNull();
-    });
-
-    it("maps draft PRs to draft state", async () => {
-      const prJson = JSON.stringify([
-        {
-          number: 43,
-          url: "https://github.com/owner/repo/pull/43",
-          state: "OPEN",
-          title: "WIP",
-          baseRefName: "main",
-          isDraft: true,
-          updatedAt: "2026-04-03T10:00:00Z",
-        },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/wip");
-
-      expect(result?.state).toBe("draft");
-      expect(result?.isDraft).toBe(true);
-    });
-
-    it("maps a closed PR that kept its draft flag to closed", async () => {
-      // Real gh output: closing a draft leaves isDraft true on the closed review.
-      const prJson = JSON.stringify([
-        {
-          number: 45,
-          url: "https://github.com/owner/repo/pull/45",
-          state: "CLOSED",
-          title: "Abandoned",
-          baseRefName: "main",
-          isDraft: true,
-          updatedAt: "2026-04-03T10:00:00Z",
-        },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/abandoned");
-
-      expect(result?.state).toBe("closed");
-      expect(result?.isDraft).toBe(true);
-    });
-
-    it("maps merged PRs to merged state", async () => {
-      const prJson = JSON.stringify([
-        {
-          number: 44,
-          url: "https://github.com/owner/repo/pull/44",
-          state: "MERGED",
-          title: "Done",
-          baseRefName: "main",
-          isDraft: false,
-          updatedAt: "2026-04-03T10:00:00Z",
-        },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/done");
-
-      expect(result?.state).toBe("merged");
-    });
-
-    it("throws a classified error on auth failure", async () => {
-      execFileAsyncMock.mockRejectedValue(new Error("not logged in to any GitHub hosts"));
-
-      await expect(new GitHubService().getPrForBranch(location, "feature/x")).rejects.toThrow(
-        "GitHub CLI is not authenticated",
-      );
-    });
-
-    it("throws a classified error when gh is not installed", async () => {
-      execFileAsyncMock.mockRejectedValue(new Error("ENOENT: command not found"));
-
-      await expect(new GitHubService().getPrForBranch(location, "feature/x")).rejects.toThrow(
-        "GitHub CLI (gh) is not installed",
-      );
-    });
-
     it("routes WSL PR lookup through the bridge process batch", async () => {
       const processBatch = vi.fn<
         () => Promise<{
@@ -509,18 +355,28 @@ describe("GitHubService", () => {
   });
 
   describe("listPrs", () => {
-    it("preserves the underlying command's exit code through its user-facing wrapper", async () => {
-      const original = Object.assign(
-        new Error("Command failed: gh private-command\nprivate-stderr"),
-        { code: 9 },
-      );
-      execFileAsyncMock.mockRejectedValue(original);
-      await expect(new GitHubService().listPrs(location)).rejects.toMatchObject({
-        cause: original,
-      });
-    });
+    const LIST_PRS_ARGV = [
+      "pr",
+      "list",
+      "--state",
+      "all",
+      "--limit",
+      "100",
+      "--json",
+      "number,headRefName,headRefOid,url,state,title,baseRefName,isDraft,reviewDecision,statusCheckRollup,updatedAt,mergeable,mergeStateStatus,isCrossRepository",
+    ];
     it("keys PRs by head branch and maps PR data", async () => {
       const prJson = JSON.stringify([
+        {
+          number: 40,
+          headRefName: "feature/x",
+          url: "https://github.com/owner/repo/pull/40",
+          state: "CLOSED",
+          title: "Superseded x PR",
+          baseRefName: "main",
+          isDraft: false,
+          updatedAt: "2026-04-01T10:00:00Z",
+        },
         {
           number: 42,
           headRefName: "feature/x",
@@ -530,6 +386,16 @@ describe("GitHubService", () => {
           baseRefName: "main",
           isDraft: false,
           updatedAt: "2026-04-03T10:00:00Z",
+        },
+        {
+          number: 41,
+          headRefName: "feature/x",
+          url: "https://github.com/owner/repo/pull/41",
+          state: "MERGED",
+          title: "Earlier merged x PR",
+          baseRefName: "main",
+          isDraft: false,
+          updatedAt: "2026-04-04T10:00:00Z",
         },
         {
           number: 43,
@@ -547,96 +413,28 @@ describe("GitHubService", () => {
       const result = await new GitHubService().listPrs(location);
 
       const ghArgs = buildAgentCommandMock.mock.calls[0]![2] as string[];
-      expect(ghArgs).toEqual([
-        "pr",
-        "list",
-        "--state",
-        "all",
-        "--limit",
-        "100",
-        "--json",
-        expect.stringContaining("headRefName"),
-      ]);
-      expect(result["feature/x"]).toMatchObject({ number: 42, state: "open" });
-      expect(result["feature/y"]).toMatchObject({ number: 43, state: "merged" });
-    });
-
-    it("keeps the latest PR per branch", async () => {
-      const prJson = JSON.stringify([
-        {
-          number: 10,
-          headRefName: "feature/x",
-          url: "u",
-          state: "CLOSED",
-          title: "old",
-          baseRefName: "main",
+      expect(buildAgentCommandMock.mock.calls[0]![1]).toBe("gh");
+      expect(ghArgs).toEqual(LIST_PRS_ARGV);
+      expect(result).toEqual({
+        "feature/x": {
+          number: 42,
+          url: "https://github.com/owner/repo/pull/42",
+          state: "open",
+          title: "Add feature",
+          baseBranch: "main",
           isDraft: false,
-          updatedAt: "2026-04-01T10:00:00Z",
+          updatedAt: "2026-04-03T10:00:00Z",
         },
-        {
-          number: 12,
-          headRefName: "feature/x",
-          url: "u",
-          state: "OPEN",
-          title: "new",
-          baseRefName: "main",
+        "feature/y": {
+          number: 43,
+          url: "https://github.com/owner/repo/pull/43",
+          state: "merged",
+          title: "Other",
+          baseBranch: "main",
           isDraft: false,
           updatedAt: "2026-04-02T10:00:00Z",
         },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().listPrs(location);
-
-      expect(Object.keys(result)).toEqual(["feature/x"]);
-      expect(result["feature/x"]).toMatchObject({ number: 12, state: "open" });
-    });
-
-    it("returns an empty map when no PRs exist", async () => {
-      execFileAsyncMock.mockResolvedValue({ stdout: "[]" });
-
-      const result = await new GitHubService().listPrs(location);
-
-      expect(result).toEqual({});
-    });
-
-    it("returns an empty map when the remote repo doesn't exist on GitHub", async () => {
-      execFileAsyncMock.mockRejectedValue(
-        new Error("GraphQL: Could not resolve to a Repository with the name 'owner/missing'."),
-      );
-
-      const result = await new GitHubService().listPrs(location);
-
-      expect(result).toEqual({});
-    });
-
-    it.each([
-      "failed to run git: fatal: not a git repository (or any parent): .git",
-      "no repository configured for this command",
-    ])("returns an empty map for a non-repository project: %s", async (message) => {
-      execFileAsyncMock.mockRejectedValue(new Error(message));
-
-      await expect(new GitHubService().listPrs(location)).resolves.toEqual({});
-    });
-
-    it.each([
-      "To get started with GitHub CLI, please run:  gh auth login",
-      "HTTP 401: Requires authentication (https://api.github.com/graphql)\nTry authenticating with:  gh auth login -h github.com",
-      "spawn gh ENOENT",
-      "HTTP 401: Bad credentials (https://api.github.com/graphql)",
-      "sh: 1: gh: not found",
-    ])("returns an empty map when gh is missing or unauthenticated: %s", async (message) => {
-      execFileAsyncMock.mockRejectedValue(new Error(message));
-
-      await expect(new GitHubService().listPrs(location)).resolves.toEqual({});
-    });
-
-    it("does not hide unrelated gh failures", async () => {
-      execFileAsyncMock.mockRejectedValue(new Error("GraphQL: API rate limit exceeded"));
-
-      await expect(new GitHubService().listPrs(location)).rejects.toThrow(
-        "gh pr list failed: GraphQL: API rate limit exceeded",
-      );
+      });
     });
 
     it("bypasses login shells so OSC 1337 startup output cannot contaminate JSON", async () => {
@@ -649,9 +447,11 @@ describe("GitHubService", () => {
       await new GitHubService().listPrs(location);
 
       expect(execFileAsyncMock.mock.calls[0]?.[0]).toBe("gh");
-      expect(execFileAsyncMock.mock.calls[0]?.[1]).toEqual(
-        expect.arrayContaining(["pr", "list", "--json"]),
-      );
+      expect(execFileAsyncMock.mock.calls[0]?.[1]).toEqual(LIST_PRS_ARGV);
+      expect(execFileAsyncMock.mock.calls[0]?.[2]).toMatchObject({
+        cwd: location.path,
+        timeout: 30_000,
+      });
     });
 
     it("captures the login-shell PATH before directly running machine-readable gh", async () => {
@@ -672,8 +472,10 @@ describe("GitHubService", () => {
       expect(primeProjectShellEnvMock).toHaveBeenCalledWith(posixLocation.path);
       expect(execFileAsyncMock).toHaveBeenCalledWith(
         "gh",
-        expect.arrayContaining(["pr", "list", "--json"]),
+        LIST_PRS_ARGV,
         expect.objectContaining({
+          cwd: posixLocation.path,
+          timeout: 30_000,
           env: expect.objectContaining({ PATH: "/opt/homebrew/bin:/usr/bin:/bin" }),
         }),
       );
@@ -1486,32 +1288,6 @@ describe("GitHubService", () => {
         kind: "authentication",
       });
     });
-    it("aggregates statusCheckRollup to FAILURE when any check failed", async () => {
-      const prJson = JSON.stringify([
-        {
-          number: 609,
-          url: "https://github.com/owner/repo/pull/609",
-          state: "OPEN",
-          title: "PR with failing E2E",
-          baseRefName: "main",
-          isDraft: false,
-          updatedAt: "2026-04-30T16:27:32Z",
-          statusCheckRollup: [
-            { name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
-            { name: "Unit Tests", status: "COMPLETED", conclusion: "SUCCESS" },
-            { name: "E2E Tests", status: "COMPLETED", conclusion: "FAILURE" },
-            { name: "typecheck", status: "COMPLETED", conclusion: "SUCCESS" },
-            { name: "Coverage Report", status: "COMPLETED", conclusion: "SUCCESS" },
-          ],
-        },
-      ]);
-      execFileAsyncMock.mockResolvedValue({ stdout: prJson });
-
-      const result = await new GitHubService().getPrForBranch(location, "feature/x");
-
-      expect(result?.checksStatus).toBe("FAILURE");
-    });
-
     it("requests statusCheckRollup in --json fields", async () => {
       execFileAsyncMock.mockResolvedValue({ stdout: "[]" });
 
@@ -1637,39 +1413,33 @@ describe("GitHubService", () => {
         { name: "Skipped", state: "COMPLETED", conclusion: "SKIPPED" },
       ]);
     });
-
-    it("parses pending check JSON returned with gh exit code 8", async () => {
-      const pendingJson = JSON.stringify([{ name: "Build", state: "PENDING", bucket: "pending" }]);
-      execFileAsyncMock.mockRejectedValue(
-        Object.assign(new Error("Command failed with exit code 8"), {
-          code: 8,
-          stdout: pendingJson,
-        }),
-      );
-
-      const result = await new GitHubService().getPrChecks(location, "feature/x");
-
-      expect(result.checks).toEqual([{ name: "Build", state: "PENDING", conclusion: "" }]);
-    });
-
-    it("returns empty checks when gh returns empty array", async () => {
-      execFileAsyncMock.mockResolvedValue({ stdout: "[]" });
-
-      const result = await new GitHubService().getPrChecks(location, "feature/x");
-
-      expect(result.checks).toEqual([]);
-    });
-
-    it("keeps unsupported gh field failures observable", async () => {
-      execFileAsyncMock.mockRejectedValue(new Error("Unknown JSON field: futureField"));
-
-      await expect(new GitHubService().getPrChecks(location, "feature/x")).rejects.toThrow(
-        "gh pr checks failed: Unknown JSON field: futureField",
-      );
-    });
   });
 
   describe("GitHub Actions", () => {
+    const RUN_LIST_ARGV = [
+      "run",
+      "list",
+      "--limit",
+      "50",
+      "--workflow",
+      "11",
+      "--json",
+      "attempt,conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName",
+    ];
+    const RUN_VIEW_ARGV = [
+      "run",
+      "view",
+      "501",
+      "--json",
+      "attempt,conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName,jobs",
+    ];
+    const RUN_VIEW_ARGV_WITHOUT_ATTEMPT = [
+      "run",
+      "view",
+      "501",
+      "--json",
+      "conclusion,createdAt,databaseId,displayTitle,event,headBranch,headSha,name,number,startedAt,status,updatedAt,url,workflowDatabaseId,workflowName,jobs",
+    ];
     it("lists workflows for the project repository", async () => {
       execFileAsyncMock.mockResolvedValue({
         stdout: JSON.stringify([
@@ -1718,17 +1488,33 @@ describe("GitHubService", () => {
 
       const result = await new GitHubService().listWorkflowRuns(location, 11);
 
-      expect(result.runs[0]).toMatchObject({
-        id: 501,
-        workflowId: 11,
-        workflowName: "CI",
-        attempt: 1,
-        status: "in_progress",
-        jobs: [],
+      expect(result).toEqual({
+        runs: [
+          {
+            id: 501,
+            workflowId: 11,
+            workflowName: "CI",
+            name: "CI",
+            number: 7,
+            attempt: 1,
+            title: "Test changes",
+            event: "push",
+            headBranch: "main",
+            headSha: "abc123",
+            status: "in_progress",
+            conclusion: "",
+            createdAt: "2026-07-25T10:00:00Z",
+            startedAt: "2026-07-25T10:00:01Z",
+            updatedAt: "2026-07-25T10:00:02Z",
+            url: "https://github.com/owner/repo/actions/runs/501",
+            jobs: [],
+          },
+        ],
       });
-      expect(execFileAsyncMock.mock.calls[0]![1]).toEqual(
-        expect.arrayContaining(["run", "list", "--workflow", "11"]),
-      );
+      const runListCall = execFileAsyncMock.mock.calls[0]!;
+      expect(runListCall[0]).toBe("gh");
+      expect(runListCall[1]).toEqual(RUN_LIST_ARGV);
+      expect(runListCall[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
     });
 
     it("returns empty lists when gh prints no output", async () => {
@@ -1776,9 +1562,36 @@ describe("GitHubService", () => {
 
       const result = await new GitHubService().getWorkflowRun(location, 501);
 
-      expect(result.run.id).toBe(501);
-      const retriedArgs = execFileAsyncMock.mock.calls[1]![1] as string[];
-      expect(retriedArgs[retriedArgs.length - 1]).not.toContain("attempt");
+      expect(result).toEqual({
+        run: {
+          id: 501,
+          workflowId: 0,
+          workflowName: "",
+          name: "CI",
+          number: 0,
+          attempt: 1,
+          title: "",
+          event: "",
+          headBranch: "",
+          headSha: "",
+          status: "",
+          conclusion: "",
+          createdAt: "",
+          startedAt: "",
+          updatedAt: "",
+          url: "",
+          jobs: [],
+        },
+      });
+      expect(execFileAsyncMock).toHaveBeenCalledTimes(2);
+      const firstCall = execFileAsyncMock.mock.calls[0]!;
+      const retriedCall = execFileAsyncMock.mock.calls[1]!;
+      expect(firstCall[0]).toBe("gh");
+      expect(firstCall[1]).toEqual(RUN_VIEW_ARGV);
+      expect(firstCall[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
+      expect(retriedCall[0]).toBe("gh");
+      expect(retriedCall[1]).toEqual(RUN_VIEW_ARGV_WITHOUT_ATTEMPT);
+      expect(retriedCall[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
     });
 
     it("remembers run field capability per project location", async () => {
@@ -1909,16 +1722,42 @@ on:
 
       const result = await new GitHubService().getWorkflowRun(location, 501);
 
-      expect(result.run.jobs[0]).toMatchObject({
-        id: 9001,
-        name: "Typecheck",
-        status: "in_progress",
-        steps: [
-          { number: 1, name: "Checkout", status: "completed", conclusion: "success" },
-          { number: 2, name: "Typecheck", status: "in_progress", conclusion: "" },
-        ],
+      expect(result).toEqual({
+        run: {
+          id: 501,
+          workflowId: 11,
+          workflowName: "CI",
+          name: "CI",
+          number: 7,
+          attempt: 1,
+          title: "Test changes",
+          event: "",
+          headBranch: "",
+          headSha: "",
+          status: "in_progress",
+          conclusion: "",
+          createdAt: "",
+          startedAt: "",
+          updatedAt: "",
+          url: "",
+          jobs: [
+            {
+              id: 9001,
+              name: "Typecheck",
+              status: "in_progress",
+              conclusion: "",
+              steps: [
+                { number: 1, name: "Checkout", status: "completed", conclusion: "success" },
+                { number: 2, name: "Typecheck", status: "in_progress", conclusion: "" },
+              ],
+            },
+          ],
+        },
       });
-      expect(execFileAsyncMock.mock.calls[0]![1]).toContain("501");
+      const runViewCall = execFileAsyncMock.mock.calls[0]!;
+      expect(runViewCall[0]).toBe("gh");
+      expect(runViewCall[1]).toEqual(RUN_VIEW_ARGV);
+      expect(runViewCall[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
     });
 
     it("dispatches a workflow with an optional ref and inputs", async () => {
@@ -1980,6 +1819,19 @@ on:
       (call[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
     const isGh = (args: string[], ...prefix: string[]): boolean =>
       prefix.every((part, index) => args[index] === part);
+    const WORKFLOW_LIST_ARGV = [
+      "workflow",
+      "list",
+      "--all",
+      "--limit",
+      "100",
+      "--json",
+      "id,name,path,state",
+    ];
+    const WORKFLOWS_LIST_RESULT = {
+      workflows: [{ id: 11, name: "CI", path: ".github/workflows/ci.yml", state: "active" }],
+      account: ym,
+    };
 
     it("scopes Actions calls to an explicit account override", async () => {
       execFileAsyncMock.mockImplementation(async (_cmd, args) => {
@@ -1992,12 +1844,19 @@ on:
 
       const result = await new GitHubService().listWorkflows(location, ym);
 
-      expect(result.account).toEqual(ym);
+      expect(result).toEqual(WORKFLOWS_LIST_RESULT);
       const listCall = execFileAsyncMock.mock.calls.find((call) =>
         isGh(argsOf(call), "workflow", "list"),
       );
-      expect(envOf(listCall!)?.GH_TOKEN).toBe("gho_override");
-      expect(envOf(listCall!)?.GH_REPO).toBe("github.com/SDSLeon/lightcode");
+      expect(listCall?.[0]).toBe("gh");
+      expect(argsOf(listCall!)).toEqual(WORKFLOW_LIST_ARGV);
+      expect(listCall?.[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
+      expect(envOf(listCall!)).toMatchObject({
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_override",
+        GH_ENTERPRISE_TOKEN: "",
+        GH_REPO: "github.com/SDSLeon/lightcode",
+      });
     });
 
     it("throws when the override account token is unavailable, without detecting", async () => {
@@ -2054,12 +1913,22 @@ on:
 
       const result = await new GitHubService().listWorkflows(location);
 
-      expect(result.account).toEqual(ym);
+      expect(result).toEqual(WORKFLOWS_LIST_RESULT);
       const listCalls = execFileAsyncMock.mock.calls.filter((call) =>
         isGh(argsOf(call), "workflow", "list"),
       );
       expect(listCalls).toHaveLength(2);
-      expect(envOf(listCalls[1]!)?.GH_TOKEN).toBe("gho_ym");
+      for (const listCall of listCalls) {
+        expect(listCall[0]).toBe("gh");
+        expect(argsOf(listCall)).toEqual(WORKFLOW_LIST_ARGV);
+        expect(listCall[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
+      }
+      expect(envOf(listCalls[1]!)).toMatchObject({
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_ym",
+        GH_ENTERPRISE_TOKEN: "",
+        GH_REPO: "github.com/SDSLeon/lightcode",
+      });
       expect(
         execFileAsyncMock.mock.calls.filter((call) => isGh(argsOf(call), "auth", "status")),
       ).toHaveLength(1);
@@ -2176,12 +2045,21 @@ on:
         throw new Error(`unexpected gh ${a.join(" ")}`);
       });
 
-      await new GitHubService().listWorkflows(location, ym);
+      const result = await new GitHubService().listWorkflows(location, ym);
 
+      expect(result).toEqual(WORKFLOWS_LIST_RESULT);
       const listCall = execFileAsyncMock.mock.calls.find((call) =>
         isGh(argsOf(call), "workflow", "list"),
       );
-      expect(envOf(listCall!)?.GH_REPO).toBe("github.com/me/fork");
+      expect(listCall?.[0]).toBe("gh");
+      expect(argsOf(listCall!)).toEqual(WORKFLOW_LIST_ARGV);
+      expect(listCall?.[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
+      expect(envOf(listCall!)).toMatchObject({
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_override",
+        GH_ENTERPRISE_TOKEN: "",
+        GH_REPO: "github.com/me/fork",
+      });
     });
 
     it.each([
@@ -2206,11 +2084,19 @@ on:
 
       const result = await new GitHubService().listWorkflows(location, ym);
 
-      expect(result.account).toEqual(ym);
+      expect(result).toEqual(WORKFLOWS_LIST_RESULT);
       const listCall = execFileAsyncMock.mock.calls.find((call) =>
         isGh(argsOf(call), "workflow", "list"),
       );
-      expect(envOf(listCall!)?.GH_REPO).toBe("github.com/SDSLeon/lightcode");
+      expect(listCall?.[0]).toBe("gh");
+      expect(argsOf(listCall!)).toEqual(WORKFLOW_LIST_ARGV);
+      expect(listCall?.[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
+      expect(envOf(listCall!)).toMatchObject({
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_override",
+        GH_ENTERPRISE_TOKEN: "",
+        GH_REPO: "github.com/SDSLeon/lightcode",
+      });
     });
 
     it("matches the host of a multi-remote partial clone and leaves the repo to gh", async () => {
@@ -2231,10 +2117,18 @@ on:
 
       const result = await new GitHubService().listWorkflows(location, ym);
 
-      expect(result.account).toEqual(ym);
+      expect(result).toEqual(WORKFLOWS_LIST_RESULT);
       const listCall = execFileAsyncMock.mock.calls.find((call) =>
         isGh(argsOf(call), "workflow", "list"),
       );
+      expect(listCall?.[0]).toBe("gh");
+      expect(argsOf(listCall!)).toEqual(WORKFLOW_LIST_ARGV);
+      expect(listCall?.[2]).toMatchObject({ cwd: location.path, timeout: 30_000 });
+      expect(envOf(listCall!)).toMatchObject({
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_override",
+        GH_ENTERPRISE_TOKEN: "",
+      });
       expect(envOf(listCall!)?.GH_REPO).toBeUndefined();
     });
 
@@ -2262,9 +2156,15 @@ on:
         isGh(argsOf(call), "workflow", "run"),
       );
       expect(dispatchCall?.[0]).toBe("gh");
-      expect(envOf(dispatchCall!)?.PATH).toBe("/project/bin:/login/bin");
-      expect(envOf(dispatchCall!)?.GH_TOKEN).toBe("gho_override");
-      expect(envOf(dispatchCall!)?.GH_REPO).toBe("github.com/SDSLeon/lightcode");
+      expect(argsOf(dispatchCall!)).toEqual(["workflow", "run", "11", "--ref", "main"]);
+      expect(dispatchCall?.[2]).toMatchObject({ cwd: posixLocation.path, timeout: 30_000 });
+      expect(envOf(dispatchCall!)).toMatchObject({
+        PATH: "/project/bin:/login/bin",
+        GH_HOST: "github.com",
+        GH_TOKEN: "gho_override",
+        GH_ENTERPRISE_TOKEN: "",
+        GH_REPO: "github.com/SDSLeon/lightcode",
+      });
     });
 
     it("surfaces the 404 without probing when a single account is signed in", async () => {

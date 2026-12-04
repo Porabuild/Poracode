@@ -77,27 +77,41 @@ describe("Codex sign-in failures", () => {
     ]);
   });
 
-  it.each<[string, unknown]>([
+  const PLAIN_ERROR_INPUTS: [string, unknown][] = [
     ["no error code", undefined],
     ["a null error code", null],
     ["usage limits", "usageLimitExceeded"],
     ["server errors", "internalServerError"],
     ["a non-auth HTTP status", { httpConnectionFailed: { httpStatusCode: 503 } }],
     ["an unknown HTTP status", { httpConnectionFailed: { httpStatusCode: null } }],
-  ])("leaves %s as a plain error", (_label, codexErrorInfo) => {
-    const error = {
-      message: "Turn failed",
-      ...(codexErrorInfo !== undefined ? { codexErrorInfo } : {}),
-    };
-    expect(failedTurn(error)[0]).toEqual({
-      type: "error",
-      threadId: "t-codex",
-      message: "Turn failed",
-    });
-    expect(errorNotification(error)).toEqual([
-      { type: "error", threadId: "t-codex", message: "Turn failed" },
-    ]);
-  });
+  ];
+
+  it.each<[string, unknown]>(PLAIN_ERROR_INPUTS)(
+    "leaves %s as a plain error on a failed turn",
+    (_label, codexErrorInfo) => {
+      const error = {
+        message: "Turn failed",
+        ...(codexErrorInfo !== undefined ? { codexErrorInfo } : {}),
+      };
+      expect(failedTurn(error)).toEqual([
+        { type: "error", threadId: "t-codex", message: "Turn failed" },
+        { type: "turn.completed", threadId: "t-codex", turnId: "t-1", state: "failed" },
+      ]);
+    },
+  );
+
+  it.each<[string, unknown]>(PLAIN_ERROR_INPUTS)(
+    "leaves %s as a plain error on a final error notification",
+    (_label, codexErrorInfo) => {
+      const error = {
+        message: "Turn failed",
+        ...(codexErrorInfo !== undefined ? { codexErrorInfo } : {}),
+      };
+      expect(errorNotification(error)).toEqual([
+        { type: "error", threadId: "t-codex", message: "Turn failed" },
+      ]);
+    },
+  );
 
   it("does not read the reason from message text", () => {
     expect(errorNotification({ message: EXPIRED_REFRESH_TOKEN_MESSAGE })).toEqual([

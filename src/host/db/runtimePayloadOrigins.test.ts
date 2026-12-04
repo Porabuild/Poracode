@@ -1,9 +1,9 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import Database from "better-sqlite3";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertRequiredDatabaseSchema, runDatabaseMigrations } from "./migrations";
-import { sqliteAvailable } from "./runtimeItems.testFixtures";
+import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import {
   installTrustedRuntimePayloadOriginAfterCompleteWrite,
   readRuntimePayloadOrigin,
@@ -21,11 +21,37 @@ import {
 describe.skipIf(!sqliteAvailable)("internal runtime payload origin storage", () => {
   let directory: string;
   let sqlite: InstanceType<typeof Database>;
+  let template: { directory: string; path: string } | undefined;
+
+  beforeAll(() => {
+    mkdirSync("tmp", { recursive: true });
+    const templateDirectory = mkdtempSync(join("tmp", "origin-template-"));
+    const templatePath = join(templateDirectory, "state.sqlite");
+    try {
+      createSchema53PayloadOriginDatabase(templatePath).close();
+      // The per-test copy carries only state.sqlite, so the closed template
+      // must have checkpointed every committed byte into it.
+      const leftovers = readdirSync(templateDirectory).filter((name) => name !== "state.sqlite");
+      if (leftovers.length > 0) {
+        throw new Error(`payload origin template left side files: ${leftovers.join(", ")}`);
+      }
+      template = { directory: templateDirectory, path: templatePath };
+    } catch (error) {
+      rmSync(templateDirectory, { recursive: true, force: true });
+      throw error;
+    }
+  });
 
   beforeEach(() => {
+    if (!template) throw new Error("payload origin template was not built");
     mkdirSync("tmp", { recursive: true });
     directory = mkdtempSync(join("tmp", "origin-helper-"));
-    sqlite = createSchema53PayloadOriginDatabase(join(directory, "state.sqlite"));
+    const path = join(directory, "state.sqlite");
+    copyFileSync(template.path, path, constants.COPYFILE_EXCL);
+    sqlite = new Database(path, {
+      ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+    });
+    sqlite.pragma("foreign_keys = ON");
     runDatabaseMigrations(sqlite, 53);
   });
 
@@ -33,6 +59,10 @@ describe.skipIf(!sqliteAvailable)("internal runtime payload origin storage", () 
     vi.restoreAllMocks();
     if (sqlite.open) sqlite.close();
     rmSync(directory, { recursive: true, force: true });
+  });
+
+  afterAll(() => {
+    if (template) rmSync(template.directory, { recursive: true, force: true });
   });
 
   function installation(): TrustedCompleteRuntimePayloadInstallation {

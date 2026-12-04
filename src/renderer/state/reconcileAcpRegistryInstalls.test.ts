@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { InstalledAcpRegistryAgent } from "@/shared/contracts";
 import { reconcileAcpRegistryInstalls } from "./reconcileAcpRegistryInstalls";

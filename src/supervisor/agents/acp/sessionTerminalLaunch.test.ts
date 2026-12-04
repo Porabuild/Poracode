@@ -7,6 +7,7 @@ import * as base from "../base";
 import {
   buildPowerShellInvocationScript,
   clearExecutablePathCache,
+  getWindowsSystemCommand,
   getWslCommand,
   primeWslLaunchEnvironment,
   type DetectedPowerShell,
@@ -115,6 +116,55 @@ it("uses Bash for WSL shell lines even when the distro's login shell is fish", (
   ]);
 });
 
+it("emits POSIX-only quoting for WSL env and argv (today: a fish login shell misparses the backslashes)", () => {
+  primeWslLaunchEnvironment("AcpFishEnvArgv", { shellPath: "/usr/bin/fish", home: "/home/demo" });
+  const launch = buildAcpTerminalLaunch(
+    { ...wslProject, distro: "AcpFishEnvArgv" },
+    "/home/demo/project",
+    "node",
+    ["-e", "a\\\\b"],
+    { TRAIL: "ends\\", PAIR: "a\\\\b" },
+  );
+
+  expect(launch.args).toEqual([
+    "-d",
+    "AcpFishEnvArgv",
+    "--cd",
+    "/home/demo/project",
+    "--exec",
+    "/usr/bin/fish",
+    "-l",
+    "-i",
+    "-c",
+    String.raw`export TERM='xterm-256color'; export TRAIL='ends\'; export PAIR='a\\b'; exec 'node' '-e' 'a\\b'`,
+  ]);
+});
+
+// oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when WSL env/argv quoting is fish-safe (buildPosixExportPrefix and the args arm of buildPosixTerminalScript)
+it.skip("quotes WSL env and argv so fish login shells preserve backslashes (bug: POSIX-only single-quote wrapping breaks or corrupts the -c script)", () => {
+  primeWslLaunchEnvironment("AcpFishEnvArgv", { shellPath: "/usr/bin/fish", home: "/home/demo" });
+  const launch = buildAcpTerminalLaunch(
+    { ...wslProject, distro: "AcpFishEnvArgv" },
+    "/home/demo/project",
+    "node",
+    ["-e", "a\\\\b"],
+    { TRAIL: "ends\\", PAIR: "a\\\\b" },
+  );
+
+  expect(launch.args).toEqual([
+    "-d",
+    "AcpFishEnvArgv",
+    "--cd",
+    "/home/demo/project",
+    "--exec",
+    "/usr/bin/fish",
+    "-l",
+    "-i",
+    "-c",
+    String.raw`export TERM='xterm-256color'; export TRAIL='ends'\\''; export PAIR='a'\\''\\'b'; exec 'node' '-e' 'a'\\''\\'b'`,
+  ]);
+});
+
 it.each([
   {
     name: "shell-line",
@@ -151,6 +201,42 @@ it.each([
     shellSpy.mockRestore();
   }
 });
+
+it.each([
+  {
+    name: "shell-line",
+    command: "Write-Output ok # trailing comment",
+    args: [] as string[],
+    payload: "Write-Output ok # trailing comment",
+  },
+  {
+    name: "native args",
+    command: "node",
+    args: ["-e", "process.exit(3)"],
+    payload: "node -e process.exit(3)",
+  },
+])(
+  "falls back to cmd.exe /c when no PowerShell host is detected ($name)",
+  ({ command, args, payload }) => {
+    const shellSpy = vi.spyOn(base, "detectShell").mockReturnValue(undefined);
+    try {
+      const launch = buildAcpTerminalLaunch(
+        { kind: "windows", path: "C:\\fixture\\project" },
+        "C:\\fixture\\project",
+        command,
+        args,
+        { ACP_TEST: "request value" },
+      );
+
+      expect(launch.command).toBe(getWindowsSystemCommand("cmd.exe"));
+      expect(launch.args).toEqual(["/d", "/s", "/c", payload]);
+      expect(launch.cwd).toBe("C:\\fixture\\project");
+      expect(launch.env.ACP_TEST).toBe("request value");
+    } finally {
+      shellSpy.mockRestore();
+    }
+  },
+);
 
 describe.skipIf(process.platform !== "win32")("buildAcpTerminalLaunch", () => {
   afterEach(() => clearExecutablePathCache());
@@ -245,4 +331,18 @@ it("preflights a WSL terminal directory on its mapped host filesystem", async ()
   await expect(
     validateAcpTerminalCwd(wslProject, "/home/demo/.agents/skills/test"),
   ).rejects.toMatchObject({ code: -32602 });
+});
+
+it("rejects a terminal cwd that is not a directory", async () => {
+  vi.mocked(stat).mockResolvedValueOnce({
+    isDirectory: () => false,
+  } as Awaited<ReturnType<typeof stat>>);
+  const primary: ProjectLocation = { kind: "posix", path: "/owned/primary" };
+
+  await expect(validateAcpTerminalCwd(primary, "/owned/primary/file.txt")).rejects.toMatchObject({
+    code: -32602,
+    data: { message: "ACP terminal cwd is not a directory." },
+  });
+  expect(realpath).toHaveBeenCalledWith("/owned/primary/file.txt");
+  expect(stat).toHaveBeenCalledWith("/owned/primary/file.txt");
 });

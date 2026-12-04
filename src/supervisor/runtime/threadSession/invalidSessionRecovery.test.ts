@@ -9,6 +9,7 @@ import {
   InvalidSessionRecoveryCoordinator,
   type InvalidSessionRecoveryContext,
 } from "./invalidSessionRecovery";
+import type { PtyLifecycle } from "./ptyLifecycle";
 import { SessionRetirement } from "./sessionRetirement";
 
 const THREAD_ID = "thread-recover";
@@ -117,6 +118,7 @@ function createHarness() {
   const kill = vi.fn<InvalidSessionRecoveryContext["ptyLifecycle"]["kill"]>(() => {
     events.push("kill");
   });
+  const waitForExit = vi.fn<PtyLifecycle["waitForExit"]>(async () => true);
   const failStructuredSession = vi.fn<InvalidSessionRecoveryContext["failStructuredSession"]>();
   const settleAfterStructuredDispose = vi.fn<
     InvalidSessionRecoveryContext["settleAfterStructuredDispose"]
@@ -155,7 +157,7 @@ function createHarness() {
       {
         kill,
         killShell: () => undefined,
-        waitForExit: async () => true,
+        waitForExit,
       },
       settleAfterStructuredDispose,
     ),
@@ -179,6 +181,7 @@ function createHarness() {
     settleAfterStructuredDispose,
     primeProjectShellEnv,
     kill,
+    waitForExit,
     failStructuredSession,
     setCurrentSession(next: SessionRuntime | undefined) {
       currentSession = next;
@@ -379,5 +382,50 @@ describe("InvalidSessionRecoveryCoordinator", () => {
     await expect(first).rejects.toBe(error);
     await expect(second).rejects.toBe(error);
     expect(harness.failStructuredSession).toHaveBeenCalledExactlyOnceWith(harness.session, error);
+  });
+
+  it("still kills the PTY and reports the failure when dispose rejects", async () => {
+    const harness = createHarness();
+    const error = new Error("structured dispose failed");
+    harness.dispose.mockImplementation(async () => {
+      harness.events.push("dispose");
+      throw error;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      await expect(harness.coordinator.recover(harness.session)).rejects.toBe(error);
+
+      expect(harness.events).toEqual(["clear", "dispose", "kill"]);
+      expect(harness.resolveMcpServersForLaunch).not.toHaveBeenCalled();
+      expect(harness.spawnThread).not.toHaveBeenCalled();
+      expect(harness.failStructuredSession).toHaveBeenCalledExactlyOnceWith(harness.session, error);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("structured session disposal failed"),
+        error,
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not start a successor while the PTY exit is unconfirmed", async () => {
+    const harness = createHarness();
+    harness.session.pty = {} as unknown as NonNullable<SessionRuntime["pty"]>;
+    harness.waitForExit.mockResolvedValue(false);
+
+    await expect(harness.coordinator.recover(harness.session)).rejects.toThrow(
+      "retirement was not confirmed",
+    );
+
+    expect(harness.events).toEqual(["clear", "dispose", "settle", "kill"]);
+    expect(harness.resolveMcpServersForLaunch).not.toHaveBeenCalled();
+    expect(harness.spawnThread).not.toHaveBeenCalled();
+    expect(harness.failStructuredSession).toHaveBeenCalledExactlyOnceWith(
+      harness.session,
+      expect.objectContaining({
+        message: expect.stringContaining("retirement was not confirmed"),
+      }),
+    );
   });
 });

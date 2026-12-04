@@ -261,6 +261,31 @@ describe("ServerInstance startup ownership", () => {
     expect(hooks.terminate).toHaveBeenCalledTimes(2);
   });
 
+  it("reports no server found when every candidate fails to spawn", async () => {
+    hooks.spawn.mockImplementation(() => {
+      throw new Error("spawn failed");
+    });
+    const { instance, statuses } = fixture(["first-server", "fallback-server"]);
+    const pending = observe(instance.start());
+    const result = await pending;
+
+    expect(result).toEqual({
+      resolved: false,
+      error: new Error(
+        'No language server found for "test". Install one of: first-server, fallback-server',
+      ),
+    });
+    expect(hooks.spawn.mock.calls.map(([command]) => command)).toEqual([
+      "first-server",
+      "fallback-server",
+    ]);
+    expect(statuses).toEqual(["starting", "error"]);
+    expect(hooks.connection).not.toHaveBeenCalled();
+    expect(hooks.terminate).not.toHaveBeenCalled();
+    expect(hooks.capture).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("cancels the queued crash restart on disposal", async () => {
     const { instance, statuses } = fixture();
     const pending = instance.start();
@@ -312,6 +337,31 @@ describe("ServerInstance startup ownership", () => {
     expect(statuses.filter((status) => status === "ready")).toHaveLength(4);
     expect(statuses.at(-1)).toBe("error");
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops without restart when the ready server exits cleanly", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { instance, statuses } = fixture();
+      const pending = instance.start();
+      await vi.advanceTimersByTimeAsync(200);
+      await pending;
+      expect(instance.isReady()).toBe(true);
+
+      children[0]!.events.emit("exit", 0);
+
+      expect(statuses).toEqual(["starting", "ready", "stopped"]);
+      expect(instance.isReady()).toBe(false);
+      expect(hooks.spawn).toHaveBeenCalledOnce();
+      expect(hooks.terminate).not.toHaveBeenCalled();
+      expect(connection.dispose).toHaveBeenCalledOnce();
+      expect(hooks.capture).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      await expect(instance.sendMessage({ method: "test/after-exit" })).resolves.toBeUndefined();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("preserves live request failures and discards a successful reply after disposal", async () => {

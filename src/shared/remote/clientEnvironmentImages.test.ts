@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ENVIRONMENT_AUTHORIZATION_HEADER } from "@/shared/environments";
-import { RemoteEnvironmentClient } from "./clientEnvironments";
+import {
+  RemoteEnvironmentClient,
+  type RemoteEnvironmentParentAuthority,
+} from "./clientEnvironments";
 import {
   TEST_ENVIRONMENT_ID,
   bytesResponse,
@@ -29,8 +32,11 @@ function buildImages(
     readonly maxImageCacheBytes?: number;
     readonly maxImageFetchBytes?: number;
     readonly imageRetryWindowMs?: number;
+    readonly maxConcurrentImageFetches?: number;
+    readonly parentAuthority?: RemoteEnvironmentParentAuthority;
   } = {},
 ): ImageHarness {
+  const { parentAuthority, ...clientOptions } = options;
   const scripted = scriptedFetch(handlers);
   const created: string[] = [];
   const revoked: string[] = [];
@@ -40,7 +46,7 @@ function buildImages(
     scripted.fetchImpl,
     {
       environmentId: TEST_ENVIRONMENT_ID,
-      parentAuthority: testAuthority().authority,
+      parentAuthority: parentAuthority ?? testAuthority().authority,
       createObjectUrl: () => {
         const url = `blob:fake-${created.length + 1}`;
         created.push(url);
@@ -49,7 +55,7 @@ function buildImages(
       revokeObjectUrl: (url) => {
         revoked.push(url);
       },
-      ...options,
+      ...clientOptions,
     },
   );
   return { client, requests: scripted.requests, created, revoked };
@@ -377,5 +383,73 @@ describe("RemoteEnvironmentClient authenticated image blobs (R3)", () => {
       pending: false,
     });
     expect(harness.requests).toHaveLength(0);
+  });
+
+  it("fails closed without dispatching while the parent token is unavailable", async () => {
+    const authority = testAuthority({ accessToken: () => undefined });
+    const harness = buildImages([() => bytesResponse(new Uint8Array([1]))], {
+      parentAuthority: authority.authority,
+      imageRetryWindowMs: 1_000,
+    });
+    const ref = imageRef();
+    const key = harness.client.imageKeyForRef(ref);
+    const ticks: string[] = [];
+    harness.client.subscribeImageKey(key, () => ticks.push("tick"));
+
+    try {
+      harness.client.imageRefResolution(ref);
+      await vi.waitFor(() => expect(ticks).toEqual(["tick"]));
+
+      // requireParentToken refuses before fetchImpl: nothing is dispatched,
+      // no repair is attempted, and the cache latches the failure.
+      expect(harness.requests).toHaveLength(0);
+      expect(harness.client.imageResolutionFor(key)).toEqual({
+        key,
+        url: "",
+        pending: false,
+      });
+      expect(harness.created).toEqual([]);
+      expect(authority.calls.ensureLive).toBe(0);
+
+      // Inside the retry window the latched failure never re-dispatches.
+      harness.client.imageRefResolution(ref);
+      expect(harness.requests).toHaveLength(0);
+    } finally {
+      harness.client.dispose();
+    }
+  });
+
+  it("sends the live parent token to a fetch queued behind a rotation", async () => {
+    let parentToken = "parent-access-1";
+    const authority = testAuthority({ accessToken: () => parentToken });
+    const first = deferred<Response>();
+    const harness = buildImages([() => first.promise, () => bytesResponse(new Uint8Array([1]))], {
+      parentAuthority: authority.authority,
+      maxConcurrentImageFetches: 1,
+    });
+    const refA = imageRef({ itemId: "item-a" });
+    const refB = imageRef({ itemId: "item-b" });
+
+    try {
+      harness.client.imageRefResolution(refA);
+      harness.client.imageRefResolution(refB);
+      expect(harness.requests).toHaveLength(1);
+      expect(harness.requests[0]?.headers[ENVIRONMENT_AUTHORIZATION_HEADER]).toBe(
+        "Bearer parent-access-1",
+      );
+
+      // The queued fetch reads the authority at dispatch, not at enqueue.
+      parentToken = "parent-access-2";
+      first.resolve(bytesResponse(new Uint8Array([2])));
+      await vi.waitFor(() => expect(harness.requests).toHaveLength(2));
+
+      expect(harness.requests[1]?.headers[ENVIRONMENT_AUTHORIZATION_HEADER]).toBe(
+        "Bearer parent-access-2",
+      );
+      expect(harness.requests[1]?.headers.authorization).toBe("Bearer child-access");
+      await vi.waitFor(() => expect(harness.client.imageRefUrl(refB)).toBe("blob:fake-2"));
+    } finally {
+      harness.client.dispose();
+    }
   });
 });

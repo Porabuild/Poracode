@@ -66,7 +66,7 @@ describe("projectQualifiedAllowOtherPresentation", () => {
         handleElicitationRequest: (params: CreateElicitationRequest) => Promise<unknown>;
       }
     ).handleElicitationRequest(request);
-    const opened = listener.onRuntimeEvent.mock.calls
+    const opened = listener.onRuntimeEvent.calls
       .map(
         ([event]) =>
           event as {

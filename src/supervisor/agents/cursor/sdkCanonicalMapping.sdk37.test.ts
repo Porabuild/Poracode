@@ -7,10 +7,17 @@ import {
 } from "./sdkCanonicalMapping";
 import type { CursorSdkInteractionUpdate, CursorSdkMessage } from "./sdkProtocol";
 
+const CURSOR_TOOL_ITEM_ID =
+  /^cursor-tool-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const CURSOR_ASSISTANT_ITEM_ID =
+  /^asst-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
 describe("Cursor SDK 1.0.32–1.0.37 stream compatibility", () => {
   it("keeps a tool running after enumeration completes", () => {
     const state = createCursorSdkMapperState("thread");
-    startCursorSdkTurn(state, "turn");
+    expect(startCursorSdkTurn(state, "turn")).toEqual([
+      { type: "turn.started", threadId: "thread", turnId: "turn" },
+    ]);
     const started = mapCursorSdkInteractionUpdate(
       {
         type: "tool-call-started",
@@ -20,8 +27,39 @@ describe("Cursor SDK 1.0.32–1.0.37 stream compatibility", () => {
       },
       state,
     );
-    const item = started.find((event) => event.type === "item.started");
-    expect(item).toBeDefined();
+    const startedEvent = started[0];
+    if (startedEvent?.type !== "item.started") {
+      throw new Error("expected tool-call-started to open item.started first");
+    }
+    expect(startedEvent.itemId).toMatch(CURSOR_TOOL_ITEM_ID);
+    const itemId = startedEvent.itemId;
+    expect(started).toEqual([
+      {
+        type: "item.started",
+        threadId: "thread",
+        itemId,
+        itemType: "dynamic_tool_call",
+        payload: {
+          name: "read",
+          kind: "read",
+          locations: [{ path: "file" }],
+          args: { path: "file" },
+          status: "running",
+        },
+      },
+      {
+        type: "item.updated",
+        threadId: "thread",
+        itemId,
+        payload: {
+          name: "read",
+          kind: "read",
+          locations: [{ path: "file" }],
+          args: { path: "file" },
+          status: "running",
+        },
+      },
+    ]);
     expect(
       mapCursorSdkInteractionUpdate({ type: "tool-requests-listed", callCount: 1 }, state),
     ).toEqual([]);
@@ -35,9 +73,34 @@ describe("Cursor SDK 1.0.32–1.0.37 stream compatibility", () => {
       },
       state,
     );
-    expect(completed).toContainEqual(
-      expect.objectContaining({ type: "item.completed", threadId: "thread", itemId: item?.itemId }),
-    );
+    expect(completed).toEqual([
+      {
+        type: "item.updated",
+        threadId: "thread",
+        itemId,
+        payload: {
+          name: "read",
+          kind: "read",
+          locations: [{ path: "file" }],
+          args: { path: "file" },
+          result: { success: { content: "done" } },
+          status: "success",
+        },
+      },
+      {
+        type: "item.completed",
+        threadId: "thread",
+        itemId,
+        payload: {
+          name: "read",
+          kind: "read",
+          locations: [{ path: "file" }],
+          args: { path: "file" },
+          result: { success: { content: "done" } },
+          status: "success",
+        },
+      },
+    ]);
   });
 
   it("does not synthesize a parent task for a nested enumeration notification", () => {
@@ -70,8 +133,30 @@ describe("Cursor SDK 1.0.32–1.0.37 stream compatibility", () => {
         state,
       ),
     ).toEqual([]);
-    expect(
-      mapCursorSdkInteractionUpdate({ type: "text-delta", text: "still works" }, state),
-    ).toContainEqual(expect.objectContaining({ type: "content.delta", delta: "still works" }));
+    const streamed = mapCursorSdkInteractionUpdate(
+      { type: "text-delta", text: "still works" },
+      state,
+    );
+    const opened = streamed[0];
+    if (opened?.type !== "item.started") {
+      throw new Error("expected text-delta to open the assistant message first");
+    }
+    expect(opened.itemId).toMatch(CURSOR_ASSISTANT_ITEM_ID);
+    const itemId = opened.itemId;
+    expect(streamed).toEqual([
+      {
+        type: "item.started",
+        threadId: "thread",
+        itemId,
+        itemType: "assistant_message",
+      },
+      {
+        type: "content.delta",
+        threadId: "thread",
+        itemId,
+        stream: "assistant_text",
+        delta: "still works",
+      },
+    ]);
   });
 });

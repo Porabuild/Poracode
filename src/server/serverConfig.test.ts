@@ -17,9 +17,14 @@ import {
 } from "./serverConfig";
 
 describe("parseServeCliOptions", () => {
-  it("accepts bare invocation and the explicit serve keyword", () => {
-    expect(parseServeCliOptions([])).toEqual({});
-    expect(parseServeCliOptions(["serve"])).toEqual({});
+  describe("accepts bare invocation and the explicit serve keyword", () => {
+    it("[]", () => {
+      expect(parseServeCliOptions([])).toEqual({});
+    });
+
+    it('["serve"]', () => {
+      expect(parseServeCliOptions(["serve"])).toEqual({});
+    });
   });
 
   it("accepts invocation-only browser controls and refuses ambiguous combinations", () => {
@@ -38,17 +43,25 @@ describe("parseServeCliOptions", () => {
     expect(() => serverConfigFileSchema.parse({ open: true })).toThrow(Error);
   });
 
-  it("parses host, port, config, and trusted-proxies flags", () => {
-    expect(parseServeCliOptions(["--host", "0.0.0.0", "--port", "49200"])).toEqual({
-      host: "0.0.0.0",
-      port: 49200,
+  describe("parses host, port, config, and trusted-proxies flags", () => {
+    it('["--host", "0.0.0.0", "--port", "49200"]', () => {
+      expect(parseServeCliOptions(["--host", "0.0.0.0", "--port", "49200"])).toEqual({
+        host: "0.0.0.0",
+        port: 49200,
+      });
     });
-    expect(parseServeCliOptions(["serve", "--config", "/tmp/p.json", "--port", "1"])).toEqual({
-      config: "/tmp/p.json",
-      port: 1,
+
+    it('["serve", "--config", "/tmp/p.json", "--port", "1"]', () => {
+      expect(parseServeCliOptions(["serve", "--config", "/tmp/p.json", "--port", "1"])).toEqual({
+        config: "/tmp/p.json",
+        port: 1,
+      });
     });
-    expect(parseServeCliOptions(["--trusted-proxies", "10.0.0.0/8,127.0.0.1"])).toEqual({
-      trustedProxies: "10.0.0.0/8,127.0.0.1",
+
+    it('["--trusted-proxies", "10.0.0.0/8,127.0.0.1"]', () => {
+      expect(parseServeCliOptions(["--trusted-proxies", "10.0.0.0/8,127.0.0.1"])).toEqual({
+        trustedProxies: "10.0.0.0/8,127.0.0.1",
+      });
     });
   });
 

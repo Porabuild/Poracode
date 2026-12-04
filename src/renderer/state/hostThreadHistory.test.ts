@@ -227,6 +227,30 @@ describe("readHostThreadHistory", () => {
     expect(useAppStore.getState().runtimeItemsByIdByThread[VIEW]).toBe(items);
   });
 
+  it("installs the fresh tail a refused resume serves without another history read", async () => {
+    const { read, resume } = testHost();
+    read.mockResolvedValueOnce({ negotiation: "bounded", page: page() });
+    await readHostThreadHistory({ id: VIEW });
+
+    const fresh = page(9);
+    resume.mockResolvedValueOnce({ kind: "snapshot", snapshot: fresh });
+    const outcome = await resumeHostThreadHistory(
+      { id: VIEW },
+      {
+        arbitration: { hasUnsequenced: () => false, discardThroughSequence: () => {} },
+        isCurrent: () => true,
+      },
+    );
+
+    expect(outcome).toEqual({ kind: "snapshot", page: fresh });
+
+    const installed = await readHostThreadHistory({ id: VIEW }, { page: fresh });
+    expect(installed.kind).toBe("installed");
+    expect(read).toHaveBeenCalledOnce();
+    expect(useAppStore.getState().runtimeItemIdsByThread[VIEW]).toEqual(["row-1"]);
+    expect(readBoundedHistoryTail(VIEW)?.snapshotSeq).toBe(9);
+  });
+
   it("reads by the host's id and installs the tail under the store id, recording its continuation", async () => {
     const { host, read } = testHost();
     read.mockResolvedValueOnce({ negotiation: "bounded", page: page() });
@@ -262,6 +286,25 @@ describe("readHostThreadHistory", () => {
     read.mockRejectedValueOnce(new RemoteClientError("Thread not found.", 404, "thread_not_found"));
 
     expect((await readHostThreadHistory({ id: VIEW })).kind).toBe("absent");
+  });
+
+  it("refuses a snapshot served for a different thread identity", async () => {
+    const { read } = testHost();
+    read.mockResolvedValueOnce({
+      negotiation: "bounded",
+      page: { ...page(), thread: { ...hostThread, id: "another-thread" } },
+    });
+
+    const result = await readHostThreadHistory({ id: VIEW });
+
+    expect(result.kind).toBe("failed");
+    expect(result).toMatchObject({
+      error: expect.objectContaining({
+        message: "History response has a different thread identity.",
+      }),
+    });
+    expect(useAppStore.getState().runtimeItemIdsByThread[VIEW]).toBeUndefined();
+    expect(readBoundedHistoryTail(VIEW)).toBeUndefined();
   });
 
   it("only surfaces recovery-needed for a typed history-gap refusal", async () => {

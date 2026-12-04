@@ -17,25 +17,34 @@ import {
 } from "./claudeModels";
 
 describe("parseClaudeModel", () => {
-  it("parses Fable models correctly", () => {
+  it("a dotted Fable 5.1 id", () => {
     expect(parseClaudeModel("claude-fable-5-1")).toEqual({
       family: "fable",
       version: 5.1,
       major: 5,
       minor: 1,
     });
+  });
+
+  it("a dotted Fable 5.2 id", () => {
     expect(parseClaudeModel("claude-fable-5-2")).toEqual({
       family: "fable",
       version: 5.2,
       major: 5,
       minor: 2,
     });
+  });
+
+  it("a major-only Fable 5 id", () => {
     expect(parseClaudeModel("claude-fable-5")).toEqual({
       family: "fable",
       version: 5.0,
       major: 5,
       minor: 0,
     });
+  });
+
+  it("a display-name Fable 5.1 label", () => {
     expect(parseClaudeModel("Fable 5.1")).toEqual({
       family: "fable",
       version: 5.1,
@@ -44,25 +53,34 @@ describe("parseClaudeModel", () => {
     });
   });
 
-  it("parses Opus models correctly", () => {
+  it("a major-only Opus 5 id", () => {
     expect(parseClaudeModel("claude-opus-5")).toEqual({
       family: "opus",
       version: 5.0,
       major: 5,
       minor: 0,
     });
+  });
+
+  it("a dotted Opus 5.1 id", () => {
     expect(parseClaudeModel("claude-opus-5-1")).toEqual({
       family: "opus",
       version: 5.1,
       major: 5,
       minor: 1,
     });
+  });
+
+  it("a dotted Opus 4.8 id", () => {
     expect(parseClaudeModel("claude-opus-4-8")).toEqual({
       family: "opus",
       version: 4.8,
       major: 4,
       minor: 8,
     });
+  });
+
+  it("a dotted Opus 4.6 id", () => {
     expect(parseClaudeModel("claude-opus-4-6")).toEqual({
       family: "opus",
       version: 4.6,
@@ -71,19 +89,25 @@ describe("parseClaudeModel", () => {
     });
   });
 
-  it("parses Sonnet and Haiku models", () => {
+  it("a dotted Sonnet 5 id", () => {
     expect(parseClaudeModel("claude-sonnet-5")).toEqual({
       family: "sonnet",
       version: 5.0,
       major: 5,
       minor: 0,
     });
+  });
+
+  it("a bare sonnet family name", () => {
     expect(parseClaudeModel("sonnet")).toEqual({
       family: "sonnet",
       version: 0,
       major: 0,
       minor: 0,
     });
+  });
+
+  it("a bare haiku family name", () => {
     expect(parseClaudeModel("haiku")).toEqual({
       family: "haiku",
       version: 0,
@@ -94,34 +118,79 @@ describe("parseClaudeModel", () => {
 });
 
 describe("formatClaudeModelLabel", () => {
-  it("formats known and unknown model labels", () => {
+  it("a Fable 5.1 id", () => {
     expect(formatClaudeModelLabel("claude-fable-5-1")).toBe("Fable 5.1");
+  });
+
+  it("a Fable 5.2 id", () => {
     expect(formatClaudeModelLabel("claude-fable-5-2")).toBe("Fable 5.2");
+  });
+
+  it("an Opus 5.1 id", () => {
     expect(formatClaudeModelLabel("claude-opus-5-1")).toBe("Opus 5.1");
+  });
+
+  it("an Opus 5.1 id with a custom label", () => {
     expect(formatClaudeModelLabel("claude-opus-5-1", "Claude Opus 5.1 (Thinking)")).toBe(
       "Opus 5.1",
     );
+  });
+
+  it("a Sonnet 5.1 id", () => {
     expect(formatClaudeModelLabel("claude-sonnet-5-1")).toBe("Sonnet 5.1");
   });
 });
 
 describe("isClaudeAutoCapable", () => {
-  it("returns true for default model and modern >=4.6 / >=5.0 models", () => {
+  it("the default model (no argument)", () => {
     expect(isClaudeAutoCapable()).toBe(true);
+  });
+
+  it("a dotted Fable 5.1 id", () => {
     expect(isClaudeAutoCapable("claude-fable-5-1")).toBe(true);
+  });
+
+  it("a dotted Fable 5.2 id", () => {
     expect(isClaudeAutoCapable("claude-fable-5-2")).toBe(true);
+  });
+
+  it("a major-only Fable 5 id", () => {
     expect(isClaudeAutoCapable("claude-fable-5")).toBe(true);
+  });
+
+  it("a major-only Opus 5 id", () => {
     expect(isClaudeAutoCapable("claude-opus-5")).toBe(true);
+  });
+
+  it("a dotted Opus 5.1 id", () => {
     expect(isClaudeAutoCapable("claude-opus-5-1")).toBe(true);
+  });
+
+  it("a dotted Opus 4.8 id", () => {
     expect(isClaudeAutoCapable("claude-opus-4-8")).toBe(true);
+  });
+
+  it("a dotted Opus 4.7 id", () => {
     expect(isClaudeAutoCapable("claude-opus-4-7")).toBe(true);
+  });
+
+  it("a dotted Opus 4.6 id at the capability boundary", () => {
     expect(isClaudeAutoCapable("claude-opus-4-6")).toBe(true);
+  });
+
+  it("a major-only Sonnet 5 id", () => {
     expect(isClaudeAutoCapable("claude-sonnet-5")).toBe(true);
+  });
+
+  it("a bare sonnet family name", () => {
     expect(isClaudeAutoCapable("sonnet")).toBe(true);
   });
 
-  it("returns false for Haiku and legacy <4.6 models", () => {
+  it("a bare haiku family name", () => {
     expect(isClaudeAutoCapable("haiku")).toBe(false);
+  });
+
+  it("a legacy dated Haiku id", () => {
     expect(isClaudeAutoCapable("claude-3-5-haiku-20241022")).toBe(false);
   });
 });

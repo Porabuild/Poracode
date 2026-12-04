@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, SessionRef } from "@/shared/contracts";
 import { applyRuntimeEventsToState } from "@/renderer/state/slices/runtimeEventReducer";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
@@ -144,26 +145,39 @@ rl.on("line", (line) => {
 });
 `;
 
-function waitFor(
-  events: RuntimeEvent[],
-  predicate: (event: RuntimeEvent) => boolean,
-): Promise<RuntimeEvent> {
-  return new Promise((resolve) => {
-    const existing = events.find(predicate);
-    if (existing) return resolve(existing);
-    const interval = setInterval(() => {
-      const found = events.find(predicate);
-      if (found) {
-        clearInterval(interval);
-        resolve(found);
-      }
-    }, 5);
-  });
-}
-
 describe("PiRpcSession (mock pi --mode rpc)", () => {
   let projectDir: string;
   let mockBinary: string;
+  const sessions: PiRpcSession[] = [];
+  let waiters: AbortController;
+
+  beforeEach(() => {
+    waiters = new AbortController();
+  });
+
+  afterEach(async () => {
+    waiters.abort();
+    const results = await Promise.allSettled(
+      sessions.splice(0).map((session) => session.dispose()),
+    );
+    const failures = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (failures.length) throw new AggregateError(failures, "Pi test session cleanup failed");
+  });
+
+  async function waitFor(
+    events: RuntimeEvent[],
+    predicate: (event: RuntimeEvent) => boolean,
+  ): Promise<RuntimeEvent> {
+    const signal = AbortSignal.any([waiters.signal, AbortSignal.timeout(10_000)]);
+    for (;;) {
+      signal.throwIfAborted();
+      const found = events.find(predicate);
+      if (found) return found;
+      await delay(5, undefined, { signal });
+    }
+  }
 
   beforeAll(() => {
     projectDir = mkdtempSync(join(tmpdir(), "poracode-pi-rpc-mock-"));
@@ -197,6 +211,7 @@ describe("PiRpcSession (mock pi --mode rpc)", () => {
       },
       { binary: mockBinary },
     );
+    sessions.push(session);
     session.setListener({
       onClose() {},
       onError() {},

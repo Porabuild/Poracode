@@ -48,10 +48,10 @@ it.each(["idle", "orphan", "subagents"])(
       await session.startTurn("prior work", { model });
       connection.prompt.mockClear();
     }
-    expect(listener.onRuntimeEvent).not.toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).not.toContainEqual([
       expect.objectContaining({ type: "turn.completed" }),
-    );
-    listener.onRuntimeEvent.mockClear();
+    ]);
+    listener.onRuntimeEvent.clear();
     let release!: () => void;
     const reply = new Promise<void>((resolve) => {
       release = resolve;
@@ -72,10 +72,10 @@ it.each(["idle", "orphan", "subagents"])(
     await turn;
     expect(connection.prompt).not.toHaveBeenCalled();
     expect(connection.cancel).toHaveBeenCalledTimes(prior === "idle" ? 0 : 1);
-    expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+    expect(listener.onRuntimeEvent.calls).toContainEqual([
       expect.objectContaining({ type: "turn.completed", state: "cancelled" }),
-    );
-    expect(listener.onUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ status: "idle" }));
+    ]);
+    expect(listener.onUpdate.calls.at(-1)).toEqual([expect.objectContaining({ status: "idle" })]);
     connection.prompt.mockImplementation(async () => {
       session.handleSessionUpdate({
         update: {
@@ -106,7 +106,7 @@ it("lets a fresh send run after Stop while idle", async () => {
   });
   await session.startTurn("fresh send", { model: "model-a" });
   expect(connection.prompt).toHaveBeenCalledOnce();
-  expect(listener.onRuntimeEvent).toHaveBeenCalledWith(
+  expect(listener.onRuntimeEvent.calls).toContainEqual([
     expect.objectContaining({ type: "turn.completed", state: "completed" }),
-  );
+  ]);
 });

@@ -521,18 +521,23 @@ describe("machinePathLocation", () => {
     });
   });
 
-  test("falls back to the path's shape for records without a platform", () => {
-    expect(machinePathLocation("box", "/home/me/code", undefined)).toEqual({
-      kind: "posix",
-      path: "/home/me/code",
-      remoteServerId: "box",
+  describe("falls back to the path's shape for records without a platform", () => {
+    test('"box", "/home/me/code", undefined', () => {
+      expect(machinePathLocation("box", "/home/me/code", undefined)).toEqual({
+        kind: "posix",
+        path: "/home/me/code",
+        remoteServerId: "box",
+      });
     });
-    expect(machinePathLocation("pc", "\\\\wsl.localhost\\Ubuntu\\home\\me", undefined)).toEqual({
-      kind: "wsl",
-      distro: "Ubuntu",
-      linuxPath: "/home/me",
-      uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\me",
-      remoteServerId: "pc",
+
+    test('"pc", "\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\me", undefined', () => {
+      expect(machinePathLocation("pc", "\\\\wsl.localhost\\Ubuntu\\home\\me", undefined)).toEqual({
+        kind: "wsl",
+        distro: "Ubuntu",
+        linuxPath: "/home/me",
+        uncPath: "\\\\wsl.localhost\\Ubuntu\\home\\me",
+        remoteServerId: "pc",
+      });
     });
   });
 });

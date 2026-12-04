@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ipcProcedureMap, type IpcProcedureName } from "@/shared/ipc";
@@ -85,6 +87,95 @@ function decideWith(
     ) => RemoteRouteDecision
   )(procedure, payload, hostOverride);
 }
+
+describe("routeRemoteProcedure", () => {
+  const unprojectedLocation = { kind: "posix", path: "/remote/project" };
+  const expectedPayloads: Record<RemoteProcedureOwner, unknown> = {
+    none: {},
+    desktop: {},
+    projectLocation: { projectLocation: unprojectedLocation },
+    optionalProjectLocation: { projectLocation: unprojectedLocation },
+    worktreeLocation: { worktreeLocation: unprojectedLocation },
+    location: { location: unprojectedLocation },
+    parentLocation: { parentLocation: unprojectedLocation },
+    runtime: { runtime: unprojectedLocation },
+    skillLocations: {
+      skills: [
+        {
+          projectLocation: unprojectedLocation,
+          sourceProjectLocation: unprojectedLocation,
+        },
+      ],
+    },
+    thread: { threadId: "remote-thread" },
+    terminal: { threadId: "remote-thread" },
+    project: { projectId: "remote-project" },
+  };
+
+  function setup() {
+    const calls: Array<{ desktopId: string; procedure: string; payload: unknown }> = [];
+    const host: RemoteProcedureHost = {
+      resolveThreadOwner: (threadId) =>
+        threadId === "projected-thread"
+          ? { desktopId: "d1", remoteId: "remote-thread" }
+          : undefined,
+      resolveProjectOwner: (projectId) =>
+        projectId === "projected-project"
+          ? { desktopId: "d1", remoteId: "remote-project" }
+          : undefined,
+      resolveDesktopOwner: () => ({ desktopId: "d1" }),
+      withClient: async (desktopId, invoke) => {
+        const client: Pick<RemoteDesktopClient, "callRemoteProcedure"> = {
+          callRemoteProcedure: async (procedure, payload) => {
+            calls.push({ desktopId, procedure, payload });
+            return { remote: true };
+          },
+        };
+        return invoke(client as RemoteDesktopClient);
+      },
+    };
+    resetRemoteProcedureRouterForTest();
+    registerRemoteProcedureHost(host);
+    return { calls };
+  }
+
+  it.each(
+    Object.entries(REMOTE_PROCEDURE_SPECS).filter(
+      ([procedure, spec]) => spec.owner !== "none" && procedure !== "getThreadFollowUpQueue",
+    ),
+  )("routes shared procedure %s by its declared owner", async (procedure, spec) => {
+    const { calls } = setup();
+    const decision = decide(procedure as IpcProcedureName, payloadForOwner(spec.owner, true));
+    expect(decision.kind).toBe("remote");
+    await expect(remoteResult(decision)).resolves.toEqual({ remote: true });
+    expect(calls).toEqual([{ desktopId: "d1", procedure, payload: expectedPayloads[spec.owner] }]);
+  });
+
+  it("routes shared procedure getThreadFollowUpQueue by its declared owner", async () => {
+    const { calls } = setup();
+    const decision = decide("getThreadFollowUpQueue", payloadForOwner("thread", true));
+    expect(decision.kind).toBe("remote");
+    await expect(remoteResult(decision)).resolves.toBeNull();
+    expect(calls).toEqual([
+      {
+        desktopId: "d1",
+        procedure: "getThreadFollowUpQueue",
+        payload: { threadId: "remote-thread" },
+      },
+    ]);
+  });
+
+  it.each(Object.entries(REMOTE_PROCEDURE_SPECS).filter(([, spec]) => spec.owner !== "desktop"))(
+    "keeps shared procedure %s local without a remote owner",
+    (procedure, spec) => {
+      const { calls } = setup();
+      expect(decide(procedure as IpcProcedureName, payloadForOwner(spec.owner, false))).toEqual({
+        kind: "local",
+      });
+      expect(calls).toEqual([]);
+    },
+  );
+});
 
 describe("remote procedure routing registry", () => {
   const callRemoteProcedure = vi.fn<RemoteDesktopClient["callRemoteProcedure"]>(async () => ({
@@ -501,29 +592,6 @@ describe("remote procedure routing registry", () => {
       threadId: "remote-thread",
     });
   });
-
-  it.each(Object.entries(REMOTE_PROCEDURE_SPECS).filter(([, spec]) => spec.owner !== "none"))(
-    "routes shared procedure %s by its declared owner",
-    async (procedure, spec) => {
-      const decision = decide(procedure as IpcProcedureName, payloadForOwner(spec.owner, true));
-      expect(decision.kind).toBe("remote");
-      await remoteResult(decision);
-      expect(callRemoteProcedure).toHaveBeenCalledWith(procedure, expect.any(Object));
-      expect(JSON.stringify(callRemoteProcedure.mock.calls.at(-1)?.[1])).not.toContain(
-        "remoteServerId",
-      );
-    },
-  );
-
-  it.each(Object.entries(REMOTE_PROCEDURE_SPECS).filter(([, spec]) => spec.owner !== "desktop"))(
-    "keeps shared procedure %s local without a remote owner",
-    (procedure, spec) => {
-      expect(decide(procedure as IpcProcedureName, payloadForOwner(spec.owner, false))).toEqual({
-        kind: "local",
-      });
-      expect(callRemoteProcedure).not.toHaveBeenCalled();
-    },
-  );
 
   it("routes former no-op names over the passthrough (V6 B.2)", async () => {
     const decision = decide("startThread", payloadForOwner("projectLocation", true));

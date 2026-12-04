@@ -874,6 +874,22 @@ describe("marketplace source normalization", () => {
       parsePluginMarketplace({ name: "parser-id", plugins: [{ name: "one", source: "./one" }] })
         .name,
     ).toBe("parser-id");
+    expect(
+      parsePluginMarketplace({
+        name: "parser-id",
+        interface: { displayName: " Interface " },
+        displayName: "Top Level",
+        plugins: [{ name: "one", source: "./one" }],
+      }).name,
+    ).toBe("Interface");
+    expect(
+      parsePluginMarketplace({
+        name: "parser-id",
+        interface: { displayName: "   " },
+        displayName: "Top Level",
+        plugins: [{ name: "one", source: "./one" }],
+      }).name,
+    ).toBe("Top Level");
   });
   it("bounds and ignores non-string categories instead of failing the catalog", () => {
     const catalog = parsePluginMarketplace({
@@ -882,10 +898,20 @@ describe("marketplace source normalization", () => {
         { name: "long", category: `  ${"x".repeat(120)}  `, source: "./long" },
         { name: "numeric", category: 42, source: "./numeric" },
         { name: "blank", category: "   ", source: "./blank" },
+        { name: "missing", source: "./missing" },
+        { name: "below", category: "x".repeat(79), source: "./below" },
+        { name: "at", category: "x".repeat(80), source: "./at" },
+        { name: "above", category: "x".repeat(81), source: "./above" },
       ],
     });
-    expect(catalog.entries[0]?.category).toHaveLength(80);
-    expect(catalog.entries[1]?.category).toBeUndefined();
-    expect(catalog.entries[2]?.category).toBeUndefined();
+    expect(catalog.entries.map(({ name, category }) => ({ name, category }))).toEqual([
+      { name: "long", category: "x".repeat(80) },
+      { name: "numeric", category: undefined },
+      { name: "blank", category: undefined },
+      { name: "missing", category: undefined },
+      { name: "below", category: "x".repeat(79) },
+      { name: "at", category: "x".repeat(80) },
+      { name: "above", category: "x".repeat(80) },
+    ]);
   });
 });

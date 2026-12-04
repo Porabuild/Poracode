@@ -12,10 +12,18 @@ describe("isStaleCodexTurnCompletion", () => {
     ).toBe(true);
   });
 
-  it("treats a matching or unknown completion as current", () => {
-    expect(isStaleCodexTurnCompletion({ turn: { id: "turn-1" } }, "turn-1")).toBe(false);
-    expect(isStaleCodexTurnCompletion({ threadId: "t" }, "turn-1")).toBe(false);
-    expect(isStaleCodexTurnCompletion({ turn: { id: "turn-1" } }, undefined)).toBe(false);
+  describe("treats a matching or unknown completion as current", () => {
+    it("object with turn, string (6 chars)", () => {
+      expect(isStaleCodexTurnCompletion({ turn: { id: "turn-1" } }, "turn-1")).toBe(false);
+    });
+
+    it("object with threadId, string (6 chars)", () => {
+      expect(isStaleCodexTurnCompletion({ threadId: "t" }, "turn-1")).toBe(false);
+    });
+
+    it("object with turn, undefined", () => {
+      expect(isStaleCodexTurnCompletion({ turn: { id: "turn-1" } }, undefined)).toBe(false);
+    });
   });
 });
 

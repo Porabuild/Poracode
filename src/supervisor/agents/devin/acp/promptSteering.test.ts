@@ -22,13 +22,11 @@ function deferred<T>(): {
 
 type RuntimeEventRecord = { type: string; [key: string]: unknown };
 
-function runtimeEvents(listener: {
-  onRuntimeEvent: { mock: { calls: unknown[][] } };
-}): RuntimeEventRecord[] {
-  return listener.onRuntimeEvent.mock.calls.map((call) => call[0] as RuntimeEventRecord);
+function runtimeEvents(listener: { onRuntimeEvent: { calls: unknown[][] } }): RuntimeEventRecord[] {
+  return listener.onRuntimeEvent.calls.map((call) => call[0] as RuntimeEventRecord);
 }
 
-function turnEvents(listener: { onRuntimeEvent: { mock: { calls: unknown[][] } } }, type: string) {
+function turnEvents(listener: { onRuntimeEvent: { calls: unknown[][] } }, type: string) {
   return runtimeEvents(listener).filter((event) => event.type === type);
 }
 
@@ -145,7 +143,7 @@ describe("Devin ACP steering session", () => {
     } as never);
   }
 
-  function survivorItemId(listener: { onRuntimeEvent: { mock: { calls: unknown[][] } } }) {
+  function survivorItemId(listener: { onRuntimeEvent: { calls: unknown[][] } }) {
     const started = runtimeEvents(listener).find(
       (event) =>
         event.type === "item.started" &&

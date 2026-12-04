@@ -43,6 +43,17 @@ describe("local owner request and response proofs", () => {
     expect(authenticateHostControlRequest(secret, { ...input, authorization }, now)).toBe(false);
   });
 
+  it("accepts a proof exactly on either edge of its window", () => {
+    const oldest = createHostControlRequestProof(secret, input, now - 5_000);
+    const newest = createHostControlRequestProof(secret, input, now + 1_000);
+    expect(authenticateHostControlRequest(secret, { ...input, authorization: oldest }, now)).toBe(
+      true,
+    );
+    expect(authenticateHostControlRequest(secret, { ...input, authorization: newest }, now)).toBe(
+      true,
+    );
+  });
+
   it("refuses the old raw bearer, another credential and malformed proof material", () => {
     const authorization = createHostControlRequestProof(otherSecret, input, now);
     expect(authenticateHostControlRequest(secret, { ...input, authorization }, now)).toBe(false);
@@ -72,5 +83,55 @@ describe("local owner request and response proofs", () => {
     ).toBe(false);
     expect(verifyHostControlResponse(otherSecret, authorization, 200, reply, proof)).toBe(false);
     expect(verifyHostControlResponse(secret, authorization, 200, reply, undefined)).toBe(false);
+  });
+
+  it("refuses a malformed response proof instead of throwing", () => {
+    const authorization = createHostControlRequestProof(secret, input, now);
+    const reply = Buffer.from('{"ok":true}');
+    expect(verifyHostControlResponse(secret, authorization, 200, reply, "forged")).toBe(false);
+  });
+
+  it("rejects a noncanonical base64url response proof that decodes identically", () => {
+    const reply = Buffer.from("ok");
+    const canonical = createHostControlResponseProof(secret, "auth", 200, reply);
+    expect(canonical).toBe("Dp2qP_m8J2igx5GHj6uBC5diivwW7ZKdB-QN0kr74_g");
+    expect(verifyHostControlResponse(secret, "auth", 200, reply, canonical)).toBe(true);
+    expect(
+      verifyHostControlResponse(
+        secret,
+        "auth",
+        200,
+        reply,
+        "Dp2qP_m8J2igx5GHj6uBC5diivwW7ZKdB-QN0kr74_h",
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    { issuedAt: 0, label: "zero" },
+    { issuedAt: now + 0.5, label: "fractional" },
+    { issuedAt: Number.MAX_SAFE_INTEGER + 1, label: "an unsafe integer" },
+  ])("rejects issuedAt that is $label at proof creation", ({ issuedAt }) => {
+    expect(() => createHostControlRequestProof(secret, input, issuedAt)).toThrow(
+      new Error("Invalid host control proof parameters."),
+    );
+  });
+
+  it.each([
+    { nonce: "short", label: "too short" },
+    { nonce: `${"A".repeat(42)}B`, label: "bad last character" },
+  ])("rejects a nonce that is $label at proof creation", ({ nonce }) => {
+    expect(() => createHostControlRequestProof(secret, input, now, nonce)).toThrow(
+      new Error("Invalid host control proof parameters."),
+    );
+  });
+
+  it.each([
+    { badSecret: "not-a-secret", label: "not base64url" },
+    { badSecret: `${"A".repeat(42)}B`, label: "bad last character" },
+  ])("rejects a secret that is $label at proof creation", ({ badSecret }) => {
+    expect(() => createHostControlRequestProof(badSecret, input, now)).toThrow(
+      new Error("Invalid host control credential."),
+    );
   });
 });

@@ -21,7 +21,6 @@
  * authoritative: the write only confirms what the agent reports back.
  */
 
-import type { SetSessionConfigOptionResponse } from "@agentclientprotocol/sdk/unstable";
 import type { AcpClientConnection } from "./clientConnection";
 import type { ThreadConfig } from "@/shared/contracts";
 import { toErrorMessage } from "@/shared/errorMessage";
@@ -87,8 +86,20 @@ export type AcpUnlistedSelectValueGuard = (
   option: Record<string, unknown>,
 ) => boolean;
 
+/**
+ * The slice of `AcpClientConnection` this control consumes: the one typed
+ * config-option write. Params come from the real port; the reply stays
+ * `unknown` — the echoed options are re-validated before use, so nothing
+ * here trusts the declared response shape.
+ */
+type AcpLiveConfigControlConnection = {
+  setSessionConfigOption(
+    params: Parameters<AcpClientConnection["setSessionConfigOption"]>[0],
+  ): Promise<unknown>;
+};
+
 export interface AcpLiveConfigControlOptions {
-  connection: AcpClientConnection;
+  connection: AcpLiveConfigControlConnection;
   configSync: AcpSessionConfigSync;
   /** Single config writer shared with `applyTurnConfig`. */
   configWrites: ConfigWriteLock;
@@ -114,12 +125,12 @@ export interface AcpLiveConfigControlOptions {
 type WireWrite = { kind: "select"; value: string } | { kind: "boolean"; value: boolean };
 
 type WireOutcome =
-  | { kind: "echo"; echo: SetSessionConfigOptionResponse }
+  | { kind: "echo"; echo: unknown }
   | { kind: "echoError"; error: unknown }
   | { kind: "timeout" }
   | { kind: "aborted" };
 
-function extractEchoOptions(echo: SetSessionConfigOptionResponse): unknown[] | undefined {
+function extractEchoOptions(echo: unknown): unknown[] | undefined {
   const options = (echo as { configOptions?: unknown } | undefined)?.configOptions;
   return Array.isArray(options) ? options : undefined;
 }
@@ -130,7 +141,7 @@ function extractEchoOptions(echo: SetSessionConfigOptionResponse): unknown[] | u
  * the caller must hold the config writer until it settles.
  */
 function raceWire(
-  flight: Promise<SetSessionConfigOptionResponse>,
+  flight: Promise<unknown>,
   timeoutMs: number,
   signal: AbortSignal | undefined,
 ): Promise<WireOutcome> {
@@ -239,7 +250,7 @@ export class AcpLiveConfigControl {
     const release = lock.release;
 
     let waiter: { promise: Promise<boolean>; cancel: () => void } | undefined;
-    let flight: Promise<SetSessionConfigOptionResponse> | undefined;
+    let flight: Promise<unknown> | undefined;
     let flightSettled = false;
     try {
       const owner = this.assertLiveOwner(configId);

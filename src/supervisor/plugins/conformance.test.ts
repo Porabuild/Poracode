@@ -90,16 +90,43 @@ const installedPluginState = (name: string): InstalledPlugins => ({
 });
 
 describe("plugin name validation", () => {
-  it("accepts and rejects names per the specification", () => {
+  it('isValidPluginName maps "a"', () => {
     expect(isValidPluginName("a")).toBe(true);
+  });
+
+  it('isValidPluginName maps "my-plugin.v2"', () => {
     expect(isValidPluginName("my-plugin.v2")).toBe(true);
+  });
+
+  it('isValidPluginName maps ""', () => {
     expect(isValidPluginName("")).toBe(false);
+  });
+
+  it('isValidPluginName maps "A"', () => {
     expect(isValidPluginName("A")).toBe(false);
+  });
+
+  it('isValidPluginName maps "-lead"', () => {
     expect(isValidPluginName("-lead")).toBe(false);
+  });
+
+  it('isValidPluginName maps "trail-"', () => {
     expect(isValidPluginName("trail-")).toBe(false);
+  });
+
+  it('isValidPluginName maps "double--hyphen"', () => {
     expect(isValidPluginName("double--hyphen")).toBe(false);
+  });
+
+  it('isValidPluginName maps "double..period"', () => {
     expect(isValidPluginName("double..period")).toBe(false);
+  });
+
+  it("isValidPluginName rejects a 65-character name", () => {
     expect(isValidPluginName("x".repeat(65))).toBe(false);
+  });
+
+  it("isValidPluginName accepts a 64-character name", () => {
     expect(isValidPluginName("x".repeat(64))).toBe(true);
   });
 });
@@ -129,6 +156,7 @@ describe("manifest loading", () => {
     });
     const result = loadPluginFromDirectory(dir, "bundled");
 
+    expect(result.plugin?.name).toBe("bad-extensions");
     expect(result.plugin?.manifest.extensions).toBeUndefined();
     expect(codes(result.diagnostics)).toEqual(["manifest-extensions-not-object"]);
   });
@@ -322,12 +350,27 @@ describe("mcp.json", () => {
     expect(codes(result.diagnostics)).toEqual(["mcp-schema-unsupported"]);
   });
 
-  it("requires absolute https urls, allowing http only for loopback", () => {
+  it('isPluginMcpUrlAllowed maps "https://tools.example.com/mcp"', () => {
     expect(isPluginMcpUrlAllowed("https://tools.example.com/mcp")).toBe(true);
+  });
+
+  it('isPluginMcpUrlAllowed maps "http://localhost:3000/mcp"', () => {
     expect(isPluginMcpUrlAllowed("http://localhost:3000/mcp")).toBe(true);
+  });
+
+  it('isPluginMcpUrlAllowed maps "http://127.0.0.1:3000/mcp"', () => {
     expect(isPluginMcpUrlAllowed("http://127.0.0.1:3000/mcp")).toBe(true);
+  });
+
+  it('isPluginMcpUrlAllowed maps "http://[::1]:3000/mcp"', () => {
     expect(isPluginMcpUrlAllowed("http://[::1]:3000/mcp")).toBe(true);
+  });
+
+  it('isPluginMcpUrlAllowed maps "http://tools.example.com/mcp"', () => {
     expect(isPluginMcpUrlAllowed("http://tools.example.com/mcp")).toBe(false);
+  });
+
+  it('isPluginMcpUrlAllowed maps "/relative"', () => {
     expect(isPluginMcpUrlAllowed("/relative")).toBe(false);
   });
 });

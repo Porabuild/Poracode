@@ -84,7 +84,7 @@ describe("unsubmitted config intent across real ACP turn application", () => {
         modes: { availableModes: [] },
         configOptions: options(),
       });
-      listener.onUpdate.mockImplementation((value) => {
+      listener.onUpdate.observe((value) => {
         const update = value as StructuredSessionUpdate;
         store.updateThreadRuntime(thread.id, { ...update, agentKind, canResumeWithConfig: true });
       });
@@ -218,7 +218,7 @@ it("adopts the actual native effort echo when a submitted edit has no newer succ
   // The supervisor publishes its retained confirmed config with status updates;
   // unchanged native state still reaches the renderer even without a new setter echo.
   let confirmed = initial;
-  listener.onUpdate.mockImplementation((value) => {
+  listener.onUpdate.observe((value) => {
     const update = value as StructuredSessionUpdate;
     confirmed = update.config ?? confirmed;
     store.updateThreadRuntime(thread.id, {

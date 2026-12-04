@@ -615,9 +615,9 @@ describe("tailTextFile", () => {
   });
 
   it("returns small files whole and flags truncated large ones", () => {
-    const fixture = fixtures[0];
-    if (!fixture) throw new Error("fixture missing");
-    const path = join(fixture, "tail.log");
+    const directory = mkdtempSync(join(tmpdir(), "poracode-doctor-tail-"));
+    fixtures.push(directory);
+    const path = join(directory, "tail.log");
     writeFileSync(path, `${"a".repeat(100)}\n${"b".repeat(100)}\n`, "utf8");
     const whole = tailTextFile(path, 65_536);
     expect(whole).toMatchObject({ truncated: false, totalBytes: 202 });

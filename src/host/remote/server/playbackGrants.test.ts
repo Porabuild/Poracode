@@ -134,4 +134,20 @@ describe("playback grants", () => {
     store.clear();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("a release whose environment predicate misses keeps the grant readable until the matching release", () => {
+    const store = new PlaybackGrants<{ environmentId: string }>();
+    try {
+      const source = store.issue({ environmentId: "env-one" }, "owner", Date.now() + 3600_000);
+      const held = store.read(source.ticket);
+      store.release(source.ticket, "owner", (value) => value.environmentId === "env-two");
+      expect(store.read(source.ticket).value).toEqual({ environmentId: "env-one" });
+      expect(held.signal.aborted).toBe(false);
+      store.release(source.ticket, "owner", (value) => value.environmentId === "env-one");
+      expect(held.signal.aborted).toBe(true);
+      expect(() => store.read(source.ticket)).toThrow("expired");
+    } finally {
+      store.clear();
+    }
+  });
 });

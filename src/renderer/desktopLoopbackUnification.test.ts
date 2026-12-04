@@ -8,7 +8,19 @@ import type { ElectronHostBridge } from "@/shared/clientRuntime";
 import { PORACODE_CLIENT_RUNTIME_VERSION } from "@/shared/clientRuntime";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { IPC_PROCEDURE_MAP_VERSION } from "@/shared/ipc";
-import { agentStatusSchema, type ScheduledTask, type TerminalSnapshot } from "@/shared/contracts";
+import {
+  agentStatusSchema,
+  type Project,
+  type ProjectLocation,
+  type ScheduledTask,
+  type TerminalSnapshot,
+} from "@/shared/contracts";
+import { CATALOG_ROW_ENVELOPE_BYTES } from "@/shared/remote/catalogReadContract";
+import type {
+  CatalogPageRowMeta,
+  DbCatalogPhase1Page,
+  DbCatalogPhase1Query,
+} from "@/host/db/catalogReads";
 import type { SshConnectPayload, SshConnectResult } from "@/shared/ssh";
 import type { RemoteAccessServerOptions } from "@/host/remote/RemoteAccessServer";
 import { RemoteAccessServer } from "@/host/remote/RemoteAccessServer";
@@ -91,6 +103,14 @@ import type { RemoteDesktopClient } from "@/shared/remote/client";
  * no mocked client, no mocked terminal machinery.
  */
 
+/** The one project every catalog/db fixture answer knows about. */
+const fixtureProject = vi.hoisted(() => ({
+  id: "fixture-project",
+  name: "Fixture",
+  createdAt: "2026-01-01",
+  location: { kind: "posix" as const, path: "/fixture" },
+}));
+
 vi.mock("./state/remoteServers/remoteHttpBridgeClient", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./state/remoteServers/remoteHttpBridgeClient")>();
@@ -115,14 +135,13 @@ vi.mock("@/host/db", () => ({
   dbDeleteThread: vi.fn<AnyFn>(),
   dbGetProject: vi.fn<() => null>(() => null),
   dbGetProjectNotes: vi.fn<() => null>(() => null),
-  dbGetProjects: () => [
-    {
-      id: "fixture-project",
-      name: "Fixture",
-      createdAt: "2026-01-01",
-      location: { kind: "posix", path: "/fixture" },
-    },
-  ],
+  dbGetProjects: () => [structuredClone(fixtureProject)],
+  dbFindProjectByLocation: (location: ProjectLocation): Project | null =>
+    location.kind === "posix" && location.path === fixtureProject.location.path
+      ? structuredClone(fixtureProject)
+      : null,
+  dbBeginWorktreeObservation: (projectId: string) => ({ projectId, token: Symbol(projectId) }),
+  dbReconcileProjectWorktrees: () => [],
   dbGetThread: vi.fn<() => null>(() => null),
   dbGetThreadCompletedTurns: vi.fn<() => never[]>(() => []),
   dbGetThreadContextUsage: vi.fn<() => null>(() => null),
@@ -133,6 +152,7 @@ vi.mock("@/host/db", () => ({
     nextCursor: null,
   })),
   dbGetThreadRuntimeSummaries: vi.fn<() => Record<string, never>>(() => ({})),
+  dbGetThreadRuntimeSummariesCommitted: vi.fn<() => Record<string, never>>(() => ({})),
   dbGetThreadTerminalScrollback: vi.fn<() => string>(() => ""),
   dbGetThreadTerminalScrollbackRecord: vi.fn<() => null>(() => null),
   dbGetThreads: vi.fn<() => never[]>(() => []),
@@ -144,6 +164,44 @@ vi.mock("@/host/db", () => ({
   dbUpsertThread: vi.fn<AnyFn>(),
   dbTruncateThreadRuntimeAfter: vi.fn<AnyFn>(),
 }));
+
+/**
+ * The bounded catalog routes read `@/host/db/catalogReads` directly, bypassing
+ * the `@/host/db` barrel mock above. The fixture catalog holds no threads and
+ * exactly the one hoisted project, so phase 1 answers a static bounded window
+ * and phase 2 maps requested ids back to that project — the same shapes the
+ * real SQL readers produce, without a database.
+ */
+vi.mock("@/host/db/catalogReads", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/db/catalogReads")>();
+  const projectRow: CatalogPageRowMeta = {
+    id: fixtureProject.id,
+    sortOrder: 0,
+    updatedAt: fixtureProject.createdAt,
+    createdAt: fixtureProject.createdAt,
+    boundWireBytes: CATALOG_ROW_ENVELOPE_BYTES + 512,
+    lowerBoundWireBytes: 0,
+    lowerBoundDecodeBytes: 0,
+  };
+  return {
+    ...actual,
+    dbReadCatalogThreadPhase1: () => ({ rows: [], moreBeyondWindow: false }),
+    dbReadCatalogProjectPhase1: (query: DbCatalogPhase1Query): DbCatalogPhase1Page => {
+      // `moreBeyondWindow: false` means no client ever sends a continuation
+      // cursor; a supplied one is outside this fixture's single-row catalog.
+      if (query.cursor !== undefined) {
+        throw new Error("catalogReads fixture does not paginate: unexpected cursor");
+      }
+      return {
+        rows: [projectRow],
+        moreBeyondWindow: false,
+        ...(query.mode === "inventory" ? { frontier: fixtureProject.id } : {}),
+      };
+    },
+    dbReadCatalogProjectPhase2: (ids: readonly string[]): Project[] =>
+      ids.flatMap((id) => (id === fixtureProject.id ? [structuredClone(fixtureProject)] : [])),
+  };
+});
 
 const snapshotsByThread = new Map<string, TerminalSnapshot>();
 const servers: RemoteAccessServer[] = [];
@@ -170,6 +228,9 @@ async function fixtureCallSupervisor(
 ): Promise<unknown> {
   supervisorCalls.push({ procedure, payload });
   if (callSupervisorOverride) return callSupervisorOverride(procedure, payload);
+  if (procedure === "getAgentStatuses") {
+    return Promise.resolve({ windows: [], wsl: [], fromCache: false });
+  }
   if (procedure === "readTerminalSnapshot") {
     const snapshot = snapshotsByThread.get(String(payload.threadId));
     if (!snapshot) return Promise.reject(new Error("not-found"));
@@ -185,6 +246,12 @@ async function fixtureCallSupervisor(
     }
     return Promise.resolve({ path, status: "ready", modifiedAtMs: 1, content: "HTTP" });
   }
+  if (procedure === "gitListWorktrees") {
+    return Promise.resolve({ worktrees: [] });
+  }
+  if (procedure === "gitProjectSnapshot") {
+    return Promise.resolve({ status: null, branches: null, worktrees: [], ghAvailable: null });
+  }
   return Promise.resolve({ ok: true });
 }
 
@@ -193,6 +260,7 @@ async function startFixtureServer(
     readonly desktopId?: string;
     readonly port?: number;
     readonly hostMode?: "desktop" | "helper";
+    readonly shutdownConnectionGraceMs?: number;
   } = {},
 ): Promise<RemoteAccessServer> {
   const server = new RemoteAccessServer({
@@ -207,6 +275,10 @@ async function startFixtureServer(
     tls: null,
     ownsSupervisorPersistence: false,
     ...(options.hostMode === undefined ? {} : { hostMode: options.hostMode }),
+    // Test-specific short grace; only the leg-dies-mid-request case sets it.
+    ...(options.shutdownConnectionGraceMs === undefined
+      ? {}
+      : { shutdownConnectionGraceMs: options.shutdownConnectionGraceMs }),
     onEventInterestsChanged: vi.fn<() => void>(),
     callSupervisor: fixtureCallSupervisor as unknown as RemoteAccessServerOptions["callSupervisor"],
     schedules: fixtureSchedules(),
@@ -849,7 +921,7 @@ describe("managed requests on the loopback HTTP leg", () => {
   }, 30_000);
 
   it("does not fall back to preload IPC when the leg dies mid-request", async () => {
-    const server = await startFixtureServer();
+    const server = await startFixtureServer({ shutdownConnectionGraceMs: 20 });
     await bootUnified(server);
 
     const release: { current: (() => void) | null } = { current: null };
@@ -1440,7 +1512,10 @@ describe("managed desktop environments through its own server (C1 managed parent
     expect(newAuthority.generation).toBeGreaterThan(authority.generation);
 
     await vi.waitFor(
-      () => expect(useRemoteServersStore.getState().runtime[childKey]?.status).toBe("online"),
+      () =>
+        expect(useRemoteServersStore.getState().runtime[childKey]).toMatchObject({
+          status: "online",
+        }),
       { timeout: 20_000 },
     );
     const retained = useRemoteServersStore

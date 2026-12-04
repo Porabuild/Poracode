@@ -369,18 +369,18 @@ class BoundedRecoveryTapeTest {
                 assertEquals("$id: retained state", str(retainedState), probeState)
             }
 
-            // Every expected replay is exercised against a fresh buffer.
-            val buffer = RichChatLiveFrameBuffer(
-                maxFrames = 8,
-                maxBytes = 1_000_000,
-                maxAgeMs = 600_000,
-                arrivalClockMs = { 0L },
-            )
-            recordReplacement(buffer, entry, records, recordKey)
-            assertFalse("$id: supersede never loses coverage", buffer.overflow)
             val replayTarget = entry["replayTarget"]?.let { str(it) } ?: "target-1"
             val replayKey = if (replayTarget == "target-2") keyB else keyA
             for (rawReplay in arr(expected["replays"])) {
+                // Replay consumes the window, so populate it separately for each snapshot.
+                val buffer = RichChatLiveFrameBuffer(
+                    maxFrames = 8,
+                    maxBytes = 1_000_000,
+                    maxAgeMs = 600_000,
+                    arrivalClockMs = { 0L },
+                )
+                recordReplacement(buffer, entry, records, recordKey)
+                assertFalse("$id: supersede never loses coverage", buffer.overflow)
                 val replay = obj(rawReplay)
                 val base = RichThreadState.hydrate(replayKey, emptyList())
                     .copy(followUpQueue = queue(str(replay["over"])))
@@ -394,8 +394,8 @@ class BoundedRecoveryTapeTest {
                     result.transcript.followUpQueue?.items?.firstOrNull()?.id,
                 )
                 assertFalse("$id: replay must not demand recovery", result.hadOverflow)
+                assertEquals("$id: replay releases the window", 0, buffer.bufferedCount())
             }
-            assertEquals("$id: replays release the window", 0, buffer.bufferedCount())
         }
     }
 

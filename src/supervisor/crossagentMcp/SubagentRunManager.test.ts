@@ -1,8 +1,16 @@
-import { makeHarness, PARENT, flush, FakeHandle, resolveAgentProjectLocation } from "./testHarness";
+import {
+  makeHarness,
+  makeTestAttemptEnvironment,
+  PARENT,
+  PROJECT,
+  flush,
+  FakeHandle,
+} from "./testHarness";
 import { tmpdir } from "node:os";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentCapability, ProjectLocation, RuntimeEvent } from "@/shared/contracts";
 import type { AgentAdapter, StructuredSessionHandle } from "@/supervisor/agents/base";
+import type { SubagentAttemptEnvironment } from "./SubagentAttemptRunner";
 import {
   MAX_CONCURRENT_CHILDREN_PER_PARENT,
   MAX_RUNNING_OUTPUT_TAIL_CHARS,
@@ -23,8 +31,10 @@ describe("SubagentRunManager", () => {
         ...(typeof fast === "boolean" ? { fast } : {}),
       });
       await flush();
-      expect(h.inputs[0]!.config.fast).toBe(fast);
-      expect(h.handles[0]!.startTurns[0]!.config.fast).toBe(fast);
+      expect(h.inputs.map((input) => input.config.fast)).toEqual([fast]);
+      expect(
+        h.handles.flatMap((handle) => handle.startTurns.map((turn) => turn.config.fast)),
+      ).toEqual([fast]);
       h.handles[0]!.completeTurn("completed");
     },
   );
@@ -92,17 +102,24 @@ describe("SubagentRunManager", () => {
   it("emits a synthetic Crossagent tool_call tile on spawn", () => {
     const h = makeHarness();
     const { runId } = h.manager.spawn(PARENT, { agent: "codex", prompt: "do work" });
-    const started = h.appended.find((a) => a.event.type === "item.started");
-    expect(started).toBeDefined();
-    const event = started!.event as Extract<RuntimeEvent, { type: "item.started" }>;
-    expect(event.threadId).toBe(PARENT);
-    expect(event.itemId).toBe(`sub:${runId}`);
-    expect(event.itemType).toBe("tool_call");
-    expect(event.payload).toMatchObject({
-      isCrossagent: true,
-      status: "running",
-      name: "Codex · GPT-5.5",
-    });
+    expect(runId).toMatch(/^[0-9a-f]{12}$/);
+    expect(h.appended).toEqual([
+      {
+        threadId: PARENT,
+        event: {
+          type: "item.started",
+          threadId: PARENT,
+          itemId: `sub:${runId}`,
+          itemType: "tool_call",
+          payload: {
+            name: "Codex · GPT-5.5",
+            status: "running",
+            isCrossagent: true,
+            crossagentStatus: "running",
+          },
+        },
+      },
+    ]);
   });
 
   it.each([undefined, "Check login flow"])(
@@ -1352,7 +1369,11 @@ describe("SubagentRunManager", () => {
       { agent: "codex", model: "gpt-5.5", prompt: "one" },
       { agent: "codex", model: "gpt-5.6", prompt: "two" },
     ]);
-    expect(runs).toHaveLength(2);
+    expect(runs).toEqual([
+      { runId: expect.stringMatching(/^[0-9a-f]{12}$/) },
+      { runId: expect.stringMatching(/^[0-9a-f]{12}$/) },
+    ]);
+    expect(runs[0]!.runId).not.toBe(runs[1]!.runId);
     await flush();
     expect(h.inputs.map((input) => input.config.model)).toEqual(["gpt-5.5", "gpt-5.6"]);
     expect(h.handles).toHaveLength(2);
@@ -1360,12 +1381,17 @@ describe("SubagentRunManager", () => {
 
   it("does not partially start a batch when one task is invalid", () => {
     const h = makeHarness();
-    expect(() =>
+    let thrown: unknown;
+    try {
       h.manager.spawnMany(PARENT, [
         { agent: "codex", prompt: "valid" },
         { agent: "codex", model: "hidden-or-unknown", prompt: "invalid" },
-      ]),
-    ).toThrow(SubagentSpawnError);
+      ]);
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(SubagentSpawnError);
+    expect((thrown as Error).message).toBe("Unknown model: hidden-or-unknown");
     expect(h.appended).toEqual([]);
     expect(h.inputs).toEqual([]);
   });
@@ -1631,27 +1657,54 @@ describe("SubagentRunManager", () => {
     await flush();
     const childInput = h.inputs[0]!;
     expect(childInput.config).not.toHaveProperty("crossagentMcp");
-    expect(childInput.config).toMatchObject({
+    expect(childInput.config).toEqual({
+      model: "gpt-5.5",
+      effort: "high",
+      fast: true,
+      approvalPolicy: "never",
+      sandboxMode: "danger-full-access",
       browserMcp: true,
       computerUse: true,
       chromeMcp: true,
     });
-    expect(childInput.config.model).toBe("gpt-5.5");
-    expect(childInput.config.effort).toBe("high");
-    expect(childInput.config.fast).toBe(true);
-    expect(childInput.config.approvalPolicy).toBe("never");
-    expect(childInput.config.sandboxMode).toBe("danger-full-access");
     expect(childInput.fixedApprovalPolicy).toBe(true);
     expect(childInput.presentationMode).toBe("gui");
+    expect(childInput.projectLocation).toEqual(PROJECT);
     expect(h.mcpTargets).toEqual(["codex"]);
+    expect(h.mcpLocations).toEqual([PROJECT]);
     expect(childInput).not.toHaveProperty("crossagentMcp");
-    expect(childInput.mcpServers).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "browser" }),
-        expect.objectContaining({ name: "computer_use" }),
-        expect.objectContaining({ name: "chrome" }),
-      ]),
-    );
+    expect(childInput.mcpServers).toEqual([
+      {
+        id: "browser",
+        name: "browser",
+        timeoutMs: 30_000,
+        transport: {
+          type: "http",
+          url: "http://browser/mcp",
+          headers: { Authorization: "Bearer browser-token" },
+        },
+      },
+      {
+        id: "computer_use",
+        name: "computer_use",
+        timeoutMs: 30_000,
+        transport: {
+          type: "http",
+          url: "http://computer_use/mcp",
+          headers: { Authorization: "Bearer computer_use-token" },
+        },
+      },
+      {
+        id: "chrome",
+        name: "chrome",
+        timeoutMs: 30_000,
+        transport: {
+          type: "http",
+          url: "http://chrome/mcp",
+          headers: { Authorization: "Bearer chrome-token" },
+        },
+      },
+    ]);
   });
 
   it("uses the target provider's resolved WSL location for launch and MCP setup", async () => {
@@ -1662,19 +1715,22 @@ describe("SubagentRunManager", () => {
       linuxPath: "/mnt/c/work/project",
       uncPath: "\\\\wsl.localhost\\Ubuntu-24.04\\mnt\\c\\work\\project",
     };
-    resolveAgentProjectLocation.mockResolvedValueOnce(wslProject);
+    const resolveCalls: Array<
+      Parameters<SubagentAttemptEnvironment["resolveAgentProjectLocation"]>
+    > = [];
     const h = makeHarness({
       projectLocation: windowsProject,
       executionEnvironment: { kind: "wsl", distro: "Ubuntu-24.04" },
+      environment: makeTestAttemptEnvironment(async (...args) => {
+        resolveCalls.push(args);
+        return wslProject;
+      }),
     });
 
     h.manager.spawn(PARENT, { agent: "codex", prompt: "go" });
     await flush();
 
-    expect(resolveAgentProjectLocation).toHaveBeenCalledWith(windowsProject, {
-      kind: "wsl",
-      distro: "Ubuntu-24.04",
-    });
+    expect(resolveCalls).toEqual([[windowsProject, { kind: "wsl", distro: "Ubuntu-24.04" }]]);
     expect(h.inputs[0]!.projectLocation).toEqual(wslProject);
     expect(h.mcpLocations).toEqual([wslProject]);
   });
@@ -1758,6 +1814,7 @@ describe("SubagentRunManager", () => {
     };
     const manager = new SubagentRunManager({
       adapters: new Map([["commandcode" as never, adapter]]),
+      environment: makeTestAttemptEnvironment(),
       host,
     });
 

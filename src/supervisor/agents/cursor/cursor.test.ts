@@ -65,7 +65,10 @@ describe("Grok Build SDK session selection", () => {
       sessionRef: migrated.sessionRef,
     });
 
-    await createGrokSdkSession(request, { kind: "profile", apiKey: "profile-key" });
+    await createGrokSdkSession(request, {
+      kind: "profile",
+      apiKey: "profile-key",
+    });
 
     expect(createSdkSession).toHaveBeenCalledExactlyOnceWith({
       ...request,

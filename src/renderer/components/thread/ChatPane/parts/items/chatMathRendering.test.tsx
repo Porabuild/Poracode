@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import { MarkdownPreview } from "@/renderer/views/FileEditorOverlay/parts/MarkdownPreview";
 import ItemMarkdownInner from "./ItemMarkdownInner";
 
@@ -11,7 +11,7 @@ const surfaces = [
 
 describe.each(surfaces)("$name math rendering", ({ content }) => {
   function renderMarkdown(text: string) {
-    return render(<AppProvider>{content(text)}</AppProvider>);
+    return render(<I18nTestWrapper>{content(text)}</I18nTestWrapper>);
   }
 
   it("typesets dollar inline and display math", () => {
@@ -139,7 +139,9 @@ describe.each(surfaces)("$name math rendering", ({ content }) => {
     const { container, rerender } = renderMarkdown(prefix);
     expect(container.textContent).toContain("An inline equation");
 
-    rerender(<AppProvider>{content(`${prefix}${closing}\n\nAfter the formula.`)}</AppProvider>);
+    rerender(
+      <I18nTestWrapper>{content(`${prefix}${closing}\n\nAfter the formula.`)}</I18nTestWrapper>,
+    );
 
     expect(container.querySelectorAll(".katex-display")).toHaveLength(1);
     expect(container.querySelectorAll(".katex")).toHaveLength(2);

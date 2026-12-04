@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendHostClient } from "./BackendHostClient";
 
 // Plan D5: the desktop main process is the external watchdog for its backend
@@ -26,6 +26,13 @@ process.on("SIGTERM", () => {
 process.on("message", (message) => {
   if (!message || typeof message !== "object") return;
   if (message.operation === "dispose") {
+    // Pid-keyed marker proves the child received dispose and entered the
+    // wedge loop before the test advances the fake force-kill window.
+    try {
+      fs.writeFileSync(portFile + ".blocked." + process.pid, String(process.pid));
+    } catch {
+      // Marker is best-effort; the test bounds the wait itself.
+    }
     const until = Date.now() + 60_000;
     while (Date.now() < until) {}
     return;
@@ -37,10 +44,29 @@ process.on("message", (message) => {
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const directory of directories.splice(0)) {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+async function awaitWithRealDeadline(
+  operation: Promise<void>,
+  label: string,
+  budgetMs = 3_000,
+): Promise<void> {
+  const deadline = new AbortController();
+  try {
+    await Promise.race([
+      operation,
+      delay(budgetMs, undefined, { signal: deadline.signal }).then(() => {
+        throw new Error(`Timed out waiting for ${label}.`);
+      }),
+    ]);
+  } finally {
+    deadline.abort();
+  }
+}
 
 async function waitForPortFile(path: string): Promise<number> {
   const deadline = Date.now() + 5_000;
@@ -53,6 +79,20 @@ async function waitForPortFile(path: string): Promise<number> {
       // not written yet
     }
     if (Date.now() > deadline) throw new Error("Fixture did not report its listening port.");
+    await delay(20);
+  }
+}
+
+async function waitForMarkerFile(path: string, budgetMs: number): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    try {
+      await access(path);
+      return;
+    } catch {
+      // not written yet
+    }
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${path}`);
     await delay(20);
   }
 }
@@ -112,17 +152,32 @@ describe.skipIf(process.platform === "win32")("BackendHostClient external watchd
       onReset() {},
     });
     try {
-      await client.startSupervisor();
+      await awaitWithRealDeadline(client.startSupervisor(), "backend startup", 10_000);
       const port = await waitForPortFile(portFile);
+      // Only setTimeout/clearTimeout are faked: the bounded SIGTERM -> SIGKILL
+      // grace becomes advanceable, while node:timers/promises delay and Date
+      // stay real for the I/O joins and the elapsed-time assertion.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const started = Date.now();
-      await client.disposeAsync({ timeoutMs: 150 });
+      const disposal = client.disposeAsync({ timeoutMs: 150 });
+      void disposal.catch(() => undefined);
+      // Prove the child took dispose and is inside its wedge loop on real I/O
+      // before flushing the zero drain budget and advancing the grace.
+      await waitForMarkerFile(`${portFile}.blocked.${childPid}`, 10_000);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(3_100);
+      await awaitWithRealDeadline(disposal, "watchdog disposal");
       await waitForDeath(childPid);
       // Bounded escalation, not the 60s wedge and not an orphaned child.
       expect(Date.now() - started).toBeLessThan(6_000);
       await expect(bindPort(port)).resolves.toBeUndefined();
     } finally {
       delete process.env.PORACODE_TEST_WEDGE_PORT_FILE;
-      await client.disposeAsync({ timeoutMs: 0 }).catch(() => undefined);
+      vi.useRealTimers();
+      // Kill the owned child before disposal: restoring real timers discards
+      // pending fake force/deadline timers, so an in-flight retirement join
+      // could otherwise wait forever for a SIGKILL that is never scheduled.
+      // SIGKILL first lets the exit join resolve on real events.
       if (childPid > 0) {
         try {
           process.kill(childPid, "SIGKILL");
@@ -130,6 +185,9 @@ describe.skipIf(process.platform === "win32")("BackendHostClient external watchd
           // already gone
         }
       }
+      await awaitWithRealDeadline(client.disposeAsync({ timeoutMs: 0 }), "cleanup disposal").catch(
+        () => undefined,
+      );
     }
-  }, 15_000);
+  }, 60_000);
 });

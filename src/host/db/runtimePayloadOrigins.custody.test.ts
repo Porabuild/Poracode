@@ -1,7 +1,7 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import { sqliteAvailable, nativeBindingEnv } from "./runtimeItems.testFixtures";
 import {
@@ -24,6 +24,37 @@ import {
 describe.skipIf(!sqliteAvailable)("runtime payload origin SQL custody", () => {
   let directory: string;
   let sqlite: InstanceType<typeof Database>;
+  let templateDatabase: string;
+
+  // One real schema-53 -> current upgrade per file; each case copies the
+  // closed, checkpointed database into its own isolated directory.
+  beforeAll(() => {
+    const previousNativeBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    try {
+      if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+      mkdirSync("tmp", { recursive: true });
+      const templateDirectory = mkdtempSync(join("tmp", "origin-custody-template-"));
+      try {
+        templateDatabase = join(templateDirectory, "state.sqlite");
+        createSchema53PayloadOriginDatabase(templateDatabase).close();
+        try {
+          initDatabase(templateDatabase);
+        } finally {
+          closeDatabase();
+        }
+      } catch (error) {
+        rmSync(templateDirectory, { recursive: true, force: true });
+        throw error;
+      }
+      return () => rmSync(templateDirectory, { recursive: true, force: true });
+    } finally {
+      if (previousNativeBinding === undefined) {
+        delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+      } else {
+        process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousNativeBinding;
+      }
+    }
+  });
 
   beforeEach(() => {
     resetRuntimePersistenceForTests();
@@ -31,7 +62,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin SQL custody", () => {
     mkdirSync("tmp", { recursive: true });
     directory = mkdtempSync(join("tmp", "origin-custody-"));
     const path = join(directory, "state.sqlite");
-    createSchema53PayloadOriginDatabase(path).close();
+    copyFileSync(templateDatabase, path, constants.COPYFILE_EXCL);
     sqlite = initDatabase(path);
     installFixtureOrigin(sqlite);
     installFixtureOrigin(sqlite, "tail-item", ORIGIN_B);
@@ -213,33 +244,48 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin SQL custody", () => {
     expect(proofs()).toEqual(origins);
   });
 
-  it("rolls back a real snapshot failure then treats a logical old snapshot, including extra caller fields, as unknown", async () => {
-    const before = captureSchema53PayloadOriginEvidence(sqlite);
-    const origins = proofs();
-    const snapshot = dbReadThreadRuntimeItems("thread-1");
-    sqlite.exec(`CREATE TRIGGER fail_snapshot AFTER UPDATE OF payload ON thread_runtime_items
-      WHEN NEW.item_id = 'tail-item' BEGIN SELECT RAISE(ABORT, 'snapshot failure'); END;`);
-    await expect(
-      dbReplaceThreadRuntimeSnapshot("thread-1", snapshot, [], undefined),
-    ).rejects.toThrow("snapshot failure");
-    expect(captureSchema53PayloadOriginEvidence(sqlite)).toEqual(before);
-    expect(proofs()).toEqual(origins);
-    sqlite.exec("DROP TRIGGER fail_snapshot");
-    await dbReplaceThreadRuntimeSnapshot(
-      "thread-1",
-      snapshot.map((item) => ({
-        ...item,
-        formatOwnerKey: ORIGIN_A.formatOwnerKey,
-        originFormatVersion: 1,
-      })),
-      [],
-      undefined,
-    );
-    expect(proofs()).toEqual([]);
-    expect(dbReadThreadRuntimeItems("thread-1")).toEqual(snapshot);
-    closeDatabase();
-    sqlite = initDatabase(join(directory, "state.sqlite"), { schemaMode: "validate" });
-    expect(origin()).toBeUndefined();
+  // This case reopens with schemaMode "validate", so it keeps the real
+  // per-case schema-53 -> current upgrade instead of the template copy.
+  describe("schema-53 upgrade fixture", () => {
+    beforeEach(() => {
+      closeDatabase();
+      rmSync(directory, { recursive: true, force: true });
+      directory = mkdtempSync(join("tmp", "origin-custody-"));
+      const path = join(directory, "state.sqlite");
+      createSchema53PayloadOriginDatabase(path).close();
+      sqlite = initDatabase(path);
+      installFixtureOrigin(sqlite);
+      installFixtureOrigin(sqlite, "tail-item", ORIGIN_B);
+    });
+
+    it("rolls back a real snapshot failure then treats a logical old snapshot, including extra caller fields, as unknown", async () => {
+      const before = captureSchema53PayloadOriginEvidence(sqlite);
+      const origins = proofs();
+      const snapshot = dbReadThreadRuntimeItems("thread-1");
+      sqlite.exec(`CREATE TRIGGER fail_snapshot AFTER UPDATE OF payload ON thread_runtime_items
+        WHEN NEW.item_id = 'tail-item' BEGIN SELECT RAISE(ABORT, 'snapshot failure'); END;`);
+      await expect(
+        dbReplaceThreadRuntimeSnapshot("thread-1", snapshot, [], undefined),
+      ).rejects.toThrow("snapshot failure");
+      expect(captureSchema53PayloadOriginEvidence(sqlite)).toEqual(before);
+      expect(proofs()).toEqual(origins);
+      sqlite.exec("DROP TRIGGER fail_snapshot");
+      await dbReplaceThreadRuntimeSnapshot(
+        "thread-1",
+        snapshot.map((item) => ({
+          ...item,
+          formatOwnerKey: ORIGIN_A.formatOwnerKey,
+          originFormatVersion: 1,
+        })),
+        [],
+        undefined,
+      );
+      expect(proofs()).toEqual([]);
+      expect(dbReadThreadRuntimeItems("thread-1")).toEqual(snapshot);
+      closeDatabase();
+      sqlite = initDatabase(join(directory, "state.sqlite"), { schemaMode: "validate" });
+      expect(origin()).toBeUndefined();
+    });
   });
 
   it("cascades snapshot-removed items and whole-thread clear, with rollback for a failed clear", async () => {

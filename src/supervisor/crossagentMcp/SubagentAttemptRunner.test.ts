@@ -110,7 +110,24 @@ describe("SubagentAttemptRunner shell env priming", () => {
   it("primes shell env before spawning a non-WSL child agent", async () => {
     const { state, handle, start } = setup();
     state.plan.projectLocation = { kind: "windows", path: "C:\\workspace\\demo" };
-    start(async () => handle);
+    const primeEntered = Promise.withResolvers<void>();
+    const primeReply = Promise.withResolvers<void>();
+    primeProjectShellEnvMock.mockImplementationOnce(async () => {
+      primeEntered.resolve();
+      await primeReply.promise;
+      return undefined;
+    });
+    const createStructuredSession = vi.fn<() => Promise<StructuredSessionHandle>>(
+      async () => handle,
+    );
+    start(createStructuredSession);
+    try {
+      await primeEntered.promise;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(createStructuredSession).not.toHaveBeenCalled();
+    } finally {
+      primeReply.resolve();
+    }
     await vi.waitFor(() => expect(handle.startTurn).toHaveBeenCalledOnce());
     expect(primeProjectShellEnvMock).toHaveBeenCalledWith("C:\\workspace\\demo");
   });

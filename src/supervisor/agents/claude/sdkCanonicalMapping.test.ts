@@ -1,22 +1,13 @@
-import type {
-  SDKAssistantMessage,
-  SDKControlGetContextUsageResponse,
-  SDKMessage,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { SDKAssistantMessage, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import {
   accumulateActiveGoalAssistantSpend,
-  buildClaudeQuestionAnswerEvents,
   ClaudeUsageScopeTracker,
   completeActiveGoalOnTaskDrainEvents,
   createClaudeMapperState,
   emitActiveGoalTick,
-  mapClaudeContextUsageResponse,
-  mapClaudePermissionRequest,
-  mapClaudeQuestionRequest,
   mapClaudeSdkMessage,
-  parseClaudeQuestions,
   settleMissingSubAgentTaskReports,
   startClaudeTurn,
 } from "./sdkCanonicalMapping";
@@ -24,11 +15,31 @@ import {
   hasAwaitedBackgroundWork,
   hasLiveBackgroundWork,
 } from "./canonicalMapping/backgroundTasks";
+import { classifyToolItemType } from "./canonicalMapping/toolClassification";
 import { msg } from "@/shared/messages";
 import { readToolVideoSources } from "@/shared/chatVideo";
 
 function streamEvent(event: Record<string, unknown>): SDKMessage {
   return { type: "stream_event", session_id: "claude-session", event } as unknown as SDKMessage;
+}
+
+function expectAssistantStart(events: RuntimeEvent[], parentItemId?: string): string {
+  const started = events[0];
+  if (started?.type !== "item.started") throw new Error("Expected assistant item start");
+  const { itemId } = started;
+  expect(itemId).toMatch(
+    /^asst-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+  );
+  expect(events).toEqual([
+    {
+      type: "item.started",
+      threadId: "thread-1",
+      itemId,
+      itemType: "assistant_message",
+      ...(parentItemId ? { parentItemId } : {}),
+    },
+  ]);
+  return itemId;
 }
 
 it.each(["sdk_result", "content_block"])("retains video resources from %s", (carrier) => {
@@ -1515,6 +1526,14 @@ describe("sdkCanonicalMapping — prompt content", () => {
 });
 
 describe("sdkCanonicalMapping — text streaming", () => {
+  function expectAssistantTextStart(events: RuntimeEvent[], delta: string): string {
+    const itemId = expectAssistantStart(events.slice(0, 1));
+    expect(events.slice(1)).toEqual([
+      { type: "content.delta", threadId: "thread-1", itemId, stream: "assistant_text", delta },
+    ]);
+    return itemId;
+  }
+
   it("opens an assistant item on the first text delta and completes it on stop", () => {
     const state = createClaudeMapperState("thread-1");
 
@@ -1528,15 +1547,8 @@ describe("sdkCanonicalMapping — text streaming", () => {
     );
     const stop = mapClaudeSdkMessage(streamEvent({ type: "content_block_stop", index: 0 }), state);
 
-    expect(delta).toHaveLength(2);
-    expect(delta[0]).toMatchObject({ type: "item.started", itemType: "assistant_message" });
-    expect(delta[1]).toMatchObject({
-      type: "content.delta",
-      stream: "assistant_text",
-      delta: "Hello",
-    });
-    expect(stop).toHaveLength(1);
-    expect(stop[0]).toMatchObject({ type: "item.completed" });
+    const itemId = expectAssistantTextStart(delta, "Hello");
+    expect(stop).toEqual([{ type: "item.completed", threadId: "thread-1", itemId }]);
   });
 
   /** message_start for msg_display plus one streamed text delta ("Bonjour"). */
@@ -1853,7 +1865,7 @@ describe("sdkCanonicalMapping — text streaming", () => {
 
   it("starts a fresh per-index frame when message_start arrives between assistant messages", () => {
     const state = createClaudeMapperState("thread-1");
-    mapClaudeSdkMessage(
+    const first = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_delta",
         index: 0,
@@ -1861,7 +1873,10 @@ describe("sdkCanonicalMapping — text streaming", () => {
       }),
       state,
     );
-    mapClaudeSdkMessage(streamEvent({ type: "content_block_stop", index: 0 }), state);
+    const firstId = expectAssistantTextStart(first, "First");
+    expect(
+      mapClaudeSdkMessage(streamEvent({ type: "content_block_stop", index: 0 }), state),
+    ).toEqual([{ type: "item.completed", threadId: "thread-1", itemId: firstId }]);
 
     // A new assistant message begins. The next content_block at index 0
     // must produce a NEW assistant_message item — not be skipped as a
@@ -1883,13 +1898,7 @@ describe("sdkCanonicalMapping — text streaming", () => {
     );
 
     expect(reset).toEqual([]);
-    expect(second).toHaveLength(2);
-    expect(second[0]).toMatchObject({ type: "item.started", itemType: "assistant_message" });
-    expect(second[1]).toMatchObject({
-      type: "content.delta",
-      stream: "assistant_text",
-      delta: "Second",
-    });
+    expect(expectAssistantTextStart(second, "Second")).not.toBe(firstId);
   });
 });
 
@@ -1939,7 +1948,7 @@ describe("sdkCanonicalMapping — tool use", () => {
 
   it("surfaces file_path from partial input JSON before the full payload finishes streaming", () => {
     const state = createClaudeMapperState("thread-1");
-    mapClaudeSdkMessage(
+    const started = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_start",
         index: 0,
@@ -1947,6 +1956,17 @@ describe("sdkCanonicalMapping — tool use", () => {
       }),
       state,
     );
+
+    const payload = { name: "Read", kind: "read", args: {}, status: "running" };
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "toolu_read",
+        itemType: "dynamic_tool_call",
+        payload,
+      },
+    ]);
 
     const firstChunk = mapClaudeSdkMessage(
       streamEvent({
@@ -1979,12 +1999,14 @@ describe("sdkCanonicalMapping — tool use", () => {
       state,
     );
 
-    expect(finalChunk[0]).toMatchObject({
-      type: "item.updated",
-      payload: expect.objectContaining({
-        args: { file_path: "src/foo.ts", offset: 0 },
-      }),
-    });
+    expect(finalChunk).toMatchObject([
+      {
+        type: "item.updated",
+        threadId: "thread-1",
+        itemId: "toolu_read",
+        payload: { ...payload, args: { file_path: "src/foo.ts", offset: 0 } },
+      },
+    ]);
   });
 
   it("surfaces Task model override from streamed input JSON", () => {
@@ -2934,60 +2956,65 @@ describe("sdkCanonicalMapping — tool use", () => {
   // TodoWrite, TaskCreate, TaskUpdate, and TaskStop are routed through the
   // plan aggregator (see dedicated tests above) — their underlying tool_use
   // rows never produce a standalone chat item, so they're excluded from this
-  // classification grid.
+  // started-item grid.
   it.each([
-    ["Agent", { prompt: "check this" }, "tool_call"],
-    ["Task", { description: "check this" }, "tool_call"],
-    ["ExitPlanMode", { plan: "# Plan" }, "tool_call"],
-    ["Bash", { command: "pnpm test" }, "command_execution"],
-    ["TaskOutput", { task_id: "task-1" }, "dynamic_tool_call"],
-    ["Read", { file_path: "src/App.tsx" }, "dynamic_tool_call"],
-    ["NotebookRead", { notebook_path: "analysis.ipynb" }, "dynamic_tool_call"],
-    ["LS", { path: "src" }, "dynamic_tool_call"],
-    ["Grep", { pattern: "needle" }, "dynamic_tool_call"],
-    ["Glob", { pattern: "*.ts" }, "dynamic_tool_call"],
-    ["ListMcpResources", { server: "github" }, "mcp_tool_call"],
-    ["ReadMcpResource", { server: "github", uri: "repo://x" }, "mcp_tool_call"],
-    ["mcp__github__search", { query: "deploy" }, "mcp_tool_call"],
-    ["ToolSearch", { query: "deploy" }, "dynamic_tool_call"],
-    ["WebSearch", { query: "docs" }, "web_search"],
-    ["WebFetch", { url: "https://example.com" }, "web_search"],
-    ["TaskGet", { task_id: "task-1" }, "dynamic_tool_call"],
-    ["TaskList", {}, "dynamic_tool_call"],
-    ["EnterWorktree", { path: "feature" }, "dynamic_tool_call"],
-    ["ExitWorktree", {}, "dynamic_tool_call"],
-    ["ViewImage", { path: "screen.png" }, "image_view"],
-    ["BashOutput", { bash_id: "bash-1" }, "command_execution"],
-    ["KillBash", { shell_id: "bash-1" }, "command_execution"],
-    ["KillShell", { shell_id: "shell-1" }, "command_execution"],
-    ["Edit", { file_path: "src/App.tsx", old_string: "a", new_string: "b" }, "file_change"],
-    ["Write", { file_path: "src/new.ts", content: "" }, "file_change"],
-    ["Patch", { file_path: "src/App.tsx" }, "file_change"],
-    ["MultiEdit", { file_path: "src/App.tsx", edits: [] }, "file_change"],
-    ["NotebookEdit", { notebook_path: "analysis.ipynb", new_source: "" }, "file_change"],
-  ] as const)("classifies Claude %s tool_use blocks as %s", (name, input, itemType) => {
-    const state = createClaudeMapperState("thread-1");
+    ["Agent", { prompt: "check this" }],
+    ["Task", { description: "check this" }],
+    ["ExitPlanMode", { plan: "# Plan" }],
+    ["Bash", { command: "pnpm test" }],
+    ["TaskOutput", { task_id: "task-1" }],
+    ["Read", { file_path: "src/App.tsx" }],
+    ["NotebookRead", { notebook_path: "analysis.ipynb" }],
+    ["LS", { path: "src" }],
+    ["Grep", { pattern: "needle" }],
+    ["Glob", { pattern: "*.ts" }],
+    ["ListMcpResources", { server: "github" }],
+    ["ReadMcpResource", { server: "github", uri: "repo://x" }],
+    ["mcp__github__search", { query: "deploy" }],
+    ["ToolSearch", { query: "deploy" }],
+    ["WebSearch", { query: "docs" }],
+    ["WebFetch", { url: "https://example.com" }],
+    ["TaskGet", { task_id: "task-1" }],
+    ["TaskList", {}],
+    ["EnterWorktree", { path: "feature" }],
+    ["ExitWorktree", {}],
+    ["ViewImage", { path: "screen.png" }],
+    ["BashOutput", { bash_id: "bash-1" }],
+    ["KillBash", { shell_id: "bash-1" }],
+    ["KillShell", { shell_id: "shell-1" }],
+    ["Edit", { file_path: "src/App.tsx", old_string: "a", new_string: "b" }],
+    ["Write", { file_path: "src/new.ts", content: "" }],
+    ["Patch", { file_path: "src/App.tsx" }],
+    ["MultiEdit", { file_path: "src/App.tsx", edits: [] }],
+    ["NotebookEdit", { notebook_path: "analysis.ipynb", new_source: "" }],
+  ] as const)(
+    "emits item.started with the classified type and original tool ID for Claude %s tool_use blocks",
+    (name, input) => {
+      const state = createClaudeMapperState("thread-1");
 
-    const events = mapClaudeSdkMessage(
-      streamEvent({
-        type: "content_block_start",
-        index: 0,
-        content_block: {
-          type: "tool_use",
-          id: `toolu_${name}`,
-          name,
-          input,
-        },
-      }),
-      state,
-    );
+      const events = mapClaudeSdkMessage(
+        streamEvent({
+          type: "content_block_start",
+          index: 0,
+          content_block: {
+            type: "tool_use",
+            id: `toolu_${name}`,
+            name,
+            input,
+          },
+        }),
+        state,
+      );
 
-    expect(events[0]).toMatchObject({
-      type: "item.started",
-      itemType,
-      itemId: `toolu_${name}`,
-    });
-  });
+      expect(
+        events.map((event) => [
+          event.type,
+          "itemId" in event ? event.itemId : null,
+          "itemType" in event ? event.itemType : null,
+        ]),
+      ).toEqual([["item.started", `toolu_${name}`, classifyToolItemType(name)]]);
+    },
+  );
 
   it("surfaces auto-denied tool calls as completed error items", () => {
     const state = createClaudeMapperState("thread-1");
@@ -3064,7 +3091,7 @@ describe("sdkCanonicalMapping — sub-agents", () => {
   it("sub-agent partials do not corrupt the main-thread stream lane", () => {
     const state = createClaudeMapperState("thread-1");
     // Main thread opens a streaming text block at index 0.
-    mapClaudeSdkMessage(
+    const started = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_start",
         index: 0,
@@ -3073,8 +3100,9 @@ describe("sdkCanonicalMapping — sub-agents", () => {
       state,
     );
     const mainItem = state.assistantTextItems.get(0);
-    expect(mainItem).toBeDefined();
-    mapClaudeSdkMessage(
+    const itemId = expectAssistantStart(started);
+    expect(mainItem?.itemId).toBe(itemId);
+    const delta = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_delta",
         index: 0,
@@ -3082,6 +3110,16 @@ describe("sdkCanonicalMapping — sub-agents", () => {
       }),
       state,
     );
+
+    expect(delta).toEqual([
+      {
+        type: "content.delta",
+        threadId: "thread-1",
+        itemId,
+        stream: "assistant_text",
+        delta: "main-thread answer",
+      },
+    ]);
 
     // A sub-agent message_start at the same index must NOT clear the main lane,
     // and a sub-agent delta must NOT append to the main item.
@@ -3122,7 +3160,7 @@ describe("sdkCanonicalMapping — sub-agents", () => {
       {
         type: "content.delta",
         threadId: "thread-1",
-        itemId: mainItem!.itemId,
+        itemId,
         stream: "assistant_text",
         delta: "!",
       },
@@ -3132,7 +3170,7 @@ describe("sdkCanonicalMapping — sub-agents", () => {
   it("renders a forwarded sub-agent assistant text message as a complete child item", () => {
     const state = createClaudeMapperState("thread-1");
     // Register the parent tool so tagParent can bump its step counter.
-    mapClaudeSdkMessage(
+    const started = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_start",
         index: 0,
@@ -3145,6 +3183,22 @@ describe("sdkCanonicalMapping — sub-agents", () => {
       }),
       state,
     );
+
+    const parent = {
+      name: "Agent",
+      args: { description: "Investigate", subagent_type: "general-purpose" },
+      status: "running",
+      isSubAgent: true,
+    };
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "toolu_parent",
+        itemType: "tool_call",
+        payload: parent,
+      },
+    ]);
 
     const events = mapClaudeSdkMessage(
       {
@@ -3161,16 +3215,22 @@ describe("sdkCanonicalMapping — sub-agents", () => {
       state,
     );
 
-    expect(events).toMatchObject([
+    const itemId = expectAssistantStart(events.slice(0, 1), "toolu_parent");
+    expect(events.slice(1)).toMatchObject([
       {
-        type: "item.started",
-        itemType: "assistant_message",
-        parentItemId: "toolu_parent",
-        itemId: expect.stringMatching(/^asst-/),
+        type: "content.delta",
+        threadId: "thread-1",
+        itemId,
+        stream: "assistant_text",
+        delta: "sub-agent thinking out loud",
       },
-      { type: "content.delta", stream: "assistant_text", delta: "sub-agent thinking out loud" },
-      { type: "item.completed" },
-      { type: "item.updated", itemId: "toolu_parent", payload: { progress: { stepCount: 1 } } },
+      { type: "item.completed", threadId: "thread-1", itemId },
+      {
+        type: "item.updated",
+        threadId: "thread-1",
+        itemId: "toolu_parent",
+        payload: { ...parent, progress: { stepCount: 1 } },
+      },
     ]);
     // The main lane's per-index text map is untouched by the sub-agent flush.
     expect(state.assistantTextItems.size).toBe(0);
@@ -3275,7 +3335,8 @@ describe("sdkCanonicalMapping — sub-agents", () => {
       }),
       state,
     );
-    expect(events[0]).not.toHaveProperty("parentItemId");
+    const itemId = expectAssistantStart(events);
+    expect(state.assistantTextItems.get(0)?.itemId).toBe(itemId);
   });
 
   it("maps forwarded assistant tool_use blocks as subagent children", () => {
@@ -3382,7 +3443,7 @@ describe("sdkCanonicalMapping — sub-agents", () => {
 describe("sdkCanonicalMapping — task progress", () => {
   it("absorbs task_progress into the parent Task tool_call as item.updated", () => {
     const state = createClaudeMapperState("thread-1");
-    mapClaudeSdkMessage(
+    const started = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_start",
         index: 0,
@@ -3395,6 +3456,23 @@ describe("sdkCanonicalMapping — task progress", () => {
       }),
       state,
     );
+
+    const payload = {
+      name: "Task",
+      args: { description: "research", model: "opus" },
+      status: "running",
+      isSubAgent: true,
+      progress: { model: "opus" },
+    };
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "toolu_T1",
+        itemType: "tool_call",
+        payload,
+      },
+    ]);
 
     const events = mapClaudeSdkMessage(
       {
@@ -3416,8 +3494,7 @@ describe("sdkCanonicalMapping — task progress", () => {
         threadId: "thread-1",
         itemId: "toolu_T1",
         payload: {
-          name: "Task",
-          status: "running",
+          ...payload,
           progress: {
             description: "Searching for callers",
             lastToolName: "Grep",
@@ -3430,7 +3507,6 @@ describe("sdkCanonicalMapping — task progress", () => {
         },
       },
     ]);
-    expect(events.some((event) => event.type === "context.updated")).toBe(false);
   });
 
   it("does not treat task_progress usage as parent context-window usage", () => {
@@ -3583,8 +3659,8 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
     state: ReturnType<typeof createClaudeMapperState>,
     toolUseId: string,
     name = "Agent",
-  ): void {
-    mapClaudeSdkMessage(
+  ): RuntimeEvent[] {
+    return mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_start",
         index: 0,
@@ -3597,6 +3673,23 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       }),
       state,
     );
+  }
+
+  function expectAgentToolStart(
+    state: ReturnType<typeof createClaudeMapperState>,
+    itemId: string,
+    name = "Agent",
+  ) {
+    const payload = {
+      name,
+      args: { description: "Investigate", subagent_type: "general-purpose" },
+      status: "running",
+      isSubAgent: true,
+    };
+    expect(startAgentTool(state, itemId, name)).toMatchObject([
+      { type: "item.started", threadId: "thread-1", itemId, itemType: "tool_call", payload },
+    ]);
+    return payload;
   }
 
   function taskStarted(
@@ -3684,7 +3777,7 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
   it("does not keep-alive a background Bash task_started without subagent_type", () => {
     const state = createClaudeMapperState("thread-1");
     // Bash tool opens at index 0.
-    mapClaudeSdkMessage(
+    const started = mapClaudeSdkMessage(
       streamEvent({
         type: "content_block_start",
         index: 0,
@@ -3697,7 +3790,19 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       }),
       state,
     );
-    mapClaudeSdkMessage(taskStarted("toolu_bash", undefined), state);
+    const command = { command: "ls" };
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "toolu_bash",
+        itemType: "command_execution",
+        payload: command,
+      },
+    ]);
+    expect(mapClaudeSdkMessage(taskStarted("toolu_bash", undefined), state)).toMatchObject([
+      { type: "item.updated", threadId: "thread-1", itemId: "toolu_bash", payload: command },
+    ]);
     expect(state.activeSubAgentToolToTask?.has("toolu_bash") ?? false).toBe(false);
 
     // Its tool_result completes it normally.
@@ -3712,7 +3817,17 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
-    expect(events.some((e) => e.type === "item.completed" && e.itemId === "toolu_bash")).toBe(true);
+    expect(events).toEqual([
+      {
+        type: "content.delta",
+        threadId: "thread-1",
+        itemId: "toolu_bash",
+        stream: "command_output",
+        delta: "file.txt",
+      },
+      { type: "item.updated", threadId: "thread-1", itemId: "toolu_bash", payload: command },
+      { type: "item.completed", threadId: "thread-1", itemId: "toolu_bash" },
+    ]);
     expect(state.toolItemsById.has("toolu_bash")).toBe(false);
   });
 
@@ -3740,9 +3855,14 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
 
   it("closes the parent on task_notification completed and cleans the registry", () => {
     const state = createClaudeMapperState("thread-1");
-    startAgentTool(state, "toolu_parent");
-    mapClaudeSdkMessage(taskStarted("toolu_parent", "general-purpose"), state);
-    mapClaudeSdkMessage(launchToolResult("toolu_parent"), state);
+    const owner = { threadId: "thread-1", itemId: "toolu_parent" };
+    const running = expectAgentToolStart(state, owner.itemId);
+    const progress = { description: "Investigate" };
+    const update = { type: "item.updated", ...owner, payload: { ...running, progress } };
+    expect(mapClaudeSdkMessage(taskStarted(owner.itemId, "general-purpose"), state)).toMatchObject([
+      update,
+    ]);
+    expect(mapClaudeSdkMessage(launchToolResult(owner.itemId), state)).toMatchObject([update]);
 
     const events = mapClaudeSdkMessage(
       {
@@ -3757,13 +3877,16 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
+    const summary = "Investigation complete";
+    const payload = {
+      ...running,
+      status: "success",
+      result: summary,
+      progress: { ...progress, summary, tokens: 4200, toolUses: 3, durationMs: 1500, stepCount: 3 },
+    };
     expect(events).toMatchObject([
-      {
-        type: "item.updated",
-        itemId: "toolu_parent",
-        payload: { status: "success", progress: { summary: "Investigation complete" } },
-      },
-      { type: "item.completed", itemId: "toolu_parent", payload: { status: "success" } },
+      { type: "item.updated", ...owner, payload },
+      { type: "item.completed", ...owner, payload },
     ]);
     expect(state.toolItemsById.has("toolu_parent")).toBe(false);
     expect(state.activeSubAgentTaskToTool?.has("task-A") ?? false).toBe(false);
@@ -3796,45 +3919,42 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
     );
   }
 
-  it("promotes a SendMessage that resumes a sub-agent to an agent row", () => {
-    const state = createClaudeMapperState("thread-1");
+  function expectResumedSendMessageStart(state: ReturnType<typeof createClaudeMapperState>) {
+    const args = { to: "af31fc7876375a53a", message: "keep going", summary: "ask for more" };
+    const payload = { name: "SendMessage", args, status: "running" };
     const started = startSendMessageTool(state, "toolu_send");
-    // Opens as tool_call (the item type agent rows are drawn from) but is not
-    // yet an agent row — the send may not resume anything.
     expect(started).toMatchObject([
       {
         type: "item.started",
+        threadId: "thread-1",
         itemId: "toolu_send",
         itemType: "tool_call",
-        payload: { name: "SendMessage", status: "running" },
+        payload,
       },
     ]);
-    expect(
-      (started[0] as { payload: { isSubAgent?: boolean } }).payload.isSubAgent,
-    ).toBeUndefined();
+    expect(started[0]).not.toHaveProperty("payload.isSubAgent");
+    return {
+      ...payload,
+      title: "ask for more",
+      subAgentType: "general-purpose",
+      isSubAgent: true,
+      isSubAgentResume: true,
+      progress: { description: "Investigate" },
+    };
+  }
 
-    const bound = mapClaudeSdkMessage(taskStarted("toolu_send", "general-purpose"), state);
-    expect(bound).toMatchObject([
-      {
-        type: "item.updated",
-        itemId: "toolu_send",
-        payload: {
-          name: "SendMessage",
-          // The send's own summary, not the agent's frozen spawn description.
-          title: "ask for more",
-          subAgentType: "general-purpose",
-          status: "running",
-          isSubAgent: true,
-          isSubAgentResume: true,
-          progress: { description: "Investigate" },
-        },
-      },
+  it("promotes a SendMessage that resumes a sub-agent to an agent row", () => {
+    const state = createClaudeMapperState("thread-1");
+    const owner = { threadId: "thread-1", itemId: "toolu_send" };
+    const running = expectResumedSendMessageStart(state);
+    expect(mapClaudeSdkMessage(taskStarted(owner.itemId, "general-purpose"), state)).toMatchObject([
+      { type: "item.updated", ...owner, payload: running },
     ]);
 
     // The send's own tool_result must not close the row — the resumed run is
     // still going, and its task_notification owns the close.
     const resultEvents = mapClaudeSdkMessage(launchToolResult("toolu_send"), state);
-    expect(resultEvents.some((e) => e.type === "item.completed")).toBe(false);
+    expect(resultEvents).toMatchObject([{ type: "item.updated", ...owner, payload: running }]);
     expect(state.toolItemsById.has("toolu_send")).toBe(true);
 
     const closed = mapClaudeSdkMessage(
@@ -3849,18 +3969,16 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
+    const summary = "Recomputed per model";
+    const payload = {
+      ...running,
+      status: "success",
+      result: summary,
+      progress: { ...running.progress, summary },
+    };
     expect(closed).toMatchObject([
-      { type: "item.updated", itemId: "toolu_send", payload: { status: "success" } },
-      {
-        type: "item.completed",
-        itemId: "toolu_send",
-        payload: {
-          status: "success",
-          isSubAgent: true,
-          isSubAgentResume: true,
-          title: "ask for more",
-        },
-      },
+      { type: "item.updated", ...owner, payload },
+      { type: "item.completed", ...owner, payload },
     ]);
     expect(state.toolItemsById.has("toolu_send")).toBe(false);
   });
@@ -3924,8 +4042,11 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
 
   it("keeps live task_progress on the resume row (steps, last tool, description)", () => {
     const state = createClaudeMapperState("thread-1");
-    startSendMessageTool(state, "toolu_send");
-    mapClaudeSdkMessage(taskStarted("toolu_send", "general-purpose"), state);
+    const owner = { threadId: "thread-1", itemId: "toolu_send" };
+    const running = expectResumedSendMessageStart(state);
+    expect(mapClaudeSdkMessage(taskStarted(owner.itemId, "general-purpose"), state)).toMatchObject([
+      { type: "item.updated", ...owner, payload: running },
+    ]);
 
     const events = mapClaudeSdkMessage(
       {
@@ -3943,16 +4064,16 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
     expect(events).toMatchObject([
       {
         type: "item.updated",
-        itemId: "toolu_send",
+        ...owner,
         payload: {
-          isSubAgent: true,
-          status: "running",
+          ...running,
           progress: {
             description: "Finding *.json",
             lastToolName: "Glob",
             stepCount: 2,
             toolUses: 2,
             tokens: 30_521,
+            durationMs: 27_341,
           },
         },
       },
@@ -3992,8 +4113,9 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
 
   it("preserves structured Workflow launch metadata through the task lifecycle", () => {
     const state = createClaudeMapperState("thread-1");
-    startAgentTool(state, "toolu_wf", "Workflow");
-    mapClaudeSdkMessage(
+    const owner = { threadId: "thread-1", itemId: "toolu_wf" };
+    const running = expectAgentToolStart(state, owner.itemId, "Workflow");
+    const started = mapClaudeSdkMessage(
       {
         type: "system",
         subtype: "task_started",
@@ -4006,6 +4128,15 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
+
+    const progress = { description: "simplify review" };
+    expect(started).toMatchObject([
+      {
+        type: "item.updated",
+        ...owner,
+        payload: { ...running, progress, workflow: { liveDescriptions: ["simplify review"] } },
+      },
+    ]);
 
     // The launch tool_result carries the SDK's structured WorkflowOutput in
     // tool_use_result. The keepalive swallows the result text, but the
@@ -4037,19 +4168,21 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
+    const workflow = {
+      name: "simplify-review",
+      runId: "wf_abc123",
+      summary: "Four-angle simplify review",
+      transcriptDir: "C:\\sess\\subagents\\workflows\\wf_abc123",
+      scriptPath: "C:\\sess\\workflows\\scripts\\simplify-review-wf_abc123.js",
+    };
     expect(launchEvents).toMatchObject([
       {
         type: "item.updated",
-        itemId: "toolu_wf",
+        ...owner,
         payload: {
-          status: "running",
-          workflow: {
-            name: "simplify-review",
-            runId: "wf_abc123",
-            summary: "Four-angle simplify review",
-            transcriptDir: "C:\\sess\\subagents\\workflows\\wf_abc123",
-            scriptPath: "C:\\sess\\workflows\\scripts\\simplify-review-wf_abc123.js",
-          },
+          ...running,
+          progress,
+          workflow,
         },
       },
     ]);
@@ -4069,26 +4202,31 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
+    const summary = "12 findings confirmed";
+    const payload = {
+      ...running,
+      status: "success",
+      result: summary,
+      progress: { ...progress, summary },
+      workflow,
+    };
     expect(closeEvents).toMatchObject([
-      {
-        type: "item.updated",
-        itemId: "toolu_wf",
-        payload: { status: "success", workflow: { runId: "wf_abc123" } },
-      },
-      {
-        type: "item.completed",
-        itemId: "toolu_wf",
-        payload: { status: "success", workflow: { runId: "wf_abc123" } },
-      },
+      { type: "item.updated", ...owner, payload },
+      { type: "item.completed", ...owner, payload },
     ]);
     expect(state.toolItemsById.has("toolu_wf")).toBe(false);
   });
 
   it("closes the parent as error on task_notification stopped (interrupt)", () => {
     const state = createClaudeMapperState("thread-1");
-    startAgentTool(state, "toolu_parent");
-    mapClaudeSdkMessage(taskStarted("toolu_parent", "general-purpose"), state);
-    mapClaudeSdkMessage(launchToolResult("toolu_parent"), state);
+    const owner = { threadId: "thread-1", itemId: "toolu_parent" };
+    const running = expectAgentToolStart(state, owner.itemId);
+    const progress = { description: "Investigate" };
+    const update = { type: "item.updated", ...owner, payload: { ...running, progress } };
+    expect(mapClaudeSdkMessage(taskStarted(owner.itemId, "general-purpose"), state)).toMatchObject([
+      update,
+    ]);
+    expect(mapClaudeSdkMessage(launchToolResult(owner.itemId), state)).toMatchObject([update]);
 
     const events = mapClaudeSdkMessage(
       {
@@ -4102,9 +4240,16 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
+    const summary = "Stopped by user";
+    const payload = {
+      ...running,
+      status: "error",
+      result: { message: summary },
+      progress: { ...progress, summary },
+    };
     expect(events).toMatchObject([
-      { type: "item.updated", itemId: "toolu_parent", payload: { status: "error" } },
-      { type: "item.completed", itemId: "toolu_parent", payload: { status: "error" } },
+      { type: "item.updated", ...owner, payload },
+      { type: "item.completed", ...owner, payload },
     ]);
     expect(state.toolItemsById.has("toolu_parent")).toBe(false);
   });
@@ -4236,9 +4381,15 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       } as unknown as SDKMessage,
       state,
     );
-    expect(close.some((e) => e.type === "item.completed" && e.itemId === "toolu_parent")).toBe(
-      true,
-    );
+    expect(
+      close.filter((event) => event.type === "item.completed" && event.itemId === "toolu_parent"),
+    ).toMatchObject([
+      {
+        threadId: "thread-1",
+        itemId: "toolu_parent",
+        payload: { status: "success", result: "Done" },
+      },
+    ]);
     expect(state.toolItemsById.has("toolu_parent")).toBe(false);
   });
 
@@ -4334,7 +4485,9 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
 
   it("closes a foreground subagent at its normal tool_result instead of keeping it alive", () => {
     const state = createClaudeMapperState("thread-1");
-    startAgentTool(state, "toolu_fg");
+    const owner = { threadId: "thread-1", itemId: "toolu_fg" };
+    const running = expectAgentToolStart(state, owner.itemId);
+    const progress = { description: "Investigate" };
     const started = mapClaudeSdkMessage(
       taskStarted("toolu_fg", "general-purpose", {
         task_id: "fg-1",
@@ -4344,11 +4497,7 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
     );
     // Still correlates progress …
     expect(started).toMatchObject([
-      {
-        type: "item.updated",
-        itemId: "toolu_fg",
-        payload: { status: "running" },
-      },
+      { type: "item.updated", ...owner, payload: { ...running, progress } },
     ]);
     expect(state.activeSubAgentToolToTask?.has("toolu_fg")).toBe(true);
     expect(state.toolItemsById.get("toolu_fg")?.subAgentForeground).toBe(true);
@@ -4358,10 +4507,15 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
     expect(resultEvents).toMatchObject([
       {
         type: "item.updated",
-        itemId: "toolu_fg",
-        payload: { status: "success" },
+        ...owner,
+        payload: {
+          ...running,
+          progress,
+          status: "success",
+          result: "Async agent launched successfully. It is running in the background.",
+        },
       },
-      { type: "item.completed", itemId: "toolu_fg" },
+      { type: "item.completed", ...owner },
     ]);
     expect(state.toolItemsById.has("toolu_fg")).toBe(false);
     expect(state.activeSubAgentTaskToTool?.has("fg-1") ?? false).toBe(false);
@@ -4646,14 +4800,20 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
 
   it("closes a foreground Agent row whose structured launch result completed", () => {
     const state = createClaudeMapperState("thread-1");
-    startAgentTool(state, "toolu_fg");
-    mapClaudeSdkMessage(
+    const owner = { threadId: "thread-1", itemId: "toolu_fg" };
+    const running = expectAgentToolStart(state, owner.itemId);
+    const progress = { description: "Investigate" };
+    const started = mapClaudeSdkMessage(
       taskStarted("toolu_fg", "general-purpose", {
         task_id: "fg-1",
         is_backgrounded: false,
       }),
       state,
     );
+
+    expect(started).toMatchObject([
+      { type: "item.updated", ...owner, payload: { ...running, progress } },
+    ]);
 
     const completedResult = {
       ...(launchToolResult("toolu_fg") as unknown as Record<string, unknown>),
@@ -4669,10 +4829,15 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
     expect(events).toMatchObject([
       {
         type: "item.updated",
-        itemId: "toolu_fg",
-        payload: { status: "success" },
+        ...owner,
+        payload: {
+          ...running,
+          progress,
+          status: "success",
+          result: "Async agent launched successfully. It is running in the background.",
+        },
       },
-      { type: "item.completed", itemId: "toolu_fg" },
+      { type: "item.completed", ...owner },
     ]);
     expect(state.toolItemsById.has("toolu_fg")).toBe(false);
   });
@@ -4737,12 +4902,12 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
       {
         type: "item.updated",
         itemId: "toolu_send",
-        payload: { result: "Late result" },
+        payload: { status: "success", result: "Late result" },
       },
       {
         type: "item.completed",
         itemId: "toolu_send",
-        payload: { result: "Late result" },
+        payload: { status: "success", result: "Late result" },
       },
     ]);
     expect(late.some((event) => "itemId" in event && event.itemId === "toolu_launch")).toBe(false);
@@ -5085,84 +5250,35 @@ describe("sdkCanonicalMapping — background sub-agents", () => {
 });
 
 describe("sdkCanonicalMapping — context usage", () => {
-  it("maps SDK current context usage into provider context usage", () => {
-    const event = mapClaudeContextUsageResponse("thread-1", {
-      categories: [
-        { name: "System prompt", tokens: 20_000, color: "#999999", kind: "used" },
-        { name: "Messages", tokens: 45_000, color: "#3366ff", kind: "used" },
-        { name: "Deferred tools", tokens: 0, color: "#666666", isDeferred: true, kind: "deferred" },
-        { name: "Free space", tokens: 915_000, color: "#222222", kind: "free" },
-        { name: "Autocompact buffer", tokens: 20_000, color: "#444444", kind: "buffer" },
-      ],
-      totalTokens: 65_000,
-      maxTokens: 1_000_000,
-      rawMaxTokens: 1_000_000,
-      percentage: 6.5,
-      gridRows: [],
-      model: "claude-opus-4-7[1m]",
-      memoryFiles: [],
-      mcpTools: [],
-      isAutoCompactEnabled: true,
-      agents: [],
-      apiUsage: null,
-    } satisfies SDKControlGetContextUsageResponse);
+  const billedResult = {
+    type: "result",
+    subtype: "success",
+    session_id: "claude-session",
+    usage: {
+      input_tokens: 60_000,
+      output_tokens: 8_000,
+      cache_read_input_tokens: 1_000,
+      cache_creation_input_tokens: 500,
+      total_tokens: 69_500,
+    },
+  } as unknown as SDKMessage;
 
-    expect(event).toEqual({
-      type: "context.updated",
-      threadId: "thread-1",
-      usage: {
-        usedTokens: 65_000,
-        maxTokens: 1_000_000,
-        breakdown: [
-          { id: "system-prompt-0", label: "System prompt", tokens: 20_000 },
-          { id: "messages-1", label: "Messages", tokens: 45_000 },
-        ],
-      },
-    });
-  });
-
-  it("does not emit placeholder zero-token context usage from a sparse SDK response", () => {
-    const event = mapClaudeContextUsageResponse("thread-1", {
-      categories: [],
-      totalTokens: 0,
-      maxTokens: 1_000_000,
-      rawMaxTokens: 1_000_000,
-      percentage: 0,
-      gridRows: [],
-      model: "claude-opus-4-7[1m]",
-      memoryFiles: [],
-      mcpTools: [],
-      isAutoCompactEnabled: true,
-      agents: [],
-      apiUsage: null,
-    } satisfies SDKControlGetContextUsageResponse);
-
-    expect(event).toEqual({
-      type: "context.updated",
-      threadId: "thread-1",
-      usage: { maxTokens: 1_000_000 },
-    });
-  });
-
-  it("does not treat result billing usage as context-window usage", () => {
+  it("ignores a successful billed result without an active turn", () => {
     const state = createClaudeMapperState("thread-1");
-    const events = mapClaudeSdkMessage(
-      {
-        type: "result",
-        subtype: "success",
-        session_id: "claude-session",
-        usage: {
-          input_tokens: 60_000,
-          output_tokens: 8_000,
-          cache_read_input_tokens: 1_000,
-          cache_creation_input_tokens: 500,
-          total_tokens: 69_500,
-        },
-      } as unknown as SDKMessage,
-      state,
-    );
+    const events = mapClaudeSdkMessage(billedResult, state);
 
-    expect(events.some((event) => event.type === "context.updated")).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  it("excludes result billing from active context-window usage", () => {
+    const state = createClaudeMapperState("thread-1");
+    startClaudeTurn(state, "turn-1", "hi", undefined);
+
+    const events = mapClaudeSdkMessage(billedResult, state);
+
+    expect(events).toEqual([
+      { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
+    ]);
   });
 });
 
@@ -5171,17 +5287,28 @@ describe("sdkCanonicalMapping — compaction", () => {
     const state = createClaudeMapperState("thread-1");
     const events = startClaudeTurn(state, "turn-compact", "/compact", undefined, "user-compact");
 
-    expect(events).toContainEqual({
-      type: "item.started",
-      threadId: "thread-1",
-      itemId: "compact-turn-compact",
-      itemType: "tool_call",
-      payload: {
-        name: "ContextCompaction",
-        status: "running",
-        args: { trigger: "manual" },
+    expect(events).toEqual([
+      { type: "turn.started", threadId: "thread-1", turnId: "turn-compact" },
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "user-compact",
+        itemType: "user_message",
+        payload: { content: [{ kind: "text", text: "/compact" }] },
       },
-    });
+      { type: "item.completed", threadId: "thread-1", itemId: "user-compact" },
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: "compact-turn-compact",
+        itemType: "tool_call",
+        payload: {
+          name: "ContextCompaction",
+          status: "running",
+          args: { trigger: "manual" },
+        },
+      },
+    ]);
   });
 
   it("completes the running manual ContextCompaction tool_call when boundary arrives", () => {
@@ -5231,9 +5358,13 @@ describe("sdkCanonicalMapping — compaction", () => {
       } as unknown as SDKMessage,
       state,
     );
-    expect(events).toMatchObject([
+    expect(events).toEqual([
       {
         type: "item.started",
+        threadId: "thread-1",
+        itemId: expect.stringMatching(
+          /^compact-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        ),
         itemType: "tool_call",
         payload: {
           name: "ContextCompaction",
@@ -5243,6 +5374,10 @@ describe("sdkCanonicalMapping — compaction", () => {
       },
       {
         type: "item.completed",
+        threadId: "thread-1",
+        itemId: expect.stringMatching(
+          /^compact-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
+        ),
         payload: {
           name: "ContextCompaction",
           status: "success",
@@ -5251,6 +5386,7 @@ describe("sdkCanonicalMapping — compaction", () => {
       },
       {
         type: "context.updated",
+        threadId: "thread-1",
         usage: {
           usedTokens: 12000,
           breakdown: [{ id: "current-context", label: "Current context", tokens: 12000 }],
@@ -5292,17 +5428,19 @@ describe("sdkCanonicalMapping — turn completion", () => {
       state,
     );
 
-    expect(events).toContainEqual({
-      type: "error",
-      threadId: "thread-1",
-      message: "Failed to authenticate. API Error: 401 Invalid authentication credentials",
-    });
-    expect(events).toContainEqual({
-      type: "turn.completed",
-      threadId: "thread-1",
-      turnId: "turn-auth",
-      state: "failed",
-    });
+    expect(events).toEqual([
+      {
+        type: "error",
+        threadId: "thread-1",
+        message: "Failed to authenticate. API Error: 401 Invalid authentication credentials",
+      },
+      {
+        type: "turn.completed",
+        threadId: "thread-1",
+        turnId: "turn-auth",
+        state: "failed",
+      },
+    ]);
   });
 
   it("maps an interrupted turn (error_during_execution + is_error) to interrupted, not failed", () => {
@@ -5321,366 +5459,18 @@ describe("sdkCanonicalMapping — turn completion", () => {
     );
 
     // Pressing stop (or steering) must not surface a spurious error event.
-    expect(events.some((event) => event.type === "error")).toBe(false);
-    expect(events).toContainEqual({
-      type: "turn.completed",
-      threadId: "thread-1",
-      turnId: "turn-stop",
-      state: "interrupted",
-    });
+    expect(events).toEqual([
+      {
+        type: "turn.completed",
+        threadId: "thread-1",
+        turnId: "turn-stop",
+        state: "interrupted",
+      },
+    ]);
   });
 });
 
 describe("sdkCanonicalMapping — requests", () => {
-  it("maps Bash permissions to command execution approvals", () => {
-    expect(
-      mapClaudePermissionRequest({
-        threadId: "thread-1",
-        requestId: "perm-1",
-        toolName: "Bash",
-        toolInput: { command: "pnpm test" },
-      }),
-    ).toMatchObject({
-      type: "request.opened",
-      requestId: "perm-1",
-      requestType: "command_execution_approval",
-      payload: { summary: "Bash: pnpm test" },
-    });
-  });
-
-  it.each([
-    ["Read", { file_path: "src/App.tsx" }, "file_read_approval", "Read: src/App.tsx"],
-    [
-      "NotebookRead",
-      { notebook_path: "analysis.ipynb" },
-      "file_read_approval",
-      'NotebookRead: {"notebook_path":"analysis.ipynb"}',
-    ],
-    ["LS", { path: "src" }, "file_read_approval", "LS: src"],
-    ["Grep", { pattern: "needle" }, "file_read_approval", 'Grep: {"pattern":"needle"}'],
-    ["Glob", { pattern: "*.ts" }, "file_read_approval", 'Glob: {"pattern":"*.ts"}'],
-    [
-      "ListMcpResources",
-      { server: "github" },
-      "file_read_approval",
-      'ListMcpResources: {"server":"github"}',
-    ],
-    [
-      "ReadMcpResource",
-      { uri: "repo://x" },
-      "file_read_approval",
-      'ReadMcpResource: {"uri":"repo://x"}',
-    ],
-    ["Bash", { command: "pnpm test" }, "command_execution_approval", "Bash: pnpm test"],
-    [
-      "KillShell",
-      { shell_id: "shell-1" },
-      "command_execution_approval",
-      'KillShell: {"shell_id":"shell-1"}',
-    ],
-    [
-      "Write",
-      { file_path: "src/new.ts", content: "" },
-      "file_change_approval",
-      "Write: src/new.ts",
-    ],
-    ["Patch", { file_path: "src/App.tsx" }, "file_change_approval", "Patch: src/App.tsx"],
-    ["ToolSearch", { query: "deploy" }, "file_read_approval", 'ToolSearch: {"query":"deploy"}'],
-    [
-      "mcp__github__search",
-      { query: "deploy" },
-      "file_read_approval",
-      'mcp__github__search: {"query":"deploy"}',
-    ],
-    ["ViewImage", { path: "screen.png" }, "file_read_approval", "ViewImage: screen.png"],
-    [
-      "mcp__permission-fixture__guide",
-      {},
-      "tool_call_approval",
-      "mcp__permission-fixture__guide: {}",
-    ],
-    [
-      "WebFetch",
-      { url: "https://example.com" },
-      "tool_call_approval",
-      'WebFetch: {"url":"https://example.com"}',
-    ],
-    ["CustomTool", {}, "tool_call_approval", "CustomTool: {}"],
-  ] as const)("maps Claude %s permissions to %s", (toolName, toolInput, requestType, summary) => {
-    expect(
-      mapClaudePermissionRequest({
-        threadId: "thread-1",
-        requestId: `perm-${toolName}`,
-        toolName,
-        toolInput,
-      }),
-    ).toMatchObject({
-      type: "request.opened",
-      requestId: `perm-${toolName}`,
-      requestType,
-      payload: { summary },
-    });
-  });
-
-  it("maps ExitPlanMode to plan-specific approval options", () => {
-    const event = mapClaudePermissionRequest({
-      threadId: "thread-1",
-      requestId: "perm-plan",
-      toolName: "ExitPlanMode",
-      toolInput: {
-        plan: "# Plan",
-        planFilePath: "C:\\Users\\sdsle\\.claude\\plans\\plan.md",
-      },
-      title: 'ExitPlanMode: {"plan":"# Plan"}',
-    });
-
-    expect(event).toMatchObject({
-      type: "request.opened",
-      requestId: "perm-plan",
-      requestType: "tool_call_approval",
-      payload: {
-        summary: "Proposed plan",
-        details: {
-          toolName: "ExitPlanMode",
-          input: {
-            plan: "# Plan",
-            planFilePath: "C:\\Users\\sdsle\\.claude\\plans\\plan.md",
-          },
-        },
-        options: [
-          { optionId: "deny", label: "No, keep planning" },
-          { optionId: "default", label: "Yes, and manually approve edits" },
-          { optionId: "auto", label: "Yes, and switch to Auto" },
-        ],
-      },
-    });
-  });
-
-  it("forwards displayName, blockedPath, decisionReason, and toolUseID into details", () => {
-    const event = mapClaudePermissionRequest({
-      threadId: "thread-1",
-      requestId: "perm-2",
-      toolName: "Read",
-      toolInput: { file_path: "/tmp/x.txt" },
-      displayName: "Read",
-      description: "/tmp/x.txt",
-      blockedPath: "/tmp",
-      decisionReason: "Path is outside allowed working directories",
-      toolUseID: "toolu_01",
-    });
-    expect(event).toMatchObject({
-      type: "request.opened",
-      payload: {
-        details: {
-          toolName: "Read",
-          displayName: "Read",
-          description: "/tmp/x.txt",
-          blockedPath: "/tmp",
-          decisionReason: "Path is outside allowed working directories",
-          toolUseID: "toolu_01",
-          input: { file_path: "/tmp/x.txt" },
-        },
-      },
-    });
-  });
-
-  it("translates suggestions into one option per suggestion plus accept/decline", () => {
-    const event = mapClaudePermissionRequest({
-      threadId: "thread-1",
-      requestId: "perm-3",
-      toolName: "Bash",
-      toolInput: { command: "ls /tmp" },
-      suggestions: [
-        {
-          type: "addRules",
-          rules: [{ toolName: "Bash", ruleContent: "ls /tmp" }],
-          behavior: "allow",
-          destination: "localSettings",
-        },
-        {
-          type: "addDirectories",
-          directories: ["/tmp"],
-          destination: "session",
-        },
-      ],
-    });
-    expect(event).toMatchObject({
-      type: "request.opened",
-      payload: {
-        options: [
-          { optionId: "accept", label: "Allow once" },
-          {
-            optionId: "accept-suggestion-0",
-            label: "Always allow Bash (local)",
-            description: "ls /tmp",
-          },
-          { optionId: "accept-suggestion-1", label: "Allow directories /tmp" },
-          { optionId: "decline", label: "Deny" },
-        ],
-      },
-    });
-  });
-
-  it.each([
-    ["/proj/notes", "/proj", "notes/", "/proj/notes"],
-    ["/proj", "/proj", "./", "/proj"],
-    ["/proj/..cache", "/proj", "..cache/", "/proj/..cache"],
-    ["/proj2/notes", "/proj", "/proj2/notes", undefined],
-    ["/Users/me/other/deep/cache", "/proj", "/Users/me/other/deep/cache", undefined],
-    ["/tmp", undefined, "/tmp", undefined],
-    ["C:\\proj\\src", "C:\\proj", "src\\", "C:\\proj\\src"],
-    ["D:\\proj\\src", "C:\\proj", "D:\\proj\\src", undefined],
-  ])("labels directory %s relative to cwd %s as %s", (directory, cwd, label, description) => {
-    for (const type of ["addDirectories", "removeDirectories"] as const) {
-      const event = mapClaudePermissionRequest({
-        threadId: "thread-1",
-        requestId: "perm-dirs",
-        toolName: "Bash",
-        toolInput: { command: "ls" },
-        suggestions: [{ type, directories: [directory], destination: "session" }],
-        ...(cwd ? { cwd } : {}),
-      });
-      if (event.type !== "request.opened") throw new Error("Missing approval");
-      expect(event.payload.options?.[1]).toEqual({
-        optionId: "accept-suggestion-0",
-        label: `${type === "addDirectories" ? "Allow" : "Block"} directories ${label}`,
-        ...(description ? { description } : {}),
-      });
-    }
-  });
-
-  it("keeps every directory inspectable when the label lists only three", () => {
-    const event = mapClaudePermissionRequest({
-      threadId: "thread-1",
-      requestId: "perm-dirs",
-      toolName: "Bash",
-      toolInput: { command: "ls" },
-      suggestions: [
-        { type: "addDirectories", directories: ["/a", "/b", "/c", "/d"], destination: "session" },
-      ],
-    });
-    if (event.type !== "request.opened") throw new Error("Missing approval");
-    expect(event.payload.options?.[1]).toMatchObject({
-      label: "Allow directories /a, /b, /c (+1 more)",
-      description: "/a\n/b\n/c\n/d",
-    });
-  });
-
-  it("offers only one-time approval when the SDK provides no persistent permission update", () => {
-    const event = mapClaudePermissionRequest({
-      threadId: "thread-1",
-      requestId: "perm-4",
-      toolName: "Bash",
-      toolInput: { command: "echo hi" },
-    });
-    expect(event).toMatchObject({
-      payload: {
-        options: [
-          { optionId: "accept", label: "Allow once" },
-          { optionId: "decline", label: "Deny" },
-        ],
-      },
-    });
-  });
-
-  it("parses AskUserQuestion input and exposes single-question options with a structured form", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "Choose one",
-          header: "Choice",
-          multiSelect: true,
-          options: [{ label: "A", description: "Alpha" }],
-        },
-      ],
-    });
-
-    expect(
-      mapClaudeQuestionRequest({ threadId: "thread-1", requestId: "q-1", questions }),
-    ).toMatchObject({
-      type: "request.opened",
-      requestType: "tool_user_input",
-      payload: {
-        summary: "Choose one",
-        details: {
-          userInputForm: { questions },
-        },
-        multiSelect: true,
-        options: [{ optionId: "A", label: "A", description: "Alpha" }],
-      },
-    });
-  });
-
-  it("preserves AskUserQuestion option ids when Claude provides them", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "Which scope?",
-          header: "Scope",
-          options: [
-            {
-              optionId: "scope-a",
-              label: "Scope A",
-              description: "Minimal split.",
-            },
-          ],
-        },
-      ],
-    });
-
-    expect(questions[0]?.options).toEqual([
-      { optionId: "scope-a", label: "Scope A", description: "Minimal split." },
-    ]);
-  });
-
-  it("maps multi-question AskUserQuestion input to a structured form instead of fallback approvals", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "Which split scope should I execute?",
-          header: "Scope",
-          options: [
-            {
-              optionId: "Scope A: minimal",
-              label: "Scope A: minimal",
-              description: "Add the runtime package only.",
-            },
-          ],
-        },
-        {
-          question: "Should I run validation after each phase?",
-          header: "Validation cadence",
-          options: [
-            {
-              optionId: "After each phase",
-              label: "After each phase",
-            },
-          ],
-        },
-      ],
-    });
-    const event = mapClaudeQuestionRequest({
-      threadId: "thread-1",
-      requestId: "q-2",
-      questions,
-    });
-
-    expect(event).toMatchObject({
-      type: "request.opened",
-      requestType: "tool_user_input",
-      payload: {
-        summary: "Which split scope should I execute?",
-        details: {
-          userInputForm: {
-            questions,
-          },
-        },
-      },
-    });
-    if (event.type !== "request.opened") throw new Error("unexpected event");
-    expect(event.payload.options).toBeUndefined();
-  });
-
   it("does not surface AskUserQuestion tool_use blocks as chat tool items", () => {
     const state = createClaudeMapperState("thread-1");
     const events = mapClaudeSdkMessage(
@@ -5714,161 +5504,15 @@ describe("sdkCanonicalMapping — requests", () => {
       } as unknown as SDKMessage,
       state,
     );
-    const startedItemIds = events
-      .filter((e) => e.type === "item.started")
-      .map((e) => (e as { itemId: string }).itemId);
-    expect(startedItemIds).toEqual(["toolu_other_1"]);
-  });
-
-  it("builds a question_answer item from a single-answer AskUserQuestion response", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "How wide should the scope be?",
-          header: "Scope",
-          options: [
-            { label: "Replace nvm walk", description: "Tool-agnostic capture." },
-            { label: "Keep fallback", description: "Static fallback." },
-          ],
-        },
-      ],
-    });
-    const events = buildClaudeQuestionAnswerEvents({
-      threadId: "thread-1",
-      itemId: "question-answer-1",
-      questions,
-      answers: { "How wide should the scope be?": "Replace nvm walk" },
-    });
     expect(events).toEqual([
       {
         type: "item.started",
         threadId: "thread-1",
-        itemId: "question-answer-1",
-        itemType: "question_answer",
-        payload: {
-          questions: [
-            {
-              header: "Scope",
-              question: "How wide should the scope be?",
-              selected: [{ label: "Replace nvm walk", description: "Tool-agnostic capture." }],
-            },
-          ],
-        },
+        itemId: "toolu_other_1",
+        itemType: "command_execution",
+        payload: { command: "ls" },
       },
-      { type: "item.completed", threadId: "thread-1", itemId: "question-answer-1" },
     ]);
-  });
-
-  it("captures every selection from a multi-select answer", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "Pick categories",
-          header: "Cats",
-          multiSelect: true,
-          options: [{ label: "A" }, { label: "B" }, { label: "C" }],
-        },
-      ],
-    });
-    const events = buildClaudeQuestionAnswerEvents({
-      threadId: "thread-1",
-      itemId: "question-answer-2",
-      questions,
-      answers: { "Pick categories": ["A", "C"] },
-    });
-    expect(events[0]).toMatchObject({
-      itemType: "question_answer",
-      payload: {
-        questions: [
-          {
-            header: "Cats",
-            question: "Pick categories",
-            selected: [{ label: "A" }, { label: "C" }],
-          },
-        ],
-      },
-    });
-  });
-
-  it("resolves option ids to their labels when answers carry structured form arrays", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "Which scope?",
-          header: "Scope",
-          options: [{ optionId: "scope-a", label: "Scope A" }],
-        },
-      ],
-    });
-    const events = buildClaudeQuestionAnswerEvents({
-      threadId: "thread-1",
-      itemId: "question-answer-4",
-      questions,
-      answers: { "Which scope?": { answers: ["scope-a"] } },
-    });
-
-    expect(events[0]).toMatchObject({
-      itemType: "question_answer",
-      payload: {
-        questions: [
-          {
-            header: "Scope",
-            question: "Which scope?",
-            selected: [{ label: "Scope A" }],
-          },
-        ],
-      },
-    });
-  });
-
-  it("treats unmatched answer strings as a freeform custom answer", () => {
-    const questions = parseClaudeQuestions({
-      questions: [
-        {
-          question: "Which scope?",
-          header: "Scope",
-          options: [{ optionId: "scope-a", label: "Scope A" }],
-        },
-      ],
-    });
-    const events = buildClaudeQuestionAnswerEvents({
-      threadId: "thread-1",
-      itemId: "question-answer-5",
-      questions,
-      answers: { "Which scope?": "Just rip out the old auth middleware" },
-    });
-
-    expect(events[0]).toMatchObject({
-      itemType: "question_answer",
-      payload: {
-        questions: [
-          {
-            header: "Scope",
-            question: "Which scope?",
-            selected: [],
-            customAnswer: "Just rip out the old auth middleware",
-          },
-        ],
-      },
-    });
-  });
-
-  it("returns no events when the answers map has no entries", () => {
-    const events = buildClaudeQuestionAnswerEvents({
-      threadId: "thread-1",
-      itemId: "question-answer-3",
-      questions: parseClaudeQuestions({
-        questions: [
-          {
-            question: "Q?",
-            header: "Q",
-            options: [{ label: "A" }],
-          },
-        ],
-      }),
-      answers: {},
-    });
-    expect(events).toEqual([]);
   });
 });
 
@@ -6157,9 +5801,26 @@ describe("sdkCanonicalMapping — usage.spent", () => {
     }) as SDKAssistantMessage;
     (message.message.usage as unknown as Record<string, unknown>)[field] = value;
     const spent = spentOf(state, message);
-    expect(spent?.usage.counter).toBeGreaterThan(0);
-    expect(spent?.usage.model).toBe("claude-sonnet-4-6");
-    expect(spent?.usage.tokens).toBeUndefined();
+    const counterByField: Record<string, number> = {
+      input_tokens: 60,
+      output_tokens: 150,
+      cache_read_input_tokens: 110,
+      cache_creation_input_tokens: 160,
+    };
+    expect(spent).toEqual({
+      type: "usage.spent",
+      threadId: "thread-1",
+      usage: {
+        counterKind: "per-call",
+        counter: counterByField[field],
+        scopeId: "claude-session",
+        epoch: 0,
+        fresh: true,
+        sampleId: "incomplete",
+        occurredAt: expect.any(Number),
+        model: "claude-sonnet-4-6",
+      },
+    });
   });
 
   it.each([
@@ -6182,8 +5843,21 @@ describe("sdkCanonicalMapping — usage.spent", () => {
     }) as SDKAssistantMessage;
     (message.message.usage as unknown as Record<string, unknown>).cache_creation = cacheCreation;
     const spent = spentOf(state, message);
-    expect(spent?.usage.counter).toBe(180);
-    expect(spent?.usage.tokens).toEqual({ input: 100, output: 10, cacheRead: 50, cacheWrite: 20 });
+    expect(spent).toEqual({
+      type: "usage.spent",
+      threadId: "thread-1",
+      usage: {
+        counterKind: "per-call",
+        counter: 180,
+        tokens: { input: 100, output: 10, cacheRead: 50, cacheWrite: 20 },
+        scopeId: "claude-session",
+        epoch: 0,
+        fresh: true,
+        sampleId: "ttl",
+        occurredAt: expect.any(Number),
+        model: "claude-sonnet-4-6",
+      },
+    });
   });
 
   it("emits usage.spent for sidechain (parent-attributed) assistant messages", () => {

@@ -20,7 +20,7 @@ const electronMock = vi.hoisted(() => ({
 
 vi.mock("electron", () => electronMock);
 
-import { captureMainException, initializeMainSentry, isSentryConfigured } from "./sentry";
+import { initializeMainSentry, isSentryConfigured } from "./sentry";
 
 const sentryMock = vi.hoisted(() => ({
   init: vi.fn<
@@ -127,9 +127,13 @@ describe("main Sentry configuration", () => {
 });
 
 describe("captureMainException", () => {
-  it("does not load the Sentry SDK when main Sentry was never initialized", () => {
+  it("does not load the Sentry SDK when main Sentry was never initialized", async () => {
     // Loading @sentry/electron/main is ~100ms of synchronous main-thread work;
-    // a disabled reporter must not pay it on the first captured error.
+    // a disabled reporter must not pay it on the first captured error. A fresh
+    // module guarantees the "never initialized" state regardless of test order,
+    // since another test may have initialized the statically imported instance.
+    vi.resetModules();
+    const freshSentry = await import("./sentry");
     const moduleLoader = Module as unknown as {
       _load: (request: string, ...rest: unknown[]) => unknown;
     };
@@ -137,7 +141,7 @@ describe("captureMainException", () => {
     try {
       process.env.SENTRY_DSN = " ";
       expect(
-        initializeMainSentry({
+        freshSentry.initializeMainSentry({
           appVersion: "test",
           isDev: false,
           channel: "nightly",
@@ -145,7 +149,9 @@ describe("captureMainException", () => {
         }),
       ).toBe(false);
 
-      captureMainException(new Error("updater failed"), { "poracode.feature_area": "update" });
+      freshSentry.captureMainException(new Error("updater failed"), {
+        "poracode.feature_area": "update",
+      });
 
       const requests = loadSpy.mock.calls.map(([request]) => request);
       expect(requests.some((request) => request.startsWith("@sentry/"))).toBe(false);

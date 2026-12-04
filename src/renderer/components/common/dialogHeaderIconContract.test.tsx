@@ -175,26 +175,74 @@ describe("dialog Header producer admission", () => {
   });
 
   it.each([
-    ["missing flag", "<M.Header><M.Icon /></M.Header>"],
-    ["nested-only flag", '<M.Header data-direct-modal-icon=""><div><M.Icon /></div></M.Header>'],
-    ["foreign flag", '<M.Header data-direct-alert-icon=""><M.Icon /></M.Header>'],
-    ["false presence", '<M.Header data-direct-modal-icon="false"><M.Icon /></M.Header>'],
-    ["conditional Icon", '<M.Header data-direct-modal-icon="">{show && <M.Icon />}</M.Header>'],
-    ["unknown direct producer", "<M.Header><CustomIcon /></M.Header>"],
-    ["raw class witness", '<M.Header><div className="modal__icon" /></M.Header>'],
-    ["dynamic class witness", "<M.Header><div className={iconClass} /></M.Header>"],
-    ["Header spread", '<M.Header {...props} data-direct-modal-icon=""><M.Icon /></M.Header>'],
+    [
+      "missing flag",
+      "<M.Header><M.Icon /></M.Header>",
+      ["1: marker must match an unconditional direct family Icon"],
+    ],
+    [
+      "nested-only flag",
+      '<M.Header data-direct-modal-icon=""><div><M.Icon /></div></M.Header>',
+      ["1: marker must match an unconditional direct family Icon"],
+    ],
+    [
+      "foreign flag",
+      '<M.Header data-direct-alert-icon=""><M.Icon /></M.Header>',
+      ["1: marker must match an unconditional direct family Icon"],
+    ],
+    [
+      "false presence",
+      '<M.Header data-direct-modal-icon="false"><M.Icon /></M.Header>',
+      ["1: marker must match an unconditional direct family Icon"],
+    ],
+    [
+      "conditional Icon",
+      '<M.Header data-direct-modal-icon="">{show && <M.Icon />}</M.Header>',
+      [
+        "1: audit conditional/expression Header child",
+        "1: marker must match an unconditional direct family Icon",
+      ],
+    ],
+    [
+      "unknown direct producer",
+      "<M.Header><CustomIcon /></M.Header>",
+      ["1: audit custom Header child direct DOM"],
+    ],
+    [
+      "raw class witness",
+      '<M.Header><div className="modal__icon" /></M.Header>',
+      ["1: audit raw dialog BEM classes"],
+    ],
+    [
+      "dynamic class witness",
+      "<M.Header><div className={iconClass} /></M.Header>",
+      ["1: audit dynamic direct child classes"],
+    ],
+    [
+      "Header spread",
+      '<M.Header {...props} data-direct-modal-icon=""><M.Icon /></M.Header>',
+      ["1: audit Header spread/render/children override"],
+    ],
     [
       "Icon render override",
       '<M.Header data-direct-modal-icon=""><M.Icon render={<div />} /></M.Header>',
+      ["1: audit direct child spread/render override"],
     ],
-    ["marker on another element", '<div data-direct-modal-icon=""><M.Icon /></div>'],
-    ["component alias", "<M.Header><Icon /></M.Header>; const Icon = M.Icon"],
-  ])("requires review for %s", (_case, jsx) => {
+    [
+      "marker on another element",
+      '<div data-direct-modal-icon=""><M.Icon /></div>',
+      ["1: marker belongs on its family Header"],
+    ],
+    [
+      "component alias",
+      "<M.Header><Icon /></M.Header>; const Icon = M.Icon",
+      ["1: audit custom Header child direct DOM", "1: audit non-JSX dialog component access"],
+    ],
+  ])("requires review for %s", (_case, jsx, expected) => {
     const audit = auditDialogHeaders(
       `import { Modal as M } from "@heroui/react"; const element = ${jsx};`,
     );
-    expect(audit.issues.length).toBeGreaterThan(0);
+    expect(audit.issues).toEqual(expected);
   });
 
   it("requires review for namespace component access", () => {

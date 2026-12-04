@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   decodeDesktopFrame,
@@ -100,15 +102,35 @@ describe("decodeDesktopFrame (private managed loopback vocabulary)", () => {
 });
 
 describe("json helpers", () => {
-  it("parses and stringifies values", () => {
-    expect(parseJsonValue('{"a":1}')).toEqual({ ok: true, value: { a: 1 } });
-    expect(parseJsonValue("{")).toEqual({ ok: false, error: "invalid" });
-    expect(stringifyJsonValue({ a: 1 })).toEqual({ ok: true, json: '{"a":1}' });
-    expect(stringifyJsonValue(undefined)).toEqual({ ok: false, error: "invalid" });
+  describe("parseJsonValue", () => {
+    it('accepts {"a":1}', () => {
+      expect(parseJsonValue('{"a":1}')).toEqual({ ok: true, value: { a: 1 } });
+    });
+
+    it('rejects "{"', () => {
+      expect(parseJsonValue("{")).toEqual({ ok: false, error: "invalid" });
+    });
   });
 
-  it("measures a conservative UTF-16 upper bound", () => {
-    expect(measuredRawBytes(0)).toBe(0);
-    expect(measuredRawBytes(3)).toBe(6);
+  describe("stringifyJsonValue", () => {
+    it("stringifies { a: 1 }", () => {
+      expect(stringifyJsonValue({ a: 1 })).toEqual({ ok: true, json: '{"a":1}' });
+    });
+
+    it("rejects undefined", () => {
+      expect(stringifyJsonValue(undefined)).toEqual({ ok: false, error: "invalid" });
+    });
+  });
+
+  describe("measuredRawBytes", () => {
+    describe("measures a conservative UTF-16 upper bound", () => {
+      it("0", () => {
+        expect(measuredRawBytes(0)).toBe(0);
+      });
+
+      it("3", () => {
+        expect(measuredRawBytes(3)).toBe(6);
+      });
+    });
   });
 });

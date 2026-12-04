@@ -13,7 +13,11 @@ import type {
 import type { AgentAdapter, StructuredSessionHandle } from "@/supervisor/agents/base";
 import type { HostResourceAdmission } from "@/supervisor/runtime/hostResourceAdmission";
 import { ForwardedRuntimeItemTracker } from "./ForwardedRuntimeItemTracker";
-import { SubagentAttemptRunner, type AttemptExecutionState } from "./SubagentAttemptRunner";
+import {
+  SubagentAttemptRunner,
+  type AttemptExecutionState,
+  type SubagentAttemptEnvironment,
+} from "./SubagentAttemptRunner";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { SubagentCapabilityChangeError, SubagentSpawnError } from "./errors";
 import { prepareSubagentRun, type PreparedSubagentRun } from "./spawnPlan";
@@ -69,6 +73,7 @@ export interface SubagentRunManagerDeps {
    * startup and interrupt. Production uses the shared lifecycle constant.
    */
   structuredDisposalTimeoutMs?: number;
+  environment?: SubagentAttemptEnvironment;
 }
 
 interface RunRecord extends AttemptExecutionState, ContinuableRun {
@@ -212,6 +217,7 @@ export class SubagentRunManager {
         this.pruneSettledRuns(parentThreadId);
         this.lifecycle.emit(parentThreadId, "changed");
       },
+      deps.environment,
     );
   }
 

@@ -179,14 +179,24 @@ it("prints an intentional browser URL and SSH guidance without opening a browser
   expect(cliCommandHelp("plugins", "accounts")).toContain("--label");
 });
 
-it.each(
-  [
-    ["mcp", "auth", "login"],
-    ["mcp", "auth", "login", "tools", "--wsl", "Distro"],
-    ["mcp", "auth", "login", "tools", "--account", randomUUID()],
-    ["plugins", "accounts", "login", "notes", "--label", "Work"],
-    ["plugins", "accounts", "login", "notes", "--server", "tools"],
-    [
+it.each([
+  { description: "missing MCP name", args: ["mcp", "auth", "login"] },
+  { description: "MCP WSL flag", args: ["mcp", "auth", "login", "tools", "--wsl", "Distro"] },
+  {
+    description: "MCP account flag",
+    args: ["mcp", "auth", "login", "tools", "--account", randomUUID()],
+  },
+  {
+    description: "plugin label-only",
+    args: ["plugins", "accounts", "login", "notes", "--label", "Work"],
+  },
+  {
+    description: "plugin server-only",
+    args: ["plugins", "accounts", "login", "notes", "--server", "tools"],
+  },
+  {
+    description: "conflicting plugin account+label",
+    args: [
       "plugins",
       "accounts",
       "login",
@@ -198,8 +208,8 @@ it.each(
       "--account",
       "other",
     ],
-  ].map((args) => ({ args })),
-)("refuses incomplete or cross-domain login flags before contact ($args)", ({ args }) => {
+  },
+])("refuses incomplete or cross-domain login flags before contact ($description)", ({ args }) => {
   expect(() => parseIntegrationLoginCli(args)).toThrow(/Usage:|Unknown option/u);
 });
 

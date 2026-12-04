@@ -52,6 +52,10 @@ describe("computeEtag", () => {
   it("is quoted so it is a valid HTTP entity-tag", () => {
     expect(computeEtag("a")).toMatch(/^"[A-Za-z0-9_-]+-[A-Za-z0-9_-]+"$/);
   });
+
+  it("hashes the body with SHA-1, independent of the boot id", () => {
+    expect(computeEtag("a")).toMatch(/^"[0-9a-f]{8}-hvfkN_qlp_zhXR3cuerq6j"$/);
+  });
 });
 
 describe("etagMatches", () => {

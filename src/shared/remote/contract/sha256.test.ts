@@ -17,10 +17,15 @@ function nodeHex(input: string | Uint8Array): string {
 }
 
 describe("browser-safe sha256", () => {
-  it("matches the NIST fixed vectors", () => {
-    for (const [input, expected] of FIXED) {
+  describe("matches the NIST fixed vectors", () => {
+    it.each([
+      { name: "empty message", exampleIndex: 0 },
+      { name: "three-byte message", exampleIndex: 1 },
+      { name: "56-byte message", exampleIndex: 2 },
+    ])("$name", ({ exampleIndex }) => {
+      const [input, expected] = FIXED[exampleIndex]!;
       expect(sha256Hex(input)).toBe(expected);
-    }
+    });
   });
 
   it("matches node:crypto across length classes around the padding boundaries", () => {

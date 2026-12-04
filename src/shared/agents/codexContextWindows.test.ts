@@ -13,15 +13,27 @@ import {
 } from "./codexContextWindows";
 
 describe("parseContextWindowInput", () => {
-  it("parses k/m suffixes and raw token counts", () => {
+  it("parses 272k tokens", () => {
     expect(parseContextWindowInput("272k")).toEqual({ id: "272k", label: "272k", tokens: 272_000 });
+  });
+
+  it("parses an uppercase K suffix", () => {
     expect(parseContextWindowInput("400K")).toEqual({ id: "400k", label: "400k", tokens: 400_000 });
+  });
+
+  it("parses 1m tokens", () => {
     expect(parseContextWindowInput("1m")).toEqual({ id: "1m", label: "1M", tokens: 1_000_000 });
+  });
+
+  it("parses a fractional M suffix", () => {
     expect(parseContextWindowInput("1.05M")).toEqual({
       id: "1.05m",
       label: "1.05M",
       tokens: 1_050_000,
     });
+  });
+
+  it("parses a raw token count", () => {
     expect(parseContextWindowInput("512000")).toEqual({
       id: "512k",
       label: "512k",
@@ -29,11 +41,23 @@ describe("parseContextWindowInput", () => {
     });
   });
 
-  it("rejects empty, zero, and out-of-range values", () => {
+  it("rejects an empty input", () => {
     expect(parseContextWindowInput("")).toBeUndefined();
+  });
+
+  it("rejects 0k", () => {
     expect(parseContextWindowInput("0k")).toBeUndefined();
+  });
+
+  it("rejects 12 tokens below the minimum", () => {
     expect(parseContextWindowInput("12")).toBeUndefined();
+  });
+
+  it("rejects 20m above the maximum", () => {
     expect(parseContextWindowInput("20m")).toBeUndefined();
+  });
+
+  it("rejects the non-numeric text huge", () => {
     expect(parseContextWindowInput("huge")).toBeUndefined();
   });
 });
@@ -69,15 +93,21 @@ describe("stored Codex context windows", () => {
 });
 
 describe("Codex context-window launch overrides", () => {
-  it("defaults to 400k with compaction at 95%", () => {
+  it("returns the default launch override", () => {
     expect(codexContextWindowOverrides()).toEqual({
       model_context_window: 400_000,
       model_auto_compact_token_limit: 380_000,
     });
+  });
+
+  it("returns an explicit 1m launch override", () => {
     expect(codexContextWindowOverrides("1m")).toEqual({
       model_context_window: 1_000_000,
       model_auto_compact_token_limit: 950_000,
     });
+  });
+
+  it("returns a 272k automatic compact limit", () => {
     expect(autoCompactTokenLimit(272_000)).toBe(258_400);
   });
 });

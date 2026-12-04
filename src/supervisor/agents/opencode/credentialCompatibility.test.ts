@@ -143,6 +143,12 @@ describe("OpenCode credential compatibility", () => {
     expect(legacy.acquired.database).toBe("legacy-isolated");
     expect(legacy.acquired.dispose).toHaveBeenCalled();
     expect(native.acquired.dispose).toHaveBeenCalled();
+    const writesBefore = write.mock.calls.length;
+    await synchronizeOpenCodeCredentials(location, native.acquired, acquire);
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(writesBefore);
+    expect(native.entries.size).toBe(2);
+    expect(legacy.entries.size).toBe(2);
   });
 
   it("never resurrects a previously imported credential after native CLI removal", async () => {
@@ -221,6 +227,7 @@ describe("OpenCode credential compatibility", () => {
     clearOpenCodeCredentialCompatibility();
     await synchronizeOpenCodeCredentials(location, native.acquired, acquire);
     expect(native.entries.has("old-key")).toBe(true);
+    expect(native.entries.get("old-key")?.active).toBe(true);
     expect(journal.credentials["old-key"]).toBe("imported");
   });
 
@@ -240,6 +247,27 @@ describe("OpenCode credential compatibility", () => {
     expect(native.entries.size).toBe(0);
     expect(legacy.entries.size).toBe(1);
     expect(journal.credentials["old-key"]).toBe("pending-revoke");
+    clearOpenCodeCredentialCompatibility();
+    await synchronizeOpenCodeCredentials(location, legacy.acquired, acquire);
+    expect(native.entries.size).toBe(0);
+    expect(legacy.entries.size).toBe(0);
+    expect(journal.credentials["old-key"]).toBe("revoked");
+    expect(native.api.create).not.toHaveBeenCalled();
+  });
+
+  it("keeps both copies when the native delete fails and retries revocation without loss", async () => {
+    const native = server("native", [credential("old-key")]);
+    const legacy = server("legacy-isolated", [credential("old-key")]);
+    const acquire = async (database: string) =>
+      database === "native" ? native.acquired : legacy.acquired;
+    native.api.remove.mockRejectedValueOnce(new Error("fixture native removal failed"));
+    await expect(revokeOpenCodeCredential(location, "old-key", acquire)).rejects.toThrow(
+      "fixture native removal failed",
+    );
+    expect(journal.credentials["old-key"]).toBe("pending-revoke");
+    expect(native.entries.has("old-key")).toBe(true);
+    expect(legacy.entries.has("old-key")).toBe(true);
+    expect(legacy.api.remove).not.toHaveBeenCalled();
     clearOpenCodeCredentialCompatibility();
     await synchronizeOpenCodeCredentials(location, legacy.acquired, acquire);
     expect(native.entries.size).toBe(0);
@@ -282,6 +310,27 @@ describe("OpenCode credential compatibility", () => {
     expect(native.entries.get("oauth")?.active).toBe(true);
     expect(native.api.create).not.toHaveBeenCalled();
     expect(legacy.api.create).not.toHaveBeenCalled();
+  });
+
+  it("does not mirror a native key over a legacy OAuth grant that shares its ID", async () => {
+    const legacyOAuth: CredentialEntry = {
+      ...credential("shared"),
+      value: {
+        type: "oauth",
+        methodID: "fixture",
+        access: "synthetic-access",
+        refresh: "synthetic-refresh",
+        expires: 200,
+      },
+    };
+    const native = server("native", [credential("shared")]);
+    const legacy = server("legacy-isolated", [legacyOAuth]);
+    const acquire = async () => native.acquired;
+    await synchronizeOpenCodeCredentials(location, legacy.acquired, acquire);
+    expect(legacy.entries.get("shared")?.value).toEqual(legacyOAuth.value);
+    expect(legacy.api.create).not.toHaveBeenCalled();
+    expect(legacy.api.remove).not.toHaveBeenCalled();
+    expect(journal.credentials["shared"]).toBeUndefined();
   });
 
   it("does not import legacy OAuth or mirror native OAuth and preserves legacy selection", async () => {

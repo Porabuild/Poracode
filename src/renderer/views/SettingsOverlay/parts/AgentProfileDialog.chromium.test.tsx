@@ -19,9 +19,6 @@ const ollamaPullMock = vi.hoisted(() => ({
   start: vi.fn<typeof startOllamaModelPull>(),
   cancel: vi.fn<() => Promise<void>>(),
 }));
-const prepareContextMock = vi.hoisted(() =>
-  vi.fn<(input: unknown) => Promise<string>>(async () => "poracode-ctx-88000-browser"),
-);
 const createProfileMock = vi.hoisted(() =>
   vi.fn<
     (payload: { id: string; driver: string; displayName?: string }) => Promise<{
@@ -36,18 +33,12 @@ vi.mock("./ollamaModelPull", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./ollamaModelPull")>()),
   startOllamaModelPull: ollamaPullMock.start,
 }));
-vi.mock("./ollamaModelContext", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./ollamaModelContext")>()),
-  prepareOllamaContextModel: prepareContextMock,
-}));
-
 beforeEach(() => {
   ollamaPullMock.cancel.mockReset().mockResolvedValue(undefined);
   ollamaPullMock.start.mockReset().mockImplementation(() => ({
     shellId: "ollama-pull:browser-test",
     cancel: ollamaPullMock.cancel,
   }));
-  prepareContextMock.mockReset().mockResolvedValue("poracode-ctx-88000-browser");
   createProfileMock.mockReset().mockImplementation(async (payload) => ({
     id: payload.id,
     driver: payload.driver,
@@ -120,26 +111,9 @@ function expectRailHugsContent(tablist: HTMLElement) {
 
 async function useViewport(width: number, height: number) {
   const { page } = (await import("vitest/browser")) as unknown as {
-    page: {
-      viewport: (width: number, height: number) => Promise<void>;
-      getByRole: (
-        role: string,
-        options: { name: string },
-      ) => {
-        screenshot: (options: {
-          path: string;
-          animations?: "allow" | "disabled";
-        }) => Promise<string>;
-      };
-      screenshot: (options: {
-        path: string;
-        fullPage?: boolean;
-        animations?: "allow" | "disabled";
-      }) => Promise<unknown>;
-    };
+    page: { viewport: (width: number, height: number) => Promise<void> };
   };
   await page.viewport(width, height);
-  return page;
 }
 
 function host(): AgentSettingsHost {
@@ -327,9 +301,9 @@ it.each(["light", "dark"] as const)(
   },
 );
 
-it("types an exact context, blocks badInput, then submits the current clear/custom value", async () => {
+it("rejects a native invalid input and recovers by clearing and re-entering the context", async () => {
   applyTheme("light");
-  const page = await useViewport(1200, 900);
+  await useViewport(1200, 900);
   const { userEvent } = (await import("vitest/browser")) as unknown as {
     userEvent: {
       click: (element: Element) => Promise<void>;
@@ -369,62 +343,16 @@ it("types an exact context, blocks badInput, then submits the current clear/cust
   await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   expect(context).toHaveValue(null);
   expect(create).toBeEnabled();
-  fireEvent.click(create);
-  await waitFor(() =>
-    expect(createProfileMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        config: expect.not.objectContaining({ contextLength: expect.anything() }),
-      }),
-    ),
-  );
-  expect(prepareContextMock).not.toHaveBeenCalled();
 
-  cleanup();
-  createProfileMock.mockClear();
-  prepareContextMock.mockClear();
-  renderDialog(remoteHost);
-  await screen.findByRole("dialog", { name: "Add profile" });
-  fireEvent.change(screen.getByLabelText("New profile name"), {
-    target: { value: "Typed custom" },
-  });
-  fireEvent.change(screen.getByLabelText("Model"), {
-    target: { value: "inkling-2-mini:latest" },
-  });
-  const custom = screen.getByLabelText("Context length") as HTMLInputElement;
-  await userEvent.click(custom);
-  await userEvent.type(custom, "88000");
-  await waitFor(() => expect(custom).toHaveValue(88000));
-  await page.getByRole("dialog", { name: "Add profile" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-context-numeric.png",
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  await waitFor(() =>
-    expect(prepareContextMock).toHaveBeenCalledWith(
-      expect.objectContaining({ contextLength: 88000 }),
-    ),
-  );
-  await waitFor(() =>
-    expect(createProfileMock).toHaveBeenCalledWith({
-      driver: "opencode",
-      id: "typed-custom",
-      displayName: "Typed custom",
-      config: {
-        connection: "local",
-        endpoint: "http://127.0.0.1:11434/v1",
-        model: "poracode-ctx-88000-browser",
-        baseModel: "inkling-2-mini:latest",
-        contextLength: 88000,
-      },
-    }),
-  );
-  expect(custom).toHaveValue(88000);
+  await userEvent.type(context, "88000");
+  await waitFor(() => expect(context).toHaveValue(88000));
+  expect(create).toBeEnabled();
 });
 
 it("fits the compact viewport without horizontal overflow", async () => {
   applyTheme("light");
   html.setAttribute("data-compact-layout", "");
-  const page = await useViewport(390, 844);
+  await useViewport(390, 844);
   renderDialog();
   const dialog = await screen.findByRole("dialog", { name: "Add profile" });
   await waitFor(() => expect(dialog).toBeVisible());
@@ -436,20 +364,12 @@ it("fits the compact viewport without horizontal overflow", async () => {
     expect(getComputedStyle(tab).fontSize).toBe("10px");
   }
   expectRailFillsForm(screen.getByRole("tablist", { name: "Connection" }));
-  await page.getByRole("dialog", { name: "Add profile" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-dialog-compact.png",
-  });
   fireEvent.click(screen.getByRole("button", { name: "Add model…" }));
   const child = await screen.findByRole("dialog", { name: "Add model" });
   await waitFor(() => expect(child).toBeVisible());
   expect(getComputedStyle(screen.getByRole("tab", { name: "Hugging Face" })).fontSize).toBe("10px");
   expectRailFillsForm(screen.getByRole("tablist", { name: "Source" }));
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-  await page.getByRole("dialog", { name: "Add model" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-add-model-compact.png",
-  });
   fireEvent.click(screen.getByRole("tab", { name: "File" }));
   const fileLocationList = await screen.findByRole("tablist", { name: "File location" });
   expect(getComputedStyle(screen.getByRole("tab", { name: "This computer" })).fontSize).toBe(
@@ -457,17 +377,12 @@ it("fits the compact viewport without horizontal overflow", async () => {
   );
   expectRailFillsForm(fileLocationList);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  await page.getByRole("dialog", { name: "Add model" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-add-model-file-compact.png",
-  });
 });
 
-it("captures the open picker, progress, and exact-tag success at 390px without a pull", async () => {
+it("keeps the model picker and download states within the compact viewport", async () => {
   applyTheme("light");
   html.setAttribute("data-compact-layout", "");
-  const page = await useViewport(390, 844);
+  await useViewport(390, 844);
   renderDialog();
   fireEvent.click(await screen.findByRole("button", { name: "Add model…" }));
   const child = await screen.findByRole("dialog", { name: "Add model" });
@@ -476,23 +391,11 @@ it("captures the open picker, progress, and exact-tag success at 390px without a
   expect(model).toHaveAttribute("placeholder", "Search or enter a model tag");
   expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   await waitFor(() => expect(child).toBeVisible());
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  await page.screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/ollama-picker-closed-390.png",
-    fullPage: true,
-  });
 
   fireEvent.click(within(child).getByRole("button", { name: "Show model suggestions" }));
   expect(await screen.findByRole("option", { name: /gpt-oss/ })).toBeInTheDocument();
   expect(screen.getByText("Suggested models")).toBeVisible();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  await page.screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/ollama-picker-open-390.png",
-    fullPage: true,
-  });
 
   fireEvent.change(model, { target: { value: "qwen" } });
   expect(await screen.findByRole("option", { name: /qwen3:8b/ })).toBeInTheDocument();
@@ -513,27 +416,17 @@ it("captures the open picker, progress, and exact-tag success at 390px without a
     within(child).getByRole("progressbar", { name: "Ollama model download progress" }),
   ).toHaveAttribute("aria-valuenow", "42");
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-  await page.screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/ollama-download-progress-390.png",
-    fullPage: true,
-  });
 
   act(() => pullInput?.onComplete({ status: "success" }));
   expect(await within(child).findByText("Downloaded qwen3:8b.")).toBeVisible();
   expect(within(child).getByLabelText("Model")).toHaveValue("qwen3:8b");
   expect(within(child).queryByRole("button", { name: "Download" })).not.toBeInTheDocument();
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(390);
-  await page.screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/ollama-download-success-390.png",
-    fullPage: true,
-  });
 });
 
-it("captures the desktop dialog at its settled 680px width", async () => {
+it("keeps the desktop profile dialog at 680px while the model dialog opens", async () => {
   applyTheme("light");
-  const page = await useViewport(1200, 900);
+  await useViewport(1200, 900);
   renderDialog();
   const dialog = await screen.findByRole("dialog", { name: "Add profile" });
   await waitFor(() => expect(dialog).toBeVisible());
@@ -543,11 +436,9 @@ it("captures the desktop dialog at its settled 680px width", async () => {
   expectRailHugsContent(screen.getByRole("tablist", { name: "Connection" }));
   const surface = document.querySelector<HTMLElement>(".modal__dialog");
   expect(surface).not.toBeNull();
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  expect(Math.round(surface!.getBoundingClientRect().width)).toBeLessThanOrEqual(681);
-  await page.getByRole("dialog", { name: "Add profile" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-dialog-desktop.png",
+  await waitFor(() => {
+    expect(dialog.closest('[data-entering="true"]')).toBeNull();
+    expect(Math.round(surface!.getBoundingClientRect().width)).toBe(680);
   });
   const before = surface!.getBoundingClientRect();
   fireEvent.click(screen.getByRole("button", { name: "Add model…" }));
@@ -555,22 +446,15 @@ it("captures the desktop dialog at its settled 680px width", async () => {
   await waitFor(() => expect(child).toBeVisible());
   expect(getComputedStyle(screen.getByRole("tab", { name: "Hugging Face" })).fontSize).toBe("12px");
   expectRailHugsContent(screen.getByRole("tablist", { name: "Source" }));
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  const after = surface!.getBoundingClientRect();
-  expect(Math.round(after.width)).toBe(Math.round(before.width));
-  expect(Math.round(after.height)).toBe(Math.round(before.height));
-  await page.getByRole("dialog", { name: "Add model" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-add-model-desktop.png",
+  await waitFor(() => {
+    expect(child.closest('[data-entering="true"]')).toBeNull();
+    const after = surface!.getBoundingClientRect();
+    expect(Math.round(after.width)).toBe(Math.round(before.width));
+    expect(Math.round(after.height)).toBe(Math.round(before.height));
   });
   fireEvent.click(screen.getByRole("tab", { name: "File" }));
   await screen.findByRole("tablist", { name: "File location" });
   expect(getComputedStyle(screen.getByRole("tab", { name: "This computer" })).fontSize).toBe(
     "12px",
   );
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  await page.getByRole("dialog", { name: "Add model" }).screenshot({
-    animations: "disabled",
-    path: "../../../../../tmp/pr-shots/agent-profile-add-model-file-desktop.png",
-  });
 });

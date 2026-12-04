@@ -52,10 +52,19 @@ describe("parseScheduleCompletionEvaluation", () => {
   });
 
   it.each([
-    '```json\n{"stopMatched":true,"confidence":1,"reason":"Done."}\n```',
-    '{"stopMatched":true,"confidence":1,"reason":"Done.","extra":true}',
-    '{"stopMatched":true,"confidence":2,"reason":"Done."}',
-  ])("rejects non-strict output", (raw) => {
+    {
+      name: "rejects fenced JSON output",
+      raw: '```json\n{"stopMatched":true,"confidence":1,"reason":"Done."}\n```',
+    },
+    {
+      name: "rejects output with an extra field",
+      raw: '{"stopMatched":true,"confidence":1,"reason":"Done.","extra":true}',
+    },
+    {
+      name: "rejects an out-of-range confidence",
+      raw: '{"stopMatched":true,"confidence":2,"reason":"Done."}',
+    },
+  ])("$name", ({ raw }) => {
     expect(() => parseScheduleCompletionEvaluation(raw)).toThrow(
       /Schedule completion evaluation returned (?:invalid JSON|an invalid result)/,
     );

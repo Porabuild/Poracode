@@ -1,8 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbClaimRemoteCommand,
   dbCompleteRemoteCommand,
@@ -29,12 +33,19 @@ import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 describe.skipIf(!sqliteAvailable)("checkpoint revert HTTP receipt coherence", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-checkpoint-http-coherence-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
   });
 
   afterEach(() => {

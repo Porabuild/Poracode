@@ -27,6 +27,7 @@ const ATTRIBUTES = [
   '    "cdat"<timedate>=0x32303236 "20260901000000Z"',
   '    "mdat"<timedate>=0x32303236 "20260901000001Z"',
 ].join("\n");
+const FINGERPRINT = "9a40de0aa1550a51cb130c002db62c234b6651a484ce111a9a655a69de03ea45";
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
 
 beforeEach(() => {
@@ -175,18 +176,41 @@ describe("macOS Keychain authorization", () => {
 describe("macOS Keychain credential compatibility", () => {
   it("preserves the pre-upgrade fingerprint used by encrypted grants", async () => {
     security.mockResolvedValue({ stdout: ATTRIBUTES });
-    await expect(readMacKeychainFingerprint(ITEM)).resolves.toBe(
-      "9a40de0aa1550a51cb130c002db62c234b6651a484ce111a9a655a69de03ea45",
-    );
+    await expect(readMacKeychainFingerprint(ITEM)).resolves.toBe(FINGERPRINT);
     expect(security).toHaveBeenCalledWith(
       "/usr/bin/security",
       ["find-generic-password", "-a", ITEM.account, "-s", ITEM.service],
       { timeout: 5_000, encoding: "utf8" },
     );
     security.mockResolvedValue({ stdout: ATTRIBUTES.replace("000001Z", "000002Z") });
-    await expect(readMacKeychainFingerprint(ITEM)).resolves.not.toBe(
-      "9a40de0aa1550a51cb130c002db62c234b6651a484ce111a9a655a69de03ea45",
-    );
+    await expect(readMacKeychainFingerprint(ITEM)).resolves.not.toBe(FINGERPRINT);
+  });
+
+  it("shares overlapping attribute reads and re-reads them on later polls", async () => {
+    const grant = Promise.withResolvers<{ stdout: string }>();
+    security.mockReturnValueOnce(grant.promise).mockResolvedValue({ stdout: ATTRIBUTES });
+    const first = readMacKeychainFingerprint(ITEM);
+    const second = readMacKeychainFingerprint({ ...ITEM });
+    grant.resolve({ stdout: ATTRIBUTES });
+    expect(security).toHaveBeenCalledOnce();
+    await expect(Promise.all([first, second])).resolves.toEqual([FINGERPRINT, FINGERPRINT]);
+    await expect(readMacKeychainFingerprint(ITEM)).resolves.toBe(FINGERPRINT);
+    expect(security).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps password polling alive when attribute reads fail or return partial output", async () => {
+    security
+      .mockResolvedValueOnce({ stdout: "not-keychain-attributes" })
+      .mockRejectedValueOnce(Object.assign(new Error("denied"), { code: 51 }))
+      .mockResolvedValue({ stdout: "password-after-attributes\n" });
+    await expect(readMacKeychainFingerprint(ITEM)).resolves.toBeUndefined();
+    await expect(readMacKeychainFingerprint(ITEM)).resolves.toBeUndefined();
+    await expect(readMacKeychainPassword(ITEM)).resolves.toBe("password-after-attributes");
+    expect(security.mock.calls.map((call) => call[1])).toEqual([
+      ["find-generic-password", "-a", ITEM.account, "-s", ITEM.service],
+      ["find-generic-password", "-a", ITEM.account, "-s", ITEM.service],
+      ["find-generic-password", "-a", ITEM.account, "-w", "-s", ITEM.service],
+    ]);
   });
 
   it("updates password data through the same OS tool without passing ACL changes", async () => {

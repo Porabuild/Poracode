@@ -71,6 +71,8 @@ describe("native emulator identity and input boundaries", () => {
       );
       await expect(driver.streamTarget("android:Fixture", signal)).rejects.toMatchObject({
         code: "device_identity_changed",
+        message: "The emulator identity changed. Refresh and attach again.",
+        status: 409,
       });
     } finally {
       await driver.dispose();
@@ -88,6 +90,8 @@ describe("native emulator identity and input boundaries", () => {
     try {
       await expect(driver.streamTarget("android:Fixture", signal)).rejects.toMatchObject({
         code: "device_identity_changed",
+        message: "The emulator boot identity is unavailable. Refresh and attach again.",
+        status: 409,
       });
     } finally {
       await driver.dispose();
@@ -236,7 +240,11 @@ describe("native emulator identity and input boundaries", () => {
     expect(args[5]).toBe("'a'\\'';%secho%sinjected;%s'\\''b'");
     await expect(
       driver.input("android:Fixture", { kind: "text", text: "漢字" }, null, signal),
-    ).rejects.toMatchObject({ code: "input_unsupported" });
+    ).rejects.toMatchObject({
+      code: "input_unsupported",
+      message: "ADB text input supports printable ASCII; use the emulator keyboard for other text.",
+      status: 409,
+    });
     await driver.dispose();
   });
   it("refuses a serial recycled for a different AVD before capture or input", async () => {
@@ -244,10 +252,16 @@ describe("native emulator identity and input boundaries", () => {
     vi.mocked(runDeviceCommand).mockResolvedValue(Buffer.from("DifferentAVD\nOK\n"));
     await expect(driver.capture("android:Fixture", signal)).rejects.toMatchObject({
       code: "device_identity_changed",
+      message: "The emulator identity changed. Refresh and attach again.",
+      status: 409,
     });
     await expect(
       driver.input("android:Fixture", { kind: "key", key: "home" }, null, signal),
-    ).rejects.toMatchObject({ code: "device_identity_changed" });
+    ).rejects.toMatchObject({
+      code: "device_identity_changed",
+      message: "The emulator identity changed. Refresh and attach again.",
+      status: 409,
+    });
     expect(
       vi.mocked(runDeviceCommand).mock.calls.some((call) => call[1].includes("screencap")),
     ).toBe(false);
@@ -258,6 +272,9 @@ describe("native emulator identity and input boundaries", () => {
   });
   it("owns an iOS socket helper, preserves literal text, and joins helper closure before release", async () => {
     Object.defineProperty(process, "platform", { ...originalPlatform, value: "darwin" });
+    // Another case drops idb/idb_companion on purpose to exercise the fallback;
+    // re-arm this case's own resolvable tools so it never inherits that state.
+    vi.mocked(findDeviceTool).mockImplementation(async (name) => name);
     const udid = "5468f955-91e6-4629-9b19-998164332157";
     vi.mocked(runDeviceCommand).mockImplementation(async (_file, args) => {
       if (args[0] === "simctl")
@@ -316,6 +333,9 @@ describe("native emulator identity and input boundaries", () => {
   });
   it("joins an exited iOS helper before recreating it without signaling its old PID", async () => {
     Object.defineProperty(process, "platform", { ...originalPlatform, value: "darwin" });
+    // Another case drops idb/idb_companion on purpose to exercise the fallback;
+    // re-arm this case's own resolvable tools so it never inherits that state.
+    vi.mocked(findDeviceTool).mockImplementation(async (name) => name);
     const udid = "5468f955-91e6-4629-9b19-998164332157";
     vi.mocked(runDeviceCommand).mockImplementation(async (_file, args) =>
       Buffer.from(
@@ -514,7 +534,11 @@ describe("human emulator controls", () => {
         "03455f6b-3b94-40c8-8913-a6839f2dfd1b",
         signal,
       ),
-    ).rejects.toMatchObject({ code: "device_identity_changed" });
+    ).rejects.toMatchObject({
+      code: "device_identity_changed",
+      message: "The emulator restarted. Refresh and attach again.",
+      status: 409,
+    });
     expect(vi.mocked(runDeviceCommand).mock.calls.some(([, args]) => args.includes("kill"))).toBe(
       false,
     );
@@ -582,7 +606,11 @@ describe("human emulator controls", () => {
         bootId,
         signal,
       ),
-    ).rejects.toMatchObject({ code: "device_control_unavailable" });
+    ).rejects.toMatchObject({
+      code: "device_control_unavailable",
+      message: "This permission is unavailable on the selected Android version.",
+      status: 409,
+    });
     await driver.control("android:Fixture", { type: "powerOff" }, bootId, signal);
     expect(runDeviceCommand).toHaveBeenLastCalledWith(
       "adb",
@@ -862,7 +890,11 @@ describe("iPhone Duo foldable support", () => {
           bootId,
           failing.signal,
         ),
-      ).rejects.toMatchObject({ code: "device_fold_failed" });
+      ).rejects.toMatchObject({
+        code: "device_fold_failed",
+        message: "helper refused",
+        status: 503,
+      });
       expect(failing.helper.release).toHaveBeenCalled();
     } finally {
       await failing.driver.dispose();
@@ -907,6 +939,9 @@ describe("iPhone Duo foldable support", () => {
       await missing.driver.discover(missing.signal);
       await expect(missing.driver.createDuo(missing.signal)).rejects.toMatchObject({
         code: "duo_runtime_unavailable",
+        message:
+          "No iPhone Duo runtime is installed. Install the iPhone Duo iOS runtime in Xcode Settings > Components, then try again.",
+        status: 400,
       });
       await expect(missing.driver.createDuo(missing.signal)).rejects.toThrow(
         "Xcode Settings > Components",

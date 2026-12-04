@@ -3,13 +3,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   dbGetThreadRuntimeItem as facadeRead,
   dbGetThreadRuntimeItemCommitted as facadeCommittedRead,
 } from "@/host/db";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
+import { isPersistedInlineImageStub, readVerifiedInlineImageRefs } from "./runtimeInlineImages";
 import { dbGetThreadRuntimeItemCommitted as extractedCommittedRead } from "./runtimeItemRead";
 import {
   dbApplyThreadRuntimeEvents,
@@ -63,11 +68,17 @@ function canonicalStreamsDigest(): string {
 describe.skipIf(!sqliteAvailable)("single runtime item read projection (real SQLite)", () => {
   let dir: string;
   let dbPath: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-runtime-item-read-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
     initDatabase(dbPath);
     dbUpsertProject(
       {
@@ -518,5 +529,81 @@ describe.skipIf(!sqliteAvailable)("single runtime item read projection (real SQL
     });
     expect(canonicalStreamsDigest()).toBe(before);
     expect(runtimePersistenceController.accessWaiterCount()).toBe(0);
+  });
+
+  it("reads only the committed prefix while another connection holds an uncommitted write", async () => {
+    await dbReplaceThreadRuntimeItems(THREAD_ID, [
+      {
+        id: ITEM_ID,
+        type: "custom_type",
+        state: "completed",
+        payload: { phase: "committed" },
+        streams: {},
+      },
+    ]);
+    const blocker = new Database(
+      dbPath,
+      nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : undefined,
+    );
+    try {
+      blocker.exec("BEGIN IMMEDIATE");
+      blocker
+        .prepare("UPDATE thread_runtime_items SET payload = ? WHERE thread_id = ? AND item_id = ?")
+        .run(JSON.stringify({ phase: "uncommitted" }), THREAD_ID, ITEM_ID);
+      expect(
+        dbGetThreadRuntimeItemCommitted(THREAD_ID, ITEM_ID, { includeStreams: false })?.payload,
+      ).toEqual({ phase: "committed" });
+      blocker.exec("COMMIT");
+      expect(
+        dbGetThreadRuntimeItemCommitted(THREAD_ID, ITEM_ID, { includeStreams: false })?.payload,
+      ).toEqual({ phase: "uncommitted" });
+    } finally {
+      if (blocker.inTransaction) blocker.exec("ROLLBACK");
+      blocker.close();
+    }
+  });
+
+  it("honors the inline-image read options on the committed projection", async () => {
+    const diagram = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">${'<rect width="1" height="1"/>'.repeat(600)}</svg>`;
+    const payload = { diagram, note: "kept text" };
+    await dbReplaceThreadRuntimeItems(THREAD_ID, [
+      {
+        id: ITEM_ID,
+        type: "custom_type",
+        state: "completed",
+        payload,
+        streams: {},
+      },
+    ]);
+    const sqlite = getSqlite();
+    const prepare = vi.spyOn(sqlite, "prepare");
+    const preserved = dbGetThreadRuntimeItemCommitted(THREAD_ID, ITEM_ID, {
+      includeStreams: false,
+      preserveExternalizedImageStubs: true,
+    });
+    const preservedPayload = preserved?.payload as { diagram: unknown } | undefined;
+    expect(preserved?.payload).toMatchObject({ note: "kept text" });
+    expect(isPersistedInlineImageStub(preservedPayload?.diagram)).toBe(true);
+    expect(readVerifiedInlineImageRefs(preserved?.payload)?.get('["diagram"]')).toMatchObject({
+      path: ["diagram"],
+      mime: "image/svg+xml",
+      bytes: Buffer.byteLength(diagram, "utf8"),
+    });
+    expect(prepare.mock.calls.some(([sql]) => /runtime_inline_image_blobs/.test(String(sql)))).toBe(
+      false,
+    );
+    prepare.mockRestore();
+
+    expect(
+      dbGetThreadRuntimeItemCommitted(THREAD_ID, ITEM_ID, { includeStreams: false })?.payload,
+    ).toEqual(payload);
+    const unstored = dbGetThreadRuntimeItemCommitted(THREAD_ID, ITEM_ID, {
+      includeStreams: false,
+      rehydrateInlineImages: false,
+    });
+    const unstoredPayload = unstored?.payload as { diagram: unknown } | undefined;
+    expect(unstored?.payload).toMatchObject({ note: "kept text" });
+    expect(isPersistedInlineImageStub(unstoredPayload?.diagram)).toBe(true);
+    expect(readVerifiedInlineImageRefs(unstored?.payload)).toBeUndefined();
   });
 });

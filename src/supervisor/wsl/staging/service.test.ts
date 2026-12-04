@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProcessStagingExecutor } from "./executor";
@@ -401,36 +402,80 @@ describe("WslStagingService responsiveness", () => {
   it("keeps the control loop, a local task, and a second distro advancing while one worker stalls", async () => {
     const root = makeRoot();
     const source = sourceFile(root, "bridge.mjs", "bridge-v1");
+    const ubuntuPath = "\\\\wsl.localhost\\Ubuntu\\tmp\\x";
+    const enteredFile = join(root, "ubuntu-entered");
+    const ubuntuSpec = fixtureSpec("stall-exists");
+    const ubuntu = createProcessStagingExecutor({
+      ...ubuntuSpec,
+      env: {
+        ...ubuntuSpec.env,
+        FIXTURE_STALL_PATH: ubuntuPath,
+        FIXTURE_ENTERED_FILE: enteredFile,
+      },
+    });
+    const debian = createProcessStagingExecutor(fixtureSpec("echo"));
     const service = new WslStagingService({
-      createExecutor: (distro) =>
-        createProcessStagingExecutor(
-          distro === "Ubuntu" ? fixtureSpec("stall") : fixtureSpec("echo"),
-        ),
+      createExecutor: (distro) => (distro === "Ubuntu" ? ubuntu : debian),
       requestTimeoutMs: 500,
     });
-    const controlTicks: number[] = [];
-    const interval = setInterval(() => controlTicks.push(Date.now()), 5);
-    let localTaskAdvanced = false;
     try {
-      const stalled = service.pathExists("Ubuntu", "\\\\wsl.localhost\\Ubuntu\\tmp\\x");
+      // Complete a real round trip with each worker before starting the 500ms
+      // service request. Cold worker startup has its own coverage.
+      const warmup = { op: "exists", path: "/tmp/warmup" } as const;
+      await Promise.all([
+        expect(ubuntu.execute(warmup, { timeoutMs: 5_000 })).resolves.toEqual({
+          mode: "stall-exists",
+        }),
+        expect(debian.execute(warmup, { timeoutMs: 5_000 })).resolves.toEqual({ mode: "echo" }),
+      ]);
 
-      // A real supervisor control callback and an unrelated local task both
-      // advance while the Ubuntu worker is stalled in an isolated process.
+      const executeUbuntu = vi.spyOn(ubuntu, "execute");
+      const finished = new AbortController();
+      const stalled = service.pathExists("Ubuntu", ubuntuPath);
+      void stalled.then(
+        () => finished.abort(),
+        () => finished.abort(),
+      );
+      while (!existsSync(enteredFile) && !finished.signal.aborted) {
+        await delay(5, undefined, { signal: finished.signal }).catch((error: unknown) => {
+          if (!finished.signal.aborted) throw error;
+        });
+      }
+      if (finished.signal.aborted) {
+        const result = await stalled;
+        throw new Error(
+          `Ubuntu settled (${result}) before observing the worker marker: ${enteredFile}`,
+        );
+      }
+
       await new Promise<void>((resolve) => setImmediate(resolve));
-      localTaskAdvanced = true;
+      expect(finished.signal.aborted, "Ubuntu settled before the local callback").toBe(false);
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+      expect(finished.signal.aborted, "Ubuntu settled before the control tick").toBe(false);
 
-      const debian = await service.deployTemp("Debian", {
+      const deployed = await service.deployTemp("Debian", {
         baseName: "poracode-bridge",
         files: [{ src: source, relDest: "bridge.mjs" }],
       });
 
-      expect(localTaskAdvanced).toBe(true);
-      expect(controlTicks.length).toBeGreaterThan(0);
-      expect(debian.linuxBaseDir).toMatch(/^\/tmp\/poracode-bridge-[0-9a-f]{12}$/u);
+      expect(deployed.linuxBaseDir).toMatch(/^\/tmp\/poracode-bridge-[0-9a-f]{12}$/u);
+      expect(deployed.filesWritten).toBe(1);
+      expect(finished.signal.aborted, "Ubuntu settled before Debian completed").toBe(false);
       await expect(stalled).resolves.toBe(false);
+      expect(executeUbuntu).toHaveBeenCalledExactlyOnceWith(
+        { op: "exists", path: ubuntuPath },
+        { timeoutMs: 500 },
+      );
+      await expect(executeUbuntu.mock.results[0]?.value).rejects.toThrow(
+        /^WSL staging request timed out after 500ms$/u,
+      );
     } finally {
-      clearInterval(interval);
-      await service.dispose();
+      try {
+        await service.dispose();
+      } finally {
+        // Warmup may fail before the service has acquired either executor.
+        await Promise.all([ubuntu.dispose(), debian.dispose()]);
+      }
     }
   });
 

@@ -2,8 +2,7 @@ import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
 import { RemoteClientError } from "@/shared/remote/client";
-import { findPlanRevisionOption } from "@/shared/runtimeRequestForms";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPlanReviewDraft } from "./planReviewDrafts";
 import { ThreadRuntimeRequestPanel } from "./ThreadRuntimeRequestPanel";
@@ -170,7 +169,10 @@ describe("plan feedback review", () => {
   it("selects a line by clicking its text", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "Review plan" }));
-    fireEvent.click(screen.getByText("Wire it up"));
+    // The plan preview behind the dialog renders the same prose once markdown
+    // resolves, so click the copy inside the accessible review editor.
+    const planLines = screen.getByRole("group", { name: "Plan lines" });
+    fireEvent.click(within(planLines).getByText("Wire it up"));
     expect(screen.getByText("Line 3")).toBeDefined();
     expect(screen.getByLabelText("Comment on the selected lines")).toBeDefined();
   });
@@ -423,25 +425,5 @@ describe("plan feedback review", () => {
     cleanup();
     renderPanel(planRequest(), { sendFeedback: null });
     expect(screen.queryByRole("button", { name: "Review plan" })).toBeNull();
-  });
-});
-
-describe("findPlanRevisionOption", () => {
-  it("prefers the revise option over a plain negative one", () => {
-    const request = planRequest({
-      options: [
-        { optionId: "plan_approve", label: "Approve" },
-        { optionId: "plan_reject_and_exit", label: "Reject and exit" },
-        { optionId: "plan_revise", label: "Revise" },
-      ],
-    });
-    expect(findPlanRevisionOption(request)?.optionId).toBe("plan_revise");
-  });
-
-  it("falls back to the negative option and ignores non-plan requests", () => {
-    expect(findPlanRevisionOption(planRequest())?.optionId).toBe("deny");
-    const other = planRequest();
-    other.payload.details.toolName = "Bash";
-    expect(findPlanRevisionOption(other)).toBeUndefined();
   });
 });

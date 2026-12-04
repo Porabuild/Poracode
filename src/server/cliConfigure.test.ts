@@ -83,13 +83,19 @@ describe("CLI configuration administration", () => {
   });
 
   it.each([
-    ["--log-level", "verbose"],
-    ["--log-max-bytes", "12"],
-    ["--log-max-files", "0"],
-    ["--shutdown-drain-deadline-ms", "soon"],
-    ["--trusted-proxies", "127.0.0.1,,10.0.0.0/8"],
-    ["--log-max-files", "2", "--unset", "logMaxFiles"],
-  ])("preserves previous bytes on invalid edits (%j)", async (...args) => {
+    { description: "unsupported log level value", args: ["--log-level", "verbose"] },
+    { description: "log max bytes below minimum", args: ["--log-max-bytes", "12"] },
+    { description: "zero log max files", args: ["--log-max-files", "0"] },
+    { description: "non-numeric drain deadline", args: ["--shutdown-drain-deadline-ms", "soon"] },
+    {
+      description: "empty trusted proxy entry",
+      args: ["--trusted-proxies", "127.0.0.1,,10.0.0.0/8"],
+    },
+    {
+      description: "unset combined with explicit set",
+      args: ["--log-max-files", "2", "--unset", "logMaxFiles"],
+    },
+  ])("preserves previous bytes on invalid edits ($description)", async ({ args }) => {
     const { profile } = fixture();
     const path = defaultServerConfigPath(profile),
       before = '{ "host": "localhost", "logMaxFiles": 4 }\n';
@@ -224,15 +230,18 @@ describe("CLI configuration administration", () => {
   );
 
   it.each([
-    ["--effective", "--port", "12345"],
-    ["--effective", "--show"],
-    ["--effective", "--unset", "port"],
-  ])("does not save when a read-only view conflicts with edits (%j)", async (...args) => {
-    const { profile } = fixture();
-    await expect(runConfigure(profile, args)).rejects.toThrow(Error);
-    expect(existsSync(defaultServerConfigPath(profile))).toBe(false);
-    expect(existsSync(profile)).toBe(false);
-  });
+    { description: "effective view with port edit", args: ["--effective", "--port", "12345"] },
+    { description: "effective view with show flag", args: ["--effective", "--show"] },
+    { description: "effective view with port unset", args: ["--effective", "--unset", "port"] },
+  ])(
+    "does not save when a read-only view conflicts with edits ($description)",
+    async ({ args }) => {
+      const { profile } = fixture();
+      await expect(runConfigure(profile, args)).rejects.toThrow(Error);
+      expect(existsSync(defaultServerConfigPath(profile))).toBe(false);
+      expect(existsSync(profile)).toBe(false);
+    },
+  );
 
   it("writes the file silently in quiet mode", async () => {
     const { profile } = fixture();

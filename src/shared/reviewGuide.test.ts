@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { reviewGuideExcerpt } from "./reviewGuide";
 
 const diff =
@@ -17,13 +17,15 @@ it("uses the selected file and side's original line numbers", () => {
   );
   expect(reviewGuideExcerpt(diff, { ...excerpt, path: "b.ts" })).toBeUndefined();
 });
-it("refuses missing, noncontiguous, inverted and oversized line ranges", () => {
-  for (const range of [
-    { startLine: 19, endLine: 21 },
-    { startLine: 21, endLine: 20 },
-    { startLine: 20, endLine: 220 },
-  ])
+describe("refuses missing, noncontiguous, inverted and oversized line ranges", () => {
+  it.each([
+    { name: "noncontiguous lines", input: { startLine: 19, endLine: 21 } },
+    { name: "inverted interval", input: { startLine: 21, endLine: 20 } },
+    { name: "oversized interval", input: { startLine: 20, endLine: 220 } },
+  ])("$name", ({ input }) => {
+    const range = input;
     expect(reviewGuideExcerpt(diff, { ...excerpt, ...range })).toBeUndefined();
+  });
 });
 it("reads deleted-file excerpts from the old path", () => {
   const deleted =

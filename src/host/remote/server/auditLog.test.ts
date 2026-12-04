@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_AUDIT_LOG_VERSION,
   REMOTE_AUDIT_QUEUE_LIMIT,
@@ -14,6 +14,7 @@ import {
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -62,20 +63,6 @@ describe("RemoteAuditLog", () => {
     ]);
   });
 
-  it("creates the file inside an existing host root", async () => {
-    const dir = createAuditDir();
-    const audit = createRemoteAuditLog(dir);
-    audit.record({
-      v: REMOTE_AUDIT_LOG_VERSION,
-      at: "2026-09-18T00:00:00.000Z",
-      kind: "revoke",
-      detail: { sessionId: "s" },
-    });
-    await audit.flush();
-
-    expect(existsSync(remoteAuditLogPath(dir))).toBe(true);
-  });
-
   // POSIX-only: Windows does not honor the 0o600 mode bits (stat reports 0o666).
   it.skipIf(process.platform === "win32")("creates the audit file owner-only", async () => {
     const dir = createAuditDir();
@@ -91,7 +78,7 @@ describe("RemoteAuditLog", () => {
     expect(statSync(remoteAuditLogPath(dir)).mode & 0o777).toBe(0o600);
   });
 
-  it("creates missing parent directories and contains write failures", async () => {
+  it("creates missing parent directories for direct-path and factory sinks", async () => {
     const dir = createAuditDir();
     const blocked = join(dir, "blocked");
     const audit = new RemoteAuditLog(join(blocked, "remote-audit.jsonl"));
@@ -104,6 +91,7 @@ describe("RemoteAuditLog", () => {
       }),
     ).not.toThrow();
     await audit.flush();
+    expect(existsSync(join(blocked, "remote-audit.jsonl"))).toBe(true);
 
     const nested = createRemoteAuditLog(join(dir, "nested", "deeper"));
     nested.record({
@@ -116,19 +104,38 @@ describe("RemoteAuditLog", () => {
     expect(existsSync(join(dir, "nested", "deeper", "remote-audit.jsonl"))).toBe(true);
   });
 
-  it("rotates the live file once the byte counter exceeds the cap", async () => {
+  it("rotates the live file past the byte cap and keeps maxFiles generations", async () => {
     const dir = createAuditDir();
     const audit = new RemoteAuditLog(remoteAuditLogPath(dir), { maxBytes: 80, maxFiles: 2 });
-    for (let index = 0; index < 8; index += 1) {
-      audit.record({
-        v: REMOTE_AUDIT_LOG_VERSION,
-        at: "2026-09-18T00:00:00.000Z",
-        kind: "forward_open",
-        detail: { targetPort: 3000 + index },
-      });
-    }
+    const recordBatch = (offset: number) => {
+      for (let index = 0; index < 8; index += 1) {
+        audit.record({
+          v: REMOTE_AUDIT_LOG_VERSION,
+          at: "2026-09-18T00:00:00.000Z",
+          kind: "forward_open",
+          detail: { targetPort: 3000 + offset + index },
+        });
+      }
+    };
+
+    // Each flushed batch (~840 bytes) crosses the 80-byte cap, so every flush
+    // rotates the live file into `.1` and recreates it empty.
+    recordBatch(0);
     await audit.flush();
-    expect(existsSync(remoteAuditLogPath(dir))).toBe(true);
+    expect(existsSync(`${remoteAuditLogPath(dir)}.1`)).toBe(true);
+    expect(statSync(remoteAuditLogPath(dir)).size).toBe(0);
+
+    recordBatch(8);
+    await audit.flush();
+    recordBatch(16);
+    await audit.flush();
+
+    // maxFiles=2 keeps two rotated generations; the third rotation shifts
+    // `.1` onto `.2` instead of growing a `.3`.
+    expect(existsSync(`${remoteAuditLogPath(dir)}.1`)).toBe(true);
+    expect(existsSync(`${remoteAuditLogPath(dir)}.2`)).toBe(true);
+    expect(existsSync(`${remoteAuditLogPath(dir)}.3`)).toBe(false);
+    expect(statSync(remoteAuditLogPath(dir)).size).toBe(0);
   });
 
   it("seeds the byte counter from a pre-existing log so a restart still rotates", async () => {
@@ -204,8 +211,14 @@ describe("RemoteAuditLog", () => {
     expect(audit.droppedCount()).toBe(0);
     const lines = readFileSync(remoteAuditLogPath(dir), "utf8").trimEnd().split("\n");
     const parsed = lines.map(
-      (line) => JSON.parse(line) as { kind: string; detail?: { dropped?: number } },
+      (line) => JSON.parse(line) as { kind: string; detail?: { dropped?: number; n?: number } },
     );
+    // Drop-oldest: the 25 evicted lines are exactly the first records, so the
+    // survivors run contiguously from n=25 through the last index.
+    const fileEvents = parsed.filter((event) => event.kind === "file_read");
+    expect(fileEvents).toHaveLength(limit);
+    expect(fileEvents[0]?.detail?.n).toBe(25);
+    expect(fileEvents.at(-1)?.detail?.n).toBe(limit + 24);
     // The drop counter rides its own audit kind, exactly once per flush.
     expect(
       parsed.filter(
@@ -239,6 +252,75 @@ describe("RemoteAuditLog", () => {
     // The async writer rejoins cleanly with nothing left to write.
     await audit.flush();
     expect(readFileSync(remoteAuditLogPath(dir), "utf8").trimEnd().split("\n")).toHaveLength(2);
+  });
+
+  it("contains async write failures and keeps draining later lines", async () => {
+    const dir = createAuditDir();
+    const failure = new Error("disk full");
+    let writes = 0;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const audit = new RemoteAuditLog(remoteAuditLogPath(dir), undefined, {
+      write: async (path, chunk) => {
+        writes += 1;
+        if (writes === 1) throw failure;
+        await appendFile(path, chunk, { encoding: "utf8", mode: 0o600 });
+      },
+    });
+
+    audit.record({
+      v: REMOTE_AUDIT_LOG_VERSION,
+      at: "2026-09-18T00:00:00.000Z",
+      kind: "pair",
+      detail: { n: 1 },
+    });
+    // The drain splices its batch before writing, so a failed chunk is lost —
+    // but the rejection stays contained: flush resolves, the error is logged,
+    // and the sink keeps accepting later lines.
+    await expect(audit.flush()).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalledWith("[poracode] failed to append remote audit entry:", failure);
+    expect(audit.queuedCount()).toBe(0);
+
+    warn.mockClear();
+    audit.record({
+      v: REMOTE_AUDIT_LOG_VERSION,
+      at: "2026-09-18T00:00:01.000Z",
+      kind: "revoke",
+      detail: { n: 2 },
+    });
+    await audit.flush();
+    expect(warn).not.toHaveBeenCalled();
+    const lines = readFileSync(remoteAuditLogPath(dir), "utf8").trimEnd().split("\n");
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([
+      {
+        v: REMOTE_AUDIT_LOG_VERSION,
+        at: "2026-09-18T00:00:01.000Z",
+        kind: "revoke",
+        detail: { n: 2 },
+      },
+    ]);
+  });
+
+  it("contains flushSync write failures for the fatal-handler path", () => {
+    const dir = createAuditDir();
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "not a directory");
+    const audit = new RemoteAuditLog(join(blocker, "remote-audit.jsonl"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    audit.record({
+      v: REMOTE_AUDIT_LOG_VERSION,
+      at: "2026-09-18T00:00:00.000Z",
+      kind: "pair",
+      detail: { n: 1 },
+    });
+
+    expect(() => audit.flushSync()).not.toThrow();
+    expect(warn).toHaveBeenCalledWith(
+      "[poracode] failed to flush remote audit entry:",
+      expect.any(Error),
+    );
+    // The fatal drain consumed the queue even though the append failed; the
+    // chained async drain then finds it empty and stays silent.
+    expect(audit.queuedCount()).toBe(0);
   });
 
   // V6 A.8 concurrency gate: the queue must absorb a real burst while the

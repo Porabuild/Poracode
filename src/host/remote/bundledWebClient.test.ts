@@ -21,18 +21,45 @@ describe("bundled web client asset registry", () => {
     expect(bundledWebClientDocumentPath("/thread/abc")).toBeNull();
   });
 
-  it("allowlists the built root files, hashed assets and embedded SSH runtime", () => {
+  it('bundledWebClientAssetPath maps "/manifest.webmanifest"', () => {
     expect(bundledWebClientAssetPath("/manifest.webmanifest")).toBe("manifest.webmanifest");
+  });
+
+  it('bundledWebClientAssetPath maps "/service-worker.js"', () => {
     expect(bundledWebClientAssetPath("/service-worker.js")).toBe("service-worker.js");
+  });
+
+  it('bundledWebClientAssetPath maps "/app-icon.svg"', () => {
     expect(bundledWebClientAssetPath("/app-icon.svg")).toBe("app-icon.svg");
+  });
+
+  it('bundledWebClientAssetPath maps "/app-icon-nightly.svg"', () => {
     expect(bundledWebClientAssetPath("/app-icon-nightly.svg")).toBe("app-icon-nightly.svg");
+  });
+
+  it('bundledWebClientAssetPath maps "/notification.mp3"', () => {
     expect(bundledWebClientAssetPath("/notification.mp3")).toBe("notification.mp3");
+  });
+
+  it('bundledWebClientAssetPath maps "/robots.txt"', () => {
     expect(bundledWebClientAssetPath("/robots.txt")).toBe("robots.txt");
+  });
+
+  it('bundledWebClientAssetPath maps "/assets/index-abc123.js"', () => {
     expect(bundledWebClientAssetPath("/assets/index-abc123.js")).toBe("assets/index-abc123.js");
+  });
+
+  it('bundledWebClientAssetPath maps "/icons/icon-512.png"', () => {
     expect(bundledWebClientAssetPath("/icons/icon-512.png")).toBe("icons/icon-512.png");
+  });
+
+  it('bundledWebClientAssetPath maps "/poracode-ssh-runtime/manifest.json"', () => {
     expect(bundledWebClientAssetPath("/poracode-ssh-runtime/manifest.json")).toBe(
       "poracode-ssh-runtime/manifest.json",
     );
+  });
+
+  it('bundledWebClientAssetPath maps "/poracode-ssh-runtime/runtime.bin"', () => {
     expect(bundledWebClientAssetPath("/poracode-ssh-runtime/runtime.bin")).toBe(
       "poracode-ssh-runtime/runtime.bin",
     );
@@ -58,51 +85,123 @@ describe("bundled web client asset registry", () => {
     expect(hasUnsafeWindowsPathSegment("assets/a.js.")).toBe(true);
   });
 
-  it("refuses every path outside the explicit allowlist", () => {
+  it('bundledWebClientAssetPath maps "/"', () => {
     expect(bundledWebClientAssetPath("/")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/index.html"', () => {
     expect(bundledWebClientAssetPath("/index.html")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/assets"', () => {
     expect(bundledWebClientAssetPath("/assets")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/assets/"', () => {
     expect(bundledWebClientAssetPath("/assets/")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/icons/"', () => {
     expect(bundledWebClientAssetPath("/icons/")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/poracode-ssh-runtime/"', () => {
     expect(bundledWebClientAssetPath("/poracode-ssh-runtime/")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/poracode-ssh-runtime/other.bin"', () => {
     expect(bundledWebClientAssetPath("/poracode-ssh-runtime/other.bin")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/poracode-ssh-runtime/../secrets.json"', () => {
     expect(bundledWebClientAssetPath("/poracode-ssh-runtime/../secrets.json")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/package.json"', () => {
     expect(bundledWebClientAssetPath("/package.json")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/.well-known/assetlinks.json"', () => {
     expect(bundledWebClientAssetPath("/.well-known/assetlinks.json")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/api/icons/icon-192.png"', () => {
     expect(bundledWebClientAssetPath("/api/icons/icon-192.png")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/assets\\\\secrets.json"', () => {
     expect(bundledWebClientAssetPath("/assets\\secrets.json")).toBeNull();
+  });
+
+  it('bundledWebClientAssetPath maps "/assets/secret\\u0000.js"', () => {
     expect(bundledWebClientAssetPath("/assets/secret\0.js")).toBeNull();
   });
 
-  it("uses the canonical MIME types for the shipped extensions", () => {
+  it('bundledWebClientContentType maps "assets/index.js"', () => {
     expect(bundledWebClientContentType("assets/index.js")).toBe(
       "application/javascript; charset=utf-8",
     );
+  });
+
+  it('bundledWebClientContentType maps "manifest.webmanifest"', () => {
     expect(bundledWebClientContentType("manifest.webmanifest")).toBe(
       "application/manifest+json; charset=utf-8",
     );
+  });
+
+  it('bundledWebClientContentType maps "notification.mp3"', () => {
     expect(bundledWebClientContentType("notification.mp3")).toBe("audio/mpeg");
+  });
+
+  it('bundledWebClientContentType maps "robots.txt"', () => {
     expect(bundledWebClientContentType("robots.txt")).toBe("text/plain; charset=utf-8");
+  });
+
+  it('bundledWebClientContentType maps "poracode-ssh-runtime/runtime.bin"', () => {
     expect(bundledWebClientContentType("poracode-ssh-runtime/runtime.bin")).toBe(
       "application/octet-stream",
     );
+  });
+
+  it('bundledWebClientContentType maps "poracode-ssh-runtime/manifest.json"', () => {
     expect(bundledWebClientContentType("poracode-ssh-runtime/manifest.json")).toBe(
       "application/json; charset=utf-8",
     );
+  });
+
+  it('bundledWebClientContentType maps "icons/icon-512.png"', () => {
     expect(bundledWebClientContentType("icons/icon-512.png")).toBe("image/png");
+  });
+
+  it('bundledWebClientContentType maps "unknown.weird"', () => {
     expect(bundledWebClientContentType("unknown.weird")).toBe("application/octet-stream");
   });
 
-  it("mirrors the hosted PWA cache policy", () => {
+  it('bundledWebClientCacheControl maps "assets/index.js"', () => {
     expect(bundledWebClientCacheControl("assets/index.js")).toBe(
       "public, max-age=31536000, immutable",
     );
+  });
+
+  it('bundledWebClientCacheControl maps "icons/icon-512.png"', () => {
     expect(bundledWebClientCacheControl("icons/icon-512.png")).toBe("public, max-age=604800");
+  });
+
+  it('bundledWebClientCacheControl maps "service-worker.js"', () => {
     expect(bundledWebClientCacheControl("service-worker.js")).toBe(
       "no-cache, no-store, must-revalidate",
     );
+  });
+
+  it('bundledWebClientCacheControl maps "index.html"', () => {
     expect(bundledWebClientCacheControl("index.html")).toBe("no-cache");
+  });
+
+  it('bundledWebClientCacheControl maps "manifest.webmanifest"', () => {
     expect(bundledWebClientCacheControl("manifest.webmanifest")).toBe("no-cache");
+  });
+
+  it('bundledWebClientCacheControl maps "poracode-ssh-runtime/runtime.bin"', () => {
     expect(bundledWebClientCacheControl("poracode-ssh-runtime/runtime.bin")).toBe("no-cache");
   });
 

@@ -16,8 +16,13 @@ describe("redactPairingUrlForLog", () => {
     );
   });
 
-  it("redacts URLs that carry no parsable credential", () => {
-    expect(redactPairingUrlForLog("http://host:1/#fragment")).toBe("<pairing URL redacted>");
-    expect(redactPairingUrlForLog("not a url at all")).toBe("<pairing URL redacted>");
+  describe("redacts URLs that carry no parsable credential", () => {
+    it("HTTP URL (23 chars)", () => {
+      expect(redactPairingUrlForLog("http://host:1/#fragment")).toBe("<pairing URL redacted>");
+    });
+
+    it("string (16 chars)", () => {
+      expect(redactPairingUrlForLog("not a url at all")).toBe("<pairing URL redacted>");
+    });
   });
 });

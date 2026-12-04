@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEEPSEEK_AGENT_SETTING_DEFAULTS,
   DEEPSEEK_APPLY_PATCH_SETTING_KEY,
   DEEPSEEK_CODE_MODE_SETTING_KEY,
   DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY,
@@ -23,20 +22,52 @@ import {
 } from "./deepseekAgentSettings";
 
 describe("deepseekAgentSettings", () => {
-  it("resolves defaults when no settings are stored", () => {
-    expect(resolveDeepSeekAgentSettings()).toEqual({
-      codeMode: false,
-      applyPatch: false,
-      readBeforeEdit: false,
-      sessionSearch: false,
-      ralphLoop: false,
-      officeTools: false,
-      subagentInterrupt: false,
-      uploadSessionLog: true,
+  describe("resolveDeepSeekAgentSettings", () => {
+    it("no arguments", () => {
+      expect(resolveDeepSeekAgentSettings()).toEqual({
+        codeMode: false,
+        applyPatch: false,
+        readBeforeEdit: false,
+        sessionSearch: false,
+        ralphLoop: false,
+        officeTools: false,
+        subagentInterrupt: false,
+        uploadSessionLog: true,
+      });
     });
-    expect(hasDeepSeekAgentSettingOverrides()).toBe(false);
-    expect(hasDeepSeekAgentSettingOverrides({})).toBe(false);
-    expect(hasDeepSeekAgentSettingOverrides({ ...DEEPSEEK_AGENT_SETTING_DEFAULTS })).toBe(false);
+  });
+
+  describe("hasDeepSeekAgentSettingOverrides", () => {
+    it("no arguments", () => {
+      expect(hasDeepSeekAgentSettingOverrides()).toBe(false);
+    });
+
+    it("{}", () => {
+      expect(hasDeepSeekAgentSettingOverrides({})).toBe(false);
+    });
+
+    it("{ ...DEEPSEEK_AGENT_SETTING_DEFAULTS }", () => {
+      expect(
+        hasDeepSeekAgentSettingOverrides({
+          codeMode: false,
+          applyPatch: false,
+          readBeforeEdit: false,
+          sessionSearch: false,
+          ralphLoop: false,
+          officeTools: false,
+          subagentInterrupt: false,
+          webSearchProvider: "",
+          webFetchProvider: "",
+          webBilling: "",
+          webSearchCount: "",
+          maxSubagentDepth: "",
+          maxActiveSubagents: "",
+          maxParallelToolCalls: "",
+          shellTimeoutSeconds: "",
+          uploadSessionLog: true,
+        }),
+      ).toBe(false);
+    });
   });
 
   it("normalizes default-equivalent enum values (http, auto) to unset", () => {
@@ -125,40 +156,96 @@ describe("deepseekAgentSettings", () => {
     expect(hasDeepSeekAgentSettingOverrides(invalid)).toBe(false);
   });
 
-  it("enforces exact integer bounds on every key", () => {
-    expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "1")).toBe(1);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "50")).toBe(50);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "0")).toBeUndefined();
-    expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "51")).toBeUndefined();
+  describe("parseDeepSeekIntSetting", () => {
+    it("DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, 1", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "1")).toBe(1);
+    });
 
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, "0")).toBe(0);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, "16")).toBe(16);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, "17")).toBeUndefined();
+    it("DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, 50", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "50")).toBe(50);
+    });
 
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "1")).toBe(1);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "64")).toBe(64);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "0")).toBeUndefined();
-    expect(
-      parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "65"),
-    ).toBeUndefined();
+    it("DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, 0", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "0")).toBeUndefined();
+    });
 
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "1")).toBe(1);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "64")).toBe(64);
-    expect(
-      parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "0"),
-    ).toBeUndefined();
-    expect(
-      parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "65"),
-    ).toBeUndefined();
+    it("DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, 51", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_WEB_SEARCH_COUNT_SETTING_KEY, "51")).toBeUndefined();
+    });
 
-    expect(parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "5")).toBe(5);
-    expect(parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "600")).toBe(600);
-    expect(
-      parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "4"),
-    ).toBeUndefined();
-    expect(
-      parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "601"),
-    ).toBeUndefined();
+    it("DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, 0", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, "0")).toBe(0);
+    });
+
+    it("DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, 16", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, "16")).toBe(16);
+    });
+
+    it("DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, 17", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_MAX_SUBAGENT_DEPTH_SETTING_KEY, "17"),
+      ).toBeUndefined();
+    });
+
+    it("DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, 1", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "1")).toBe(1);
+    });
+
+    it("DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, 64", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "64")).toBe(64);
+    });
+
+    it("DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, 0", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "0"),
+      ).toBeUndefined();
+    });
+
+    it("DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, 65", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_MAX_ACTIVE_SUBAGENTS_SETTING_KEY, "65"),
+      ).toBeUndefined();
+    });
+
+    it("DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, 1", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "1")).toBe(1);
+    });
+
+    it("DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, 64", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "64")).toBe(64);
+    });
+
+    it("DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, 0", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "0"),
+      ).toBeUndefined();
+    });
+
+    it("DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, 65", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_MAX_PARALLEL_TOOL_CALLS_SETTING_KEY, "65"),
+      ).toBeUndefined();
+    });
+
+    it("DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, 5", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "5")).toBe(5);
+    });
+
+    it("DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, 600", () => {
+      expect(parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "600")).toBe(600);
+    });
+
+    it("DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, 4", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "4"),
+      ).toBeUndefined();
+    });
+
+    it("DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, 601", () => {
+      expect(
+        parseDeepSeekIntSetting(DEEPSEEK_SHELL_TIMEOUT_SECONDS_SETTING_KEY, "601"),
+      ).toBeUndefined();
+    });
   });
 
   it("treats disabling uploadSessionLog as an override", () => {

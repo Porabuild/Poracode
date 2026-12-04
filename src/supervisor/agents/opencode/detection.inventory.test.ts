@@ -20,9 +20,9 @@ afterEach(() => {
 
 describe("OpenCode catalog discovery", () => {
   it.each([
-    { version: "2.4.1", pathField: "location" },
-    { version: "2.4.1", pathField: "path" },
-  ])("discovers providers and models on $version", async ({ version, pathField }) => {
+    { name: "location field 2.4.1: discovered", version: "2.4.1", pathField: "location" },
+    { name: "path field 2.4.1: discovered", version: "2.4.1", pathField: "path" },
+  ])("$name", async ({ version, pathField }) => {
     const model = {
       providerID: "upstream",
       id: "chat-model",

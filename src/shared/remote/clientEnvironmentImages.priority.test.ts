@@ -16,13 +16,13 @@ afterEach(() => {
 });
 
 function harness(options: Partial<RemoteEnvironmentImageCacheOptions> = {}) {
-  const { cache, fetches, revoked } = createImageCacheHarness(options);
+  const { cache, fetches, revoked, waitForFetch } = createImageCacheHarness(options);
   caches.add(cache);
   const resolve = (index: number, values: number[]) => {
     fetches[index]!.resolve(new Uint8Array(values));
   };
   const snapshot = (path: string) => cache.resolutionForImageKey(environmentLocalImageKey(path));
-  return { cache, fetches, revoked, resolve, snapshot };
+  return { cache, fetches, revoked, resolve, snapshot, waitForFetch };
 }
 
 it("bounds a 76-reference gallery burst without aborting or evicting mounted images", async () => {
@@ -44,7 +44,7 @@ it("bounds a 76-reference gallery burst without aborting or evicting mounted ima
   expect(h.fetches.every((fetch) => !fetch.signal.aborted)).toBe(true);
 
   for (let index = 0; index < ENVIRONMENT_IMAGE_CACHE_MAX_ENTRIES; index++) {
-    await vi.waitFor(() => expect(h.fetches[index]).toBeDefined());
+    await h.waitForFetch(index);
     h.resolve(index, [index]);
   }
   await vi.waitFor(() =>
@@ -63,7 +63,8 @@ it("bounds a 76-reference gallery burst without aborting or evicting mounted ima
   const next = refs[75]!;
   h.cache.subscribeImageKey(environmentImageRefKey(next), () => undefined);
   h.cache.imageRefResolution(next);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(65));
+  await h.waitForFetch(64);
+  expect(h.fetches).toHaveLength(65);
   h.resolve(64, [75]);
   await vi.waitFor(() =>
     expect(h.cache.resolutionForImageKey(environmentImageRefKey(next)).url).not.toBe(""),
@@ -80,10 +81,12 @@ it("promotes a mounted image ahead of the gallery queue", async () => {
   h.cache.subscribeImageKey(environmentLocalImageKey("/c"), () => undefined);
   h.cache.localImageResolution("/c");
   h.resolve(0, [1]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   expect(h.fetches[1]!.requestPath).toContain("path=%2Fc");
   h.resolve(1, [2]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   expect(h.fetches[2]!.requestPath).toContain("path=%2Fb");
 });
 
@@ -101,7 +104,8 @@ it("drops an over-budget prefetch and lets a mounted consumer retry it without t
   expect(h.fetches).toHaveLength(2);
   h.cache.subscribeImageKey(environmentLocalImageKey("/background"), () => undefined);
   h.cache.localImageResolution("/background");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   h.resolve(2, [3, 4, 5]);
   await vi.waitFor(() => expect(h.snapshot("/background").url).toBe("blob:3"));
   expect(h.snapshot("/visible").url).toBe("blob:1");
@@ -127,7 +131,8 @@ it("protects an active download when foreground demand replaces a queued prefetc
   expect(h.fetches).toHaveLength(1);
   expect(h.fetches[0]!.signal.aborted).toBe(false);
   h.resolve(0, [1]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   expect(h.fetches[1]!.requestPath).toContain("path=%2Fnext");
   expect(h.snapshot("/visible").url).toBe("blob:1");
 });
@@ -168,7 +173,8 @@ it("starts a focused image in a reserved slot ahead of queued mounted images", a
   await vi.waitFor(() => expect(h.snapshot("/focus").url).not.toBe(""));
   expect(h.fetches).toHaveLength(2);
   h.resolve(0, [1]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   expect(h.fetches[2]!.requestPath).toContain("path=%2Fc");
 });
 
@@ -202,7 +208,8 @@ it("starts queued transcript images bottom to top whatever order the rows reques
   const started: string[] = [];
   for (let index = 0; index < 4; index++) {
     h.resolve(index, [index]);
-    await vi.waitFor(() => expect(h.fetches).toHaveLength(index + 2));
+    await h.waitForFetch(index + 1);
+    expect(h.fetches).toHaveLength(index + 2);
     started.push(decodeURIComponent(h.fetches[index + 1]!.requestPath.split("path=")[1]!));
   }
   expect(started).toEqual(["/row-9", "/row-8", "/row-5", "/row-3"]);
@@ -218,10 +225,12 @@ it("starts unranked demand before ranked transcript images and refreshes a re-re
   h.cache.localImageResolution("/row-2", "foreground", undefined, 6);
 
   h.resolve(0, [1]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   expect(h.fetches[1]!.requestPath).toContain("composer");
   h.resolve(1, [2]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   expect(h.fetches[2]!.requestPath).toContain("row-2");
 });
 
@@ -236,7 +245,8 @@ it("prefetch at capacity replaces the least-recently-used unmounted entry, never
   await vi.waitFor(() => expect(h.snapshot("/old").url).toBe("blob:2"));
 
   h.cache.localImageResolution("/next", "prefetch");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   expect(h.fetches[2]!.requestPath).toContain("path=%2Fnext");
   expect(h.revoked).toContain("blob:2");
   expect(h.snapshot("/visible").url).toBe("blob:1");
@@ -264,13 +274,16 @@ it("prefetch starts after foreground demand and ahead of background work", async
   h.cache.localImageResolution("/fg");
   expect(h.fetches).toHaveLength(1);
   h.resolve(0, [1]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   expect(h.fetches[1]!.requestPath).toContain("path=%2Ffg");
   h.resolve(1, [2]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   expect(h.fetches[2]!.requestPath).toContain("path=%2Fpf");
   h.resolve(2, [3]);
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(4));
+  await h.waitForFetch(3);
+  expect(h.fetches).toHaveLength(4);
   expect(h.fetches[3]!.requestPath).toContain("path=%2Fbg");
 });
 
@@ -285,7 +298,8 @@ it("an over-budget prefetch replaces older unmounted bytes instead of dropping i
   await vi.waitFor(() => expect(h.snapshot("/old").url).toBe("blob:2"));
 
   h.cache.localImageResolution("/new", "prefetch");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   h.resolve(2, [5, 6, 7]);
   await vi.waitFor(() => expect(h.snapshot("/new").url).toBe("blob:3"));
   expect(h.revoked).toContain("blob:2");
@@ -299,7 +313,8 @@ it("a prefetch never aborts another unsettled prefetch", async () => {
   h.cache.localImageResolution("/visible");
   h.resolve(0, [1]);
   h.cache.localImageResolution("/a", "prefetch");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   h.cache.localImageResolution("/b", "prefetch");
   expect(h.fetches).toHaveLength(2);
   expect(h.fetches[1]!.signal.aborted).toBe(false);
@@ -314,14 +329,16 @@ it("foreground demand bypasses a prefetch eviction latch", async () => {
 
   h.cache.subscribeImageKey(environmentLocalImageKey("/visible"), () => undefined);
   h.cache.localImageResolution("/visible");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   h.resolve(1, [2]);
   await vi.waitFor(() => expect(h.snapshot("/visible").url).toBe("blob:2"));
   expect(h.snapshot("/p").url).toBe("");
 
   h.cache.subscribeImageKey(environmentLocalImageKey("/p"), () => undefined);
   h.cache.localImageResolution("/p");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(3));
+  await h.waitForFetch(2);
+  expect(h.fetches).toHaveLength(3);
   expect(h.fetches[2]!.requestPath).toContain("path=%2Fp");
 });
 
@@ -333,7 +350,8 @@ it("an over-budget prefetch drops itself rather than displacing a mounted image"
   await vi.waitFor(() => expect(h.snapshot("/visible").url).toBe("blob:1"));
 
   h.cache.localImageResolution("/new", "prefetch");
-  await vi.waitFor(() => expect(h.fetches).toHaveLength(2));
+  await h.waitForFetch(1);
+  expect(h.fetches).toHaveLength(2);
   h.resolve(1, [4, 5, 6]);
   await vi.waitFor(() => expect(h.revoked).toContain("blob:2"));
   expect(h.snapshot("/new").url).toBe("");

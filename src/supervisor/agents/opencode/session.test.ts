@@ -286,7 +286,13 @@ const launchCompletions = (harness: Harness, itemId: string) =>
 describe("OpenCodeSession", () => {
   afterEach(clearOpenCodeSessionDatabases);
 
-  it("hydrates plugin goals, routes UI controls through native commands and stops polling on disposal", async () => {
+  it("hydrates plugin goals, routes UI controls through native commands and stops polling on disposal", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const goal = {
       id: "goal-1",
       sessionID: "ses_new",
@@ -315,6 +321,10 @@ describe("OpenCodeSession", () => {
           ]),
         ),
       );
+      const activeReads = mocks.readOpenCodeGoalState.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(mocks.readOpenCodeGoalState).toHaveBeenCalledTimes(activeReads + 1);
+
       await h.session.controlGoal({ action: "pause" });
       expect(command).toHaveBeenLastCalledWith({
         sessionID: "ses_new",
@@ -350,7 +360,7 @@ describe("OpenCodeSession", () => {
       mocks.readOpenCodeGoalState.mockResolvedValue(undefined);
     }
     const reads = mocks.readOpenCodeGoalState.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await vi.advanceTimersByTimeAsync(1100);
     expect(mocks.readOpenCodeGoalState).toHaveBeenCalledTimes(reads);
   });
 

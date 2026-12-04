@@ -143,26 +143,59 @@ describe("parseCodexVersionLine + isCodexSemverSupportedForHooks", () => {
     expect(parseCodexVersionLine("")).toBeNull();
   });
 
-  it("gates hooks support at 0.122.0", () => {
+  it("isCodexSemverSupportedForHooks maps [0,121,0]", () => {
     expect(isCodexSemverSupportedForHooks([0, 121, 0])).toBe(false);
+  });
+
+  it("isCodexSemverSupportedForHooks maps [0,121,99]", () => {
     expect(isCodexSemverSupportedForHooks([0, 121, 99])).toBe(false);
+  });
+
+  it("isCodexSemverSupportedForHooks maps [0,122,0]", () => {
     expect(isCodexSemverSupportedForHooks([0, 122, 0])).toBe(true);
+  });
+
+  it("isCodexSemverSupportedForHooks maps [0,123,0]", () => {
     expect(isCodexSemverSupportedForHooks([0, 123, 0])).toBe(true);
+  });
+
+  it("isCodexSemverSupportedForHooks maps null", () => {
     expect(isCodexSemverSupportedForHooks(null)).toBe(false);
   });
 
-  it("uses the renamed hooks feature flag from 0.130.0 onward", () => {
+  it("codexHooksFeatureFlagForSemver maps [0,129,99]", () => {
     expect(codexHooksFeatureFlagForSemver([0, 129, 99])).toBe("codex_hooks");
+  });
+
+  it("codexHooksFeatureFlagForSemver maps [0,130,0]", () => {
     expect(codexHooksFeatureFlagForSemver([0, 130, 0])).toBe("hooks");
+  });
+
+  it("codexHooksFeatureFlagForSemver maps [0,131,0]", () => {
     expect(codexHooksFeatureFlagForSemver([0, 131, 0])).toBe("hooks");
+  });
+
+  it("codexHooksFeatureFlagForSemver maps [1,0,0]", () => {
     expect(codexHooksFeatureFlagForSemver([1, 0, 0])).toBe("hooks");
+  });
+
+  it("codexHooksFeatureFlagForSemver maps null", () => {
     expect(codexHooksFeatureFlagForSemver(null)).toBe("codex_hooks");
   });
 
-  it("gates the goals feature flag at 0.130.0", () => {
+  it("isCodexSemverSupportedForGoals maps [0,129,99]", () => {
     expect(isCodexSemverSupportedForGoals([0, 129, 99])).toBe(false);
+  });
+
+  it("isCodexSemverSupportedForGoals maps [0,130,0]", () => {
     expect(isCodexSemverSupportedForGoals([0, 130, 0])).toBe(true);
+  });
+
+  it("isCodexSemverSupportedForGoals maps [1,0,0]", () => {
     expect(isCodexSemverSupportedForGoals([1, 0, 0])).toBe(true);
+  });
+
+  it("isCodexSemverSupportedForGoals maps null", () => {
     expect(isCodexSemverSupportedForGoals(null)).toBe(false);
   });
 });

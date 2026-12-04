@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { AgentInstanceConfigMap } from "@/shared/contracts";
 import { usageProvidersForAgentInstances } from "../usageProviders";

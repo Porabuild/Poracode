@@ -533,4 +533,97 @@ describe("syncRemoteGitStatePatch", () => {
       5,
     );
   });
+
+  it("projects pull request data and details carried by a patch", () => {
+    const projectId = remoteProjectId(HOST, PROJECT);
+    syncRemoteGitStateSnapshot(HOST, makeSnapshot({ prTitle: "Initial" }));
+
+    const prRef = { hostId: HOST, projectId: PROJECT, prNumber: 182 };
+    syncRemoteGitStatePatch(HOST, {
+      revision: 2,
+      pullRequests: {
+        [pullRequestKey(prRef)]: makePrState("Updated", {
+          desktopId: HOST,
+          projectId: PROJECT,
+          data: { checksStatus: "FAILURE" },
+          details: { title: "Updated details" },
+        }),
+      },
+    });
+
+    const store = useGitStore.getState();
+    expect(store.prData[WORKTREE]).toMatchObject({ title: "Updated", checksStatus: "FAILURE" });
+    expect(store.prDetails[`${projectId}#182`]?.title).toBe("Updated details");
+  });
+});
+
+describe("clearRemoteGitState", () => {
+  it("drops only the named host's replay guard so a stale revision lands again", () => {
+    const hostARef = { hostId: "desktop-1", projectId: "project-1" };
+    const hostBRef = { hostId: "desktop-2", projectId: "project-1" };
+    const hostAWorktree = "/host-a/worktree";
+    const hostBWorktree = "/host-b/worktree";
+    const hostAProjectId = remoteProjectId("desktop-1", "project-1");
+    const hostBProjectId = remoteProjectId("desktop-2", "project-1");
+
+    syncRemoteGitStateSnapshot(
+      "desktop-1",
+      makeSnapshot({
+        desktopId: "desktop-1",
+        projectId: "project-1",
+        revision: 10,
+        targetRef: { ...hostARef, worktreePath: hostAWorktree },
+        project: makeProjectState(hostARef, { status: makeStatus({ behind: 4 }) }),
+        prTitle: "Latest A",
+      }),
+      "e1",
+    );
+    syncRemoteGitStateSnapshot(
+      "desktop-2",
+      makeSnapshot({
+        desktopId: "desktop-2",
+        projectId: "project-1",
+        revision: 10,
+        targetRef: { ...hostBRef, worktreePath: hostBWorktree },
+        project: makeProjectState(hostBRef, { status: makeStatus({ behind: 5 }) }),
+        prTitle: "Latest B",
+      }),
+      "e1",
+    );
+
+    clearRemoteGitState("desktop-1");
+
+    // The cleared host's replay guard is gone, so revision 1 lands again.
+    syncRemoteGitStateSnapshot(
+      "desktop-1",
+      makeSnapshot({
+        desktopId: "desktop-1",
+        projectId: "project-1",
+        revision: 1,
+        targetRef: { ...hostARef, worktreePath: hostAWorktree },
+        project: makeProjectState(hostARef, { status: makeStatus({ behind: 9 }) }),
+        prTitle: "Replay A",
+      }),
+      "e1",
+    );
+    // The other host keeps its guard, so the same replayed revision is stale.
+    syncRemoteGitStateSnapshot(
+      "desktop-2",
+      makeSnapshot({
+        desktopId: "desktop-2",
+        projectId: "project-1",
+        revision: 1,
+        targetRef: { ...hostBRef, worktreePath: hostBWorktree },
+        project: makeProjectState(hostBRef, { status: makeStatus({ behind: 7 }) }),
+        prTitle: "Stale B",
+      }),
+      "e1",
+    );
+
+    const store = useGitStore.getState();
+    expect(store.statuses[hostAProjectId]?.behind).toBe(9);
+    expect(store.prData[hostAWorktree]).toMatchObject({ title: "Replay A" });
+    expect(store.statuses[hostBProjectId]?.behind).toBe(5);
+    expect(store.prData[hostBWorktree]).toMatchObject({ title: "Latest B" });
+  });
 });

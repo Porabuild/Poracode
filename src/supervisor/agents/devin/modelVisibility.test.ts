@@ -74,16 +74,19 @@ describe("Devin default model visibility", () => {
         ],
       }),
     );
-    expect(devinDefaultHiddenModels(families)).not.toContain("opaque-recommended");
-    expect(devinDefaultHiddenModels([...families, extra[0]!])).toContain("opaque-recommended");
+    expect(devinDefaultHiddenModels(families)).toEqual(["opaque-old", "opaque-old-fast"]);
+    expect(devinDefaultHiddenModels([...families, extra[0]!])).toEqual([
+      "opaque-old",
+      "opaque-old-fast",
+      "opaque-recommended",
+    ]);
     expect(devinDefaultHiddenModels([...families, ...extra])).toEqual([
       "opaque-old",
       "opaque-old-fast",
       "opaque-recommended",
       "new-glm",
     ]);
-    // A newer Flash model is not a replacement for the latest Pro line.
-    expect(devinDefaultHiddenModels([...families, ...extra])).not.toContain("opaque-pro");
+    // The exact list above keeps the latest Pro despite the newer Flash model.
     expect(devinDefaultHiddenModels([families[0]!])).toEqual([]);
   });
 
@@ -125,12 +128,22 @@ describe("Devin default model visibility", () => {
   it("keeps all raw choices available for explicit show-all and saved thread selections", () => {
     const source = { ...devinDefaultCapabilities, ...devinModelCapabilities(families) };
     const filtered = filterHiddenModels(source, undefined);
-    expect(filtered.models.map((model) => model.id)).not.toContain("opaque-old");
-    expect(filterHiddenModels(source, []).models).toEqual(source.models);
-    expect(
-      withModelVisible(filtered, source, "opaque-old").models.map((model) => model.id),
-    ).toContain("opaque-old");
-    expect(source.models.map((model) => model.id)).toContain("opaque-old");
+    expect(filtered.models.map((model) => model.id)).toEqual([
+      "opaque-current",
+      "opaque-recommended",
+      "opaque-pro",
+      "swe-1.6-looking-uid",
+    ]);
+    const expectedModels = [
+      { id: "opaque-old", label: "SWE-1.6" },
+      { id: "opaque-current", label: "SWE-2" },
+      { id: "opaque-recommended", label: "GLM-5.2" },
+      { id: "opaque-pro", label: "Gemini 3.1 Pro" },
+      { id: "swe-1.6-looking-uid", label: "Future model" },
+    ];
+    expect(filterHiddenModels(source, []).models).toEqual(expectedModels);
+    expect(withModelVisible(filtered, source, "opaque-old").models).toEqual(expectedModels);
+    expect(source.models).toEqual(expectedModels);
   });
 
   it("declares GUI defaults only for native accepted UIDs, without widening the negotiated menu", () => {
@@ -147,11 +160,16 @@ describe("Devin default model visibility", () => {
     )!;
     const source = capabilitiesForPresentation({ ...devinDefaultCapabilities, ...result }, "gui");
     expect(source.defaultHiddenModels).toEqual(["opaque-old-fast"]);
-    expect(source.models).toHaveLength(3);
+    const expectedModels = [
+      { id: "opaque-old-fast", label: "Older Fast" },
+      { id: "opaque-recommended", label: "Recommended" },
+      { id: "unknown", label: "New" },
+    ];
+    expect(source.models).toEqual(expectedModels);
     expect(filterHiddenModels(source, undefined).models.map((model) => model.id)).toEqual([
       "opaque-recommended",
       "unknown",
     ]);
-    expect(filterHiddenModels(source, []).models).toHaveLength(3);
+    expect(filterHiddenModels(source, []).models).toEqual(expectedModels);
   });
 });

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ProviderModelMenuProvider } from "../../common/ProviderModelMenu";
 import type { ProviderModelItem } from "../../common/ProviderModelMenu/parts/types";

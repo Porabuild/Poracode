@@ -233,6 +233,30 @@ describe("BrowserDownloadManager", () => {
     expect(dbSetState).not.toHaveBeenCalled();
   });
 
+  it("never rewrites malformed persisted history", async () => {
+    const bytes = '{"version":1,"downloads":[{"id":"persisted-id"';
+    dbGetState.mockReturnValue(bytes);
+    const { BrowserDownloadManager } = await import("./BrowserDownloadManager");
+    const session = new FakeSession();
+    const manager = new BrowserDownloadManager(session as never, stateStore);
+
+    try {
+      expect(manager.list()).toEqual([]);
+
+      const item = new FakeDownloadItem();
+      session.emitDownload(item);
+      item.state = "completed";
+      item.resumable = false;
+      item.emit("done", {}, "completed");
+      expect(manager.list()).toEqual([expect.objectContaining({ state: "completed" })]);
+    } finally {
+      manager.dispose();
+    }
+
+    expect(dbSetState).not.toHaveBeenCalled();
+    expect(dbGetState("browser-downloads-v1")).toBe(bytes);
+  });
+
   it("removes terminal history without deleting the file", async () => {
     const { BrowserDownloadManager } = await import("./BrowserDownloadManager");
     const session = new FakeSession();

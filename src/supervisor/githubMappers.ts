@@ -192,6 +192,37 @@ export function mapPrData(raw: Record<string, unknown>, viewerLogin?: string): P
   return result;
 }
 
+export function selectLatestPr(items: unknown[]): Record<string, unknown> | null {
+  return items.reduce<Record<string, unknown> | null>((latest, item) => {
+    if (!item || typeof item !== "object") return latest;
+    const pr = item as Record<string, unknown>;
+    const number = typeof pr.number === "number" ? pr.number : 0;
+    const latestNumber = typeof latest?.number === "number" ? latest.number : 0;
+    return number > latestNumber ? pr : latest;
+  }, null);
+}
+
+export function mapPrsByHeadBranch(items: unknown): Record<string, PrData> {
+  if (!Array.isArray(items)) return {};
+  // Group PRs by head branch, then reuse the single-branch "highest PR number
+  // wins" rule (selectLatestPr) to pick one per branch.
+  const byBranch = new Map<string, unknown[]>();
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const branch = (item as Record<string, unknown>).headRefName;
+    if (typeof branch !== "string" || !branch) continue;
+    const group = byBranch.get(branch);
+    if (group) group.push(item);
+    else byBranch.set(branch, [item]);
+  }
+  const result: Record<string, PrData> = {};
+  for (const [branch, group] of byBranch) {
+    const latest = selectLatestPr(group);
+    if (latest) result[branch] = mapPrData(latest);
+  }
+  return result;
+}
+
 export function mapPrAuthor(raw: unknown): PrAuthor | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const obj = raw as Record<string, unknown>;

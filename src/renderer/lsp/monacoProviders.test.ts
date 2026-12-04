@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, it, vi } from "vitest";
 import type { Monaco } from "@monaco-editor/react";
 import type { editor as Editor, languages, CancellationToken, Position } from "monaco-editor";

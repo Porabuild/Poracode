@@ -6,9 +6,14 @@ import {
 } from "./acpFileChangeContent";
 
 describe("extractAcpFileChangesFromContent", () => {
-  it("returns an empty list for non-array content", () => {
-    expect(extractAcpFileChangesFromContent(undefined)).toEqual([]);
-    expect(extractAcpFileChangesFromContent({ type: "diff" })).toEqual([]);
+  describe("returns an empty list for non-array content", () => {
+    it("undefined", () => {
+      expect(extractAcpFileChangesFromContent(undefined)).toEqual([]);
+    });
+
+    it("object with type", () => {
+      expect(extractAcpFileChangesFromContent({ type: "diff" })).toEqual([]);
+    });
   });
 
   it("builds a unified diff from ACP diff content blocks", () => {
@@ -40,9 +45,17 @@ describe("extractAcpFileChangesFromContent", () => {
 });
 
 describe("hasSubstantialAcpRawOutput", () => {
-  it("treats empty objects as non-substantial so content diffs can win", () => {
-    expect(hasSubstantialAcpRawOutput({})).toBe(false);
-    expect(hasSubstantialAcpRawOutput(undefined)).toBe(false);
-    expect(hasSubstantialAcpRawOutput({ stdout: "ok" })).toBe(true);
+  describe("treats empty objects as non-substantial so content diffs can win", () => {
+    it("empty object", () => {
+      expect(hasSubstantialAcpRawOutput({})).toBe(false);
+    });
+
+    it("undefined", () => {
+      expect(hasSubstantialAcpRawOutput(undefined)).toBe(false);
+    });
+
+    it("object with stdout", () => {
+      expect(hasSubstantialAcpRawOutput({ stdout: "ok" })).toBe(true);
+    });
   });
 });

@@ -59,6 +59,11 @@ describe("PersistentJsonLineHost", () => {
 
   it("rejects an oversized unterminated response", async () => {
     const host = createHost({ maxBytes: 32 });
+    // Let the helper finish starting before the action deadline begins.
+    await expect(
+      host.request("echo", { value: 1 }, { timeoutMs: 5_000 }),
+      "fixture helper startup echo",
+    ).resolves.toBe(1);
     await expect(host.request("oversized", { bytes: 128 })).rejects.toMatchObject({
       code: "buffer_overflow",
     });

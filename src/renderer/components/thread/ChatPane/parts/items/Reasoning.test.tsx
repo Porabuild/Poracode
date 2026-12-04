@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { Reasoning } from "./Reasoning";
 
@@ -74,9 +74,9 @@ describe("Reasoning", () => {
     expect(view.container.querySelector(".poracode-brain-thinking")).not.toBeNull();
 
     view.rerender(
-      <AppProvider>
+      <I18nTestWrapper>
         <Reasoning item={item} isLive={false} />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
 
     expect(view.container).toHaveTextContent("Thought");
@@ -173,9 +173,9 @@ describe("Reasoning", () => {
 
 function renderReasoning(item: RuntimeChatItem) {
   return render(
-    <AppProvider>
+    <I18nTestWrapper>
       <Reasoning item={item} isLive />
-    </AppProvider>,
+    </I18nTestWrapper>,
   );
 }
 
@@ -184,9 +184,9 @@ function rerenderReasoning(
   item: RuntimeChatItem,
 ) {
   rerender(
-    <AppProvider>
+    <I18nTestWrapper>
       <Reasoning item={item} isLive />
-    </AppProvider>,
+    </I18nTestWrapper>,
   );
 }
 

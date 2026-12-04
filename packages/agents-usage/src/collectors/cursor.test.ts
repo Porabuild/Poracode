@@ -46,7 +46,11 @@ function fakeHost(token: OAuthToken | undefined): {
     http: {
       request: async (req) => {
         sent.cookie = req.headers?.Cookie;
-        return { status: 200, headers: {}, body: JSON.stringify({ membershipType: "pro" }) };
+        return {
+          status: 200,
+          headers: {},
+          body: JSON.stringify({ membershipType: "pro" }),
+        };
       },
     },
   };
@@ -55,7 +59,10 @@ function fakeHost(token: OAuthToken | undefined): {
 
 describe("collectCursor cookie", () => {
   it("composes WorkosCursorSessionToken as userId::jwt when accountId is present", async () => {
-    const { host, sent } = fakeHost({ accessToken: "jwt-abc", accountId: "user_01ABC" });
+    const { host, sent } = fakeHost({
+      accessToken: "jwt-abc",
+      accountId: "user_01ABC",
+    });
     await collectCursor(host);
     expect(sent.cookie).toBe("WorkosCursorSessionToken=user_01ABC%3A%3Ajwt-abc");
   });
@@ -70,12 +77,18 @@ describe("collectCursor cookie", () => {
     "collects shared quota for CLI or API-key accounts (API key: %s)",
     async (apiKey) => {
       const token = `header.${Buffer.from(JSON.stringify({ sub: "auth0|fixture-user", email: "work@example.com" })).toString("base64url")}.sig`;
-      const requests: Array<{ url: string; method?: string; headers?: Record<string, string> }> =
-        [];
+      const requests: Array<{
+        url: string;
+        method?: string;
+        headers?: Record<string, string>;
+      }> = [];
       const host: HostPort = {
         now: () => NOW,
         credentials: {
-          getOAuthToken: async () => ({ accessToken: token, accountId: "fixture-user" }),
+          getOAuthToken: async () => ({
+            accessToken: token,
+            accountId: "fixture-user",
+          }),
           getSecret: async () => undefined,
         },
         http: {
@@ -83,19 +96,27 @@ describe("collectCursor cookie", () => {
             requests.push(req);
             const bodies: Record<string, unknown> = {
               [CURSOR_API_KEY_EXCHANGE_ENDPOINT]: { accessToken: token },
-              [CURSOR_PLAN_INFO_ENDPOINT]: { planInfo: { planName: "premium" } },
+              [CURSOR_PLAN_INFO_ENDPOINT]: {
+                planInfo: { planName: "premium" },
+              },
               [CURSOR_PERIOD_USAGE_ENDPOINT]: {
                 planUsage: { autoPercentUsed: 0, apiPercentUsed: 0 },
               },
               "https://cursor.com/api/usage-summary": {
                 membershipType: "premium",
-                individualUsage: { plan: { autoPercentUsed: 0, apiPercentUsed: 0 } },
+                individualUsage: {
+                  plan: { autoPercentUsed: 0, apiPercentUsed: 0 },
+                },
               },
               [CURSOR_SHARED_USAGE_ENDPOINT]: SHARED_USAGE,
               [CURSOR_BILLING_USAGE_ENDPOINT]: BILLING_USAGE,
             };
             if (!(req.url in bodies)) throw new Error(`unexpected URL: ${req.url}`);
-            return { status: 200, headers: {}, body: JSON.stringify(bodies[req.url]) };
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify(bodies[req.url]),
+            };
           },
         },
       };
@@ -124,7 +145,9 @@ describe("collectCursor cookie", () => {
         headers: {},
         body: JSON.stringify({
           membershipType: "pro",
-          individualUsage: { plan: { autoPercentUsed: 20, apiPercentUsed: 30 } },
+          individualUsage: {
+            plan: { autoPercentUsed: 20, apiPercentUsed: 30 },
+          },
         }),
       };
     };
@@ -154,7 +177,10 @@ describe("collectCursor cookie", () => {
         // is requested through the current moment rather than the future reset.
         now: () => 1_795_608_000_000,
         credentials: {
-          getOAuthToken: async () => ({ accessToken: token, accountId: "fixture-user" }),
+          getOAuthToken: async () => ({
+            accessToken: token,
+            accountId: "fixture-user",
+          }),
           getSecret: async () => undefined,
         },
         http: {
@@ -208,7 +234,11 @@ describe("collectCursor cookie", () => {
               [CURSOR_AGGREGATED_USAGE_ENDPOINT]: aggregatedBody,
             };
             if (!(req.url in bodies)) throw new Error(`unexpected URL: ${req.url}`);
-            return { status: 200, headers: {}, body: JSON.stringify(bodies[req.url]) };
+            return {
+              status: 200,
+              headers: {},
+              body: JSON.stringify(bodies[req.url]),
+            };
           },
         },
       };
@@ -267,26 +297,39 @@ describe("parseCursorUsage", () => {
         NOW,
         { shared: SHARED_USAGE, billing: BILLING_USAGE },
       );
-      expect(snap.status).toBe("ok");
-      expect(snap.windows).toEqual([
+      const plan = (
         {
-          id: "weekly",
-          label: "Weekly",
-          usedPercent: 8.927,
-          unit: "percent",
-          resetsAt: NOW + 3 * 86_400_000,
-        },
-        {
-          id: "extra-usage",
-          label: "Extra usage",
-          unit: "usd",
-          currency: "USD",
-          used: 7.25,
-          limit: 10,
-          usedPercent: 72.5,
-          resetsAt: NOW + 20 * 86_400_000,
-        },
-      ]);
+          premium: "Grok Build Premium",
+          super: "Grok Build Super",
+          ultra: "Grok Build Ultra",
+          unified_ultra: "Grok Build Ultra",
+        } as Record<string, string>
+      )[membershipType];
+      expect(snap).toEqual({
+        providerId: "cursor",
+        status: "ok",
+        plan,
+        windows: [
+          {
+            id: "weekly",
+            label: "Weekly",
+            usedPercent: 8.927,
+            unit: "percent",
+            resetsAt: NOW + 3 * 86_400_000,
+          },
+          {
+            id: "extra-usage",
+            label: "Extra usage",
+            unit: "usd",
+            currency: "USD",
+            used: 7.25,
+            limit: 10,
+            usedPercent: 72.5,
+            resetsAt: NOW + 20 * 86_400_000,
+          },
+        ],
+        fetchedAt: NOW,
+      });
     },
   );
 
@@ -309,11 +352,28 @@ describe("parseCursorUsage", () => {
       shared: SHARED_USAGE,
       billing: {
         ...BILLING_USAGE,
-        monthlyUsage: { ...BILLING_USAGE.monthlyUsage, usedCents: 0, limitCents: null },
+        monthlyUsage: {
+          ...BILLING_USAGE.monthlyUsage,
+          usedCents: 0,
+          limitCents: null,
+        },
       },
     });
-    expect(snap.plan).toBe("Grok Build Premium");
-    expect(snap.windows.map((w) => w.id)).toEqual(["weekly"]);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Premium",
+      windows: [
+        {
+          id: "weekly",
+          label: "Weekly",
+          usedPercent: 8.927,
+          unit: "percent",
+          resetsAt: NOW + 3 * 86_400_000,
+        },
+      ],
+      fetchedAt: NOW,
+    });
   });
 
   it("shows paid usage without inventing a credit balance or spending cap", () => {
@@ -324,27 +384,68 @@ describe("parseCursorUsage", () => {
         monthlyUsage: { ...BILLING_USAGE.monthlyUsage, limitCents: null },
       },
     });
-    expect(snap.windows.map((w) => w.id)).toEqual(["weekly"]);
-    expect(snap.cost).toEqual({ amount: 7.25, currency: "USD", period: "cycle", estimated: false });
-    expect(snap.credits).toBeUndefined();
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "weekly",
+          label: "Weekly",
+          usedPercent: 8.927,
+          unit: "percent",
+          resetsAt: NOW + 3 * 86_400_000,
+        },
+      ],
+      cost: {
+        amount: 7.25,
+        currency: "USD",
+        period: "cycle",
+        estimated: false,
+      },
+      fetchedAt: NOW,
+    });
   });
 
   it.each([
     {},
     { availability: "identity_unlinked" },
-    { ...BILLING_USAGE, monthlyUsage: { ...BILLING_USAGE.monthlyUsage, usedCents: -1 } },
     {
       ...BILLING_USAGE,
-      monthlyUsage: { ...BILLING_USAGE.monthlyUsage, periodStart: new Date(NOW + 1).toISOString() },
+      monthlyUsage: { ...BILLING_USAGE.monthlyUsage, usedCents: -1 },
     },
     {
       ...BILLING_USAGE,
-      monthlyUsage: { ...BILLING_USAGE.monthlyUsage, resetsAt: new Date(NOW).toISOString() },
+      monthlyUsage: {
+        ...BILLING_USAGE.monthlyUsage,
+        periodStart: new Date(NOW + 1).toISOString(),
+      },
+    },
+    {
+      ...BILLING_USAGE,
+      monthlyUsage: {
+        ...BILLING_USAGE.monthlyUsage,
+        resetsAt: new Date(NOW).toISOString(),
+      },
     },
   ])("does not present unavailable or invalid paid usage as zero: %j", (billing) => {
-    const snap = parseCursorUsage({}, {}, NOW, { shared: SHARED_USAGE, billing });
-    expect(snap.status).toBe("ok");
-    expect(snap.windows.map((w) => w.id)).toEqual(["weekly"]);
+    const snap = parseCursorUsage({}, {}, NOW, {
+      shared: SHARED_USAGE,
+      billing,
+    });
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "weekly",
+          label: "Weekly",
+          usedPercent: 8.927,
+          unit: "percent",
+          resetsAt: NOW + 3 * 86_400_000,
+        },
+      ],
+      fetchedAt: NOW,
+    });
   });
 
   it.each([
@@ -365,8 +466,14 @@ describe("parseCursorUsage", () => {
       NOW,
       { shared },
     );
-    expect(snap.status).toBe("error");
-    expect(snap.windows).toEqual([]);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "error",
+      plan: "Grok Build Premium",
+      windows: [],
+      error: "Shared weekly usage unavailable",
+      fetchedAt: NOW,
+    });
   });
 
   it("keeps legacy Ultra's monthly pools when the Bot pool is not unified", () => {
@@ -381,10 +488,31 @@ describe("parseCursorUsage", () => {
       NOW,
       { shared: { ...SHARED_USAGE, isUnified: false }, billing: BILLING_USAGE },
     );
-    expect(snap.windows.map((w) => w.id)).toEqual(["cursor-auto", "cursor-api"]);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Ultra",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 20,
+          unit: "percent",
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 30,
+          unit: "percent",
+          currency: "USD",
+        },
+      ],
+      fetchedAt: NOW,
+    });
   });
 
   it("maps usage-summary to Auto / API windows with reset but without inventing API spend", () => {
+    const caseTime = 1_717_000_000_000;
     const body = {
       billingCycleEnd: "1719600000000",
       membershipType: "pro",
@@ -399,29 +527,39 @@ describe("parseCursorUsage", () => {
         onDemand: { used: 0, limit: 0, enabled: false },
       },
     };
-    const snap = parseCursorUsage(body, { email: "dev@example.com" }, NOW);
+    const snap = parseCursorUsage(body, { email: "dev@example.com" }, caseTime);
 
-    expect(snap.providerId).toBe("cursor");
-    expect(snap.status).toBe("ok");
-    expect(snap.plan).toBe("Grok Build Pro");
-    expect(snap.authenticatedAs).toBe("dev@example.com");
-    expect(snap.windows).toHaveLength(2); // on-demand disabled → no extra window
-
-    const auto = snap.windows.find((w) => w.id === "cursor-auto")!;
-    expect(auto.label).toBe("Grok Build Models");
-    expect(auto.usedPercent).toBe(34);
-    expect(auto.resetsAt).toBe(1_719_600_000_000);
-    const api = snap.windows.find((w) => w.id === "cursor-api")!;
-    expect(api.usedPercent).toBeCloseTo(37.4);
-    expect(api.used).toBeUndefined();
-    expect(api.limit).toBeUndefined();
-    expect(api.resetsAt).toBe(1_719_600_000_000);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Pro",
+      authenticatedAs: "dev@example.com",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 34,
+          unit: "percent",
+          resetsAt: 1_719_600_000_000,
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: expect.closeTo(37.4, 2),
+          unit: "percent",
+          currency: "USD",
+          resetsAt: 1_719_600_000_000,
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("does not attribute combined breakdown.total spend to API", () => {
     // Live payload: used/limit clamp at included $20 while breakdown.total is
     // combined Grok Build Models + API spend ($20 included + $8.75 bonus = $28.75).
     // Without aggregated per-model rows there is no honest API dollar split.
+    const caseTime = 1_717_000_000_000;
     const body = {
       membershipType: "pro",
       individualUsage: {
@@ -435,31 +573,72 @@ describe("parseCursorUsage", () => {
         },
       },
     };
-    const snap = parseCursorUsage(body, {}, NOW);
-    const api = snap.windows.find((w) => w.id === "cursor-api")!;
-    expect(api.usedPercent).toBeCloseTo(55.07);
-    expect(api.used).toBeUndefined();
-    expect(api.limit).toBeUndefined();
+    const snap = parseCursorUsage(body, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Pro",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 2.65,
+          unit: "percent",
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: expect.closeTo(55.07, 2),
+          unit: "percent",
+          currency: "USD",
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("omits plan dollars when they cannot be split by model", () => {
     // Clamped plan price $20/$20 is combined usage, not API spend or an API cap.
+    const caseTime = 1_717_000_000_000;
     const body = {
       membershipType: "pro",
       individualUsage: {
-        plan: { used: 2000, limit: 2000, autoPercentUsed: 3, apiPercentUsed: 44 },
+        plan: {
+          used: 2000,
+          limit: 2000,
+          autoPercentUsed: 3,
+          apiPercentUsed: 44,
+        },
       },
     };
-    const snap = parseCursorUsage(body, {}, NOW);
-    const api = snap.windows.find((w) => w.id === "cursor-api")!;
-    expect(api.usedPercent).toBe(44);
-    expect(api.used).toBeUndefined();
-    expect(api.limit).toBeUndefined();
+    const snap = parseCursorUsage(body, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Pro",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 3,
+          unit: "percent",
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 44,
+          unit: "percent",
+          currency: "USD",
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("does not show combined overspend as API spend", () => {
     // User case: ~$35.61 combined cost, $20 Pro included, API bar ~4.5%.
     // Dollars stay hidden unless aggregated events identify the API portion.
+    const caseTime = 1_717_000_000_000;
     const body = {
       membershipType: "pro",
       individualUsage: {
@@ -472,24 +651,56 @@ describe("parseCursorUsage", () => {
         },
       },
     };
-    const snap = parseCursorUsage(body, {}, NOW);
-    const api = snap.windows.find((w) => w.id === "cursor-api")!;
-    expect(api.usedPercent).toBeCloseTo(4.555);
-    expect(api.used).toBeUndefined();
-    expect(api.limit).toBeUndefined();
+    const snap = parseCursorUsage(body, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Pro",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 22.37,
+          unit: "percent",
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: expect.closeTo(4.555, 2),
+          unit: "percent",
+          currency: "USD",
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("does not use the vendor plan price as an API limit even when the ratio agrees", () => {
+    const caseTime = 1_717_000_000_000;
     const body = {
-      individualUsage: { plan: { used: 9347, limit: 25000, apiPercentUsed: 37.39 } },
+      individualUsage: {
+        plan: { used: 9347, limit: 25000, apiPercentUsed: 37.39 },
+      },
     };
-    const snap = parseCursorUsage(body, {}, NOW);
-    const api = snap.windows.find((w) => w.id === "cursor-api")!;
-    expect(api.used).toBeUndefined();
-    expect(api.limit).toBeUndefined();
+    const snap = parseCursorUsage(body, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 37.39,
+          unit: "percent",
+          currency: "USD",
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("separates Grok Build Models and API spend using aggregated event tiers", () => {
+    const caseTime = 1_717_000_000_000;
     const body = {
       membershipType: "enterprise",
       individualUsage: {
@@ -502,7 +713,7 @@ describe("parseCursorUsage", () => {
         },
       },
     };
-    const snap = parseCursorUsage(body, {}, NOW, {
+    const snap = parseCursorUsage(body, {}, caseTime, {
       aggregated: {
         aggregations: [
           { modelIntent: "cursor-fast", tier: 2, totalCents: 35418.8822 },
@@ -512,26 +723,56 @@ describe("parseCursorUsage", () => {
         ],
       },
     });
-    const auto = snap.windows.find((w) => w.id === "cursor-auto")!;
-    expect(auto.currency).toBe("USD");
-    expect(auto.used).toBe(706.77);
-    expect(auto.limit).toBeUndefined();
-    const api = snap.windows.find((w) => w.id === "cursor-api")!;
-    expect(api.currency).toBe("USD");
-    expect(api.used).toBe(183.62);
-    expect(api.limit).toBeUndefined();
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Enterprise",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 67.41,
+          unit: "percent",
+          currency: "USD",
+          used: 706.77,
+          breakdown: [
+            { label: "cursor-fast", used: 354.19, currency: "USD" },
+            { label: "cursor-std", used: 352.58, currency: "USD" },
+          ],
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 100,
+          unit: "percent",
+          currency: "USD",
+          used: 183.62,
+          breakdown: [
+            { label: "named-high", used: 105.78, currency: "USD" },
+            { label: "named-med", used: 77.84, currency: "USD" },
+          ],
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("falls back to autoBucketModels when aggregated rows omit tier", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         autoBucketModels: ["auto-model-a"],
         individualUsage: {
-          plan: { used: 2000, limit: 2000, autoPercentUsed: 10, apiPercentUsed: 5 },
+          plan: {
+            used: 2000,
+            limit: 2000,
+            autoPercentUsed: 10,
+            apiPercentUsed: 5,
+          },
         },
       },
       {},
-      NOW,
+      caseTime,
       {
         aggregated: {
           aggregations: [
@@ -541,17 +782,35 @@ describe("parseCursorUsage", () => {
         },
       },
     );
-    expect(snap.windows.find((w) => w.id === "cursor-auto")).toMatchObject({
-      currency: "USD",
-      used: 15,
-    });
-    expect(snap.windows.find((w) => w.id === "cursor-api")).toMatchObject({
-      currency: "USD",
-      used: 4.5,
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 10,
+          unit: "percent",
+          currency: "USD",
+          used: 15,
+          breakdown: [{ label: "auto-model-a", used: 15, currency: "USD" }],
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 5,
+          unit: "percent",
+          currency: "USD",
+          used: 4.5,
+          breakdown: [{ label: "api-model-b", used: 4.5, currency: "USD" }],
+        },
+      ],
+      fetchedAt: caseTime,
     });
   });
 
   it("reports $0 API spend when aggregated events only contain Grok Build Models", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         individualUsage: {
@@ -565,20 +824,36 @@ describe("parseCursorUsage", () => {
         },
       },
       {},
-      NOW,
+      caseTime,
       {
         aggregated: {
           aggregations: [{ modelIntent: "cursor-model", tier: 2, totalCents: 5000 }],
         },
       },
     );
-    expect(snap.windows.find((w) => w.id === "cursor-auto")).toMatchObject({
-      currency: "USD",
-      used: 50,
-    });
-    expect(snap.windows.find((w) => w.id === "cursor-api")).toMatchObject({
-      currency: "USD",
-      used: 0,
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 15,
+          unit: "percent",
+          currency: "USD",
+          used: 50,
+          breakdown: [{ label: "cursor-model", used: 50, currency: "USD" }],
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 0,
+          unit: "percent",
+          currency: "USD",
+          used: 0,
+        },
+      ],
+      fetchedAt: caseTime,
     });
   });
 
@@ -586,7 +861,12 @@ describe("parseCursorUsage", () => {
     const apiOnly = parseCursorUsage(
       {
         individualUsage: {
-          plan: { used: 1200, limit: 2000, autoPercentUsed: 0, apiPercentUsed: 60 },
+          plan: {
+            used: 1200,
+            limit: 2000,
+            autoPercentUsed: 0,
+            apiPercentUsed: 60,
+          },
         },
       },
       {},
@@ -597,8 +877,28 @@ describe("parseCursorUsage", () => {
         },
       },
     );
-    expect(apiOnly.windows.find((w) => w.id === "cursor-auto")?.used).toBeUndefined();
-    expect(apiOnly.windows.find((w) => w.id === "cursor-api")?.used).toBe(12);
+    expect(apiOnly).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 0,
+          unit: "percent",
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 60,
+          unit: "percent",
+          currency: "USD",
+          used: 12,
+          breakdown: [{ label: "api-model", used: 12, currency: "USD" }],
+        },
+      ],
+      fetchedAt: NOW,
+    });
 
     const emptyAgg = parseCursorUsage(
       {
@@ -616,12 +916,30 @@ describe("parseCursorUsage", () => {
       NOW,
       { aggregated: { aggregations: [] } },
     );
-    expect(emptyAgg.windows.find((w) => w.id === "cursor-auto")?.used).toBeUndefined();
-    expect(emptyAgg.windows.find((w) => w.id === "cursor-api")?.used).toBeUndefined();
-    expect(emptyAgg.windows.find((w) => w.id === "cursor-api")?.limit).toBeUndefined();
+    expect(emptyAgg).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-auto",
+          label: "Grok Build Models",
+          usedPercent: 2.65,
+          unit: "percent",
+        },
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 55.07,
+          unit: "percent",
+          currency: "USD",
+        },
+      ],
+      fetchedAt: NOW,
+    });
   });
 
   it("adds an on-demand window when enabled", () => {
+    const caseTime = 1_717_000_000_000;
     const body = {
       membershipType: "pro",
       individualUsage: {
@@ -629,16 +947,28 @@ describe("parseCursorUsage", () => {
         onDemand: { used: 500, limit: 2000, enabled: true },
       },
     };
-    const snap = parseCursorUsage(body, {}, NOW);
-    const onDemand = snap.windows.find((w) => w.id === "extra-usage");
-    expect(onDemand?.label).toBe("On-demand");
-    expect(onDemand?.unit).toBe("usd");
-    expect(onDemand?.used).toBeCloseTo(5);
-    expect(onDemand?.limit).toBeCloseTo(20);
-    expect(onDemand?.usedPercent).toBeCloseTo(25);
+    const snap = parseCursorUsage(body, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Pro",
+      windows: [
+        {
+          id: "extra-usage",
+          label: "On-demand",
+          usedPercent: expect.closeTo(25, 2),
+          unit: "usd",
+          currency: "USD",
+          used: expect.closeTo(5, 2),
+          limit: expect.closeTo(20, 2),
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("uses team on-demand usage and limit when individual on-demand limit is null", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         membershipType: "enterprise",
@@ -651,15 +981,45 @@ describe("parseCursorUsage", () => {
         },
       },
       {},
-      NOW,
+      caseTime,
     );
-    const onDemand = snap.windows.find((w) => w.id === "extra-usage")!;
-    expect(onDemand.used).toBeCloseTo(1051.85);
-    expect(onDemand.limit).toBeCloseTo(1050);
-    expect(onDemand.usedPercent).toBe(100);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      plan: "Grok Build Enterprise",
+      windows: [
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 100,
+          unit: "percent",
+          currency: "USD",
+        },
+        {
+          id: "extra-usage",
+          label: "On-demand",
+          usedPercent: 100,
+          unit: "usd",
+          currency: "USD",
+          used: expect.closeTo(1051.85, 2),
+          limit: expect.closeTo(1050, 2),
+          breakdown: [
+            { label: "Personal", used: 1020.42, currency: "USD" },
+            {
+              label: "Team pooled",
+              used: 1051.85,
+              limit: 1050,
+              currency: "USD",
+            },
+          ],
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("shows on-demand when it is enabled but unused", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         individualUsage: {
@@ -668,31 +1028,74 @@ describe("parseCursorUsage", () => {
         },
       },
       {},
-      NOW,
+      caseTime,
     );
-    expect(snap.windows.find((w) => w.id === "extra-usage")).toMatchObject({
-      used: 0,
-      limit: 50,
-      usedPercent: 0,
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 10,
+          unit: "percent",
+          currency: "USD",
+        },
+        {
+          id: "extra-usage",
+          label: "On-demand",
+          usedPercent: 0,
+          unit: "usd",
+          currency: "USD",
+          used: 0,
+          limit: 50,
+        },
+      ],
+      fetchedAt: caseTime,
     });
   });
 
   it("uses spend-limit usage when the individual on-demand bucket is empty", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         individualUsage: { plan: { apiPercentUsed: 99.8 } },
-        spendLimitUsage: { totalSpend: 6887, pooledUsed: 6887, pooledLimit: 75000 },
+        spendLimitUsage: {
+          totalSpend: 6887,
+          pooledUsed: 6887,
+          pooledLimit: 75000,
+        },
       },
       {},
-      NOW,
+      caseTime,
     );
-    const onDemand = snap.windows.find((w) => w.id === "extra-usage")!;
-    expect(onDemand.used).toBeCloseTo(68.87);
-    expect(onDemand.limit).toBeCloseTo(750);
-    expect(onDemand.usedPercent).toBeCloseTo(9.182666, 2);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 99.8,
+          unit: "percent",
+          currency: "USD",
+        },
+        {
+          id: "extra-usage",
+          label: "On-demand",
+          usedPercent: expect.closeTo(9.182666, 2),
+          unit: "usd",
+          currency: "USD",
+          used: expect.closeTo(68.87, 2),
+          limit: expect.closeTo(750, 2),
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it("parses stringified int64 spendLimitUsage limits from ConnectRPC JSON", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         individualUsage: { plan: { apiPercentUsed: 100 } },
@@ -704,22 +1107,62 @@ describe("parseCursorUsage", () => {
         },
       },
       {},
-      NOW,
+      caseTime,
     );
-    const onDemand = snap.windows.find((w) => w.id === "extra-usage")!;
-    expect(onDemand.used).toBeCloseTo(1051.85);
-    expect(onDemand.limit).toBeCloseTo(1050);
-    expect(onDemand.usedPercent).toBe(100);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "cursor-api",
+          label: "API",
+          usedPercent: 100,
+          unit: "percent",
+          currency: "USD",
+        },
+        {
+          id: "extra-usage",
+          label: "On-demand",
+          usedPercent: 100,
+          unit: "usd",
+          currency: "USD",
+          used: expect.closeTo(1051.85, 2),
+          limit: expect.closeTo(1050, 2),
+          breakdown: [
+            { label: "Personal", used: 1020.42, currency: "USD" },
+            {
+              label: "Team pooled",
+              used: 1051.85,
+              limit: 1050,
+              currency: "USD",
+            },
+          ],
+        },
+      ],
+      fetchedAt: caseTime,
+    });
   });
 
   it.each([{ totalSpend: 0, pooledLimit: 75000 }, { pooledLimit: 75000 }])(
     "shows an unused period allowance: %j",
     (spendLimitUsage) => {
-      const snap = parseCursorUsage({ spendLimitUsage }, {}, NOW);
-      expect(snap.windows.find((w) => w.id === "extra-usage")).toMatchObject({
-        used: 0,
-        limit: 750,
-        usedPercent: 0,
+      const caseTime = 1_717_000_000_000;
+      const snap = parseCursorUsage({ spendLimitUsage }, {}, caseTime);
+      expect(snap).toEqual({
+        providerId: "cursor",
+        status: "ok",
+        windows: [
+          {
+            id: "extra-usage",
+            label: "On-demand",
+            usedPercent: 0,
+            unit: "usd",
+            currency: "USD",
+            used: 0,
+            limit: 750,
+          },
+        ],
+        fetchedAt: caseTime,
       });
     },
   );
@@ -729,13 +1172,20 @@ describe("parseCursorUsage", () => {
     { totalSpend: 500, pooledLimit: 0 },
     { totalSpend: 500, pooledLimit: "0" },
   ])("hides period spend without an allowance: %j", (spendLimitUsage) => {
-    const snap = parseCursorUsage({ spendLimitUsage }, {}, NOW);
-    expect(snap.windows.find((w) => w.id === "extra-usage")).toBeUndefined();
+    const caseTime = 1_717_000_000_000;
+    const snap = parseCursorUsage({ spendLimitUsage }, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [],
+      fetchedAt: caseTime,
+    });
   });
 
   it.each([0, "0"])(
     "uses the pooled team allowance when the individual cap is zero (%j)",
     (individualLimit) => {
+      const caseTime = 1_717_000_000_000;
       const snap = parseCursorUsage(
         {
           spendLimitUsage: {
@@ -747,17 +1197,33 @@ describe("parseCursorUsage", () => {
           },
         },
         {},
-        NOW,
+        caseTime,
       );
-      expect(snap.windows.find((w) => w.id === "extra-usage")).toMatchObject({
-        used: 7.5,
-        limit: 750,
-        usedPercent: 1,
+      expect(snap).toEqual({
+        providerId: "cursor",
+        status: "ok",
+        windows: [
+          {
+            id: "extra-usage",
+            label: "On-demand",
+            usedPercent: 1,
+            unit: "usd",
+            currency: "USD",
+            used: 7.5,
+            limit: 750,
+            breakdown: [
+              { label: "Personal", used: 5, currency: "USD" },
+              { label: "Team pooled", used: 7.5, limit: 750, currency: "USD" },
+            ],
+          },
+        ],
+        fetchedAt: caseTime,
       });
     },
   );
 
   it("honors an explicit user-scoped spend limit without mixing in pooled usage", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
         spendLimitUsage: {
@@ -770,30 +1236,64 @@ describe("parseCursorUsage", () => {
         },
       },
       {},
-      NOW,
+      caseTime,
     );
-    expect(snap.windows.find((w) => w.id === "extra-usage")).toMatchObject({
-      used: 1020.42,
-      limit: 1000,
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [
+        {
+          id: "extra-usage",
+          label: "On-demand",
+          usedPercent: 100,
+          unit: "usd",
+          currency: "USD",
+          used: 1020.42,
+          limit: 1000,
+          breakdown: [
+            { label: "Personal", used: 1020.42, limit: 1000, currency: "USD" },
+            {
+              label: "Team pooled",
+              used: 1051.85,
+              limit: 1050,
+              currency: "USD",
+            },
+          ],
+        },
+      ],
+      fetchedAt: caseTime,
     });
   });
 
   it("honors disabled on-demand despite period allowance and past spend", () => {
+    const caseTime = 1_717_000_000_000;
     const snap = parseCursorUsage(
       {
-        individualUsage: { onDemand: { enabled: false, used: 500, limit: 2000 } },
+        individualUsage: {
+          onDemand: { enabled: false, used: 500, limit: 2000 },
+        },
         spendLimitUsage: { totalSpend: 500, pooledLimit: 75000 },
       },
       {},
-      NOW,
+      caseTime,
     );
-    expect(snap.windows.find((w) => w.id === "extra-usage")).toBeUndefined();
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [],
+      fetchedAt: caseTime,
+    });
   });
 
   it("does not throw on an empty body", () => {
-    const snap = parseCursorUsage({}, {}, NOW);
-    expect(snap.status).toBe("ok");
-    expect(snap.windows).toHaveLength(0);
+    const caseTime = 1_717_000_000_000;
+    const snap = parseCursorUsage({}, {}, caseTime);
+    expect(snap).toEqual({
+      providerId: "cursor",
+      status: "ok",
+      windows: [],
+      fetchedAt: caseTime,
+    });
   });
 });
 
@@ -963,7 +1463,9 @@ describe("collectCursorFromApiKey", () => {
             return {
               status: 200,
               headers: {},
-              body: JSON.stringify({ accessToken: jwtWithEmail("work@example.com") }),
+              body: JSON.stringify({
+                accessToken: jwtWithEmail("work@example.com"),
+              }),
             };
           }
           if (req.url === CURSOR_PERIOD_USAGE_ENDPOINT) {
@@ -986,7 +1488,10 @@ describe("collectCursorFromApiKey", () => {
               status: 200,
               headers: {},
               body: JSON.stringify({
-                planInfo: { planName: "enterprise", includedAmountCents: 12000 },
+                planInfo: {
+                  planName: "enterprise",
+                  includedAmountCents: 12000,
+                },
               }),
             };
           }
@@ -1041,7 +1546,11 @@ describe("collectCursorFromApiKey", () => {
         getSecret: async () => undefined,
       },
       http: {
-        request: async () => ({ status: 401, headers: {}, body: '{"message":"Invalid"}' }),
+        request: async () => ({
+          status: 401,
+          headers: {},
+          body: '{"message":"Invalid"}',
+        }),
       },
     };
     const snap = await collectCursorFromApiKey(host, "crsr_bad", "cursor:work");
@@ -1120,13 +1629,28 @@ describe("Cursor window breakdowns and cycle tokens", () => {
 
     const auto = snap.windows.find((w) => w.id === "cursor-auto")!;
     expect(auto.breakdown).toEqual([
-      { label: "grok-4.7-xhigh-fast", used: 354.19, currency: "USD", tokens: 264_161_359 },
-      { label: "grok-4.7-high-fast", used: 207.53, currency: "USD", tokens: 148_467_181 },
+      {
+        label: "grok-4.7-xhigh-fast",
+        used: 354.19,
+        currency: "USD",
+        tokens: 264_161_359,
+      },
+      {
+        label: "grok-4.7-high-fast",
+        used: 207.53,
+        currency: "USD",
+        tokens: 148_467_181,
+      },
     ]);
 
     const api = snap.windows.find((w) => w.id === "cursor-api")!;
     expect(api.breakdown).toEqual([
-      { label: "gemini-4-carbon-high", used: 105.78, currency: "USD", tokens: 208_471_207 },
+      {
+        label: "gemini-4-carbon-high",
+        used: 105.78,
+        currency: "USD",
+        tokens: 208_471_207,
+      },
     ]);
 
     const onDemand = snap.windows.find((w) => w.id === "extra-usage")!;
@@ -1143,7 +1667,12 @@ describe("Cursor window breakdowns and cycle tokens", () => {
       plan: "Cursor Team",
       fetchedAt: NOW,
       windows: [
-        { id: "cursor-auto", label: "Cursor Models", usedPercent: 67.41, unit: "percent" },
+        {
+          id: "cursor-auto",
+          label: "Cursor Models",
+          usedPercent: 67.41,
+          unit: "percent",
+        },
         {
           id: "cursor-api",
           label: "API",
@@ -1164,7 +1693,12 @@ describe("Cursor window breakdowns and cycle tokens", () => {
         membershipType: "pro",
         billingCycleEnd: "2026-12-03T19:35:40.000Z",
         individualUsage: {
-          plan: { used: 1000, limit: 2000, autoPercentUsed: 10, apiPercentUsed: 50 },
+          plan: {
+            used: 1000,
+            limit: 2000,
+            autoPercentUsed: 10,
+            apiPercentUsed: 50,
+          },
           onDemand: { enabled: true, limit: 5000, used: 1200 },
         },
       },
@@ -1242,7 +1776,12 @@ describe("Cursor window breakdowns and cycle tokens", () => {
         membershipType: "pro",
         billingCycleEnd: "2026-12-03T19:35:40.000Z",
         individualUsage: {
-          plan: { used: 2000, limit: 2000, autoPercentUsed: 20, apiPercentUsed: 100 },
+          plan: {
+            used: 2000,
+            limit: 2000,
+            autoPercentUsed: 20,
+            apiPercentUsed: 100,
+          },
         },
       },
       {},
@@ -1285,7 +1824,12 @@ describe("Cursor window breakdowns and cycle tokens", () => {
         membershipType: "pro",
         billingCycleEnd: "2026-12-03T19:35:40.000Z",
         individualUsage: {
-          plan: { used: 1500, limit: 2000, autoPercentUsed: 20, apiPercentUsed: 75 },
+          plan: {
+            used: 1500,
+            limit: 2000,
+            autoPercentUsed: 20,
+            apiPercentUsed: 75,
+          },
         },
       },
       {},

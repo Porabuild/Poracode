@@ -78,11 +78,66 @@ const CLOUD_SESSION_NEW_CONFIG_OPTIONS = [
 describe("classifyDevinAcpCloudSessionConfig", () => {
   it("classifies the live cloud option set and reports unknown ids", () => {
     const view = classifyDevinAcpCloudSessionConfig(CLOUD_SESSION_NEW_CONFIG_OPTIONS);
-    expect(view.orgId?.currentValue).toBe("org-4ae633b3dfc843f68520f7088bca580f");
-    expect(view.repos?.optionValues).toContain("SDSLeon/zed");
-    expect(view.personaSlug?.optionValues).toEqual(["", "dana"]);
-    expect(view.devinVersion?.currentValue).toBe("devin-2-5");
-    expect(view.platform?.optionValues).toEqual(["linux", "macos", "windows"]);
+    expect(view).toEqual({
+      orgId: {
+        id: "org_id",
+        currentValue: "org-4ae633b3dfc843f68520f7088bca580f",
+        optionValues: ["org-4ae633b3dfc843f68520f7088bca580f"],
+      },
+      repos: {
+        id: "repos",
+        currentValue: "",
+        optionValues: ["SDSLeon/zed", "SDSLeon/lightcode"],
+      },
+      personaSlug: {
+        id: "persona_slug",
+        currentValue: "",
+        optionValues: ["", "dana"],
+      },
+      devinVersion: {
+        id: "devin_version",
+        currentValue: "devin-2-5",
+        optionValues: [
+          "devin-auto",
+          "devin-ultra",
+          "devin-2-5",
+          "devin-fast-opus",
+          "devin_lite",
+          "devin-swe-2-low",
+        ],
+      },
+      platform: {
+        id: "platform",
+        currentValue: "linux",
+        optionValues: ["linux", "macos", "windows"],
+      },
+      unknownOptionIds: [],
+    });
+  });
+
+  it("a known id carried by a non-select control", () => {
+    // A mistyped devin_version is neither classified nor reported unknown —
+    // the known-id set swallows it before unknownOptionIds can see it.
+    const view = classifyDevinAcpCloudSessionConfig([
+      {
+        id: "devin_version",
+        name: "Devin version",
+        category: null,
+        type: "text",
+        currentValue: "devin-2-5",
+        options: [{ value: "devin-ultra", name: "Ultra" }],
+      },
+      {
+        id: "platform",
+        name: "Platform",
+        category: null,
+        type: "select",
+        currentValue: "linux",
+        options: [{ value: "linux", name: "Ubuntu" }],
+      },
+    ]);
+    expect(view.devinVersion).toBeUndefined();
+    expect(view.platform?.currentValue).toBe("linux");
     expect(view.unknownOptionIds).toEqual([]);
   });
 
@@ -127,6 +182,31 @@ describe("resolveDevinAcpCloudVersionConfigValue", () => {
       CLOUD_SESSION_NEW_CONFIG_OPTIONS,
     );
     expect(push).toEqual({ configId: "devin_version", value: "devin-2-5" });
+  });
+
+  it("a version advertised inside a nested option group", () => {
+    const push = resolveDevinAcpCloudVersionConfigValue({ model: "devin-ultra" }, [
+      {
+        id: "devin_version",
+        name: "Devin version",
+        category: null,
+        type: "select",
+        currentValue: "devin-2-5",
+        options: [
+          {
+            group: "cloud-tiers",
+            name: "Cloud tiers",
+            options: [{ value: "devin-ultra", name: "Ultra" }],
+          },
+          { value: "devin-2-5", name: "Normal" },
+        ],
+      },
+    ]);
+    expect(push).toEqual({
+      configId: "devin_version",
+      value: "devin-ultra",
+      currentValue: "devin-2-5",
+    });
   });
 
   it("returns undefined for no selection, unknown versions, and non-cloud sessions", () => {

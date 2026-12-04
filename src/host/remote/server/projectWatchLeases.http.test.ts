@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import {
   closeDatabase,
@@ -10,6 +10,10 @@ import {
   dbUpsertThread,
   initDatabase,
 } from "@/host/db";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { ProjectWatchLeases, type ProjectWatchSupervisorCaller } from "@/host/gitState";
 import type { ProjectLocation, Thread } from "@/shared/contracts";
@@ -109,6 +113,12 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
   let leases: ProjectWatchLeases;
   let events: string[];
   let servers: RemoteAccessServer[];
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   function startServer(): Promise<{ server: RemoteAccessServer; info: RemoteAccessServerInfo }> {
     const server = new RemoteAccessServer({
@@ -147,7 +157,7 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     for (const path of [repo, join(repo, ".git"), otherRepo, worktree]) {
       mkdirSync(path, { recursive: true });
     }
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
     dbUpsertProject(
       { id: "project-1", name: "Repo", location: locationFor(repo), createdAt: "2026-01-01" },
       0,
@@ -159,7 +169,10 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     events = [];
     watcher = new ProjectWatcher({
       onGitChanged: (projectId) => events.push(`git:${projectId}`),
-      onTreeChanged: (projectId) => events.push(`tree:${projectId}`),
+      onTreeChanged: (projectId, worktreePath) =>
+        events.push(
+          worktreePath === undefined ? `tree:${projectId}` : `tree:${projectId}@${worktreePath}`,
+        ),
     });
     leases = new ProjectWatchLeases({ call: supervisorFor(watcher), getProject: dbGetProject });
     servers = [];
@@ -214,11 +227,16 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     );
   }
 
-  async function touchAndCollect(path: string): Promise<string[]> {
+  // onTreeChanged labels a root watch `tree:<id>` (worktreePath undefined) and
+  // a worktree watch `tree:<id>@<path>`, so the two subscriptions cannot
+  // satisfy each other's expectation even though they share projectId.
+  async function touchAndWaitForTree(path: string, expectedEvent: string): Promise<void> {
     events.length = 0;
     writeFileSync(join(path, `touch-${Date.now()}-${Math.random()}.txt`), "x");
-    await new Promise((resolve) => setTimeout(resolve, 1_200));
-    return [...events];
+    await vi.waitFor(() => expect(events).toContain(expectedEvent), {
+      interval: 25,
+      timeout: 1_200,
+    });
   }
 
   it("keeps the managed window watched through a paired client's unwatch, re-watch and narrower set", async () => {
@@ -239,8 +257,8 @@ describe.skipIf(!sqliteAvailable)("project watch leases over /api/git/call", () 
     );
 
     expect(watched(watcher)).toEqual({ roots: ["project-1"], worktrees: [worktree] });
-    expect(await touchAndCollect(repo)).toContain("tree:project-1");
-    expect(await touchAndCollect(worktree)).toContain("tree:project-1");
+    await touchAndWaitForTree(repo, "tree:project-1");
+    await touchAndWaitForTree(worktree, `tree:project-1@${worktree}`);
   });
 
   it("derives the owner from the bearer session, never from the payload", async () => {

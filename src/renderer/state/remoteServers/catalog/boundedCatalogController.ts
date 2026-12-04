@@ -636,6 +636,7 @@ async function readPaintPage(
   kind: CatalogKind,
   paint: CatalogPaintState | null,
   isCurrent: () => boolean,
+  isOwned: () => boolean,
 ): Promise<PaintPageResult | null> {
   try {
     if (kind === "threads") {
@@ -708,6 +709,9 @@ async function readPaintPage(
       proof: null,
     };
   } catch (error) {
+    // A retired attempt's paint failure must not surface as the successor's
+    // error; only the attempt that still owns the connection reports it.
+    if (!isOwned()) return null;
     reportIfProtocolError(active, connectionKey, error, kind);
     return null;
   }
@@ -749,13 +753,20 @@ async function runPaintSegment(
     const consumer = stateConsumer(state);
     if (!consumer) return;
     const active = consumer.deps;
-    const isReadCurrent = () =>
-      attemptIsCurrent(connectionKey, state, attempt) && !paintRefreshRequested(state, kind);
+    const isReadOwned = () => attemptIsCurrent(connectionKey, state, attempt);
+    const isReadCurrent = () => isReadOwned() && !paintRefreshRequested(state, kind);
     for (;;) {
       if (!attemptIsCurrent(connectionKey, state, attempt)) return;
       if (paintRefreshRequested(state, kind)) {
         setPaintRefreshRequested(state, kind, false);
-        const page = await readPaintPage(active, connectionKey, kind, null, isReadCurrent);
+        const page = await readPaintPage(
+          active,
+          connectionKey,
+          kind,
+          null,
+          isReadCurrent,
+          isReadOwned,
+        );
         if (page === null) return;
         if (!attemptIsCurrent(connectionKey, state, attempt)) return;
         writePaint(state, kind, {
@@ -777,7 +788,14 @@ async function runPaintSegment(
         if (!paintRefreshRequested(state, kind)) return;
         continue;
       }
-      const page = await readPaintPage(active, connectionKey, kind, paint, isReadCurrent);
+      const page = await readPaintPage(
+        active,
+        connectionKey,
+        kind,
+        paint,
+        isReadCurrent,
+        isReadOwned,
+      );
       if (page === null) return;
       if (!attemptIsCurrent(connectionKey, state, attempt)) return;
       const next: CatalogPaintState = {
@@ -943,6 +961,9 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
               maxDecodeBytes: REMOTE_BOUNDED_READ_DEFAULT_MAX_DECODE_BYTES,
             }),
           );
+          // Ownership immediately after the await: a retired attempt's page
+          // must not commit rows or advance a successor's walk.
+          if (!attemptIsCurrent(connectionKey, state, attempt)) return;
           slot = { proof: result, walk: walk };
           commitProjectRows(active, connectionKey, result.projects);
           advance = advanceInventoryWalk(walk, {
@@ -952,6 +973,10 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
           });
         }
       } catch (error) {
+        // A retired attempt's failure is not the successor's error: reporting
+        // the stale failure (or resuming the old walk) would surface and
+        // persist state that the successor never read.
+        if (!attemptIsCurrent(connectionKey, state, attempt)) return;
         reportIfProtocolError(active, connectionKey, error, kind);
         // A failed page leaves the walk in place; the connection's next
         // refresh/reconcile resumes or restarts it.
@@ -965,8 +990,7 @@ async function runInventorySegment(connectionKey: string, kind: CatalogKind): Pr
         return;
       }
       if (!attemptIsCurrent(connectionKey, state, attempt)) {
-        if (kind === "threads") state.threads = slot;
-        else state.projects = slot;
+        // Never hand a retired walk to the successor's state.
         return;
       }
       if (advance === null) return;
@@ -1083,6 +1107,9 @@ async function runDeletionGate(
         ),
       );
     } catch (error) {
+      // The membership answer belongs to the retired attempt; its failure is
+      // not a successor connection's error.
+      if (!attemptIsCurrent(connectionKey, state, attempt)) return;
       reportIfProtocolError(active, connectionKey, error, kind);
       return;
     }

@@ -44,8 +44,11 @@ describe("pushAlertContent", () => {
   });
 
   describe("alertBody", () => {
-    it("falls back to Updated for non-terminal statuses", () => {
+    it("working falls back to Updated", () => {
       expect(alertBody("working")).toBe("Updated");
+    });
+
+    it("idle falls back to Updated", () => {
       expect(alertBody("idle")).toBe("Updated");
     });
   });
@@ -87,22 +90,31 @@ describe("pushAlertContent", () => {
       });
     });
 
-    it("sends attention and terminal statuses immediately at priority 10", () => {
+    it("needs_approval immediate priority 10", () => {
       expect(androidStatusFor("needs_approval")).toEqual({
         body: "Needs your input",
         priority: 10,
         immediate: true,
       });
+    });
+
+    it("needs_reply immediate priority 10", () => {
       expect(androidStatusFor("needs_reply")).toEqual({
         body: "Needs your input",
         priority: 10,
         immediate: true,
       });
+    });
+
+    it("finished immediate priority 10", () => {
       expect(androidStatusFor("finished")).toEqual({
         body: "Finished",
         priority: 10,
         immediate: true,
       });
+    });
+
+    it("error immediate priority 10", () => {
       expect(androidStatusFor("error")).toEqual({
         body: "Ended with an error",
         priority: 10,
@@ -110,9 +122,16 @@ describe("pushAlertContent", () => {
       });
     });
 
-    it("returns null for inactive statuses", () => {
+    // returns null for inactive statuses.
+    it("idle", () => {
       expect(androidStatusFor("idle")).toBeNull();
+    });
+
+    it("inactive", () => {
       expect(androidStatusFor("inactive")).toBeNull();
+    });
+
+    it("launching", () => {
       expect(androidStatusFor("launching")).toBeNull();
     });
   });

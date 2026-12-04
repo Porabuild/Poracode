@@ -34,7 +34,6 @@ describe("assistantDisplayText", () => {
       streams: { assistant_text: "Suppressed original" },
     });
     expect(assistantDisplayText(source)).toBe("");
-    expect(hasVisibleAssistantText(source)).toBe(false);
   });
 
   it("collapses a whitespace-only authoritative payload to empty text", () => {
@@ -46,7 +45,6 @@ describe("assistantDisplayText", () => {
       streams: { assistant_text: "Suppressed original" },
     });
     expect(assistantDisplayText(source)).toBe("");
-    expect(hasVisibleAssistantText(source)).toBe(false);
   });
 
   it("keeps the full stream when a completed payload is not marked authoritative", () => {
@@ -78,10 +76,9 @@ describe("assistantDisplayText", () => {
       payload: { content: [{ kind: "text", text: "payload answer" }] },
     });
     expect(assistantDisplayText(source)).toBe("payload answer");
-    expect(hasVisibleAssistantText(source)).toBe(true);
   });
 
-  it("joins multiple text blocks and drops blanked ones", () => {
+  it("drops an empty block from the authoritative payload", () => {
     const source = item({
       payload: {
         content: [
@@ -95,33 +92,66 @@ describe("assistantDisplayText", () => {
     expect(assistantDisplayText(source)).toBe("First display block");
   });
 
+  it("joins consecutive authoritative text blocks with a newline", () => {
+    const source = item({
+      payload: {
+        content: [
+          { kind: "text", text: "First display block" },
+          { kind: "text", text: "Second display block" },
+        ],
+        displayAuthoritative: true,
+      },
+      streams: { assistant_text: "raw" },
+    });
+    expect(assistantDisplayText(source)).toBe("First display block\nSecond display block");
+  });
+
   it("returns empty for a completed item with no text anywhere", () => {
     const source = item({ payload: { content: [{ kind: "image", dataUrl: "d" }] } });
     expect(assistantDisplayText(source)).toBe("");
-    expect(hasVisibleAssistantText(source)).toBe(false);
+  });
+
+  it("returns the stream when the payload is whitespace-only", () => {
+    const source = item({
+      payload: { content: [{ kind: "text", text: "\n\n" }] },
+      streams: { assistant_text: "real streamed answer" },
+    });
+    expect(assistantDisplayText(source)).toBe("real streamed answer");
   });
 });
 
 describe("authoritativeAssistantText", () => {
-  it("returns the display text only for flagged payloads", () => {
+  it("returns display text from an authoritative payload", () => {
     expect(
       authoritativeAssistantText({
         content: [{ kind: "text", text: "Rewritten" }],
         displayAuthoritative: true,
       }),
     ).toBe("Rewritten");
+  });
+
+  it("returns null for an unflagged text payload", () => {
     expect(authoritativeAssistantText({ content: [{ kind: "text", text: "Plain" }] })).toBeNull();
+  });
+
+  it("returns null for a status-only payload", () => {
     expect(authoritativeAssistantText({ status: "running" })).toBeNull();
+  });
+
+  it("returns null for an undefined payload", () => {
     expect(authoritativeAssistantText(undefined)).toBeNull();
   });
 
-  it("collapses suppressed payloads to empty text", () => {
+  it("returns empty text for an authoritative empty block", () => {
     expect(
       authoritativeAssistantText({
         content: [{ kind: "text", text: "" }],
         displayAuthoritative: true,
       }),
     ).toBe("");
+  });
+
+  it("collapses an authoritative newline block to empty text", () => {
     expect(
       authoritativeAssistantText({
         content: [{ kind: "text", text: "\n" }],
@@ -138,7 +168,6 @@ describe("hasVisibleAssistantText", () => {
       streams: { assistant_text: "real streamed answer" },
     });
     expect(hasVisibleAssistantText(source)).toBe(true);
-    expect(assistantDisplayText(source)).toBe("real streamed answer");
   });
 
   it("treats a whitespace-only payload without a stream as invisible", () => {
@@ -147,8 +176,39 @@ describe("hasVisibleAssistantText", () => {
     expect(hasVisibleAssistantText(source)).toBe(false);
   });
 
-  it("treats whitespace-only streams as invisible", () => {
+  it("treats a stream containing only newlines as invisible", () => {
     expect(hasVisibleAssistantText(item({ streams: { assistant_text: "\n\n" } }))).toBe(false);
+  });
+
+  it("treats a stream containing an answer as visible", () => {
     expect(hasVisibleAssistantText(item({ streams: { assistant_text: "answer" } }))).toBe(true);
+  });
+
+  it("treats an authoritative suppressed payload as invisible", () => {
+    const source = item({
+      payload: { content: [{ kind: "text", text: "" }], displayAuthoritative: true },
+      streams: { assistant_text: "Suppressed original" },
+    });
+    expect(hasVisibleAssistantText(source)).toBe(false);
+  });
+
+  it("treats a whitespace-only authoritative payload as invisible", () => {
+    const source = item({
+      payload: { content: [{ kind: "text", text: "\n" }], displayAuthoritative: true },
+      streams: { assistant_text: "Suppressed original" },
+    });
+    expect(hasVisibleAssistantText(source)).toBe(false);
+  });
+
+  it("treats payload text without a stream as visible", () => {
+    const source = item({
+      payload: { content: [{ kind: "text", text: "payload answer" }] },
+    });
+    expect(hasVisibleAssistantText(source)).toBe(true);
+  });
+
+  it("treats a completed item with no text as invisible", () => {
+    const source = item({ payload: { content: [{ kind: "image", dataUrl: "d" }] } });
+    expect(hasVisibleAssistantText(source)).toBe(false);
   });
 });

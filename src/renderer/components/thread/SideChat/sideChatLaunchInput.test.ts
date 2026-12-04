@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { TURN_CONVERSATION_SNAPSHOT_MAX_LENGTH, turnClientContextSchema } from "@/shared/contracts";
 import { sideChatLaunchInput } from "./sideChatLaunchInput";

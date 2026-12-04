@@ -77,13 +77,30 @@ describe("normalizeInlineImageDataUrl", () => {
     expect(normalizeInlineImageDataUrl(svg)).toEqual({ dataUrl: svg, mime: "image/svg+xml" });
   });
 
-  it("rejects anything that cannot be an image", () => {
-    expect(normalizeInlineImageDataUrl("   ")).toBeNull();
-    expect(normalizeInlineImageDataUrl("data:image/png;base64,")).toBeNull();
-    expect(normalizeInlineImageDataUrl("data:image/png;base64,!!!not-base64!!!")).toBeNull();
-    expect(normalizeInlineImageDataUrl("data:image/png;base64,AAAAA")).toBeNull();
-    expect(normalizeInlineImageDataUrl("/Users/me/shot.png")).toBeNull();
-    expect(normalizeInlineImageDataUrl("YWJj")).toBeNull();
+  describe("rejects anything that cannot be an image", () => {
+    it("whitespace-only string", () => {
+      expect(normalizeInlineImageDataUrl("   ")).toBeNull();
+    });
+
+    it("path-like string (22 chars)", () => {
+      expect(normalizeInlineImageDataUrl("data:image/png;base64,")).toBeNull();
+    });
+
+    it("path-like string (38 chars)", () => {
+      expect(normalizeInlineImageDataUrl("data:image/png;base64,!!!not-base64!!!")).toBeNull();
+    });
+
+    it("path-like string (27 chars)", () => {
+      expect(normalizeInlineImageDataUrl("data:image/png;base64,AAAAA")).toBeNull();
+    });
+
+    it("path-like string (18 chars)", () => {
+      expect(normalizeInlineImageDataUrl("/Users/me/shot.png")).toBeNull();
+    });
+
+    it("string (4 chars)", () => {
+      expect(normalizeInlineImageDataUrl("YWJj")).toBeNull();
+    });
   });
 
   it("is idempotent, so a repaired payload stops re-emitting events", () => {
@@ -96,41 +113,72 @@ describe("normalizeInlineImageDataUrl", () => {
 describe("user-attachment image read suppression", () => {
   const inlinePng = `data:image/png;base64,${PNG_B64}`;
 
-  it("normalizes POSIX, Windows, file URL, local protocol, and WSL UNC paths", () => {
-    expect(
-      normalizeAttachmentImagePath(
-        "file:///Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image%201.png",
-      ),
-    ).toBe("/Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image 1.png");
-    expect(
-      normalizeAttachmentImagePath(
-        "poracode-local://local/Users/me/.poracode/attachments/draft-1/Image%201.png",
-      ),
-    ).toBe("/Users/me/.poracode/attachments/draft-1/Image 1.png");
-    expect(normalizeAttachmentImagePath("C:\\Users\\Me\\.poracode\\attachments\\a.png")).toBe(
-      "c:/users/me/.poracode/attachments/a.png",
-    );
-    expect(
-      normalizeAttachmentImagePath(
-        "\\\\wsl.localhost\\Ubuntu\\home\\me\\.poracode\\attachments\\a.png",
-      ),
-    ).toBe("/home/me/.poracode/attachments/a.png");
+  describe("normalizeAttachmentImagePath", () => {
+    describe("normalizes POSIX, Windows, file URL, local protocol, and WSL UNC paths", () => {
+      it('"file:///Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image%201.png"', () => {
+        expect(
+          normalizeAttachmentImagePath(
+            "file:///Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image%201.png",
+          ),
+        ).toBe("/Users/me/.poracode-nightly.host-v1/attachments/draft-1/Image 1.png");
+      });
+
+      it('"poracode-local://local/Users/me/.poracode/attachments/draft-1/Image%201.png"', () => {
+        expect(
+          normalizeAttachmentImagePath(
+            "poracode-local://local/Users/me/.poracode/attachments/draft-1/Image%201.png",
+          ),
+        ).toBe("/Users/me/.poracode/attachments/draft-1/Image 1.png");
+      });
+
+      it('"C:\\\\Users\\\\Me\\\\.poracode\\\\attachments\\\\a.png"', () => {
+        expect(normalizeAttachmentImagePath("C:\\Users\\Me\\.poracode\\attachments\\a.png")).toBe(
+          "c:/users/me/.poracode/attachments/a.png",
+        );
+      });
+
+      it('"\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\me\\\\.poracode\\\\attachments\\\\a.png"', () => {
+        expect(
+          normalizeAttachmentImagePath(
+            "\\\\wsl.localhost\\Ubuntu\\home\\me\\.poracode\\attachments\\a.png",
+          ),
+        ).toBe("/home/me/.poracode/attachments/a.png");
+      });
+    });
   });
 
-  it("matches managed Poracode attachment directories without matching worktrees", () => {
-    expect(
-      isPoracodeAttachmentPath(
-        "/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png",
-      ),
-    ).toBe(true);
-    expect(isPoracodeAttachmentPath("/repo/worktree/.poracode/attachments/shot.png")).toBe(true);
-    expect(isPoracodeAttachmentPath("C:\\Users\\me\\.poracode\\attachments\\draft-1\\a.png")).toBe(
-      true,
-    );
-    expect(
-      isPoracodeAttachmentPath("/Users/me/Poracode/.poracode/worktrees/branch/screenshot.png"),
-    ).toBe(false);
-    expect(isPoracodeAttachmentPath("/tmp/agent-screenshot.png")).toBe(false);
+  describe("isPoracodeAttachmentPath", () => {
+    describe("matches managed Poracode attachment directories without matching worktrees", () => {
+      it('"/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png"', () => {
+        expect(
+          isPoracodeAttachmentPath(
+            "/Users/me/.poracode-nightly.host-v1/attachments/draft-6c9670/Image 1.png",
+          ),
+        ).toBe(true);
+      });
+
+      it('"/repo/worktree/.poracode/attachments/shot.png"', () => {
+        expect(isPoracodeAttachmentPath("/repo/worktree/.poracode/attachments/shot.png")).toBe(
+          true,
+        );
+      });
+
+      it('"C:\\\\Users\\\\me\\\\.poracode\\\\attachments\\\\draft-1\\\\a.png"', () => {
+        expect(
+          isPoracodeAttachmentPath("C:\\Users\\me\\.poracode\\attachments\\draft-1\\a.png"),
+        ).toBe(true);
+      });
+
+      it('"/Users/me/Poracode/.poracode/worktrees/branch/screenshot.png"', () => {
+        expect(
+          isPoracodeAttachmentPath("/Users/me/Poracode/.poracode/worktrees/branch/screenshot.png"),
+        ).toBe(false);
+      });
+
+      it('"/tmp/agent-screenshot.png"', () => {
+        expect(isPoracodeAttachmentPath("/tmp/agent-screenshot.png")).toBe(false);
+      });
+    });
   });
 
   it("suppresses read/view tools targeting Poracode attachments or thread user attachments", () => {
@@ -170,25 +218,58 @@ describe("user-attachment image read suppression", () => {
     expect(inlineImagePayloadRenders(acpRead)).toBe(false);
   });
 
-  it("keeps non-attachment image views and generated/captured images renderable", () => {
-    const agentScreenshotRead = {
-      name: "read_file",
-      kind: "read",
-      args: { path: "/tmp/playwright-verify.png" },
-      status: "success",
-      images: [inlinePng],
-    };
-    expect(isUserAttachmentImageReadPayload(agentScreenshotRead)).toBe(false);
-    expect(inlineImagePayloadRenders(agentScreenshotRead)).toBe(true);
+  describe("isUserAttachmentImageReadPayload", () => {
+    it("agentScreenshotRead", () => {
+      const agentScreenshotRead = {
+        name: "read_file",
+        kind: "read",
+        args: { path: "/tmp/playwright-verify.png" },
+        status: "success",
+        images: [
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
+        ],
+      };
+      expect(isUserAttachmentImageReadPayload(agentScreenshotRead)).toBe(false);
+    });
 
-    const generatedFromAttachment = {
-      name: "imageGeneration",
-      args: { path: "/Users/me/.poracode/attachments/draft-1/Image 1.png", prompt: "edit" },
-      status: "success",
-      images: [inlinePng],
-    };
-    expect(isUserAttachmentImageReadPayload(generatedFromAttachment)).toBe(false);
-    expect(inlineImagePayloadRenders(generatedFromAttachment)).toBe(true);
+    it("generatedFromAttachment", () => {
+      const generatedFromAttachment = {
+        name: "imageGeneration",
+        args: { path: "/Users/me/.poracode/attachments/draft-1/Image 1.png", prompt: "edit" },
+        status: "success",
+        images: [
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
+        ],
+      };
+      expect(isUserAttachmentImageReadPayload(generatedFromAttachment)).toBe(false);
+    });
+  });
+
+  describe("inlineImagePayloadRenders", () => {
+    it("agentScreenshotRead", () => {
+      const agentScreenshotRead = {
+        name: "read_file",
+        kind: "read",
+        args: { path: "/tmp/playwright-verify.png" },
+        status: "success",
+        images: [
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
+        ],
+      };
+      expect(inlineImagePayloadRenders(agentScreenshotRead)).toBe(true);
+    });
+
+    it("generatedFromAttachment", () => {
+      const generatedFromAttachment = {
+        name: "imageGeneration",
+        args: { path: "/Users/me/.poracode/attachments/draft-1/Image 1.png", prompt: "edit" },
+        status: "success",
+        images: [
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADklEQVQImWPgEpH7D8IACDMCd75ivFQAAAAASUVORK5CYII=",
+        ],
+      };
+      expect(inlineImagePayloadRenders(generatedFromAttachment)).toBe(true);
+    });
   });
 
   it("ignores non-filesystem uri fields when a valid attachment path is present", () => {

@@ -102,14 +102,27 @@ describe("readBoundedNodeRequestBody", () => {
 });
 
 describe("isLocalhostOrigin", () => {
-  it("accepts loopback origins", () => {
-    expect(isLocalhostOrigin("http://localhost:3000")).toBe(true);
-    expect(isLocalhostOrigin("http://127.0.0.1:3000")).toBe(true);
-    expect(isLocalhostOrigin("http://[::1]:3000")).toBe(true);
+  describe("accepts loopback origins", () => {
+    it('"http://localhost:3000"', () => {
+      expect(isLocalhostOrigin("http://localhost:3000")).toBe(true);
+    });
+
+    it('"http://127.0.0.1:3000"', () => {
+      expect(isLocalhostOrigin("http://127.0.0.1:3000")).toBe(true);
+    });
+
+    it('"http://[::1]:3000"', () => {
+      expect(isLocalhostOrigin("http://[::1]:3000")).toBe(true);
+    });
   });
 
-  it("rejects non-loopback and invalid origins", () => {
-    expect(isLocalhostOrigin("https://example.com")).toBe(false);
-    expect(isLocalhostOrigin("not a url")).toBe(false);
+  describe("rejects non-loopback and invalid origins", () => {
+    it('"https://example.com"', () => {
+      expect(isLocalhostOrigin("https://example.com")).toBe(false);
+    });
+
+    it('"not a url"', () => {
+      expect(isLocalhostOrigin("not a url")).toBe(false);
+    });
   });
 });

@@ -27,7 +27,14 @@ describe("Codex reasoning turn completion", () => {
         undefined,
         { turnSettled: false },
       ),
-    ).not.toContainEqual(expect.objectContaining({ type: "item.completed" }));
+    ).toEqual([
+      {
+        type: "turn.completed",
+        threadId: "thread-1",
+        turnId: "compaction-turn",
+        state: "completed",
+      },
+    ]);
 
     const events = mapCodexNotification(
       "turn/completed",
@@ -57,96 +64,96 @@ describe("Codex reasoning turn completion", () => {
     ]);
   });
 
-  it.each(["interrupted", "cancelled"] as const)(
-    "preserves a stopped command's late native success so the outcome reflects whether Stop killed it",
-    (status) => {
-      const state = createCodexMapperState("thread-1");
-      for (const [id, type] of [
-        ["empty-thought", "reasoning"],
-        ["running-command", "commandExecution"],
-      ]) {
-        mapCodexNotification("item/started", { item: { id, type } }, state);
-      }
-      const thoughtId = state.itemIdMap.get("empty-thought");
-      const commandId = state.itemIdMap.get("running-command");
+  it.each([
+    { name: "interrupted stop: late success kept", status: "interrupted" },
+    { name: "cancelled stop: late success kept", status: "cancelled" },
+  ] as const)("$name", ({ status }) => {
+    const state = createCodexMapperState("thread-1");
+    for (const [id, type] of [
+      ["empty-thought", "reasoning"],
+      ["running-command", "commandExecution"],
+    ]) {
+      mapCodexNotification("item/started", { item: { id, type } }, state);
+    }
+    const thoughtId = state.itemIdMap.get("empty-thought");
+    const commandId = state.itemIdMap.get("running-command");
+    mapCodexNotification(
+      "item/commandExecution/outputDelta",
+      { itemId: "running-command", delta: "partial" },
+      state,
+    );
+
+    const events = mapCodexNotification(
+      "turn/completed",
+      { turn: { id: "user-turn", status } },
+      state,
+    );
+    expect(events).toEqual([
+      { type: "item.completed", threadId: "thread-1", itemId: thoughtId },
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: commandId,
+        payload: { status: "error" },
+      },
+      { type: "turn.completed", threadId: "thread-1", turnId: "user-turn", state: status },
+    ]);
+    expect(state.itemIdMap.get("running-command")).toBe(commandId);
+    expect(state.itemTypeMap.get("running-command")).toBe("command_execution");
+
+    // Streaming output must not reopen the stopped row.
+    expect(
       mapCodexNotification(
         "item/commandExecution/outputDelta",
-        { itemId: "running-command", delta: "partial" },
+        { itemId: "running-command", delta: "orphan output" },
         state,
-      );
-
-      const events = mapCodexNotification(
-        "turn/completed",
-        { turn: { id: "user-turn", status } },
-        state,
-      );
-      expect(events).toEqual([
-        { type: "item.completed", threadId: "thread-1", itemId: thoughtId },
+      ),
+    ).toEqual([]);
+    mapCodexNotification("turn/started", { turnId: "next-turn" }, state);
+    mapCodexNotification("turn/completed", { turnId: "next-turn" }, state);
+    // Targeted termination usually makes the native completion a failure,
+    // but an older server's late success is truthful evidence that Stop did
+    // not kill the process; preserve the native payload either way.
+    expect(
+      mapCodexNotification(
+        "item/completed",
         {
-          type: "item.completed",
-          threadId: "thread-1",
-          itemId: commandId,
-          payload: { status: "error" },
-        },
-        { type: "turn.completed", threadId: "thread-1", turnId: "user-turn", state: status },
-      ]);
-      expect(state.itemIdMap.get("running-command")).toBe(commandId);
-      expect(state.itemTypeMap.get("running-command")).toBe("command_execution");
-
-      // Streaming output must not reopen the stopped row.
-      expect(
-        mapCodexNotification(
-          "item/commandExecution/outputDelta",
-          { itemId: "running-command", delta: "orphan output" },
-          state,
-        ),
-      ).toEqual([]);
-      mapCodexNotification("turn/started", { turnId: "next-turn" }, state);
-      mapCodexNotification("turn/completed", { turnId: "next-turn" }, state);
-      // Targeted termination usually makes the native completion a failure,
-      // but an older server's late success is truthful evidence that Stop did
-      // not kill the process; preserve the native payload either way.
-      expect(
-        mapCodexNotification(
-          "item/completed",
-          {
-            item: {
-              id: "running-command",
-              type: "commandExecution",
-              status: "completed",
-              exitCode: 0,
-              durationMs: 17,
-              commandActions: [{ type: "read", path: "/w/a.ts" }],
-              aggregatedOutput: "actual final output",
-            },
-          },
-          state,
-        ),
-      ).toEqual([
-        {
-          type: "content.delta",
-          threadId: "thread-1",
-          itemId: commandId,
-          stream: "command_output",
-          delta: "actual final output",
-          replace: true,
-        },
-        {
-          type: "item.completed",
-          threadId: "thread-1",
-          itemId: commandId,
-          payload: {
-            status: "success",
+          item: {
+            id: "running-command",
+            type: "commandExecution",
+            status: "completed",
             exitCode: 0,
             durationMs: 17,
-            actions: [{ kind: "read", path: "/w/a.ts" }],
+            commandActions: [{ type: "read", path: "/w/a.ts" }],
+            aggregatedOutput: "actual final output",
           },
         },
-      ]);
-      expect(state.itemIdMap.has("running-command")).toBe(false);
-      expect(state.settledItemIds.has("running-command")).toBe(false);
-    },
-  );
+        state,
+      ),
+    ).toEqual([
+      {
+        type: "content.delta",
+        threadId: "thread-1",
+        itemId: commandId,
+        stream: "command_output",
+        delta: "actual final output",
+        replace: true,
+      },
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: commandId,
+        payload: {
+          status: "success",
+          exitCode: 0,
+          durationMs: 17,
+          actions: [{ kind: "read", path: "/w/a.ts" }],
+        },
+      },
+    ]);
+    expect(state.itemIdMap.has("running-command")).toBe(false);
+    expect(state.settledItemIds.has("running-command")).toBe(false);
+  });
 
   it("keeps a failed turn's eventual command outcome when the command completed natively", () => {
     const state = createCodexMapperState("thread-1");
@@ -158,22 +165,29 @@ describe("Codex reasoning turn completion", () => {
         { turn: { id: "failed-turn", status: "failed" } },
         state,
       ),
-    ).toContainEqual({
-      type: "item.completed",
-      threadId: "thread-1",
-      itemId: commandId,
-      payload: { status: "error" },
-    });
-    const completed = mapCodexNotification(
-      "item/completed",
-      { item: { id: "cmd", type: "commandExecution", status: "completed", exitCode: 0 } },
-      state,
-    );
-    expect(completed.at(-1)).toMatchObject({
-      type: "item.completed",
-      itemId: commandId,
-      payload: { status: "success", exitCode: 0 },
-    });
+    ).toEqual([
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: commandId,
+        payload: { status: "error" },
+      },
+      { type: "turn.completed", threadId: "thread-1", turnId: "failed-turn", state: "failed" },
+    ]);
+    expect(
+      mapCodexNotification(
+        "item/completed",
+        { item: { id: "cmd", type: "commandExecution", status: "completed", exitCode: 0 } },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: commandId,
+        payload: { status: "success", exitCode: 0 },
+      },
+    ]);
   });
 
   it("does not complete an already completed thought twice", () => {
@@ -202,14 +216,27 @@ describe("Codex reasoning turn completion", () => {
     }
     const thoughtId = state.itemIdMap.get("reasoning");
     const commandId = state.itemIdMap.get("commandExecution");
+    const mcpId = state.itemIdMap.get("mcpToolCall");
+    const dynamicId = state.itemIdMap.get("dynamicToolCall");
+    const fileChangeId = state.itemIdMap.get("fileChange");
+    const webSearchId = state.itemIdMap.get("webSearch");
+    const imageViewId = state.itemIdMap.get("imageView");
+    const toolCallId = state.itemIdMap.get("collabAgentToolCall");
     expect(thoughtId).toBeDefined();
     expect(commandId).toBeDefined();
     const events = mapCodexNotification("turn/completed", { turnId: "turn-1" }, state);
-    const completed = events.filter((event) => event.type === "item.completed");
     // Every still-open non-command item is closed; command_execution survives
     // for its late completion, and none carry an error payload on a clean turn.
-    expect(completed).toHaveLength(7);
-    expect(completed.every((event) => event.payload === undefined)).toBe(true);
+    expect(events).toEqual([
+      { type: "item.completed", threadId: "thread-1", itemId: thoughtId },
+      { type: "item.completed", threadId: "thread-1", itemId: mcpId },
+      { type: "item.completed", threadId: "thread-1", itemId: dynamicId },
+      { type: "item.completed", threadId: "thread-1", itemId: fileChangeId },
+      { type: "item.completed", threadId: "thread-1", itemId: webSearchId },
+      { type: "item.completed", threadId: "thread-1", itemId: imageViewId },
+      { type: "item.completed", threadId: "thread-1", itemId: toolCallId },
+      { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
+    ]);
     expect(state.itemIdMap.has("commandExecution")).toBe(true);
     expect(state.itemIdMap.get("commandExecution")).toBe(commandId);
     expect(state.itemTypeMap.has("commandExecution")).toBe(true);
@@ -263,17 +290,25 @@ describe("Codex reasoning turn completion", () => {
     );
     const internalId = state.itemIdMap.get("cmd");
     const events = mapCodexNotification("turn/completed", { turnId: "turn-1" }, state);
-    expect(events.filter((event) => event.type === "item.completed")).toEqual([]);
+    expect(events).toEqual([
+      { type: "turn.completed", threadId: "thread-1", turnId: "turn-1", state: "completed" },
+    ]);
     expect(state.itemIdMap.get("cmd")).toBe(internalId);
     // A later provider completion still resolves to the same internal row.
-    const late = mapCodexNotification(
-      "item/completed",
-      { item: { id: "cmd", type: "commandExecution", status: "completed", exitCode: 0 } },
-      state,
-    );
-    expect(late.find((event) => event.type === "item.completed")).toMatchObject({
-      itemId: internalId,
-    });
+    expect(
+      mapCodexNotification(
+        "item/completed",
+        { item: { id: "cmd", type: "commandExecution", status: "completed", exitCode: 0 } },
+        state,
+      ),
+    ).toEqual([
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId: internalId,
+        payload: { status: "success", exitCode: 0 },
+      },
+    ]);
   });
 
   it("settles only the completing turn's items when a sibling turn remains active", () => {
@@ -342,11 +377,10 @@ describe("Codex reasoning turn completion", () => {
       undefined,
       { turnSettled: true },
     );
-    expect(siblingCompletion).toContainEqual({
-      type: "item.completed",
-      threadId: "thread-1",
-      itemId: siblingAnswerId,
-    });
+    expect(siblingCompletion).toEqual([
+      { type: "item.completed", threadId: "thread-1", itemId: siblingAnswerId },
+      { type: "turn.completed", threadId: "thread-1", turnId: "turn-2", state: "completed" },
+    ]);
   });
 
   it("leaves unowned legacy items for the thread-wide settle", () => {
@@ -359,7 +393,14 @@ describe("Codex reasoning turn completion", () => {
       undefined,
       { turnSettled: false },
     );
-    expect(events.filter((event) => event.type === "item.completed")).toEqual([]);
+    expect(events).toEqual([
+      {
+        type: "turn.completed",
+        threadId: "thread-1",
+        turnId: "sibling-turn",
+        state: "completed",
+      },
+    ]);
     expect(state.itemIdMap.has("patch")).toBe(true);
   });
 
@@ -387,13 +428,14 @@ describe("Codex reasoning turn completion", () => {
         { turn: { id: "later", status } },
         state,
       );
-      expect(events.filter((event) => event.type === "item.completed")).toEqual([
+      expect(events).toEqual([
         {
           type: "item.completed",
           threadId: "thread-1",
           itemId: foregroundId,
           payload: { status: "error" },
         },
+        { type: "turn.completed", threadId: "thread-1", turnId: "later", state: status },
       ]);
       expect(state.itemIdMap.get("background")).toBe(backgroundId);
       expect(state.itemTurnIdMap.get("background")).toBe("earlier");
@@ -405,12 +447,15 @@ describe("Codex reasoning turn completion", () => {
             item: { id: "background", type: "commandExecution", status: "completed", exitCode: 0 },
           },
           state,
-        ).at(-1),
-      ).toMatchObject({
-        type: "item.completed",
-        itemId: backgroundId,
-        payload: { status: "success" },
-      });
+        ),
+      ).toEqual([
+        {
+          type: "item.completed",
+          threadId: "thread-1",
+          itemId: backgroundId,
+          payload: { status: "success", exitCode: 0 },
+        },
+      ]);
       expect(state.itemTurnIdMap.size).toBe(1);
       mapCodexNotification(
         "item/completed",

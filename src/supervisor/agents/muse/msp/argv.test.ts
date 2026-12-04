@@ -31,19 +31,36 @@ describe("toMspApprovalMode", () => {
 });
 
 describe("buildMuseServeArgs", () => {
-  it("builds the durable trusted host by default", () => {
-    expect(buildMuseServeArgs("on-request")).toEqual(["serve", "--trust-workspace"]);
-    expect(buildMuseServeArgs(undefined)).toEqual(["serve", "--trust-workspace"]);
+  describe("builds the durable trusted host by default", () => {
+    it("string (10 chars)", () => {
+      expect(buildMuseServeArgs("on-request")).toEqual(["serve", "--trust-workspace"]);
+    });
+
+    it("undefined", () => {
+      expect(buildMuseServeArgs(undefined)).toEqual(["serve", "--trust-workspace"]);
+    });
   });
 
-  it("disables the sandbox only for the full-bypass policy", () => {
-    expect(buildMuseServeArgs("yolo")).toEqual(["serve", "--trust-workspace", "--disable-sandbox"]);
-    expect(buildMuseServeArgs("bypassPermissions")).toEqual([
-      "serve",
-      "--trust-workspace",
-      "--disable-sandbox",
-    ]);
-    expect(buildMuseServeArgs("never")).toEqual(["serve", "--trust-workspace"]);
+  describe("disables the sandbox only for the full-bypass policy", () => {
+    it("lowercase token (4 chars)", () => {
+      expect(buildMuseServeArgs("yolo")).toEqual([
+        "serve",
+        "--trust-workspace",
+        "--disable-sandbox",
+      ]);
+    });
+
+    it("string (17 chars)", () => {
+      expect(buildMuseServeArgs("bypassPermissions")).toEqual([
+        "serve",
+        "--trust-workspace",
+        "--disable-sandbox",
+      ]);
+    });
+
+    it("lowercase token (5 chars)", () => {
+      expect(buildMuseServeArgs("never")).toEqual(["serve", "--trust-workspace"]);
+    });
   });
 
   it("supports ephemeral hosts for the detection probe", () => {

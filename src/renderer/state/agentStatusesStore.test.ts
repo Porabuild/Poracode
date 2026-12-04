@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentStatus, ProjectLocation } from "@/shared/contracts";
+import type { AgentRuntimeVariant, AgentStatus, ProjectLocation } from "@/shared/contracts";
 import {
   isDetectingAgentsForLocation,
   isDiscoveryActiveForLocation,
@@ -7,30 +7,7 @@ import {
   applyPartialAgentStatuses,
   useAgentStatusesStore,
 } from "./agentStatusesStore";
-
-function makeStatus(overrides: Partial<AgentStatus> = {}): AgentStatus {
-  return {
-    kind: "unaffected",
-    label: "Unaffected",
-    installed: true,
-    authState: "authenticated",
-    capabilities: {
-      models: [{ id: "gpt-5.5", label: "5.5" }],
-      efforts: ["low", "medium"],
-      modelEfforts: {},
-      modes: ["agent", "plan"],
-      approvalPolicies: [],
-      sandboxModes: [],
-      supportsResume: true,
-      supportsDirectInput: true,
-      liveInputMode: "terminal",
-      presentationMode: "terminal",
-      presentationModes: ["terminal", "gui"],
-      settingDefs: [],
-    },
-    ...overrides,
-  };
-}
+import { makeStatus } from "./agentStatusesStore.testFixtures";
 
 function reset() {
   useAgentStatusesStore.setState({
@@ -47,6 +24,14 @@ function reset() {
     discoveryScope: undefined,
     discoveredAgents: [],
   });
+}
+
+// The five fields partialize persists; action functions and session-scoped
+// discovery UI state stay out of the rehydration oracle.
+function persistedCacheFields() {
+  const { agentStatuses, wslAgentStatuses, windowsLoaded, wslLoaded, hasCompletedDiscovery } =
+    useAgentStatusesStore.getState();
+  return { agentStatuses, wslAgentStatuses, windowsLoaded, wslLoaded, hasCompletedDiscovery };
 }
 
 beforeEach(reset);
@@ -72,7 +57,7 @@ describe("persisted agent status cache", () => {
         }),
       );
       await useAgentStatusesStore.persist.rehydrate();
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [],
         windowsLoaded: false,
@@ -101,7 +86,7 @@ describe("persisted agent status cache", () => {
         }),
       );
       await useAgentStatusesStore.persist.rehydrate();
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [],
         windowsLoaded: false,
@@ -186,9 +171,11 @@ describe("persisted agent status cache", () => {
       }),
     );
     await useAgentStatusesStore.persist.rehydrate();
-    expect(useAgentStatusesStore.getState()).toMatchObject({
+    expect(persistedCacheFields()).toEqual({
       agentStatuses: [status],
+      wslAgentStatuses: [],
       windowsLoaded: true,
+      wslLoaded: true,
       hasCompletedDiscovery: true,
     });
   });
@@ -331,7 +318,7 @@ describe("persisted agent status cache", () => {
         }),
       );
       await useAgentStatusesStore.persist.rehydrate();
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [],
         hasCompletedDiscovery: true,
@@ -359,7 +346,7 @@ describe("persisted agent status cache", () => {
         }),
       );
       await useAgentStatusesStore.persist.rehydrate();
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [],
         hasCompletedDiscovery: true,
@@ -387,7 +374,7 @@ describe("persisted agent status cache", () => {
         }),
       );
       await useAgentStatusesStore.persist.rehydrate();
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [],
         hasCompletedDiscovery: true,
@@ -415,7 +402,7 @@ describe("persisted agent status cache", () => {
         }),
       );
       await useAgentStatusesStore.persist.rehydrate();
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [],
         hasCompletedDiscovery: true,
@@ -466,37 +453,47 @@ describe("persisted agent status cache", () => {
     expect(persisted).not.toHaveProperty("wslRevision");
   });
 
-  it("does not persist slash-command catalogs", () => {
+  it("does not persist slash-command catalogs", async () => {
     const catalog = [{ id: "review", label: "Review", description: "Review the diff." }];
     const base = makeStatus().capabilities;
-    const status = makeStatus({
+    const gui: AgentRuntimeVariant = {
+      presentationMode: "gui",
+      installed: true,
+      authState: "authenticated",
+      authUsesProviderLogin: false,
+      capabilities: {
+        ...base,
+        models: [{ id: "gui-review-model", label: "GUI review model" }],
+        presentationMode: "gui",
+      },
+    };
+    const expected = makeStatus({
       kind: "claude",
       label: "Claude Code",
+      capabilities: base,
+      runtimeVariants: { gui },
+    });
+    const expectedLive = makeStatus({
+      ...expected,
       capabilities: { ...base, slashCommands: catalog },
       runtimeVariants: {
-        gui: {
-          presentationMode: "gui",
-          installed: true,
-          authState: "authenticated",
-          authUsesProviderLogin: false,
-          capabilities: { ...base, slashCommands: catalog },
-        },
+        gui: { ...gui, capabilities: { ...gui.capabilities, slashCommands: catalog } },
       },
     });
-    useAgentStatusesStore.getState().setAgentStatuses([status]);
-    // The live store keeps the catalogs for the composer.
-    expect(useAgentStatusesStore.getState().agentStatuses[0]).toBe(status);
+    useAgentStatusesStore.getState().hydrateFromCache({
+      windows: [structuredClone({ ...expected, runtimeVariants: {} })],
+      wsl: [],
+    });
+    useAgentStatusesStore.getState().setAgentStatuses([structuredClone(expectedLive)]);
+
     const persisted = useAgentStatusesStore.persist.getOptions().partialize!(
       useAgentStatusesStore.getState(),
     ) as ReturnType<typeof useAgentStatusesStore.getState>;
-    expect(persisted.agentStatuses[0]?.capabilities.slashCommands).toBeUndefined();
-    expect(persisted.agentStatuses[0]?.capabilities.models).toEqual(base.models);
-    expect(
-      persisted.agentStatuses[0]?.runtimeVariants?.gui?.capabilities.slashCommands,
-    ).toBeUndefined();
-    const stored = localStorage.getItem("poracode-agent-statuses-v1")!;
-    expect(stored).not.toContain("slashCommands");
-    expect(JSON.parse(stored).state.agentStatuses[0].kind).toBe("claude");
+    expect(persisted.agentStatuses).toStrictEqual([expected]);
+    expect(useAgentStatusesStore.getState().agentStatuses).toStrictEqual([expectedLive]);
+
+    await useAgentStatusesStore.persist.rehydrate();
+    expect(useAgentStatusesStore.getState().agentStatuses).toStrictEqual([expected]);
   });
 
   it("keeps persisting when a stored status carries no capabilities", () => {
@@ -517,10 +514,13 @@ describe("persisted agent status cache", () => {
   it("loads a pre-upgrade snapshot with catalogs and rewrites it without them", async () => {
     // A previous writer can still have persisted its full slash command catalog.
     const catalog = [{ id: "review", label: "Review", description: "x".repeat(2000) }];
-    const legacy = makeStatus({
+    const expected = makeStatus({
       kind: "claude",
       label: "Claude Code",
-      capabilities: { ...makeStatus().capabilities, slashCommands: catalog },
+    });
+    const legacy = makeStatus({
+      ...expected,
+      capabilities: { ...expected.capabilities, slashCommands: catalog },
     });
     const legacySnapshot = JSON.stringify({
       version: 83,
@@ -546,6 +546,14 @@ describe("persisted agent status cache", () => {
     expect(stored).not.toContain("slashCommands");
     expect(JSON.parse(stored).version).toBe(84);
     expect(JSON.parse(stored).state.agentStatuses[0].label).toBe("Claude Code");
+    await useAgentStatusesStore.persist.rehydrate();
+    expect(persistedCacheFields()).toStrictEqual({
+      agentStatuses: [expected],
+      wslAgentStatuses: [],
+      windowsLoaded: true,
+      wslLoaded: false,
+      hasCompletedDiscovery: true,
+    });
   });
 
   it("keeps working when localStorage rejects the status write", () => {
@@ -613,7 +621,9 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
+    const options = useAgentStatusesStore.persist.getOptions();
+    expect(options.version).toBe(84);
+    expect(options.migrate).toBeTypeOf("function");
     expect(useAgentStatusesStore.getState()).toMatchObject({
       agentStatuses: [],
       wslAgentStatuses: [],
@@ -676,11 +686,12 @@ describe("persisted agent status cache", () => {
 
       await useAgentStatusesStore.persist.rehydrate();
 
-      expect(useAgentStatusesStore.getState()).toMatchObject({
+      expect(persistedCacheFields()).toEqual({
         agentStatuses: [unaffected],
         wslAgentStatuses: [unaffectedWsl],
         windowsLoaded: false,
         wslLoaded: false,
+        hasCompletedDiscovery: true,
       });
     },
   );
@@ -703,11 +714,12 @@ describe("persisted agent status cache", () => {
     await useAgentStatusesStore.persist.rehydrate();
 
     expect(useAgentStatusesStore.persist.getOptions().version).toBe(84);
-    expect(useAgentStatusesStore.getState()).toMatchObject({
+    expect(persistedCacheFields()).toEqual({
       agentStatuses: [],
       wslAgentStatuses: [],
       windowsLoaded: false,
       wslLoaded: false,
+      hasCompletedDiscovery: true,
     });
   });
 
@@ -736,33 +748,6 @@ describe("persisted agent status cache", () => {
     });
   });
 
-  it.each([36, 37, 43])(
-    "invalidates v%i catalogs that omitted confirmed empty effort ladders",
-    async (version) => {
-      const options = useAgentStatusesStore.persist.getOptions();
-      const stale = makeStatus({
-        capabilities: {
-          ...makeStatus().capabilities,
-          models: [{ id: "plain", label: "Plain" }],
-          efforts: ["high"],
-          modelEfforts: {},
-        },
-      });
-      const migrated = await options.migrate!(
-        { agentStatuses: [stale], wslAgentStatuses: [], windowsLoaded: true, wslLoaded: true },
-        version,
-      );
-
-      expect(options.version).toBe(84);
-      expect(migrated).toMatchObject({
-        agentStatuses: [],
-        wslAgentStatuses: [],
-        windowsLoaded: false,
-        wslLoaded: false,
-      });
-    },
-  );
-
   it.each([
     30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
     54, 55, 56, 57, 58, 59,
@@ -783,562 +768,13 @@ describe("persisted agent status cache", () => {
 
     await useAgentStatusesStore.persist.rehydrate();
 
-    expect(useAgentStatusesStore.getState()).toMatchObject({
+    expect(persistedCacheFields()).toEqual({
       agentStatuses: [],
       wslAgentStatuses: [],
       windowsLoaded: false,
       wslLoaded: false,
-    });
-  });
-
-  it("invalidates v30 snapshots carrying a Cursor SDK install derived from PATH", async () => {
-    // Mirrors supervisor STATUS_CACHE_VERSION 34: a v30 SDK variant could report
-    // `installed: false` for a package that was intact on disk but unresolvable
-    // from the probing process. Re-probing lets the resolved root be recorded.
-    const options = useAgentStatusesStore.persist.getOptions();
-    const { capabilities } = makeStatus();
-    const staleCursor = makeStatus({
-      kind: "cursor",
-      label: "Cursor",
-      installed: true,
-      runtimeVariants: {
-        acp: {
-          presentationMode: "gui",
-          installed: true,
-          authState: "authenticated",
-          authUsesProviderLogin: true,
-          capabilities,
-        },
-        sdk: {
-          presentationMode: "gui",
-          installed: false,
-          authState: "unknown",
-          authUsesProviderLogin: false,
-          capabilities,
-        },
-      },
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [staleCursor],
-        wslAgentStatuses: [staleCursor],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      30,
-    );
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v29 snapshots so merged catalog and MCP capabilities are re-probed", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    const stale = makeStatus({ kind: "example", label: "Example" });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [stale],
-        wslAgentStatuses: [stale],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      29,
-    );
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-  it("invalidates v30 snapshots so skill invocations are re-probed", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    // Persisted while skills were sent as a "Use the review skill." sentence.
-    const stale = makeStatus({ kind: "example", label: "Example" });
-    stale.capabilities.slashCommands = [
-      {
-        id: "review",
-        label: "review",
-        section: "skills",
-        skillName: "review",
-        skillInvocation: "Use the review skill.",
-        skillProvider: "Example",
-        skillScope: "global",
-      },
-    ];
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [stale],
-        wslAgentStatuses: [stale],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      30,
-    );
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-  it("invalidates v21 terminal auth environments in both persisted environments", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    const staleStatus = makeStatus({
-      kind: "acp-generic:example",
-      authMethods: [
-        { type: "terminal", id: "login", name: "Login", env: { DISABLE_AUTO_UPDATE: "1" } },
-      ],
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [staleStatus],
-        wslAgentStatuses: [{ ...staleStatus, envKind: "wsl", envDistro: "Ubuntu" }],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      21,
-    );
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v19 native terminal-only Muse statuses", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [
-          makeStatus({
-            kind: "muse",
-            label: "Muse Code",
-            installed: false,
-            envKind: "windows",
-            capabilities: {
-              ...makeStatus().capabilities,
-              presentationModes: ["terminal"],
-            },
-          }),
-        ],
-        wslAgentStatuses: [
-          makeStatus({
-            kind: "muse",
-            label: "Muse Code",
-            installed: true,
-            envKind: "wsl",
-            envDistro: "Ubuntu",
-            capabilities: {
-              ...makeStatus().capabilities,
-              presentationModes: ["terminal"],
-            },
-          }),
-        ],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      19,
-    );
-
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v32 Muse statuses cached under WSL-routed Windows detection", async () => {
-    // Mirrors supervisor STATUS_CACHE_VERSION 36: a v32 Windows status could
-    // report `installed: false` for a natively installed Muse because
-    // detection routed through WSL. Re-probing lets the host install surface.
-    const options = useAgentStatusesStore.persist.getOptions();
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [
-          makeStatus({
-            kind: "muse",
-            label: "Muse Code",
-            installed: false,
-            authState: "missing",
-            envKind: "windows",
-          }),
-        ],
-        wslAgentStatuses: [
-          makeStatus({
-            kind: "muse",
-            label: "Muse Code",
-            installed: true,
-            envKind: "wsl",
-            envDistro: "Ubuntu",
-          }),
-        ],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      32,
-    );
-
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v34 statuses before derived model capability refresh", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [makeStatus({ kind: "example" })],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      34,
-    );
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v39 statuses holding the raw flat composite inventory and legacy composite Fast declaration", async () => {
-    // Mirrors supervisor STATUS_CACHE_VERSION 44: family-relation projection
-    // derives from fresh capability data, so a v39 store snapshot carrying the
-    // flat composite rows and the legacy composite Fast declaration must not
-    // hydrate as current.
-    const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(84);
-    const stale = makeStatus({
-      kind: "example",
-      label: "Example",
-      capabilities: {
-        ...makeStatus().capabilities,
-        models: [
-          { id: "regular-a", label: "Regular A" },
-          { id: "pair-a-medium-fast-b-high", label: "Pair A Medium + B High" },
-          { id: "pair-a-high-b-high", label: "Pair A High + B High" },
-          { id: "pair-a-medium-fast-b-low", label: "Pair A Medium + B Low" },
-        ],
-        fastModels: ["pair-a-medium-fast-b-high", "pair-a-medium-fast-b-low"],
-      },
-    });
-    const persisted = {
-      agentStatuses: [stale],
-      wslAgentStatuses: [stale],
-      windowsLoaded: true,
-      wslLoaded: true,
-      // Any non-status persisted key must survive invalidation untouched —
-      // the migrate only discards the derived status inventory.
-      unrelatedPersistedField: { savedAt: "2026-10-08" },
-    };
-    const migrated = await options.migrate!(persisted, 39);
-    expect(migrated).toEqual({
-      ...persisted,
       hasCompletedDiscovery: true,
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
     });
-  });
-
-  it.each([40, 41])(
-    "invalidates v%s fallback inventories without dropping unrelated persisted state",
-    async (version) => {
-      const options = useAgentStatusesStore.persist.getOptions();
-      const relation = {
-        model: "pair-one",
-        label: "Pair",
-        selectors: [
-          {
-            id: "mate",
-            labelKey: "modelSelection.sidekick" as const,
-            options: [{ id: "one", label: "One" }],
-          },
-        ],
-        bindings: { effort: "model" as const, fast: "model" as const },
-        members: [
-          { model: "pair-one", selections: { mate: "one" }, effort: "medium", fast: false },
-        ],
-      };
-      const stale = makeStatus({
-        capabilities: {
-          ...makeStatus().capabilities,
-          modelFamilies: [relation],
-          presentationCapabilities: {
-            gui: { models: [{ id: "pair-one", label: "Pair One" }], modelFamilies: [relation] },
-          },
-        },
-      });
-      const persisted = {
-        agentStatuses: [stale],
-        wslAgentStatuses: [stale],
-        windowsLoaded: true,
-        wslLoaded: true,
-        unrelatedPersistedField: { savedChoice: "pair-one" },
-      };
-      expect(await options.migrate!(persisted, version)).toEqual({
-        ...persisted,
-        hasCompletedDiscovery: true,
-        agentStatuses: [],
-        wslAgentStatuses: [],
-        windowsLoaded: false,
-        wslLoaded: false,
-      });
-    },
-  );
-
-  it("invalidates v33 Cursor ACP statuses cached before parameterized picker", async () => {
-    // Mirrors supervisor STATUS_CACHE_VERSION 37: a v33 snapshot could still
-    // advertise one bracketed default variant per model and must be re-probed.
-    const options = useAgentStatusesStore.persist.getOptions();
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [
-          makeStatus({
-            kind: "cursor",
-            label: "Cursor",
-            capabilities: {
-              ...makeStatus().capabilities,
-              models: [{ id: "gpt-5.5[context=272k,reasoning=medium]", label: "GPT-5.5" }],
-            },
-          }),
-        ],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      33,
-    );
-
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v17 terminal-only Antigravity statuses", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [
-          makeStatus({
-            kind: "antigravity",
-            label: "Antigravity",
-            capabilities: {
-              ...makeStatus().capabilities,
-              presentationModes: ["terminal"],
-            },
-          }),
-        ],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      17,
-    );
-
-    expect(options.version).toBe(84);
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v15 statuses cached before Command Code's live-only model discovery", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(84);
-    const staleCommandCode = makeStatus({
-      kind: "commandcode",
-      label: "Command Code",
-      capabilities: {
-        ...makeStatus().capabilities,
-        models: [
-          { id: "deepseek/deepseek-v4-pro", label: "DeepSeek V4 Pro" },
-          { id: "deepseek/deepseek-v4-flash", label: "DeepSeek V4 Flash" },
-        ],
-        modelSubProvider: { "deepseek/deepseek-v4-pro": "deepseek" },
-      },
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [staleCommandCode],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      15,
-    );
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v10 statuses whose terminal auth methods lack baseSpawnEnv-derived env", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(84);
-    const staleLogin = makeStatus({
-      kind: "antigravity",
-      label: "Antigravity",
-      authState: "missing",
-      authMethods: [{ id: "antigravity-login", name: "Antigravity login", type: "terminal" }],
-      capabilities: { ...makeStatus().capabilities },
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [staleLogin],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      10,
-    );
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v14 statuses that grouped Cursor Grok under Other models", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(84);
-    const staleCursor = makeStatus({
-      kind: "cursor",
-      label: "Cursor",
-      capabilities: {
-        ...makeStatus().capabilities,
-        models: [{ id: "grok-4.6", label: "Cursor Grok 4.6" }],
-        subProviders: [
-          { id: "cursor", label: "Cursor Models" },
-          { id: "other", label: "Other models" },
-        ],
-        modelSubProvider: { "grok-4.6": "other" },
-      },
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [staleCursor],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      14,
-    );
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v8 statuses cached before successful ACP sessions established auth", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(84);
-    const staleAcp = makeStatus({
-      kind: "acp-generic:example",
-      label: "Example ACP",
-      authState: "missing",
-      authMethods: [{ id: "login", name: "Login" }],
-      capabilities: { ...makeStatus().capabilities },
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [staleAcp],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      8,
-    );
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-
-  it("invalidates v6 statuses produced without the Grok login-shell environment", async () => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    expect(options.version).toBe(84);
-    expect(options.migrate).toBeTypeOf("function");
-
-    const grok = makeStatus({
-      kind: "grok",
-      label: "Grok Build",
-      capabilities: { ...makeStatus().capabilities, models: [] },
-    });
-    const migrated = await options.migrate!(
-      {
-        agentStatuses: [grok],
-        wslAgentStatuses: [],
-        windowsLoaded: true,
-        wslLoaded: true,
-      },
-      6,
-    );
-
-    expect(migrated).toMatchObject({
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  });
-});
-
-it("invalidates v20 ACP labels in both persisted environments", async () => {
-  const options = useAgentStatusesStore.persist.getOptions();
-  const staleStatus = makeStatus({
-    kind: "acp-generic:example",
-    capabilities: {
-      ...makeStatus().capabilities,
-      models: [{ id: "gemini-2.5-pro", label: "2.5 Pro" }],
-    },
-  });
-  const migrated = await options.migrate!(
-    {
-      agentStatuses: [staleStatus],
-      wslAgentStatuses: [{ ...staleStatus, envKind: "wsl", wslDistro: "Ubuntu" }],
-      windowsLoaded: true,
-      wslLoaded: true,
-    },
-    20,
-  );
-  expect(options.version).toBe(84);
-  expect(migrated).toMatchObject({
-    agentStatuses: [],
-    wslAgentStatuses: [],
-    windowsLoaded: false,
-    wslLoaded: false,
   });
 });
 
@@ -1909,27 +1345,6 @@ describe("isDiscoveryActiveForLocation", () => {
   });
 });
 
-it("invalidates v25 model catalogs in both persisted environments", async () => {
-  const options = useAgentStatusesStore.persist.getOptions();
-  const stale = makeStatus();
-  const migrated = await options.migrate!(
-    {
-      agentStatuses: [stale],
-      wslAgentStatuses: [stale],
-      windowsLoaded: true,
-      wslLoaded: true,
-    },
-    25,
-  );
-  expect(options.version).toBe(84);
-  expect(migrated).toMatchObject({
-    agentStatuses: [],
-    wslAgentStatuses: [],
-    windowsLoaded: false,
-    wslLoaded: false,
-  });
-});
-
 it("refreshes model pricing metadata when model IDs and provider version stay the same", () => {
   const original = makeStatus();
   original.capabilities.models = [{ id: "model", label: "Model", description: "old price" }];
@@ -1948,80 +1363,6 @@ it("refreshes model pricing metadata when model IDs and provider version stay th
 });
 
 // The newly integrated native-account discovery must invalidate both old parents.
-it.each([29, 32, 33, 44, 51, 52, 53, 54, 55, 60, 61, 62])(
-  "re-probes v%s account catalogs while preserving unrelated state",
-  async (version) => {
-    const options = useAgentStatusesStore.persist.getOptions();
-    const stale = makeStatus({ kind: "example", label: "Example" });
-    const previous = {
-      agentStatuses: [stale],
-      wslAgentStatuses: [stale],
-      windowsLoaded: true,
-      wslLoaded: true,
-      unrelatedPersistedField: { savedChoice: "preserved" },
-    };
-    expect(options.version).toBe(84);
-    expect(await options.migrate!(previous, version)).toEqual({
-      ...previous,
-      hasCompletedDiscovery: true,
-      agentStatuses: [],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  },
-);
-
-it.each(["devin", "devin:cached-profile"])(
-  "refreshes v69 %s effort ownership in native and WSL caches",
-  async (kind) => {
-    const stale = makeStatus({
-      kind,
-      capabilities: {
-        ...makeStatus().capabilities,
-        models: [{ id: "adaptive", label: "Adaptive" }],
-        efforts: ["medium"],
-        modelEfforts: {},
-      },
-    });
-    const unaffected = makeStatus({ kind: "unchanged", label: "Unchanged" });
-    const previous = {
-      agentStatuses: [stale, unaffected],
-      wslAgentStatuses: [{ ...stale, envKind: "wsl", envDistro: "Ubuntu" }],
-      windowsLoaded: true,
-      wslLoaded: true,
-    };
-    const migrated = await useAgentStatusesStore.persist.getOptions().migrate!(previous, 69);
-    expect(migrated).toMatchObject({
-      agentStatuses: [unaffected],
-      wslAgentStatuses: [],
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  },
-);
-
-it.each([63, 64, 65, 69])(
-  "retains unchanged v%s inventories in both environments",
-  async (version) => {
-    const native = makeStatus({ kind: "example", label: "Example", envKind: "posix" });
-    const wsl = { ...native, envKind: "wsl" as const, envDistro: "Ubuntu" };
-    const previous = {
-      agentStatuses: [native],
-      wslAgentStatuses: [wsl],
-      windowsLoaded: true,
-      wslLoaded: true,
-      unrelatedPersistedField: { savedChoice: "preserved" },
-    };
-    expect(await useAgentStatusesStore.persist.getOptions().migrate!(previous, version)).toEqual({
-      ...previous,
-      hasCompletedDiscovery: true,
-      windowsLoaded: false,
-      wslLoaded: false,
-    });
-  },
-);
-
 it("publishes fresh background discovery rows before a stalled peer finishes", () => {
   useAgentStatusesStore.setState({ hasCompletedDiscovery: true });
   useAgentStatusesStore.getState().beginStartupDiscovery();

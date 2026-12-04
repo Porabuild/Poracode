@@ -59,6 +59,12 @@ describe("forward origin secret persistence", () => {
     // Ownership is stable for the same host id and differs per host/secret.
     expect(deriveForwardOwner(first, "host-a")).toBe(deriveForwardOwner(first, "host-a"));
     expect(deriveForwardOwner(first, "host-a")).not.toBe(deriveForwardOwner(first, "host-b"));
+    // Fixed independent vector: HMAC-SHA256(key = 32 bytes of 0x07, message =
+    // "poracode-forward-origin-v1\0host-a"), first 24 hex chars, computed outside
+    // this module so a domain/key change cannot drift with the implementation.
+    expect(deriveForwardOwner(Buffer.alloc(32, 7).toString("base64url"), "host-a")).toBe(
+      "dcb2e61b004a889d8d1bbe5b",
+    );
   });
 
   it("concurrent creators converge on a single secret", async () => {

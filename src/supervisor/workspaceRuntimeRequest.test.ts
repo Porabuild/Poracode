@@ -191,11 +191,14 @@ describe("host-only workspace runtime request", () => {
     expect(b.startThread).not.toHaveBeenCalled();
   });
   it.each([
-    { action: "support", version: 0 },
-    { action: "support", version: 2 },
-    { action: "support", version: 1, scope },
-    { action: "set", version: 1 },
-  ])("refuses incompatible/unknown private requests", async (payload) => {
+    { name: "support version 0: refused", payload: { action: "support", version: 0 } },
+    { name: "support version 2: refused", payload: { action: "support", version: 2 } },
+    {
+      name: "refuses a support request with a scope",
+      payload: { action: "support", version: 1, scope },
+    },
+    { name: "refuses an unknown set action", payload: { action: "set", version: 1 } },
+  ])("$name", async ({ payload }) => {
     const f = fixture();
     await expect(f.handle(payload)).rejects.toThrow(ZodError);
     expect(f.startThread).not.toHaveBeenCalled();

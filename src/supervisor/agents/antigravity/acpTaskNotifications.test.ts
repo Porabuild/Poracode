@@ -210,20 +210,32 @@ test result: ok. 43 passed
 });
 
 describe("extractBackgroundTaskId", () => {
-  it("extracts task ID from string output", () => {
-    expect(
-      extractBackgroundTaskId(
-        'Background task started. Task id: "725d7133-d78d-4fc8-9303-82ae42849a5e/task-30"',
-      ),
-    ).toBe("725d7133-d78d-4fc8-9303-82ae42849a5e/task-30");
+  describe("extracts task ID from string output", () => {
+    it("path-like string (80 chars)", () => {
+      expect(
+        extractBackgroundTaskId(
+          'Background task started. Task id: "725d7133-d78d-4fc8-9303-82ae42849a5e/task-30"',
+        ),
+      ).toBe("725d7133-d78d-4fc8-9303-82ae42849a5e/task-30");
+    });
 
-    expect(extractBackgroundTaskId("Task ID: task-42")).toBe("task-42");
-    expect(extractBackgroundTaskId("task id is abc-123")).toBe("abc-123");
+    it("string (16 chars)", () => {
+      expect(extractBackgroundTaskId("Task ID: task-42")).toBe("task-42");
+    });
+
+    it("string (18 chars)", () => {
+      expect(extractBackgroundTaskId("task id is abc-123")).toBe("abc-123");
+    });
   });
 
-  it("extracts task ID from structured JSON object", () => {
-    expect(extractBackgroundTaskId({ taskId: "task-json-1" })).toBe("task-json-1");
-    expect(extractBackgroundTaskId({ task_id: "task-json-2" })).toBe("task-json-2");
+  describe("extracts task ID from structured JSON object", () => {
+    it("object with taskId", () => {
+      expect(extractBackgroundTaskId({ taskId: "task-json-1" })).toBe("task-json-1");
+    });
+
+    it("object (1 fields)", () => {
+      expect(extractBackgroundTaskId({ task_id: "task-json-2" })).toBe("task-json-2");
+    });
   });
 });
 

@@ -241,21 +241,32 @@ describe("browser MCP tool registry", () => {
     expect(formatted.content[0]?.text?.length).toBeLessThan(20_000);
   });
 
-  it("advertises passive and state-changing tool annotations", () => {
-    expect(TOOLS.find((tool) => tool.name === "snapshot")?.annotations).toMatchObject({
+  it("advertises passive annotations for snapshot", () => {
+    expect(TOOLS.find((tool) => tool.name === "snapshot")?.annotations).toStrictEqual({
       readOnlyHint: true,
       destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
     });
-    expect(TOOLS.find((tool) => tool.name === "click")?.annotations).toMatchObject({
+  });
+
+  it("advertises state-changing annotations for click", () => {
+    expect(TOOLS.find((tool) => tool.name === "click")?.annotations).toStrictEqual({
       readOnlyHint: false,
       destructiveHint: true,
       openWorldHint: true,
     });
   });
 
-  it("recognizes agent-browser-style aliases", () => {
+  it("recognizes the agent-browser-style goto alias", () => {
     expect(isKnownToolName("goto")).toBe(true);
+  });
+
+  it("recognizes the agent-browser-style key alias", () => {
     expect(isKnownToolName("key")).toBe(true);
+  });
+
+  it("recognizes the agent-browser-style keyboard_type alias", () => {
     expect(isKnownToolName("keyboard_type")).toBe(true);
   });
 
@@ -368,12 +379,23 @@ describe("browser MCP tool registry", () => {
 
     await expect(
       dispatchTool("screenshot", { fullPage: true, maxBytes: 2000 }, ctx),
-    ).resolves.toMatchObject({
+    ).resolves.toStrictEqual({
       mimeType: "image/jpeg",
+      base64: Buffer.alloc(20).toString("base64"),
+      bytes: 20,
       format: "jpeg",
+      timedOut: false,
+      reason: "complete",
+      quality: 80,
       fallback: true,
+      downscaled: false,
     });
-    expect(screenshots).toBeGreaterThan(1);
+    expect(screenshots).toBe(2);
+    expect(
+      send.mock.calls
+        .filter(([method]) => method === "Page.captureScreenshot")
+        .map(([, params]) => params?.format),
+    ).toStrictEqual(["png", "jpeg"]);
   });
 
   it("returns structured timeout metadata for a stuck viewport screenshot capture", async () => {
@@ -390,11 +412,13 @@ describe("browser MCP tool registry", () => {
     try {
       const result = dispatchTool("screenshot", { timeoutMs: 200 }, ctx);
       await vi.advanceTimersByTimeAsync(200);
-      await expect(result).resolves.toMatchObject({
+      await expect(result).resolves.toStrictEqual({
         timedOut: true,
         reason: "timeout",
         operation: "viewport screenshot",
         timeoutMs: 200,
+        message: "viewport screenshot timed out after 200ms",
+        hint: "Retry with a larger timeoutMs, selector clip, smaller maxDimension, or failOnTimeout:true when a hard failure is preferred.",
       });
     } finally {
       vi.useRealTimers();
@@ -418,7 +442,10 @@ describe("browser MCP tool registry", () => {
       await vi.advanceTimersByTimeAsync(200);
       const error = await rejection;
       expect(error).toBeInstanceOf(Error);
+      expect(error).toHaveProperty("name", "ScreenshotTimeoutError");
       expect(error).toHaveProperty("message", "viewport screenshot timed out after 200ms");
+      expect(error).toHaveProperty("operation", "viewport screenshot");
+      expect(error).toHaveProperty("timeoutMs", 200);
     } finally {
       vi.useRealTimers();
     }
@@ -428,11 +455,36 @@ describe("browser MCP tool registry", () => {
     const send = createRoutingSend();
     const ctx = createDispatchContext(send);
     const raw = await dispatchTool("screenshot", {}, ctx);
-    const formatted = formatToolResult("screenshot", raw);
 
-    expect(formatted.content[0]?.type).toBe("text");
-    expect(formatted.content[0]?.text).toContain('"timedOut": false');
-    expect(formatted.content[1]?.type).toBe("image");
+    expect(raw).toStrictEqual({
+      mimeType: "image/png",
+      base64: "cG5n",
+      bytes: 3,
+      format: "png",
+      timedOut: false,
+      reason: "complete",
+      width: 800,
+      height: 600,
+    });
+
+    const formatted = formatToolResult("screenshot", raw);
+    expect(formatted).toStrictEqual({
+      content: [
+        {
+          type: "text",
+          text: `{
+  "mimeType": "image/png",
+  "bytes": 3,
+  "format": "png",
+  "timedOut": false,
+  "reason": "complete",
+  "width": 800,
+  "height": 600
+}`,
+        },
+        { type: "image", data: "cG5n", mimeType: "image/png" },
+      ],
+    });
   });
 
   it("passes compact snapshot options through to the page snapshot", async () => {

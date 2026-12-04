@@ -1,6 +1,42 @@
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
+/**
+ * Select the Close button of the active dialog whose accessible name contains
+ * `heading`. Dialogs behind an inert ancestor (for example a first-launch
+ * consent prompt under the settings overlay) are ignored, as are hidden or
+ * disabled triggers. Self-contained so the renderer can evaluate it directly.
+ */
+export function findActiveDialogCloseButton(document, heading) {
+  const wanted = String(heading).trim().toLowerCase();
+  const accessibleName = (dialog) => {
+    const ids = String(dialog.getAttribute("aria-labelledby") ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    const labelled = ids
+      .map((id) => dialog.ownerDocument.getElementById(id)?.textContent ?? "")
+      .join(" ")
+      .trim();
+    if (labelled) return labelled;
+    const label = dialog.getAttribute("aria-label");
+    if (label) return label.trim();
+    const headingNode = dialog.querySelector("h1, h2, h3, [role='heading']");
+    return headingNode?.textContent?.trim() ?? "";
+  };
+  for (const dialog of document.querySelectorAll('[role="dialog"]')) {
+    if (dialog.ownerDocument !== document) continue;
+    if (dialog.closest("[inert]") || dialog.getAttribute("aria-hidden") === "true") continue;
+    if (!accessibleName(dialog).toLowerCase().includes(wanted)) continue;
+    for (const button of dialog.querySelectorAll('button[aria-label="Close"]')) {
+      if (button.closest("[inert]")) continue;
+      if (button.matches(":disabled") || button.getAttribute("aria-disabled") === "true") continue;
+      return button;
+    }
+  }
+  return null;
+}
+
 export async function runSettingsScenario({
   client,
   evaluate,

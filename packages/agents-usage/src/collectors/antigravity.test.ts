@@ -201,10 +201,18 @@ describe("antigravityQuotaSummaryWindows", () => {
     expect(windows.map((w) => w.id)).toEqual(["antigravity:gemini:session-5h"]);
   });
 
-  it("returns [] for a body with no recognizable groups", () => {
-    expect(antigravityQuotaSummaryWindows(undefined)).toEqual([]);
-    expect(antigravityQuotaSummaryWindows({ response: {} })).toEqual([]);
-    expect(antigravityQuotaSummaryWindows({ anything: [1, 2] })).toEqual([]);
+  describe("returns [] for a body with no recognizable groups", () => {
+    it("undefined", () => {
+      expect(antigravityQuotaSummaryWindows(undefined)).toEqual([]);
+    });
+
+    it("object with response", () => {
+      expect(antigravityQuotaSummaryWindows({ response: {} })).toEqual([]);
+    });
+
+    it("object with anything", () => {
+      expect(antigravityQuotaSummaryWindows({ anything: [1, 2] })).toEqual([]);
+    });
   });
 
   it("parses the bare Cloud Code summary identically to the language-server envelope", () => {

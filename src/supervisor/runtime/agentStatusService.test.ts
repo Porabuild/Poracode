@@ -82,6 +82,7 @@ function makeAdapter(
 function makeService(
   detectInstall: AgentAdapter["detectInstall"],
   onStartupDetectionComplete?: AgentStatusServiceOptions["onStartupDetectionComplete"],
+  initialCacheVersion?: number,
 ): {
   service: AgentStatusService;
   statusCachePath: string;
@@ -89,6 +90,16 @@ function makeService(
   const dir = makeTempDir();
   const statusCachePath = join(dir, "agent-statuses.json");
   const adapter = makeAdapter("codex", "Codex", detectInstall);
+  if (initialCacheVersion !== undefined) {
+    writeFileSync(
+      statusCachePath,
+      JSON.stringify({
+        version: initialCacheVersion,
+        windows: [makeStatus()],
+        wsl: [],
+      }),
+    );
+  }
 
   return {
     service: new AgentStatusService({
@@ -163,7 +174,10 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       expect(detectInstall).toHaveBeenCalledTimes(1);
       expect(existsSync(statusCachePath)).toBe(true);
       expect(onStartupDetectionComplete).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ windows: [expect.objectContaining(makeStatus())], wsl: [] }),
+        expect.objectContaining({
+          windows: [expect.objectContaining(makeStatus())],
+          wsl: [],
+        }),
       );
     });
 
@@ -181,7 +195,10 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       const stale = makeStatus();
       const fresh = {
         ...stale,
-        capabilities: { ...capabilities, modelEfforts: { model: ["low", "high"] } },
+        capabilities: {
+          ...capabilities,
+          modelEfforts: { model: ["low", "high"] },
+        },
       };
       const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(stale);
       const fixture = makeService(detectInstall);
@@ -208,7 +225,9 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
         const saved = JSON.parse(readFileSync(fixture.statusCachePath, "utf8")) as {
           windows: AgentStatus[];
         };
-        expect(saved.windows[0]?.capabilities.modelEfforts).toEqual({ model: ["low", "high"] });
+        expect(saved.windows[0]?.capabilities.modelEfforts).toEqual({
+          model: ["low", "high"],
+        });
       });
       expect(service.getCachedCapabilities("codex")?.modelEfforts).toEqual({
         model: ["low", "high"],
@@ -253,7 +272,11 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       .filter((event) => event.type === "agent-detected")
       .map((event) => event.status);
     expect(detected).toContainEqual(
-      expect.objectContaining({ kind: "codex", envKind: "wsl", envDistro: "Ubuntu" }),
+      expect.objectContaining({
+        kind: "codex",
+        envKind: "wsl",
+        envDistro: "Ubuntu",
+      }),
     );
   });
 
@@ -309,7 +332,9 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     await started.promise;
 
     service.cancelAgentDiscovery();
-    await expect(refresh).resolves.toMatchObject({ message: "Agent discovery cancelled" });
+    await expect(refresh).resolves.toMatchObject({
+      message: "Agent discovery cancelled",
+    });
     preparation.resolve();
     await new Promise((resolve) => setImmediate(resolve));
 
@@ -337,25 +362,30 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
 
   it.each([35, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66])(
     "invalidates the previous model catalog cache generation v%i",
-    (version) => {
-      const { service, statusCachePath } = makeService(vi.fn<AgentAdapter["detectInstall"]>());
-      writeFileSync(
-        statusCachePath,
-        JSON.stringify({
-          version,
-          windows: [makeStatus()],
-          wsl: [],
-        }),
-      );
+    async (version) => {
+      const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
+      const { service } = makeService(detectInstall, undefined, version);
+      await service.ready;
       expect(STATUS_CACHE_VERSION).toBe(88);
       expect(service.getCachedCapabilities("codex")).toBeUndefined();
     },
   );
 
+  it("accepts the current model catalog cache generation v88", async () => {
+    const detectInstall = vi.fn<AgentAdapter["detectInstall"]>();
+    const { service } = makeService(detectInstall, undefined, 88);
+    await service.ready;
+    expect(STATUS_CACHE_VERSION).toBe(88);
+    expect(service.getCachedCapabilities("codex")).toEqual(capabilities);
+  });
+
   it("keeps serving the last-known inventory while rewriting the disk cache during a full refresh", async () => {
     const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue({
       ...makeStatus(),
-      capabilities: { ...capabilities, models: [{ id: "stale", label: "Stale" }] },
+      capabilities: {
+        ...capabilities,
+        models: [{ id: "stale", label: "Stale" }],
+      },
     });
     const { service, statusCachePath } = makeService(detectInstall);
 
@@ -412,7 +442,10 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     expect(invalidateExecutablePathCache).toHaveBeenCalledTimes(1);
 
     // Scoped refresh (the post-install path) must invalidate too.
-    await service.refreshAgentStatuses({ wslDistros: [], scope: { agentKinds: ["codex"] } });
+    await service.refreshAgentStatuses({
+      wslDistros: [],
+      scope: { agentKinds: ["codex"] },
+    });
     expect(invalidateExecutablePathCache).toHaveBeenCalledTimes(2);
   });
 
@@ -441,8 +474,16 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
   });
 
   it("scoped refresh probes only the requested adapter and merges into the cache", async () => {
-    const codexStatus: AgentStatus = { ...makeStatus(), kind: "codex", label: "Codex" };
-    const claudeStatus: AgentStatus = { ...makeStatus(), kind: "claude", label: "Claude" };
+    const codexStatus: AgentStatus = {
+      ...makeStatus(),
+      kind: "codex",
+      label: "Codex",
+    };
+    const claudeStatus: AgentStatus = {
+      ...makeStatus(),
+      kind: "claude",
+      label: "Claude",
+    };
     const codexDetect = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(codexStatus);
     const claudeDetect = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(claudeStatus);
     const codexAdapter = makeAdapter("codex", "Codex", codexDetect);
@@ -497,7 +538,11 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       .filter((event) => event.type === "agent-detected")
       .map((event) => event.status);
     expect(detected).toContainEqual(
-      expect.objectContaining({ kind: "codex", envKind: "wsl", envDistro: "Ubuntu" }),
+      expect.objectContaining({
+        kind: "codex",
+        envKind: "wsl",
+        envDistro: "Ubuntu",
+      }),
     );
   });
 
@@ -545,7 +590,9 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
     writeFileSync(
       settingsPath,
       JSON.stringify({
-        agentSettings: { cursor: { ...storedInitialSettings, structuredRuntime: "sdk" } },
+        agentSettings: {
+          cursor: { ...storedInitialSettings, structuredRuntime: "sdk" },
+        },
       }),
       "utf8",
     );
@@ -582,7 +629,10 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
 
     await service.refreshAgentStatuses({
       wslDistros: ["Ubuntu"],
-      scope: { agentKinds: ["grok"], envs: [{ kind: "wsl", distro: "Ubuntu" }] },
+      scope: {
+        agentKinds: ["grok"],
+        envs: [{ kind: "wsl", distro: "Ubuntu" }],
+      },
     });
 
     expect(detectInstall).toHaveBeenCalledExactlyOnceWith({

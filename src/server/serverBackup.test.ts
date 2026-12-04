@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -163,26 +164,46 @@ describe("createHostDataBackup", () => {
     fixture.writer.close();
   });
 
-  it("refuses destinations that exist or overlap the profile", async () => {
+  it("refuses an existing destination", async () => {
     const fixture = buildBackupFixture();
-    const existing = join(fixture.root, "backup-03");
-    mkdirSync(existing);
-    const inside = join(fixture.dataRoot, "backup-inside");
-    const enclosing = fixture.root;
+    const destination = join(fixture.root, "backup-existing");
+    mkdirSync(destination);
     await expect(
-      createHostDataBackup({ profileNamespace: fixture.namespace, destination: existing }),
+      createHostDataBackup({ profileNamespace: fixture.namespace, destination }),
     ).rejects.toThrow(/already exists/u);
-    await expect(
-      createHostDataBackup({ profileNamespace: fixture.namespace, destination: inside }),
-    ).rejects.toThrow(/overlaps the profile/u);
-    await expect(
-      createHostDataBackup({ profileNamespace: fixture.namespace, destination: enclosing }),
-    ).rejects.toThrow(/overlaps the profile/u);
-    expect(existsSync(inside)).toBe(false);
+    expect(readdirSync(destination)).toEqual([]);
     fixture.writer.close();
   });
 
-  it("refuses sources with symbolic links instead of following them", async () => {
+  it("refuses a destination inside the data root", async () => {
+    const fixture = buildBackupFixture();
+    const destination = join(fixture.dataRoot, "backup-inside");
+    await expect(
+      createHostDataBackup({ profileNamespace: fixture.namespace, destination }),
+    ).rejects.toThrow(/overlaps the profile/u);
+    expect(existsSync(destination)).toBe(false);
+    fixture.writer.close();
+  });
+
+  it("refuses a destination enclosing the profile", async () => {
+    const fixture = buildBackupFixture();
+    await expect(
+      createHostDataBackup({ profileNamespace: fixture.namespace, destination: fixture.root }),
+    ).rejects.toThrow(/overlaps the profile/u);
+    fixture.writer.close();
+  });
+
+  it("refuses a destination inside the profile namespace", async () => {
+    const fixture = buildBackupFixture();
+    const destination = join(fixture.namespace, "backup-inside-namespace");
+    await expect(
+      createHostDataBackup({ profileNamespace: fixture.namespace, destination }),
+    ).rejects.toThrow(/overlaps the profile/u);
+    expect(existsSync(destination)).toBe(false);
+    fixture.writer.close();
+  });
+
+  it("refuses an unsafe symbolic link instead of following it", async () => {
     const fixture = buildBackupFixture();
     symlinkSync(join(fixture.dataRoot, "settings.json"), join(fixture.dataRoot, "settings-link"));
     const destination = join(fixture.root, "backup-04");
@@ -193,6 +214,24 @@ describe("createHostDataBackup", () => {
     fixture.writer.close();
   });
 
+  it.skipIf(process.platform === "win32")(
+    "preserves a contained relative symlink without following it",
+    async () => {
+      const fixture = buildBackupFixture();
+      mkdirSync(join(fixture.dataRoot, "runtime", "lib"), { recursive: true });
+      mkdirSync(join(fixture.dataRoot, "runtime", "bin"), { recursive: true });
+      writeFileSync(join(fixture.dataRoot, "runtime", "lib", "entry.js"), "entry\n");
+      symlinkSync("../lib/entry.js", join(fixture.dataRoot, "runtime", "bin", "entry"));
+      const destination = join(fixture.root, "backup-links");
+      await createHostDataBackup({ profileNamespace: fixture.namespace, destination });
+      const link = join(destination, "runtime", "bin", "entry");
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(readlinkSync(link)).toBe("../lib/entry.js");
+      expect(readFileSync(link, "utf8")).toBe("entry\n");
+      fixture.writer.close();
+    },
+  );
+
   it("refuses a profile that was never started", async () => {
     const root = mkdtempSync(join(tmpdir(), "poracode-backup-empty-"));
     fixtures.push(root);
@@ -201,16 +240,6 @@ describe("createHostDataBackup", () => {
     await expect(
       createHostDataBackup({ profileNamespace: namespace, destination: join(root, "backup") }),
     ).rejects.toThrow(/nothing to back up/u);
-  });
-
-  it("refuses when the destination exists from a previous run", async () => {
-    const fixture = buildBackupFixture();
-    const destination = join(fixture.root, "backup-05");
-    mkdirSync(destination);
-    await expect(
-      createHostDataBackup({ profileNamespace: fixture.namespace, destination }),
-    ).rejects.toThrow(/already exists/u);
-    fixture.writer.close();
   });
 
   it("honors a pre-aborted signal before touching anything", async () => {

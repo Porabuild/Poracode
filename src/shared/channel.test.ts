@@ -13,24 +13,44 @@ describe("channel", () => {
     expect(PORACODE_CHANNELS).toEqual(["stable", "nightly"]);
   });
 
-  it("returns the right product names", () => {
-    expect(productNameFor("stable")).toBe("Poracode");
-    expect(productNameFor("nightly")).toBe("Poracode Nightly");
+  describe("productNameFor", () => {
+    it("stable", () => {
+      expect(productNameFor("stable")).toBe("Poracode");
+    });
+
+    it("nightly", () => {
+      expect(productNameFor("nightly")).toBe("Poracode Nightly");
+    });
   });
 
-  it("returns the right app ids", () => {
-    expect(appIdFor("stable")).toBe("com.lightcode.app");
-    expect(appIdFor("nightly")).toBe("com.lightcode.app.nightly");
+  describe("appIdFor", () => {
+    it("stable", () => {
+      expect(appIdFor("stable")).toBe("com.lightcode.app");
+    });
+
+    it("nightly", () => {
+      expect(appIdFor("nightly")).toBe("com.lightcode.app.nightly");
+    });
   });
 
-  it("returns the right user data dir names", () => {
-    expect(userDataDirNameFor("stable")).toBe(".poracode");
-    expect(userDataDirNameFor("nightly")).toBe(".poracode-nightly");
+  describe("userDataDirNameFor", () => {
+    it("stable", () => {
+      expect(userDataDirNameFor("stable")).toBe(".poracode");
+    });
+
+    it("nightly", () => {
+      expect(userDataDirNameFor("nightly")).toBe(".poracode-nightly");
+    });
   });
 
-  it("only returns a published channel name for nightly", () => {
-    expect(updaterChannelFor("stable")).toBeUndefined();
-    expect(updaterChannelFor("nightly")).toBe("nightly");
+  describe("updaterChannelFor", () => {
+    it("stable", () => {
+      expect(updaterChannelFor("stable")).toBeUndefined();
+    });
+
+    it("nightly", () => {
+      expect(updaterChannelFor("nightly")).toBe("nightly");
+    });
   });
 
   it("returns artifact prefixes that are distinct between channels", () => {

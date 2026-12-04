@@ -10,6 +10,7 @@ import {
 } from "@/shared/contracts";
 import { threadHandoffInputSchema } from "@/shared/contracts/threadHandoff";
 import { ThreadLaunchFailedRefusalError } from "@/shared/threadLaunchRefusal";
+import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { dbGetThreadRuntimeItems, dbReplaceThreadRuntimeSnapshot } from "@/host/db/runtimeItems";
@@ -71,6 +72,8 @@ function fixture(input?: {
   disableReadThread?: boolean;
   failLaunch?: boolean;
   retired?: boolean;
+  workspaceLaunchUnavailable?: boolean;
+  withoutMutationCustody?: boolean;
   beforeLaunch?: (payload: StartThreadPayload) => void;
 }) {
   const calls = vi.fn<RemoteServerContext["options"]["callSupervisor"]>(
@@ -112,6 +115,9 @@ function fixture(input?: {
           input?.beforeLaunch?.(payload);
           options?.assertLaunchCurrent?.();
           if (input?.failLaunch) throw new Error("Supervisor connection lost");
+          if (input?.workspaceLaunchUnavailable) {
+            throw new WorkspaceLaunchUnavailableError("fixture workspace refusal");
+          }
           return { threadId: payload.threadId } as never;
         }
         case "closeThreadConfirmed":
@@ -128,9 +134,13 @@ function fixture(input?: {
     options: {
       callSupervisor: calls,
       dispatchThreadCommand: dispatch,
-      runThreadMutation: vi.fn<NonNullable<RemoteServerContext["options"]["runThreadMutation"]>>(
-        (_threadId, operation) => operation(),
-      ),
+      ...(input?.withoutMutationCustody
+        ? {}
+        : {
+            runThreadMutation: vi.fn<
+              NonNullable<RemoteServerContext["options"]["runThreadMutation"]>
+            >((_threadId, operation) => operation()),
+          }),
       resolveMcpLaunchSnapshot: () => ({
         ...emptyMcpLaunchSnapshot(),
         disabledBuiltInMcpTools: input?.disableReadThread
@@ -156,6 +166,15 @@ function request(overrides?: Record<string, unknown>) {
 }
 
 describe("host-owned provider handoff", () => {
+  it("refuses on a host without thread mutation custody", () => {
+    const f = fixture({ withoutMutationCustody: true });
+    expect(() => handoffHostThread(f.ctx, directory, request())).toThrow(
+      "cannot coordinate provider handoffs",
+    );
+    expect(f.calls).not.toHaveBeenCalled();
+    expect(dbGetThread(sourceThreadId)).toMatchObject({ agentKind: sourceKind });
+  });
+
   it("switches a Chat in place while preserving transcript, checkout and selected account", async () => {
     const f = fixture();
     const result = await handoffHostThread(f.ctx, directory, request());
@@ -190,6 +209,20 @@ describe("host-owned provider handoff", () => {
     );
     await expect(handoffHostThread(f.ctx, directory, request())).resolves.toEqual(result);
     expect(f.calls.mock.calls.filter(([name]) => name === "startThread")).toHaveLength(1);
+    expect(f.publish).toHaveBeenCalledExactlyOnceWith([sourceThreadId]);
+    expect(f.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "start",
+        threadId: sourceThreadId,
+        projectId: project.id,
+        agentKind: targetKind,
+        launchRuntime: false,
+        providerSwitch: expect.objectContaining({
+          fromAgentKind: sourceKind,
+          contextStrategy: "thread-transcript",
+        }),
+      }),
+    );
   });
 
   it("keeps a retired Cursor conversation when handing off to a fresh generic provider", async () => {
@@ -265,6 +298,18 @@ describe("host-owned provider handoff", () => {
       }),
       expect.objectContaining({ assertLaunchCurrent: expect.any(Function) }),
     );
+    expect(f.publish).toHaveBeenCalledExactlyOnceWith([sourceThreadId, result.threadId]);
+    expect(f.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "start",
+        threadId: result.threadId,
+        projectId: project.id,
+        agentKind: targetKind,
+        agentInstanceId: "target-profile",
+        launchRuntime: false,
+      }),
+    );
+    expect(f.dispatch.mock.calls[0]?.[0]).not.toHaveProperty("providerSwitch");
   });
 
   it.each([
@@ -358,7 +403,7 @@ describe("host-owned provider handoff", () => {
     expect(dbGetThread(sourceThreadId)?.archived).toBe(true);
   });
 
-  it("cleans up a definitively refused replacement while preserving the source", async () => {
+  it("cleans up a definitively refused fork while preserving the source", async () => {
     let targetId: string | undefined;
     const f = fixture({
       beforeLaunch: (payload) => {
@@ -371,6 +416,25 @@ describe("host-owned provider handoff", () => {
     expect(targetId).toBeTruthy();
     expect(dbGetThread(targetId!)).toBeNull();
     expect(dbGetThread(sourceThreadId)).toMatchObject({ agentKind: sourceKind, done: false });
+    await expect(handoffHostThread(f.ctx, directory, input)).rejects.toThrow("already failed");
+  });
+
+  it("cleans up when the workspace launch is unavailable", async () => {
+    let targetId: string | undefined;
+    const f = fixture({
+      workspaceLaunchUnavailable: true,
+      beforeLaunch: (payload) => {
+        targetId = payload.threadId;
+      },
+    });
+    const input = request({ intent: "fork" });
+    const refusal = handoffHostThread(f.ctx, directory, input);
+    await expect(refusal).rejects.toThrow(ThreadLaunchFailedRefusalError);
+    await expect(refusal).rejects.toThrow("cannot open with its approved folders");
+    expect(targetId).toBeTruthy();
+    expect(dbGetThread(targetId!)).toBeNull();
+    expect(dbGetThread(sourceThreadId)).toMatchObject({ agentKind: sourceKind, done: false });
+    expect(f.publish).toHaveBeenCalledExactlyOnceWith([targetId]);
     await expect(handoffHostThread(f.ctx, directory, input)).rejects.toThrow("already failed");
   });
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
   buildStandardGuiSlashCommands,
@@ -21,8 +22,14 @@ describe("standard GUI /crew command", () => {
     });
   });
 
-  it("does not resolve partial or provider-bound text", () => {
-    expect(resolveStandardLocalSlashAction("/crew extra")).toBeNull();
-    expect(resolveStandardLocalSlashAction("/crewx")).toBeNull();
+  describe("resolveStandardLocalSlashAction", () => {
+    // does not resolve partial or provider-bound text.
+    it("trailing arguments", () => {
+      expect(resolveStandardLocalSlashAction("/crew extra")).toBeNull();
+    });
+
+    it("a partial command", () => {
+      expect(resolveStandardLocalSlashAction("/crewx")).toBeNull();
+    });
   });
 });

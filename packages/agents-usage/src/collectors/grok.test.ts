@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { HttpRequest } from "../host";
 import { createFakeHost, FAKE_NOW_MS } from "../testHost";
 import {
   collectGrok,
@@ -41,7 +42,7 @@ function creditsPayload(usedPercent: number, resetEpoch: number): Uint8Array {
 const LIVE_GRPC_BODY = frame(creditsPayload(42.5, 1_800_000_000));
 
 describe("parseGrokUsage", () => {
-  it("maps the /billing config block to a monthly credits window", () => {
+  it("a monthly credit allowance and plan", () => {
     const billing = {
       config: {
         monthlyLimit: { val: 60_000 },
@@ -54,20 +55,26 @@ describe("parseGrokUsage", () => {
     const settings = { subscription_tier_display: "SuperGrok" };
     const snap = parseGrokUsage(billing, settings, NOW);
 
-    expect(snap.providerId).toBe("grok");
-    expect(snap.status).toBe("ok");
-    expect(snap.plan).toBe("SuperGrok");
-
-    const w = snap.windows[0]!;
-    expect(w.id).toBe("monthly");
-    expect(w.unit).toBe("credits");
-    expect(w.used).toBe(4277);
-    expect(w.limit).toBe(60_000);
-    expect(w.usedPercent).toBeCloseTo((4277 / 60_000) * 100);
-    expect(w.resetsAt).toBe(Date.parse("2026-06-01T00:00:00+00:00"));
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "ok",
+      fetchedAt: 1717000000000,
+      plan: "SuperGrok",
+      windows: [
+        {
+          id: "monthly",
+          label: "Monthly credits",
+          unit: "credits",
+          used: 4277,
+          limit: 60000,
+          usedPercent: 7.128333333333334,
+          resetsAt: 1780272000000,
+        },
+      ],
+    });
   });
 
-  it("maps the unified credits percentage and weekly period", () => {
+  it("a weekly unified credit percentage", () => {
     const snap = parseGrokUsage(
       {
         config: {
@@ -84,60 +91,87 @@ describe("parseGrokUsage", () => {
       NOW,
     );
 
-    expect(snap.windows[0]).toMatchObject({
-      label: "Weekly credits",
-      usedPercent: 63,
-      resetsAt: Date.parse("2026-08-13T12:11:31.068747-07:00"),
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "ok",
+      fetchedAt: 1717000000000,
+      windows: [
+        {
+          id: "monthly",
+          label: "Weekly credits",
+          unit: "credits",
+          usedPercent: 63,
+          resetsAt: 1786648291068,
+        },
+      ],
     });
-    expect(snap.windows[0]!.used).toBeUndefined();
-    expect(snap.windows[0]!.limit).toBeUndefined();
   });
 
-  it("handles a missing config without throwing", () => {
+  it("a missing billing config", () => {
     const snap = parseGrokUsage({}, undefined, NOW);
-    expect(snap.status).toBe("ok");
-    expect(snap.windows[0]!.usedPercent).toBe(0);
-    expect(snap.plan).toBeUndefined();
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "ok",
+      fetchedAt: 1717000000000,
+      windows: [
+        {
+          id: "monthly",
+          label: "Credits",
+          unit: "credits",
+          usedPercent: 0,
+        },
+      ],
+    });
   });
 });
 
 describe("collectGrok cookie session", () => {
+  // LIVE_GRPC_BODY's reset sits far beyond a plausible billing cycle, so the
+  // window keeps the bare label and there is no plan without a CLI token.
+  const grpcCreditsSnapshot = {
+    providerId: "grok",
+    status: "ok",
+    fetchedAt: FAKE_NOW_MS,
+    windows: [
+      {
+        id: "monthly",
+        label: "Credits",
+        unit: "credits",
+        usedPercent: 42.5,
+        resetsAt: 1_800_000_000_000,
+      },
+    ],
+  };
+
   it("collects credits usage from a captured browser cookie", async () => {
-    const seen: Array<{ body?: string; headers?: Record<string, string> }> = [];
+    const seen: HttpRequest[] = [];
     const host = createFakeHost({
       secrets: { grok: { cookie: "sso=abc" } },
       routes: { [GROK_GRPC_ENDPOINT]: { bodyBytes: LIVE_GRPC_BODY } },
-      onRequest: (req) => {
-        seen.push({
-          ...(req.body ? { body: req.body } : {}),
-          ...(req.headers ? { headers: req.headers } : {}),
-        });
-      },
+      onRequest: (req) => seen.push(req),
     });
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("ok");
-    expect(snap.windows[0]).toMatchObject({
-      id: "monthly",
-      unit: "credits",
-      usedPercent: 42.5,
-      resetsAt: 1_800_000_000_000,
-    });
-    expect(seen[0]?.body).toBe(GROK_GRPC_EMPTY_FRAME_BASE64);
-    expect(seen[0]?.headers).toMatchObject({
-      Cookie: "sso=abc",
-      Origin: "https://grok.com",
-      Referer: "https://grok.com/?_s=usage",
-      Accept: "*/*",
-      "Content-Type": "application/grpc-web-text",
-      "x-grpc-web": "1",
-      "x-user-agent": "connect-es/2.1.1",
-    });
-    // No CLI token on disk: no plan chip, and a reset far outside a plausible
-    // billing cycle stays on the bare label.
-    expect(snap.plan).toBeUndefined();
-    expect(snap.windows[0]!.label).toBe("Credits");
+    expect(snap).toEqual(grpcCreditsSnapshot);
+    expect(seen).toEqual([
+      {
+        method: "POST",
+        url: GROK_GRPC_ENDPOINT,
+        headers: {
+          Cookie: "sso=abc",
+          Origin: "https://grok.com",
+          Referer: "https://grok.com/?_s=usage",
+          Accept: "*/*",
+          "Content-Type": "application/grpc-web-text",
+          "x-grpc-web": "1",
+          "x-user-agent": "connect-es/2.1.1",
+          "User-Agent": "Poracode",
+        },
+        body: GROK_GRPC_EMPTY_FRAME_BASE64,
+        timeoutMs: 15_000,
+      },
+    ]);
   });
 
   it("labels the window monthly when the reset is further out than a weekly cycle", async () => {
@@ -149,10 +183,19 @@ describe("collectGrok cookie session", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.windows[0]).toMatchObject({
-      label: "Monthly credits",
-      usedPercent: 16,
-      resetsAt: resetEpoch * 1000,
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "ok",
+      fetchedAt: FAKE_NOW_MS,
+      windows: [
+        {
+          id: "monthly",
+          label: "Monthly credits",
+          unit: "credits",
+          usedPercent: 16,
+          resetsAt: resetEpoch * 1000,
+        },
+      ],
     });
   });
 
@@ -171,10 +214,8 @@ describe("collectGrok cookie session", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("ok");
     // Cookie stays the usage source; the token only supplies the tier.
-    expect(snap.windows[0]!.usedPercent).toBe(42.5);
-    expect(snap.plan).toBe("SuperGrok Heavy");
+    expect(snap).toEqual({ ...grpcCreditsSnapshot, plan: "SuperGrok Heavy" });
   });
 
   it("keeps cookie usage when the plan lookup fails", async () => {
@@ -190,9 +231,7 @@ describe("collectGrok cookie session", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("ok");
-    expect(snap.plan).toBeUndefined();
-    expect(snap.windows[0]!.usedPercent).toBe(42.5);
+    expect(snap).toEqual(grpcCreditsSnapshot);
   });
 
   it("keeps the stored session on a transient failure (no token to fall back to)", async () => {
@@ -204,8 +243,13 @@ describe("collectGrok cookie session", () => {
       routes: { [GROK_GRPC_ENDPOINT]: { status: 500 } },
     });
     const snap = await collectGrok(host);
-    expect(snap.status).toBe("error");
-    expect(snap.windows).toEqual([]);
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "error",
+      windows: [],
+      fetchedAt: FAKE_NOW_MS,
+      error: "grok.com session check failed (HTTP 500)",
+    });
   });
 
   it("surfaces the gRPC status in the error when the edge rejects the request shape", async () => {
@@ -223,8 +267,13 @@ describe("collectGrok cookie session", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("error");
-    expect(snap.error).toBe("grok.com session check failed (grpc 13: Missing request message.)");
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "error",
+      windows: [],
+      fetchedAt: FAKE_NOW_MS,
+      error: "grok.com session check failed (grpc 13: Missing request message.)",
+    });
   });
 
   it("reports auth-missing when the cookie is hard-rejected and there is no token", async () => {
@@ -233,7 +282,12 @@ describe("collectGrok cookie session", () => {
       routes: { [GROK_GRPC_ENDPOINT]: { status: 401 } },
     });
     const snap = await collectGrok(host);
-    expect(snap.status).toBe("auth-missing");
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "auth-missing",
+      windows: [],
+      fetchedAt: FAKE_NOW_MS,
+    });
   });
 });
 
@@ -247,6 +301,23 @@ const BILLING_BODY = JSON.stringify({
 });
 
 describe("collectGrok token path", () => {
+  const billingSnapshot = {
+    providerId: "grok",
+    status: "ok",
+    fetchedAt: NOW,
+    windows: [
+      {
+        id: "monthly",
+        label: "Monthly credits",
+        unit: "credits",
+        used: 9600,
+        limit: 60_000,
+        usedPercent: 16,
+        resetsAt: Date.parse("2024-06-01T00:00:00Z"),
+      },
+    ],
+  };
+
   it("prefers the unified credits percentage over the legacy 0/0 placeholder", async () => {
     const urls: string[] = [];
     const host = createFakeHost({
@@ -274,8 +345,21 @@ describe("collectGrok token path", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.windows[0]).toMatchObject({ label: "Weekly credits", usedPercent: 63 });
-    expect(urls).not.toContain(GROK_BILLING_ENDPOINT);
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "ok",
+      fetchedAt: NOW,
+      windows: [
+        {
+          id: "monthly",
+          label: "Weekly credits",
+          unit: "credits",
+          usedPercent: 63,
+          resetsAt: Date.parse("2026-08-13T12:11:31.068747-07:00"),
+        },
+      ],
+    });
+    expect(urls).toEqual([GROK_CREDITS_ENDPOINT, GROK_SETTINGS_ENDPOINT]);
   });
 
   it("prefers the CLI proxy over the cookie and reports plan plus credit amounts", async () => {
@@ -296,16 +380,9 @@ describe("collectGrok token path", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("ok");
-    expect(snap.plan).toBe("X Premium+");
-    expect(snap.windows[0]).toMatchObject({
-      label: "Monthly credits",
-      used: 9600,
-      limit: 60_000,
-      unit: "credits",
-    });
+    expect(snap).toEqual({ ...billingSnapshot, plan: "X Premium+" });
     // The cookie path is never touched when the token path answers.
-    expect(urls).not.toContain(GROK_GRPC_ENDPOINT);
+    expect(urls).toEqual([GROK_CREDITS_ENDPOINT, GROK_BILLING_ENDPOINT, GROK_SETTINGS_ENDPOINT]);
   });
 
   it("refreshes a rejected token through the host and retries once", async () => {
@@ -331,9 +408,8 @@ describe("collectGrok token path", () => {
 
     const snap = await collectGrok(host);
 
+    expect(snap).toEqual(billingSnapshot);
     expect(seen).toEqual(["grok:stale"]);
-    expect(snap.status).toBe("ok");
-    expect(snap.windows[0]).toMatchObject({ used: 9600, limit: 60_000 });
   });
 
   it("reports auth-missing when no refreshed token is available", async () => {
@@ -345,8 +421,13 @@ describe("collectGrok token path", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("auth-missing");
-    expect(snap.error).toBe("token rejected (401)");
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "auth-missing",
+      windows: [],
+      fetchedAt: NOW,
+      error: "token rejected (401)",
+    });
   });
 
   it("falls back to the cookie when billing carries no credit fields", async () => {
@@ -374,8 +455,20 @@ describe("collectGrok token path", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("ok");
-    expect(snap.windows[0]!.usedPercent).toBe(42.5);
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "ok",
+      fetchedAt: NOW,
+      windows: [
+        {
+          id: "monthly",
+          label: "Credits",
+          unit: "credits",
+          usedPercent: 42.5,
+          resetsAt: 1_800_000_000_000,
+        },
+      ],
+    });
   });
 
   it("surfaces the billing failure when there is no cookie to fall back to", async () => {
@@ -387,13 +480,23 @@ describe("collectGrok token path", () => {
 
     const snap = await collectGrok(host);
 
-    expect(snap.status).toBe("error");
-    expect(snap.error).toBe("grok billing check failed (HTTP 503)");
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "error",
+      windows: [],
+      fetchedAt: NOW,
+      error: "grok billing check failed (HTTP 503)",
+    });
   });
 
   it("reports auth-missing with neither credential", async () => {
     const snap = await collectGrok(createFakeHost({ nowMs: NOW }));
-    expect(snap.status).toBe("auth-missing");
+    expect(snap).toEqual({
+      providerId: "grok",
+      status: "auth-missing",
+      windows: [],
+      fetchedAt: NOW,
+    });
   });
 });
 
@@ -407,6 +510,33 @@ describe("Grok unified zero-usage periods", () => {
   // Both endpoints returned HTTP 200; the credits view omitted its zero scalar
   // and legacy billing only carried a 0/0 placeholder.
   const zeroConfig = { isUnifiedBillingUser: true, currentPeriod: period };
+
+  const weeklyWindow = {
+    id: "monthly",
+    label: "Weekly credits",
+    unit: "credits",
+    usedPercent: 0,
+    resetsAt: Date.parse(period.end),
+  };
+  const zeroSnapshot = {
+    providerId: "grok",
+    status: "ok",
+    fetchedAt: now,
+    plan: "SuperGrok Lite",
+    windows: [weeklyWindow],
+  };
+  const cookieSnapshot = {
+    ...zeroSnapshot,
+    windows: [
+      {
+        id: "monthly",
+        label: "Credits",
+        unit: "credits",
+        usedPercent: 42.5,
+        resetsAt: 1_800_000_000_000,
+      },
+    ],
+  };
 
   function hostFor(config: Record<string, unknown>, cookie = true) {
     const requested: string[] = [];
@@ -436,12 +566,7 @@ describe("Grok unified zero-usage periods", () => {
       const { host, requested } = hostFor(zeroConfig, cookie);
       const snapshot = await collectGrok(host);
 
-      expect(snapshot).toMatchObject({
-        status: "ok",
-        fetchedAt: now,
-        plan: "SuperGrok Lite",
-        windows: [{ label: "Weekly credits", usedPercent: 0, resetsAt: Date.parse(period.end) }],
-      });
+      expect(snapshot).toEqual(zeroSnapshot);
       expect(requested).toEqual([GROK_CREDITS_ENDPOINT, GROK_SETTINGS_ENDPOINT]);
     },
   );
@@ -455,19 +580,16 @@ describe("Grok unified zero-usage periods", () => {
     });
     host.now = () => Date.parse("2026-10-26T01:57:53Z");
     const previous = await collectGrok(host);
-    expect(previous.windows[0]).toMatchObject({
-      usedPercent: 72,
-      resetsAt: Date.parse(period.start),
+    expect(previous).toEqual({
+      ...zeroSnapshot,
+      fetchedAt: Date.parse("2026-10-26T01:57:53Z"),
+      windows: [{ ...weeklyWindow, usedPercent: 72, resetsAt: Date.parse(period.start) }],
     });
 
     routes[GROK_CREDITS_ENDPOINT] = { body: JSON.stringify({ config: zeroConfig }) };
     host.now = () => now;
     const refreshed = await collectGrok(host);
-    expect(refreshed).toMatchObject({
-      status: "ok",
-      fetchedAt: now,
-      windows: [{ usedPercent: 0, resetsAt: Date.parse(period.end) }],
-    });
+    expect(refreshed).toEqual(zeroSnapshot);
   });
 
   const malformedPeriods = [
@@ -494,9 +616,9 @@ describe("Grok unified zero-usage periods", () => {
 
     const snapshot = await collectGrok(host);
 
-    expect(snapshot).toMatchObject({
-      status: "ok",
-      windows: [{ usedPercent: 42, used: 42, limit: 100 }],
+    expect(snapshot).toEqual({
+      ...zeroSnapshot,
+      windows: [{ ...weeklyWindow, usedPercent: 42, used: 42, limit: 100 }],
     });
     expect(requested).toEqual([
       GROK_CREDITS_ENDPOINT,
@@ -513,8 +635,7 @@ describe("Grok unified zero-usage periods", () => {
 
       const snapshot = await collectGrok(host);
 
-      expect(snapshot.status).toBe("ok");
-      expect(snapshot.windows[0]?.usedPercent).toBe(42.5);
+      expect(snapshot).toEqual(cookieSnapshot);
       expect(requested).toEqual([
         GROK_CREDITS_ENDPOINT,
         GROK_BILLING_ENDPOINT,
@@ -535,10 +656,7 @@ describe("Grok unified zero-usage periods", () => {
 
     const snapshot = await collectGrok(host);
 
-    expect(snapshot).toMatchObject({
-      status: "ok",
-      windows: [{ usedPercent: 0, resetsAt: Date.parse(period.end) }],
-    });
+    expect(snapshot).toEqual(zeroSnapshot);
     expect(requested).toEqual([GROK_CREDITS_ENDPOINT, GROK_SETTINGS_ENDPOINT]);
   });
 
@@ -568,35 +686,53 @@ describe("Grok unified zero-usage periods", () => {
   ])("keeps the existing cookie fallback for %s", async (_label, config) => {
     const { host, requested } = hostFor(config);
     const snapshot = await collectGrok(host);
-    expect(snapshot.status).toBe("ok");
-    expect(snapshot.windows[0]?.usedPercent).toBe(42.5);
-    expect(requested).toContain(GROK_GRPC_ENDPOINT);
+    expect(snapshot).toEqual(cookieSnapshot);
+    expect(requested).toEqual([
+      GROK_CREDITS_ENDPOINT,
+      GROK_BILLING_ENDPOINT,
+      GROK_GRPC_ENDPOINT,
+      GROK_SETTINGS_ENDPOINT,
+    ]);
   });
 });
 
-describe("grok OAuth refresh", () => {
-  it("maps a refresh response and retains an omitted refresh token", () => {
+describe("parseGrokRefreshResponse", () => {
+  it("a response without a new refresh token", () => {
     expect(parseGrokRefreshResponse({ access_token: "a", expires_in: 3600 }, NOW, "keep")).toEqual({
       accessToken: "a",
       refreshToken: "keep",
       expiresAt: NOW + 3_600_000,
     });
+  });
+
+  it("a response with a new refresh token", () => {
     expect(
       parseGrokRefreshResponse({ access_token: "a", refresh_token: "b", expires_in: 60 }, NOW, "r"),
     ).toEqual({ accessToken: "a", refreshToken: "b", expiresAt: NOW + 60_000 });
   });
 
-  it("rejects malformed bodies rather than writing garbage into the creds file", () => {
+  it("a missing access token", () => {
     expect(parseGrokRefreshResponse({ expires_in: 3600 }, NOW, "r")).toBeUndefined();
+  });
+
+  it("a missing lifetime", () => {
     expect(parseGrokRefreshResponse({ access_token: "a" }, NOW, "r")).toBeUndefined();
+  });
+
+  it("a zero lifetime", () => {
     expect(
       parseGrokRefreshResponse({ access_token: "a", expires_in: 0 }, NOW, "r"),
     ).toBeUndefined();
-    expect(parseGrokRefreshResponse("nope", NOW, "r")).toBeUndefined();
   });
 
+  it("a string response", () => {
+    expect(parseGrokRefreshResponse("nope", NOW, "r")).toBeUndefined();
+  });
+});
+
+describe("grok OAuth refresh", () => {
   it("posts the refresh_token grant with the creds file's client id", async () => {
-    const seen: Array<{ url: string; body?: string; headers?: Record<string, string> }> = [];
+    const seen: HttpRequest[] = [];
     const host = createFakeHost({
       nowMs: NOW,
       routes: {
@@ -604,12 +740,7 @@ describe("grok OAuth refresh", () => {
           body: JSON.stringify({ access_token: "fresh", expires_in: 7200 }),
         },
       },
-      onRequest: (req) =>
-        seen.push({
-          url: req.url,
-          ...(req.body ? { body: req.body } : {}),
-          ...(req.headers ? { headers: req.headers } : {}),
-        }),
+      onRequest: (req) => seen.push(req),
     });
 
     const refreshed = await refreshGrokOAuthToken(
@@ -623,32 +754,36 @@ describe("grok OAuth refresh", () => {
       refreshToken: "r1",
       expiresAt: NOW + 7_200_000,
     });
-    expect(seen[0]?.url).toBe(GROK_OAUTH_TOKEN_ENDPOINT);
-    expect(seen[0]?.headers).toMatchObject({
-      "Content-Type": "application/x-www-form-urlencoded",
-    });
-    expect(new URLSearchParams(seen[0]?.body ?? "")).toEqual(
-      new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: "cli-client",
-        refresh_token: "r1",
-      }),
-    );
+    expect(seen).toEqual([
+      {
+        method: "POST",
+        url: GROK_OAUTH_TOKEN_ENDPOINT,
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+          "User-Agent": "Poracode",
+        },
+        body: "grant_type=refresh_token&client_id=cli-client&refresh_token=r1",
+        timeoutMs: 15_000,
+      },
+    ]);
   });
 
-  it("returns undefined on a rejected or unparseable refresh", async () => {
-    const failing = createFakeHost({
+  it("returns undefined on a rejected refresh", async () => {
+    const host = createFakeHost({
       routes: { [GROK_OAUTH_TOKEN_ENDPOINT]: { status: 400 } },
     });
     expect(
-      await refreshGrokOAuthToken(failing.http, { refreshToken: "r", clientId: "c" }, NOW),
+      await refreshGrokOAuthToken(host.http, { refreshToken: "r", clientId: "c" }, NOW),
     ).toBeUndefined();
+  });
 
-    const garbage = createFakeHost({
+  it("returns undefined on an unparseable refresh", async () => {
+    const host = createFakeHost({
       routes: { [GROK_OAUTH_TOKEN_ENDPOINT]: { body: "<html>" } },
     });
     expect(
-      await refreshGrokOAuthToken(garbage.http, { refreshToken: "r", clientId: "c" }, NOW),
+      await refreshGrokOAuthToken(host.http, { refreshToken: "r", clientId: "c" }, NOW),
     ).toBeUndefined();
   });
 });

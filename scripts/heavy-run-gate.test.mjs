@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
@@ -43,15 +43,21 @@ await test("a slot owned by a live pid is never reclaimed", (t) => {
 });
 
 await test("acquire waits for a release", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
   const root = tempRoot(t);
   const held = tryAcquire(root, 1, owner());
-  setTimeout(() => release(held), 700);
   const logs = [];
-  const started = Date.now();
-  const slot = await acquire(root, 1, owner(), { log: (line) => logs.push(line) });
+  const waiting = acquire(root, 1, owner(), { log: (line) => logs.push(line) });
+  assert.match(logs[0], /waiting/);
+  t.mock.timers.tick(500);
+  await Promise.resolve();
+  assert.equal(tryAcquire(root, 1, owner()).dir, undefined);
+
+  release(held);
+  t.mock.timers.tick(500);
+  const slot = await waiting;
   assert.ok(slot.dir);
-  assert.ok(Date.now() - started >= 500);
-  assert.ok(logs.some((line) => line.includes("waiting")));
+  assert.match(logs[1], /slot acquired after 1s/);
 });
 
 await test("bypass rules and slot parsing", () => {
@@ -67,10 +73,17 @@ await test("bypass rules and slot parsing", () => {
   assert.equal(resolveSlots({ PORACODE_HEAVY_GATE_SLOTS: "0" }), 2);
 });
 
-const runCli = (args, env) =>
+const runCli = (args, env, cwd) =>
   new Promise((resolve) => {
     const child = spawn(process.execPath, [gate, "--", ...args], {
-      env: { ...process.env, CI: "", PORACODE_HEAVY_GATE_DISABLE: "", ...env },
+      cwd,
+      env: {
+        ...process.env,
+        CI: "",
+        PORACODE_HEAVY_GATE_DISABLE: "",
+        PORACODE_HEAVY_GATE_HELD: "",
+        ...env,
+      },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -79,10 +92,12 @@ const runCli = (args, env) =>
     child.on("close", (code) => resolve({ code, stdout: stdout.trim() }));
   });
 
-await test("CLI propagates the exit code and tells the child about its peers", async () => {
+await test("CLI propagates the exit code and tells the child about its peers", async (t) => {
+  const root = tempRoot(t);
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
   const probe =
     "process.stdout.write(process.env.PORACODE_HEAVY_GATE_PEERS ?? 'none'); process.exit(7)";
-  const result = await runCli([process.execPath, "-e", probe], {});
+  const result = await runCli([process.execPath, "-e", probe], {}, root);
   assert.equal(result.code, 7);
   assert.ok(Number(result.stdout) >= 1);
 });

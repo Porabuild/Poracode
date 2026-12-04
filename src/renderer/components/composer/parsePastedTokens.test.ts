@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { Globe, Monitor } from "lucide-react";
 import type { AgentSlashCommand } from "@/shared/contracts";

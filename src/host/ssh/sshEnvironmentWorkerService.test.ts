@@ -22,6 +22,15 @@ import {
 import { RUNTIME_BUILD_SOURCE_HASH } from "@/shared/runtimeBuildIdentity";
 
 vi.mock("@/shared/runtimeBuildIdentity", () => ({ RUNTIME_BUILD_SOURCE_HASH: "d".repeat(64) }));
+
+const homeDirOverride = vi.hoisted(() => ({ current: undefined as string | undefined }));
+vi.mock("node:os", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:os")>();
+  return {
+    ...actual,
+    homedir: () => homeDirOverride.current ?? actual.homedir(),
+  };
+});
 import {
   SSH_ENVIRONMENT_PROTOCOL_VERSION,
   type SshEnvironmentWorkerConfig,
@@ -175,6 +184,25 @@ describe("SSH environment worker service", () => {
     await service.dispose();
   });
 
+  it("fails prepare-runtime when the server bundle references Electron", async () => {
+    const config = createWorkerConfig();
+    writeFileSync(join(config.mainBundleDir, "server.cjs"), 'require("electron")\n', "utf8");
+    const sink = capture();
+    const service = createSshEnvironmentWorkerService(config, sink.port);
+    service.handleMessage(requestFrame(1, "req-prepare", { kind: "prepare-runtime" }));
+
+    const message = await waitForMessage(
+      sink.messages,
+      (entry) => entry.requestId === "req-prepare",
+    );
+    expect(message).toMatchObject({ kind: "result", ok: false });
+    expect(message.error).toEqual({
+      name: "Error",
+      message: "Poracode Helper cannot include Electron. Check the standalone server import graph.",
+    });
+    await service.dispose();
+  });
+
   it("cancels an in-flight request by request id", async () => {
     const config = createWorkerConfig();
     const sink = capture();
@@ -302,6 +330,83 @@ describe("SSH environment worker service", () => {
 
     const message = await waitForMessage(sink.messages, (entry) => entry.requestId === "req-1");
     expect(message).toMatchObject({ ok: true });
+    await service.dispose();
+  });
+
+  it("answers nothing for a cancel that names no in-flight request", async () => {
+    const config = createWorkerConfig();
+    const sink = capture();
+    const service = createSshEnvironmentWorkerService(config, sink.port);
+    service.handleMessage(
+      requestFrame(1, "cancel-1", { kind: "cancel", requestId: "req-missing" }),
+    );
+    await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+    expect(sink.messages).toEqual([]);
+    await service.dispose();
+  });
+
+  it("answers discover-hosts with the aliases from the SSH config", async () => {
+    const config = createWorkerConfig();
+    const sink = capture();
+    const service = createSshEnvironmentWorkerService(config, sink.port);
+    const home = mkdtempSync(join(tmpdir(), "poracode-ssh-home-"));
+    tempDirs.push(home);
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(
+      join(home, ".ssh", "config"),
+      "Host *.internal\n  User dev\nHost build staging # environments\nHost build\n",
+      "utf8",
+    );
+    homeDirOverride.current = home;
+    try {
+      service.handleMessage(requestFrame(1, "req-hosts", { kind: "discover-hosts" }));
+      const message = await waitForMessage(
+        sink.messages,
+        (entry) => entry.requestId === "req-hosts",
+      );
+      expect(message).toMatchObject({ kind: "result", ok: true });
+      expect(message.result).toEqual([{ alias: "build" }, { alias: "staging" }]);
+    } finally {
+      homeDirOverride.current = undefined;
+      await service.dispose();
+    }
+  });
+
+  it("refuses a connect payload that fails schema validation", async () => {
+    const config = createWorkerConfig();
+    const sink = capture();
+    const service = createSshEnvironmentWorkerService(config, sink.port);
+    service.handleMessage(requestFrame(1, "req-connect", { kind: "connect", payload: {} }));
+
+    const message = await waitForMessage(
+      sink.messages,
+      (entry) => entry.requestId === "req-connect",
+    );
+    expect(message).toMatchObject({ kind: "result", ok: false });
+    expect(message.error?.name).toBe("ZodError");
+    await vi.waitFor(() => expect(service.localStats().activeOperations).toBe(0));
+    // A schema failure is a work error, not an admission refusal.
+    expect(service.localStats().refusedRequests).toBe(0);
+    await service.dispose();
+  });
+
+  it("answers disconnect for an unknown connection as a no-op", async () => {
+    const config = createWorkerConfig();
+    const sink = capture();
+    const service = createSshEnvironmentWorkerService(config, sink.port);
+    service.handleMessage(
+      requestFrame(1, "req-disconnect", {
+        kind: "disconnect",
+        connectionId: "00000000-0000-4000-8000-000000000000",
+      }),
+    );
+
+    const message = await waitForMessage(
+      sink.messages,
+      (entry) => entry.requestId === "req-disconnect",
+    );
+    expect(message).toMatchObject({ kind: "result", ok: true });
+    expect(message.result).toBeUndefined();
     await service.dispose();
   });
 

@@ -1,4 +1,5 @@
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,7 +10,8 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import sharp from "sharp";
-import { fork } from "node:child_process";
+import { fork, type ChildProcess } from "node:child_process";
+import { tracingChannel } from "node:diagnostics_channel";
 import { join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -27,6 +29,7 @@ import {
   readDatabaseAsync,
 } from "./asyncReads";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbAppendUsageEvents } from "./usageEvents";
 import { getProfileCoreStats, getProfileTokenStats } from "../profile";
 import { callDatabaseRpc } from "./databaseRpc";
@@ -39,6 +42,7 @@ import {
 import { started, delta } from "./runtimePersistence.atomic.testFixtures";
 import { applyRuntimeEvents, runThreadRuntimeMutation } from "./runtimePersistenceRuntime";
 import { testThread } from "./runtimeItems.testFixtures";
+import { HEAD_CHARS } from "./runtimeStreamCap";
 import { createSchema53PayloadOriginDatabase } from "./runtimePayloadOrigins.testFixtures";
 import { CatalogCursorError } from "@/shared/remote/catalogReadContract";
 import { LEGACY_READ_BUSY_CODE } from "@/shared/remote/legacyReadContract";
@@ -70,6 +74,7 @@ import {
 } from "../remote/server/imagePreview";
 
 let artifacts: string;
+let templateDbPath: string;
 let workerPath: string;
 let delayedWorkerPath: string;
 let directory: string;
@@ -119,26 +124,25 @@ beforeAll(async () => {
   }
   workerPath = join(artifacts, "databaseReadWorker.cjs");
   delayedWorkerPath = join(artifacts, "databaseReadWorker.testFixtures.cjs");
+  // Migrate the schema-53 fixture once; each test copies the closed database
+  // into its own directory instead of rerunning every migration.
+  templateDbPath = join(artifacts, "state.sqlite");
+  createSchema53PayloadOriginDatabase(templateDbPath).close();
+  try {
+    initDatabase(templateDbPath);
+  } finally {
+    closeDatabase();
+  }
 });
 
 afterAll(() => rmSync(artifacts, { recursive: true, force: true }));
 beforeEach(() => {
   directory = mkdtempSync(resolvePath("tmp/async-database-"));
   dbPath = join(directory, "state.sqlite");
-  // Upgrade the previous persisted format through the normal owning writer.
-  createSchema53PayloadOriginDatabase(dbPath).close();
+  for (const suffix of ["", "-wal", "-shm"])
+    if (existsSync(templateDbPath + suffix)) copyFileSync(templateDbPath + suffix, dbPath + suffix);
   initDatabase(dbPath);
-  dbUpsertProject(
-    {
-      id: "project-1",
-      name: "Reads",
-      location: { kind: "posix", path: directory },
-      createdAt: "2026-01-01T00:00:00Z",
-    },
-    0,
-  );
-  for (const id of ["thread-1", "fast", "slow", "never"])
-    dbUpsertThread({ ...testThread(), id }, 0);
+  seedProjectsAndThreads();
 });
 
 afterEach(async () => {
@@ -156,50 +160,65 @@ function pool(path = workerPath, imagePreviews = false) {
   return reads;
 }
 
+function nativeReadPids(): number[] {
+  const marker = `${dbPath}.query-active`;
+  if (!existsSync(marker)) return [];
+  return readFileSync(marker, "utf8").trim().split("\n").filter(Boolean).map(Number);
+}
+
+function seedProjectsAndThreads() {
+  dbUpsertProject(
+    {
+      id: "project-1",
+      name: "Reads",
+      location: { kind: "posix", path: directory },
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+    0,
+  );
+  for (const id of ["thread-1", "fast", "slow", "never"])
+    dbUpsertThread({ ...testThread(), id }, 0);
+}
+
 describe("worker-backed SQLite reads", () => {
-  it("builds cold profile rollups off the owner from an upgraded database and appends incrementally", async () => {
-    const now = Date.now();
-    dbAppendUsageEvents([
-      { ts: now, kind: "turn", provider: "codex:work", value: 1000 },
-      // Legacy token rows remain valid after the profile loading upgrade.
-      { ts: now, kind: "tokens", provider: "codex:work", value: 500 },
-    ]);
-    enableAsyncDatabaseReads(dbPath, workerPath);
-    const prepare = vi.spyOn(getSqlite(), "prepare");
-    try {
-      const [core, tokens] = await Promise.all([
-        getProfileCoreStats({ utcOffsetMinutes: 0 }),
-        getProfileTokenStats({ utcOffsetMinutes: 0 }),
-      ]);
-      expect(core.totals.totalPrompts).toBe(1);
-      expect(tokens.lifetimeTokens).toBe(500);
-      expect(prepare.mock.calls.some(([sql]) => String(sql).includes("SELECT ts, kind"))).toBe(
-        false,
-      );
-
-      dbAppendUsageEvents([
-        { ts: now, kind: "turn", provider: "codex:work", value: 2000 },
-        { ts: now, kind: "tokens", provider: "codex:work", value: 700 },
-      ]);
-      expect((await getProfileCoreStats({ utcOffsetMinutes: 0 })).totals.totalPrompts).toBe(2);
-      expect((await getProfileTokenStats({ utcOffsetMinutes: 0 })).lifetimeTokens).toBe(1200);
-    } finally {
-      prepare.mockRestore();
-    }
-  });
-
   it("reads through an IPC process that never loads SQLite or image dependencies", async () => {
+    const row = {
+      id: "relay-witness",
+      type: "assistant_message",
+      state: "completed",
+      streams: { assistant_text: "read through IPC" },
+    } as const;
+    await dbReplaceThreadRuntimeItems("thread-1", [row]);
+
     const guard = join(directory, "control-dependencies.cjs");
+    const witness = join(directory, "relay-replies.jsonl");
     writeFileSync(
       guard,
       `
-      const {isMainThread}=require('node:worker_threads');
+      const {isMainThread,threadId}=require('node:worker_threads');
       if(isMainThread){
         const Module=require('node:module'),load=Module._load;
         Module._load=function(name,...rest){
           if(name==='better-sqlite3'||name==='sharp')throw Error('Heavy dependency in IPC loop: '+name);
           return load.call(this,name,...rest);
         };
+        if(process.argv[1]===${JSON.stringify(workerPath)}&&typeof process.send==='function'){
+          const {appendFileSync}=require('node:fs');
+          let request;
+          process.on('message',message=>{
+            if(message?.operation==='runtimeItems'&&message.args?.[0]==='thread-1')request=message;
+          });
+          const send=process.send;
+          process.send=function(frame,...rest){
+            if(request&&frame?.kind==='result'&&frame.id===request.id){
+              appendFileSync(${JSON.stringify(witness)},JSON.stringify({
+                pid:process.pid,parentPid:process.ppid,entry:process.argv[1],threadId,
+                operation:request.operation,args:request.args
+              })+'\\n');
+            }
+            return send.call(this,frame,...rest);
+          };
+        }
       }
     `,
     );
@@ -207,9 +226,26 @@ describe("worker-backed SQLite reads", () => {
     process.env.NODE_OPTIONS = `${previous ?? ""} --require=${JSON.stringify(guard)}`;
     const reads = pool();
     try {
-      expect(await reads.read("runtimeItems", ["thread-1"])).toEqual(
-        dbReadThreadRuntimeItems("thread-1"),
-      );
+      expect(await reads.read("runtimeItems", ["thread-1"])).toEqual([row]);
+      const replies = existsSync(witness)
+        ? readFileSync(witness, "utf8")
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line) as unknown)
+        : [];
+      expect(replies, "distinct IPC relay replied to the seeded read").toEqual([
+        {
+          pid: expect.any(Number),
+          parentPid: process.pid,
+          entry: workerPath,
+          threadId: 0,
+          operation: "runtimeItems",
+          args: ["thread-1"],
+        },
+      ]);
+      const [{ pid }] = replies as [{ pid: number }];
+      expect(pid).toBeGreaterThan(0);
+      expect(pid).not.toBe(process.pid);
     } finally {
       await reads.close();
       if (previous === undefined) delete process.env.NODE_OPTIONS;
@@ -392,33 +428,45 @@ describe("worker-backed SQLite reads", () => {
     child.stderr?.on("data", (chunk: Buffer) => {
       diagnostic = (diagnostic + chunk.toString()).slice(-8192);
     });
-    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-      child.once("exit", (code, signal) => resolve({ code, signal })),
-    );
+    const messages: unknown[] = [];
+    child.on("message", (frame: unknown) => messages.push(frame));
+    child.on("error", (error) => {
+      diagnostic += error.message;
+    });
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const ready = { kind: "ready", version: DATABASE_READ_WORKER_PROTOCOL_VERSION };
     try {
-      const ready = new Promise<void>((resolve, reject) => {
-        child.once("message", () => resolve());
-        child.once("error", reject);
-        child.once("exit", () => reject(new Error(`Reader exited before ready: ${diagnostic}`)));
-      });
       child.send({ kind: "initialize", version: DATABASE_READ_WORKER_PROTOCOL_VERSION, dbPath });
-      await ready;
+      await vi.waitFor(() => expect(messages).toStrictEqual([ready]), {
+        timeout: 4_000,
+      });
       child.send({
         version: DATABASE_READ_WORKER_PROTOCOL_VERSION,
         id: 1,
         operation: "runtimeItems",
         args: ["never"],
       });
-      await vi.waitFor(() => expect(existsSync(`${dbPath}.query-active`)).toBe(true));
+      await vi.waitFor(() => expect(nativeReadPids(), "native SQLite entry").toEqual([child.pid]), {
+        timeout: 4_000,
+      });
+      expect(messages).toStrictEqual([ready]);
       child.disconnect();
-      expect(await exited).toEqual(
-        process.platform === "win32"
-          ? { code: 1, signal: null }
-          : { code: null, signal: "SIGKILL" },
+      await vi.waitFor(
+        () =>
+          expect([child.exitCode, child.signalCode]).toEqual(
+            process.platform === "win32" ? [1, null] : [null, "SIGKILL"],
+          ),
+        { timeout: 2_000 },
       );
+      await exited;
+      expect(messages).toStrictEqual([ready]);
+    } catch (error) {
+      if (diagnostic.trim()) throw new Error(diagnostic, { cause: error });
+      throw error;
     } finally {
       child.kill("SIGKILL");
-      await exited;
+      // A failed spawn has no PID and may emit only error and close.
+      if (child.pid !== undefined) await exited;
       child.stderr?.destroy();
     }
   });
@@ -467,51 +515,67 @@ describe("worker-backed SQLite reads", () => {
       controller.stopTimers();
     }
   });
-  it("reads upgraded existing history and leaves command receipts unchanged", async () => {
-    await dbReplaceThreadRuntimeItems("thread-1", [
-      {
-        id: "old",
-        type: "assistant_message",
-        state: "completed",
-        streams: { assistant_text: "Retained history" },
-      },
-    ]);
-    getSqlite()
-      .prepare(
-        "INSERT INTO remote_command_receipts (command_id, route, state, response, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-      )
-      .run("receipt", "thread-command", "in_progress", null, Date.now(), Date.now());
-    const storedVersion = getSqlite()
-      .prepare("SELECT value FROM app_state WHERE key = 'schema_version'")
-      .get();
-    expect(await pool().read("runtimeItems", ["thread-1"])).toEqual(
-      dbReadThreadRuntimeItems("thread-1"),
-    );
-    expect(
-      getSqlite()
-        .prepare("SELECT state FROM remote_command_receipts WHERE command_id = ?")
-        .get("receipt"),
-    ).toEqual({ state: "in_progress" });
-    expect(
-      getSqlite().prepare("SELECT value FROM app_state WHERE key = 'schema_version'").get(),
-    ).toEqual(storedVersion);
-  });
-
   it("serves another thread and host continuations while one SQLite read is blocked", async () => {
     const reads = pool(delayedWorkerPath);
-    let slowFinished = false;
-    const slow = reads.read("runtimeItems", ["slow"]).finally(() => {
-      slowFinished = true;
+    const item = { type: "assistant_message", state: "completed" } as const;
+    const fastRow = { ...item, id: "fast", streams: { assistant_text: "fast" } };
+    const slowRow = { ...item, id: "slow", streams: { assistant_text: "slow" } };
+    await dbReplaceThreadRuntimeItems("fast", [fastRow]);
+    await dbReplaceThreadRuntimeItems("slow", [slowRow]);
+
+    const holdPath = `${dbPath}.hold-slow-query`;
+    const activePath = `${dbPath}.slow-query-active`;
+    writeFileSync(holdPath, "hold until the parallel read finishes");
+    let fastRequested = false;
+    function readFailure(reader: "slow" | "fast", cause: unknown): Error {
+      return new Error(
+        `The ${reader} SQLite read failed (slow query active: ${existsSync(activePath)}, hold present: ${existsSync(holdPath)}, fast read requested: ${fastRequested}).`,
+        { cause },
+      );
+    }
+    // The held read starts the first worker on this lazy pool.
+    const slow = reads.read("runtimeItems", ["slow"]);
+    const prematureSlow = slow.then(
+      () => {
+        throw new Error("The slow SQLite read returned before the hold was released");
+      },
+      (cause: unknown) => {
+        throw readFailure("slow", cause);
+      },
+    );
+    const active = vi.waitUntil(() => existsSync(activePath) || !existsSync(holdPath), {
+      timeout: 5_000,
     });
-    void slow.catch(() => undefined);
-    let hostContinued = false;
-    setImmediate(() => {
-      hostContinued = true;
+    try {
+      await Promise.race([active, prematureSlow]);
+      let hostContinued = false;
+      const continuation = setImmediate(() => {
+        hostContinued = true;
+      });
+      try {
+        fastRequested = true;
+        const fast = reads.read("runtimeItems", ["fast"]).then(
+          (items) => {
+            expect(hostContinued, "host continuation before fast read completion").toBe(true);
+            return items;
+          },
+          (cause: unknown) => {
+            throw readFailure("fast", cause);
+          },
+        );
+        expect(await Promise.race([fast, prematureSlow])).toEqual([fastRow]);
+        expect(existsSync(holdPath)).toBe(true);
+      } finally {
+        clearImmediate(continuation);
+      }
+    } finally {
+      rmSync(holdPath, { force: true });
+      await Promise.allSettled([active, slow]);
+    }
+    const slowResult = await slow.catch((cause: unknown) => {
+      throw readFailure("slow", cause);
     });
-    expect(await reads.read("runtimeItems", ["fast"])).toEqual([]);
-    expect(hostContinued).toBe(true);
-    expect(slowFinished).toBe(false);
-    await slow;
+    expect(slowResult).toEqual([slowRow]);
   });
 
   it("keeps later runtime writes and same-thread mutations outside a worker's pinned prefix", async () => {
@@ -547,18 +611,84 @@ describe("worker-backed SQLite reads", () => {
 
   it("bounds read admission and joins active and queued reads on close", async () => {
     const reads = pool(delayedWorkerPath);
-    const admitted = Promise.allSettled(
-      Array.from({ length: 64 }, () => reads.read("runtimeItems", ["never"])),
-    );
-    await expect(reads.read("runtimeItems", ["thread-1"])).rejects.toBeInstanceOf(
-      DatabaseReadUnavailableError,
-    );
-    await reads.close();
-    expect((await admitted).every((result) => result.status === "rejected")).toBe(true);
-    expect(reads.hasPendingReads).toBe(false);
-    await expect(reads.read("runtimeItems", ["thread-1"])).rejects.toBeInstanceOf(
-      DatabaseReadUnavailableError,
-    );
+    const children: ChildProcess[] = [];
+    const closed: ChildProcess[] = [];
+    const childClosures: Promise<void>[] = [];
+    const settlements: Promise<void>[] = [];
+    let active: PromiseSettledResult<unknown>[] | undefined;
+    let queued: PromiseSettledResult<unknown>[] | undefined;
+    const spawned = tracingChannel<{ process?: ChildProcess }>("child_process.spawn");
+    const observer = {
+      end({ process: child }: { process?: ChildProcess }) {
+        if (child?.spawnargs.includes(delayedWorkerPath)) {
+          children.push(child);
+          childClosures.push(
+            new Promise<void>((resolve) =>
+              child.once("close", () => {
+                closed.push(child);
+                resolve();
+              }),
+            ),
+          );
+        }
+      },
+    };
+    try {
+      spawned.subscribe(observer);
+      try {
+        settlements.push(
+          Promise.allSettled([
+            reads.read("runtimeItems", ["never"]),
+            reads.read("runtimeItems", ["never"]),
+          ]).then((outcomes) => {
+            active = outcomes;
+          }),
+        );
+      } finally {
+        spawned.unsubscribe(observer);
+      }
+      expect(children).toHaveLength(2);
+      await vi.waitFor(
+        () => {
+          expect(nativeReadPids().sort(), "both workers entered native SQLite").toEqual(
+            children.map((child) => child.pid).sort(),
+          );
+        },
+        { timeout: 4_000 },
+      );
+
+      settlements.push(
+        Promise.allSettled(
+          Array.from({ length: 62 }, () => reads.read("runtimeItems", ["fast"])),
+        ).then((outcomes) => {
+          queued = outcomes;
+        }),
+      );
+      const excess = reads.read("runtimeItems", ["fast"]);
+      await expect(excess).rejects.toBeInstanceOf(DatabaseReadUnavailableError);
+      await expect(excess).rejects.toThrow("Database read capacity is unavailable.");
+      await reads.close();
+      expect(closed.map((child) => child.pid).sort(), "child processes joined by close").toEqual(
+        children.map((child) => child.pid).sort(),
+      );
+      const rejection = {
+        status: "rejected",
+        reason: new DatabaseReadUnavailableError("Database reader is closing."),
+      };
+      expect(active).toStrictEqual(Array.from({ length: 2 }, () => rejection));
+      expect(queued).toStrictEqual(Array.from({ length: 62 }, () => rejection));
+      expect(reads.hasPendingReads).toBe(false);
+      await expect(reads.read("runtimeItems", ["fast"])).rejects.toBeInstanceOf(
+        DatabaseReadUnavailableError,
+      );
+    } finally {
+      for (const child of children) {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }
+      await Promise.all(childClosures);
+      await reads.close();
+      await Promise.all(settlements);
+    }
   });
 
   it("terminates a timed-out query and keeps the reader usable for other threads", async () => {
@@ -726,5 +856,120 @@ describe("worker-backed SQLite reads", () => {
     expect(
       await readDatabaseAsync("runtimeItems", ["fast"], () => dbReadThreadRuntimeItems("fast")),
     ).toEqual([]);
+  });
+
+  describe("reads from a real schema-53 upgrade", () => {
+    function recreateSchema53Fixture() {
+      closeDatabase();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(dbPath + suffix, { force: true });
+      return createSchema53PayloadOriginDatabase(dbPath);
+    }
+
+    it("builds cold profile rollups off the owner from an upgraded database and appends incrementally", async () => {
+      recreateSchema53Fixture().close();
+      initDatabase(dbPath);
+      seedProjectsAndThreads();
+      const now = Date.now();
+      dbAppendUsageEvents([
+        { ts: now, kind: "turn", provider: "codex:work", value: 1000 },
+        // Legacy token rows remain valid after the profile loading upgrade.
+        { ts: now, kind: "tokens", provider: "codex:work", value: 500 },
+      ]);
+      enableAsyncDatabaseReads(dbPath, workerPath);
+      const prepare = vi.spyOn(getSqlite(), "prepare");
+      try {
+        const [core, tokens] = await Promise.all([
+          getProfileCoreStats({ utcOffsetMinutes: 0 }),
+          getProfileTokenStats({ utcOffsetMinutes: 0 }),
+        ]);
+        expect(core.totals.totalPrompts).toBe(1);
+        expect(tokens.lifetimeTokens).toBe(500);
+        expect(prepare.mock.calls.some(([sql]) => String(sql).includes("SELECT ts, kind"))).toBe(
+          false,
+        );
+
+        dbAppendUsageEvents([
+          { ts: now, kind: "turn", provider: "codex:work", value: 2000 },
+          { ts: now, kind: "tokens", provider: "codex:work", value: 700 },
+        ]);
+        expect((await getProfileCoreStats({ utcOffsetMinutes: 0 })).totals.totalPrompts).toBe(2);
+        expect((await getProfileTokenStats({ utcOffsetMinutes: 0 })).lifetimeTokens).toBe(1200);
+      } finally {
+        prepare.mockRestore();
+      }
+    });
+
+    it("reads upgraded existing history and leaves command receipts unchanged", async () => {
+      const schemaVersion = "SELECT value FROM app_state WHERE key = 'schema_version'";
+      const legacy = recreateSchema53Fixture();
+      try {
+        expect(legacy.prepare(schemaVersion).get()).toEqual({ value: "53" });
+        expect(
+          legacy
+            .prepare(
+              "SELECT item_id FROM thread_runtime_items WHERE thread_id = ? ORDER BY position",
+            )
+            .all("thread-1"),
+        ).toEqual([{ item_id: "growing" }, { item_id: "tail-item" }]);
+      } finally {
+        legacy.close();
+      }
+
+      // Upgrade the fixture through the normal owning writer.
+      const owner = initDatabase(dbPath);
+      expect(owner.prepare(schemaVersion).get()).toEqual({ value: String(LATEST_SCHEMA_VERSION) });
+
+      // Startup reconciles interrupted receipts. Insert a live receipt after startup
+      // so this checks that opening and reading through the worker leaves it alone.
+      const now = Date.now();
+      owner
+        .prepare(
+          "INSERT INTO remote_command_receipts (command_id, route, state, response, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run("receipt", "thread-command", "in_progress", null, now, now);
+
+      // The worker assembles the stored head block and elided chunk tail.
+      expect(await pool().read("runtimeItems", ["thread-1"])).toStrictEqual([
+        {
+          id: "growing",
+          type: "assistant_message",
+          state: "updated",
+          parentItemId: "parent-1",
+          payload: {
+            summary: { added: 0, removed: 0 },
+            source: "+first\r\n---literal\r\n🙂",
+            unknown: { retained: true },
+          },
+          streams: {
+            assistant_text:
+              "s".repeat(HEAD_CHARS - 3) +
+              "🙂\n[... poracode elided 20 characters of earlier output ...]\ntail\n",
+            reasoning_text: "",
+            command_output: "old-head\r\nhead🙂\ud800",
+          },
+        },
+        {
+          id: "tail-item",
+          type: "assistant_message",
+          state: "started",
+          payload: {},
+          streams: {},
+        },
+      ]);
+      expect(
+        owner
+          .prepare(
+            "SELECT route, state, response, created_at, updated_at FROM remote_command_receipts WHERE command_id = ?",
+          )
+          .get("receipt"),
+      ).toEqual({
+        route: "thread-command",
+        state: "in_progress",
+        response: null,
+        created_at: now,
+        updated_at: now,
+      });
+      expect(owner.prepare(schemaVersion).get()).toEqual({ value: String(LATEST_SCHEMA_VERSION) });
+    });
   });
 });

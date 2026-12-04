@@ -740,13 +740,31 @@ describe("parseGeminiGoogleAccountsJson", () => {
 });
 
 describe("humanizeGeminiModelId", () => {
-  it("strips only the leading provider prefix", () => {
+  it('humanizeGeminiModelId maps "gemini-2.5-pro"', () => {
     expect(humanizeGeminiModelId("gemini-2.5-pro")).toBe("2.5 Pro");
+  });
+
+  it('humanizeGeminiModelId maps "gemini-2.5-flash-lite"', () => {
     expect(humanizeGeminiModelId("gemini-2.5-flash-lite")).toBe("2.5 Flash Lite");
+  });
+
+  it('humanizeGeminiModelId maps "auto-gemini-3"', () => {
     expect(humanizeGeminiModelId("auto-gemini-3")).toBe("Auto Gemini 3");
+  });
+
+  it('humanizeGeminiModelId maps "gemini-4-hydrogen"', () => {
     expect(humanizeGeminiModelId("gemini-4-hydrogen")).toBe("4 Hydrogen");
+  });
+
+  it('humanizeGeminiModelId maps "gemini-4-argon"', () => {
     expect(humanizeGeminiModelId("gemini-4-argon")).toBe("4 Argon");
+  });
+
+  it('humanizeGeminiModelId maps "gemini-4-carbon"', () => {
     expect(humanizeGeminiModelId("gemini-4-carbon")).toBe("4 Carbon");
+  });
+
+  it('humanizeGeminiModelId maps "gemini-3.8-flash"', () => {
     expect(humanizeGeminiModelId("gemini-3.8-flash")).toBe("3.8 Flash");
   });
 });

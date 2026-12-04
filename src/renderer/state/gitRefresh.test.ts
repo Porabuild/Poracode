@@ -426,16 +426,25 @@ describe("pending PR refresh", () => {
               ? { ...forgeSource, repository: "other/app" }
               : forgeSource;
       const previous = changed === "legacy" ? basePr : { ...basePr, source: forgeSource };
-      const current = { ...basePr, source: nextSource };
-      const currentDetails = { ...baseDetails, source: nextSource };
+      const expectedPr = { ...basePr, title: "Current PR title", source: nextSource };
+      const expectedDetails = {
+        ...baseDetails,
+        body: "Fresh review details",
+        source: nextSource,
+      };
       const key = buildBranchPrKey(project.id);
-      useGitStore.getState().setPrData(key, previous);
-      useGitStore.getState().setPrDetails("p1#42", { ...baseDetails, source: forgeSource });
+      useGitStore.getState().setPrData(key, structuredClone(previous));
+      useGitStore
+        .getState()
+        .setPrDetails("p1#42", structuredClone({ ...baseDetails, source: forgeSource }));
       useGitStore.getState().setPrDiff("p1#42", "old diff");
       useGitStore.getState().setPrFiles("p1#42", [{ path: "old.ts", additions: 1, deletions: 0 }]);
-      ghGetPrForBranchMock.mockResolvedValue(current);
-      forgeGetPrDetailsMock.mockResolvedValue({ pr: current, details: currentDetails });
-      await refreshSinglePr({
+      ghGetPrForBranchMock.mockResolvedValue(structuredClone(expectedPr));
+      forgeGetPrDetailsMock.mockResolvedValue({
+        pr: structuredClone(expectedPr),
+        details: structuredClone(expectedDetails),
+      });
+      const refreshed = await refreshSinglePr({
         projectLocation: location,
         prKey: key,
         branch: status.branch,
@@ -443,19 +452,26 @@ describe("pending PR refresh", () => {
         detailsCacheKey: "p1#42",
         prNumber: 42,
       });
-      expect(ghGetPrForBranchMock).toHaveBeenCalledWith({
+      // One successful current-branch poll supplies the scope for detail reads.
+      expect(ghGetPrForBranchMock).toHaveBeenCalledExactlyOnceWith({
         projectLocation: location,
         branch: status.branch,
       });
       expect(forgeGetPrForBranchMock).not.toHaveBeenCalled();
-      expect(forgeGetPrDetailsMock).toHaveBeenCalledWith({
+      const detailTarget = {
         projectLocation: location,
         prNumber: 42,
         forgeAccount: nextSource.account,
         forgeRepository: nextSource.repository,
-      });
-      expect(useGitStore.getState().prData[key]).toEqual(current);
-      expect(useGitStore.getState().prDetails["p1#42"]).toEqual(currentDetails);
+      };
+      expect(forgeGetPrDetailsMock).toHaveBeenCalledWith(detailTarget);
+      for (const [payload] of forgeGetPrDetailsMock.mock.calls) {
+        expect(payload).toEqual(detailTarget);
+      }
+      expect(ghGetPrDetailsMock).not.toHaveBeenCalled();
+      expect(refreshed).toEqual(expectedPr);
+      expect(useGitStore.getState().prData[key]).toEqual(expectedPr);
+      expect(useGitStore.getState().prDetails["p1#42"]).toEqual(expectedDetails);
       expect(useGitStore.getState().prDiffs["p1#42"]).toBe(
         changed === "default" ? "old diff" : undefined,
       );
@@ -470,8 +486,10 @@ describe("pending PR refresh", () => {
     async (message) => {
       const key = buildBranchPrKey(project.id);
       const previous = { ...basePr, source: forgeSource };
-      useGitStore.getState().setPrData(key, previous);
-      useGitStore.getState().setPrDetails("p1#42", { ...baseDetails, source: forgeSource });
+      useGitStore.getState().setPrData(key, structuredClone(previous));
+      useGitStore
+        .getState()
+        .setPrDetails("p1#42", structuredClone({ ...baseDetails, source: forgeSource }));
       useGitStore.getState().setPrDiff("p1#42", "old diff");
       ghGetPrForBranchMock.mockRejectedValueOnce(
         new Error(`Error invoking remote method 'ghGetPrForBranch': Error: ${msg(message)}`),
@@ -488,17 +506,19 @@ describe("pending PR refresh", () => {
       expect(useGitStore.getState().prData[key]).toBeNull();
       expect(useGitStore.getState().prDetails["p1#42"]).toBeUndefined();
       expect(useGitStore.getState().prDiffs["p1#42"]).toBeUndefined();
-      const recovered = {
+      const expectedPr = {
         ...previous,
         source: { ...forgeSource, account: { ...forgeSource.account!, login: "bob" } },
       };
-      ghGetPrForBranchMock.mockResolvedValue(recovered);
+      const expectedDetails = { ...baseDetails, source: expectedPr.source };
+      ghGetPrForBranchMock.mockResolvedValue(structuredClone(expectedPr));
       forgeGetPrDetailsMock.mockResolvedValue({
-        pr: recovered,
-        details: { ...baseDetails, source: recovered.source },
+        pr: structuredClone(expectedPr),
+        details: structuredClone(expectedDetails),
       });
       await refreshSinglePr(input);
-      expect(useGitStore.getState().prData[key]).toEqual(recovered);
+      expect(useGitStore.getState().prData[key]).toEqual(expectedPr);
+      expect(useGitStore.getState().prDetails["p1#42"]).toEqual(expectedDetails);
       expect(forgeGetPrForBranchMock).not.toHaveBeenCalled();
     },
   );
@@ -577,11 +597,19 @@ describe("pending PR refresh", () => {
 
   it("loads a newly discovered PR under its own detail cache key", async () => {
     const key = buildBranchPrKey(project.id);
-    useGitStore.getState().setPrData(key, { ...basePr, source: forgeSource });
-    const current = { ...basePr, number: 43, source: { ...forgeSource, repository: "other/app" } };
-    const currentDetails = { ...baseDetails, number: 43, source: current.source };
-    ghGetPrForBranchMock.mockResolvedValue(current);
-    forgeGetPrDetailsMock.mockResolvedValue({ pr: current, details: currentDetails });
+    useGitStore.getState().setPrData(key, structuredClone({ ...basePr, source: forgeSource }));
+    const expectedPr = {
+      ...basePr,
+      number: 43,
+      source: { ...forgeSource, repository: "other/app" },
+    };
+    const expectedDetails = { ...baseDetails, number: 43, source: expectedPr.source };
+    const detailResponse = structuredClone(expectedDetails);
+    ghGetPrForBranchMock.mockResolvedValue(structuredClone(expectedPr));
+    forgeGetPrDetailsMock.mockResolvedValue({
+      pr: structuredClone(expectedPr),
+      details: detailResponse,
+    });
     await refreshSinglePr({
       projectLocation: location,
       prKey: key,
@@ -590,10 +618,16 @@ describe("pending PR refresh", () => {
       detailsCacheKey: "p1#42",
       prNumber: 42,
     });
-    expect(forgeGetPrDetailsMock).toHaveBeenCalledWith(
-      expect.objectContaining({ prNumber: 43, forgeRepository: "other/app" }),
-    );
-    expect(useGitStore.getState().prDetails["p1#43"]).toBe(currentDetails);
+    expect(forgeGetPrDetailsMock).toHaveBeenCalledWith({
+      projectLocation: location,
+      prNumber: 43,
+      forgeAccount: expectedPr.source.account,
+      forgeRepository: "other/app",
+    });
+    expect(useGitStore.getState().prData[key]).toEqual(expectedPr);
+    const storedDetails = useGitStore.getState().prDetails["p1#43"];
+    expect(storedDetails).toBe(detailResponse);
+    expect(storedDetails).toEqual(expectedDetails);
     expect(useGitStore.getState().prDetails["p1#42"]).toBeUndefined();
   });
 
@@ -1745,7 +1779,7 @@ describe("watcher git status refresh", () => {
     Object.defineProperty(window, "poracode", {
       configurable: true,
       value: {
-        ...window.poracode,
+        platform: "darwin",
         gitProjectSnapshot,
         gitWorktreeStatusBatch,
         gitGetWorktreeSourceBranch,

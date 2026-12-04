@@ -1,11 +1,15 @@
 import "fake-indexeddb/auto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import type { Project, RemoteThreadCommand, Thread, Workspace } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import { isDraftPaneId } from "@/shared/paneId";
 import { normalizeStoredThreadStatus } from "@/renderer/state/slices/helpers";
 import { useAppStore } from "@/renderer/state/appStore";
+import {
+  composerDraftStorage,
+  resetComposerDraftStorageForTest,
+} from "@/renderer/state/composerDraftStorage";
 import { nativeVisualUiKey, useNativeVisualUiStore } from "@/renderer/state/nativeVisualUiStore";
 import * as runtimeInterestHydration from "@/renderer/state/runtimeInterestHydration";
 import * as chatRuntimePersister from "@/renderer/state/chatRuntimePersister";
@@ -105,7 +109,16 @@ vi.mock("@/renderer/state/chatRuntimePersister", async (importOriginal) => {
   };
 });
 
+async function finishDraftFixture() {
+  try {
+    await composerDraftStorage()?.flushRequired();
+  } finally {
+    resetComposerDraftStorageForTest();
+  }
+}
+
 describe("threadActions", () => {
+  afterEach(finishDraftFixture);
   beforeEach(() => {
     for (const thread of useAppStore.getState().threads)
       forgetPendingCatalogEdit("thread", thread.id);

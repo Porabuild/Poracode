@@ -141,11 +141,15 @@ describe("resolveSharedUpdateCommand", () => {
     ).toBeUndefined();
   });
 
-  it("recognizes Homebrew Caskroom realpaths as Homebrew cask installs", () => {
-    for (const executablePath of [
-      "/opt/homebrew/Caskroom/cursor-cli/2026.11.19/cursor-agent",
-      "/usr/local/Caskroom/cursor-cli/2026.11.19/cursor-agent",
-    ]) {
+  describe("recognizes Homebrew Caskroom realpaths as Homebrew cask installs", () => {
+    it.each([
+      {
+        name: "Apple Silicon Caskroom",
+        input: "/opt/homebrew/Caskroom/cursor-cli/2026.11.19/cursor-agent",
+      },
+      { name: "Intel Caskroom", input: "/usr/local/Caskroom/cursor-cli/2026.11.19/cursor-agent" },
+    ])("$name", ({ input }) => {
+      const executablePath = input;
       expect(
         resolveSharedUpdateCommand({
           update: cursorUpdate,
@@ -158,7 +162,7 @@ describe("resolveSharedUpdateCommand", () => {
         args: ["upgrade", "--cask", "cursor-cli"],
         strategy: "brew",
       });
-    }
+    });
   });
 
   it("distinguishes Linuxbrew Cellar installs from Linuxbrew global npm packages", () => {
@@ -223,8 +227,12 @@ describe("resolveSharedUpdateCommand", () => {
     });
   });
 
-  it("re-runs the provider install script (installer strategy) for posix and WSL", () => {
-    for (const envKind of ["posix", "wsl"] as const) {
+  describe("re-runs the provider install script (installer strategy) for posix and WSL", () => {
+    it.each([
+      { name: "POSIX install", input: "posix" },
+      { name: "WSL install", input: "wsl" },
+    ] as const)("$name", ({ input }) => {
+      const envKind = input;
       expect(
         resolveSharedUpdateCommand({
           update: kimiUpdate,
@@ -236,7 +244,7 @@ describe("resolveSharedUpdateCommand", () => {
         args: ["-c", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"],
         strategy: "installer",
       });
-    }
+    });
   });
 
   it("uses the Windows install script for the installer strategy on Windows", () => {
@@ -438,33 +446,78 @@ describe("resolveSharedUpdateCommand", () => {
 describe("supported version windows", () => {
   const cursorSdkWindow = { minVersion: "1.0.24", maxExclusiveMajor: 2 };
 
-  it("accepts stable versions inside the window and rejects the rest", () => {
-    expect(isVersionInWindow("1.0.24", cursorSdkWindow)).toBe(true);
-    expect(isVersionInWindow("1.99.4", cursorSdkWindow)).toBe(true);
-    expect(isVersionInWindow("1.0.23", cursorSdkWindow)).toBe(false);
-    expect(isVersionInWindow("0.99.0", cursorSdkWindow)).toBe(false);
-    expect(isVersionInWindow("2.0.0", cursorSdkWindow)).toBe(false);
-    expect(isVersionInWindow("1.1.0-beta.1", cursorSdkWindow)).toBe(false);
-    expect(isVersionInWindow("nightly", cursorSdkWindow)).toBe(false);
+  describe("isVersionInWindow", () => {
+    it("1.0.24, cursorSdkWindow", () => {
+      expect(isVersionInWindow("1.0.24", { minVersion: "1.0.24", maxExclusiveMajor: 2 })).toBe(
+        true,
+      );
+    });
+
+    it("1.99.4, cursorSdkWindow", () => {
+      expect(isVersionInWindow("1.99.4", { minVersion: "1.0.24", maxExclusiveMajor: 2 })).toBe(
+        true,
+      );
+    });
+
+    it("1.0.23, cursorSdkWindow", () => {
+      expect(isVersionInWindow("1.0.23", { minVersion: "1.0.24", maxExclusiveMajor: 2 })).toBe(
+        false,
+      );
+    });
+
+    it("0.99.0, cursorSdkWindow", () => {
+      expect(isVersionInWindow("0.99.0", { minVersion: "1.0.24", maxExclusiveMajor: 2 })).toBe(
+        false,
+      );
+    });
+
+    it("2.0.0, cursorSdkWindow", () => {
+      expect(isVersionInWindow("2.0.0", { minVersion: "1.0.24", maxExclusiveMajor: 2 })).toBe(
+        false,
+      );
+    });
+
+    it("1.1.0-beta.1, cursorSdkWindow", () => {
+      expect(
+        isVersionInWindow("1.1.0-beta.1", { minVersion: "1.0.24", maxExclusiveMajor: 2 }),
+      ).toBe(false);
+    });
+
+    it("nightly, cursorSdkWindow", () => {
+      expect(isVersionInWindow("nightly", { minVersion: "1.0.24", maxExclusiveMajor: 2 })).toBe(
+        false,
+      );
+    });
   });
 
-  it("picks the greatest published version inside the window", () => {
-    expect(
-      pickLatestVersionInWindow(
-        ["1.0.24", "1.0.31", "1.0.9", "1.2.0-rc.1", "2.1.0"],
-        cursorSdkWindow,
-      ),
-    ).toBe("1.0.31");
-  });
+  describe("pickLatestVersionInWindow", () => {
+    it("picks the greatest published version inside the window", () => {
+      expect(
+        pickLatestVersionInWindow(
+          ["1.0.24", "1.0.31", "1.0.9", "1.2.0-rc.1", "2.1.0"],
+          cursorSdkWindow,
+        ),
+      ).toBe("1.0.31");
+    });
 
-  it("returns undefined when only unsupported versions are published", () => {
-    expect(
-      pickLatestVersionInWindow(["2.0.0", "3.1.4", "1.0.23"], cursorSdkWindow),
-    ).toBeUndefined();
-    expect(pickLatestVersionInWindow([], cursorSdkWindow)).toBeUndefined();
-  });
+    it('["2.0.0", "3.1.4", "1.0.23"], cursorSdkWindow', () => {
+      expect(
+        pickLatestVersionInWindow(["2.0.0", "3.1.4", "1.0.23"], {
+          minVersion: "1.0.24",
+          maxExclusiveMajor: 2,
+        }),
+      ).toBeUndefined();
+    });
 
-  it("treats an omitted window as any stable version", () => {
-    expect(pickLatestVersionInWindow(["0.1.0", "9.9.9", "10.0.0-rc.1"], {})).toBe("9.9.9");
+    it("[], cursorSdkWindow", () => {
+      expect(
+        pickLatestVersionInWindow([], { minVersion: "1.0.24", maxExclusiveMajor: 2 }),
+      ).toBeUndefined();
+    });
+
+    // treats an omitted window as any stable version.
+    it("stable and prerelease versions without a version window", () => {
+      expect(pickLatestVersionInWindow(["0.1.0", "9.9.9", "10.0.0-rc.1"], {})).toBe("9.9.9");
+    });
   });
 });

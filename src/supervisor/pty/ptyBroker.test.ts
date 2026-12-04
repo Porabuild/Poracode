@@ -9,38 +9,44 @@ import { ChildProcessLifetime } from "@/shared/childProcessLifetime";
 import { ptyBrokerReplySchema, type PtyBrokerReply } from "@/shared/contracts/ptyBroker";
 import { ptyBootstrapEnvironment } from "./windowsPtyJob";
 
-let artifacts: string;
-let brokerPath: string;
-const lifetimes: ChildProcessLifetime[] = [];
-const roots: string[] = [];
-
+let buildDir = "",
+  brokerEntry = "";
 beforeAll(async () => {
   mkdirSync(resolve("tmp"), { recursive: true });
-  artifacts = mkdtempSync(resolve("tmp/pty-broker-worker-"));
-  brokerPath = join(artifacts, "ptyBroker.cjs");
-  await build({
-    entryPoints: [resolve("src/supervisor/pty/ptyBroker.ts")],
-    outfile: brokerPath,
-    bundle: true,
-    platform: "node",
-    format: "cjs",
-    target: "node24",
-    alias: { "@": resolve("src") },
-    external: ["node-pty"],
-  });
-});
-afterEach(async () => {
-  await Promise.all(lifetimes.splice(0).map((lifetime) => lifetime.stop()));
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  buildDir = mkdtempSync(resolve("tmp/pty-broker-build-"));
+  try {
+    brokerEntry = join(buildDir, "ptyBroker.cjs");
+    await build({
+      entryPoints: [resolve("src/supervisor/pty/ptyBroker.ts")],
+      outfile: brokerEntry,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      target: "node24",
+      alias: { "@": resolve("src") },
+      external: ["node-pty"],
+    });
+  } catch (error) {
+    rmSync(buildDir, { recursive: true, force: true });
+    buildDir = "";
+    throw error;
+  }
 });
 afterAll(() => {
-  if (artifacts) rmSync(artifacts, { recursive: true, force: true });
+  if (buildDir) rmSync(buildDir, { recursive: true, force: true });
+});
+
+const lifetimes: ChildProcessLifetime[] = [];
+const testRoots: string[] = [];
+afterEach(async () => {
+  await Promise.all(lifetimes.splice(0).map((lifetime) => lifetime.stop()));
+  for (const root of testRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 async function fixture() {
   mkdirSync(resolve("tmp"), { recursive: true });
   const root = mkdtempSync(resolve("tmp/pty-broker-test-"));
-  roots.push(root);
+  testRoots.push(root);
   const marker = join(root, "native-loaded.json");
   const entry = createRequire(import.meta.url).resolve("node-pty");
   const preload = join(root, "pty.cjs");
@@ -66,53 +72,75 @@ Module._load = function(id, ...args) {
   const nonce = randomBytes(24).toString("hex");
   const options: ForkOptions & Pick<SpawnOptions, "windowsHide"> = {
     cwd: root,
-    execArgv: ["--require", preload],
+    execArgv: ["--require", preload, "--disable-warning=ExperimentalWarning"],
     env: ptyBootstrapEnvironment(process.env),
     stdio: ["pipe", "pipe", "pipe", "ipc"],
     serialization: "json",
     windowsHide: true,
   };
-  const worker = fork(brokerPath, [nonce], options);
+  const worker = fork(brokerEntry, [nonce], options);
   const lifetime = new ChildProcessLifetime(worker);
   lifetimes.push(lifetime);
   const frames: PtyBrokerReply[] = [];
   const output: Buffer[] = [];
   worker.stdout!.on("data", (data: Buffer) => output.push(data));
   worker.stderr!.resume();
-  worker.on("message", (frame: unknown) => frames.push(ptyBrokerReplySchema.parse(frame)));
+  const recordFrame = (frame: unknown) => frames.push(ptyBrokerReplySchema.parse(frame));
+  let childError: string | undefined;
+  const recordError = (error: NodeJS.ErrnoException) => {
+    const code = error.code;
+    childError = code && /^[A-Z0-9_]{1,48}$/.test(code) ? code : "unclassified";
+  };
+  worker.on("message", recordFrame);
+  worker.on("error", recordError);
+  worker.once("close", () => {
+    worker.off("message", recordFrame);
+    worker.off("error", recordError);
+  });
+
   const wait = async (kind: PtyBrokerReply["kind"]): Promise<PtyBrokerReply> => {
-    const existing = frames.find((frame) => frame.kind === kind);
-    if (existing) return existing;
-    return await new Promise((resolveReply, reject) => {
+    const findFrame = () => frames.find((frame) => frame.kind === kind);
+    const buffered = findFrame();
+    if (buffered) return buffered;
+
+    const failure = (reason: string) => {
+      const seen = [...new Set(frames.map((frame) => frame.kind))].join(", ") || "none";
+      return new Error(
+        `Broker frame ${kind}: ${reason} (seen: ${seen}, exit: ${worker.exitCode}, signal: ${worker.signalCode}, error: ${childError ?? "none"})`,
+      );
+    };
+    if (childError || worker.exitCode !== null || worker.signalCode !== null) {
+      throw failure("worker already stopped or errored");
+    }
+
+    return new Promise((resolveFrame, reject) => {
       const cleanup = () => {
         clearTimeout(timer);
-        worker.off("message", onMessage);
-        worker.off("close", onClose);
+        worker.off("message", onFrame);
+        worker.off("exit", onExit);
+        worker.off("error", onError);
       };
-      const onMessage = () => {
-        const reply = frames.find((frame) => frame.kind === kind);
-        if (reply) {
-          cleanup();
-          resolveReply(reply);
-        }
-      };
-      const onClose = () => {
+      const fail = (reason: string) => {
         cleanup();
-        reject(
-          new Error(
-            `PTY broker exited before ${kind} (code=${worker.exitCode}, signal=${worker.signalCode})`,
-          ),
-        );
+        reject(failure(reason));
       };
-      // Preserve expect.poll's one-second deadline but observe IPC immediately,
-      // rather than missing a reply between the last poll and the deadline.
-      const timer = setTimeout(() => {
+      const onFrame = () => {
+        // The history listener was registered first and already validated this frame.
+        const frame = findFrame();
+        if (!frame) return;
         cleanup();
-        reject(new Error(`PTY broker did not send ${kind} within 1000ms`));
-      }, 1_000);
-      worker.on("message", onMessage);
-      worker.once("close", onClose);
-      if (worker.exitCode !== null || worker.signalCode !== null) onClose();
+        resolveFrame(frame);
+      };
+      const onExit = () => fail("worker exited");
+      const onError = () => fail("worker emitted an error");
+      const timer = setTimeout(() => fail("timed out after 1000 ms"), 1_000);
+      worker.on("message", onFrame);
+      worker.once("exit", onExit);
+      worker.once("error", onError);
+      // Observe IPC immediately instead of missing a reply between polls, and
+      // re-check after subscribing so an exit before the listeners landed fails
+      // the wait instead of hanging until the deadline.
+      if (worker.exitCode !== null || worker.signalCode !== null) onExit();
     });
   };
   const ready = await wait("ready");
@@ -134,7 +162,18 @@ Module._load = function(id, ...args) {
     send({ kind: "start", launch });
     await wait("started");
   };
-  return { worker, lifetime, marker, frames, output, send, wait, start, launch, ready };
+  return {
+    worker,
+    lifetime,
+    marker,
+    frames,
+    output,
+    send,
+    wait,
+    start,
+    launch,
+    ready,
+  };
 }
 
 it.each([

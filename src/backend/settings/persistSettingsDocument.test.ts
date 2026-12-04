@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -48,6 +48,34 @@ it("attempts directory fsync on other platforms and reports genuine failures", a
     expect(committed).toHaveBeenCalledOnce();
     expect(syncDirectory).toHaveBeenCalledExactlyOnceWith(dirname(path));
     expect(reportError).toHaveBeenCalledExactlyOnceWith(failure);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("keeps the old file and leaves no temp file when deactivated after the temp write", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "poracode-settings-deactivated-"));
+  const path = join(directory, "settings.json");
+  const failure = new Error("settings owner deactivated");
+  let calls = 0;
+  const committed = vi.fn<() => void>();
+  const reportError = vi.fn<(error: unknown) => void>();
+  try {
+    await writeFile(path, '{"version":0}\n', "utf8");
+    await expect(
+      persistSettingsDocument(path, '{"version":1}\n', {
+        assertActive() {
+          calls += 1;
+          if (calls === 3) throw failure;
+        },
+        committed,
+        reportError,
+      }),
+    ).rejects.toBe(failure);
+    expect(await readFile(path, "utf8")).toBe('{"version":0}\n');
+    expect(committed).not.toHaveBeenCalled();
+    expect(await readdir(directory)).toEqual(["settings.json"]);
+    expect(reportError).not.toHaveBeenCalled();
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

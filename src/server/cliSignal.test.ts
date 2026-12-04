@@ -4,9 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { buildCliProcessFixture, buildSyntheticCliEntry } from "./cliTestBundle";
 import { expectOwned, signalOwnedChild, stopOwnedChild, withinDeadline } from "./cliTestHelpers";
 import { ensureDeclaredAssetsDir } from "./testDeclaredAssets";
@@ -124,6 +126,29 @@ function runChild(
   };
 }
 
+// Local to this suite: the lease is held by the separate real child, never by
+// this process, so a zero-timeout BEGIN EXCLUSIVE probe proves the same kernel
+// lock without paying the production 250ms busy timeout at every checkpoint.
+// Only SQLITE_BUSY counts as held; a successful lock is rolled back and fails.
+function expectLeaseLocked(profile: string): void {
+  const database = new Database(resolveHostRootPaths(profile).leasePath, {
+    ...resolveBetterSqliteNativeBindingOptions(),
+    fileMustExist: true,
+    timeout: 0,
+  });
+  let failure: unknown;
+  try {
+    database.exec("BEGIN EXCLUSIVE");
+    failure = new Error("Profile lease was not held: BEGIN EXCLUSIVE succeeded.");
+    database.exec("ROLLBACK");
+  } catch (error) {
+    failure ??= error;
+  } finally {
+    database.close();
+  }
+  expect(failure).toMatchObject({ code: "SQLITE_BUSY" });
+}
+
 it("joins failed spawn closure without signaling an absent PID", async () => {
   const test = runChild(
     join(directory, "failed-spawn"),
@@ -160,10 +185,10 @@ describe.skipIf(process.platform === "win32")("actual CLI startup signals", () =
         expectOwned(profile);
         signalOwnedChild(test.child, signal);
         await test.waitFor("cancelled");
-        expectOwned(profile);
+        expectLeaseLocked(profile);
         test.child.send("release-startup");
         await test.waitFor("disposing");
-        expectOwned(profile);
+        expectLeaseLocked(profile);
         test.child.send("inspect");
         expect(await test.waitFor("state")).toMatchObject({
           cancelled: true,

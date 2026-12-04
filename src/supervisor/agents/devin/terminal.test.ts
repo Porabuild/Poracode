@@ -21,7 +21,10 @@ describe("Devin terminal status detection", () => {
     );
   });
 
-  it("returns null for unrelated scrollback", () => {
-    expect(detectDevinTerminalStatus("some random output line")).toBeNull();
+  describe("detectDevinTerminalStatus", () => {
+    // returns null for unrelated scrollback.
+    it("unrelated scrollback text", () => {
+      expect(detectDevinTerminalStatus("some random output line")).toBeNull();
+    });
   });
 });

@@ -1,11 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import type { ProjectLocation, RemoteThreadCommand, Thread } from "@/shared/contracts";
 import { makeThreadTitle, useAppStore } from "@/renderer/state/appStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { generateTitleAsync, requestGeneratedTitle } from "./titleGen";
-import { forgetPendingCatalogEdit } from "@/renderer/state/pendingCatalogEdits";
+import {
+  forgetPendingCatalogEdit,
+  projectPendingCatalogEdit,
+} from "@/renderer/state/pendingCatalogEdits";
 
 const GENERATED_TITLE = "Cloud Z first";
 
@@ -59,13 +62,11 @@ describe("generateTitleAsync", () => {
   it("paints the generated title while sending the durable rename command", async () => {
     const thread = makeThread();
     useAppStore.setState((state) => ({ ...state, threads: [thread] }));
-    let acceptRename: (() => void) | undefined;
-    sendManagedRootThreadCommand.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          acceptRename = resolve;
-        }),
-    );
+    let acceptRename!: () => void;
+    const acknowledgement = new Promise<void>((resolve) => {
+      acceptRename = resolve;
+    });
+    sendManagedRootThreadCommand.mockReturnValue(acknowledgement);
 
     generateTitleAsync(thread.id, POSIX, [], PROMPT);
 
@@ -78,8 +79,13 @@ describe("generateTitleAsync", () => {
     );
     expect(useAppStore.getState().threads[0]?.title).toBe(GENERATED_TITLE);
 
-    acceptRename?.();
-    await waitFor(() => expect(useAppStore.getState().threads[0]?.title).toBe(GENERATED_TITLE));
+    expect(projectPendingCatalogEdit("thread", thread).title).toBe(GENERATED_TITLE);
+    projectPendingCatalogEdit("thread", { ...thread, title: GENERATED_TITLE });
+    acceptRename();
+    await acknowledgement;
+    await settlePromises();
+    expect(projectPendingCatalogEdit("thread", thread)).toEqual(thread);
+    expect(useAppStore.getState().threads[0]?.title).toBe(GENERATED_TITLE);
   });
 
   it("routes the generated rename through the remote owner for a projected row", async () => {
@@ -116,10 +122,22 @@ describe("generateTitleAsync", () => {
   });
 
   it("drops the generated title when the user renames while generation is in flight", async () => {
-    const thread = makeThread({ title: "User renamed" });
+    const thread = makeThread();
     useAppStore.setState((state) => ({ ...state, threads: [thread] }));
+    let resolveGeneration!: (title: string) => void;
+    const generation = new Promise<string>((resolve) => {
+      resolveGeneration = resolve;
+    });
+    generateTitleWithFallback.mockReturnValue(generation);
 
     generateTitleAsync(thread.id, POSIX, [], PROMPT);
+    expect(generateTitleWithFallback).toHaveBeenCalledOnce();
+    useAppStore.setState((state) => ({
+      ...state,
+      threads: [{ ...thread, title: "User renamed" }],
+    }));
+    resolveGeneration(GENERATED_TITLE);
+    await generation;
     await settlePromises();
 
     expect(sendManagedRootThreadCommand).not.toHaveBeenCalled();
@@ -129,17 +147,17 @@ describe("generateTitleAsync", () => {
   it("drops the generated title when the thread was deleted before generation lands", async () => {
     const thread = makeThread();
     useAppStore.setState((state) => ({ ...state, threads: [thread] }));
-    let resolveGeneration: ((title: string) => void) | undefined;
-    generateTitleWithFallback.mockImplementation(
-      () =>
-        new Promise<string>((resolve) => {
-          resolveGeneration = resolve;
-        }),
-    );
+    let resolveGeneration!: (title: string) => void;
+    const generation = new Promise<string>((resolve) => {
+      resolveGeneration = resolve;
+    });
+    generateTitleWithFallback.mockReturnValue(generation);
 
     generateTitleAsync(thread.id, POSIX, [], PROMPT);
+    expect(generateTitleWithFallback).toHaveBeenCalledOnce();
     useAppStore.setState((state) => ({ ...state, threads: [] }));
-    resolveGeneration?.(GENERATED_TITLE);
+    resolveGeneration(GENERATED_TITLE);
+    await generation;
     await settlePromises();
 
     expect(sendManagedRootThreadCommand).not.toHaveBeenCalled();
@@ -149,18 +167,16 @@ describe("generateTitleAsync", () => {
   it("keeps the fallback title when generation rejects", async () => {
     const thread = makeThread();
     useAppStore.setState((state) => ({ ...state, threads: [thread] }));
-    generateTitleWithFallback.mockRejectedValue(new Error("title model unavailable"));
+    const error = new Error("title model unavailable");
+    generateTitleWithFallback.mockRejectedValue(error);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
 
-    try {
-      generateTitleAsync(thread.id, POSIX, [], PROMPT);
-      await settlePromises();
-
-      expect(sendManagedRootThreadCommand).not.toHaveBeenCalled();
-      expect(useAppStore.getState().threads[0]?.title).toBe(makeThreadTitle(PROMPT));
-    } finally {
-      warn.mockRestore();
-    }
+    generateTitleAsync(thread.id, POSIX, [], PROMPT);
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(sendManagedRootThreadCommand).not.toHaveBeenCalled();
+    expect(sendThreadCommand).not.toHaveBeenCalled();
+    expect(useAppStore.getState().threads[0]?.title).toBe(makeThreadTitle(PROMPT));
   });
 
   it("keeps the fallback title when the durable rename command rejects", async () => {
@@ -172,6 +188,19 @@ describe("generateTitleAsync", () => {
 
     await waitFor(() => expect(toast.danger).toHaveBeenCalledWith("host unreachable"));
     expect(useAppStore.getState().threads[0]?.title).toBe(makeThreadTitle(PROMPT));
+  });
+  it("drops the generated title for an already-renamed row", async () => {
+    const thread = makeThread({ title: "User renamed" });
+    useAppStore.setState((state) => ({ ...state, threads: [thread] }));
+    const generation = Promise.resolve(GENERATED_TITLE);
+    generateTitleWithFallback.mockReturnValue(generation);
+
+    generateTitleAsync(thread.id, POSIX, [], PROMPT);
+    await generation;
+    await settlePromises();
+
+    expect(sendManagedRootThreadCommand).not.toHaveBeenCalled();
+    expect(useAppStore.getState().threads[0]?.title).toBe("User renamed");
   });
 });
 
@@ -266,6 +295,8 @@ describe("requestGeneratedTitle", () => {
     expect(generateTitleWithFallback).toHaveBeenCalledWith(
       expect.objectContaining({ selection: { model: "" } }),
     );
+    expect(generateTitleWithFallback.mock.calls[0]?.[0]).not.toHaveProperty("effort");
+    expect(generateTitleWithFallback.mock.calls[0]?.[0]).not.toHaveProperty("fast");
   });
 
   it("stays disabled when the provider is disabled", () => {

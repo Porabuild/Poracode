@@ -153,11 +153,9 @@ describe("useAppHydration experiments", () => {
       updatedAt: "2026-07-13T00:00:00.000Z",
     };
     useExperimentStore.setState({ experiments: { [experiment.id]: experiment } });
-    mocks.bridge.getThreadSnapshots.mockResolvedValue([
-      snapshot("candidate-1"),
-      snapshot("candidate-2"),
-      snapshot("unrelated"),
-    ]);
+    mocks.bridge.getThreadSnapshots
+      .mockReset()
+      .mockResolvedValue([snapshot("candidate-1"), snapshot("candidate-2"), snapshot("unrelated")]);
     mocks.bridge.closeThread.mockResolvedValue(undefined);
     mocks.bridge.gitListWorktrees.mockResolvedValue({
       worktrees: [

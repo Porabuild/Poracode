@@ -40,31 +40,52 @@ describe("Devin negotiated ACP mode mapping", () => {
       ),
     ).toBe("bypass");
   });
-  it("round-trips the raw ids the shared mapper stores from Devin's mode list", () => {
-    // mapAcpModes stores unmapped Devin ids verbatim as approval policies;
-    // those stored ids must resolve back to the same negotiated mode.
-    for (const stored of ["accept-edits", "smart", "ask", "bypass"]) {
+  describe("round-trips the raw ids the shared mapper stores from Devin's mode list", () => {
+    it.each([
+      { name: "accept-edits", input: "accept-edits" },
+      { name: "smart", input: "smart" },
+      { name: "ask", input: "ask" },
+      { name: "bypass", input: "bypass" },
+    ])("$name", ({ input }) => {
+      // mapAcpModes stores unmapped Devin ids verbatim as approval policies;
+      // those stored ids must resolve back to the same negotiated mode.
+      const stored = input;
       expect(
         resolveDevinAcpMode({ model: "", mode: "agent", approvalPolicy: stored }, LIVE_MODES),
       ).toBe(stored);
-    }
+    });
   });
-  it("keeps the agent's own mode when an explicit selection is not offered", () => {
-    expect(
-      resolveDevinAcpMode({ model: "", mode: "agent", approvalPolicy: "ask" }, [
-        "accept-edits",
-        "bypass",
-      ]),
-    ).toBeUndefined();
-    expect(
-      resolveDevinAcpMode({ model: "", mode: "plan" }, ["accept-edits", "bypass"]),
-    ).toBeUndefined();
-  });
-  it("falls back to the shared generic mapper when Devin stops offering Bypass", () => {
-    expect(resolveDevinAcpMode({ model: "", mode: "agent" }, ["accept-edits", "ask"])).toBe(
-      "accept-edits",
-    );
-    expect(resolveDevinAcpMode({ model: "", mode: "agent" }, ["code"])).toBe("code");
-    expect(resolveDevinAcpMode({ model: "", mode: "agent" }, [])).toBeUndefined();
+  describe("resolveDevinAcpMode", () => {
+    describe("keeps the agent's own mode when an explicit selection is not offered", () => {
+      it('mode "agent", approvalPolicy "ask"', () => {
+        expect(
+          resolveDevinAcpMode({ model: "", mode: "agent", approvalPolicy: "ask" }, [
+            "accept-edits",
+            "bypass",
+          ]),
+        ).toBeUndefined();
+      });
+
+      it('mode "plan"', () => {
+        expect(
+          resolveDevinAcpMode({ model: "", mode: "plan" }, ["accept-edits", "bypass"]),
+        ).toBeUndefined();
+      });
+    });
+    describe("falls back to the shared generic mapper when Devin stops offering Bypass", () => {
+      it('["accept-edits", "ask"]', () => {
+        expect(resolveDevinAcpMode({ model: "", mode: "agent" }, ["accept-edits", "ask"])).toBe(
+          "accept-edits",
+        );
+      });
+
+      it('["code"]', () => {
+        expect(resolveDevinAcpMode({ model: "", mode: "agent" }, ["code"])).toBe("code");
+      });
+
+      it("[]", () => {
+        expect(resolveDevinAcpMode({ model: "", mode: "agent" }, [])).toBeUndefined();
+      });
+    });
   });
 });

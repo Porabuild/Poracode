@@ -100,6 +100,10 @@ describe("EffortContextMenu context-size reload confirmation", () => {
 });
 
 describe("EffortContextMenu deliberate same-value activation", () => {
+  afterEach(() => {
+    delete (window as unknown as { poracode?: unknown }).poracode;
+  });
+
   it("forwards an equal effort reselect from the desktop listbox", async () => {
     const onEffortChange = vi.fn<(value: string) => void>();
     render(

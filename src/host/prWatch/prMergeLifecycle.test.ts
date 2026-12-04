@@ -165,11 +165,23 @@ function createHarness(initialThreads: Thread[] = [makeThread()], autoMarkDoneOn
 
 describe("PrMergeLifecycleService", () => {
   it("closes the session, marks thread done in DB, broadcasts, mirrors set-done, and fast-forward pulls base on PR Watch merge", async () => {
-    const h = createHarness();
+    const h = createHarness([
+      makeThread(),
+      makeThread({ id: "t2", prNumber: 43, worktreePath: "/repo-wt2", worktreeBranch: "feat/y" }),
+      makeThread({
+        id: "t3",
+        projectId: "p2",
+        prNumber: 42,
+        worktreePath: "/repo-wt3",
+        worktreeBranch: "feat/z",
+      }),
+    ]);
     const watch = makeWatch();
     const mergedPr = makePr({ state: "merged" });
 
     h.service.handlePrObserved(watch, mergedPr);
+    h.service.handlePrMerged(watch);
+    // A repeated merge event must not duplicate close/mark/broadcast/pull side effects.
     h.service.handlePrMerged(watch);
 
     await vi.waitFor(() => {
@@ -278,6 +290,17 @@ describe("PrMergeLifecycleService", () => {
           ref: { hostId: HOST_ID, projectId: "p1", prNumber: 42 },
           data: makePr({ state: "merged" }),
           freshness: { core: "2026-01-01T00:01:00.000Z" },
+        },
+      },
+    });
+    // A repeated merged patch is not a fresh transition: no duplicate settle or pull.
+    h.service.handleGitPatch({
+      revision: 4,
+      pullRequests: {
+        [prKey]: {
+          ref: { hostId: HOST_ID, projectId: "p1", prNumber: 42 },
+          data: makePr({ state: "merged" }),
+          freshness: { core: "2026-01-01T00:02:00.000Z" },
         },
       },
     });
@@ -439,5 +462,103 @@ describe("PrMergeLifecycleService", () => {
 
     await vi.waitFor(() => expect(h.markThreadDoneInDb).toHaveBeenCalledOnce());
     await h.service.dispose();
+  });
+
+  it("marks a thread done when its branch name matches a merged PR from another project (today: cross-project match)", async () => {
+    const h = createHarness([
+      makeThread({
+        id: "t2",
+        projectId: "p2",
+        prNumber: undefined,
+        worktreePath: "/repo-wt-p2",
+        worktreeBranch: "feat/x",
+      }),
+    ]);
+    const prKey = pullRequestKey({ hostId: HOST_ID, projectId: "p1", prNumber: 42 });
+    h.setSnapshot({
+      ...emptyGitStateSnapshot(),
+      pullRequestKeyByBranch: {
+        [pullRequestBranchKey({ hostId: HOST_ID, projectId: "p1" }, "feat/x")]: prKey,
+      },
+    });
+
+    h.service.handleGitPatch({
+      revision: 1,
+      pullRequests: {
+        [prKey]: {
+          ref: { hostId: HOST_ID, projectId: "p1", prNumber: 42 },
+          data: makePr({ state: "open" }),
+          freshness: { core: "2026-01-01T00:00:00.000Z" },
+        },
+      },
+    });
+    h.service.handleGitPatch({
+      revision: 2,
+      pullRequests: {
+        [prKey]: {
+          ref: { hostId: HOST_ID, projectId: "p1", prNumber: 42 },
+          data: makePr({ state: "merged" }),
+          freshness: { core: "2026-01-01T00:01:00.000Z" },
+        },
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(h.markThreadDoneInDb).toHaveBeenCalledExactlyOnceWith(
+        "t2",
+        "2026-02-01T00:00:00.000Z",
+      ),
+    );
+    await h.service.dispose();
+  });
+
+  // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when handleGitPatch checks thread.projectId
+  it.skip("leaves a thread from another project alone when a same-named branch's PR merges (bug: handleGitPatch branch/worktree matches ignore thread.projectId)", async () => {
+    const h = createHarness([
+      makeThread({
+        id: "t2",
+        projectId: "p2",
+        prNumber: undefined,
+        worktreePath: "/repo-wt-p2",
+        worktreeBranch: "feat/x",
+      }),
+    ]);
+    const prKey = pullRequestKey({ hostId: HOST_ID, projectId: "p1", prNumber: 42 });
+    h.setSnapshot({
+      ...emptyGitStateSnapshot(),
+      pullRequestKeyByBranch: {
+        [pullRequestBranchKey({ hostId: HOST_ID, projectId: "p1" }, "feat/x")]: prKey,
+      },
+    });
+
+    h.service.handleGitPatch({
+      revision: 1,
+      pullRequests: {
+        [prKey]: {
+          ref: { hostId: HOST_ID, projectId: "p1", prNumber: 42 },
+          data: makePr({ state: "open" }),
+          freshness: { core: "2026-01-01T00:00:00.000Z" },
+        },
+      },
+    });
+    h.service.handleGitPatch({
+      revision: 2,
+      pullRequests: {
+        [prKey]: {
+          ref: { hostId: HOST_ID, projectId: "p1", prNumber: 42 },
+          data: makePr({ state: "merged" }),
+          freshness: { core: "2026-01-01T00:01:00.000Z" },
+        },
+      },
+    });
+
+    // The base-pull chain is longer than the settle path; once it finishes,
+    // any buggy settle has certainly run.
+    await vi.waitFor(() => expect(h.refreshProjectAfterSync).toHaveBeenCalledOnce());
+    await h.service.dispose();
+
+    expect(h.markThreadDoneInDb).not.toHaveBeenCalled();
+    expect(h.publishThreadsChanged).not.toHaveBeenCalled();
+    expect(h.sendThreadCommand).not.toHaveBeenCalled();
   });
 });

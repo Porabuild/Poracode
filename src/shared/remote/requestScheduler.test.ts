@@ -59,48 +59,100 @@ describe("mapWithConcurrency", () => {
 });
 
 describe("classifyRemoteRequestPriority", () => {
-  it("classifies control, interactive, and background traffic accurately", () => {
+  it("POST, /api/threads/t1/interrupt", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/t1/interrupt")).toBe("control");
+  });
+
+  it("POST, /api/threads/t1/close", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/t1/close")).toBe("control");
+  });
+
+  it("POST, /api/threads/t1/terminal/close", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/t1/terminal/close")).toBe("control");
+  });
+
+  it("POST, /api/threads/t1/requests/resolve", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/t1/requests/resolve")).toBe(
       "control",
     );
+  });
+
+  it("POST, /api/environments/env-1/proxy/api/threads/t1/interrupt", () => {
     expect(
       classifyRemoteRequestPriority(
         "POST",
         "/api/environments/env-1/proxy/api/threads/t1/interrupt",
       ),
     ).toBe("control");
-    expect(classifyRemoteRequestPriority("POST", "/oauth/token")).toBe("control");
-    expect(classifyRemoteRequestPriority("POST", "/api/auth/websocket-ticket")).toBe("control");
+  });
 
+  it("POST, /oauth/token", () => {
+    expect(classifyRemoteRequestPriority("POST", "/oauth/token")).toBe("control");
+  });
+
+  it("POST, /api/auth/websocket-ticket", () => {
+    expect(classifyRemoteRequestPriority("POST", "/api/auth/websocket-ticket")).toBe("control");
+  });
+
+  it('POST, /api/git/call, { procedure: "gitGetWorktreeSourceBranch" }', () => {
     expect(
       classifyRemoteRequestPriority("POST", "/api/git/call", {
         procedure: "gitGetWorktreeSourceBranch",
       }),
     ).toBe("background");
+  });
+
+  it('POST, /api/git/call, { procedure: "ghPollPullRequests" }', () => {
     expect(
       classifyRemoteRequestPriority("POST", "/api/git/call", {
         procedure: "ghPollPullRequests",
       }),
     ).toBe("background");
+  });
+
+  it("GET, /api/files/image?path=/a.png", () => {
     expect(classifyRemoteRequestPriority("GET", "/api/files/image?path=/a.png")).toBe("background");
+  });
+
+  it("POST, /api/files/image-ticket", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/files/image-ticket")).toBe("background");
+  });
+
+  it("GET, /api/host/update", () => {
     expect(classifyRemoteRequestPriority("GET", "/api/host/update")).toBe("background");
+  });
+
+  it("GET, /api/agents/claude/slash-commands", () => {
     expect(classifyRemoteRequestPriority("GET", "/api/agents/claude/slash-commands")).toBe(
       "background",
     );
+  });
 
+  it("POST, /api/threads/start", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/start")).toBe("interactive");
+  });
+
+  it("POST, /api/threads/new", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/new")).toBe("interactive");
+  });
+
+  it("POST, /api/threads/t1/send", () => {
     expect(classifyRemoteRequestPriority("POST", "/api/threads/t1/send")).toBe("interactive");
+  });
+
+  it('POST, /api/git/call, { procedure: "gitAddWorktree" }', () => {
     expect(
       classifyRemoteRequestPriority("POST", "/api/git/call", { procedure: "gitAddWorktree" }),
     ).toBe("interactive");
+  });
+
+  it('POST, /api/git/call, { procedure: "startThread" }', () => {
     expect(
       classifyRemoteRequestPriority("POST", "/api/git/call", { procedure: "startThread" }),
     ).toBe("interactive");
+  });
+
+  it("GET, /api/snapshot", () => {
     expect(classifyRemoteRequestPriority("GET", "/api/snapshot")).toBe("interactive");
   });
 });

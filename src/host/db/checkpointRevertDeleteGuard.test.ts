@@ -2,8 +2,12 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbClaimCheckpointRevertOperation,
   dbFindRunningCheckpointRevertForThreads,
@@ -35,10 +39,17 @@ describe.skipIf(!sqliteAvailable)("delete-mid-revert guard", () => {
   let dir: string;
   let dbPath: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-revert-delete-guard-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
     initDatabase(dbPath);
   });
 

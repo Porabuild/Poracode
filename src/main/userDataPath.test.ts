@@ -3,28 +3,58 @@ import { describe, expect, it } from "vitest";
 import { resolveElectronUserDataPath } from "./userDataPath";
 
 describe("resolveElectronUserDataPath", () => {
-  it("keeps explicit CDP or CLI userData outside PORACODE_BASE_DIR in unpackaged launches", () => {
-    expect(
-      resolveElectronUserDataPath({
-        isPackaged: false,
-        isDev: true,
-        baseDirOverride: "/smoke/run/data",
-        currentUserDataDir: "/smoke/run/userData",
-        cdpUserDataDir: "/smoke/run/userData",
-        cliUserDataDir: "/smoke/run/userData",
-      }),
-    ).toBe("/smoke/run/userData");
+  describe("keeps explicit CDP or CLI userData outside PORACODE_BASE_DIR in unpackaged launches", () => {
+    it("current, CDP and CLI all point to the explicit path", () => {
+      expect(
+        resolveElectronUserDataPath({
+          isPackaged: false,
+          isDev: true,
+          baseDirOverride: "/smoke/run/data",
+          currentUserDataDir: "/smoke/run/userData",
+          cdpUserDataDir: "/smoke/run/userData",
+          cliUserDataDir: "/smoke/run/userData",
+        }),
+      ).toBe("/smoke/run/userData");
+    });
 
-    expect(
-      resolveElectronUserDataPath({
-        isPackaged: false,
-        isDev: true,
-        baseDirOverride: "/smoke/run/data",
-        currentUserDataDir: "/default/Electron",
-        cdpUserDataDir: "/smoke/run/userData",
-        cliUserDataDir: "",
-      }),
-    ).toBe("/smoke/run/userData");
+    it("CDP path wins over a default current dir and empty CLI", () => {
+      expect(
+        resolveElectronUserDataPath({
+          isPackaged: false,
+          isDev: true,
+          baseDirOverride: "/smoke/run/data",
+          currentUserDataDir: "/default/Electron",
+          cdpUserDataDir: "/smoke/run/userData",
+          cliUserDataDir: "",
+        }),
+      ).toBe("/smoke/run/userData");
+    });
+
+    it("nonempty CLI --user-data-dir wins over a different CDP path", () => {
+      expect(
+        resolveElectronUserDataPath({
+          isPackaged: false,
+          isDev: true,
+          baseDirOverride: "/smoke/run/data",
+          currentUserDataDir: "/default/Electron",
+          cdpUserDataDir: "/smoke/cdp/userData",
+          cliUserDataDir: "/smoke/cli/userData",
+        }),
+      ).toBe("/smoke/cli/userData");
+    });
+
+    it("whitespace-only CLI falls back to the CDP path", () => {
+      expect(
+        resolveElectronUserDataPath({
+          isPackaged: false,
+          isDev: true,
+          baseDirOverride: "/smoke/run/data",
+          currentUserDataDir: "/default/Electron",
+          cdpUserDataDir: "/smoke/cdp/userData",
+          cliUserDataDir: "   ",
+        }),
+      ).toBe("/smoke/cdp/userData");
+    });
   });
 
   it("ignores PORACODE_CDP_USER_DATA_DIR in packaged builds", () => {
@@ -45,6 +75,28 @@ describe("resolveElectronUserDataPath", () => {
         baseDirOverride: "/custom/profile",
         currentUserDataDir: "/Library/Application Support/Poracode",
         cdpUserDataDir: "/tmp/hijack",
+      }),
+    ).toBe(join("/custom/profile", "userData"));
+  });
+
+  it("ignores --user-data-dir in packaged builds", () => {
+    expect(
+      resolveElectronUserDataPath({
+        isPackaged: true,
+        isDev: false,
+        baseDirOverride: undefined,
+        currentUserDataDir: "/Library/Application Support/Poracode",
+        cliUserDataDir: "/tmp/cli-profile",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveElectronUserDataPath({
+        isPackaged: true,
+        isDev: false,
+        baseDirOverride: "/custom/profile",
+        currentUserDataDir: "/Library/Application Support/Poracode",
+        cliUserDataDir: "/tmp/cli-profile",
       }),
     ).toBe(join("/custom/profile", "userData"));
   });

@@ -15,13 +15,32 @@ function fakeCommandLine(initialSwitches: readonly string[] = []) {
 }
 
 describe("linuxDesktopEnv", () => {
-  it("detects Hyprland and Omarchy sessions without matching GNOME or KDE", () => {
-    expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "Hyprland" })).toBe(true);
-    expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "Hyprland:wlroots" })).toBe(true);
-    expect(isHyprlandOrOmarchySession({ XDG_SESSION_DESKTOP: "omarchy" })).toBe(true);
-    expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "GNOME" })).toBe(false);
-    expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "KDE" })).toBe(false);
-    expect(isHyprlandOrOmarchySession({})).toBe(false);
+  describe("isHyprlandOrOmarchySession", () => {
+    describe("detects Hyprland and Omarchy sessions without matching GNOME or KDE", () => {
+      it('XDG_CURRENT_DESKTOP "Hyprland"', () => {
+        expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "Hyprland" })).toBe(true);
+      });
+
+      it('XDG_CURRENT_DESKTOP "Hyprland:wlroots"', () => {
+        expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "Hyprland:wlroots" })).toBe(true);
+      });
+
+      it('XDG_SESSION_DESKTOP "omarchy"', () => {
+        expect(isHyprlandOrOmarchySession({ XDG_SESSION_DESKTOP: "omarchy" })).toBe(true);
+      });
+
+      it('XDG_CURRENT_DESKTOP "GNOME"', () => {
+        expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "GNOME" })).toBe(false);
+      });
+
+      it('XDG_CURRENT_DESKTOP "KDE"', () => {
+        expect(isHyprlandOrOmarchySession({ XDG_CURRENT_DESKTOP: "KDE" })).toBe(false);
+      });
+
+      it("without XDG_CURRENT_DESKTOP, XDG_SESSION_DESKTOP", () => {
+        expect(isHyprlandOrOmarchySession({})).toBe(false);
+      });
+    });
   });
 
   it("is a no-op outside Linux", () => {

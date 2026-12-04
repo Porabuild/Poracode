@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import type {
   AnyMessage,
   CompleteElicitationNotification,
@@ -171,14 +171,13 @@ async function waitForPrompts(
   );
 }
 
-async function acquireAttached(
+async function acquireAttachedEntry(
   scope: string,
   command: CommandSpec,
   prepare?: AcpSharedProcessPrepare,
   unaddressedRequests?: "reject" | "single-active-session",
   maxSessionsPerProcess?: number,
 ): Promise<{ lease: AcpSharedProcessLease; spy: MemberSpy }> {
-  scopes.add(scope);
   const lease = await acquireSharedAcpProcess({
     options: {
       scope,
@@ -193,6 +192,25 @@ async function acquireAttached(
   const spy = makeMember();
   lease.attach(spy.member);
   return { lease, spy };
+}
+
+async function acquireAttached(
+  scope: string,
+  command: CommandSpec,
+  prepare?: AcpSharedProcessPrepare,
+  unaddressedRequests?: "reject" | "single-active-session",
+  maxSessionsPerProcess?: number,
+): Promise<{ lease: AcpSharedProcessLease; spy: MemberSpy }> {
+  scopes.add(scope);
+  return acquireAttachedEntry(scope, command, prepare, unaddressedRequests, maxSessionsPerProcess);
+}
+
+/** Per-test cleanup for concurrent cases: only the case's own scope and temp dir. */
+function ownTestCleanup(context: TestContext, scope: string, dir: string): void {
+  context.onTestFinished(async () => {
+    await shutdownSharedAcpProcesses(scope);
+    await rm(dir, { recursive: true, force: true });
+  });
 }
 
 async function openNewSession(lease: AcpSharedProcessLease): Promise<string> {
@@ -243,7 +261,7 @@ async function sharedTmpDirs(): Promise<string[]> {
   );
 }
 
-afterEach(async () => {
+async function cleanupSharedTestState(): Promise<void> {
   for (const scope of scopes) {
     await shutdownSharedAcpProcesses(scope).catch(() => undefined);
   }
@@ -251,9 +269,11 @@ afterEach(async () => {
   for (const dir of tempDirs.splice(0)) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
-});
+}
 
 describe("acquireSharedAcpProcess", () => {
+  afterEach(cleanupSharedTestState);
+
   it("shares one process and one initialize across identical specs", async () => {
     const scope = "share-basic";
     const dir = await tempDir("acp-shared-test-");
@@ -490,135 +510,6 @@ describe("acquireSharedAcpProcess", () => {
     // The private process cwd was removed exactly once.
     const after = await sharedTmpDirs();
     expect(after.sort()).toEqual(before.sort());
-  }, 30_000);
-
-  it("escalates to process termination when close never succeeds", async () => {
-    const scope = "share-escalate";
-    const dir = await tempDir("acp-shared-test-");
-    const initMarker = join(dir, "init.jsonl");
-    const promptMarker = join(dir, "prompts.jsonl");
-    const command = agentCommand({
-      FAKE_SHARED_INIT_MARKER: initMarker,
-      FAKE_SHARED_PROMPT_MARKER: promptMarker,
-      FAKE_CLOSE_ALWAYS_FAILS: "1",
-    });
-
-    const first = await acquireAttached(scope, command);
-    const second = await acquireAttached(scope, command);
-    const sessionA = await openNewSession(first.lease);
-    await openNewSession(second.lease);
-    // The process is torn down below; 2.x then rejects the pending prompt.
-    void prompt(first.lease, sessionA, "hang").catch(() => undefined);
-    await waitForPrompts(promptMarker, [[sessionA, "hang"]]);
-    // The member still reports agent work (for example a cancel the agent
-    // ignored): a failed close must escalate to killing the process.
-    first.spy.work.value = true;
-
-    // Close retries for ~5s then escalates: the whole process is terminated
-    // and the surviving member is notified of the transport close.
-    await first.lease.release();
-    expect(second.spy.transportClosed.length).toBe(1);
-
-    const inits = await readMarker(initMarker);
-    expect(inits).toHaveLength(1);
-    const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
-    expect(processAlive(pid)).toBe(false);
-
-    // A new acquire on the same spec spawns a fresh process (the dead entry
-    // was evicted).
-    const fresh = await acquireAttached(scope, command);
-    await fresh.lease.release();
-    const initsAfter = await readMarker(initMarker);
-    expect(initsAfter).toHaveLength(2);
-  }, 30_000);
-
-  it("escalates when session/close never answers instead of hanging forever", async () => {
-    const scope = "share-close-hangs";
-    const dir = await tempDir("acp-shared-test-");
-    const initMarker = join(dir, "init.jsonl");
-    const promptMarker = join(dir, "prompts.jsonl");
-    const command = agentCommand({
-      FAKE_SHARED_INIT_MARKER: initMarker,
-      FAKE_SHARED_PROMPT_MARKER: promptMarker,
-      FAKE_CLOSE_HANGS: "1",
-    });
-
-    const first = await acquireAttached(scope, command);
-    const second = await acquireAttached(scope, command);
-    const sessionA = await openNewSession(first.lease);
-    await openNewSession(second.lease);
-    const hangPrompt = prompt(first.lease, sessionA, "hang");
-    await waitForPrompts(promptMarker, [[sessionA, "hang"]]);
-    // The member still reports agent work, so the failed close escalates to
-    // process termination instead of quarantining the session ids.
-    first.spy.work.value = true;
-
-    // cancel resolves the prompt, but close never answers: each RPC is raced
-    // against the ~5s deadline, then the process is terminated.
-    const started = Date.now();
-    await first.lease.release();
-    const elapsed = Date.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(4_000);
-    expect(elapsed).toBeLessThan(15_000);
-    await expect(hangPrompt).resolves.toMatchObject({ stopReason: "cancelled" });
-    expect(second.spy.transportClosed.length).toBe(1);
-
-    const inits = await readMarker(initMarker);
-    expect(inits).toHaveLength(1);
-    const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
-    expect(processAlive(pid)).toBe(false);
-    await second.lease.release();
-  }, 30_000);
-
-  it("quarantines a settled member when close hangs instead of killing the process", async () => {
-    const scope = "share-quarantine";
-    const dir = await tempDir("acp-shared-test-");
-    const initMarker = join(dir, "init.jsonl");
-    const command = agentCommand({
-      FAKE_SHARED_INIT_MARKER: initMarker,
-      FAKE_CLOSE_HANGS: "1",
-    });
-
-    const first = await acquireAttached(scope, command);
-    const second = await acquireAttached(scope, command);
-    const sessionA = await openNewSession(first.lease);
-    const sessionB = await openNewSession(second.lease);
-    // A's turn settles normally before its release.
-    await prompt(first.lease, sessionA, "alpha");
-    expect(updateTexts(first.spy)).toContain(`echo:${sessionA}:alpha`);
-
-    // Close never answers: after the ~5s deadline the pool abandons A's
-    // session ids and drains the entry rather than terminating the process.
-    await first.lease.release();
-    expect(first.spy.transportClosed).toHaveLength(0);
-
-    // B keeps working on the still-alive process.
-    await prompt(second.lease, sessionB, "bravo");
-    expect(updateTexts(second.spy)).toContain(`echo:${sessionB}:bravo`);
-
-    // Late traffic for A's abandoned session: the notification drops
-    // silently and the permission request is answered cancelled — the
-    // fixture echoes that outcome into B's relay turn.
-    await prompt(second.lease, sessionB, `relay:${sessionA}`);
-    const relayUpdates = updateTexts(second.spy);
-    expect(relayUpdates).toContain("relay:");
-    expect(relayUpdates).toContain("cancelled");
-    expect(relayUpdates).not.toContain(`late:${sessionA}`);
-    expect(updateTexts(first.spy)).not.toContain("late:");
-
-    // The drained entry joins nobody: a new acquirer gets a fresh process.
-    const third = await acquireAttached(scope, command);
-    const inits = await readMarker(initMarker);
-    expect(inits).toHaveLength(2);
-    const pids = inits.map((line) => (JSON.parse(line) as { pid: number }).pid);
-    expect(new Set(pids).size).toBe(2);
-
-    // Releasing B retires the quarantined process; releasing the new member
-    // retires the second one.
-    await second.lease.release();
-    await third.lease.release();
-    expect(processAlive(pids[0]!)).toBe(false);
-    expect(processAlive(pids[1]!)).toBe(false);
   }, 30_000);
 
   it("caps members per process and rejoins a freed slot", async () => {
@@ -888,50 +779,6 @@ describe("acquireSharedAcpProcess", () => {
     expect(processAlive(pid)).toBe(false);
   }, 30_000);
 
-  it("terminates a no-close process when the releasing member's turn ignores cancel", async () => {
-    const scope = "share-no-close-unsettled";
-    const dir = await tempDir("acp-shared-test-");
-    const initMarker = join(dir, "init.jsonl");
-    const promptMarker = join(dir, "prompts.jsonl");
-    const command = agentCommand({
-      FAKE_SHARED_INIT_MARKER: initMarker,
-      FAKE_SHARED_PROMPT_MARKER: promptMarker,
-      FAKE_NO_CLOSE_CAPABILITY: "1",
-      FAKE_IGNORE_CANCEL: "1",
-      FAKE_SHARED_INIT_DELAY_MS: "300",
-    });
-
-    // Both members must join while initialize is pending: a no-close agent
-    // drains its entry once capabilities resolve, so a later acquire would
-    // spawn a second process instead of sharing this one.
-    const [first, second] = await Promise.all([
-      acquireAttached(scope, command),
-      acquireAttached(scope, command),
-    ]);
-    const sessionA = await openNewSession(first.lease);
-    await openNewSession(second.lease);
-
-    // The agent ignores session/cancel: the hang prompt never settles and
-    // the member still reports agent work at release time.
-    const hangPrompt = prompt(first.lease, sessionA, "hang");
-    hangPrompt.catch(() => undefined);
-    await waitForPrompts(promptMarker, [[sessionA, "hang"]]);
-    first.spy.work.value = true;
-
-    // Cancel is ignored and the deadline lapses with work outstanding, so
-    // the process is terminated and the sibling member sees the close.
-    await first.lease.release();
-    await vi.waitFor(() => expect(second.spy.transportClosed.length).toBe(1), {
-      timeout: 10_000,
-    });
-
-    const inits = await readMarker(initMarker);
-    expect(inits).toHaveLength(1);
-    const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
-    expect(processAlive(pid)).toBe(false);
-    await second.lease.release().catch(() => undefined);
-  }, 30_000);
-
   it("waits for initialize before deciding a release", async () => {
     const scope = "share-init-wait-release";
     const dir = await tempDir("acp-shared-test-");
@@ -1076,27 +923,43 @@ describe("acquireSharedAcpProcess", () => {
 
   it("refuses agent requests for a member whose release is in progress", async () => {
     const scope = "share-release-in-flight";
-    const command = agentCommand({ FAKE_CLOSE_HANGS: "1" });
+    const command = agentCommand({});
 
     const first = await acquireAttached(scope, command);
     const second = await acquireAttached(scope, command);
     const sessionA = await openNewSession(first.lease);
     const sessionB = await openNewSession(second.lease);
 
-    // session/close never answers, so A's release stays inside its close
-    // window: released is already set while A's session ids remain
-    // registered until the quarantine tail runs.
+    // Hold A's first close until the relay check; deadline/quarantine stays in hung cases.
+    const connection = first.lease.connection;
+    const originalCloseSession = connection.closeSession.bind(connection);
+    const entered = Promise.withResolvers<string>();
+    const releaseGate = Promise.withResolvers<void>();
+    const closeSpy = vi.spyOn(connection, "closeSession").mockImplementationOnce((params) => {
+      entered.resolve(params.sessionId);
+      return releaseGate.promise.then(() => originalCloseSession(params));
+    });
+
     const releasePromise = first.lease.release();
+    try {
+      const enteredSession = await Promise.race([
+        entered.promise,
+        releasePromise.then(() => undefined),
+      ]);
+      expect(enteredSession).toBe(sessionA);
 
-    // B relays a permission request addressed to A's still-registered
-    // session: the pool must answer it as closed instead of delivering it
-    // to the member whose dispose already ran.
-    await prompt(second.lease, sessionB, `relay:${sessionA}`);
-    expect(updateTexts(second.spy)).toContain("cancelled");
-    expect(first.spy.permissions).toHaveLength(0);
+      // B relays a permission request addressed to A's still-registered
+      // session: the pool must answer it as closed instead of delivering it
+      // to the member whose dispose already ran.
+      await prompt(second.lease, sessionB, `relay:${sessionA}`);
+      expect(updateTexts(second.spy)).toContain("cancelled");
+      expect(first.spy.permissions).toHaveLength(0);
+    } finally {
+      closeSpy.mockRestore();
+      releaseGate.resolve();
+      await releasePromise;
+    }
 
-    // The release finishes on the quarantine path once the deadline lapses.
-    await releasePromise;
     expect(first.spy.transportClosed).toHaveLength(0);
 
     // B keeps working on the surviving process.
@@ -1133,6 +996,8 @@ describe("acquireSharedAcpProcess", () => {
 });
 
 describe("createSharedAcpStructuredSession", () => {
+  afterEach(cleanupSharedTestState);
+
   it("runs two sessions on one process with isolated listeners", async () => {
     const scope = "share-session-it";
     scopes.add(scope);
@@ -1295,11 +1160,194 @@ describe("createSharedAcpStructuredSession", () => {
     await sessionA!.dispose();
     await sessionB!.dispose();
   }, 30_000);
+});
 
-  it("terminates the shared process when a released member's turn survives cancel", async () => {
+// The five ~5s real-deadline cases run concurrently. Each registers its own
+// scope shutdown and temp-dir removal through context.onTestFinished before
+// any work that can fail, so no shared afterEach registry is involved.
+describe.concurrent("shared process release deadlines", () => {
+  it("escalates to process termination when close never succeeds", async (context) => {
+    const scope = "share-escalate";
+    const dir = await mkdtemp(join(tmpdir(), "acp-shared-test-"));
+    ownTestCleanup(context, scope, dir);
+    const initMarker = join(dir, "init.jsonl");
+    const promptMarker = join(dir, "prompts.jsonl");
+    const command = agentCommand({
+      FAKE_SHARED_INIT_MARKER: initMarker,
+      FAKE_SHARED_PROMPT_MARKER: promptMarker,
+      FAKE_CLOSE_ALWAYS_FAILS: "1",
+    });
+
+    const first = await acquireAttachedEntry(scope, command);
+    const second = await acquireAttachedEntry(scope, command);
+    const sessionA = await openNewSession(first.lease);
+    await openNewSession(second.lease);
+    // The process is torn down below; 2.x then rejects the pending prompt.
+    void prompt(first.lease, sessionA, "hang").catch(() => undefined);
+    await waitForPrompts(promptMarker, [[sessionA, "hang"]]);
+    // The member still reports agent work (for example a cancel the agent
+    // ignored): a failed close must escalate to killing the process.
+    first.spy.work.value = true;
+
+    // Close retries for ~5s then escalates: the whole process is terminated
+    // and the surviving member is notified of the transport close.
+    await first.lease.release();
+    expect(second.spy.transportClosed.length).toBe(1);
+
+    const inits = await readMarker(initMarker);
+    expect(inits).toHaveLength(1);
+    const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
+    expect(processAlive(pid)).toBe(false);
+
+    // A new acquire on the same spec spawns a fresh process (the dead entry
+    // was evicted).
+    const fresh = await acquireAttachedEntry(scope, command);
+    await fresh.lease.release();
+    const initsAfter = await readMarker(initMarker);
+    expect(initsAfter).toHaveLength(2);
+  }, 30_000);
+
+  it("escalates when session/close never answers instead of hanging forever", async (context) => {
+    const scope = "share-close-hangs";
+    const dir = await mkdtemp(join(tmpdir(), "acp-shared-test-"));
+    ownTestCleanup(context, scope, dir);
+    const initMarker = join(dir, "init.jsonl");
+    const promptMarker = join(dir, "prompts.jsonl");
+    const command = agentCommand({
+      FAKE_SHARED_INIT_MARKER: initMarker,
+      FAKE_SHARED_PROMPT_MARKER: promptMarker,
+      FAKE_CLOSE_HANGS: "1",
+    });
+
+    const first = await acquireAttachedEntry(scope, command);
+    const second = await acquireAttachedEntry(scope, command);
+    const sessionA = await openNewSession(first.lease);
+    await openNewSession(second.lease);
+    const hangPrompt = prompt(first.lease, sessionA, "hang");
+    await waitForPrompts(promptMarker, [[sessionA, "hang"]]);
+    // The member still reports agent work, so the failed close escalates to
+    // process termination instead of quarantining the session ids.
+    first.spy.work.value = true;
+
+    // cancel resolves the prompt, but close never answers: each RPC is raced
+    // against the ~5s deadline, then the process is terminated.
+    const started = Date.now();
+    await first.lease.release();
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(4_000);
+    expect(elapsed).toBeLessThan(15_000);
+    await expect(hangPrompt).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(second.spy.transportClosed.length).toBe(1);
+
+    const inits = await readMarker(initMarker);
+    expect(inits).toHaveLength(1);
+    const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
+    expect(processAlive(pid)).toBe(false);
+    await second.lease.release();
+  }, 30_000);
+
+  it("quarantines a settled member when close hangs instead of killing the process", async (context) => {
+    const scope = "share-quarantine";
+    const dir = await mkdtemp(join(tmpdir(), "acp-shared-test-"));
+    ownTestCleanup(context, scope, dir);
+    const initMarker = join(dir, "init.jsonl");
+    // Only A (s-1) hangs so B's close stays prompt; A keeps the real deadline.
+    const command = agentCommand({
+      FAKE_SHARED_INIT_MARKER: initMarker,
+      FAKE_CLOSE_HANGS: "s-1",
+    });
+
+    const first = await acquireAttachedEntry(scope, command);
+    const second = await acquireAttachedEntry(scope, command);
+    const sessionA = await openNewSession(first.lease);
+    const sessionB = await openNewSession(second.lease);
+    // A's turn settles normally before its release.
+    await prompt(first.lease, sessionA, "alpha");
+    expect(updateTexts(first.spy)).toContain(`echo:${sessionA}:alpha`);
+
+    // Close never answers: after the ~5s deadline the pool abandons A's
+    // session ids and drains the entry rather than terminating the process.
+    await first.lease.release();
+    expect(first.spy.transportClosed).toHaveLength(0);
+
+    // B keeps working on the still-alive process.
+    await prompt(second.lease, sessionB, "bravo");
+    expect(updateTexts(second.spy)).toContain(`echo:${sessionB}:bravo`);
+
+    // Late traffic for A's abandoned session: the notification drops
+    // silently and the permission request is answered cancelled — the
+    // fixture echoes that outcome into B's relay turn.
+    await prompt(second.lease, sessionB, `relay:${sessionA}`);
+    const relayUpdates = updateTexts(second.spy);
+    expect(relayUpdates).toContain("relay:");
+    expect(relayUpdates).toContain("cancelled");
+    expect(relayUpdates).not.toContain(`late:${sessionA}`);
+    expect(updateTexts(first.spy)).not.toContain("late:");
+
+    // The drained entry joins nobody: a new acquirer gets a fresh process.
+    const third = await acquireAttachedEntry(scope, command);
+    const inits = await readMarker(initMarker);
+    expect(inits).toHaveLength(2);
+    const pids = inits.map((line) => (JSON.parse(line) as { pid: number }).pid);
+    expect(new Set(pids).size).toBe(2);
+
+    // Releasing B retires the quarantined process; releasing the new member
+    // retires the second one.
+    await second.lease.release();
+    await third.lease.release();
+    expect(processAlive(pids[0]!)).toBe(false);
+    expect(processAlive(pids[1]!)).toBe(false);
+  }, 30_000);
+
+  it("terminates a no-close process when the releasing member's turn ignores cancel", async (context) => {
+    const scope = "share-no-close-unsettled";
+    const dir = await mkdtemp(join(tmpdir(), "acp-shared-test-"));
+    ownTestCleanup(context, scope, dir);
+    const initMarker = join(dir, "init.jsonl");
+    const promptMarker = join(dir, "prompts.jsonl");
+    const command = agentCommand({
+      FAKE_SHARED_INIT_MARKER: initMarker,
+      FAKE_SHARED_PROMPT_MARKER: promptMarker,
+      FAKE_NO_CLOSE_CAPABILITY: "1",
+      FAKE_IGNORE_CANCEL: "1",
+      FAKE_SHARED_INIT_DELAY_MS: "300",
+    });
+
+    // Both members must join while initialize is pending: a no-close agent
+    // drains its entry once capabilities resolve, so a later acquire would
+    // spawn a second process instead of sharing this one.
+    const [first, second] = await Promise.all([
+      acquireAttachedEntry(scope, command),
+      acquireAttachedEntry(scope, command),
+    ]);
+    const sessionA = await openNewSession(first.lease);
+    await openNewSession(second.lease);
+
+    // The agent ignores session/cancel: the hang prompt never settles and
+    // the member still reports agent work at release time.
+    const hangPrompt = prompt(first.lease, sessionA, "hang");
+    hangPrompt.catch(() => undefined);
+    await waitForPrompts(promptMarker, [[sessionA, "hang"]]);
+    first.spy.work.value = true;
+
+    // Cancel is ignored and the deadline lapses with work outstanding, so
+    // the process is terminated and the sibling member sees the close.
+    await first.lease.release();
+    await vi.waitFor(() => expect(second.spy.transportClosed.length).toBe(1), {
+      timeout: 10_000,
+    });
+
+    const inits = await readMarker(initMarker);
+    expect(inits).toHaveLength(1);
+    const pid = (JSON.parse(inits[0]!) as { pid: number }).pid;
+    expect(processAlive(pid)).toBe(false);
+    await second.lease.release().catch(() => undefined);
+  }, 30_000);
+
+  it("terminates the shared process when a released member's turn survives cancel", async (context) => {
     const scope = "share-terminate-unsettled";
-    scopes.add(scope);
-    const dir = await tempDir("acp-shared-test-");
+    const dir = await mkdtemp(join(tmpdir(), "acp-shared-test-"));
+    ownTestCleanup(context, scope, dir);
     const initMarker = join(dir, "init.jsonl");
     const promptMarker = join(dir, "prompts.jsonl");
     const command = agentCommand({

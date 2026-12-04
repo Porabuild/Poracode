@@ -56,11 +56,18 @@ describe("writeError host-resource-admission mapping", () => {
         retryAfterMs: 1_500,
       }),
     );
-    expect(result.status).toBe(429);
-    expect(result.headers.get("retry-after")).toBe("2");
-    expect(result.body.error).toEqual({
-      code: HOST_RESOURCE_BUSY_CODE,
-      message: "Host terminal-shell capacity is full.",
+    expect(result).toEqual({
+      status: 429,
+      headers: new Map([
+        ["retry-after", "2"],
+        ["content-type", "application/json; charset=utf-8"],
+      ]),
+      body: {
+        error: {
+          code: HOST_RESOURCE_BUSY_CODE,
+          message: "Host terminal-shell capacity is full.",
+        },
+      },
     });
   });
 
@@ -71,15 +78,25 @@ describe("writeError host-resource-admission mapping", () => {
         { code: HOST_RESOURCE_POLICY_UNAVAILABLE_CODE },
       ),
     );
-    expect(result.status).toBe(429);
-    expect(result.headers.has("retry-after")).toBe(false);
-    expect(result.body.error.code).toBe(HOST_RESOURCE_POLICY_UNAVAILABLE_CODE);
+    expect(result).toEqual({
+      status: 429,
+      headers: new Map([["content-type", "application/json; charset=utf-8"]]),
+      body: {
+        error: {
+          code: HOST_RESOURCE_POLICY_UNAVAILABLE_CODE,
+          message: "Host resource admission policy is unavailable; new counted starts are refused.",
+        },
+      },
+    });
   });
 
   it("never maps an unrelated error carrying a code property", () => {
     const result = write(Object.assign(new Error("handoff unconfirmed"), { code: "other_code" }));
-    expect(result.status).toBe(500);
-    expect(result.body.error.code).toBe("internal_error");
+    expect(result).toEqual({
+      status: 500,
+      headers: new Map([["content-type", "application/json; charset=utf-8"]]),
+      body: { error: { code: "internal_error", message: "Internal server error." } },
+    });
   });
 
   it("maps Git admission pressure to a typed retryable 503", () => {
@@ -89,11 +106,18 @@ describe("writeError host-resource-admission mapping", () => {
         retryAfterMs: 1_500,
       }),
     );
-    expect(result.status).toBe(503);
-    expect(result.headers.get("retry-after")).toBe("2");
-    expect(result.body.error).toEqual({
-      code: GIT_ADMISSION_QUEUE_FULL_CODE,
-      message: "Git work is temporarily unavailable. Retry the operation.",
+    expect(result).toEqual({
+      status: 503,
+      headers: new Map([
+        ["retry-after", "2"],
+        ["content-type", "application/json; charset=utf-8"],
+      ]),
+      body: {
+        error: {
+          code: GIT_ADMISSION_QUEUE_FULL_CODE,
+          message: "Git work is temporarily unavailable. Retry the operation.",
+        },
+      },
     });
   });
 
@@ -104,24 +128,71 @@ describe("writeError host-resource-admission mapping", () => {
         retryAfterMs: 240_000,
       }),
     );
-    expect(result.status).toBe(429);
-    expect(result.headers.get("retry-after")).toBe("240");
-    expect(result.body.error.code).toBe(GIT_REPOSITORY_BUSY_CODE);
+    expect(result).toEqual({
+      status: 429,
+      headers: new Map([
+        ["retry-after", "240"],
+        ["content-type", "application/json; charset=utf-8"],
+      ]),
+      body: {
+        error: {
+          code: GIT_REPOSITORY_BUSY_CODE,
+          message: "Git work is temporarily unavailable. Retry the operation.",
+        },
+      },
+    });
   });
 
-  it("leaves the existing RemoteHttpError behavior intact", () => {
-    const uncertain = write(
+  it("answers a hint-free RemoteHttpError with no Retry-After header", () => {
+    const result = write(
       new RemoteHttpError(
         "command_outcome_uncertain",
         "Remote command outcome is uncertain and was not repeated.",
         409,
       ),
     );
-    expect(uncertain.status).toBe(409);
-    expect(uncertain.headers.has("retry-after")).toBe(false);
+    expect(result).toEqual({
+      status: 409,
+      headers: new Map([["content-type", "application/json; charset=utf-8"]]),
+      body: {
+        error: {
+          code: "command_outcome_uncertain",
+          message: "Remote command outcome is uncertain and was not repeated.",
+        },
+      },
+    });
+  });
 
-    const overloaded = write(new RemoteHttpError("principal_busy", "Too much work.", 429, 2_500));
-    expect(overloaded.status).toBe(429);
-    expect(overloaded.headers.get("retry-after")).toBe("3");
+  it("answers a RemoteHttpError retry hint as Retry-After seconds", () => {
+    const result = write(new RemoteHttpError("principal_busy", "Too much work.", 429, 2_500));
+    expect(result).toEqual({
+      status: 429,
+      headers: new Map([
+        ["retry-after", "3"],
+        ["content-type", "application/json; charset=utf-8"],
+      ]),
+      body: { error: { code: "principal_busy", message: "Too much work." } },
+    });
+  });
+
+  it("ignores a RemoteHttpError retry hint on a non-retryable status", () => {
+    const result = write(
+      new RemoteHttpError(
+        "command_outcome_uncertain",
+        "Remote command outcome is uncertain and was not repeated.",
+        409,
+        2_500,
+      ),
+    );
+    expect(result).toEqual({
+      status: 409,
+      headers: new Map([["content-type", "application/json; charset=utf-8"]]),
+      body: {
+        error: {
+          code: "command_outcome_uncertain",
+          message: "Remote command outcome is uncertain and was not repeated.",
+        },
+      },
+    });
   });
 });

@@ -241,6 +241,53 @@ it("joins resources after a plugin metadata failure without exposing its private
   expect(JSON.stringify(result)).not.toContain("private endpoint");
 });
 
+it("binds a plugin wait to the account the plugin confirmed", async () => {
+  const { service, plugins } = fixture();
+  const accountId = randomUUID();
+  plugins.manage.mockResolvedValue({
+    accounts: [],
+    accountId,
+    authorization: { status: "authorized" },
+  });
+  const input = {
+    version: 1,
+    action: "start",
+    operationId: randomUUID(),
+    target: {
+      scope: "plugin-service",
+      pluginName: "notes",
+      serverName: "tools",
+      label: "Work",
+    },
+  } as const;
+  expect(await service.control(input)).toMatchObject({
+    target: { scope: "plugin-service", accountId },
+    authorization: { status: "authorized" },
+  });
+  const target = { scope: "plugin-service", pluginName: "notes", serverName: "tools" } as const;
+  await expect(
+    service.control({
+      version: 1,
+      action: "wait",
+      operationId: input.operationId,
+      target,
+    }),
+  ).rejects.toThrow("target did not match");
+  expect(
+    await service.control({
+      version: 1,
+      action: "wait",
+      operationId: input.operationId,
+      target: { ...target, accountId },
+    }),
+  ).toMatchObject({
+    action: "wait",
+    target: { scope: "plugin-service", accountId },
+    authorization: { status: "authorized" },
+  });
+  expect(plugins.manage).toHaveBeenCalledOnce();
+});
+
 it("retains failed retirement for an explicit retry before shutdown can finish", async () => {
   const { service, oauth } = fixture();
   oauth.retireAuthentication.mockRejectedValue(new Error("Retirement unconfirmed"));
@@ -276,6 +323,44 @@ it("does not disclose SDK endpoint or token-grant error text", async () => {
     message: "https://issuer.invalid/mcp?api_key=fixture-private-value rejected",
   });
   expect(JSON.stringify(await service.control(start()))).not.toContain("fixture-private-value");
+});
+
+it("does not disclose a failed browser sign-in's endpoint or token text to wait", async () => {
+  const { service, oauth } = fixture();
+  const flowId = randomUUID();
+  const finished = Promise.withResolvers<{ status: "error"; message: string }>();
+  oauth.beginForCredential.mockResolvedValue({
+    status: "redirect",
+    flowId,
+    authorizationUrl: "https://issuer.invalid/authorize?state=fixture",
+  });
+  oauth.wait.mockReturnValue(finished.promise);
+  const input = start();
+  expect(await service.control(input)).toMatchObject({
+    authorization: { status: "redirect", flowId },
+  });
+  const waiting = service.control({
+    version: 1,
+    action: "wait",
+    operationId: input.operationId,
+    target: { scope: "saved-user", serverId: "tools" },
+  });
+  finished.resolve({
+    status: "error",
+    message: "https://issuer.invalid/mcp?api_key=fixture-private-value rejected",
+  });
+  const result = await waiting;
+  expect(result).toMatchObject({
+    action: "wait",
+    authorization: {
+      status: "error",
+      message:
+        "Integration sign-in did not complete. Check the configured service, network access and browser approval, then retry.",
+    },
+  });
+  expect(JSON.stringify(result)).not.toContain("fixture-private-value");
+  expect(oauth.wait).toHaveBeenCalledWith({ flowId });
+  expect(oauth.retireAuthentication).toHaveBeenCalledOnce();
 });
 
 it("refuses a mismatched wait without canceling the actual account", async () => {

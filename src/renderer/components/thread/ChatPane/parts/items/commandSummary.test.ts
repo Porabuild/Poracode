@@ -1,35 +1,8 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { commandActionsDisplay, commandPayloadDisplay } from "./commandActionsDisplay";
-import { commandIntentDisplay, humanIntentTitle, summarizeShellCommand } from "./commandSummary";
-
-describe("summarizeShellCommand", () => {
-  it("pulls PowerShell -Command single-quoted script", () => {
-    const full = String.raw`cd C:\Users\work\proj && "C:\\Program Files\\pwsh\\pwsh.exe" -Command 'Get-Content src/renderer/state/slices/runtimeEventSlice.ts'`;
-    expect(summarizeShellCommand(full)).toBe(
-      "Get-Content src/renderer/state/slices/runtimeEventSlice.ts",
-    );
-  });
-
-  it("pulls POSIX shell -lc double-quoted script", () => {
-    const full = `/bin/zsh -lc "sed -n '1,260p' src/supervisor/runtime.ts"`;
-    expect(summarizeShellCommand(full)).toBe("sed -n '1,260p' src/supervisor/runtime.ts");
-  });
-
-  it("unescapes doubled single-quotes inside PS -Command", () => {
-    const full = `cd /tmp && pwsh -Command 'Write-Output ''hi'''`;
-    expect(summarizeShellCommand(full)).toBe(`Write-Output 'hi'`);
-  });
-
-  it("falls back to last && segment when no -Command match", () => {
-    expect(summarizeShellCommand("cd /a && cd /b && pnpm exec oxfmt src/foo.ts")).toBe(
-      "pnpm exec oxfmt src/foo.ts",
-    );
-  });
-
-  it("returns trimmed full string when already short", () => {
-    expect(summarizeShellCommand("  ls -la  ")).toBe("ls -la");
-  });
-});
+import { commandIntentDisplay, humanIntentTitle } from "./commandSummary";
 
 describe("humanIntentTitle", () => {
   it("describes Get-Content as a file view", () => {
@@ -38,48 +11,6 @@ describe("humanIntentTitle", () => {
     expect(commandIntentDisplay(full).parts).toEqual({
       prefix: "View: ",
       path: "src/shared/contracts/agentInstance.ts",
-      filePath: true,
-    });
-  });
-
-  it("describes PowerShell Get-Content -Path ranges", () => {
-    const full = String.raw`cd C:\Users\sdsle\work\poracode && "C:\\Program Files\\WindowsApps\\Microsoft.PowerShell_7.6.1.0_x64__8wekyb3d8bbwe\\pwsh.exe" -Command 'Get-Content -Path src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx | Select-Object -Skip 550 -First 110'`;
-    const display = commandIntentDisplay(full);
-
-    expect(display.title).toBe(
-      "View 551:660: src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx",
-    );
-    expect(display.kind).toBe("view");
-    expect(display.parts).toEqual({
-      prefix: "View 551:660: ",
-      path: "src/renderer/components/thread/ChatPane/parts/items/ToolCallGroup.tsx",
-      filePath: true,
-    });
-  });
-
-  it("describes PowerShell Get-Content array slices as viewed lines", () => {
-    const full =
-      "pwsh -Command '$lines = Get-Content src/renderer/commands/registry.ts; $lines[430..490] -join \"`n\"'";
-    const display = commandIntentDisplay(full);
-
-    expect(display.title).toBe("View 431:491: src/renderer/commands/registry.ts");
-    expect(display.kind).toBe("view");
-    expect(display.parts).toEqual({
-      prefix: "View 431:491: ",
-      path: "src/renderer/commands/registry.ts",
-      filePath: true,
-    });
-  });
-
-  it("describes PowerShell Get-Content variable paths with range loops as viewed lines", () => {
-    const full = String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command '$p='"'src/supervisor/agents/base/index.ts'; "'$lines=Get-Content -LiteralPath $p; foreach($range in @(@(250,315),@(380,430),@(610,650))){ for($i=$range[0];$i -le $range[1];$i++){ if($i -le $lines.Length){ '"'{0}: {1}' -f "'$i,$lines[$i-1] }} }'`;
-    const display = commandIntentDisplay(full);
-
-    expect(display.title).toBe("View 250:315,380:430,610:650: src/supervisor/agents/base/index.ts");
-    expect(display.kind).toBe("view");
-    expect(display.parts).toEqual({
-      prefix: "View 250:315,380:430,610:650: ",
-      path: "src/supervisor/agents/base/index.ts",
       filePath: true,
     });
   });
@@ -140,21 +71,6 @@ describe("humanIntentTitle", () => {
     expect(commandIntentDisplay(full).parts).toBeUndefined();
   });
 
-  it("describes ripgrep all-line windows as viewed lines", () => {
-    const full = String.raw`"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'rg -n "''^" src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts | Select-Object -Skip 1 -First 180'`;
-    const display = commandIntentDisplay(full);
-
-    expect(display.title).toBe(
-      "View 2:181: src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts",
-    );
-    expect(display.kind).toBe("view");
-    expect(display.parts).toEqual({
-      prefix: "View 2:181: ",
-      path: "src/renderer/components/thread/ChatPane/parts/items/commandSummary.ts",
-      filePath: true,
-    });
-  });
-
   it("describes plain grep commands as searches", () => {
     const full = `grep -n "toastId" src/renderer/notifications.ts`;
     expect(humanIntentTitle(full)).toBe('Search: "toastId" in src/renderer/notifications.ts');
@@ -213,9 +129,14 @@ describe("humanIntentTitle", () => {
     expect(humanIntentTitle("cat src/foo.ts | head")).toBe("View 1:10: src/foo.ts");
   });
 
-  it("describes head with the file operand before the count flag", () => {
-    expect(humanIntentTitle("head src/foo.ts -n 40")).toBe("View 1:40: src/foo.ts");
-    expect(humanIntentTitle("head src/foo.ts -40")).toBe("View 1:40: src/foo.ts");
+  describe("describes head with the file operand before the count flag", () => {
+    it("path-like string (21 chars)", () => {
+      expect(humanIntentTitle("head src/foo.ts -n 40")).toBe("View 1:40: src/foo.ts");
+    });
+
+    it("path-like string (19 chars)", () => {
+      expect(humanIntentTitle("head src/foo.ts -40")).toBe("View 1:40: src/foo.ts");
+    });
   });
 
   it("skips shell redirections when locating the head file operand", () => {
@@ -247,20 +168,6 @@ describe("humanIntentTitle", () => {
     expect(commandIntentDisplay("head -c-200 src/foo.ts").kind).toBe("command");
   });
 
-  it("describes numbered file output piped through sed as viewed lines", () => {
-    const full = `nl -ba src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts | sed -n '1,260p'`;
-    const display = commandIntentDisplay(full);
-
-    expect(display.title).toBe(
-      "View 1:260: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts",
-    );
-    expect(display.kind).toBe("view");
-    expect(display.parts).toEqual({
-      prefix: "View 1:260: ",
-      path: "src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts",
-    });
-  });
-
   it("describes find commands as searches", () => {
     const full = `find node_modules/.pnpm -maxdepth 4 -type f -name 'vitest.mjs' | sed -n '1,80p'`;
     expect(humanIntentTitle(full)).toBe('Search: "vitest.mjs"');
@@ -289,11 +196,22 @@ describe("humanIntentTitle", () => {
 });
 
 describe("commandActionsDisplay", () => {
-  it("returns null without actions or with unknown kinds", () => {
-    expect(commandActionsDisplay(undefined)).toBeNull();
-    expect(commandActionsDisplay([])).toBeNull();
-    expect(commandActionsDisplay([{ kind: "write", path: "/a" }])).toBeNull();
-    expect(commandActionsDisplay([{ kind: "read", path: "/a" }, { kind: "other" }])).toBeNull();
+  describe("returns null without actions or with unknown kinds", () => {
+    it("undefined", () => {
+      expect(commandActionsDisplay(undefined)).toBeNull();
+    });
+
+    it("empty array", () => {
+      expect(commandActionsDisplay([])).toBeNull();
+    });
+
+    it("array with 1 element", () => {
+      expect(commandActionsDisplay([{ kind: "write", path: "/a" }])).toBeNull();
+    });
+
+    it("array with 2 elements", () => {
+      expect(commandActionsDisplay([{ kind: "read", path: "/a" }, { kind: "other" }])).toBeNull();
+    });
   });
 
   it("describes a single read action as a view with file parts", () => {
@@ -314,28 +232,41 @@ describe("commandActionsDisplay", () => {
     expect(display?.parts?.filePath).toBe(false);
   });
 
-  it("describes a single list action", () => {
-    expect(commandActionsDisplay([{ kind: "list", path: "/repo/src" }])).toEqual({
-      title: "List: /repo/src",
-      kind: "list",
+  describe("describes a single list action", () => {
+    it("list with explicit path", () => {
+      expect(commandActionsDisplay([{ kind: "list", path: "/repo/src" }])).toEqual({
+        title: "List: /repo/src",
+        kind: "list",
+      });
     });
-    expect(commandActionsDisplay([{ kind: "list" }])).toEqual({
-      title: "List: .",
-      kind: "list",
+
+    it("list with default path", () => {
+      expect(commandActionsDisplay([{ kind: "list" }])).toEqual({
+        title: "List: .",
+        kind: "list",
+      });
     });
   });
 
-  it("describes search actions with basename scope for absolute paths", () => {
-    expect(
-      commandActionsDisplay([{ kind: "search", query: "foo", path: "E:\\repo\\src" }]),
-    ).toEqual({ title: 'Search: "foo" in src', kind: "search" });
-    expect(commandActionsDisplay([{ kind: "search", query: "foo" }])).toEqual({
-      title: 'Search: "foo"',
-      kind: "search",
+  describe("describes search actions with basename scope for absolute paths", () => {
+    it("absolute path uses basename scope", () => {
+      expect(
+        commandActionsDisplay([{ kind: "search", query: "foo", path: "E:\\repo\\src" }]),
+      ).toEqual({ title: 'Search: "foo" in src', kind: "search" });
     });
-    expect(commandActionsDisplay([{ kind: "search", path: "src" }])).toEqual({
-      title: "Search: src",
-      kind: "search",
+
+    it("query without a path", () => {
+      expect(commandActionsDisplay([{ kind: "search", query: "foo" }])).toEqual({
+        title: 'Search: "foo"',
+        kind: "search",
+      });
+    });
+
+    it("path without a query", () => {
+      expect(commandActionsDisplay([{ kind: "search", path: "src" }])).toEqual({
+        title: "Search: src",
+        kind: "search",
+      });
     });
   });
 

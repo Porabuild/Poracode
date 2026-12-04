@@ -4,7 +4,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -13,6 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { SSH_FIXTURE_SERVER_SOURCE } from "./sshBootstrapFixtureServer";
+import {
+  createSshFixtureLifecycle,
+  FIXTURE_REGISTRATION_DIR,
+  waitForFixtureExit as waitForExit,
+} from "./sshFixtureLifecycle.testFixtures";
 import { LAUNCH_REMOTE_SERVER_SCRIPT } from "@/shared/sshRemoteScripts";
 import { REMOTE_OWNER_SHELL_LIBRARY } from "@/shared/sshRemoteShell";
 import {
@@ -43,46 +47,23 @@ const OLD_HASH = "b".repeat(64);
 const NEW_HASH = "a".repeat(64);
 const GENERATION = "6a2c0d5b-77aa-4a19-9f2e-1b3c4d5e6f70";
 
-const tempDirs: string[] = [];
-const fixtureChildren: ChildProcess[] = [];
+const lifecycle = createSshFixtureLifecycle();
 // Below 49152 so the script's own port scan cannot collide with these.
 let nextPort = 47_200;
 
 afterAll(async () => {
-  for (const child of fixtureChildren.splice(0)) {
-    if (child.exitCode === null) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    }
-  }
-  for (const directory of tempDirs.splice(0)) {
-    // Owners started by the launch script are detached; the guard ends them
-    // and the identity PID is a second, immediate kill for the common case.
-    rmSync(join(directory, "fixture-alive"), { force: true });
-    let identityPid = 0;
-    try {
-      identityPid = Number(readIdentity(directory).pid);
-    } catch {
-      identityPid = 0;
-    }
-    if (Number.isSafeInteger(identityPid) && identityPid > 0) {
-      try {
-        process.kill(identityPid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
-    }
-    rmSync(directory, { recursive: true, force: true });
-  }
+  await lifecycle.cleanupFixtures();
 });
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function createRemoteHome(): string {
   const home = mkdtempSync(join(tmpdir(), "poracode-ssh-live-home-"));
-  tempDirs.push(home);
+  lifecycle.registerHome(home);
   mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  mkdirSync(join(home, FIXTURE_REGISTRATION_DIR), { recursive: true });
   symlinkSync(process.execPath, join(home, ".local", "bin", "node"));
   writeFileSync(join(home, "fixture-alive"), "alive\n");
   return home;
@@ -111,6 +92,7 @@ function fixtureEnv(home: string, extra: Record<string, string> = {}): NodeJS.Pr
     PORACODE_FIXTURE_LEASE_PATH: join(home, "fixture-lease"),
     PORACODE_FIXTURE_GENERATION: GENERATION,
     PORACODE_FIXTURE_LIFETIME_GUARD: join(home, "fixture-alive"),
+    PORACODE_FIXTURE_REGISTRATION_DIR: join(home, FIXTURE_REGISTRATION_DIR),
     ...extra,
   };
 }
@@ -136,7 +118,7 @@ async function waitForPort(port: number, timeoutMs = 10_000): Promise<void> {
     });
     if (connected) return;
     if (Date.now() > deadline) throw new Error(`Fixture port ${port} never opened.`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await delay(100);
   }
 }
 
@@ -150,21 +132,18 @@ function spawnFixtureOwner(
     env: fixtureEnv(home, {
       PORACODE_REMOTE_ACCESS_PORT: String(port),
       PORACODE_BASE_DIR: join(stateDir(home), "data"),
-      PORACODE_FIXTURE_PROTOCOL: "12",
       ...extra,
     }),
     stdio: ["ignore", "ignore", "pipe"],
   });
-  fixtureChildren.push(child);
-  return child;
+  return lifecycle.trackFixtureChild(child);
 }
 
 function spawnUnrelatedChild(): ChildProcess {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
     stdio: ["ignore", "ignore", "ignore"],
   });
-  fixtureChildren.push(child);
-  return child;
+  return lifecycle.trackFixtureChild(child);
 }
 
 function writeIdentity(home: string, fields: Partial<Record<string, string>>): void {
@@ -204,17 +183,6 @@ async function processToken(pid: number): Promise<string> {
     child.once("error", () => resolve(""));
     child.once("exit", () => resolve(stdout.trim()));
     child.stdin.end(`${REMOTE_OWNER_SHELL_LIBRARY}\nporacode_process_token "$1"\n`);
-  });
-}
-
-async function waitForExit(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
-  if (child.exitCode !== null) return;
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, timeoutMs);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
   });
 }
 

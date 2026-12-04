@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 import { GitCheckpointService } from "./checkpointService";
 import { execGit } from "./exec";
@@ -25,10 +25,11 @@ function hasGit(): boolean {
 }
 
 const tempDirs: string[] = [];
+let templateDir: string;
 
-beforeEach(() => {
-  // Git's environment identity overrides repository config. Each fixture must
-  // exercise its own configured or missing identity, not the test runner's.
+// Git's environment identity overrides repository config. Each fixture must
+// exercise its own configured or missing identity, not the test runner's.
+function stubDevIdentity(): void {
   for (const key of [
     "GIT_AUTHOR_NAME",
     "GIT_AUTHOR_EMAIL",
@@ -38,6 +39,10 @@ beforeEach(() => {
   ]) {
     vi.stubEnv(key, undefined);
   }
+}
+
+beforeEach(() => {
+  stubDevIdentity();
 });
 
 afterEach(async () => {
@@ -51,16 +56,13 @@ afterEach(async () => {
   }
 });
 
-function makeRepo(): { dir: string; location: ProjectLocation } {
+function makeRepo(
+  sourceDir: string = templateDir,
+  dirs: string[] = tempDirs,
+): { dir: string; location: ProjectLocation } {
   const dir = mkdtempSync(join(tmpdir(), "poracode-checkpoints-"));
-  tempDirs.push(dir);
-  git(dir, "init");
-  git(dir, "config", "user.email", "test@example.com");
-  git(dir, "config", "user.name", "Poracode Test");
-  git(dir, "config", "core.autocrlf", "false");
-  writeFileSync(join(dir, "README.md"), "before\n");
-  git(dir, "add", "README.md");
-  git(dir, "commit", "-m", "init");
+  dirs.push(dir);
+  cpSync(sourceDir, dir, { recursive: true });
   const location: ProjectLocation =
     process.platform === "win32" ? { kind: "windows", path: dir } : { kind: "posix", path: dir };
   return { dir, location };
@@ -92,6 +94,30 @@ function hideGitIdentityConfig(dir: string): () => void {
 }
 
 describe.skipIf(!hasGit())("GitCheckpointService", () => {
+  beforeAll(() => {
+    stubDevIdentity();
+    try {
+      templateDir = mkdtempSync(join(tmpdir(), "poracode-checkpoints-template-"));
+      git(templateDir, "init");
+      git(templateDir, "config", "user.email", "test@example.com");
+      git(templateDir, "config", "user.name", "Poracode Test");
+      git(templateDir, "config", "core.autocrlf", "false");
+      writeFileSync(join(templateDir, "README.md"), "before\n");
+      git(templateDir, "add", "README.md");
+      git(templateDir, "-c", "maintenance.auto=false", "commit", "-m", "init");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  afterAll(async () => {
+    try {
+      await rm(templateDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      // Windows can briefly lock temp git repos while subprocesses exit.
+    }
+  });
+
   it("captures turn snapshots and restores tracked plus untracked files", async () => {
     const { dir, location } = makeRepo();
     const service = new GitCheckpointService();
@@ -231,11 +257,60 @@ describe.skipIf(!hasGit())("GitCheckpointService", () => {
       return created;
     }
 
+    type SeedRecord = Awaited<ReturnType<GitCheckpointService["create"]>>;
+
+    const seedDirs: string[] = [];
+    let seedRepo: { dir: string; location: ProjectLocation };
+    let thread1Records: SeedRecord[] = [];
+    let thread2Records: SeedRecord[] = [];
+
+    beforeAll(async () => {
+      stubDevIdentity();
+      try {
+        seedRepo = makeRepo(templateDir, seedDirs);
+        const service = new GitCheckpointService();
+        thread1Records = await createCheckpoints(service, seedRepo.location, "thread-1", 5);
+        thread2Records = await createCheckpoints(service, seedRepo.location, "thread-2", 2);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    afterAll(async () => {
+      const results = await Promise.allSettled(
+        seedDirs
+          .splice(0)
+          .map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })),
+      );
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (failures.length > 0) {
+        throw new AggregateError(
+          failures.map((failure) => failure.reason as unknown),
+          `failed to remove ${failures.length} seed ${failures.length === 1 ? "directory" : "directories"}`,
+        );
+      }
+    });
+
+    /** Deletes every seeded checkpoint ref except `kept`, leaving real git state per case. */
+    function keepOnlyCheckpoints(dir: string, kept: readonly SeedRecord[]): void {
+      const keepRefs = new Set(kept.map((record) => record.ref));
+      const drop = [...thread1Records, ...thread2Records].filter(
+        (record) => !keepRefs.has(record.ref),
+      );
+      if (drop.length === 0) return;
+      execFileSync("git", ["update-ref", "--stdin"], {
+        cwd: dir,
+        input: `${drop.map((record) => `delete ${record.ref}`).join("\n")}\n`,
+      });
+    }
+
     it("reads every checkpoint of a thread with a single git process", async () => {
-      const { dir, location } = makeRepo();
+      const { dir, location } = makeRepo(seedRepo.dir);
+      keepOnlyCheckpoints(dir, [...thread1Records, ...thread2Records]);
       const service = new GitCheckpointService();
-      const mine = await createCheckpoints(service, location, "thread-1", 5);
-      await createCheckpoints(service, location, "thread-2", 2);
+      const mine = thread1Records;
 
       vi.mocked(execGit).mockClear();
       const listed = await service.list({ threadId: "thread-1", projectLocation: location });
@@ -254,9 +329,10 @@ describe.skipIf(!hasGit())("GitCheckpointService", () => {
     });
 
     it("falls back to reading ref by ref when the batched output is not whole records", async () => {
-      const { location } = makeRepo();
+      const { dir, location } = makeRepo(seedRepo.dir);
+      const mine = thread1Records.slice(0, 3);
+      keepOnlyCheckpoints(dir, mine);
       const service = new GitCheckpointService();
-      const mine = await createCheckpoints(service, location, "thread-1", 3);
 
       vi.mocked(execGit).mockClear();
       vi.mocked(execGit).mockResolvedValueOnce("not a record list");
@@ -270,9 +346,10 @@ describe.skipIf(!hasGit())("GitCheckpointService", () => {
     });
 
     it("falls back to reading ref by ref when the batched read itself fails", async () => {
-      const { location } = makeRepo();
+      const { dir, location } = makeRepo(seedRepo.dir);
+      const mine = thread1Records.slice(0, 2);
+      keepOnlyCheckpoints(dir, mine);
       const service = new GitCheckpointService();
-      const mine = await createCheckpoints(service, location, "thread-1", 2);
 
       vi.mocked(execGit).mockClear();
       vi.mocked(execGit).mockRejectedValueOnce(new Error("stdout maxBuffer length exceeded"));
@@ -284,9 +361,9 @@ describe.skipIf(!hasGit())("GitCheckpointService", () => {
     });
 
     it("rethrows an admission refusal instead of spawning more git processes", async () => {
-      const { location } = makeRepo();
+      const { dir, location } = makeRepo(seedRepo.dir);
+      keepOnlyCheckpoints(dir, thread1Records.slice(0, 2));
       const service = new GitCheckpointService();
-      await createCheckpoints(service, location, "thread-1", 2);
 
       vi.mocked(execGit).mockClear();
       vi.mocked(execGit).mockRejectedValueOnce(
@@ -304,9 +381,10 @@ describe.skipIf(!hasGit())("GitCheckpointService", () => {
     });
 
     it("lists a ref that points at an annotated tag of a checkpoint through the per-ref read", async () => {
-      const { dir, location } = makeRepo();
+      const { dir, location } = makeRepo(seedRepo.dir);
+      const [checkpoint] = thread1Records;
+      keepOnlyCheckpoints(dir, [checkpoint!]);
       const service = new GitCheckpointService();
-      const [checkpoint] = await createCheckpoints(service, location, "thread-1", 1);
       git(dir, "tag", "-a", "-m", "wrap", "wrapper", checkpoint!.commit);
       git(dir, "update-ref", checkpoint!.ref, git(dir, "rev-parse", "wrapper").trim());
 
@@ -345,9 +423,9 @@ describe.skipIf(!hasGit())("GitCheckpointService", () => {
     });
 
     it("returns nothing for a thread without checkpoints", async () => {
-      const { location } = makeRepo();
+      const { dir, location } = makeRepo(seedRepo.dir);
+      keepOnlyCheckpoints(dir, thread1Records.slice(0, 1));
       const service = new GitCheckpointService();
-      await createCheckpoints(service, location, "thread-1", 1);
 
       await expect(
         service.list({ threadId: "thread-without", projectLocation: location }),

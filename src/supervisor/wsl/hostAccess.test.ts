@@ -66,9 +66,14 @@ describe("parseNetworkingMode", () => {
     expect(parseNetworkingMode("\r\n  mirrored  \r\ndefault via 10.0.0.1\r\n")).toBe("mirrored");
   });
 
-  it("returns empty string for empty output", () => {
-    expect(parseNetworkingMode("")).toBe("");
-    expect(parseNetworkingMode("\n\n")).toBe("");
+  describe("returns empty string for empty output", () => {
+    it("empty string", () => {
+      expect(parseNetworkingMode("")).toBe("");
+    });
+
+    it("whitespace-only string", () => {
+      expect(parseNetworkingMode("\n\n")).toBe("");
+    });
   });
 });
 

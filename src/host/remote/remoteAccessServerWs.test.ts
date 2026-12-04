@@ -24,7 +24,9 @@ class TestSocket {
   private closeListeners: Array<() => void> = [];
 
   readonly compression: boolean[] = [];
+  sendFailure: Error | null = null;
   send(data: string, options: { compress: boolean }, callback?: (error?: Error) => void): void {
+    if (this.sendFailure) throw this.sendFailure;
     this.sent.push(data);
     this.compression.push(options.compress);
     if (callback) this.writeCallbacks.push(callback);
@@ -233,6 +235,27 @@ describe("sendRaw aggregate accounting", () => {
     expect(socket.sent).toEqual([]);
     expect(admission.outboundQueuedBytes("alice")).toBe(0);
   });
+
+  it("releases the reservation and drops the client when the transport send throws", () => {
+    const { host, admission, clients } = createHost();
+    const socket = new TestSocket();
+    const ws = attach(clients, socket, "alice");
+    let sentCallbacks = 0;
+    socket.sendFailure = new Error("write failed");
+
+    expect(
+      sendRaw(host, ws, "hello", () => {
+        sentCallbacks += 1;
+      }),
+    ).toBe(false);
+    expect(socket.sent).toEqual([]);
+    expect(socket.terminations).toBe(1);
+    expect(clients.has(ws)).toBe(false);
+    // The catch path releases the reservation itself: the bytes are gone
+    // before any transport close could free them.
+    expect(admission.outboundQueuedBytes("alice")).toBe(0);
+    expect(sentCallbacks).toBe(0);
+  });
 });
 
 describe("sendControlFrame aggregate accounting", () => {
@@ -321,7 +344,7 @@ describe("sendControlFrame aggregate accounting", () => {
   });
 });
 
-describe("dropWebSocketClient lease separation", () => {
+describe("dropWebSocketClient", () => {
   it("releases watch/baseline leases immediately but keeps queued bytes until close", () => {
     const { host, admission, clients } = createHost();
     const socket = new TestSocket();
@@ -344,5 +367,56 @@ describe("dropWebSocketClient lease separation", () => {
     expect(admission.outboundQueuedBytes("alice")).toBe(0);
     reservation!.release();
     expect(admission.outboundQueuedBytes("alice")).toBe(0);
+  });
+
+  it("clears every per-socket structure and notifies the interest change", () => {
+    const { host, clients } = createHost();
+    const socket = new TestSocket();
+    const ws = attach(clients, socket, "alice");
+    const bystander = new TestSocket();
+    const bystanderWs = attach(clients, bystander, "bob");
+    for (const connection of [ws, bystanderWs]) {
+      host.replayingClients.add(connection);
+      host.clientLiveness.set(connection, true);
+      host.terminalWatches.set(connection, new Set(["term-1"]));
+      host.gitStateInterests.set(connection, []);
+      host.itemInterests.set(connection, new Set(["thread"]));
+      host.noticeCapableClients.add(connection);
+      host.boundedCatalogChangeClients.add(connection);
+    }
+    const clearedConnections: WebSocket[] = [];
+    const detached: WebSocket[] = [];
+    let interestNotifications = 0;
+    const mutableHost = host as unknown as {
+      terminalCursorSync: { clearConnection(connection: WebSocket): void };
+      detachDesktopInternalClient(connection: WebSocket): void;
+      notifyEventInterestsChanged(): void;
+    };
+    mutableHost.terminalCursorSync = {
+      clearConnection: (connection) => clearedConnections.push(connection),
+    };
+    mutableHost.detachDesktopInternalClient = (connection) => detached.push(connection);
+    mutableHost.notifyEventInterestsChanged = () => {
+      interestNotifications += 1;
+    };
+
+    dropWebSocketClient(host, ws);
+
+    expect(socket.terminations).toBe(1);
+    expect(clients.has(ws)).toBe(false);
+    expect(host.replayingClients.has(ws)).toBe(false);
+    expect(host.clientLiveness.has(ws)).toBe(false);
+    expect(host.terminalWatches.has(ws)).toBe(false);
+    expect(host.gitStateInterests.has(ws)).toBe(false);
+    expect(host.itemInterests.has(ws)).toBe(false);
+    expect(host.noticeCapableClients.has(ws)).toBe(false);
+    expect(host.boundedCatalogChangeClients.has(ws)).toBe(false);
+    expect(clearedConnections).toEqual([ws]);
+    expect(detached).toEqual([ws]);
+    expect(interestNotifications).toBe(1);
+    expect(bystander.terminations).toBe(0);
+    expect(clients.has(bystanderWs)).toBe(true);
+    expect(host.replayingClients.has(bystanderWs)).toBe(true);
+    expect(host.noticeCapableClients.has(bystanderWs)).toBe(true);
   });
 });

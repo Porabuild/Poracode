@@ -1615,6 +1615,7 @@ describe("RemoteDesktopClient", () => {
         }),
     );
     await expect(nullVoid.callRemoteProcedure("gitPush", {})).rejects.toMatchObject({
+      status: 500,
       code: "invalid_response",
     });
   });

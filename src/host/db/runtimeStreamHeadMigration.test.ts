@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   assertRequiredDatabaseSchema,
@@ -83,6 +83,31 @@ describe.skipIf(!sqliteAvailable)("runtime growing-head migration 53", () => {
   let directory: string;
   let path: string;
   let handles: SqliteDatabase[];
+  let templateDatabase: string;
+
+  // One closed schema-52 database per file; each case copies it into its own
+  // directory, then seeds and migrates exactly as a fresh legacy database.
+  beforeAll(() => {
+    const previousNativeBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    try {
+      if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+      const templateDirectory = mkdtempSync(join(tmpdir(), "poracode-head-migration-template-"));
+      try {
+        templateDatabase = join(templateDirectory, "state.sqlite");
+        createLegacyRuntimeStreamDatabase(templateDatabase).close();
+      } catch (error) {
+        rmSync(templateDirectory, { recursive: true, force: true });
+        throw error;
+      }
+      return () => rmSync(templateDirectory, { recursive: true, force: true });
+    } finally {
+      if (previousNativeBinding === undefined) {
+        delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+      } else {
+        process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousNativeBinding;
+      }
+    }
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -101,7 +126,11 @@ describe.skipIf(!sqliteAvailable)("runtime growing-head migration 53", () => {
   });
 
   function legacy() {
-    const sqlite = createLegacyRuntimeStreamDatabase(path);
+    copyFileSync(templateDatabase, path, constants.COPYFILE_EXCL);
+    const sqlite = new Database(path, {
+      ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+    });
+    sqlite.pragma("foreign_keys = ON");
     handles.push(sqlite);
     const seed = seedLegacyRuntimeStreamEvidence(sqlite);
     return { sqlite, seed };
@@ -320,11 +349,15 @@ describe.skipIf(!sqliteAvailable)("runtime growing-head migration 53", () => {
   });
 
   it.each([
-    [0, Buffer.alloc(0)],
-    [RUNTIME_STREAM_HEAD_BLOCK_CHARS + 1, Buffer.alloc((RUNTIME_STREAM_HEAD_BLOCK_CHARS + 1) * 2)],
-    [1, Buffer.alloc(1)],
-    [1, "xx"],
-  ])("rejects a malformed head block with %i chars", (chars, data) => {
+    { name: "zero char count: rejected", chars: 0, data: Buffer.alloc(0) },
+    {
+      name: "over-limit char count: rejected",
+      chars: RUNTIME_STREAM_HEAD_BLOCK_CHARS + 1,
+      data: Buffer.alloc((RUNTIME_STREAM_HEAD_BLOCK_CHARS + 1) * 2),
+    },
+    { name: "short buffer data: rejected", chars: 1, data: Buffer.alloc(1) },
+    { name: "short string data: rejected", chars: 1, data: "xx" },
+  ])("$name", ({ chars, data }) => {
     const { sqlite } = legacy();
     runDatabaseMigrations(sqlite, 52);
     const { head } = append(sqlite, "valid");

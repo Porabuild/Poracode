@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOST_CREDENTIAL_STATE_FILE } from "./hostCredentialState";
@@ -10,8 +10,11 @@ import {
 } from "./fixtures/ownedKeyFixture";
 import {
   HOST_KEY_ADOPTION_OFFER_FILE,
+  HOST_KEY_ADOPTION_OFFER_VERSION,
+  HOST_KEY_ADOPTION_PROTOCOL_VERSION,
   HostCredentialAdoptionService,
   HostKeyAdoptionRefusedError,
+  type HostKeyAdoptionOffer,
   getNativeSecretStorageKey,
   readHostKeyAdoptionOffer,
   requestNativeKeyAdoption,
@@ -120,6 +123,24 @@ describe("owner-fenced native secret codec", () => {
     expect(existsSync(join(value.paths.dataRoot, "secret-key.safe"))).toBe(false);
   });
 
+  it.each([
+    { name: "non-base64 bytes", sealed: "!!!not-base64!!!" },
+    { name: "oversized bytes", sealed: "A".repeat(20_000) },
+  ])("refuses a native seal reply with $name", async ({ sealed }) => {
+    const value = ownedKeyFixture("desktop");
+    const codec = syntheticNativeCodec();
+    codec.seal.mockResolvedValue({
+      ownerGeneration: value.lease.generation,
+      value: sealed,
+    });
+    await expect(
+      getOwnedSecretStorageKey(value.lease, { mode: "os-sealed", codec }),
+    ).rejects.toThrow(/Invalid sealed credential key response/u);
+    expect(existsSync(join(value.paths.dataRoot, "secret-key.safe"))).toBe(false);
+    expect(existsSync(join(value.paths.dataRoot, HOST_CREDENTIAL_STATE_FILE))).toBe(false);
+    expect(codec.unseal).not.toHaveBeenCalled();
+  });
+
   it.each(["throw", "invalid-key"] as const)(
     "preserves an old sealed key on native %s failure",
     async (failure) => {
@@ -191,12 +212,19 @@ describe("one-time native key-adoption protocol", () => {
     const service = await startedService(value);
     try {
       const offer = readHostKeyAdoptionOffer(value.paths);
+      expect(offer.formatVersion).toBe(HOST_KEY_ADOPTION_OFFER_VERSION);
       expect(offer.ownerGeneration).toBe(value.lease.generation);
+      expect(offer.profileNamespace).toBe(value.paths.profileNamespace);
+      expect(offer.dataRoot).toBe(value.paths.dataRoot);
       expect(offer.transport.kind).toBe("http-loopback");
-      // The desktop profile root holds the offer; it is 0600-private.
-      expect(
-        readFileSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE), "utf8"),
-      ).toContain(offer.token);
+      expect(offer.token).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      expect(offer.nonce).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      // The desktop profile root holds the offer; it is 0600-private. Windows
+      // mode bits are synthetic placeholders, not a security ACL, so the
+      // exact-mode check only carries meaning on POSIX filesystems.
+      const offerFile = join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE);
+      expect(readFileSync(offerFile, "utf8")).toContain(offer.token);
+      expect(process.platform === "win32" ? 0o600 : lstatSync(offerFile).mode & 0o777).toBe(0o600);
 
       const key = Buffer.alloc(32, 11).toString("base64");
       const sealed = Buffer.from(`sealed:${key}`).toString("base64");
@@ -225,41 +253,9 @@ describe("one-time native key-adoption protocol", () => {
         dataRoot: `${value.paths.dataRoot}.elsewhere`,
         sealedKey: Buffer.from("sealed:ignored").toString("base64"),
       };
-      const body = Buffer.from(JSON.stringify(forged));
-      const authority = `127.0.0.1:${offer.transport.port}`;
-      const reply = await new Promise<string>((resolve, reject) => {
-        const outgoing = request(
-          {
-            hostname: "127.0.0.1",
-            family: 4,
-            port: offer.transport.port,
-            method: "POST",
-            path: "/adopt-native-key",
-            agent: false,
-            headers: {
-              host: authority,
-              authorization: createHostControlRequestProof(offer.token, {
-                method: "POST",
-                path: "/adopt-native-key",
-                authority,
-                body,
-              }),
-              "content-type": "application/json",
-              "content-length": Buffer.byteLength(body),
-              connection: "close",
-            },
-          },
-          (incoming) => {
-            const chunks: Buffer[] = [];
-            incoming.on("data", (chunk: Buffer) => chunks.push(chunk));
-            incoming.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-            incoming.on("error", reject);
-          },
-        );
-        outgoing.once("error", reject);
-        outgoing.end(body);
-      });
-      expect(JSON.parse(reply)).toMatchObject({ ok: false, code: "profile-mismatch" });
+      const result = await adoptionRequest(offer, Buffer.from(JSON.stringify(forged)));
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.reply)).toMatchObject({ ok: false, code: "profile-mismatch" });
       // The offer survives a refused request; the real profile still works.
       expect(readHostKeyAdoptionOffer(value.paths).nonce).toBe(offer.nonce);
     } finally {
@@ -267,32 +263,43 @@ describe("one-time native key-adoption protocol", () => {
     }
   });
 
-  function postAdoption(
+  type AdoptionRequestOverrides = {
+    method?: string;
+    path?: string;
+    authorization?: string | null;
+    headers?: Record<string, string>;
+  };
+
+  function adoptionRequest(
     offer: ReturnType<typeof readHostKeyAdoptionOffer>,
     body: Buffer,
+    overrides: AdoptionRequestOverrides = {},
   ): Promise<{ status: number; reply: string }> {
+    const method = overrides.method ?? "POST";
+    const path = overrides.path ?? "/adopt-native-key";
     const authority = `127.0.0.1:${offer.transport.port}`;
+    const headers: Record<string, string> = {
+      host: authority,
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(body)),
+      connection: "close",
+      ...overrides.headers,
+    };
+    const authorization =
+      overrides.authorization === undefined
+        ? createHostControlRequestProof(offer.token, { method, path, authority, body })
+        : overrides.authorization;
+    if (authorization !== null) headers.authorization = authorization;
     return new Promise((resolve, reject) => {
       const outgoing = request(
         {
           hostname: "127.0.0.1",
           family: 4,
           port: offer.transport.port,
-          method: "POST",
-          path: "/adopt-native-key",
+          method,
+          path,
           agent: false,
-          headers: {
-            host: authority,
-            authorization: createHostControlRequestProof(offer.token, {
-              method: "POST",
-              path: "/adopt-native-key",
-              authority,
-              body,
-            }),
-            "content-type": "application/json",
-            "content-length": Buffer.byteLength(body),
-            connection: "close",
-          },
+          headers,
         },
         (incoming) => {
           const chunks: Buffer[] = [];
@@ -307,7 +314,29 @@ describe("one-time native key-adoption protocol", () => {
         },
       );
       outgoing.once("error", reject);
+      outgoing.once("close", () =>
+        reject(new Error("The adoption endpoint closed the connection.")),
+      );
       outgoing.end(body);
+    });
+  }
+
+  function syntheticAdoptionOffer(value: ReturnType<typeof desktopFixture>): HostKeyAdoptionOffer {
+    return {
+      formatVersion: HOST_KEY_ADOPTION_OFFER_VERSION,
+      profileNamespace: value.paths.profileNamespace,
+      dataRoot: value.paths.dataRoot,
+      ownerGeneration: value.lease.generation,
+      transport: { kind: "http-loopback", port: 40_000 },
+      token: Buffer.alloc(32, 1).toString("base64url"),
+      nonce: Buffer.alloc(32, 2).toString("base64url"),
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  function writeAdoptionOfferFile(value: ReturnType<typeof desktopFixture>, offer: unknown): void {
+    writeFileSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE), JSON.stringify(offer), {
+      mode: 0o600,
     });
   }
 
@@ -352,7 +381,7 @@ describe("one-time native key-adoption protocol", () => {
     try {
       const offer = readHostKeyAdoptionOffer(value.paths);
       const body = Buffer.from("{");
-      const result = await postAdoption(offer, body);
+      const result = await adoptionRequest(offer, body);
       expect(result.status).toBe(200);
       expect(JSON.parse(result.reply)).toMatchObject({ ok: false, code: "invalid-request" });
       expect(readHostKeyAdoptionOffer(value.paths).nonce).toBe(offer.nonce);
@@ -360,6 +389,33 @@ describe("one-time native key-adoption protocol", () => {
       await service.dispose();
     }
   });
+
+  it.each(["stale-version", "foreign-nonce"] as const)(
+    "returns invalid-request for %s without consuming the offer",
+    async (variant) => {
+      const value = desktopFixture();
+      const service = await startedService(value);
+      try {
+        const offer = readHostKeyAdoptionOffer(value.paths);
+        const input: Record<string, unknown> = {
+          version: HOST_KEY_ADOPTION_PROTOCOL_VERSION,
+          requestId: "00000000-0000-4000-8000-000000000000",
+          nonce: offer.nonce,
+          profileNamespace: value.paths.profileNamespace,
+          dataRoot: value.paths.dataRoot,
+          sealedKey: Buffer.from("sealed:ignored").toString("base64"),
+        };
+        if (variant === "stale-version") input.version = HOST_KEY_ADOPTION_PROTOCOL_VERSION + 1;
+        else input.nonce = `${offer.nonce.slice(0, -1)}${offer.nonce.endsWith("A") ? "B" : "A"}`;
+        const result = await adoptionRequest(offer, Buffer.from(JSON.stringify(input)));
+        expect(result.status).toBe(200);
+        expect(JSON.parse(result.reply)).toMatchObject({ ok: false, code: "invalid-request" });
+        expect(readHostKeyAdoptionOffer(value.paths).nonce).toBe(offer.nonce);
+      } finally {
+        await service.dispose();
+      }
+    },
+  );
 
   it("does not consume the offer when the native unseal fails", async () => {
     const value = desktopFixture();
@@ -373,6 +429,31 @@ describe("one-time native key-adoption protocol", () => {
         HostKeyAdoptionRefusedError,
       );
       // A failed native unseal leaves the offer live for a retry.
+      expect(existsSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE))).toBe(true);
+      expect(unseal).toHaveBeenCalledTimes(1);
+      unseal.mockImplementation(async (sealedKey) =>
+        Buffer.from(sealedKey, "base64").toString().slice("sealed:".length),
+      );
+      await expect(requestNativeKeyAdoption(value.paths, sealed)).resolves.toBe(key);
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("does not consume the offer when native unseal returns unusable key material", async () => {
+    const value = desktopFixture();
+    const key = Buffer.alloc(32, 13).toString("base64");
+    const sealed = Buffer.from(`sealed:${key}`).toString("base64");
+    const unseal = vi.fn<(sealedKey: string, generation: string) => Promise<string>>();
+    unseal.mockResolvedValueOnce(Buffer.alloc(16, 7).toString("base64"));
+    const service = await startedService(value, unseal);
+    try {
+      const refused = await requestNativeKeyAdoption(value.paths, sealed).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(HostKeyAdoptionRefusedError);
+      expect(refused).toMatchObject({ code: "unavailable" });
       expect(existsSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE))).toBe(true);
       expect(unseal).toHaveBeenCalledTimes(1);
       unseal.mockImplementation(async (sealedKey) =>
@@ -402,5 +483,163 @@ describe("one-time native key-adoption protocol", () => {
     }
     // Dispose retires the offer of a stopped generation.
     expect(existsSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE))).toBe(false);
+  });
+
+  const gateRefusals: ReadonlyArray<{
+    name: string;
+    overrides: AdoptionRequestOverrides;
+  }> = [
+    { name: "a non-POST method", overrides: { method: "GET" } },
+    { name: "a different path", overrides: { path: "/describe" } },
+    { name: "an Origin header", overrides: { headers: { origin: "https://attacker.invalid" } } },
+    {
+      name: "a non-JSON content type",
+      overrides: { headers: { "content-type": "text/plain" } },
+    },
+  ];
+
+  it.each(gateRefusals)("refuses $name before admission", async ({ overrides }) => {
+    const value = desktopFixture();
+    const service = await startedService(value);
+    try {
+      const offer = readHostKeyAdoptionOffer(value.paths);
+      const body = overrides.method === "GET" ? Buffer.alloc(0) : Buffer.from("{}");
+      const result = await adoptionRequest(offer, body, overrides);
+      expect(result.status).toBe(403);
+      expect(result.reply).toBe("");
+      expect(readHostKeyAdoptionOffer(value.paths).nonce).toBe(offer.nonce);
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  const authRefusals: ReadonlyArray<{ name: string; authorization: string | null }> = [
+    { name: "missing credentials", authorization: null },
+    { name: "a proof signed with another secret", authorization: "signed-elsewhere" },
+  ];
+
+  it.each(authRefusals)("refuses $name", async ({ authorization }) => {
+    const value = desktopFixture();
+    const service = await startedService(value);
+    try {
+      const offer = readHostKeyAdoptionOffer(value.paths);
+      const body = Buffer.from("{}");
+      const proof =
+        authorization === "signed-elsewhere"
+          ? createHostControlRequestProof(Buffer.alloc(32, 1).toString("base64url"), {
+              method: "POST",
+              path: "/adopt-native-key",
+              authority: `127.0.0.1:${offer.transport.port}`,
+              body,
+            })
+          : authorization;
+      const result = await adoptionRequest(offer, body, { authorization: proof });
+      expect(result.status).toBe(401);
+      expect(result.reply).toBe("");
+      expect(readHostKeyAdoptionOffer(value.paths).nonce).toBe(offer.nonce);
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  describe("readHostKeyAdoptionOffer", () => {
+    it("accepts a well-formed offer bound to the live owner", () => {
+      const value = desktopFixture();
+      const offer = syntheticAdoptionOffer(value);
+      writeAdoptionOfferFile(value, offer);
+      expect(readHostKeyAdoptionOffer(value.paths)).toEqual(offer);
+    });
+
+    it("reports no offer when the offer file is absent", () => {
+      const value = desktopFixture();
+      expect(() => readHostKeyAdoptionOffer(value.paths)).toThrow(/offering key adoption/u);
+    });
+
+    it("rejects an offer once its owner is stopped", () => {
+      const value = desktopFixture();
+      writeAdoptionOfferFile(value, syntheticAdoptionOffer(value));
+      value.lease.release();
+      expect(() => readHostKeyAdoptionOffer(value.paths)).toThrow(/invalid or expired/u);
+    });
+
+    it("rejects an offer when no owner record exists", () => {
+      const value = desktopFixture();
+      writeAdoptionOfferFile(value, syntheticAdoptionOffer(value));
+      rmSync(value.paths.ownerRecordPath);
+      expect(() => readHostKeyAdoptionOffer(value.paths)).toThrow(/invalid or expired/u);
+    });
+
+    it("a null offer document (today: TypeError)", () => {
+      const value = desktopFixture();
+      writeAdoptionOfferFile(value, null);
+      expect(() => readHostKeyAdoptionOffer(value.paths)).toThrow(TypeError);
+    });
+  });
+
+  describe("requestNativeKeyAdoption", () => {
+    it("rejects malformed sealed key bytes before any offer lookup", async () => {
+      const value = desktopFixture();
+      await expect(requestNativeKeyAdoption(value.paths, "not sealed!")).rejects.toThrow(
+        /Invalid sealed key bytes/u,
+      );
+    });
+
+    it("retires the offer after the in-flight unseal completes when the requester aborts", async () => {
+      const value = desktopFixture();
+      const key = Buffer.alloc(32, 19).toString("base64");
+      const sealed = Buffer.from(`sealed:${key}`).toString("base64");
+      const pending = Promise.withResolvers<string>();
+      const unseal = vi.fn<(sealedKey: string, generation: string) => Promise<string>>(
+        () => pending.promise,
+      );
+      const service = await startedService(value, unseal);
+      try {
+        const controller = new AbortController();
+        const attempt = requestNativeKeyAdoption(value.paths, sealed, {
+          signal: controller.signal,
+        });
+        await vi.waitFor(() => expect(unseal).toHaveBeenCalledTimes(1));
+        controller.abort();
+        await expect(attempt).rejects.toThrow(/cancelled/u);
+        // The aborted request's unseal is still in flight, so the offer
+        // stays live until it settles.
+        expect(existsSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE))).toBe(true);
+        pending.resolve(key);
+        await vi.waitFor(() =>
+          expect(existsSync(join(value.paths.dataRoot, HOST_KEY_ADOPTION_OFFER_FILE))).toBe(false),
+        );
+      } finally {
+        await service.dispose();
+      }
+    });
+  });
+
+  it("rejects an offer whose owner generation was superseded", async () => {
+    const value = desktopFixture();
+    const service = await startedService(value);
+    value.restart();
+    try {
+      expect(() => readHostKeyAdoptionOffer(value.paths)).toThrow(/invalid or expired/u);
+      const sealed = Buffer.from("sealed:ignored").toString("base64");
+      await expect(requestNativeKeyAdoption(value.paths, sealed)).rejects.toThrow(
+        /invalid or expired/u,
+      );
+    } finally {
+      await service.dispose();
+    }
+  });
+
+  it("destroys a request that exceeds the adoption body bound", async () => {
+    const value = desktopFixture();
+    const service = await startedService(value);
+    try {
+      const offer = readHostKeyAdoptionOffer(value.paths);
+      const body = Buffer.alloc(20_000, 0x61);
+      await expect(adoptionRequest(offer, body)).rejects.toMatchObject({ code: "ECONNRESET" });
+      // The overflow never reached admission, so the one-shot offer survives.
+      expect(readHostKeyAdoptionOffer(value.paths).nonce).toBe(offer.nonce);
+    } finally {
+      await service.dispose();
+    }
   });
 });

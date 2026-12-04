@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   settingsSubjectId,
+  type SettingsMutationResult,
   type SettingsSnapshot,
   type SettingsSubject,
 } from "@/shared/settingsTransactions";
@@ -71,6 +72,33 @@ describe("settings authority admission and publication", () => {
       new Promise<"still queued">((resolve) => setTimeout(() => resolve("still queued"), 50)),
     ]);
   }
+  async function expectCommitted(
+    pending: Promise<SettingsMutationResult>,
+    commit: {
+      sequence: number;
+      authorityId: string;
+      subject: SettingsSubject;
+      value: unknown;
+    },
+  ): Promise<void> {
+    const result = await pending;
+    expect(result).toMatchObject({
+      status: "committed",
+      sequence: commit.sequence,
+      authorityId: commit.authorityId,
+      changes: [
+        {
+          subject: commit.subject,
+          revision: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+          value: commit.value,
+        },
+      ],
+    });
+    if (result.status !== "committed") throw new Error("Expected a commit");
+    expect(result.revisions).toEqual({
+      [settingsSubjectId(commit.subject)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
+    });
+  }
 
   it("bounds in-flight plus queued count and releases capacity after commit", async () => {
     const authority = await open({ admissionLimits: { maxPendingTransactions: 2 } });
@@ -86,11 +114,27 @@ describe("settings authority admission and publication", () => {
     ).resolves.toMatchObject({ status: "overloaded", reason: "queue-full", sequence: 0 });
     await expect(readFile(join(root, "settings.json"))).rejects.toMatchObject({ code: "ENOENT" });
     hold.release();
-    await expect(first).resolves.toMatchObject({ status: "committed", sequence: 1 });
-    await expect(queued).resolves.toMatchObject({ status: "committed", sequence: 2 });
-    await expect(
+    await expectCommitted(first, {
+      sequence: 1,
+      authorityId: snapshot.authorityId,
+      subject: { kind: "field", field: "themeMode" },
+      value: "light",
+    });
+    await expectCommitted(queued, {
+      sequence: 2,
+      authorityId: snapshot.authorityId,
+      subject: { kind: "field", field: "guiChatFontSize" },
+      value: 18,
+    });
+    await expectCommitted(
       authority.mutate(request(snapshot, "crossagentRoutingGuide", "fixture"), () => true),
-    ).resolves.toMatchObject({ status: "committed", sequence: 3 });
+      {
+        sequence: 3,
+        authorityId: snapshot.authorityId,
+        subject: { kind: "field", field: "crossagentRoutingGuide" },
+        value: "fixture",
+      },
+    );
     expect(authority.readSettings()).toMatchObject({ themeMode: "light", guiChatFontSize: 18 });
   });
 
@@ -125,9 +169,15 @@ describe("settings authority admission and publication", () => {
       ),
     ).resolves.toMatchObject({ status: "overloaded", reason: "request-too-large" });
     await expect(authority.mutate({}, () => true)).rejects.toThrow("Invalid input");
-    await expect(
+    await expectCommitted(
       authority.mutate(request(snapshot, "themeMode", "light"), () => true),
-    ).resolves.toMatchObject({ status: "committed", sequence: 1 });
+      {
+        sequence: 1,
+        authorityId: snapshot.authorityId,
+        subject: { kind: "field", field: "themeMode" },
+        value: "light",
+      },
+    );
   });
 
   it("releases all rejected transaction paths without advancing the commit sequence", async () => {
@@ -143,15 +193,27 @@ describe("settings authority admission and publication", () => {
       authority.mutate(request(snapshot, "themeMode", "light"), () => true),
     ).rejects.toThrow("Fixture persistence refused");
     expect(authority.snapshot().sequence).toBe(0);
-    await expect(
+    await expectCommitted(
       authority.mutate(request(snapshot, "themeMode", "light"), () => true),
-    ).resolves.toMatchObject({ status: "committed", sequence: 1 });
+      {
+        sequence: 1,
+        authorityId: snapshot.authorityId,
+        subject: { kind: "field", field: "themeMode" },
+        value: "light",
+      },
+    );
     await expect(
       authority.mutate(request(snapshot, "themeMode", "dark"), () => true),
     ).resolves.toMatchObject({ status: "conflict", sequence: 1 });
-    await expect(
+    await expectCommitted(
       authority.mutate(request(snapshot, "guiChatFontSize", 18), () => true),
-    ).resolves.toMatchObject({ status: "committed", sequence: 2 });
+      {
+        sequence: 2,
+        authorityId: snapshot.authorityId,
+        subject: { kind: "field", field: "guiChatFontSize" },
+        value: 18,
+      },
+    );
   });
 
   it("returns ancestor revisions without sending ancestor values and resets sequence for a new authority", async () => {
@@ -288,9 +350,15 @@ describe("settings authority admission and publication", () => {
       expect(onCommitted).not.toHaveBeenCalled();
       expect(await readFile(join(root, "settings.json"), "utf8")).toBe(original);
       expect(await readdir(root)).toEqual(["settings.json"]);
-      await expect(
+      await expectCommitted(
         authority.mutate(request(snapshot, "themeMode", "light"), () => true),
-      ).resolves.toMatchObject({ status: "committed", sequence: 1 });
+        {
+          sequence: 1,
+          authorityId: snapshot.authorityId,
+          subject: { kind: "field", field: "themeMode" },
+          value: "light",
+        },
+      );
       expect(calls).toBe(checkpoint + 6);
     },
   );

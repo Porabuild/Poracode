@@ -218,11 +218,21 @@ describe("computer-use result trimming", () => {
     expect(compact.length).toBeLessThan(verbose.length / 3);
   });
 
-  it("leaves unrelated capture notes untouched", () => {
-    expect(
-      compactStateNotes(["Window is occluded; captured with Windows Graphics Capture."]),
-    ).toEqual(["Window is occluded; captured with Windows Graphics Capture."]);
-    expect(compactStateNotes(undefined)).toBeUndefined();
-    expect(compactStateNotes([])).toEqual([]);
+  describe("compactStateNotes", () => {
+    describe("leaves unrelated capture notes untouched", () => {
+      it('["Window is occluded; captured with Windows Graphics Capture."]', () => {
+        expect(
+          compactStateNotes(["Window is occluded; captured with Windows Graphics Capture."]),
+        ).toEqual(["Window is occluded; captured with Windows Graphics Capture."]);
+      });
+
+      it("undefined", () => {
+        expect(compactStateNotes(undefined)).toBeUndefined();
+      });
+
+      it("[]", () => {
+        expect(compactStateNotes([])).toEqual([]);
+      });
+    });
   });
 });

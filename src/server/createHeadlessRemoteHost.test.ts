@@ -1012,35 +1012,55 @@ describe("createHeadlessRemoteHost", () => {
 
   it("routes supervisor events to the server event stream", async () => {
     const host = await makeHost();
-    await host.start();
-    const publish = vi.spyOn(host.server, "publishSupervisorEvent");
+    try {
+      await host.start();
+      const publish = vi.spyOn(host.server, "publishSupervisorEvent");
+      const event: SupervisorEvent = {
+        type: "thread-state",
+        threadId: "thread-1",
+        status: "finished",
+        attention: "none",
+        canResumeWithConfig: false,
+      };
 
-    expect(h.capturedOnEvent).toBeTypeOf("function");
-    h.capturedOnEvent?.({ type: "thread-status" });
+      expect(h.capturedOnEvent).toBeTypeOf("function");
+      h.capturedOnEvent?.(event);
 
-    expect(publish).toHaveBeenCalledWith({ type: "thread-status" });
-    await host.dispose();
+      expect(publish.mock.calls).toEqual([
+        [
+          {
+            type: "thread-state",
+            threadId: "thread-1",
+            status: "finished",
+            attention: "none",
+            canResumeWithConfig: false,
+          },
+        ],
+      ]);
+    } finally {
+      await host.dispose();
+    }
   });
 
   it("broadcasts follow-up queue clears when the supervisor resets", async () => {
     const host = await makeHost();
-    await host.start();
-    h.threads = [{ id: "thread-1" }, { id: "thread-2" }];
-    const publish = vi.spyOn(host.server, "publishSupervisorEvent");
+    try {
+      await host.start();
+      h.threads = [{ id: "thread-1" }, { id: "thread-2" }];
+      const publish = vi.spyOn(host.server, "publishSupervisorEvent");
 
-    h.capturedOnReset?.();
+      h.capturedOnReset?.();
 
-    expect(publish).toHaveBeenCalledWith({
-      type: "thread-follow-up-queue",
-      threadId: "thread-1",
-      queue: null,
-    });
-    expect(publish).toHaveBeenCalledWith({
-      type: "thread-follow-up-queue",
-      threadId: "thread-2",
-      queue: null,
-    });
-    await host.dispose();
+      expect(publish.mock.calls).toHaveLength(2);
+      expect(publish.mock.calls).toEqual(
+        expect.arrayContaining([
+          [{ type: "thread-follow-up-queue", threadId: "thread-1", queue: null }],
+          [{ type: "thread-follow-up-queue", threadId: "thread-2", queue: null }],
+        ]),
+      );
+    } finally {
+      await host.dispose();
+    }
   });
 
   it("routes paired watch procedures through the durable leases and restores them on supervisor start", async () => {

@@ -247,15 +247,18 @@ describe("SSH runtime bundle", () => {
     "refuses an installed manifest from before owner control (version %s)",
     (version) => {
       const options = createRuntimeFixture();
+      const path = join(options.mainBundleDir, sshRuntimeManifestFileName("server"));
       writeFileSync(
-        join(options.mainBundleDir, sshRuntimeManifestFileName("server")),
+        path,
         JSON.stringify({
           version,
           files: ["server.cjs"],
           dependencies: runtimeDependencies,
         }),
       );
-      expect(() => ensureSshRuntimeBundle(options)).toThrow(/manifest/i);
+      expect(() => ensureSshRuntimeBundle(options)).toThrow(
+        `Poracode SSH runtime manifest is missing or invalid: ${path}`,
+      );
     },
   );
 
@@ -324,7 +327,9 @@ describe("SSH runtime bundle", () => {
       const path = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
       const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
       writeFileSync(path, JSON.stringify({ ...manifest, version }));
-      expect(() => ensureSshRuntimeBundle(options)).toThrow(/manifest/i);
+      expect(() => ensureSshRuntimeBundle(options)).toThrow(
+        `Poracode SSH runtime manifest is missing or invalid: ${path}`,
+      );
     },
   );
 
@@ -334,7 +339,9 @@ describe("SSH runtime bundle", () => {
     const path = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
     const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     writeFileSync(path, JSON.stringify({ ...manifest, sourceHash: "e".repeat(64) }));
-    expect(() => ensureSshRuntimeBundle(options)).toThrow(/manifest/i);
+    expect(() => ensureSshRuntimeBundle(options)).toThrow(
+      `Poracode SSH runtime manifest is missing or invalid: ${path}`,
+    );
   });
 
   it("rebuilds a same-path archive when declared bytes change with unchanged size and mtime", () => {
@@ -417,7 +424,9 @@ describe("SSH runtime bundle", () => {
     const path = join(options.mainBundleDir, sshRuntimeManifestFileName("supervisor"));
     const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     writeFileSync(path, JSON.stringify({ ...manifest, dependencies: ["constructor"] }));
-    expect(() => ensureSshRuntimeBundle(options)).toThrow(/dependency/);
+    expect(() => ensureSshRuntimeBundle(options)).toThrow(
+      "Missing remote runtime dependency constructor.",
+    );
   });
 });
 

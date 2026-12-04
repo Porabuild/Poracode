@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { describePlanLines, tokenizePlanInline } from "./planLineDisplay";
 
@@ -49,7 +51,12 @@ describe("describePlanLines", () => {
 
   it("does not close a backtick fence with a shorter or tilde fence", () => {
     const views = describePlanLines(["````", "```", "~~~", "````"]);
-    expect(views.map((view) => view.kind)).toEqual(["fence", "code", "code", "fence"]);
+    expect(views).toEqual([
+      { kind: "fence", text: "````" },
+      { kind: "code", text: "```" },
+      { kind: "code", text: "~~~" },
+      { kind: "fence", text: "````" },
+    ]);
   });
 });
 

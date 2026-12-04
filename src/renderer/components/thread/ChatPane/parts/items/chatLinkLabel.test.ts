@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
   fallbackChatLinkLabel,
@@ -21,6 +22,20 @@ describe("fallbackChatLinkLabel", () => {
     ["https://example.test/", "example.test"],
   ])("formats %s", (href, expected) => {
     expect(fallbackChatLinkLabel(href)).toBe(expected);
+  });
+
+  it("a GitHub pull request without a numeric ID", () => {
+    expect(fallbackChatLinkLabel("https://github.com/owner/repo/pull/draft")).toBe("owner/repo");
+  });
+
+  it("a GitHub commit without a hexadecimal ID", () => {
+    expect(fallbackChatLinkLabel("https://github.com/owner/repo/commit/xyz")).toBe("owner/repo");
+  });
+
+  it("a GitLab merge request without a numeric ID", () => {
+    expect(fallbackChatLinkLabel("https://gitlab.com/group/repo/-/merge_requests/draft")).toBe(
+      "Draft",
+    );
   });
 });
 
@@ -84,19 +99,28 @@ describe("resolvedChatLinkLabel", () => {
     expect(resolvedChatLinkLabel(title, href)).toBe(expected);
   });
 
+  it("a short title on a GitHub repository link", () => {
+    expect(resolvedChatLinkLabel("x", "https://github.com/owner/repo")).toBe("owner/repo");
+  });
+
   it("uses other informative page titles unchanged", () => {
     expect(resolvedChatLinkLabel("Poracode documentation", "https://example.test/docs")).toBe(
       "Poracode documentation",
     );
   });
 
-  it("falls back when the page title is missing or too generic", () => {
-    expect(resolvedChatLinkLabel(null, "https://yieldmo.atlassian.net/browse/SIT-2296")).toBe(
-      "SIT-2296",
-    );
-    expect(resolvedChatLinkLabel("Jira", "https://yieldmo.atlassian.net/browse/SIT-2296")).toBe(
-      "SIT-2296",
-    );
+  describe("falls back when the page title is missing or too generic", () => {
+    it("null, HTTP URL (45 chars)", () => {
+      expect(resolvedChatLinkLabel(null, "https://yieldmo.atlassian.net/browse/SIT-2296")).toBe(
+        "SIT-2296",
+      );
+    });
+
+    it("string (4 chars), HTTP URL (45 chars)", () => {
+      expect(resolvedChatLinkLabel("Jira", "https://yieldmo.atlassian.net/browse/SIT-2296")).toBe(
+        "SIT-2296",
+      );
+    });
   });
 });
 

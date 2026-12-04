@@ -35,15 +35,28 @@ describe("leadingSkill", () => {
 });
 
 describe("claudeSkillInvocationFor", () => {
-  it("keeps the request form for skills hidden from slash commands", () => {
-    expect(claudeSkillInvocationFor({ "user-invocable": "false" })).toBe("prompt");
-    expect(claudeSkillInvocationFor({ "user-invocable": "False" })).toBe("prompt");
+  describe("keeps the request form for skills hidden from slash commands", () => {
+    it("user-invocable false", () => {
+      expect(claudeSkillInvocationFor({ "user-invocable": "false" })).toBe("prompt");
+    });
+
+    it("user-invocable False", () => {
+      expect(claudeSkillInvocationFor({ "user-invocable": "False" })).toBe("prompt");
+    });
   });
 
-  it("leaves other skills on the default slash form", () => {
-    expect(claudeSkillInvocationFor({})).toBeUndefined();
-    expect(claudeSkillInvocationFor({ "user-invocable": "true" })).toBeUndefined();
-    expect(claudeSkillInvocationFor({ "disable-model-invocation": "true" })).toBeUndefined();
+  describe("leaves other skills on the default slash form", () => {
+    it("no flags", () => {
+      expect(claudeSkillInvocationFor({})).toBeUndefined();
+    });
+
+    it("user-invocable true", () => {
+      expect(claudeSkillInvocationFor({ "user-invocable": "true" })).toBeUndefined();
+    });
+
+    it("disable-model-invocation true", () => {
+      expect(claudeSkillInvocationFor({ "disable-model-invocation": "true" })).toBeUndefined();
+    });
   });
 });
 

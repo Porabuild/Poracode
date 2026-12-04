@@ -770,7 +770,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkAssistantMessage(openedSessionId, "assistant-uuid-1", "on it"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "idle" });
+    expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
 
     const turnStartsAfterFirst = runtimeEvents.filter((e) => e.type === "turn.started").length;
     const turnCompletesAfterFirst = runtimeEvents.filter((e) => e.type === "turn.completed").length;
@@ -790,7 +790,7 @@ describe("ClaudeSdkSession", () => {
     // The resumed turn settles cleanly back to idle with its own turn.completed.
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "idle" });
+    expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
     expect(runtimeEvents.filter((e) => e.type === "turn.completed").length).toBe(
       turnCompletesAfterFirst + 1,
     );
@@ -822,7 +822,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkAssistantMessage(openedSessionId, "assistant-uuid-1", "launched"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "idle" });
+    expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
 
     const turnStartsAfterIdle = runtimeEvents.filter((e) => e.type === "turn.started").length;
 
@@ -832,7 +832,7 @@ describe("ClaudeSdkSession", () => {
     );
     await flushAsyncWork();
 
-    expect(updates.at(-1)).toMatchObject({ status: "idle" });
+    expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
     expect(runtimeEvents.filter((e) => e.type === "turn.started").length).toBe(turnStartsAfterIdle);
 
     await session.dispose();
@@ -919,7 +919,8 @@ describe("ClaudeSdkSession", () => {
   it("createRevertAnchor freezes the absolute resume point without mutating the session", async () => {
     mockSdk.query.mockClear();
     const firstQuery = createFakeQuery();
-    mockSdk.query.mockReturnValueOnce(firstQuery.runtime);
+    const resumedQuery = createFakeQuery();
+    mockSdk.query.mockReturnValueOnce(firstQuery.runtime).mockReturnValueOnce(resumedQuery.runtime);
     const session = await ClaudeSdkSession.create({
       threadId: "thread-claude-anchor",
       projectLocation,
@@ -1327,7 +1328,7 @@ describe("ClaudeSdkSession", () => {
     );
     firstQuery.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "idle" });
+    expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
 
     const widerWindow: ThreadConfig = { ...config, contextSize: "200k" };
     await expect(session.rollbackThread(1)).rejects.toThrow("Stop the background tasks first");
@@ -1887,14 +1888,14 @@ describe("ClaudeSdkSession", () => {
       fake.emitMessage(sdkTaskStarted(openedSessionId, "task-1", "toolu_bg1"));
       fake.emitMessage(sdkSuccessResult(openedSessionId));
       await vi.advanceTimersByTimeAsync(0);
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
       fake.emitMessage(sdkTaskNotification(openedSessionId, "task-1"));
       await vi.advanceTimersByTimeAsync(0);
 
       // Held through the resume grace window — the SDK usually wakes the
       // model right after the notification.
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       expect(runtimeEvents).not.toContainEqual(
         expect.objectContaining({
           type: "item.updated",
@@ -1904,7 +1905,7 @@ describe("ClaudeSdkSession", () => {
       );
 
       await vi.advanceTimersByTimeAsync(4_999);
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
       await vi.advanceTimersByTimeAsync(1);
       expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
@@ -1980,7 +1981,7 @@ describe("ClaudeSdkSession", () => {
         ),
       ).toBe(false);
       await vi.advanceTimersByTimeAsync(4_999);
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       expect(
         runtimeEvents.some(
           (event) => event.type === "item.completed" && event.itemId === "toolu_bg",
@@ -2277,7 +2278,7 @@ describe("ClaudeSdkSession", () => {
       );
       await vi.advanceTimersByTimeAsync(5_000);
 
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       expect(
         runtimeEvents.some(
           (event) =>
@@ -2337,7 +2338,7 @@ describe("ClaudeSdkSession", () => {
       await vi.advanceTimersByTimeAsync(0);
       fake.emitMessage(sdkBackgroundTasksChanged(openedSessionId, []));
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(updates.at(-1)).toMatchObject({ status: "idle" });
+      expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
       expect(runtimeEvents).toContainEqual(
         expect.objectContaining({
           type: "item.completed",
@@ -2444,7 +2445,7 @@ describe("ClaudeSdkSession", () => {
         ]),
       );
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       expect(
         runtimeEvents.some(
           (event) =>
@@ -2553,7 +2554,7 @@ describe("ClaudeSdkSession", () => {
       );
       await vi.advanceTimersByTimeAsync(5_000);
 
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       expect(runtimeEvents).toContainEqual({
         type: "item.completed",
         threadId: "thread-claude-bg-newtool",
@@ -2722,10 +2723,10 @@ describe("ClaudeSdkSession", () => {
         sdkAssistantMessage(openedSessionId, "assistant-wake", "background job done"),
       );
       await vi.advanceTimersByTimeAsync(0);
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       fake.emitMessage(sdkSuccessResult(openedSessionId));
       await vi.advanceTimersByTimeAsync(0);
-      expect(updates.at(-1)).toMatchObject({ status: "idle" });
+      expect(updates.at(-1)).toMatchObject({ status: "idle", attention: "none" });
       expect(mockSdk.query).toHaveBeenCalledTimes(1);
       await session.dispose();
     } finally {
@@ -2785,7 +2786,7 @@ describe("ClaudeSdkSession", () => {
       // The stale held completion never settles the thread: no idle emitted,
       // so the renderer's working timer and done-notification stay untouched.
       expect(updates.some((update) => update.status === "idle")).toBe(false);
-      expect(updates.at(-1)).toMatchObject({ status: "working" });
+      expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
       expect(runtimeEvents).not.toContainEqual(
         expect.objectContaining({
           type: "item.updated",
@@ -2862,11 +2863,11 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkTaskStarted(openedSessionId, "task-2", "toolu_bg2"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
     fake.emitMessage(sdkTaskNotification(openedSessionId, "task-1"));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
     expect(updates.some((update) => update.status === "idle")).toBe(false);
 
     fake.emitMessage(sdkTaskNotification(openedSessionId, "task-2"));
@@ -2899,7 +2900,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkTaskStarted(openedSessionId, "task-1", "toolu_bg1"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
     const updatesBeforeSessionState = updates.length;
 
     // The SDK reports the session idle while the background task is still live
@@ -2975,7 +2976,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkTaskStarted(openedSessionId, "task-1", "toolu_bg1"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
     // Break the stream: the pending iteration rejects, driving the catch path.
     fake.emitStreamError(new Error("stream broke"));
@@ -3009,7 +3010,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkTaskStarted(openedSessionId, "task-1", "toolu_bg1"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
     await session.dispose();
 
@@ -3039,7 +3040,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkTaskStarted(openedSessionId, "task-1", "toolu_bg1"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
     // The SDK stream ends (session stop) before any task_notification arrives.
     (fake.runtime as unknown as { close: () => void }).close();
@@ -3073,7 +3074,7 @@ describe("ClaudeSdkSession", () => {
     fake.emitMessage(sdkTaskStarted(openedSessionId, "task-1", "toolu_bg1"));
     fake.emitMessage(sdkSuccessResult(openedSessionId));
     await flushAsyncWork();
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
     // A new user turn starts while the completion was deferred — it owns status.
     await session.startTurn("second", config);
@@ -3087,7 +3088,7 @@ describe("ClaudeSdkSession", () => {
     expect(updates.slice(updatesAfterNewTurn).some((update) => update.status === "idle")).toBe(
       false,
     );
-    expect(updates.at(-1)).toMatchObject({ status: "working" });
+    expect(updates.at(-1)).toMatchObject({ status: "working", attention: "working" });
 
     await session.dispose();
   });

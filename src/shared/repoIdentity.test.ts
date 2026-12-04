@@ -31,10 +31,30 @@ describe("isUnconfirmedSshOrigin", () => {
 });
 
 describe("repoIdentityKey", () => {
-  it("is null until a usable origin is known", () => {
+  it("an HTTPS origin without a repository path", () => {
+    expect(
+      repoIdentityKey({
+        url: "https://example.com/",
+        platform: "github",
+        owner: "owner",
+        repo: "repo",
+      }),
+    ).toBeNull();
+  });
+
+  it("is null for a null remote", () => {
     expect(repoIdentityKey(null)).toBeNull();
+  });
+
+  it("is null for an undefined remote", () => {
     expect(repoIdentityKey(undefined)).toBeNull();
+  });
+
+  it("is null for a remote with a blank owner", () => {
     expect(repoIdentityKey(remote("https://github.com/me/app.git", " "))).toBeNull();
+  });
+
+  it("is null for a remote with an empty repo", () => {
     expect(repoIdentityKey(remote("https://github.com/me/app.git", "me", ""))).toBeNull();
   });
 
@@ -50,7 +70,7 @@ describe("repoIdentityKey", () => {
     ["case-insensitive SSH scheme", "SSH://git@gh-personal/me/app.git"],
     ["raw Azure SSH", "git@ssh.dev.azure.com:v3/org/project/repo"],
   ])("keeps a raw SSH/SCP origin unconfirmed (%s)", (_label, url) => {
-    expect(repoIdentityKey(remote(url))).toBeNull();
+    expect(repoIdentityKey({ url, platform: "github", owner: "me", repo: "app" })).toBeNull();
   });
 
   it("matches HTTP(S) canonical forms regardless of case and trailing .git", () => {

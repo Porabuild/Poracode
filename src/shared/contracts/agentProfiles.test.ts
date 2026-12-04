@@ -52,17 +52,46 @@ describe("agent profile drivers", () => {
     expect(extractAgentProfileInstanceId("cursor:work")).toBe("work");
   });
 
-  it("parses profile kinds and rejects look-alikes", () => {
-    expect(parseAgentProfileKind("claude:work")).toEqual({ driver: "claude", instanceId: "work" });
-    expect(extractAgentProfileInstanceId("cursor:day-job")).toBe("day-job");
+  describe("parseAgentProfileKind", () => {
+    it("claude:work", () => {
+      expect(parseAgentProfileKind("claude:work")).toEqual({
+        driver: "claude",
+        instanceId: "work",
+      });
+    });
 
-    // Base kinds, non-profile instance kinds, and empty ids are not profiles.
-    expect(parseAgentProfileKind("claude")).toBeUndefined();
-    expect(parseAgentProfileKind("acp-generic:gadget")).toBeUndefined();
-    expect(parseAgentProfileKind("cursor:")).toBeUndefined();
-    expect(isAgentProfileKind("codex")).toBe(false);
-    expect(isAgentProfileKind("acp-generic:gadget")).toBe(false);
-    expect(isAgentProfileKind("claude:work")).toBe(true);
+    it("claude", () => {
+      // Base kinds, non-profile instance kinds, and empty ids are not profiles.
+      expect(parseAgentProfileKind("claude")).toBeUndefined();
+    });
+
+    it("acp-generic:gadget", () => {
+      expect(parseAgentProfileKind("acp-generic:gadget")).toBeUndefined();
+    });
+
+    it("cursor:", () => {
+      expect(parseAgentProfileKind("cursor:")).toBeUndefined();
+    });
+  });
+
+  describe("extractAgentProfileInstanceId", () => {
+    it("cursor:day-job", () => {
+      expect(extractAgentProfileInstanceId("cursor:day-job")).toBe("day-job");
+    });
+  });
+
+  describe("isAgentProfileKind", () => {
+    it("codex", () => {
+      expect(isAgentProfileKind("codex")).toBe(false);
+    });
+
+    it("acp-generic:gadget", () => {
+      expect(isAgentProfileKind("acp-generic:gadget")).toBe(false);
+    });
+
+    it("claude:work", () => {
+      expect(isAgentProfileKind("claude:work")).toBe(true);
+    });
   });
 
   it("keeps an instance id containing a colon addressable", () => {
@@ -75,17 +104,29 @@ describe("agent profile drivers", () => {
 });
 
 describe("stripAgentProfileBasePrefix", () => {
-  it("drops the driver word supervisor labels are built with", () => {
+  it("drops matching driver prefix", () => {
     expect(stripAgentProfileBasePrefix("Claude Qwen", "claude:qwen")).toBe("Qwen");
+  });
+
+  it("drops cursor driver prefix", () => {
     expect(stripAgentProfileBasePrefix("Cursor Work", "cursor:work")).toBe("Work");
+  });
+
+  it("keeps multiword remainder", () => {
     // The remainder is the display name verbatim, even when it starts with
     // a word from the base agent's full display label.
     expect(stripAgentProfileBasePrefix("Claude Code Review", "claude:review")).toBe("Code Review");
   });
 
-  it("keeps labels without the driver prefix whole", () => {
+  it("keeps label without driver prefix", () => {
     expect(stripAgentProfileBasePrefix("Work account", "claude:work")).toBe("Work account");
+  });
+
+  it("keeps driver-only label", () => {
     expect(stripAgentProfileBasePrefix("Claude", "claude:work")).toBe("Claude");
+  });
+
+  it("keeps unrelated first word", () => {
     expect(stripAgentProfileBasePrefix("Goose CLI", "acp-generic:goose-cli")).toBe("Goose CLI");
   });
 });

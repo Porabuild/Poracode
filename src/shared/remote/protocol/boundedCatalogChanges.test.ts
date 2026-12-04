@@ -25,11 +25,23 @@ describe("bounded catalog-change contract", () => {
     expect(REMOTE_BOUNDED_CATALOG_CHANGES_DECLARATION).toBe("bounded-v1");
   });
 
-  it("gates on the advertised version, tolerating unknown future versions", () => {
+  it("hostSupportsBoundedCatalogChanges rejects an undefined declaration", () => {
     expect(hostSupportsBoundedCatalogChanges(undefined)).toBe(false);
+  });
+
+  it("hostSupportsBoundedCatalogChanges rejects an empty versions list", () => {
     expect(hostSupportsBoundedCatalogChanges({ versions: [] })).toBe(false);
+  });
+
+  it("hostSupportsBoundedCatalogChanges rejects an unknown version 2 alone", () => {
     expect(hostSupportsBoundedCatalogChanges({ versions: [2] })).toBe(false);
+  });
+
+  it("hostSupportsBoundedCatalogChanges accepts version 1", () => {
     expect(hostSupportsBoundedCatalogChanges({ versions: [1] })).toBe(true);
+  });
+
+  it("hostSupportsBoundedCatalogChanges accepts version 1 alongside a future version", () => {
     expect(hostSupportsBoundedCatalogChanges({ versions: [1, 2] })).toBe(true);
   });
 

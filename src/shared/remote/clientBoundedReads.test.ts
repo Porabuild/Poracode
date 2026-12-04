@@ -839,7 +839,7 @@ describe("RemoteDesktopClient bounded reads", () => {
           : proof;
       await expect(
         clientFor(fixture).boundedThreadHistory("th-000", historyCache ? { historyCache } : {}),
-      ).rejects.toMatchObject({ code: "bounded_read_protocol_error" });
+      ).rejects.toMatchObject({ code: "bounded_read_protocol_error", status: 500 });
     },
   );
 
@@ -1023,7 +1023,7 @@ describe("RemoteDesktopClient bounded reads", () => {
         cursor: first.nextCursor!,
         after: undefined as unknown as RemoteBoundedReadsProof,
       }),
-    ).rejects.toMatchObject({ code: "invalid_reads_request" });
+    ).rejects.toMatchObject({ code: "invalid_reads_request", status: 400 });
     expect(fixture.requests).toHaveLength(dispatched);
   });
 
@@ -1063,7 +1063,7 @@ describe("RemoteDesktopClient bounded reads", () => {
     const client = clientFor(fixture);
     await expect(
       client.boundedCatalogMembership({ threadIds: ["th-000", "th-000"] }),
-    ).rejects.toMatchObject({ code: "invalid_request" });
+    ).rejects.toMatchObject({ code: "invalid_request", status: 400 });
     expect(fixture.requests).toHaveLength(0);
   });
 

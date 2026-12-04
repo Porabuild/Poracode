@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import fixture from "../../../../../../../protocol/remote/v3/fixtures/rich-activity-categories.json";
 import { categorizeItem } from "./toolCallCategorization";

@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackendHostClient } from "./BackendHostClient";
 
 // D5 residual regression: the initialization-failure path used to SIGTERM the
@@ -32,7 +32,14 @@ try {
 }
 process.on("SIGTERM", () => {
   // Deliberately ignored: only the parent's bounded SIGKILL may retire this
-  // child, which is exactly what the retirement join must confirm.
+  // child, which is exactly what the retirement join must confirm. The
+  // pid-keyed marker lets the test prove the signal was actually delivered
+  // before it advances the fake force-kill window.
+  try {
+    fs.writeFileSync(path.join(dir, "sigterm." + process.pid), String(process.pid));
+  } catch {
+    // Marker is best-effort; the test bounds the wait itself.
+  }
 });
 const server = net.createServer();
 server.listen(0, "127.0.0.1", () => {
@@ -57,10 +64,29 @@ process.on("message", (message) => {
 const directories: string[] = [];
 
 afterEach(async () => {
+  vi.useRealTimers();
   for (const directory of directories.splice(0)) {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+async function awaitWithRealDeadline(
+  operation: Promise<void>,
+  label: string,
+  budgetMs = 3_000,
+): Promise<void> {
+  const deadline = new AbortController();
+  try {
+    await Promise.race([
+      operation,
+      delay(budgetMs, undefined, { signal: deadline.signal }).then(() => {
+        throw new Error(`Timed out waiting for ${label}.`);
+      }),
+    ]);
+  } finally {
+    deadline.abort();
+  }
+}
 
 async function waitForPidCount(pids: number[], count: number, budgetMs: number): Promise<void> {
   const deadline = Date.now() + budgetMs;
@@ -80,6 +106,20 @@ async function waitForPortFile(path: string): Promise<number> {
       // not written yet
     }
     if (Date.now() > deadline) throw new Error("Fixture did not report its listening port.");
+    await delay(20);
+  }
+}
+
+async function waitForMarkerFile(path: string, budgetMs: number): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    try {
+      await access(path);
+      return;
+    } catch {
+      // not written yet
+    }
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${path}`);
     await delay(20);
   }
 }
@@ -125,6 +165,10 @@ describe.skipIf(process.platform === "win32")(
   "BackendHostClient failed-generation retirement",
   () => {
     it("admits a successor only after the SIGTERM-ignoring generation is confirmed dead", async () => {
+      // Only setTimeout/clearTimeout are faked: the bounded SIGTERM -> SIGKILL
+      // grace and the respawn backoff become advanceable, while
+      // node:timers/promises delay and Date stay real for the I/O joins.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const directory = await mkdtemp(join(tmpdir(), "poracode-backend-retirement-"));
       directories.push(directory);
       const script = join(directory, "backend-host-retirement.cjs");
@@ -153,6 +197,7 @@ describe.skipIf(process.platform === "win32")(
       });
       try {
         const start = client.startSupervisor();
+        void start.catch(() => undefined);
         await waitForPidCount(pids, 1, 10_000);
         const failedPid = pids[0]!;
         const failedPort = await waitForPortFile(join(directory, `port.${failedPid}`));
@@ -161,31 +206,49 @@ describe.skipIf(process.platform === "win32")(
         // window (bounded grace before SIGKILL) the failed generation is still
         // alive and no successor may be admitted — the old code respawned here
         // while the ignored SIGTERM left the first child holding its port.
-        await delay(1_500);
+        // The marker proves SIGTERM was actually delivered before the fake
+        // force-kill window is advanced.
+        await waitForMarkerFile(join(directory, `sigterm.${failedPid}`), 10_000);
+        await vi.advanceTimersByTimeAsync(1_500);
         expect(isAlive(failedPid)).toBe(true);
         expect(pids).toHaveLength(1);
         expect(await portIsBound(failedPort)).toBe(true);
 
-        // The bounded SIGKILL confirms the exit and frees the custody; only now
-        // does the respawn become eligible.
+        // The rest of the production grace fires the real SIGKILL; the
+        // actual-exit join and the respawn backoff still run on real I/O
+        // before the successor is admitted.
+        await vi.advanceTimersByTimeAsync(1_600);
         await waitForDeath(failedPid, 12_000);
         expect(await portIsBound(failedPort)).toBe(false);
+        await vi.advanceTimersByTimeAsync(1_100);
         await waitForPidCount(pids, 2, 12_000);
         const successorPid = pids[1]!;
         expect(successorPid).not.toBe(failedPid);
         expect(isAlive(failedPid)).toBe(false);
 
-        await start;
+        await awaitWithRealDeadline(start, "successor startup", 10_000);
         const successorPort = await waitForPortFile(join(directory, `port.${successorPid}`));
 
         // The successor ignores SIGTERM as well: disposal must still escalate
-        // and join it, and its port must be released.
-        await client.disposeAsync({ timeoutMs: 150 });
+        // and join it, and its port must be released. The drain race's zero
+        // budget is flushed first so the retirement path is reached, then the
+        // marker proves SIGTERM landed before the fake grace is advanced.
+        const disposal = client.disposeAsync({ timeoutMs: 150 });
+        void disposal.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(0);
+        await waitForMarkerFile(join(directory, `sigterm.${successorPid}`), 10_000);
+        await vi.advanceTimersByTimeAsync(3_100);
+        await awaitWithRealDeadline(disposal, "successor disposal");
         await waitForDeath(successorPid, 12_000);
         expect(await portIsBound(successorPort)).toBe(false);
       } finally {
+        vi.useRealTimers();
         delete process.env.PORACODE_TEST_RETIRE_DIR;
-        await client.disposeAsync({ timeoutMs: 0 }).catch(() => undefined);
+        // Kill owned fixture children before disposal: restoring real timers
+        // discards pending fake force/deadline timers, so an in-flight
+        // retirement join could otherwise wait forever for a SIGKILL that is
+        // never scheduled. SIGKILL first lets the exit join resolve on real
+        // events. `pids` only contains generations this client reported.
         for (const pid of pids) {
           try {
             process.kill(pid, "SIGKILL");
@@ -193,7 +256,11 @@ describe.skipIf(process.platform === "win32")(
             // already gone
           }
         }
+        await awaitWithRealDeadline(
+          client.disposeAsync({ timeoutMs: 0 }),
+          "cleanup disposal",
+        ).catch(() => undefined);
       }
-    }, 45_000);
+    }, 90_000);
   },
 );

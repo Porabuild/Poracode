@@ -44,9 +44,14 @@ describe("isChatFileSource", () => {
 });
 
 describe("chatFileLocalPath", () => {
-  it("decodes file:// URL paths exactly once", () => {
-    expect(chatFileLocalPath("file:///C:/out/my%20build.zip")).toBe("C:/out/my build.zip");
-    expect(chatFileLocalPath("file:///tmp/a%2520b.zip")).toBe("/tmp/a%20b.zip");
+  describe("decodes file:// URL paths exactly once", () => {
+    it("path-like string (29 chars)", () => {
+      expect(chatFileLocalPath("file:///C:/out/my%20build.zip")).toBe("C:/out/my build.zip");
+    });
+
+    it("path-like string (23 chars)", () => {
+      expect(chatFileLocalPath("file:///tmp/a%2520b.zip")).toBe("/tmp/a%20b.zip");
+    });
   });
 
   it("decodes canonical local URLs and keeps literal percent names", () => {
@@ -57,9 +62,19 @@ describe("chatFileLocalPath", () => {
     expect(chatFileLocalPath("file://nas/share/a.zip")).toBe("//nas/share/a.zip");
   });
 
-  it("passes plain filesystem paths through unchanged", () => {
-    expect(chatFileLocalPath("C:\\out\\a.zip")).toBe("C:\\out\\a.zip");
-    expect(chatFileLocalPath("/tmp/a.zip")).toBe("/tmp/a.zip");
+  describe("passes plain filesystem paths through unchanged", () => {
+    it("path-like string (12 chars)", () => {
+      expect(chatFileLocalPath("C:\\out\\a.zip")).toBe("C:\\out\\a.zip");
+    });
+
+    it("path-like string (10 chars)", () => {
+      expect(chatFileLocalPath("/tmp/a.zip")).toBe("/tmp/a.zip");
+    });
+  });
+
+  // keeps a literal percent and ?/# in a raw typed path.
+  it('"/repo/a%20b.zip"', () => {
+    expect(chatFileLocalPath("/repo/a%20b.zip")).toBe("/repo/a%20b.zip");
   });
 
   it.each(["poracode-local://local/a%ZZ.zip", "javascript:a.zip", ""])(
@@ -71,63 +86,94 @@ describe("chatFileLocalPath", () => {
 });
 
 describe("isChatDownloadPath / isChatDownloadSource", () => {
-  it.each([
-    "release.zip",
-    "app.tar",
-    "a.gz",
-    "a.tgz",
-    "a.bz2",
-    "a.xz",
-    "a.7z",
-    "a.rar",
-    "spec.PDF",
-    "doc.docx",
-    "a.odt",
-    "a.rtf",
-    "s.pptx",
-    "t.ods",
-    "s.xlsx",
-    "a.csv",
-    "a.tsv",
-    "b.epub",
-    "n.txt",
-    "a.apk",
-    "a.aab",
-    "a.ipa",
-    "a.dmg",
-    "a.pkg",
-    "a.exe",
-    "a.msi",
-    "a.deb",
-    "a.rpm",
-  ])("classifies artifact path %s", (path) => {
-    expect(isChatDownloadPath(path)).toBe(true);
+  describe("isChatDownloadPath", () => {
+    it.each([
+      "release.zip",
+      "app.tar",
+      "a.gz",
+      "a.tgz",
+      "a.bz2",
+      "a.xz",
+      "a.7z",
+      "a.rar",
+      "spec.PDF",
+      "doc.docx",
+      "a.odt",
+      "a.rtf",
+      "s.pptx",
+      "t.ods",
+      "s.xlsx",
+      "a.csv",
+      "a.tsv",
+      "b.epub",
+      "n.txt",
+      "a.apk",
+      "a.aab",
+      "a.ipa",
+      "a.dmg",
+      "a.pkg",
+      "a.exe",
+      "a.msi",
+      "a.deb",
+      "a.rpm",
+    ])("classifies artifact path %s", (path) => {
+      expect(isChatDownloadPath(path)).toBe(true);
+    });
+
+    it.each([
+      "src/file.ts",
+      "app.js",
+      "data.json",
+      "README.md",
+      "image.png",
+      "clip.mp4",
+      "no-extension",
+      ".zip",
+    ])("does not classify %s as a markdown artifact", (path) => {
+      expect(isChatDownloadPath(path)).toBe(false);
+    });
+
+    describe("honors a binary mime hint", () => {
+      it('"blob" / "application/octet-stream"', () => {
+        expect(isChatDownloadPath("blob", "application/octet-stream")).toBe(true);
+      });
+
+      it('"doc" / "application/pdf"', () => {
+        expect(isChatDownloadPath("doc", "application/pdf")).toBe(true);
+      });
+    });
   });
 
-  it.each([
-    "src/file.ts",
-    "app.js",
-    "data.json",
-    "README.md",
-    "image.png",
-    "clip.mp4",
-    "no-extension",
-    ".zip",
-  ])("does not classify %s as a markdown artifact", (path) => {
-    expect(isChatDownloadPath(path)).toBe(false);
-  });
+  describe("isChatDownloadSource", () => {
+    describe("combines the safety gate with classification", () => {
+      it('"poracode-local://local/C:/out/a.zip"', () => {
+        expect(isChatDownloadSource("poracode-local://local/C:/out/a.zip")).toBe(true);
+      });
 
-  it("honors a binary mime hint", () => {
-    expect(isChatDownloadPath("blob", "application/octet-stream")).toBe(true);
-    expect(isChatDownloadPath("doc", "application/pdf")).toBe(true);
-  });
+      it('"poracode-local://local/C:/src/a.ts"', () => {
+        expect(isChatDownloadSource("poracode-local://local/C:/src/a.ts")).toBe(false);
+      });
 
-  it("combines the safety gate with classification", () => {
-    expect(isChatDownloadSource("poracode-local://local/C:/out/a.zip")).toBe(true);
-    expect(isChatDownloadSource("poracode-local://local/C:/src/a.ts")).toBe(false);
-    expect(isChatDownloadSource("https://example.test/a.zip")).toBe(false);
-    expect(isChatDownloadSource("file:///tmp/a.zip")).toBe(true);
-    expect(isChatDownloadSource("out/../evil.zip")).toBe(true); // card is safe; the host rejects traversal
+      it('"https://example.test/a.zip"', () => {
+        expect(isChatDownloadSource("https://example.test/a.zip")).toBe(false);
+      });
+
+      it('"file:///tmp/a.zip"', () => {
+        expect(isChatDownloadSource("file:///tmp/a.zip")).toBe(true);
+      });
+
+      it('"out/../evil.zip"', () => {
+        expect(isChatDownloadSource("out/../evil.zip")).toBe(true);
+        // card is safe; the host rejects traversal
+      });
+    });
+  });
+});
+
+describe("isChatDownloadPath", () => {
+  // keeps a literal percent and ?/# in a raw typed path.
+  it('"/repo/a?b.zip"', () => {
+    expect(isChatDownloadPath("/repo/a?b.zip")).toBe(true);
   });
 });
 
@@ -135,13 +181,18 @@ describe("chatFileName", () => {
   it("prefers the explicit name", () => {
     expect(chatFileName("/tmp/a.zip", "  Report.zip  ")).toBe("Report.zip");
   });
-  it("keeps a literal percent and ?/# in a raw typed path", () => {
+  // keeps a literal percent and ?/# in a raw typed path.
+  it('"/repo/a%20b.zip"', () => {
     expect(chatFileName("/repo/a%20b.zip")).toBe("a%20b.zip");
-    expect(chatFileLocalPath("/repo/a%20b.zip")).toBe("/repo/a%20b.zip");
-    expect(isChatDownloadPath("/repo/a?b.zip")).toBe(true);
   });
-  it("shows the decoded basename, not raw URL encoding", () => {
-    expect(chatFileName("file:///C:/out/my%20build.zip")).toBe("my build.zip");
-    expect(chatFileName("poracode-local://local/tmp/ünïcode.zip")).toBe("ünïcode.zip");
+
+  describe("shows the decoded basename, not raw URL encoding", () => {
+    it("path-like string (29 chars)", () => {
+      expect(chatFileName("file:///C:/out/my%20build.zip")).toBe("my build.zip");
+    });
+
+    it("path-like string (38 chars)", () => {
+      expect(chatFileName("poracode-local://local/tmp/ünïcode.zip")).toBe("ünïcode.zip");
+    });
   });
 });

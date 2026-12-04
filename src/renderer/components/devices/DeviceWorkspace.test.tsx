@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { DeviceSession } from "@/shared/deviceWorkspace";
@@ -31,6 +31,7 @@ const liveFixture = vi.hoisted(() => ({
   status: "streaming" as "connecting" | "streaming" | "reconnecting" | "closed",
   pressButton: null as ((button: "home" | "back" | "recents") => void) | null,
 }));
+const popupIframes: HTMLIFrameElement[] = [];
 vi.mock("./LiveDevicePreview", async () => {
   const { useEffect } = await import("react");
   return {
@@ -77,17 +78,23 @@ vi.mock("./deviceClient", () => ({
       : invoke(mocks, "host-thread"),
 }));
 afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-  routing.replacement = false;
-  liveFixture.status = "streaming";
-  liveFixture.pressButton = null;
-  usePanelStore.setState({
-    deviceWorkspaceThreadId: null,
-    deviceWorkspaceDetached: false,
-    rightPanelTab: "git",
-    bottomPanelDocks: { left: null, right: null },
-  });
+  try {
+    cleanup();
+  } finally {
+    for (const iframe of popupIframes) iframe.remove();
+    popupIframes.length = 0;
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    routing.replacement = false;
+    liveFixture.status = "streaming";
+    liveFixture.pressButton = null;
+    usePanelStore.setState({
+      deviceWorkspaceThreadId: null,
+      deviceWorkspaceDetached: false,
+      rightPanelTab: "git",
+      bottomPanelDocks: { left: null, right: null },
+    });
+  }
 });
 const device = {
   id: "android:fixture",
@@ -281,6 +288,7 @@ describe("device workspace UI", () => {
   it("moves the same controller to a separate window and returns it without losing input", async () => {
     setup();
     const iframe = document.createElement("iframe");
+    popupIframes.push(iframe);
     document.body.append(iframe);
     const child = iframe.contentWindow!;
     vi.spyOn(child, "focus").mockImplementation(() => {});
@@ -328,6 +336,7 @@ describe("device workspace UI", () => {
   it("returns the preview to the panel when its OS window closes", async () => {
     setup();
     const iframe = document.createElement("iframe");
+    popupIframes.push(iframe);
     document.body.append(iframe);
     const child = iframe.contentWindow!;
     vi.spyOn(child, "focus").mockImplementation(() => {});
@@ -604,6 +613,7 @@ describe("device workspace UI", () => {
     });
     const opener = document.getElementById("panel-devices-local-thread")!;
     const restore = vi.spyOn(opener, "focus");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       act(() => usePanelStore.getState().closeAllPanels());
       act(() => {
@@ -624,12 +634,13 @@ describe("device workspace UI", () => {
       const focused = document.activeElement;
       expect(callbacks.length).toBeGreaterThan(0);
       act(() => callbacks.forEach((callback) => callback(0)));
-      await act(() => new Promise((resolve) => setTimeout(resolve, PANEL_EXIT_DURATION_MS + 20)));
+      await act(() => vi.advanceTimersByTimeAsync(PANEL_EXIT_DURATION_MS + 20));
       expect(restore).not.toHaveBeenCalled();
       expect(document.activeElement).toBe(focused);
     } finally {
       restore.mockRestore();
       frame.mockRestore();
+      vi.useRealTimers();
     }
   });
 
@@ -776,29 +787,40 @@ describe("device workspace UI", () => {
   it("pauses hidden capture and all input while preserving the lease across tabs", async () => {
     setup();
     const view = render(<Workspace />);
-    await openDeviceWithControl();
-    await screen.findByRole("button", { name: "Home" });
-    await waitFor(() => expect(mocks.deviceFrame).toHaveBeenCalled());
-    const input = screen.getByRole("textbox", { name: "Type on device" });
-    fireEvent.change(input, { target: { value: "hidden input" } });
-    const home = screen.getByRole("button", { name: "Home" });
-    const preview = await screen.findByRole("button", { name: "Live device preview" });
-    const captureSignal = mocks.deviceFrame.mock.calls.at(-1)?.[2];
-    view.rerender(<Workspace visible={false} />);
-    expect(screen.getByTestId("device-workspace").hasAttribute("inert")).toBe(true);
-    expect(screen.getByTestId("device-workspace").getAttribute("aria-hidden")).toBe("true");
-    expect(captureSignal).toHaveProperty("aborted", true);
-    expect(home).toHaveProperty("disabled", true);
-    expect(input).toHaveProperty("disabled", true);
-    fireEvent.click(home);
-    fireEvent.keyDown(preview, { key: "Enter" });
-    fireEvent.submit(input.closest("form")!);
-    expect(mocks.deviceAction).not.toHaveBeenCalled();
-    expect(mocks.detachDevice).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Detach" })).toBeNull();
-    const frames = mocks.deviceFrame.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    expect(mocks.deviceFrame).toHaveBeenCalledTimes(frames);
+    fireEvent.click(await screen.findByRole("button", { name: "Device actions" }));
+    const open = await screen.findByRole("menuitem", { name: "Open with control" });
+    let frames: number;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        fireEvent.click(open);
+      });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mocks.deviceFrame).toHaveBeenCalled();
+      const input = screen.getByRole("textbox", { name: "Type on device" });
+      fireEvent.change(input, { target: { value: "hidden input" } });
+      const home = screen.getByRole("button", { name: "Home" });
+      expect(home).toHaveProperty("disabled", false);
+      const preview = screen.getByRole("button", { name: "Live device preview" });
+      const captureSignal = mocks.deviceFrame.mock.calls.at(-1)?.[2];
+      view.rerender(<Workspace visible={false} />);
+      expect(screen.getByTestId("device-workspace").hasAttribute("inert")).toBe(true);
+      expect(screen.getByTestId("device-workspace").getAttribute("aria-hidden")).toBe("true");
+      expect(captureSignal).toHaveProperty("aborted", true);
+      expect(home).toHaveProperty("disabled", true);
+      expect(input).toHaveProperty("disabled", true);
+      fireEvent.click(home);
+      fireEvent.keyDown(preview, { key: "Enter" });
+      fireEvent.submit(input.closest("form")!);
+      expect(mocks.deviceAction).not.toHaveBeenCalled();
+      expect(mocks.detachDevice).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Detach" })).toBeNull();
+      frames = mocks.deviceFrame.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(800));
+      expect(mocks.deviceFrame).toHaveBeenCalledTimes(frames);
+    } finally {
+      vi.useRealTimers();
+    }
     view.rerender(<Workspace />);
     expect(await screen.findByRole("button", { name: "Home" })).toHaveProperty("disabled", false);
     expect(mocks.attachDevice).toHaveBeenCalledTimes(1);

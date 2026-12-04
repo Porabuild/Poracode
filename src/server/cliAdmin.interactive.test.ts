@@ -3,7 +3,6 @@ import { Readable } from "node:stream";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runAdminCli, parseAdminCli } from "./cliAdmin";
-import { readEnvironmentStdin, readMcpDefinitionInput } from "./cliAdminInput";
 import { mcpServerSchema } from "@/shared/contracts/mcpServer";
 import { hostAdminRequestSchema } from "@/shared/hostAdminProtocol";
 
@@ -958,13 +957,25 @@ describe("interactive provider administration", () => {
   });
 
   it.each([
-    ["--prompt-env", "BAD-NAME"],
-    ["--prompt-env", "__proto__"],
-    ["--prompt-env", "KEY", "--prompt-env", "KEY"],
-    ["--prompt-env", "KEY", "--env-file", "fixture.json"],
-    ["--env-stdin", "--env-file", "fixture.json"],
-    ["--env-stdin", "--prompt-env", "KEY"],
-  ])("rejects conflicting or invalid secret sources (%j)", (...flags) => {
+    { description: "invalid environment variable name", args: ["--prompt-env", "BAD-NAME"] },
+    { description: "proto-named environment variable", args: ["--prompt-env", "__proto__"] },
+    {
+      description: "duplicate prompt env flag",
+      args: ["--prompt-env", "KEY", "--prompt-env", "KEY"],
+    },
+    {
+      description: "prompt env combined with env file",
+      args: ["--prompt-env", "KEY", "--env-file", "fixture.json"],
+    },
+    {
+      description: "env stdin combined with env file",
+      args: ["--env-stdin", "--env-file", "fixture.json"],
+    },
+    {
+      description: "env stdin combined with prompt env",
+      args: ["--env-stdin", "--prompt-env", "KEY"],
+    },
+  ])("rejects conflicting or invalid secret sources ($description)", ({ args: flags }) => {
     expect(() => parseAdminCli(["providers", "configure", "work", ...flags])).toThrow(Error);
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -1458,114 +1469,5 @@ describe("interactive provider administration", () => {
     expect(failure).toBeInstanceOf(Error);
     expect(String(failure)).not.toContain("synthetic-secret");
     expect(mocks.request).not.toHaveBeenCalled();
-  });
-});
-
-describe("bounded MCP definition input", () => {
-  it("decodes split UTF-8 and applies canonical defaults", async () => {
-    const raw = {
-      id: "exact-id",
-      name: "fixture",
-      description: "synthetic-🔑",
-      transport: { type: "stdio", command: "fixture" },
-    };
-    const bytes = Buffer.from(JSON.stringify(raw));
-    const split = bytes.indexOf(Buffer.from("🔑")) + 1;
-    await expect(
-      readMcpDefinitionInput(
-        Readable.from([bytes.subarray(0, split), bytes.subarray(split)]),
-        raw.id,
-      ),
-    ).resolves.toEqual(mcpServerSchema.parse(raw));
-  });
-
-  it.each([
-    "synthetic-private-invalid-json",
-    "[]",
-    '{"id":"other-id"}',
-    '{"id":"exact-id","name":"fixture","transport":{"type":"http","url":"https://fixture.test","headers":{"Authorization":"«redacted»"}}}',
-  ])("rejects unsupported/masked input without returning private values (%s)", async (raw) => {
-    const failure = await readMcpDefinitionInput(
-      Readable.from([Buffer.from(raw)]),
-      "exact-id",
-    ).catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(Error);
-    expect(String(failure)).not.toContain("synthetic-private");
-  });
-
-  it("retires oversized iterators and preserves I/O failure causes without exposing them", async () => {
-    let retired = false;
-    const oversized = (async function* () {
-      try {
-        yield Buffer.alloc(65_537, 32);
-      } finally {
-        retired = true;
-      }
-    })();
-    await expect(readMcpDefinitionInput(oversized, "exact-id", "file")).rejects.toThrow(
-      "65536 bytes",
-    );
-    expect(retired).toBe(true);
-    const cause = new Error("synthetic-private-file-detail");
-    const broken = (async function* () {
-      yield Buffer.from('{"id":');
-      throw cause;
-    })();
-    const failure = await readMcpDefinitionInput(broken, "exact-id").catch(
-      (error: unknown) => error,
-    );
-    expect(failure).toMatchObject({ cause });
-    expect(String(failure)).not.toContain("synthetic-private");
-    await expect(
-      readMcpDefinitionInput(Readable.from([Buffer.from([255])]), "exact-id"),
-    ).rejects.toThrow("UTF-8");
-  });
-});
-
-describe("bounded environment JSON input", () => {
-  it("reads split Unicode JSON without changing values", async () => {
-    const bytes = Buffer.from('{"FIXTURE_KEY":"synthetic-🔑"}');
-    const split = bytes.length - 3;
-    await expect(
-      readEnvironmentStdin(Readable.from([bytes.subarray(0, split), bytes.subarray(split)])),
-    ).resolves.toEqual({ FIXTURE_KEY: "synthetic-🔑" });
-  });
-
-  it.each(["", "[]", '{"KEY":42}', '{"BAD-NAME":"value"}', '{"__proto__":"value"}', "null"])(
-    "refuses malformed/unsupported environment input without echoing its values (%s)",
-    async (text) => {
-      await expect(readEnvironmentStdin(Readable.from([Buffer.from(text)]))).rejects.toThrow(
-        "nothing was saved",
-      );
-    },
-  );
-
-  it("bounds pipe bytes and individual values", async () => {
-    await expect(readEnvironmentStdin(Readable.from([Buffer.alloc(65_537, 32)]))).rejects.toThrow(
-      "65536 bytes",
-    );
-    await expect(
-      readEnvironmentStdin(
-        Readable.from([Buffer.from(JSON.stringify({ KEY: "x".repeat(16_385) }))]),
-      ),
-    ).rejects.toThrow("16384 characters");
-    await expect(
-      readEnvironmentStdin(
-        Readable.from([
-          Buffer.concat([Buffer.from('{"KEY":"'), Buffer.from([255]), Buffer.from('"}')]),
-        ]),
-      ),
-    ).rejects.toThrow("JSON object");
-  });
-
-  it("retains a stream failure as the cause without printing it as an input value", async () => {
-    const failure = new Error("synthetic-sensitive-stream-detail");
-    const input = (async function* () {
-      yield Buffer.from('{"KEY":');
-      throw failure;
-    })();
-    const error = await readEnvironmentStdin(input).catch((value: unknown) => value);
-    expect(error).toMatchObject({ cause: failure });
-    expect(String(error)).not.toContain("synthetic-sensitive");
   });
 });

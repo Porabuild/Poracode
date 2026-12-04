@@ -6,12 +6,26 @@ import {
 } from "./thoughtLevel";
 
 describe("findThoughtLevelConfigOption", () => {
-  it("returns undefined for non-array input", () => {
-    expect(findThoughtLevelConfigOption(undefined)).toBeUndefined();
-    expect(findThoughtLevelConfigOption(null)).toBeUndefined();
-    expect(findThoughtLevelConfigOption("thought_level")).toBeUndefined();
-    expect(findThoughtLevelConfigOption({ id: "thought_level" })).toBeUndefined();
-    expect(findThoughtLevelConfigOption(42)).toBeUndefined();
+  describe("returns undefined for non-array input", () => {
+    it("undefined", () => {
+      expect(findThoughtLevelConfigOption(undefined)).toBeUndefined();
+    });
+
+    it("null", () => {
+      expect(findThoughtLevelConfigOption(null)).toBeUndefined();
+    });
+
+    it("string (13 chars)", () => {
+      expect(findThoughtLevelConfigOption("thought_level")).toBeUndefined();
+    });
+
+    it("object with id", () => {
+      expect(findThoughtLevelConfigOption({ id: "thought_level" })).toBeUndefined();
+    });
+
+    it("42", () => {
+      expect(findThoughtLevelConfigOption(42)).toBeUndefined();
+    });
   });
 
   it("returns undefined for an empty array", () => {

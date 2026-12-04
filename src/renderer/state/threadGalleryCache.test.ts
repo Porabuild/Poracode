@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ThreadGalleryCollection } from "@/renderer/components/thread/ChatPane/parts/items/threadGalleryImages";
 import type { RuntimeChatItem } from "./slices/runtimeEventSlice";

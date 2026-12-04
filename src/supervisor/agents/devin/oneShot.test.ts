@@ -1,6 +1,6 @@
 import type { DevinModelFamily } from "./models";
 import type { prepareOneShot, spawnAgent } from "../../oneShotSpawn";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   cachedForKey: vi.fn<() => DevinModelFamily[]>(() => []),
   key: vi.fn<() => string>(() => "k"),
@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   defaultScope: vi.fn<() => Promise<{ generation: string; volatileGeneration: string }>>(
     async () => ({ generation: "gen-default", volatileGeneration: "vol:default" }),
   ),
-  spawn: vi.fn<typeof spawnAgent>().mockResolvedValue("OK"),
+  spawn: vi.fn<typeof spawnAgent>(async () => "OK"),
   prepare: vi.fn<typeof prepareOneShot>(),
 }));
 vi.mock("./modelCatalog", () => ({
@@ -46,6 +46,18 @@ const representativeCatalog: DevinModelFamily[] = [
     ],
   },
 ];
+
+// clearMocks keeps implementations, so mockReset restores each declared
+// vi.fn(initial) default before every case.
+beforeEach(() => {
+  mocks.cachedForKey.mockReset();
+  mocks.key.mockReset();
+  mocks.loadForKey.mockReset();
+  mocks.volatileScope.mockReset();
+  mocks.defaultScope.mockReset();
+  mocks.prepare.mockReset();
+  mocks.spawn.mockReset();
+});
 
 it("loads a cold catalog before resolving utility effort and Fast", async () => {
   mocks.cachedForKey.mockReturnValue([]);
@@ -236,13 +248,6 @@ it("resolves the complete tuple warm, including present thinking and context car
   // carriers stay present and land on the plain sibling; a present carrier
   // with no matching variant refuses visibly instead of being dropped.
   mocks.cachedForKey.mockReturnValue(representativeCatalog);
-  // Earlier tests poison the default-lane scope mocks on purpose; restore the
-  // resolvable scope this warm-resolution fixture needs.
-  mocks.defaultScope.mockResolvedValue({
-    generation: "gen-default",
-    volatileGeneration: "vol:default",
-  });
-  mocks.volatileScope.mockResolvedValue("vol:fixed");
   mocks.prepare.mockResolvedValue({
     spec: { command: "devin", args: [], cwd: "/tmp" },
     spawn: mocks.spawn,

@@ -190,9 +190,17 @@ describe("remote socket policy", () => {
     expect(onDead).toHaveBeenCalledWith(socket);
   });
 
-  it("recognizes policy and explicit expiry closes", () => {
-    expect(isUnauthorizedRemoteSocketClose(1008, "")).toBe(true);
-    expect(isUnauthorizedRemoteSocketClose(1000, "Remote access session expired")).toBe(true);
-    expect(isUnauthorizedRemoteSocketClose(1000, "normal")).toBe(false);
+  describe("isUnauthorizedRemoteSocketClose", () => {
+    it('1008, ""', () => {
+      expect(isUnauthorizedRemoteSocketClose(1008, "")).toBe(true);
+    });
+
+    it("1000, Remote access session expired", () => {
+      expect(isUnauthorizedRemoteSocketClose(1000, "Remote access session expired")).toBe(true);
+    });
+
+    it("1000, normal", () => {
+      expect(isUnauthorizedRemoteSocketClose(1000, "normal")).toBe(false);
+    });
   });
 });

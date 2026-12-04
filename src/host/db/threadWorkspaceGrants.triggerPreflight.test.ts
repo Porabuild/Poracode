@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { constants, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, initDatabase } from "./connection";
 import {
   assertRequiredDatabaseSchema,
@@ -18,7 +18,35 @@ import {
 } from "./threadWorkspaceGrantsSchema56";
 
 let directory: string;
+let pristineDirectory: string;
+let pristinePath: string;
+let pristineReady = false;
 const handles: InstanceType<typeof Database>[] = [];
+
+beforeAll(() => {
+  const previousNativeBindingEnv = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+  try {
+    if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+    mkdirSync("tmp/devin", { recursive: true });
+    pristineDirectory = mkdtempSync("tmp/devin/workspace-owner56-pristine-");
+    pristinePath = join(pristineDirectory, "state.sqlite");
+    // journal_mode stays "delete" on this path, so closing checkpoints the file.
+    createSchema53PayloadOriginDatabase(pristinePath).close();
+    pristineReady = true;
+  } finally {
+    if (previousNativeBindingEnv === undefined) {
+      delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+    } else {
+      process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = previousNativeBindingEnv;
+    }
+    if (!pristineReady && pristineDirectory) {
+      rmSync(pristineDirectory, { recursive: true, force: true });
+    }
+  }
+});
+afterAll(() => {
+  if (pristineDirectory) rmSync(pristineDirectory, { recursive: true, force: true });
+});
 beforeEach(() => {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
   mkdirSync("tmp/devin", { recursive: true });
@@ -33,7 +61,11 @@ afterEach(() => {
 
 function fixture(version: 54 | 55 | 56 | typeof LATEST_SCHEMA_VERSION) {
   const path = join(directory, "state.sqlite");
-  const sqlite = createSchema53PayloadOriginDatabase(path);
+  copyFileSync(pristinePath, path, constants.COPYFILE_EXCL);
+  const sqlite = new Database(path, {
+    ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+  });
+  sqlite.pragma("foreign_keys = ON");
   handles.push(sqlite);
   for (const migration of DATABASE_MIGRATIONS) {
     if (migration.version <= 53 || migration.version > version) continue;

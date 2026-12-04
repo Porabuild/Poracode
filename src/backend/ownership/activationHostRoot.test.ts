@@ -115,7 +115,9 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
     const result = await activateStagedHostRoot({ profileNamespace: namespace });
 
     expect(result.credentialOutcome).toBe("adopted-existing-key");
-    expect(result.keyFingerprint).toBe(secretKeyFingerprint(key));
+    expect(result.keyFingerprint).toBe(
+      "648aa5c579fb30f38af744d97d6ec840c7a91277a499a0d780f3e7314eca090b",
+    );
     expect(readFileSync(join(result.dataRoot, "secret-key.headless"), "utf8").trim()).toBe(key);
     // Restart custody: the controller-owned initialization adopts the activated
     // key in one owner generation and again after a full restart.
@@ -160,7 +162,9 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
         onOwnerWait: () => desktopLease.release(),
       });
       expect(result.credentialOutcome).toBe("adopted-os-sealed-key");
-      expect(result.keyFingerprint).toBe(secretKeyFingerprint(key));
+      expect(result.keyFingerprint).toBe(
+        "f849d67325facf04177bc663b2dc544051831c589ef581d412f2eba44834e77c",
+      );
       // The safe blob was archived out of the key-file scan and the offer was
       // retired before the answer was returned.
       expect(existsSync(join(result.dataRoot, "secret-key.safe"))).toBe(false);
@@ -197,7 +201,9 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
     });
 
     expect(result.credentialOutcome).toBe("fresh-key-sign-in-again");
-    expect(result.keyFingerprint).not.toBe(secretKeyFingerprint(previousKey));
+    expect(result.keyFingerprint).not.toBe(
+      "4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0",
+    );
     expect(existsSync(join(result.dataRoot, "secret-key.safe"))).toBe(false);
     expect(existsSync(join(result.dataRoot, HOST_ACTIVATION_ARCHIVE_DIR, "secret-key.safe"))).toBe(
       true,
@@ -382,7 +388,9 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
         existsSync(join(paths.dataRoot, HOST_ACTIVATION_ARCHIVE_DIR, "host-import.staged.json")),
       ).toBe(true);
       const recordLease = HostOwnerLease.acquire(paths, "headless");
-      expect(readHostActivationRecord(recordLease).keyFingerprint).toBe(secretKeyFingerprint(key));
+      expect(readHostActivationRecord(recordLease).keyFingerprint).toBe(
+        "78b37abf24aecb9a7dea23f58120c6257872846a097471296c9947182aa1c875",
+      );
       recordLease.release();
     });
 

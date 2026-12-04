@@ -45,6 +45,7 @@ async function fixture(
     readThread: () => null,
     readPage: async () => ({ threads: [], nextCursor: null }),
   },
+  options: { ready?: boolean } = {},
 ) {
   mkdirSync("tmp", { recursive: true });
   const root = mkdtempSync(join(process.cwd(), "tmp/desktop-admin-"));
@@ -114,7 +115,7 @@ async function fixture(
   });
   closing.push(() => admin.dispose());
   await admin.start();
-  owner.setPhase("ready");
+  if (options.ready !== false) owner.setPhase("ready");
   return {
     owner,
     fence,
@@ -513,3 +514,55 @@ it.each(["caller", "shutdown"])(
     expect(joined).toBe(trigger === "shutdown");
   },
 );
+
+it("reports starting and refuses administration until the owner lease is ready", async () => {
+  const f = await fixture(undefined, undefined, { ready: false });
+  await expect(callHostControl(f.paths, "describe")).resolves.toMatchObject({
+    result: { mode: "desktop", state: "starting", endpoint: null },
+  });
+  await expect(
+    callHostControl(f.paths, "admin", {
+      expectedGeneration: f.owner.generation,
+      payload: hostAdminRequest({ action: "clients-list" }),
+    }),
+  ).rejects.toThrow("not-ready");
+  f.owner.setPhase("ready");
+  await expect(
+    requestHostAdministration(f.paths.profileNamespace, { action: "clients-list" }),
+  ).resolves.toEqual({ clients: [] });
+});
+
+it("refuses control requests and persists nothing once the data custody fence is released", async () => {
+  const f = await fixture();
+  f.fence.release();
+  // The fence's own custody proof names the failure exactly, and the owner
+  // lease stays held — the released fence alone revokes control.
+  expect(() => f.fence.assertActive()).toThrow(
+    "The Poracode data custody fence is no longer active.",
+  );
+  f.owner.assertActive();
+  // Custody is asserted before dispatch, so the server destroys the control
+  // socket without a reply: the client observes the transport failure, not
+  // the server's internal reason.
+  await expect(callHostControl(f.paths, "describe")).rejects.toThrow(
+    "Current host control could not be reached.",
+  );
+  await expect(
+    callHostControl(f.paths, "admin", {
+      expectedGeneration: f.owner.generation,
+      payload: hostAdminRequest({
+        action: "providers-add",
+        profile: {
+          id: "fenced-profile",
+          driver: "codex",
+          displayName: "Fenced profile",
+          config: { homeDir: "~/.fixture-only" },
+          environment: { FIXTURE_KEY: { value: "local-only-value", sensitive: true } },
+        },
+      }),
+    }),
+  ).rejects.toThrow("Current host control could not be reached.");
+  expect(readSharedSettingsFile(join(f.paths.dataRoot, "settings.json")).agentInstances).toEqual(
+    {},
+  );
+});

@@ -55,8 +55,11 @@ describe("isLockFile", () => {
 });
 
 describe("branchNameFromRemoteRef", () => {
-  it("parses fully-qualified remote refs without branch metadata", () => {
+  it("parses master from refs/remotes/origin/master without branch metadata", () => {
     expect(branchNameFromRemoteRef("refs/remotes/origin/master")).toBe("master");
+  });
+
+  it("parses release/x from refs/remotes/upstream/release/x without branch metadata", () => {
     expect(branchNameFromRemoteRef("refs/remotes/upstream/release/x")).toBe("release/x");
   });
 

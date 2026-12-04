@@ -157,25 +157,44 @@ describe("mDNS advertisement packet", () => {
   });
 });
 
-/** Builds a query packet from raw bytes (independent of the builder). */
-function buildQuery(type: number, quBit: boolean): Buffer {
+interface QueryQuestion {
+  readonly label?: string;
+  readonly type: number;
+  readonly quBit?: boolean;
+}
+
+function questionBytes(label: string, type: number, quBit: boolean): Buffer {
   const questionName = Buffer.concat([
-    Buffer.from([9]),
-    Buffer.from("_poracode"),
+    Buffer.from([label.length]),
+    Buffer.from(label, "utf8"),
     Buffer.from([4]),
     Buffer.from("_tcp"),
     Buffer.from([5]),
     Buffer.from("local"),
     Buffer.from([0]),
   ]);
-  const header = Buffer.alloc(12);
-  header.writeUInt16BE(0x1234, 0); // a legacy query ID (mDNS ignores it)
-  header.writeUInt16BE(0x0000, 2); // QR=0, one question
-  header.writeUInt16BE(1, 4);
   const tail = Buffer.alloc(4);
   tail.writeUInt16BE(type, 0);
   tail.writeUInt16BE(quBit ? 0x8001 : 0x0001, 2);
-  return Buffer.concat([header, questionName, tail]);
+  return Buffer.concat([questionName, tail]);
+}
+
+/** Builds query packets from raw bytes (independent of the builder). */
+function buildQueryPacket(questions: readonly QueryQuestion[]): Buffer {
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(0x1234, 0); // a legacy query ID (mDNS ignores it)
+  header.writeUInt16BE(0x0000, 2); // QR=0
+  header.writeUInt16BE(questions.length, 4);
+  return Buffer.concat([
+    header,
+    ...questions.map((question) =>
+      questionBytes(question.label ?? "_poracode", question.type, question.quBit ?? false),
+    ),
+  ]);
+}
+
+function buildQuery(type: number, quBit: boolean): Buffer {
+  return buildQueryPacket([{ type, quBit }]);
 }
 
 describe("mDNS query responder", () => {
@@ -188,13 +207,23 @@ describe("mDNS query responder", () => {
     expect(parseMdnsServiceQuery(buildQuery(255, true))?.wantsUnicastResponse).toBe(true);
   });
 
+  it("a matching question after a foreign one", () => {
+    const query = buildQueryPacket([{ label: "_other", type: 12 }, { type: 12 }]);
+    expect(parseMdnsServiceQuery(query)).toEqual({
+      name: PORACODE_MDNS_SERVICE_TYPE,
+      type: 12,
+      wantsUnicastResponse: false,
+    });
+  });
+
   it("ignores responses, empty questions, and foreign service types", () => {
-    const foreign = buildQuery(12, false);
-    foreign.set(Buffer.from([4]), 12); // "_poracode" -> length-prefixed junk-free rename
-    foreign.subarray(12).writeUInt8(6, 0);
-    foreign.write("_other", 13, "utf8");
-    foreign.writeUInt16BE(1, 2); // QR=1 -> response
+    const response = buildQuery(12, false);
+    response.writeUInt16BE(0x8000, 2); // QR=1 -> response
+    expect(parseMdnsServiceQuery(response)).toBeNull();
+
+    const foreign = buildQueryPacket([{ label: "_other", type: 12 }]);
     expect(parseMdnsServiceQuery(foreign)).toBeNull();
+
     expect(parseMdnsServiceQuery(Buffer.alloc(0))).toBeNull();
 
     const discovery = buildQuery(12, false);
@@ -243,6 +272,49 @@ describe("mDNS query responder", () => {
     handlers.get("message")?.(Buffer.alloc(0), { address: "192.168.1.9", port: 53001 });
     expect(sent).toHaveLength(2);
     void advertiser.stop();
+  });
+
+  it("stop closes the socket and ignores later queries", async () => {
+    const sent: Array<{ packet: Buffer; port: number; address: string }> = [];
+    const handlers = new Map<string, (...args: unknown[]) => void>();
+    let closeCalls = 0;
+    const socket = {
+      on(event: string, listener: (payload: never) => void) {
+        handlers.set(event, listener as (...args: unknown[]) => void);
+      },
+      bind(port: number, listener: () => void) {
+        listener();
+      },
+      addMembership(group: string) {
+        expect(group).toBe(MDNS_MULTICAST_GROUP);
+      },
+      setMulticastLoopback() {},
+      setMulticastTTL() {},
+      setBroadcast() {},
+      send(packet: Buffer, port: number, address: string) {
+        sent.push({ packet, port, address });
+      },
+      close(callback?: () => void) {
+        closeCalls += 1;
+        callback?.();
+      },
+    };
+    const advertiser = createMdnsAdvertiser(ADVERTISEMENT, {
+      createSocket: () => socket as never,
+    });
+    advertiser.start();
+
+    await advertiser.stop();
+    expect(closeCalls).toBe(1);
+
+    handlers.get("message")?.(buildQuery(12, false), {
+      address: "192.168.1.9",
+      port: 53001,
+    });
+    expect(sent).toHaveLength(1);
+
+    await advertiser.stop();
+    expect(closeCalls).toBe(1);
   });
 });
 

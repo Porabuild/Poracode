@@ -23,9 +23,14 @@ function sha256Prefix(value: string): string {
 }
 
 describe("slugifyKimiWorkDirName", () => {
-  it("lowercases the name and maps special characters to dashes", () => {
-    expect(slugifyKimiWorkDirName("My Project")).toBe("my-project");
-    expect(slugifyKimiWorkDirName("Hello, World! (v2)")).toBe("hello-world-v2");
+  describe("lowercases the name and maps special characters to dashes", () => {
+    it('"My Project"', () => {
+      expect(slugifyKimiWorkDirName("My Project")).toBe("my-project");
+    });
+
+    it('"Hello, World! (v2)"', () => {
+      expect(slugifyKimiWorkDirName("Hello, World! (v2)")).toBe("hello-world-v2");
+    });
   });
 
   it("keeps dots, underscores, and dashes", () => {
@@ -41,11 +46,22 @@ describe("slugifyKimiWorkDirName", () => {
     expect(slugifyKimiWorkDirName(`${"a".repeat(39)} ${"b".repeat(20)}`)).toBe("a".repeat(39));
   });
 
-  it("falls back to workspace for empty or dot-only names", () => {
-    expect(slugifyKimiWorkDirName("")).toBe("workspace");
-    expect(slugifyKimiWorkDirName("///")).toBe("workspace");
-    expect(slugifyKimiWorkDirName(".")).toBe("workspace");
-    expect(slugifyKimiWorkDirName("..")).toBe("workspace");
+  describe("falls back to workspace for empty or dot-only names", () => {
+    it('""', () => {
+      expect(slugifyKimiWorkDirName("")).toBe("workspace");
+    });
+
+    it('"///"', () => {
+      expect(slugifyKimiWorkDirName("///")).toBe("workspace");
+    });
+
+    it('"."', () => {
+      expect(slugifyKimiWorkDirName(".")).toBe("workspace");
+    });
+
+    it('".."', () => {
+      expect(slugifyKimiWorkDirName("..")).toBe("workspace");
+    });
   });
 });
 

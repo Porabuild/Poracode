@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { TerminalLinkProvider } from "./TerminalLinkProvider";
 import type { TerminalFileLinkSource, TerminalFileRef } from "./terminalProjectFileLinks";
@@ -113,6 +114,13 @@ function fileSource(refs: TerminalFileRef[]): {
     },
   };
 }
+
+/**
+ * Node-environment suite: file-link activation ignores the DOM event entirely
+ * (the URL layer uses the injected handler), so a bare object is a faithful
+ * event double without pulling jsdom or a MouseEvent polyfill back in.
+ */
+const clickEvent = {} as MouseEvent;
 
 describe("TerminalLinkProvider", () => {
   it("does not append numbered instruction lines to URL links", () => {
@@ -235,7 +243,7 @@ describe("TerminalLinkProvider project-file links", () => {
     const links = collectLinks(provider);
 
     expect(links.map((link) => link.text)).toEqual(["https://example.com", "src/foo.ts:12"]);
-    links[1]!.activate(new MouseEvent("click"), links[1]!.text);
+    links[1]!.activate(clickEvent, links[1]!.text);
     expect(stub.activated).toEqual([ref]);
   });
 
@@ -285,7 +293,7 @@ describe("TerminalLinkProvider project-file links", () => {
     expect(links[0]!.text).toBe("src/foo.ts:12");
     expect(links[0]!.range.start.y).toBe(1);
     expect(links[0]!.range.end.y).toBe(2);
-    links[0]!.activate(new MouseEvent("click"), links[0]!.text);
+    links[0]!.activate(clickEvent, links[0]!.text);
     expect(stub.activated).toEqual([ref]);
   });
 });

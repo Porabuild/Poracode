@@ -4,25 +4,34 @@ import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useMobilePageHistory } from "./mobilePageHistory";
 
-beforeEach(() => {
+function resetPanelFixture() {
   usePanelStore.setState({
     mobileUtilityPage: null,
     settingsSection: null,
     subAgentPanelContext: null,
     subAgentPanelOpen: false,
   });
+}
+
+/** Clear the app navigation/runtime rows a thread or subagent case seeds. */
+function resetAppNavigationFixture() {
+  useAppStore.setState({
+    view: { kind: "home" },
+    focusedPaneId: null,
+    threads: [],
+  });
+}
+
+beforeEach(() => {
+  resetPanelFixture();
+  resetAppNavigationFixture();
   window.history.replaceState({ __poracodeMobilePage: { page: "settings" } }, "");
 });
 afterEach(() => {
   vi.restoreAllMocks();
   window.history.replaceState(null, "");
-  usePanelStore.setState({
-    mobileUtilityPage: null,
-    settingsSection: null,
-    subAgentPanelContext: null,
-    subAgentPanelOpen: false,
-  });
-  useAppStore.setState({ view: { kind: "home" }, focusedPaneId: null });
+  resetPanelFixture();
+  resetAppNavigationFixture();
 });
 
 it("restores a page on reload without pushing a duplicate history entry", async () => {
@@ -41,7 +50,9 @@ it("restores compact history after a viewport change without duplicating the pag
   await waitFor(() => expect(usePanelStore.getState().mobileUtilityPage).toBe("settings"));
   expect(push).not.toHaveBeenCalled();
 
-  act(() => usePanelStore.getState().openMobileUtilityPage("usage"));
+  await act(async () => {
+    usePanelStore.getState().openMobileUtilityPage("usage");
+  });
   expect(push).toHaveBeenCalledTimes(1);
   expect(push).toHaveBeenLastCalledWith({ __poracodeMobilePage: { page: "usage" } }, "");
 });
@@ -51,13 +62,13 @@ it("applies Back and Forward without writing another history entry", async () =>
   renderHook(() => useMobilePageHistory(true));
   await waitFor(() => expect(usePanelStore.getState().mobileUtilityPage).toBe("settings"));
 
-  act(() => {
+  await act(async () => {
     window.history.replaceState(null, "");
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   expect(usePanelStore.getState().mobileUtilityPage).toBeNull();
 
-  act(() => {
+  await act(async () => {
     window.history.replaceState({ __poracodeMobilePage: { page: "settings" } }, "");
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
@@ -106,7 +117,7 @@ it("pushes history when opening a thread and returns to Home on popstate (iOS sw
   const push = vi.spyOn(window.history, "pushState");
   renderHook(() => useMobilePageHistory(true));
 
-  act(() => {
+  await act(async () => {
     useAppStore.getState().openThread("thread-1");
   });
   expect(push).toHaveBeenCalledTimes(1);
@@ -116,7 +127,7 @@ it("pushes history when opening a thread and returns to Home on popstate (iOS sw
   );
 
   // Opening a utility page from the thread preserves the thread as the back target.
-  act(() => {
+  await act(async () => {
     usePanelStore.getState().openMobileUtilityPage("notes");
   });
   expect(push).toHaveBeenCalledTimes(2);
@@ -131,7 +142,7 @@ it("pushes history when opening a thread and returns to Home on popstate (iOS sw
   );
 
   // First swipe-back closes Notes and returns to thread-1.
-  act(() => {
+  await act(async () => {
     window.history.replaceState(
       { __poracodeMobilePage: { view: { kind: "thread", threadId: "thread-1" } } },
       "",
@@ -142,7 +153,7 @@ it("pushes history when opening a thread and returns to Home on popstate (iOS sw
   expect(useAppStore.getState().view).toMatchObject({ kind: "thread", panes: ["thread-1"] });
 
   // Second swipe-back returns from thread-1 to Home.
-  act(() => {
+  await act(async () => {
     window.history.replaceState(null, "");
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
@@ -150,7 +161,7 @@ it("pushes history when opening a thread and returns to Home on popstate (iOS sw
   expect(useAppStore.getState().view).toEqual({ kind: "home" });
 });
 
-it("pops workspace history instead of pushing a duplicate thread entry on close", () => {
+it("pops workspace history instead of pushing a duplicate thread entry on close", async () => {
   window.history.replaceState(null, "");
   useAppStore.setState({
     view: { kind: "home" },
@@ -177,12 +188,12 @@ it("pops workspace history instead of pushing a duplicate thread entry on close"
   const back = vi.spyOn(window.history, "back");
   renderHook(() => useMobilePageHistory(true));
 
-  act(() => {
+  await act(async () => {
     useAppStore.getState().openThread("thread-1");
   });
   expect(push).toHaveBeenCalledTimes(1);
 
-  act(() => {
+  await act(async () => {
     usePanelStore.setState({
       gitReviewContext: { projectId: "proj-1" },
       mobileUtilityPage: "workspace",
@@ -211,7 +222,7 @@ it("pops workspace history instead of pushing a duplicate thread entry on close"
     },
     "",
   );
-  act(() => {
+  await act(async () => {
     usePanelStore.getState().closeMobileUtilityPage();
   });
   expect(push).toHaveBeenCalledTimes(2);
@@ -249,7 +260,7 @@ describe("compact subagent page history", () => {
     const push = vi.spyOn(window.history, "pushState");
     renderHook(() => useMobilePageHistory(true));
 
-    act(() => {
+    await act(async () => {
       usePanelStore.setState({
         mobileUtilityPage: "subagent",
         subAgentPanelContext: {
@@ -273,7 +284,7 @@ describe("compact subagent page history", () => {
       "",
     );
 
-    act(() => {
+    await act(async () => {
       usePanelStore.getState().setSubAgentPanelContext({
         threadId: "thread-1",
         parentItemId: "agent-2",
@@ -292,7 +303,7 @@ describe("compact subagent page history", () => {
     );
 
     // Back restores the first target without writing another entry.
-    act(() => {
+    await act(async () => {
       window.history.replaceState(
         {
           __poracodeMobilePage: {
@@ -311,7 +322,7 @@ describe("compact subagent page history", () => {
     });
 
     // Forward restores the second target.
-    act(() => {
+    await act(async () => {
       window.history.replaceState(
         {
           __poracodeMobilePage: {
@@ -378,7 +389,7 @@ describe("compact subagent page history", () => {
     renderHook(() => useMobilePageHistory(true));
     await waitFor(() => expect(usePanelStore.getState().mobileUtilityPage).toBe("subagent"));
 
-    act(() => {
+    await act(async () => {
       window.history.replaceState(
         {
           __poracodeMobilePage: { view: { kind: "thread", threadId: "thread-1" } },

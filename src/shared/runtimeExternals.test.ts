@@ -39,6 +39,29 @@ describe("scanModuleIds", () => {
     expect(scanModuleIds(code)).toEqual([]);
   });
 
+  it("ignores optional-chain member calls alongside a real import", () => {
+    const code = `
+      loader?.require("loader-only");
+      ObjC?.import("stdlib");
+      import "real-dependency";
+    `;
+
+    expect(scanModuleIds(code)).toEqual(["real-dependency"]);
+  });
+
+  it("emits repeated require and dynamic import specifiers once in first-seen order", () => {
+    const code = `
+      require("zebra-package");
+      import("alpha-package");
+      import("alpha-package");
+      require("zebra-package");
+    `;
+
+    expect(scanModuleIds(code)).toEqual(["zebra-package", "alpha-package"]);
+  });
+});
+
+describe("scanRuntimeExternals", () => {
   it("does not stage debug's optional supports-color feature probe", () => {
     const repoRoot = mkdtempSync(join(tmpdir(), "poracode-runtime-externals-"));
     try {

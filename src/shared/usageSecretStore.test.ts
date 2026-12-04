@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,5 +66,32 @@ describe("usageSecretStore", () => {
     setUsageSecret(cacheDir, "grok", "token", "t");
     clearUsageSecret(cacheDir, "grok");
     expect(hasUsageSecret(cacheDir, "grok")).toBe(false);
+  });
+
+  // POSIX-only: Windows does not honor the 0o600 mode bits (stat reports 0o666).
+  it.skipIf(process.platform === "win32")("saves a fresh secrets file owner-only", () => {
+    setUsageSecret(cacheDir, "grok", "cookie", "session=abc123");
+    const mode = statSync(usageSecretsPath(cacheDir)).mode & 0o777;
+    expect(mode & 0o077).toBe(0);
+    // open(2) applies the process umask to the requested 0o600.
+    expect(mode).toBe(0o600 & ~process.umask());
+  });
+
+  it("reads a corrupted secrets file as empty", () => {
+    writeFileSync(usageSecretsPath(cacheDir), "{ not json", "utf8");
+    expect(getUsageSecret(cacheDir, "grok", "cookie")).toBeUndefined();
+    expect(hasUsageSecret(cacheDir, "grok")).toBe(false);
+  });
+
+  it("fails closed on a sealed value that does not decrypt", () => {
+    writeFileSync(
+      usageSecretsPath(cacheDir),
+      JSON.stringify({
+        grok: { cookie: "lc-safe:v1:AAAAAAAAAAAAAAAA:AAAAAAAAAAAAAAAAAAAAAA==:AAAA" },
+      }),
+      "utf8",
+    );
+    expect(hasUsageSecret(cacheDir, "grok")).toBe(true);
+    expect(getUsageSecret(cacheDir, "grok", "cookie")).toBeUndefined();
   });
 });

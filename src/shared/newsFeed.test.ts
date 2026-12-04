@@ -69,14 +69,34 @@ describe("parseNewsFeed", () => {
 });
 
 describe("isAllowedNewsUrl", () => {
-  it("allows HTTPS links to Poracode, X, and the Porabuild GitHub org only", () => {
-    expect(isAllowedNewsUrl("https://poracode.com/changelog")).toBe(true);
-    expect(isAllowedNewsUrl("https://x.com/poracode")).toBe(true);
-    expect(isAllowedNewsUrl("https://github.com/Porabuild/Poracode/issues")).toBe(true);
-    expect(isAllowedNewsUrl("https://github.com/someone-else/repo")).toBe(false);
-    expect(isAllowedNewsUrl("http://poracode.com/")).toBe(false);
-    expect(isAllowedNewsUrl("https://user:pass@poracode.com/")).toBe(false);
-    expect(isAllowedNewsUrl("https://poracode.com.evil.example/")).toBe(false);
+  describe("allows HTTPS links to Poracode, X, and the Porabuild GitHub org only", () => {
+    it("HTTP URL (30 chars)", () => {
+      expect(isAllowedNewsUrl("https://poracode.com/changelog")).toBe(true);
+    });
+
+    it("HTTP URL (22 chars)", () => {
+      expect(isAllowedNewsUrl("https://x.com/poracode")).toBe(true);
+    });
+
+    it("HTTP URL (44 chars)", () => {
+      expect(isAllowedNewsUrl("https://github.com/Porabuild/Poracode/issues")).toBe(true);
+    });
+
+    it("HTTP URL (36 chars)", () => {
+      expect(isAllowedNewsUrl("https://github.com/someone-else/repo")).toBe(false);
+    });
+
+    it("HTTP URL (20 chars)", () => {
+      expect(isAllowedNewsUrl("http://poracode.com/")).toBe(false);
+    });
+
+    it("HTTP URL (31 chars)", () => {
+      expect(isAllowedNewsUrl("https://user:pass@poracode.com/")).toBe(false);
+    });
+
+    it("HTTP URL (34 chars)", () => {
+      expect(isAllowedNewsUrl("https://poracode.com.evil.example/")).toBe(false);
+    });
   });
 });
 
@@ -133,10 +153,20 @@ describe("selectNewsFeedItems", () => {
 });
 
 describe("pickLocalized", () => {
-  it("falls back from region to language to English", () => {
-    const map = { en: "Hi", de: "Hallo", "zh-cn": "你好" };
-    expect(pickLocalized(map, "de-AT")).toBe("Hallo");
-    expect(pickLocalized(map, "zh-CN")).toBe("你好");
-    expect(pickLocalized(map, "fr")).toBe("Hi");
+  describe("falls back from region to language to English", () => {
+    it("German regional tag", () => {
+      const map = { en: "Hi", de: "Hallo", "zh-cn": "你好" };
+      expect(pickLocalized(map, "de-AT")).toBe("Hallo");
+    });
+
+    it("Chinese regional tag", () => {
+      const map = { en: "Hi", de: "Hallo", "zh-cn": "你好" };
+      expect(pickLocalized(map, "zh-CN")).toBe("你好");
+    });
+
+    it("French tag", () => {
+      const map = { en: "Hi", de: "Hallo", "zh-cn": "你好" };
+      expect(pickLocalized(map, "fr")).toBe("Hi");
+    });
   });
 });

@@ -145,8 +145,12 @@ describe("buildAcpElicitationAnswerEvents", () => {
     ]);
   });
 
-  it("emits nothing for cancelled or declined responses", () => {
-    for (const response of [{ action: "cancel" }, { action: "decline" }]) {
+  describe("emits nothing for cancelled or declined responses", () => {
+    it.each([
+      { name: "cancel action", input: { action: "cancel" } },
+      { name: "decline action", input: { action: "decline" } },
+    ])("$name", ({ input }) => {
+      const response = input;
       expect(
         buildAcpElicitationAnswerEvents({
           threadId: "thread-1",
@@ -155,6 +159,6 @@ describe("buildAcpElicitationAnswerEvents", () => {
           response,
         }),
       ).toEqual([]);
-    }
+    });
   });
 });

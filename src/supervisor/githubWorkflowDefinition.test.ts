@@ -55,9 +55,20 @@ on:
     });
   });
 
-  it("recognizes scalar and list workflow_dispatch triggers", () => {
-    expect(parseGitHubActionsWorkflowYaml("on: workflow_dispatch").dispatchable).toBe(true);
-    expect(parseGitHubActionsWorkflowYaml("on: [push, workflow_dispatch]").dispatchable).toBe(true);
+  it("workflow_dispatch as a scalar trigger", () => {
+    expect(parseGitHubActionsWorkflowYaml("on: workflow_dispatch")).toEqual({
+      dispatchable: true,
+      triggers: ["workflow_dispatch"],
+      inputs: [],
+    });
+  });
+
+  it("workflow_dispatch in a trigger list", () => {
+    expect(parseGitHubActionsWorkflowYaml("on: [push, workflow_dispatch]")).toEqual({
+      dispatchable: true,
+      triggers: ["push", "workflow_dispatch"],
+      inputs: [],
+    });
   });
 
   it("returns a non-dispatchable definition for invalid yaml roots", () => {

@@ -1,9 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { projectDraftConfigSchema, threadConfigSchema } from "@/shared/contracts/config";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import {
   dbGetProject,
@@ -73,11 +77,16 @@ function rows() {
 }
 
 describe.skipIf(!sqliteAvailable)("historical persisted selection read compatibility", () => {
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     mkdirSync("tmp", { recursive: true });
     root = mkdtempSync(join("tmp", "persisted-selection-read-compat-"));
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-    initDatabase(join(root, "state.sqlite"));
+    initDatabase(template.copyInto(root));
     let order = 0;
     for (const [id, raw] of Object.entries(legacyDrafts)) {
       dbUpsertProject({ ...project, id }, order++);

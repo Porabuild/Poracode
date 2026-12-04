@@ -102,11 +102,22 @@ describe("toolCallRowPitchPx", () => {
   // The whole design rests on pitch being predictable without measuring, so the
   // baked values are pinned here. 12px command font -> 12 * 1.25 line box + 4px
   // py-0.5 + 2px gap-0.5 = 21px. Smaller fonts use the shared 14px row minimum.
-  it("bakes the measured row pitch from the font size alone", () => {
-    expect(toolCallRowPitchPx(13, 1)).toBe(21);
-    expect(toolCallRowPitchPx(8, 1)).toBe(20);
-    expect(toolCallRowPitchPx(10, 1)).toBe(20);
-    expect(toolCallRowPitchPx(20, 1)).toBe(30);
+  describe("bakes the measured row pitch from the font size alone", () => {
+    it("13, 1", () => {
+      expect(toolCallRowPitchPx(13, 1)).toBe(21);
+    });
+
+    it("8, 1", () => {
+      expect(toolCallRowPitchPx(8, 1)).toBe(20);
+    });
+
+    it("10, 1", () => {
+      expect(toolCallRowPitchPx(10, 1)).toBe(20);
+    });
+
+    it("20, 1", () => {
+      expect(toolCallRowPitchPx(20, 1)).toBe(30);
+    });
   });
 
   it("clamps out-of-range font sizes the same way the CSS vars do", () => {

@@ -527,6 +527,30 @@ describe("sharedSettingsFile", () => {
     expect(settings.providerConfigs).toEqual({});
   });
 
+  it("overwrites an unreadable settings file with defaults on write (today)", () => {
+    const settingsPath = join(makeTempDir(), "settings.json");
+    const corrupt = '{"broken": tru';
+    writeFileSync(settingsPath, corrupt, "utf8");
+
+    writeSharedSettingsFile(settingsPath, readSharedSettingsFile(settingsPath));
+
+    expect(readFileSync(settingsPath, "utf8")).not.toBe(corrupt);
+    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual(defaultSharedSettings);
+  });
+
+  // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when writes refuse to clobber an unreadable settings file
+  it.skip("preserves an unreadable settings file instead of overwriting it (bug: read returns defaults and write clobbers)", () => {
+    const settingsPath = join(makeTempDir(), "settings.json");
+    const corrupt = '{"broken": tru';
+    writeFileSync(settingsPath, corrupt, "utf8");
+
+    expect(() =>
+      writeSharedSettingsFile(settingsPath, readSharedSettingsFile(settingsPath)),
+    ).toThrow(Error);
+
+    expect(readFileSync(settingsPath, "utf8")).toBe(corrupt);
+  });
+
   it("creates parent directories on write", () => {
     const settingsPath = join(makeTempDir(), "nested/deep/settings.json");
     writeSharedSettingsFile(settingsPath, defaultSharedSettings);

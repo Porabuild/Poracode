@@ -41,12 +41,19 @@ describe("continueRankingCandidate", () => {
       "gui",
     );
 
-    expect(candidate.provider).toBe("copilot");
-    expect(candidate.defaultModel).toBe("fast-model");
-    expect(candidate.models).toEqual([
-      { id: "fast-model", efforts: ["low", "high"], defaultEffort: "low", fastAvailable: true },
-      { id: "deep-model", efforts: ["medium", "max"], defaultEffort: "max", fastAvailable: false },
-    ]);
+    expect(candidate).toEqual({
+      provider: "copilot",
+      defaultModel: "fast-model",
+      models: [
+        { id: "fast-model", efforts: ["low", "high"], defaultEffort: "low", fastAvailable: true },
+        {
+          id: "deep-model",
+          efforts: ["medium", "max"],
+          defaultEffort: "max",
+          fastAvailable: false,
+        },
+      ],
+    });
   });
 
   it("marks Fast unavailable when the provider reports it disabled", () => {
@@ -55,7 +62,14 @@ describe("continueRankingCandidate", () => {
       "gui",
     );
 
-    expect(candidate.models[0]?.fastAvailable).toBe(false);
+    expect(candidate).toEqual({
+      provider: "claude",
+      defaultModel: "fast-model",
+      models: [
+        { id: "fast-model", efforts: ["low", "high"], defaultEffort: "low", fastAvailable: false },
+        { id: "deep-model", efforts: ["low", "high"], defaultEffort: "low", fastAvailable: false },
+      ],
+    });
   });
 
   it("uses the presentation override's models when one exists", () => {
@@ -68,7 +82,34 @@ describe("continueRankingCandidate", () => {
       "terminal",
     );
 
-    expect(candidate.models.map((model) => model.id)).toEqual(["cli-only-model"]);
+    expect(candidate).toEqual({
+      provider: "codex",
+      defaultModel: "cli-only-model",
+      models: [{ id: "cli-only-model", efforts: [], fastAvailable: false }],
+    });
+  });
+
+  it("defaults to the first visible model when the catalog head is hidden", () => {
+    const candidate = continueRankingCandidate(
+      agent("copilot", {
+        models: [
+          { id: "hidden-model", label: "Hidden" },
+          { id: "fast-model", label: "Fast" },
+          { id: "deep-model", label: "Deep" },
+        ],
+      }),
+      "gui",
+      ["hidden-model"],
+    );
+
+    expect(candidate).toEqual({
+      provider: "copilot",
+      defaultModel: "fast-model",
+      models: [
+        { id: "fast-model", efforts: ["low", "high"], defaultEffort: "low", fastAvailable: false },
+        { id: "deep-model", efforts: ["low", "high"], defaultEffort: "low", fastAvailable: false },
+      ],
+    });
   });
 });
 
@@ -102,9 +143,36 @@ describe("rankContinueProviders", () => {
       }),
     );
 
-    expect(ranked[0]?.provider).toBe("codex");
     // The whole point of ranking here: the first agent in the list does not win.
-    expect(ranked[0]?.provider).not.toBe(agents[0]!.kind);
+    expect(ranked).toEqual([
+      {
+        provider: "codex",
+        rank: 1,
+        source: "agent-usage",
+        usageCount: 9,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "deep-model", effort: "high", fast: false },
+      },
+      {
+        provider: "copilot",
+        rank: 2,
+        source: "agent-usage",
+        usageCount: 2,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+      {
+        provider: "claude",
+        rank: 3,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+    ]);
   });
 
   it("carries the model and reasoning that provider is normally launched with", () => {
@@ -126,8 +194,35 @@ describe("rankContinueProviders", () => {
       }),
     );
 
-    expect(ranked[0]?.provider).toBe("copilot");
-    expect(ranked[0]?.preferredSelection).toMatchObject({ model: "deep-model", effort: "high" });
+    expect(ranked).toEqual([
+      {
+        provider: "copilot",
+        rank: 1,
+        source: "agent-usage",
+        usageCount: 5,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "deep-model", effort: "high", fast: false },
+      },
+      {
+        provider: "claude",
+        rank: 2,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+      {
+        provider: "codex",
+        rank: 3,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+    ]);
   });
 
   it("ignores a remembered selection whose model the provider no longer offers", () => {
@@ -149,13 +244,51 @@ describe("rankContinueProviders", () => {
       }),
     );
 
-    expect(ranked[0]?.preferredSelection.model).toBe("fast-model");
+    expect(ranked).toEqual([
+      {
+        provider: "copilot",
+        rank: 1,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+    ]);
   });
 
   it("falls back to registry order when nothing has been used yet", () => {
     const ranked = rankContinueProviders(agents, {}, "gui", crossagentRankingPreferences({}));
 
-    expect(ranked.map((entry) => entry.provider)).toEqual(["claude", "copilot", "codex"]);
+    expect(ranked).toEqual([
+      {
+        provider: "claude",
+        rank: 1,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+      {
+        provider: "copilot",
+        rank: 2,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+      {
+        provider: "codex",
+        rank: 3,
+        source: "built-in",
+        usageCount: 0,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "fast-model", effort: "low", fast: false },
+      },
+    ]);
   });
 
   it("never proposes a hidden model, however much it was used", () => {
@@ -197,7 +330,17 @@ describe("rankContinueProviders", () => {
     // The dialog resolves the proposal against its visible surface, so a
     // hidden preferred model would collapse to the first visible entry
     // instead of the most-used visible one.
-    expect(ranked[0]?.preferredSelection.model).toBe("deep-model");
+    expect(ranked).toEqual([
+      {
+        provider: "copilot",
+        rank: 1,
+        source: "agent-usage",
+        usageCount: 3,
+        matchedTags: [],
+        learnedTags: [],
+        preferredSelection: { model: "deep-model", effort: "high", fast: false },
+      },
+    ]);
   });
 
   it("reads each agent's hidden models for the surface it will open on", () => {
@@ -218,23 +361,6 @@ describe("rankContinueProviders", () => {
       ["copilot", "terminal"],
       ["codex", "gui"],
     ]);
-  });
-
-  it("defaults to the first visible model when the catalog head is hidden", () => {
-    const candidate = continueRankingCandidate(
-      agent("copilot", {
-        models: [
-          { id: "hidden-model", label: "Hidden" },
-          { id: "fast-model", label: "Fast" },
-          { id: "deep-model", label: "Deep" },
-        ],
-      }),
-      "gui",
-      ["hidden-model"],
-    );
-
-    expect(candidate.defaultModel).toBe("fast-model");
-    expect(candidate.models.map((model) => model.id)).toEqual(["fast-model", "deep-model"]);
   });
 });
 

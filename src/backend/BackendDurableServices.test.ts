@@ -1109,11 +1109,19 @@ describe("BackendDurableServices project watch re-apply on real supervisor resta
 
       // A crash: the client's own 1s backoff decides the respawn, not the re-apply.
       sent.length = 0;
-      children[1]!.connected = false;
-      children[1]!.emit("close", 1);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(forkMock).toHaveBeenCalledTimes(2);
-      await vi.waitFor(() => expect(forkMock).toHaveBeenCalledTimes(3), { timeout: 3_000 });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        children[1]!.connected = false;
+        children[1]!.emit("close", 1);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(forkMock).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(999);
+        expect(forkMock).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(forkMock).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
       await vi.waitFor(() => expect(sent).toEqual(restored(2)));
     } finally {
       await durable.dispose();

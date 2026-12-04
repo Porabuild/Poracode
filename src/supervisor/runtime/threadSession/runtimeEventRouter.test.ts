@@ -242,6 +242,119 @@ describe("RuntimeEventRouter", () => {
     vi.runAllTimers();
     expect(collectEmittedRuntimeEvents(emit)).toEqual([]);
   });
+
+  it("emits a child event that lands after the child's own completion ahead of the buffered child history", () => {
+    const { router, emit } = makeRouter();
+    const threadId = "t1";
+    const parentId = "task-1";
+
+    router.append(threadId, {
+      type: "item.started",
+      threadId,
+      itemId: parentId,
+      itemType: "tool_call",
+      payload: { name: "Task", status: "running" },
+    });
+    router.append(threadId, {
+      type: "item.started",
+      threadId,
+      itemId: "child-1",
+      itemType: "assistant_message",
+      parentItemId: parentId,
+    });
+    router.append(threadId, {
+      type: "item.completed",
+      threadId,
+      itemId: "child-1",
+    });
+    const trailing: RuntimeEvent = {
+      type: "content.delta",
+      threadId,
+      itemId: "child-1",
+      stream: "assistant_text",
+      delta: "trailing",
+    };
+    router.append(threadId, trailing);
+    vi.runAllTimers();
+    router.append(threadId, {
+      type: "item.completed",
+      threadId,
+      itemId: parentId,
+    });
+    vi.runAllTimers();
+
+    // Bug pin: resolveParent evicts the child→parent entry on the child's own
+    // completion, so `trailing` bypassed the parent buffer and reached the
+    // canonical stream before the child's buffered started/completed pair.
+    const emitted = collectEmittedRuntimeEvents(emit);
+    expect(
+      emitted.map((event) => `${event.type}:${"itemId" in event ? event.itemId : ""}`),
+    ).toEqual([
+      `item.started:${parentId}`,
+      "content.delta:child-1",
+      "item.started:child-1",
+      "item.completed:child-1",
+      `item.completed:${parentId}`,
+    ]);
+    expect(emitted).toContainEqual(trailing);
+  });
+
+  // Bug: the pin above shows a post-completion child event overtaking the
+  // child's buffered history. Right behavior keeps arrival order — retain
+  // child→parent routing until the parent's own completion/clear. Fix = make
+  // this pass and delete the pin.
+  // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when child→parent routing survives the child's own completion
+  it.skip("keeps a child event that lands after the child's own completion behind the buffered child history", () => {
+    const { router, emit } = makeRouter();
+    const threadId = "t1";
+    const parentId = "task-1";
+
+    router.append(threadId, {
+      type: "item.started",
+      threadId,
+      itemId: parentId,
+      itemType: "tool_call",
+      payload: { name: "Task", status: "running" },
+    });
+    router.append(threadId, {
+      type: "item.started",
+      threadId,
+      itemId: "child-1",
+      itemType: "assistant_message",
+      parentItemId: parentId,
+    });
+    router.append(threadId, {
+      type: "item.completed",
+      threadId,
+      itemId: "child-1",
+    });
+    router.append(threadId, {
+      type: "content.delta",
+      threadId,
+      itemId: "child-1",
+      stream: "assistant_text",
+      delta: "trailing",
+    });
+    vi.runAllTimers();
+    router.append(threadId, {
+      type: "item.completed",
+      threadId,
+      itemId: parentId,
+    });
+    vi.runAllTimers();
+
+    expect(
+      collectEmittedRuntimeEvents(emit).map(
+        (event) => `${event.type}:${"itemId" in event ? event.itemId : ""}`,
+      ),
+    ).toEqual([
+      `item.started:${parentId}`,
+      "item.started:child-1",
+      "item.completed:child-1",
+      "content.delta:child-1",
+      `item.completed:${parentId}`,
+    ]);
+  });
 });
 
 describe("SubAgentRegistry", () => {

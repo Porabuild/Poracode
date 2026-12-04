@@ -1447,9 +1447,19 @@ describe("Devin discovery root guard", () => {
   };
 
   it("attributes a discovered terminal ref only through a still-valid account root", async () => {
+    const previousDataHome = process.env.XDG_DATA_HOME;
     const base = await dataBase();
+    const priorIdentity = mocks.provenIdentity.getMockImplementation()!;
+    const priorRecordLaunch = mocks.prepareDevinSessionRecordLaunch.getMockImplementation()!;
+    let launchCleanup: (() => Promise<void>) | undefined;
     try {
-      const recordDir = await mkdtemp(join(tmpdir(), "poracode-devin-disco-rec-"));
+      mocks.provenIdentity.mockImplementation(async (value) => {
+        const context = value as Parameters<
+          typeof accountIdentity.resolveDevinProvenScopeIdentity
+        >[0];
+        return devinSessionScopeIdentity({ ...context, accountUserId: PROVEN_USER });
+      });
+      const recordDir = await mkdtemp(join(base, "record-"));
       const recordPath = join(recordDir, "session-a.json");
       mocks.prepareDevinSessionRecordLaunch.mockResolvedValue({
         recordPath,
@@ -1465,6 +1475,7 @@ describe("Devin discovery root guard", () => {
         "go",
         undefined,
       )) as { cleanup?: () => Promise<void> };
+      launchCleanup = argv.cleanup;
       await expect(adapter.discoverSessionRef?.(posixLocation)).resolves.toBeUndefined();
       // The record appears afterwards (the hook fired late): the NEXT
       // discovery attributes it through the cached context.
@@ -1483,11 +1494,16 @@ describe("Devin discovery root guard", () => {
           configGeneration: "gen",
         }),
       );
-      await argv.cleanup?.();
-      await rm(recordDir, { recursive: true, force: true });
     } finally {
-      delete process.env.XDG_DATA_HOME;
-      await rm(base, { recursive: true, force: true });
+      try {
+        await launchCleanup?.();
+      } finally {
+        mocks.provenIdentity.mockImplementation(priorIdentity);
+        mocks.prepareDevinSessionRecordLaunch.mockImplementation(priorRecordLaunch);
+        if (previousDataHome === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = previousDataHome;
+        await rm(base, { recursive: true, force: true });
+      }
     }
   });
 

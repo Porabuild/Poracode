@@ -204,15 +204,20 @@ describe("resolveCheckedOneShotBuilderSelection", () => {
     ).toThrow(/disagree/);
   });
 
-  it("falls back to the unstamped scalar selection when no options carry one", () => {
-    expect(
-      resolveCheckedOneShotBuilderSelection({ model: "m", effort: "", fast: false }, undefined),
-    ).toEqual({
-      model: "m",
-      effort: "",
-      fast: false,
+  describe("falls back to the unstamped scalar selection when no options carry one", () => {
+    it('{ model: "m", effort: "", fast: false }, undefined', () => {
+      expect(
+        resolveCheckedOneShotBuilderSelection({ model: "m", effort: "", fast: false }, undefined),
+      ).toEqual({
+        model: "m",
+        effort: "",
+        fast: false,
+      });
     });
-    expect(resolveCheckedOneShotBuilderSelection({ model: "m" }, {})).toEqual({ model: "m" });
+
+    it('{ model: "m" }, {}', () => {
+      expect(resolveCheckedOneShotBuilderSelection({ model: "m" }, {})).toEqual({ model: "m" });
+    });
   });
 });
 

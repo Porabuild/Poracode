@@ -14,7 +14,7 @@ import {
 afterEach(cleanupRuntimePresentationFixture);
 
 describe.skipIf(!sqliteAvailable)("runtime headings over authenticated HTTP and SQLite", () => {
-  it("serves legacy persisted MCP rows only to the V2 opt-in without rewriting them", async () => {
+  async function prepareLegacyMcpRead() {
     const { base, token } = await start();
     const payload = {
       name: "search",
@@ -24,11 +24,21 @@ describe.skipIf(!sqliteAvailable)("runtime headings over authenticated HTTP and 
       result: { text: "retained" },
     };
     seed("legacy-mcp", "mcp_tool_call", payload);
-    const before = getSqlite().prepare("SELECT * FROM thread_runtime_items").all();
     const inputDigest = runtimePresentationDigest("mcp_tool_call", "completed", payload, 2);
     const rows = [{ itemId: "legacy-mcp", inputDigest }];
+    return { base, token, rows };
+  }
+
+  it("serves legacy persisted MCP rows as unsupported without the V2 opt-in", async () => {
+    const { base, token, rows } = await prepareLegacyMcpRead();
+    const before = getSqlite().prepare("SELECT * FROM thread_runtime_items").all();
     const legacy = await post(base, token, rows);
     expect(await legacy.json()).toMatchObject({ version: 1, items: [{ reason: "unsupported" }] });
+    expect(getSqlite().prepare("SELECT * FROM thread_runtime_items").all()).toEqual(before);
+  });
+  it("serves legacy persisted MCP rows to the V2 opt-in without rewriting them", async () => {
+    const { base, token, rows } = await prepareLegacyMcpRead();
+    const before = getSqlite().prepare("SELECT * FROM thread_runtime_items").all();
     const response = await post(base, token, rows, "notices=v1", "thread-1", 2);
     expect(response.status).toBe(200);
     expect(runtimeItemPresentationResponseSchema.parse(await response.json())).toMatchObject({
@@ -36,13 +46,23 @@ describe.skipIf(!sqliteAvailable)("runtime headings over authenticated HTTP and 
       items: [{ header: { tool: { kind: "mcp", title: "workspace docs: search" } } }],
     });
     expect(getSqlite().prepare("SELECT * FROM thread_runtime_items").all()).toEqual(before);
+  });
+  it("rejects the item-presentation read without a token", async () => {
+    const { base, rows } = await prepareLegacyMcpRead();
     expect((await post(base, undefined, rows, "notices=v1", "thread-1", 2)).status).toBe(401);
+  });
+  it("rejects an unsupported item-presentation protocol version", async () => {
+    const { base, token, rows } = await prepareLegacyMcpRead();
     expect((await post(base, token, rows, "notices=v1", "thread-1", 6)).status).toBe(400);
   });
-  it("requires read authorization rather than operate scope", async () => {
-    const { base, token } = await start(["session:operate"]);
+  it("rejects the item-presentation read without a token under operate scope", async () => {
+    const { base } = await start(["session:operate"]);
     const rows = [{ itemId: "x", inputDigest: "0".repeat(64) }];
     expect((await post(base, undefined, rows)).status).toBe(401);
+  });
+  it("rejects the item-presentation read for an operate-only token", async () => {
+    const { base, token } = await start(["session:operate"]);
+    const rows = [{ itemId: "x", inputDigest: "0".repeat(64) }];
     expect((await post(base, token, rows)).status).toBe(403);
   });
 
@@ -93,13 +113,26 @@ describe.skipIf(!sqliteAvailable)("runtime headings over authenticated HTTP and 
     ]);
   });
 
-  it("enforces batch, uniqueness, source and negotiated response bounds", async () => {
+  const row = { itemId: "x", inputDigest: "0".repeat(64) };
+
+  it("rejects an empty item-presentation batch", async () => {
     const { base, token } = await start();
-    const row = { itemId: "x", inputDigest: "0".repeat(64) };
     expect((await post(base, token, [])).status).toBe(400);
+  });
+  it("rejects duplicate item-presentation rows", async () => {
+    const { base, token } = await start();
     expect((await post(base, token, [row, row])).status).toBe(400);
+  });
+  it("rejects an item-presentation read without notices=v1", async () => {
+    const { base, token } = await start();
     expect((await post(base, token, [row], "")).status).toBe(400);
+  });
+  it("rejects an unknown item-presentation notices capability", async () => {
+    const { base, token } = await start();
     expect((await post(base, token, [row], "notices=future")).status).toBe(400);
+  });
+  it("rejects an item-presentation batch over the batch limit", async () => {
+    const { base, token } = await start();
     expect(
       (
         await post(
@@ -109,8 +142,17 @@ describe.skipIf(!sqliteAvailable)("runtime headings over authenticated HTTP and 
         )
       ).status,
     ).toBe(400);
+  });
+  it("rejects an item-presentation response over maxBytes", async () => {
+    const { base, token } = await start();
     expect((await post(base, token, [row], "notices=v1&maxBytes=1")).status).toBe(413);
+  });
+  it("rejects the item-presentation read for an absent thread", async () => {
+    const { base, token } = await start();
     expect((await post(base, token, [row], "notices=v1", "absent")).status).toBe(404);
+  });
+  it("marks an oversized persisted item as too_large", async () => {
+    const { base, token } = await start();
     seed("large", "command_execution", { command: "node x", body: "x".repeat(4 * 1024 * 1024) });
     const response = await post(base, token, [{ ...row, itemId: "large" }]);
     expect(response.status).toBe(200);

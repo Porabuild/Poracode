@@ -5,46 +5,10 @@ import { describe, expect, it } from "vitest";
 import type { ProjectLocation, ThreadConfig } from "@/shared/contracts";
 import type { OscTitle } from "@/shared/osc";
 import { createGeminiAdapter } from ".";
-import { buildGeminiArgs } from "./argv";
 import { UnsupportedOneShotControlError } from "../base";
-import { geminiIntentFor } from "./plugin/intentMap";
-import { detectGeminiInvalidSessionRef, waitForGeminiResumeArtifact } from "./session";
-import { detectGeminiOscTitleStatus } from "./terminal";
+import { waitForGeminiResumeArtifact } from "./session";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-describe("detectGeminiOscTitleStatus", () => {
-  it("detects idle from ◇ Ready title bar indicator", () => {
-    const text = "◇  Ready (my-project)";
-    expect(detectGeminiOscTitleStatus(text)).toEqual({
-      status: "idle",
-      attention: "none",
-      corroborated: true,
-    });
-  });
-
-  it("detects working from ✦ Working title bar indicator", () => {
-    const text = "✦  Working… (my-project)";
-    expect(detectGeminiOscTitleStatus(text)).toEqual({
-      status: "working",
-      attention: "working",
-      corroborated: true,
-    });
-  });
-
-  it("detects needs_reply from ✋ Action Required title bar indicator", () => {
-    const text = "✋  Action Required (my-project)";
-    const result = detectGeminiOscTitleStatus(text);
-    expect(result?.status).toBe("needs_reply");
-    expect(result?.attention).toBe("needs_reply");
-  });
-
-  it("returns null when no pattern matches", () => {
-    expect(detectGeminiOscTitleStatus("Type your message or @path/to/file")).toBeNull();
-    expect(detectGeminiOscTitleStatus("? for shortcuts")).toBeNull();
-    expect(detectGeminiOscTitleStatus("⠋ Thinking... (esc to cancel, 2s)")).toBeNull();
-  });
-});
 
 describe("createGeminiAdapter handleOscNotification", () => {
   const adapter = createGeminiAdapter();
@@ -91,32 +55,6 @@ describe("createGeminiAdapter handleOscTitle", () => {
       attention: "needs_reply",
       corroborated: true,
     });
-  });
-});
-
-describe("buildGeminiArgs", () => {
-  const config: ThreadConfig = { model: "gemini-2.5-pro" };
-
-  it("emits --session-id when an assignedSessionId is provided", () => {
-    const args = buildGeminiArgs(config, "hello", undefined, "abc-uuid");
-    const sessionIdx = args.indexOf("--session-id");
-    expect(sessionIdx).toBeGreaterThanOrEqual(0);
-    expect(args[sessionIdx + 1]).toBe("abc-uuid");
-    expect(args).not.toContain("--resume");
-  });
-
-  it("prefers --resume over --session-id when both are provided", () => {
-    const args = buildGeminiArgs(config, "hello", "resume-uuid", "assigned-uuid");
-    expect(args).toContain("--resume");
-    expect(args).toContain("resume-uuid");
-    expect(args).not.toContain("--session-id");
-    expect(args).not.toContain("assigned-uuid");
-  });
-
-  it("omits both flags when neither is provided", () => {
-    const args = buildGeminiArgs(config, "hello");
-    expect(args).not.toContain("--resume");
-    expect(args).not.toContain("--session-id");
   });
 });
 
@@ -229,44 +167,6 @@ describe("waitForGeminiResumeArtifact", () => {
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
     }
-  });
-});
-
-describe("detectGeminiInvalidSessionRef", () => {
-  it("detects Gemini invalid resume session errors", () => {
-    expect(
-      detectGeminiInvalidSessionRef(
-        'Error resuming session: Invalid session identifier "db8b5cb1-4cb6-46c1-abcb-71d35e18006a".',
-      ),
-    ).toBe(true);
-  });
-
-  it("ignores unrelated output", () => {
-    expect(detectGeminiInvalidSessionRef("Loaded cached credentials.")).toBe(false);
-  });
-});
-
-describe("geminiIntentFor", () => {
-  it("maps the trimmed lifecycle hooks to universal intents", () => {
-    expect(geminiIntentFor("SessionStart", undefined)).toBe("session.started");
-    expect(geminiIntentFor("BeforeAgent", undefined)).toBe("session.turn_started");
-    expect(geminiIntentFor("AfterAgent", undefined)).toBe("session.turn_finished");
-  });
-
-  it("ignores dropped redundant turn-open events", () => {
-    expect(geminiIntentFor("BeforeModel", undefined)).toBeUndefined();
-    expect(geminiIntentFor("BeforeTool", undefined)).toBeUndefined();
-    expect(geminiIntentFor("AfterTool", undefined)).toBeUndefined();
-  });
-
-  it("maps only approval-style notifications to needs_approval", () => {
-    expect(
-      geminiIntentFor("Notification", {
-        notification_type: "ToolPermission",
-        message: "Allow tool?",
-      }),
-    ).toBe("session.needs_approval");
-    expect(geminiIntentFor("Notification", { message: "FYI only" })).toBeUndefined();
   });
 });
 

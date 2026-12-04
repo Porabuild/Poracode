@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetConnectionRefreshForTest, scheduleServerRefresh } from "./connectionRefresh";
 import type { RemoteServerRecord, RemoteServersState } from "./types";

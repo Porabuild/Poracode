@@ -14,14 +14,17 @@ describe("getReasoningPreview", () => {
     );
   });
 
-  it("separates source lines with centered dots for inline Thought rows", () => {
-    expect(
-      getReasoningInlinePreview(
-        "**Designing owner-only retrieval**\n\n**Consolidating worktree candidates**\nPreserving error handling",
-      ),
-    ).toBe(
-      "Designing owner-only retrieval · Consolidating worktree candidates · Preserving error handling",
-    );
+  describe("getReasoningInlinePreview", () => {
+    // separates source lines with centered dots for inline Thought rows.
+    it("reasoning with multiple source lines", () => {
+      expect(
+        getReasoningInlinePreview(
+          "**Designing owner-only retrieval**\n\n**Consolidating worktree candidates**\nPreserving error handling",
+        ),
+      ).toBe(
+        "Designing owner-only retrieval · Consolidating worktree candidates · Preserving error handling",
+      );
+    });
   });
 
   it("strips markdown structure so the snippet reads as prose", () => {
@@ -36,11 +39,16 @@ describe("getReasoningPreview", () => {
     ).toBe("Planning parallel subagent tasks Locating repository path");
   });
 
-  it("drops fenced code blocks, including unterminated ones", () => {
-    expect(getReasoningPreview("Look at\n```ts\nconst a = 1;\n```\nthe result")).toBe(
-      "Look at the result",
-    );
-    expect(getReasoningPreview("Look at\n```ts\nconst a = 1;")).toBe("Look at");
+  describe("drops fenced code blocks, including unterminated ones", () => {
+    it("multiline string (41 chars)", () => {
+      expect(getReasoningPreview("Look at\n```ts\nconst a = 1;\n```\nthe result")).toBe(
+        "Look at the result",
+      );
+    });
+
+    it("multiline string (26 chars)", () => {
+      expect(getReasoningPreview("Look at\n```ts\nconst a = 1;")).toBe("Look at");
+    });
   });
 
   it("truncates long reasoning with an ellipsis", () => {

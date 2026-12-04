@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   EXPERIMENT_STORE_KEY,
   EXPERIMENT_STORE_VERSION,
@@ -32,6 +32,10 @@ import {
   type DbExperimentIntentCommand,
 } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { applyRemoteProjectCommand, type RemoteProjectCommandDeps } from "./projectCommands";
 import {
@@ -151,11 +155,15 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 describe.skipIf(!sqliteAvailable)("experiment authority lifecycle (real sqlite)", () => {
   let dir: string;
+  let databaseTemplate: ClosedDatabaseTemplate | undefined;
+
+  afterAll(() => databaseTemplate?.cleanup());
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-experiment-lifecycle-"));
-    initDatabase(join(dir, "state.sqlite"));
+    databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
+    initDatabase(databaseTemplate.copyInto(dir), { schemaMode: "validate" });
     dbUpsertProject(testProject("p1"), 0);
     dbUpsertProject(testProject("p2"), 1);
   });

@@ -66,16 +66,34 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5_000): Pr
 }
 
 describe("outbound frame size accounting", () => {
-  it("charges the RFC 6455 header and the worst-case deflate expansion", () => {
+  it("outboundFrameBytes maps 0", () => {
     expect(outboundFrameBytes(0)).toBe(0);
+  });
+
+  it("outboundFrameBytes maps 100", () => {
     // 2-byte header and one stored-block + sync-flush allowance for small frames.
     expect(outboundFrameBytes(100)).toBe(100 + 2 + 10);
+  });
+
+  it("outboundFrameBytes maps 126", () => {
     // 126..65535 payloads carry a 4-byte header.
     expect(outboundFrameBytes(126)).toBe(126 + 4 + 10);
+  });
+
+  it("outboundFrameBytes maps 65535", () => {
     expect(outboundFrameBytes(65_535)).toBe(65_535 + 4 + 10);
+  });
+
+  it("outboundFrameBytes maps 65536", () => {
     // 64 KiB and up carries the 8-byte extended length (10-byte header total).
     expect(outboundFrameBytes(65_536)).toBe(65_536 + 10 + 15);
+  });
+
+  it("outboundFrameBytes includes a 10-byte header and 15-byte allowance for 131070 bytes", () => {
     expect(outboundFrameBytes(2 * 65_535)).toBe(2 * 65_535 + 10 + 15);
+  });
+
+  it("outboundFrameBytes includes a 10-byte header and 20-byte allowance for 196605 bytes", () => {
     // One stored-block allowance per 64 KiB of payload.
     expect(outboundFrameBytes(3 * 65_535)).toBe(3 * 65_535 + 10 + 20);
   });

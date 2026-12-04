@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
 import { dynamicActivate } from "@/renderer/i18n/i18n";
 import { formatEffortLabel } from "./effortLabel";

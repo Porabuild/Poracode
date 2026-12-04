@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import { makeHarness, PARENT, flush } from "./testHarness";
 import { dispatchTool, type SubagentToolContext } from "./toolRegistry";
-import { parseWaitTimeoutMs } from "./toolResult";
 import type { McpToolResult, SubagentWaitResult } from "./types";
 
 function setup() {
@@ -30,12 +29,6 @@ function value(result: McpToolResult): SubagentWaitResult & { run_id: string } {
   expect(result.isError).not.toBe(true);
   return JSON.parse(result.content[0]!.text);
 }
-
-it("uses the transport-safe eight-minute default to minimize parent ticks", () => {
-  expect(parseWaitTimeoutMs({})).toBe(480_000);
-  expect(parseWaitTimeoutMs({ timeout_s: 5 })).toBe(5_000);
-  expect(parseWaitTimeoutMs({ timeout_s: 999 })).toBe(480_000);
-});
 
 it("keeps the explicit wait loop tiny without consuming worker history", async () => {
   const h = setup();

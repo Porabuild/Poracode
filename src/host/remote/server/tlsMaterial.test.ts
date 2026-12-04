@@ -1,9 +1,10 @@
 import { createHash, createPrivateKey, X509Certificate } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  defaultTlsSubjectNames,
   generateSelfSignedTlsMaterial,
   loadRemoteAccessTlsMaterial,
   tlsCertificateFingerprint,
@@ -23,6 +24,17 @@ afterEach(() => {
     process.env.PORACODE_REMOTE_TLS_KEY = previous.PORACODE_REMOTE_TLS_KEY;
   }
 });
+
+function ipv4(address: string, internal = false) {
+  return {
+    address,
+    cidr: `${address}/24`,
+    family: "IPv4" as const,
+    internal,
+    mac: "00:00:00:00:00:00",
+    netmask: "255.255.255.0",
+  };
+}
 
 function withEnv(certPath: string | undefined, keyPath: string | undefined): void {
   envStack.push({
@@ -137,5 +149,42 @@ describe("loadRemoteAccessTlsMaterial (Gate 6 item 4.2)", () => {
     expect(loaded!.keyPath).toBe(keyPath);
     expect(loaded!.cert).toBe(generated.cert);
     expect(loaded!.key).toBe(generated.key);
+  });
+
+  it("loads a certificate/key pair that does not match (today: the key is never validated)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lc-tls-mismatch-"));
+    tempDirs.push(dir);
+    const certMaterial = generateSelfSignedTlsMaterial({ commonName: "cert-owner" });
+    const keyMaterial = generateSelfSignedTlsMaterial({ commonName: "key-owner" });
+    const certPath = join(dir, "cert.pem");
+    const keyPath = join(dir, "key.pem");
+    writeFileSync(certPath, certMaterial.cert);
+    writeFileSync(keyPath, keyMaterial.key);
+    withEnv(certPath, keyPath);
+
+    expect(loadRemoteAccessTlsMaterial()).toEqual({
+      cert: certMaterial.cert,
+      key: keyMaterial.key,
+      fingerprint: certMaterial.fingerprint,
+      certPath,
+      keyPath,
+    });
+  });
+});
+
+describe("defaultTlsSubjectNames", () => {
+  it("returns the host name and detected LAN IPv4 for the init wiring", () => {
+    expect(
+      defaultTlsSubjectNames({
+        interfaces: {
+          lo0: [ipv4("127.0.0.1", true)],
+          en0: [ipv4("192.168.1.20")],
+        },
+      }),
+    ).toEqual({
+      commonName: hostname() || "Poracode Remote Access",
+      dnsNames: [],
+      ipAddresses: ["192.168.1.20"],
+    });
   });
 });

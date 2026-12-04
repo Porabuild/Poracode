@@ -69,6 +69,7 @@ describe("sharedSettingsAuthority", () => {
       const notified = authority.whenWritesAdmitted().promise.then(() => {
         admitted = true;
       });
+      await Promise.resolve();
       expect(admitted).toBe(false);
       authority.noteExternalPush({ themeMode: "light" }, true);
       await notified;
@@ -85,6 +86,8 @@ describe("sharedSettingsAuthority", () => {
       const notified = authority.whenWritesAdmitted().promise.then(() => {
         admitted = true;
       });
+      await Promise.resolve();
+      expect(admitted).toBe(false);
       authority.admitLocalSettingsWrites();
       await notified;
       expect(admitted).toBe(true);

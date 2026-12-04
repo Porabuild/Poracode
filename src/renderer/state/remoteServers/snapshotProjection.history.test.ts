@@ -86,7 +86,7 @@ function page(
     id: `row-${start + i}`,
     type: "assistant_message",
     state: "completed",
-    streams: {},
+    streams: { assistant_text: `History row ${start + i}` },
   }));
   return {
     negotiation: "legacy",
@@ -100,6 +100,27 @@ function page(
       updatedAt: thread.updatedAt,
     },
   };
+}
+
+function expectThreadHistory(firstRow: number, lastRow: number, cursor: number) {
+  const { runtimeItemIdsByThread, runtimeItemsByIdByThread } = useAppStore.getState();
+  const rows = Array.from({ length: lastRow - firstRow + 1 }, (_, i) => firstRow + i);
+  const ids = rows.map((row) => `row-${row}`);
+  const items = runtimeItemsByIdByThread[viewThread];
+  expect(runtimeItemIdsByThread[viewThread]).toEqual(["goal", ...ids]);
+  expect(items?.goal).toMatchObject({
+    type: "goal",
+    state: "completed",
+    payload: { action: "set", objective: "Keep going" },
+  });
+  expect(ids.map((id) => items?.[id])).toMatchObject(
+    rows.map((row) => ({
+      type: "assistant_message",
+      state: "completed",
+      streams: { assistant_text: `History row ${row}` },
+    })),
+  );
+  expect(runtimeHistoryBoundary(viewThread).cursor).toBe(cursor);
 }
 
 function harness() {
@@ -157,12 +178,8 @@ it("installs the projected ordinary overlap and cursor together through the real
   expect(await actions.openRemoteThread(connection, "thread", { focus: false })).toBe(true);
   const readerRow = useAppStore.getState().runtimeItemsByIdByThread[viewThread]!["row-80"];
   expect(await actions.openRemoteThread(connection, "thread", { focus: false })).toBe(true);
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toEqual([
-    "goal",
-    ...Array.from({ length: 81 }, (_, i) => `row-${80 + i}`),
-  ]);
+  expectThreadHistory(80, 160, 80);
   expect(useAppStore.getState().runtimeItemsByIdByThread[viewThread]!["row-80"]).toBe(readerRow);
-  expect(runtimeHistoryBoundary(viewThread).cursor).toBe(80);
 });
 
 it("retries an open whose history reply crossed a server epoch change", async () => {
@@ -179,10 +196,7 @@ it("retries an open whose history reply crossed a server epoch change", async ()
 
   await expect(opened).resolves.toBe(true);
   expect(boundedThreadHistory).toHaveBeenCalledTimes(2);
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toEqual([
-    "goal",
-    ...Array.from({ length: 6 }, (_, i) => `row-${120 + i}`),
-  ]);
+  expectThreadHistory(120, 125, 120);
 });
 
 it("discards a cold open whose history reply predates a confirmed deletion", async () => {
@@ -242,6 +256,7 @@ it("clears an unconfirmed gap warning when reopening history succeeds", async ()
   expect(readThreadHistoryNotice(viewThread)?.needsReview).toBe(true);
   expect(await actions.openRemoteThread(connection, "thread", { focus: false })).toBe(true);
   expect(readThreadHistoryNotice(viewThread)?.needsReview).toBe(false);
+  expectThreadHistory(80, 90, 80);
 });
 
 it("does not pre-seed a stale projected snapshot's disjoint cursor before shared arbitration", async () => {
@@ -253,16 +268,15 @@ it("does not pre-seed a stale projected snapshot's disjoint cursor before shared
   const generation = runtimeHistoryBoundary(viewThread).generation;
   recordRemoteThreadAppliedSeq(connection, "thread", 10);
   await actions.openRemoteThread(connection, "thread", { focus: false });
-  expect(runtimeHistoryBoundary(viewThread).cursor).toBe(80);
+  expectThreadHistory(80, 90, 80);
   expect(runtimeHistoryBoundary(viewThread).generation).toBe(generation);
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toContain("row-80");
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).not.toContain("row-120");
 });
 
 it("preserves a restored reader prefix while its first online attach awaits history", async () => {
   const { actions, boundedThreadHistory } = harness();
   const loaded = page(80, 150, 0).page.runtimeItems as RuntimeChatItem[];
   useAppStore.getState().hydrateThreadRuntimeItems(viewThread, loaded);
+  const readerRow = useAppStore.getState().runtimeItemsByIdByThread[viewThread]!["row-80"];
   runtimeHistoryBoundary(viewThread).cursor = 80;
   let resolve!: (value: ReturnType<typeof page>) => void;
   boundedThreadHistory.mockReturnValueOnce(
@@ -273,19 +287,19 @@ it("preserves a restored reader prefix while its first online attach awaits hist
   const attached = actions.openRemoteThread(connection, "thread", {
     focus: false,
   });
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toContain("row-80");
+  expectThreadHistory(80, 150, 80);
   resolve(page(120, 160, 1));
   expect(await attached).toBe(true);
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toEqual([
-    "goal",
-    ...Array.from({ length: 81 }, (_, i) => `row-${80 + i}`),
-  ]);
-  expect(useAppStore.getState().runtimeItemsByIdByThread[viewThread]!["row-80"]).toBe(loaded[1]);
-  expect(runtimeHistoryBoundary(viewThread).cursor).toBe(80);
+  expectThreadHistory(80, 160, 80);
+  expect(useAppStore.getState().runtimeItemsByIdByThread[viewThread]!["row-80"]).toBe(readerRow);
 });
 
 it("replaces a restored reader with an authoritative disjoint tail", async () => {
   const { actions, boundedThreadHistory } = harness();
+  useAppStore.setState({
+    view: { kind: "thread", panes: ["other-thread", viewThread] },
+    focusedPaneId: "other-thread",
+  });
   useAppStore
     .getState()
     .hydrateThreadRuntimeItems(viewThread, page(80, 90, 0).page.runtimeItems as RuntimeChatItem[]);
@@ -296,8 +310,11 @@ it("replaces a restored reader with an authoritative disjoint tail", async () =>
       focus: false,
     }),
   ).toBe(true);
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).not.toContain("row-80");
-  expect(runtimeHistoryBoundary(viewThread).cursor).toBe(120);
+  expectThreadHistory(120, 125, 120);
+  expect(useAppStore.getState()).toMatchObject({
+    view: { kind: "thread", panes: ["other-thread", viewThread] },
+    focusedPaneId: "other-thread",
+  });
 });
 
 it("keeps an unwatched reader's cached history when its refresh fails", async () => {
@@ -312,8 +329,7 @@ it("keeps an unwatched reader's cached history when its refresh fails", async ()
   expect(await actions.openRemoteThread(connection, "thread", { focus: false, quiet: true })).toBe(
     false,
   );
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toContain("row-80");
-  expect(runtimeHistoryBoundary(viewThread).cursor).toBe(80);
+  expectThreadHistory(80, 150, 80);
 });
 
 it("clears a failed first open's load warning once a retried open installs history", async () => {
@@ -331,6 +347,6 @@ it("clears a failed first open's load warning once a retried open installs histo
   expect(await actions.openRemoteThread(connection, "thread", { focus: false, quiet: true })).toBe(
     true,
   );
-  expect(useAppStore.getState().runtimeItemIdsByThread[viewThread]).toContain("row-80");
+  expectThreadHistory(80, 90, 80);
   expect(useAppStore.getState().runtimeHydrationStatus[viewThread]).toBeUndefined();
 });

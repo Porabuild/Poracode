@@ -1,12 +1,11 @@
-// @vitest-environment node
-
 import { describe, expect, it } from "vitest";
-import type { GitBranchInfo } from "@/shared/contracts";
+import type { GitBranchInfo } from "./contracts";
 import {
   isCurrentCheckoutRef,
   localBranchNameFromRef,
+  qualifiedRemoteName,
   resolveWorktreeOriginRef,
-} from "@/shared/worktreeBaseRef";
+} from "./worktreeBaseRef";
 
 function local(name: string): GitBranchInfo {
   return { name, current: name === "master", commit: "abc", isRemote: false };
@@ -16,9 +15,29 @@ function remote(name: string, remoteName = "origin"): GitBranchInfo {
   return { name, current: false, commit: "def", isRemote: true, remote: remoteName };
 }
 
+describe("qualifiedRemoteName", () => {
+  it("qualifies a remote branch with its remote name", () => {
+    expect(qualifiedRemoteName(remote("topic", "upstream"))).toBe("upstream/topic");
+  });
+
+  it("returns undefined for a local branch", () => {
+    expect(qualifiedRemoteName(local("topic"))).toBeUndefined();
+  });
+
+  it("returns undefined for a remote branch without a remote name", () => {
+    expect(
+      qualifiedRemoteName({ name: "topic", current: false, commit: "def", isRemote: true }),
+    ).toBeUndefined();
+  });
+});
+
 describe("localBranchNameFromRef", () => {
-  it("strips a known origin prefix even without a branch list", () => {
+  // strips a known origin prefix even without a branch list.
+  it("master on origin", () => {
     expect(localBranchNameFromRef("origin/master")).toBe("master");
+  });
+
+  it("a feature branch on origin", () => {
     expect(localBranchNameFromRef("origin/feature/x")).toBe("feature/x");
   });
 
@@ -74,12 +93,29 @@ describe("resolveWorktreeOriginRef", () => {
       resolveWorktreeOriginRef("release", [local("release"), remote("release", "upstream")]),
     ).toBe("upstream/release");
   });
+
+  it("uses the origin remote when tracking points at another branch", () => {
+    expect(
+      resolveWorktreeOriginRef("release", [local("release"), remote("release")], "origin/other"),
+    ).toBe("origin/release");
+  });
 });
 
 describe("isCurrentCheckoutRef", () => {
-  it("matches the local checkout or its tracking ref", () => {
+  // matches the local checkout or its tracking ref.
+  it("the local checkout name", () => {
     expect(isCurrentCheckoutRef("master", "master", "origin/master")).toBe(true);
+  });
+
+  it("the tracking ref", () => {
     expect(isCurrentCheckoutRef("origin/master", "master", "origin/master")).toBe(true);
+  });
+
+  it("an unrelated ref", () => {
     expect(isCurrentCheckoutRef("develop", "master", "origin/master")).toBe(false);
+  });
+
+  it("rejects the tracking ref when there is no current branch", () => {
+    expect(isCurrentCheckoutRef("origin/master", undefined, "origin/master")).toBe(false);
   });
 });

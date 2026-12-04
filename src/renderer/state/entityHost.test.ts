@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   runtime: {} as Record<string, { status: string }>,
   scheduleServerRefresh: vi.fn<(desktopId: string) => void>(),
   managedOwner: vi.fn<(entity: { id: string }) => { threadId: string } | undefined>(),
+  storeListeners: [] as (() => void)[],
 }));
 
 vi.mock("./remoteServersStore", () => ({
@@ -15,7 +16,13 @@ vi.mock("./remoteServersStore", () => ({
       runtime: mocks.runtime,
       servers: mocks.servers,
     }),
-    subscribe: () => () => {},
+    subscribe: (listener: () => void) => {
+      mocks.storeListeners.push(listener);
+      return () => {
+        const index = mocks.storeListeners.indexOf(listener);
+        if (index !== -1) mocks.storeListeners.splice(index, 1);
+      };
+    },
   },
 }));
 vi.mock("./managedRootCatalog/rootCatalogCommands", () => ({
@@ -70,6 +77,7 @@ beforeEach(() => {
 afterEach(() => {
   mocks.scheduleServerRefresh.mockReset();
   mocks.managedOwner.mockReset();
+  mocks.storeListeners.length = 0;
   useAppStore.setState(original, true);
 });
 
@@ -118,6 +126,26 @@ describe("entityHost", () => {
     expect(managed.hostThreadId("local-2")).toBe("local-2");
     expect(managed.hostThreadId(remoteThreadId("pc", "t9"))).toBeUndefined();
     expect(managed.projectThreadRow("local-2")).toEqual({ threadId: "local-2" });
+  });
+
+  it("resolves only this host's project ids, falling back to the projected id prefix", () => {
+    const paired = entityHost(pairedRow("t1"))!;
+    useAppStore.setState({
+      projects: [
+        {
+          id: remoteProjectId("other", "p1"),
+          name: "P",
+          location: { kind: "posix", path: "/p" },
+          createdAt: "2026-01-01T00:00:00Z",
+          remoteServerId: "other",
+          remoteId: "p1",
+        },
+      ],
+    });
+
+    expect(paired.hostProjectId(remoteProjectId("other", "p1"))).toBeUndefined();
+    expect(paired.hostProjectId("p1")).toBeUndefined();
+    expect(paired.hostProjectId(remoteProjectId("pc", "p9"))).toBe("p9");
   });
 
   it("degrades a thread mention another host cannot resolve to its inline text", () => {
@@ -191,6 +219,32 @@ describe("entityHost", () => {
     const stop = host.onReplaced(listener);
     stop();
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("goes stale and reports its replacement when the connection incarnation is bumped", () => {
+    const host = entityHost(pairedRow("t1"))!;
+    const listener = vi.fn<() => void>();
+    const listenerCount = mocks.storeListeners.length;
+    host.onReplaced(listener);
+    const notify = mocks.storeListeners[listenerCount]!;
+    const sessionKey = host.sessionKey;
+    const resumeAuthority = host.historyResumeAuthority;
+
+    // A store change on the same incarnation is not a replacement.
+    notify();
+    expect(listener).not.toHaveBeenCalled();
+    expect(host.isCurrent()).toBe(true);
+
+    bumpRemoteServerGeneration("pc");
+    notify();
+
+    expect(host.isCurrent()).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    const fresh = entityHost(pairedRow("t1"))!;
+    expect(fresh.isCurrent()).toBe(true);
+    expect(fresh.sessionKey).not.toBe(sessionKey);
+    expect(fresh.historyResumeAuthority).not.toBe(resumeAuthority);
+    expect(isSameHost(host, fresh)).toBe(true);
   });
 
   describe("adoptThreadRow on a paired host", () => {

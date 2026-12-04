@@ -8,7 +8,11 @@ import {
   readRuntimeStreamHeads,
 } from "./runtimeStreamHeadRead";
 import { RUNTIME_STREAM_HEAD_BLOCK_CHARS as BLOCK } from "./runtimeStreamHeadSchema";
-import { peekRuntimeStreamHead } from "./runtimeStreamHeadStore";
+import {
+  appendRuntimeStreamHead,
+  peekRuntimeStreamHead,
+  prepareRuntimeStreamHead,
+} from "./runtimeStreamHeadStore";
 import {
   createHeadFixture,
   fixtureAppend,
@@ -146,7 +150,7 @@ describe.skipIf(!sqliteAvailable)("stream head read projections", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it("fails on missing blocks, sequence gaps, wrong lengths and last-unit corruption", () => {
+  it("fails on corrupt metadata, missing blocks, sequence gaps, wrong lengths and last-unit corruption", () => {
     seedHeadItem(sqlite);
     fixtureAppend(sqlite, "text", "a".repeat(BLOCK) + "z");
     const head = peekRuntimeStreamHead(sqlite, {
@@ -154,17 +158,41 @@ describe.skipIf(!sqliteAvailable)("stream head read projections", () => {
       itemId: HEAD_ITEM,
       stream: "text",
     })!;
-    for (const corrupt of [
-      () => sqlite.prepare("DELETE FROM thread_runtime_item_stream_head_blocks WHERE seq=0").run(),
-      () =>
-        sqlite
-          .prepare("UPDATE thread_runtime_item_stream_head_blocks SET chars=2,data=? WHERE seq=1")
-          .run(Buffer.from("zz", "utf16le")),
-      () =>
-        sqlite
-          .prepare("UPDATE thread_runtime_item_stream_heads SET head_last_unit=120 WHERE head_id=?")
-          .run(head.head_id),
-    ]) {
+    for (const [corrupt, message] of [
+      [
+        () =>
+          sqlite
+            .prepare("UPDATE thread_runtime_item_stream_heads SET seed_chars = seed_chars + 1")
+            .run(),
+        "Invalid runtime stream head metadata.",
+      ],
+      [
+        () =>
+          sqlite.prepare("DELETE FROM thread_runtime_item_stream_head_blocks WHERE seq=0").run(),
+        "Invalid runtime stream head block sequence.",
+      ],
+      [
+        () =>
+          sqlite
+            .prepare("UPDATE thread_runtime_item_stream_head_blocks SET chars=2,data=? WHERE seq=1")
+            .run(Buffer.from("zz", "utf16le")),
+        "Invalid runtime stream head block sequence.",
+      ],
+      [
+        () =>
+          sqlite.prepare("DELETE FROM thread_runtime_item_stream_head_blocks WHERE seq=1").run(),
+        "Invalid runtime stream head block length.",
+      ],
+      [
+        () =>
+          sqlite
+            .prepare(
+              "UPDATE thread_runtime_item_stream_heads SET head_last_unit=120 WHERE head_id=?",
+            )
+            .run(head.head_id),
+        "Invalid runtime stream head last unit.",
+      ],
+    ] as const) {
       expect(() =>
         sqlite
           .transaction(() => {
@@ -172,7 +200,7 @@ describe.skipIf(!sqliteAvailable)("stream head read projections", () => {
             fixtureHeads(sqlite);
           })
           .immediate(),
-      ).toThrow("Invalid runtime stream head");
+      ).toThrow(message);
       expect(fixtureHeads(sqlite).get(HEAD_ITEM)).toEqual({ text: "a".repeat(BLOCK) + "z" });
     }
   });
@@ -200,5 +228,97 @@ describe.skipIf(!sqliteAvailable)("stream head read projections", () => {
         })
         .immediate(),
     ).toThrow("Invalid runtime stream head key");
+  });
+
+  it("keeps head rows, blocks and storage sizes inside their own thread", () => {
+    const OTHER = "other-thread";
+    const LEGACY = "legacy-thread";
+    seedHeadItem(sqlite, "{}", "shared");
+    fixtureAppend(sqlite, "text", "alpha", "shared");
+    for (const [threadId, streams] of [
+      [OTHER, "{}"],
+      [LEGACY, '{"text":"legacy"}'],
+    ] as const) {
+      sqlite
+        .prepare("INSERT INTO thread_runtime_items VALUES (?, ?, ?, NULL, ?)")
+        .run(threadId, "shared", "started", streams);
+    }
+    sqlite
+      .transaction(() => {
+        const prepared = prepareRuntimeStreamHead(sqlite, {
+          threadId: OTHER,
+          itemId: "shared",
+          stream: "text",
+        });
+        if (prepared.kind !== "ready" || !prepared.head)
+          throw new Error("Fixture needs a ready head.");
+        appendRuntimeStreamHead(sqlite, prepared.head.head_id, "beta-delta");
+      })
+      .immediate();
+
+    expect(fixtureHeads(sqlite, ["shared"]).get("shared")).toEqual({ text: "alpha" });
+    expect(
+      readRuntimeStreamHeads(sqlite, OTHER, [{ item_id: "shared", streams: "{}" }]).get("shared"),
+    ).toEqual({ text: "beta-delta" });
+    expect(
+      readRuntimeStreamHeads(sqlite, LEGACY, [
+        { item_id: "shared", streams: '{"text":"legacy"}' },
+      ]).get("shared"),
+    ).toEqual({ text: "legacy" });
+    expect(
+      readRuntimeStreamHeadMetadata(sqlite, HEAD_THREAD, ["shared"])
+        .get("shared")
+        ?.map((head) => head.thread_id),
+    ).toEqual([HEAD_THREAD]);
+    expect(
+      readRuntimeStreamHeadMetadata(sqlite, OTHER, ["shared"])
+        .get("shared")
+        ?.map((head) => head.thread_id),
+    ).toEqual([OTHER]);
+    expect(measureRuntimeStreamHeadStorage(sqlite, HEAD_THREAD, ["shared"]).get("shared")).toEqual({
+      metadataKeyBytes: Buffer.byteLength(
+        HEAD_THREAD + "shared" + encodeRuntimeStreamKey("text"),
+        "utf8",
+      ),
+      blockBytes: "alpha".length * 2,
+      streamCount: 1,
+      blockCount: 1,
+      headChars: "alpha".length,
+      headWireBytes: Buffer.byteLength(JSON.stringify("alpha"), "utf8") - 2,
+      headJsonUnits: JSON.stringify("alpha").length - 2,
+    });
+    expect(measureRuntimeStreamHeadStorage(sqlite, OTHER, ["shared"]).get("shared")).toEqual({
+      metadataKeyBytes: Buffer.byteLength(
+        OTHER + "shared" + encodeRuntimeStreamKey("text"),
+        "utf8",
+      ),
+      blockBytes: "beta-delta".length * 2,
+      streamCount: 1,
+      blockCount: 1,
+      headChars: "beta-delta".length,
+      headWireBytes: Buffer.byteLength(JSON.stringify("beta-delta"), "utf8") - 2,
+      headJsonUnits: JSON.stringify("beta-delta").length - 2,
+    });
+    expect(measureRuntimeStreamHeadStorage(sqlite, LEGACY, ["shared"]).has("shared")).toBe(false);
+  });
+
+  it("rejects head rows that diverge from their item's seed index", () => {
+    const insertHead = sqlite.prepare(
+      `INSERT INTO thread_runtime_item_stream_heads
+        (thread_id, item_id, stream_key, stream_order, seed_chars, head_chars, next_seq,
+         open_seq, open_chars, head_wire_bytes, head_json_units, head_has_content, head_last_unit)
+      VALUES (?, ?, ?, 0, ?, ?, 0, NULL, 0, ?, ?, ?, ?)`,
+    );
+    seedHeadItem(sqlite, '{"text":23}', "ineligible");
+    insertHead.run(HEAD_THREAD, "ineligible", encodeRuntimeStreamKey("text"), 0, 0, 0, 0, 0, -1);
+    seedHeadItem(sqlite, "{}", "diverged");
+    insertHead.run(HEAD_THREAD, "diverged", encodeRuntimeStreamKey("ghost"), 3, 3, 0, 0, 0, 0);
+
+    expect(() => fixtureHeads(sqlite, ["ineligible"])).toThrow(
+      "Invalid indexed runtime stream head seed.",
+    );
+    expect(() => fixtureHeads(sqlite, ["diverged"])).toThrow(
+      "Invalid runtime stream head seed length.",
+    );
   });
 });

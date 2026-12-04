@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { copilotIntentFor } from "./intentMap";
 import {
   COPILOT_HOOK_EVENTS,
@@ -12,6 +13,28 @@ import {
   isCopilotPluginInstalled,
   renderCopilotHookConfig,
 } from "./install";
+
+const testTempDirs: string[] = [];
+
+function makeTestDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  testTempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  const dirs = testTempDirs.splice(0);
+  const results = await Promise.allSettled(
+    dirs.map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })),
+  );
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures.map((f) => f.reason),
+      `Failed to remove ${failures.length} test temp dir(s)`,
+    );
+  }
+});
 
 describe("copilotIntentFor", () => {
   const expected: Record<(typeof COPILOT_HOOK_EVENTS)[number], string> = {
@@ -75,8 +98,8 @@ describe("renderCopilotHookConfig", () => {
 
 describe("installCopilotPlugin (native, global hook write)", () => {
   function makeNativeCtx() {
-    const baseDir = mkdtempSync(join(tmpdir(), "poracode-copilot-stage-"));
-    const copilotDir = mkdtempSync(join(tmpdir(), "poracode-copilot-home-"));
+    const baseDir = makeTestDir("poracode-copilot-stage-");
+    const copilotDir = makeTestDir("poracode-copilot-home-");
     const envKind = process.platform === "win32" ? ("windows" as const) : ("posix" as const);
     return { baseDir, copilotDir, ctx: { envKind, baseDir } };
   }
@@ -132,7 +155,7 @@ describe("installCopilotPlugin (native, global hook write)", () => {
 
   it("does not touch any project-level paths", async () => {
     const { copilotDir, ctx } = makeNativeCtx();
-    const projectDir = mkdtempSync(join(tmpdir(), "poracode-copilot-proj-"));
+    const projectDir = makeTestDir("poracode-copilot-proj-");
     mkdirSync(join(projectDir, ".github"), { recursive: true });
 
     const result = await installCopilotPlugin(ctx, { globalCopilotDirOverride: copilotDir });
@@ -144,7 +167,7 @@ describe("installCopilotPlugin (native, global hook write)", () => {
 
 describe("getCopilotPluginPaths", () => {
   it("returns staging dir under provided baseDir for native ctx", () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "poracode-copilot-paths-"));
+    const baseDir = makeTestDir("poracode-copilot-paths-");
     const paths = getCopilotPluginPaths({ envKind: "posix", baseDir });
     expect(paths.pluginDir).toBe(join(baseDir, "agent-plugins", "copilot"));
   });
@@ -158,7 +181,7 @@ describe("isCopilotPluginInstalled", () => {
     wrapper?: boolean;
     hookFile?: boolean;
   }) {
-    const baseDir = mkdtempSync(join(tmpdir(), "poracode-copilot-verify-"));
+    const baseDir = makeTestDir("poracode-copilot-verify-");
     const pluginDir = join(baseDir, "agent-plugins", "copilot");
     mkdirSync(pluginDir, { recursive: true });
     if (parts.manifest) {

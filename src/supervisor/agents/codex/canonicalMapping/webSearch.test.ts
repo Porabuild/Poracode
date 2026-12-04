@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createCodexMapperState, mapCodexNotification } from "../canonicalMapping";
 
-function payloadOf(event: unknown): Record<string, unknown> {
-  return (event as { payload?: Record<string, unknown> }).payload ?? {};
-}
-
 function map(item: Record<string, unknown>, method: "item/started" | "item/completed") {
   return mapCodexNotification(
     method,
@@ -16,9 +12,22 @@ function map(item: Record<string, unknown>, method: "item/started" | "item/compl
 describe("codex webSearch action payloads", () => {
   it("does not persist args:null on the started item", () => {
     const events = map({ query: "", action: null, results: null }, "item/started");
-    const started = events.find((event) => event.type === "item.started");
-    const payload = payloadOf(started);
-    expect("args" in payload).toBe(false);
+    const started = events[0];
+    if (started?.type !== "item.started") {
+      throw new Error("expected item/started to emit a single item.started event");
+    }
+    expect(started.itemId).toMatch(
+      /^web_search-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+    expect(events).toStrictEqual([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId: started.itemId,
+        itemType: "web_search",
+        payload: { query: "", name: "webSearch", status: "running" },
+      },
+    ]);
   });
 
   it("maps a multi-query search to query/queries/action/result on completion", () => {
@@ -42,23 +51,58 @@ describe("codex webSearch action payloads", () => {
       },
       "item/completed",
     );
-    const completed = events.find((event) => event.type === "item.completed");
-    const payload = payloadOf(completed);
-    expect(payload.query).toBe("OpenRGB latest release · OpenRGB supported devices");
-    expect(payload.action).toBe("search");
-    expect(payload.queries).toEqual(["OpenRGB latest release", "OpenRGB supported devices"]);
-    expect(payload.resultCount).toBe(2);
-    expect(payload.args).toEqual({
-      type: "search",
-      query: "OpenRGB latest release",
-      queries: ["OpenRGB latest release", "OpenRGB supported devices"],
-    });
-    expect(payload.result).toEqual({
-      contents: [
-        { type: "text", text: "OpenRGB - Releases\nhttps://openrgb.org/releases.html" },
-        { type: "text", text: "Airgoo\nhttps://www.airgootech.com/" },
-      ],
-    });
+    const opened = events[0];
+    if (opened?.type !== "item.started") {
+      throw new Error("expected item/completed without a start to open item.started first");
+    }
+    expect(opened.itemId).toMatch(
+      /^web_search-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+    const itemId = opened.itemId;
+    expect(events).toStrictEqual([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId,
+        itemType: "web_search",
+        payload: {
+          query: "OpenRGB latest release · OpenRGB supported devices",
+          name: "webSearch",
+          args: {
+            type: "search",
+            query: "OpenRGB latest release",
+            queries: ["OpenRGB latest release", "OpenRGB supported devices"],
+          },
+          status: "running",
+        },
+      },
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId,
+        payload: {
+          status: "success",
+          query: "OpenRGB latest release · OpenRGB supported devices",
+          resultCount: 2,
+          action: "search",
+          queries: ["OpenRGB latest release", "OpenRGB supported devices"],
+          args: {
+            type: "search",
+            query: "OpenRGB latest release",
+            queries: ["OpenRGB latest release", "OpenRGB supported devices"],
+          },
+          result: {
+            contents: [
+              {
+                type: "text",
+                text: "OpenRGB - Releases\nhttps://openrgb.org/releases.html",
+              },
+              { type: "text", text: "Airgoo\nhttps://www.airgootech.com/" },
+            ],
+          },
+        },
+      },
+    ]);
   });
 
   it("maps openPage to open_page with the url as query", () => {
@@ -77,12 +121,49 @@ describe("codex webSearch action payloads", () => {
       },
       "item/completed",
     );
-    const completed = events.find((event) => event.type === "item.completed");
-    const payload = payloadOf(completed);
-    expect(payload.action).toBe("open_page");
-    expect(payload.url).toBe("https://openrgb.org/releases.html");
-    expect(payload.query).toBe("https://openrgb.org/releases.html");
-    expect(payload.queries).toBeUndefined();
+    const opened = events[0];
+    if (opened?.type !== "item.started") {
+      throw new Error("expected item/completed without a start to open item.started first");
+    }
+    expect(opened.itemId).toMatch(
+      /^web_search-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+    const itemId = opened.itemId;
+    expect(events).toStrictEqual([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId,
+        itemType: "web_search",
+        payload: {
+          query: "https://openrgb.org/releases.html",
+          name: "webSearch",
+          args: { type: "openPage", url: "https://openrgb.org/releases.html" },
+          status: "running",
+        },
+      },
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId,
+        payload: {
+          status: "success",
+          query: "https://openrgb.org/releases.html",
+          resultCount: 1,
+          action: "open_page",
+          url: "https://openrgb.org/releases.html",
+          args: { type: "openPage", url: "https://openrgb.org/releases.html" },
+          result: {
+            contents: [
+              {
+                type: "text",
+                text: "OpenRGB - Releases\nhttps://openrgb.org/releases.html",
+              },
+            ],
+          },
+        },
+      },
+    ]);
   });
 
   it("maps findInPage to find_in_page with pattern and url", () => {
@@ -98,11 +179,49 @@ describe("codex webSearch action payloads", () => {
       },
       "item/completed",
     );
-    const completed = events.find((event) => event.type === "item.completed");
-    const payload = payloadOf(completed);
-    expect(payload.action).toBe("find_in_page");
-    expect(payload.pattern).toBe("Release");
-    expect(payload.url).toBe("https://openrgb.org/releases.html");
-    expect(payload.query).toBe("Release in https://openrgb.org/releases.html");
+    const opened = events[0];
+    if (opened?.type !== "item.started") {
+      throw new Error("expected item/completed without a start to open item.started first");
+    }
+    expect(opened.itemId).toMatch(
+      /^web_search-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+    const itemId = opened.itemId;
+    expect(events).toStrictEqual([
+      {
+        type: "item.started",
+        threadId: "thread-1",
+        itemId,
+        itemType: "web_search",
+        payload: {
+          query: "Release in https://openrgb.org/releases.html",
+          name: "webSearch",
+          args: {
+            type: "findInPage",
+            url: "https://openrgb.org/releases.html",
+            pattern: "Release",
+          },
+          status: "running",
+        },
+      },
+      {
+        type: "item.completed",
+        threadId: "thread-1",
+        itemId,
+        payload: {
+          status: "success",
+          query: "Release in https://openrgb.org/releases.html",
+          resultCount: 0,
+          action: "find_in_page",
+          url: "https://openrgb.org/releases.html",
+          pattern: "Release",
+          args: {
+            type: "findInPage",
+            url: "https://openrgb.org/releases.html",
+            pattern: "Release",
+          },
+        },
+      },
+    ]);
   });
 });

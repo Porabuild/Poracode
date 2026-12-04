@@ -1,4 +1,4 @@
-import { Spinner } from "@heroui/react";
+import { Spinner } from "@heroui/react/spinner";
 import { useEffect } from "react";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useDraftEnvironment } from "@/renderer/hooks/uiSelectors";

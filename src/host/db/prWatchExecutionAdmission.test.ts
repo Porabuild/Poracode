@@ -1,8 +1,12 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { PrWatch, ForgeReviewScope } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable } from "./runtimeItems.testFixtures";
 import { dbUpsertProject } from "./projectsThreads";
 import {
@@ -91,7 +95,13 @@ function refusalError(run: () => void): PrWatchExecutionAdmissionError {
 
 describe.skipIf(!sqliteAvailable)("prWatchExecutionAdmission (real sqlite)", () => {
   let root: string;
+  let template: ClosedDatabaseTemplate;
   const priorBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     mkdirSync("tmp", { recursive: true });
@@ -99,7 +109,7 @@ describe.skipIf(!sqliteAvailable)("prWatchExecutionAdmission (real sqlite)", () 
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
-    initDatabase(join(root, "state.sqlite"));
+    initDatabase(template.copyInto(root));
     dbUpsertProject(
       {
         id: PROJECT_ID,
@@ -168,20 +178,24 @@ describe.skipIf(!sqliteAvailable)("prWatchExecutionAdmission (real sqlite)", () 
       ["watch enabled off", (entry: PrWatch) => ({ ...entry, watchEnabled: false })],
       ["auto merge on", (entry: PrWatch) => ({ ...entry, autoMerge: true })],
       ["agent kind", (entry: PrWatch) => ({ ...entry, agentKind: "vendor:other" })],
-      ["model", (entry: PrWatch) => ({ ...entry, config: { ...controls, model: "other" } })],
+      ["model", (entry: PrWatch) => ({ ...entry, config: { ...controls, model: "other" } }), true],
       [
         "runtimeVariant",
         (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, runtimeVariant: "sdk" } }),
       ],
-      ["effort value", (entry: PrWatch) => ({ ...entry, config: { ...controls, effort: "high" } })],
+      [
+        "effort value",
+        (entry: PrWatch) => ({ ...entry, config: { ...controls, effort: "high" } }),
+        true,
+      ],
       ["fast value", (entry: PrWatch) => ({ ...entry, config: { ...controls, fast: true } })],
       [
         "thinking value",
-        (entry: PrWatch) => ({ ...entry, config: { ...controls, thinking: true } }),
+        (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, thinking: true } }),
       ],
       [
         "context size",
-        (entry: PrWatch) => ({ ...entry, config: { ...controls, contextSize: "8k" } }),
+        (entry: PrWatch) => ({ ...entry, config: { ...entry.config!, contextSize: "8k" } }),
       ],
       [
         "binding record",
@@ -206,15 +220,22 @@ describe.skipIf(!sqliteAvailable)("prWatchExecutionAdmission (real sqlite)", () 
           },
         }),
       ],
-    ] as const)("refuses a changed execution field: %s", (_label, mutate) => {
-      const captured = dbReadPrWatchExecutionSnapshot(PROJECT_ID, PR_NUMBER)!;
-      expect(() => dbAdmitPrWatchExecution(PROJECT_ID, PR_NUMBER, captured)).not.toThrow();
+    ] as readonly [string, (entry: PrWatch) => PrWatch, boolean?][])(
+      "refuses a changed execution field: %s",
+      (_label, mutate, unbound) => {
+        // These fields are claimed by the binding, so compare valid unbound configs.
+        if (unbound) {
+          dbUpsertPrWatch(watch({ config: controls }));
+        }
+        const captured = dbReadPrWatchExecutionSnapshot(PROJECT_ID, PR_NUMBER)!;
+        expect(() => dbAdmitPrWatchExecution(PROJECT_ID, PR_NUMBER, captured)).not.toThrow();
 
-      dbUpsertPrWatch(mutate(watch()));
-      expect(
-        refusalError(() => dbAdmitPrWatchExecution(PROJECT_ID, PR_NUMBER, captured)).reason,
-      ).toBe("stale");
-    });
+        dbUpsertPrWatch(mutate(dbGetPrWatch(PROJECT_ID, PR_NUMBER)!));
+        expect(
+          refusalError(() => dbAdmitPrWatchExecution(PROJECT_ID, PR_NUMBER, captured)).reason,
+        ).toBe("stale");
+      },
+    );
 
     it("refuses a binding removed from or added to the stored row", () => {
       const withBinding = dbReadPrWatchExecutionSnapshot(PROJECT_ID, PR_NUMBER)!;

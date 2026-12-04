@@ -208,15 +208,27 @@ describe("pairing URL certificate fingerprint (Gate 6 item 4.2)", () => {
     expect(parsePairingCertFingerprint(url)).toBe(HEX);
   });
 
-  it("returns null without an assertion instead of throwing", () => {
+  it("parsePairingCertFingerprint returns null for a plain built URL without a fingerprint", () => {
     const plain = buildPairingUrl({
       httpBaseUrl: "https://192.168.1.20:49152",
       credential: "lc_pair_test",
     });
     expect(parsePairingCertFingerprint(plain)).toBeNull();
+  });
+
+  it("parsePairingCertFingerprint returns null for a non-URL string", () => {
     expect(parsePairingCertFingerprint("not a url")).toBeNull();
+  });
+
+  it("parsePairingCertFingerprint returns null for a short fp", () => {
     expect(parsePairingCertFingerprint("https://host/#fp=short")).toBeNull();
+  });
+
+  it("parsePairingCertFingerprint returns null for a non-hex fp", () => {
     expect(parsePairingCertFingerprint("https://host/#fp=sha256:nothex")).toBeNull();
+  });
+
+  it("parsePairingCertFingerprint returns null for a 64-character non-hex fingerprint", () => {
     expect(parsePairingCertFingerprint(`https://host/#fp=sha256:${"g".repeat(64)}`)).toBeNull();
   });
 

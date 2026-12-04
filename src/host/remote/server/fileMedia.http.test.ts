@@ -363,6 +363,8 @@ describe("authorized editor media HTTP", () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now + 90_000);
     const grant = await parentClient.environmentMediaTicket("env", childSource.ticket);
+    expect(Number.isFinite(Date.parse(childSource.expiresAt))).toBe(true);
+    expect(Number.isFinite(Date.parse(grant.expiresAt))).toBe(true);
     expect(Date.parse(grant.expiresAt)).toBe(Date.parse(childSource.expiresAt));
     const other = parent.authStore.exchangePairingCredential({
       credential: parent.authStore.issuePairingCredential({
@@ -398,6 +400,8 @@ describe("authorized editor media HTTP", () => {
     writeFileSync(join(location.kind === "posix" ? location.path : "", "empty.wav"), "");
     const empty = await childClient.createMediaSource(file("empty.wav"));
     const emptyParent = await parentClient.environmentMediaTicket("env", empty.ticket);
+    expect(Number.isFinite(Date.parse(empty.expiresAt))).toBe(true);
+    expect(Number.isFinite(Date.parse(emptyParent.expiresAt))).toBe(true);
     expect(emptyParent.expiresAt).toBe(empty.expiresAt);
     await parentClient.releaseEnvironmentMediaTicket("env", emptyParent.ticket);
     await childClient.releaseMediaSource(empty.ticket);

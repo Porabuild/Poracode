@@ -33,20 +33,46 @@ describe("Ollama context lengths", () => {
     }
   });
 
-  it("parses blank as Server default and rejects malformed or out-of-range edits", () => {
-    expect(parseOllamaContextInput("")).toEqual({ kind: "default" });
-    expect(parseOllamaContextInput("   ")).toEqual({ kind: "default" });
-    expect(parseOllamaContextInput("88000")).toEqual({ kind: "valid", tokens: 88000 });
-    expect(parseOllamaContextInput("", true)).toEqual({ kind: "invalid" });
-    expect(parseOllamaContextInput("1.5")).toEqual({ kind: "invalid" });
-    expect(parseOllamaContextInput("0")).toEqual({ kind: "invalid" });
-    expect(parseOllamaContextInput("999")).toEqual({ kind: "invalid" });
-    expect(parseOllamaContextInput("10000001")).toEqual({ kind: "invalid" });
-    expect(parseOllamaContextInput("-1000")).toEqual({ kind: "invalid" });
+  describe("parseOllamaContextInput", () => {
+    it('""', () => {
+      expect(parseOllamaContextInput("")).toEqual({ kind: "default" });
+    });
+
+    it('"   "', () => {
+      expect(parseOllamaContextInput("   ")).toEqual({ kind: "default" });
+    });
+
+    it("88000", () => {
+      expect(parseOllamaContextInput("88000")).toEqual({ kind: "valid", tokens: 88000 });
+    });
+
+    it('"", true', () => {
+      expect(parseOllamaContextInput("", true)).toEqual({ kind: "invalid" });
+    });
+
+    it("1.5", () => {
+      expect(parseOllamaContextInput("1.5")).toEqual({ kind: "invalid" });
+    });
+
+    it("0", () => {
+      expect(parseOllamaContextInput("0")).toEqual({ kind: "invalid" });
+    });
+
+    it("999", () => {
+      expect(parseOllamaContextInput("999")).toEqual({ kind: "invalid" });
+    });
+
+    it("10000001", () => {
+      expect(parseOllamaContextInput("10000001")).toEqual({ kind: "invalid" });
+    });
+
+    it("-1000", () => {
+      expect(parseOllamaContextInput("-1000")).toEqual({ kind: "invalid" });
+    });
   });
 });
 
-describe("local Ollama model ids", () => {
+describe("isValidOllamaInstalledModelId", () => {
   it.each([
     "inkling-2-mini:latest",
     "qwen3-coder:30b",
@@ -72,7 +98,7 @@ describe("local Ollama model ids", () => {
   });
 });
 
-describe("Ollama context endpoints", () => {
+describe("isOllamaLoopbackEndpoint", () => {
   const cases: Array<[string, string | undefined, boolean]> = [
     ["http://127.0.0.1:11434", "http://127.0.0.1:11434", true],
     ["http://127.0.0.1:11434/", "http://127.0.0.1:11434", true],

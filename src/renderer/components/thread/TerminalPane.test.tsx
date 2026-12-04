@@ -30,16 +30,16 @@ describe("TerminalPane", () => {
     expect(container.firstElementChild!.className).toContain("opacity-100");
   });
 
-  it("disables the surface for an inactive thread", () => {
+  it("disables the surface for an inactive thread", async () => {
     render(<TerminalPane threadId="t-1" status="inactive" />);
-    expect(screen.getByTestId("xterm-surface")).toHaveAttribute("data-enabled", "false");
+    expect(await screen.findByTestId("xterm-surface")).toHaveAttribute("data-enabled", "false");
   });
 
   // ── Reveal sequence (inactive → active) ───────────────────────
 
-  it("enables the surface immediately when transitioning from inactive to active", () => {
+  it("enables the surface immediately when transitioning from inactive to active", async () => {
     const { rerender } = render(<TerminalPane threadId="t-1" status="inactive" />);
-    expect(screen.getByTestId("xterm-surface")).toHaveAttribute("data-enabled", "false");
+    expect(await screen.findByTestId("xterm-surface")).toHaveAttribute("data-enabled", "false");
 
     rerender(<TerminalPane threadId="t-1" status="launching" />);
 
@@ -54,11 +54,12 @@ describe("TerminalPane", () => {
     expect(container.firstElementChild!.className).toContain("opacity-0");
   });
 
-  it("does not hide visibility on reset", () => {
+  it("does not hide visibility on reset", async () => {
     const { container } = render(<TerminalPane threadId="t-1" status="idle" />);
+    const surface = await screen.findByTestId("xterm-surface");
     expect(container.firstElementChild!.className).toContain("opacity-100");
     expect(latestProps.onReset).toBeUndefined();
-    expect(screen.getByTestId("xterm-surface")).toHaveAttribute("data-enabled", "true");
+    expect(surface).toHaveAttribute("data-enabled", "true");
     expect(container.firstElementChild!.className).toContain("opacity-100");
   });
 });

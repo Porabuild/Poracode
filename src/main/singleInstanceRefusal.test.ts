@@ -24,16 +24,21 @@ describe("parseSingletonLockTarget", () => {
     });
   });
 
-  it("takes the LAST dash-number run as the PID (AWS-style hostnames)", () => {
-    // A leftmost-shortest match would extract pid 10 here and misreport a
-    // live holder as a stale lock.
-    expect(parseSingletonLockTarget("ip-10-0-0-1-12345")).toEqual({
-      hostname: "ip-10-0-0-1",
-      pid: 12345,
+  describe("takes the LAST dash-number run as the PID (AWS-style hostnames)", () => {
+    it('"ip-10-0-0-1-12345"', () => {
+      // A leftmost-shortest match would extract pid 10 here and misreport a
+      // live holder as a stale lock.
+      expect(parseSingletonLockTarget("ip-10-0-0-1-12345")).toEqual({
+        hostname: "ip-10-0-0-1",
+        pid: 12345,
+      });
     });
-    expect(parseSingletonLockTarget("weird-12-34-56")).toEqual({
-      hostname: "weird-12-34",
-      pid: 56,
+
+    it('"weird-12-34-56"', () => {
+      expect(parseSingletonLockTarget("weird-12-34-56")).toEqual({
+        hostname: "weird-12-34",
+        pid: 56,
+      });
     });
   });
 

@@ -37,4 +37,28 @@ describe("formatBytes", () => {
   it("formats fractional MB", () => {
     expect(formatBytes(2621440)).toBe("2.5 MB");
   });
+
+  it("1023 bytes stays in integer B", () => {
+    expect(formatBytes(1023)).toBe("1023 B");
+  });
+
+  it("1025 bytes rounds to one decimal KB", () => {
+    expect(formatBytes(1025)).toBe("1.0 KB");
+  });
+
+  it("one byte below one MiB stays in KB", () => {
+    expect(formatBytes(1048575)).toBe("1024.0 KB");
+  });
+
+  it("one byte above one MiB stays in MB", () => {
+    expect(formatBytes(1048577)).toBe("1.0 MB");
+  });
+
+  it("one byte below one GiB stays in MB", () => {
+    expect(formatBytes(1073741823)).toBe("1024.0 MB");
+  });
+
+  it("one byte above one GiB stays in GB", () => {
+    expect(formatBytes(1073741825)).toBe("1.0 GB");
+  });
 });

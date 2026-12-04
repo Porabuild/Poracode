@@ -2,8 +2,12 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { OfflineImportDatabase } from "@/backend/ownership/hostImportDatabase";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
@@ -40,11 +44,17 @@ const PRE49_THREAD_ID = "thread-pre-49-gap";
 describe.skipIf(!sqliteAvailable)("runtime durable-gap migrations (48, 49)", () => {
   let dir: string;
   let dbPath: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-gap-migration-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
   });
 
   afterEach(() => {

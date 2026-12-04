@@ -463,13 +463,20 @@ describe("McpOAuthService", () => {
     callback.searchParams.set("state", consent.searchParams.get("state")!);
     const submit = (url: string, expected = serverUrl) =>
       service.wait({ flowId: begin.flowId, callback: { url, serverUrl: expected } });
-    expect(await submit(callback.href, `${serverUrl}/other`)).toMatchObject({ status: "error" });
-    expect(await submit(callback.href.replace("127.0.0.1", "localhost"))).toMatchObject({
+    expect(await submit(callback.href, `${serverUrl}/other`)).toEqual({
       status: "error",
+      message: "The callback does not match this sign-in flow.",
+    });
+    expect(await submit(callback.href.replace("127.0.0.1", "localhost"))).toEqual({
+      status: "error",
+      message: "The callback does not match this sign-in flow.",
     });
     const wrongState = new URL(callback);
     wrongState.searchParams.set("state", "not-this-flow");
-    expect(await submit(wrongState.href)).toMatchObject({ status: "error" });
+    expect(await submit(wrongState.href)).toEqual({
+      status: "error",
+      message: "The callback does not match this sign-in flow.",
+    });
     expect(fake.tokenRequests).toHaveLength(0);
     expect(await submit(callback.href)).toEqual({ status: "authorized" });
     expect(service.status().authenticatedUrls).toEqual([serverUrl]);
@@ -497,13 +504,19 @@ describe("McpOAuthService", () => {
       const replacement = await service.begin({ server });
       if (replacement.status !== "redirect") throw new Error("expected replacement redirect");
       hashGate.resolve();
-      expect(await first).toMatchObject({ status: "error" });
+      expect(await first).toEqual({
+        status: "error",
+        message: "Sign-in was canceled.",
+      });
       const waiting = service.wait({ flowId: replacement.flowId });
       await completeBrowserLeg(replacement.authorizationUrl);
       await vi.waitFor(() => expect(fake.tokenRequests).toHaveLength(1));
       service.clear({ url: `${fake.url}/mcp` });
       codeGate.resolve();
-      expect(await waiting).toMatchObject({ status: "error" });
+      expect(await waiting).toEqual({
+        status: "error",
+        message: "The sign-in flow was restarted.",
+      });
       expect(service.status().authenticatedUrls).toEqual([]);
     } finally {
       hashGate.resolve();
@@ -534,7 +547,10 @@ describe("McpOAuthService", () => {
         await vi.waitFor(() => expect(fake.tokenRequests).toHaveLength(1));
         if (custody === "caller") controller.abort();
         else await service.retireAuthentication(controller.signal);
-        await expect(waiting).resolves.toMatchObject({ status: "error" });
+        await expect(waiting).resolves.toEqual({
+          status: "error",
+          message: "Sign-in was canceled.",
+        });
         expect(service.credentialStatus("plugin-account-v1:canceled").status).toBe("disconnected");
         const callback = new URL(first.authorizationUrl).searchParams.get("redirect_uri")!;
         await expect(fetch(callback)).rejects.toThrow("fetch failed");
@@ -565,8 +581,9 @@ describe("McpOAuthService", () => {
     const response = await fetch(callback);
     expect(response.status).toBe(200);
     expect(await response.text()).toContain("Sign-in failed.");
-    await expect(service.wait({ flowId: begun.flowId })).resolves.toMatchObject({
+    await expect(service.wait({ flowId: begun.flowId })).resolves.toEqual({
       status: "error",
+      message: "access_denied",
     });
     expect(fake.tokenRequests).toHaveLength(0);
   });

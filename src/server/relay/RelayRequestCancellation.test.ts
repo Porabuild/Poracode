@@ -4,11 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { headersToRecord } from "@/shared/http";
 import { deriveForwardOwner, ForwardOriginPolicy } from "@/host/remote/portForward/forwardOrigin";
-import {
-  PORACODE_RELAY_PROTOCOL_VERSION,
-  relayHostFrameSchema,
-  relayServerFrameSchema,
-} from "@/shared/remote/relayProtocol";
+import { relayHostFrameSchema, relayServerFrameSchema } from "@/shared/remote/relayProtocol";
 import { startRelayHost, type RelayHostHandle, type RelaySocket } from "./relayHost";
 import { RelayServer } from "./relayServer";
 
@@ -35,17 +31,6 @@ describe("req-cancel protocol compatibility", () => {
     // discriminated union's safeParse fails on the unknown `t` and the frame
     // is dropped silently.
     expect(relayHostFrameSchema.safeParse(cancel).success).toBe(false);
-  });
-
-  it("was introduced additively in v2 and is retained unchanged in v3", () => {
-    // `req-cancel` shipped inside protocol 2 without a bump: hosts predating
-    // it drop the unknown discriminator silently, and older relays never send
-    // it — in that pairing an aborted visitor's request unwinds via the
-    // host's own request timeout, exactly as before. Protocol 3 was bumped
-    // for binary ws-data fidelity (relayBinaryFrame), NOT for this frame;
-    // `req-cancel` rides v3 byte-identically (the parses above prove the
-    // unions are unchanged) and the host still honors it.
-    expect(PORACODE_RELAY_PROTOCOL_VERSION).toBe(3);
   });
 });
 

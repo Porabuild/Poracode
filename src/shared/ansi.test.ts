@@ -19,6 +19,26 @@ describe("stripAnsi", () => {
       "PS C:\\repo> ",
     );
   });
+
+  it("an empty string", () => {
+    expect(stripAnsi("")).toBe("");
+  });
+
+  it("plain text with no escape sequences", () => {
+    expect(stripAnsi("plain text")).toBe("plain text");
+  });
+
+  it("removes a BEL-terminated OSC sequence with text on both sides", () => {
+    expect(stripAnsi("a\u001b]0;title\u0007b")).toBe("ab");
+  });
+
+  it("removes an ST-terminated OSC sequence with text on both sides", () => {
+    expect(stripAnsi("a\u001b]0;title\u001b\\b")).toBe("ab");
+  });
+
+  it("removes a single-character C1 escape", () => {
+    expect(stripAnsi("a\u001bMb")).toBe("ab");
+  });
 });
 
 describe("stripAnsiPreservingLayout", () => {
@@ -89,6 +109,25 @@ describe("stripAnsiPreservingLayout", () => {
     const normal = "line one\r\nline two\r\nline three";
     expect(stripAnsiPreservingLayout(normal)).toBe(normal);
   });
+
+  it("an empty string", () => {
+    expect(stripAnsiPreservingLayout("")).toBe("");
+  });
+
+  it("expands a CUF count just below the cap", () => {
+    const input = `a\u001b[8191Cb`;
+    expect(stripAnsiPreservingLayout(input)).toBe(`a${" ".repeat(8191)}b`);
+  });
+
+  it("expands a CUF count exactly at the cap", () => {
+    const input = `a\u001b[8192Cb`;
+    expect(stripAnsiPreservingLayout(input)).toBe(`a${" ".repeat(8192)}b`);
+  });
+
+  it("caps a CUF count just above the cap", () => {
+    const input = `a\u001b[8193Cb`;
+    expect(stripAnsiPreservingLayout(input)).toBe(`a${" ".repeat(8192)}b`);
+  });
 });
 
 describe("takeTail", () => {
@@ -98,5 +137,13 @@ describe("takeTail", () => {
 
   it("returns the tail when longer than maxLength", () => {
     expect(takeTail("abcdef", 3)).toBe("def");
+  });
+
+  it("returns an empty string for a zero maxLength", () => {
+    expect(takeTail("abc", 0)).toBe("");
+  });
+
+  it("returns the whole value when maxLength equals the length", () => {
+    expect(takeTail("abc", 3)).toBe("abc");
   });
 });

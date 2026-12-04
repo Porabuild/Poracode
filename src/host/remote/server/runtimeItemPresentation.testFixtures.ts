@@ -1,19 +1,28 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, vi } from "vitest";
+import { afterAll, expect, vi } from "vitest";
 import {
   closeDatabase,
   initDatabase,
   attachRuntimePersistenceDurableGapFromCurrentConnection,
 } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { nativeBindingEnv, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { RemoteAccessServer, type RemoteAccessServerOptions } from "../RemoteAccessServer";
 
 let server: RemoteAccessServer | undefined;
 let directory: string | undefined;
+let template: ClosedDatabaseTemplate | undefined;
+afterAll(() => {
+  template?.cleanup();
+  template = undefined;
+});
 export async function cleanupRuntimePresentationFixture() {
   await server?.dispose();
   server = undefined;
@@ -24,8 +33,9 @@ export async function cleanupRuntimePresentationFixture() {
 
 export async function startRuntimePresentationFixture(scopes = ["session:read"]) {
   if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
+  template ??= createClosedDatabaseTemplate(nativeBindingEnv);
   directory = mkdtempSync(join(tmpdir(), "poracode-presentations-"));
-  initDatabase(join(directory, "state.sqlite"));
+  initDatabase(template.copyInto(directory), { schemaMode: "validate" });
   attachRuntimePersistenceDurableGapFromCurrentConnection();
   dbUpsertProject(
     {

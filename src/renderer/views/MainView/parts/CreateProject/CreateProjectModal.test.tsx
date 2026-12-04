@@ -189,15 +189,17 @@ describe("CreateProjectModal", () => {
     await waitFor(() => expect(createButton).toBeEnabled());
     fireEvent.click(createButton);
 
-    await waitFor(() =>
-      expect(mocks.commitRemoteCreateProject).toHaveBeenCalledWith({
-        connectionKey: "mac",
-        parentDir: "/Users/remote",
-        name: "my-app",
-      }),
-    );
-    expect(mocks.commitCreateProject).not.toHaveBeenCalled();
     await waitFor(() => expect(usePanelStore.getState().createProjectModalOpen).toBe(false));
+    expect(mocks.commitRemoteCreateProject.mock.calls).toStrictEqual([
+      [
+        {
+          connectionKey: "mac",
+          parentDir: "/Users/remote",
+          name: "my-app",
+        },
+      ],
+    ]);
+    expect(mocks.commitCreateProject).not.toHaveBeenCalled();
   });
 
   test("browses a connected machine's folders with its own folder picker", async () => {
@@ -238,5 +240,15 @@ describe("CreateProjectModal", () => {
 
     expect(await screen.findByText("Folder already exists.")).toBeInTheDocument();
     expect(usePanelStore.getState().createProjectModalOpen).toBe(true);
+    expect(mocks.commitRemoteCreateProject.mock.calls).toStrictEqual([
+      [
+        {
+          connectionKey: "mac",
+          parentDir: "/Users/remote",
+          name: "my-app",
+        },
+      ],
+    ]);
+    expect(mocks.commitCreateProject).not.toHaveBeenCalled();
   });
 });

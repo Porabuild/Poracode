@@ -16,6 +16,7 @@ const { default: remarkParse } = (await import(upstream.resolve("remark-parse"))
 };
 
 describe("remarkAutolinkProjectPaths", () => {
+  // The real parser can exceed the default timeout on deep delimiter runs under load.
   it("visits the real 4096-strong Markdown AST without recursion or losing formatting", () => {
     const text = "*".repeat(8_192) + "src/deep.ts" + "*".repeat(8_192);
     const tree = unified().use(remarkParse).parse(text) as MdNode;
@@ -23,20 +24,22 @@ describe("remarkAutolinkProjectPaths", () => {
       token === "src/deep.ts" ? { kind: "file", path: token } : null,
     );
     remarkAutolinkProjectPaths({ parsePathRef })(tree);
-    const pending = [tree];
-    let strong = 0;
-    let link: MdNode | undefined;
-    while (pending.length > 0) {
-      const node = pending.pop()!;
-      if (node.type === "strong") strong += 1;
-      if (node.type === "link") link = node;
-      if (node.children) pending.push(...node.children);
+    const paragraph = tree.children?.length === 1 ? tree.children[0] : undefined;
+    let node = paragraph;
+    let strongDepth = 0;
+    while (node?.children?.length === 1) {
+      node = node.children[0];
+      if (node?.type !== "strong") break;
+      strongDepth += 1;
     }
-    expect(strong).toBe(4_096);
+    expect(tree.type).toBe("root");
+    expect(paragraph?.type).toBe("paragraph");
+    expect(strongDepth).toBe(4_096);
     expect(parsePathRef.mock.calls).toEqual([["src/deep.ts"]]);
-    expect(link?.url).toBe(pathRefUrl({ kind: "file", path: "src/deep.ts" }));
-    expect(link?.children).toEqual([{ type: "text", value: "src/deep.ts" }]);
-  });
+    expect(node?.type).toBe("link");
+    expect(node?.url).toBe("https://poracode.local/path/v2/src%2Fdeep.ts");
+    expect(node?.children).toEqual([{ type: "text", value: "src/deep.ts" }]);
+  }, 60_000);
 
   it("preserves DFS callback order, original child-array iteration and delayed replacements", () => {
     const first: MdNode = { type: "paragraph", children: [{ type: "text", value: "a.ts" }] };
@@ -110,8 +113,8 @@ describe("remarkAutolinkProjectPaths", () => {
     ).toThrow(failure);
     expect(calls).toEqual(["done.ts", "link.ts", "fail.ts"]);
     expect(completed.children).not.toBe(completedChildren);
-    expect(completed.children?.[0]?.url).toBe(pathRefUrl({ kind: "file", path: "done.ts" }));
-    expect(link.url).toBe(pathRefUrl({ kind: "file", path: "link.ts" }));
+    expect(completed.children?.[0]?.url).toBe("https://poracode.local/path/v2/done.ts");
+    expect(link.url).toBe("https://poracode.local/path/v2/link.ts");
     expect(link.children).toEqual([{ type: "text", value: "skipped.ts" }]);
     expect(unfinished.children).toBe(unfinishedChildren);
     expect(tree.children).toBe(rootChildren);

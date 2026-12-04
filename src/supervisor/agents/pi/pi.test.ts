@@ -201,14 +201,35 @@ openai     gpt-4.1-mini      1M       32K      no        yes`),
     ]);
   });
 
-  it("beautifies probed model ids into picker labels", () => {
+  it('humanizePiModelId maps "anthropic/claude-sonnet-4-5"', () => {
     expect(humanizePiModelId("anthropic/claude-sonnet-4-5")).toBe("Sonnet 4.5");
+  });
+
+  it('humanizePiModelId maps "anthropic/claude-sonnet-4-5-20250929"', () => {
     expect(humanizePiModelId("anthropic/claude-sonnet-4-5-20250929")).toBe("Sonnet 4.5 (20250929)");
+  });
+
+  it('humanizePiModelId maps "openai/gpt-5.4-mini"', () => {
     expect(humanizePiModelId("openai/gpt-5.4-mini")).toBe("GPT-5.4 Mini");
+  });
+
+  it('humanizePiModelId maps "openai-codex/gpt-5.3-codex-spark"', () => {
     expect(humanizePiModelId("openai-codex/gpt-5.3-codex-spark")).toBe("Codex 5.3 Spark");
+  });
+
+  it('humanizePiModelId maps "openai/gpt-5.6-luna"', () => {
     expect(humanizePiModelId("openai/gpt-5.6-luna")).toBe("GPT-5.6 Luna");
+  });
+
+  it('humanizePiModelId maps "google/gemini-3-pro"', () => {
     expect(humanizePiModelId("google/gemini-3-pro")).toBe("Gemini 3 Pro");
+  });
+
+  it('humanizePiModelId maps "openrouter/anthropic/claude-sonnet-4-5"', () => {
     expect(humanizePiModelId("openrouter/anthropic/claude-sonnet-4-5")).toBe("Sonnet 4.5");
+  });
+
+  it('humanizePiModelId maps "xai/grok-code-fast-1"', () => {
     expect(humanizePiModelId("xai/grok-code-fast-1")).toBe("Grok Code Fast 1");
   });
 });

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { test } from "node:test";
 import { stopOwnedProcess, stopOwnedProcesses } from "./smoke-owned-process.mjs";
 
@@ -15,15 +14,55 @@ void test(
   async () => {
     const temporary = await mkdtemp(join(tmpdir(), "poracode-cancel-before-build-"));
     const root = join(temporary, "session");
-    const marker = join(temporary, "build-started");
+    const buildAttempted = join(temporary, "build-started");
+    const signalDelivered = join(temporary, "sigint-delivered");
     const preload = join(temporary, "cancel-on-session-write.cjs");
     try {
-      await mkdir(root);
+      // Cancellation happens before the launcher consumes any fixture data.
+      await mkdir(join(root, "project", ".git"), { recursive: true });
+      await mkdir(join(root, "data"));
+      await writeFile(join(root, "data", "state.sqlite"), "unused fixture");
       await writeFile(
         preload,
-        `const fs=require("node:fs"),fsp=require("node:fs/promises"),cp=require("node:child_process");let requested=false;const write=fsp.writeFile;fsp.writeFile=async function(...args){await write.apply(this,args);if(!requested&&String(args[0]).startsWith(${JSON.stringify(join(root, "session.json."))})){requested=true;process.kill(process.pid,"SIGINT");await new Promise(done=>setTimeout(done,50));}};const spawn=cp.spawn;cp.spawn=function(command,args,options){if(args?.some(value=>String(value).endsWith("prepare-smoke-runtime.mjs"))){fs.writeFileSync(${JSON.stringify(marker)},"attempted");throw new Error("Build started after cancellation");}return spawn.call(this,command,args,options);};require("node:module").syncBuiltinESMExports();`,
+        `
+        const fs = require("node:fs");
+        const fsp = require("node:fs/promises");
+        const cp = require("node:child_process");
+        const { once } = require("node:events");
+        let requested = false;
+        const write = fsp.writeFile;
+        fsp.writeFile = async function (...args) {
+          await write.apply(this, args);
+          if (!requested && String(args[0]).startsWith(${JSON.stringify(join(root, "session.json."))})) {
+            requested = true;
+            // The runner registered its handler before this listener.
+            // Signal listeners alone don't keep Node alive at the top-level await.
+            const keepAlive = setInterval(() => {}, 1_000);
+            try {
+              if (process.exitCode !== undefined) throw new Error("Launcher was already stopping");
+              // Bound the signal wait separately from the launcher deadline.
+              const delivered = once(process, "SIGINT", { signal: AbortSignal.timeout(5_000) });
+              process.kill(process.pid, "SIGINT");
+              await delivered;
+              // requestStop sets exitCode synchronously in the earlier listener.
+              if (process.exitCode !== 0) throw new Error("Launcher did not handle SIGINT");
+              await write.call(this, ${JSON.stringify(signalDelivered)}, "SIGINT");
+            } finally {
+              clearInterval(keepAlive);
+            }
+          }
+        };
+        cp.spawn = function (command, args) {
+          if (args?.some(value => String(value).endsWith("prepare-smoke-runtime.mjs"))) {
+            fs.writeFileSync(${JSON.stringify(buildAttempted)}, "attempted");
+            throw new Error("Build started after cancellation");
+          }
+          throw new Error("Unexpected subprocess in cancellation fixture: " + command);
+        };
+        require("node:module").syncBuiltinESMExports();
+      `,
       );
-      await promisify(execFile)(
+      const launcher = spawn(
         process.execPath,
         [
           "--import",
@@ -33,15 +72,30 @@ void test(
           "--new",
           "--mode",
           "mock",
+          "--reuse-fixture",
           "--root",
           root,
         ],
         {
           env: { ...process.env, NODE_OPTIONS: `--require=${JSON.stringify(preload)}` },
-          timeout: 10000,
+          detached: true,
+          stdio: ["ignore", "ignore", "inherit"],
         },
       );
-      await assert.rejects(readFile(marker), { code: "ENOENT" });
+      const closed = new Promise((resolve) => launcher.once("close", resolve));
+      // Keep the 10 s launcher budget. A signal used to clean up after the
+      // deadline may stop the session cleanly, but the wait has already failed.
+      try {
+        const [code, signal] = await once(launcher, "close", {
+          signal: AbortSignal.timeout(10_000),
+        });
+        assert.deepEqual([code, signal], [0, null], "launcher must exit cleanly");
+      } finally {
+        await stopOwnedProcess(launcher, { graceMs: 1_000 });
+        await closed;
+      }
+      assert.equal(await readFile(signalDelivered, "utf8"), "SIGINT");
+      await assert.rejects(readFile(buildAttempted), { code: "ENOENT" });
       assert.equal(JSON.parse(await readFile(join(root, "session.json"), "utf8")).state, "stopped");
     } finally {
       await rm(temporary, { recursive: true, force: true });

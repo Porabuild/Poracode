@@ -9,8 +9,12 @@ import {
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { LATEST_SCHEMA_VERSION } from "./migrations";
 import { dbDeleteThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
@@ -34,12 +38,19 @@ import { readMcpAppResource, MCP_APP_MIME_TYPE } from "@/shared/mcpAppResources"
 describe.skipIf(!sqliteAvailable)("runtimeItems incremental persistence", () => {
   let dir: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "poracode-runtime-db-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",
@@ -304,26 +315,22 @@ describe.skipIf(!sqliteAvailable)("runtimeItems incremental persistence", () => 
       },
     ]);
 
-    // The open request is persisted as a non-rendered runtime item keyed by
-    // request id, carrying the payload the recovery path reads back.
-    expect(await dbGetThreadRuntimeItems("thread-1")).toEqual([
-      {
-        id: "pending_request:req-1",
-        type: "pending_request",
-        state: "started",
-        payload: {
-          requestId: "req-1",
-          requestType: "tool_user_input",
-          payload: { summary: "Which framework?", multiSelect: false },
-        },
-        streams: {},
+    const openRequest = {
+      id: "pending_request:req-1",
+      type: "pending_request",
+      state: "started",
+      payload: {
+        requestId: "req-1",
+        requestType: "tool_user_input",
+        payload: { summary: "Which framework?", multiSelect: false },
       },
-    ]);
+      streams: {},
+    };
+    expect(await dbGetThreadRuntimeItems("thread-1")).toEqual([openRequest]);
 
-    // It must survive the paginated read the narrow PWA uses to open a thread,
-    // otherwise snapshot recovery would never see it.
+    // The narrow PWA uses this page to recover the open request and its payload.
     const page = await dbGetThreadRuntimeItemsPage("thread-1", undefined, 500, 40);
-    expect(page.items.map((item) => item.id)).toContain("pending_request:req-1");
+    expect(page.items).toEqual([openRequest]);
 
     // Resolving the request retires the item so it is no longer recoverable.
     dbApplyThreadRuntimeEvents("thread-1", [
@@ -907,49 +914,58 @@ describe.skipIf(!sqliteAvailable)("runtimeItems incremental persistence", () => 
     expect(readRevision("agy-clean")).toBe(revCleanBefore);
   });
 
-  it("keeps buffered stream writes readable before the flush window elapses", async () => {
-    // Writes are queued to keep streaming off the per-chunk rewrite path, so
-    // every reader must drain the queue or hydration would serve a stale
-    // transcript.
-    dbApplyThreadRuntimeEvents("thread-1", [
-      {
-        type: "item.started",
-        threadId: "thread-1",
-        itemId: "cmd-1",
-        itemType: "command_execution",
-        payload: { command: "pnpm test" },
-      },
-      {
-        type: "content.delta",
-        threadId: "thread-1",
-        itemId: "cmd-1",
-        stream: "command_output",
-        delta: "line one ",
-      },
-    ]);
-    dbApplyThreadRuntimeEvents("thread-1", [
-      {
-        type: "content.delta",
-        threadId: "thread-1",
-        itemId: "cmd-1",
-        stream: "command_output",
-        delta: "line two",
-      },
-      { type: "item.completed", threadId: "thread-1", itemId: "cmd-1" },
-    ]);
+  it.each([
+    {
+      surface: "",
+      read: dbGetThreadRuntimeItems,
+    },
+    {
+      surface: " on a page",
+      read: async (threadId: string) =>
+        (await dbGetThreadRuntimeItemsPage(threadId, undefined, 50, 40)).items,
+    },
+  ])(
+    "keeps buffered stream writes readable$surface before the flush window elapses",
+    async ({ read }) => {
+      // Each reader must drain its own queue or hydration could serve a stale transcript.
+      dbApplyThreadRuntimeEvents("thread-1", [
+        {
+          type: "item.started",
+          threadId: "thread-1",
+          itemId: "cmd-1",
+          itemType: "command_execution",
+          payload: { command: "pnpm test" },
+        },
+        {
+          type: "content.delta",
+          threadId: "thread-1",
+          itemId: "cmd-1",
+          stream: "command_output",
+          delta: "line one ",
+        },
+      ]);
+      dbApplyThreadRuntimeEvents("thread-1", [
+        {
+          type: "content.delta",
+          threadId: "thread-1",
+          itemId: "cmd-1",
+          stream: "command_output",
+          delta: "line two",
+        },
+        { type: "item.completed", threadId: "thread-1", itemId: "cmd-1" },
+      ]);
 
-    const items = await dbGetThreadRuntimeItems("thread-1");
-
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({
-      id: "cmd-1",
-      state: "completed",
-      streams: { command_output: "line one line two" },
-    });
-    expect((await dbGetThreadRuntimeItemsPage("thread-1", undefined, 50, 40)).items).toHaveLength(
-      1,
-    );
-  });
+      expect(await read("thread-1")).toEqual([
+        {
+          id: "cmd-1",
+          type: "command_execution",
+          state: "completed",
+          payload: { command: "pnpm test" },
+          streams: { command_output: "line one line two" },
+        },
+      ]);
+    },
+  );
 
   it("applies queued events in order across separate batches", async () => {
     dbApplyThreadRuntimeEvents("thread-1", [

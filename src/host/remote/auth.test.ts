@@ -151,7 +151,14 @@ describe("RemoteAuthStore", () => {
     const ticket = store.issueWebSocketTicket({ accessToken: token.accessToken });
 
     expect(store.consumeWebSocketTicket(ticket.ticket).scopes).toEqual(["session:read"]);
-    expect(() => store.consumeWebSocketTicket(ticket.ticket)).toThrow(RemoteHttpError);
+    let ticketReplayError: unknown;
+    try {
+      store.consumeWebSocketTicket(ticket.ticket);
+    } catch (error) {
+      ticketReplayError = error;
+    }
+    expect(ticketReplayError).toBeInstanceOf(RemoteHttpError);
+    expect(ticketReplayError).toMatchObject({ code: "invalid_websocket_ticket", status: 401 });
   });
 
   it("restores access sessions from persisted token hashes", () => {
@@ -225,7 +232,14 @@ describe("RemoteAuthStore", () => {
         failWrites = true;
         expect(() => store.revokeAccessSession(token.sessionId!)).toThrow("EBUSY");
         expect(store.listAccessSessions().map((session) => session.id)).toContain(token.sessionId);
-        expect(() => store.authenticateBearerToken(token.accessToken)).toThrow(RemoteHttpError);
+        let refusedBearerError: unknown;
+        try {
+          store.authenticateBearerToken(token.accessToken);
+        } catch (error) {
+          refusedBearerError = error;
+        }
+        expect(refusedBearerError).toBeInstanceOf(RemoteHttpError);
+        expect(refusedBearerError).toMatchObject({ code: "invalid_access_token", status: 401 });
         expect(() => store.refreshAccessToken({ refreshToken: token.refreshToken! })).toThrow(
           RemoteHttpError,
         );
@@ -239,7 +253,14 @@ describe("RemoteAuthStore", () => {
           token.sessionId,
         );
         const restarted = createPersistentRemoteAuthStore(baseDir);
-        expect(() => restarted.authenticateBearerToken(token.accessToken)).toThrow(RemoteHttpError);
+        let restartedBearerError: unknown;
+        try {
+          restarted.authenticateBearerToken(token.accessToken);
+        } catch (error) {
+          restartedBearerError = error;
+        }
+        expect(restartedBearerError).toBeInstanceOf(RemoteHttpError);
+        expect(restartedBearerError).toMatchObject({ code: "invalid_access_token", status: 401 });
         expect(() => restarted.refreshAccessToken({ refreshToken: token.refreshToken! })).toThrow(
           RemoteHttpError,
         );
@@ -354,6 +375,58 @@ describe("RemoteAuthStore", () => {
     expect(() => store.refreshAccessToken({ refreshToken: refreshed.refreshToken! })).toThrow(
       RemoteHttpError,
     );
+  });
+
+  it("detects refresh-token reuse across a persistent store restart and revokes only on demand", () => {
+    const baseDir = mkdtempSync(join(tmpdir(), "poracode-auth-reuse-restart-"));
+    try {
+      const store = createPersistentRemoteAuthStore(baseDir);
+      const pairing = store.issuePairingCredential({ scopes: ["session:read"] });
+      const paired = store.exchangePairingCredential({ credential: pairing.credential });
+      const sessionId = paired.sessionId!;
+
+      // A -> B: the rotation and the retired hash are both durable.
+      const rotated = store.refreshAccessToken({ refreshToken: paired.refreshToken! });
+
+      // A host restart rebuilds the store from the same auth file.
+      const restarted = createPersistentRemoteAuthStore(baseDir);
+
+      // The rotated-out token is reuse, not an unknown token: the error
+      // carries the family id so the caller can revoke it.
+      let caught: unknown;
+      try {
+        restarted.refreshAccessToken({ refreshToken: paired.refreshToken! });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(RefreshTokenReuseError);
+      expect((caught as RefreshTokenReuseError).sessionId).toBe(sessionId);
+      expect((caught as RefreshTokenReuseError).code).toBe("refresh_token_reused");
+
+      // The store leaves revocation to the caller, so B's pair still works…
+      expect(restarted.authenticateBearerToken(rotated.accessToken).sessionId).toBe(sessionId);
+      const rotatedAgain = restarted.refreshAccessToken({ refreshToken: rotated.refreshToken! });
+      expect(rotatedAgain.sessionId).toBe(sessionId);
+
+      // …until the family is explicitly revoked; then both halves die.
+      expect(restarted.revokeAccessSession(sessionId)).toBe(true);
+      let bearerError: unknown;
+      try {
+        restarted.authenticateBearerToken(rotatedAgain.accessToken);
+      } catch (error) {
+        bearerError = error;
+      }
+      expect(bearerError).toBeInstanceOf(RemoteHttpError);
+      expect(bearerError).toMatchObject({ code: "invalid_access_token", status: 401 });
+      expect(() =>
+        restarted.refreshAccessToken({ refreshToken: rotatedAgain.refreshToken! }),
+      ).toThrow(RemoteHttpError);
+      expect(() => restarted.refreshAccessToken({ refreshToken: paired.refreshToken! })).toThrow(
+        RemoteHttpError,
+      );
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
   });
 
   it("keeps the presented pair and records no predecessor when the rotation cannot be persisted", () => {
@@ -668,7 +741,14 @@ describe("RemoteAuthStore", () => {
     // Neither the retired refresh hash nor the revocation reached the file.
     expect(persisted.rotatedRefreshHashes).toEqual([]);
     expect(persisted.revokedTokenHashes).toEqual([]);
-    expect(() => store.authenticateBearerToken(refreshed.accessToken)).toThrow(RemoteHttpError);
+    let revokedEphemeralError: unknown;
+    try {
+      store.authenticateBearerToken(refreshed.accessToken);
+    } catch (error) {
+      revokedEphemeralError = error;
+    }
+    expect(revokedEphemeralError).toBeInstanceOf(RemoteHttpError);
+    expect(revokedEphemeralError).toMatchObject({ code: "invalid_access_token", status: 401 });
     expect(() => store.refreshAccessToken({ refreshToken: refreshed.refreshToken! })).toThrow(
       RemoteHttpError,
     );
@@ -737,7 +817,14 @@ describe("RemoteAuthStore", () => {
     });
 
     const restarted = new RemoteAuthStore({ accessSessions: persisted.accessSessions });
-    expect(() => restarted.authenticateBearerToken(refreshed.accessToken)).toThrow(RemoteHttpError);
+    let restartedEphemeralError: unknown;
+    try {
+      restarted.authenticateBearerToken(refreshed.accessToken);
+    } catch (error) {
+      restartedEphemeralError = error;
+    }
+    expect(restartedEphemeralError).toBeInstanceOf(RemoteHttpError);
+    expect(restartedEphemeralError).toMatchObject({ code: "invalid_access_token", status: 401 });
     expect(() => restarted.refreshAccessToken({ refreshToken: refreshed.refreshToken! })).toThrow(
       RemoteHttpError,
     );

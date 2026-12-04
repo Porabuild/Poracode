@@ -9,15 +9,27 @@ describe("retiredModelReplacement", () => {
     );
   });
 
-  it("leaves current models, other agent kinds and profile kinds alone", () => {
+  it("qwen, QWEN_DEFAULT_MODEL_ID", () => {
     expect(retiredModelReplacement("qwen", QWEN_DEFAULT_MODEL_ID)).toBeUndefined();
+  });
+
+  it("claude:qwen, QWEN_RETIRED_PREVIEW_MODEL_ID", () => {
     expect(retiredModelReplacement("claude:qwen", QWEN_RETIRED_PREVIEW_MODEL_ID)).toBeUndefined();
+  });
+
+  it("codex, QWEN_RETIRED_PREVIEW_MODEL_ID", () => {
     expect(retiredModelReplacement("codex", QWEN_RETIRED_PREVIEW_MODEL_ID)).toBeUndefined();
   });
 
-  it("never resolves inherited object keys from persisted strings", () => {
+  it("never resolves the inherited constructor agent kind", () => {
     expect(retiredModelReplacement("constructor", "toString")).toBeUndefined();
+  });
+
+  it("never resolves the inherited __proto__ model id", () => {
     expect(retiredModelReplacement("qwen", "__proto__")).toBeUndefined();
+  });
+
+  it("never resolves the inherited hasOwnProperty model id", () => {
     expect(retiredModelReplacement("qwen", "hasOwnProperty")).toBeUndefined();
   });
 

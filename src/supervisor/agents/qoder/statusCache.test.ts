@@ -1,10 +1,10 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { decodeAgentStatusCache } from "@/shared/agentStatusCache";
 import { agentCapabilitySchema } from "@/shared/contracts/agent";
 
-it.each(["qoder"])(
-  "refreshes obsolete qoder capabilities for %s without dropping another provider",
-  (kind) => {
+describe("decodeAgentStatusCache", () => {
+  it("refreshes obsolete qoder capabilities for qoder without dropping another provider", () => {
+    const kind = "qoder";
     const cached = {
       kind,
       label: "Qoder",
@@ -13,13 +13,35 @@ it.each(["qoder"])(
       capabilities: agentCapabilitySchema.parse({}),
     };
     const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
-    const upgraded = decodeAgentStatusCache({
+    expect(
+      decodeAgentStatusCache({
+        version: 69,
+        windows: [cached, unaffected],
+        wsl: [],
+      }),
+    ).toEqual({
+      state: "available",
       version: 69,
-      windows: [cached, unaffected],
-      wsl: [],
+      statuses: { windows: [unaffected], wsl: [], fromCache: false },
     });
-    expect(upgraded.statuses).toEqual({ windows: [unaffected], wsl: [], fromCache: false });
-    const fresh = decodeAgentStatusCache({ version: 70, windows: [cached, unaffected], wsl: [] });
-    expect(fresh.statuses).toEqual({ windows: [cached, unaffected], wsl: [], fromCache: true });
-  },
-);
+  });
+
+  it("retains current cache observations for qoder and other providers", () => {
+    const kind = "qoder";
+    const cached = {
+      kind,
+      label: "Qoder",
+      installed: true,
+      authState: "authenticated",
+      capabilities: agentCapabilitySchema.parse({}),
+    };
+    const unaffected = { ...cached, kind: "unaffected", label: "Unaffected" };
+    expect(decodeAgentStatusCache({ version: 70, windows: [cached, unaffected], wsl: [] })).toEqual(
+      {
+        state: "available",
+        version: 70,
+        statuses: { windows: [cached, unaffected], wsl: [], fromCache: true },
+      },
+    );
+  });
+});

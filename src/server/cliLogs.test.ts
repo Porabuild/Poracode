@@ -10,9 +10,71 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { TimerOptions } from "node:timers";
+import { setTimeout as timerDelay } from "node:timers/promises";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseServerCliCommand } from "./cliParse";
 import { parseLogsCliOptions, readServerLogs, runServerLogs } from "./cliLogs";
+
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...actual,
+    setImmediate: actual.setImmediate,
+    setTimeout: vi.fn<typeof actual.setTimeout>(actual.setTimeout),
+  };
+});
+
+const timerDelayMock = vi.mocked(timerDelay);
+
+type ControlledPoll = {
+  entered: Promise<void>;
+  release: () => void;
+};
+
+async function expectPollBeforeRecord(poll: ControlledPoll, next: Promise<unknown>): Promise<void> {
+  const first = await Promise.race([
+    poll.entered.then(() => "poll" as const),
+    next.then(
+      () => "record" as const,
+      () => "record" as const,
+    ),
+  ]);
+  expect(first).toBe("poll");
+}
+
+function installTwoControlledPolls(): [ControlledPoll, ControlledPoll] {
+  const polls: ControlledPoll[] = [];
+  for (let index = 0; index < 2; index++) {
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    timerDelayMock.mockImplementationOnce(
+      <T>(_delay?: number, value?: T, options?: TimerOptions) => {
+        entered();
+        return new Promise<T>((resolve, reject) => {
+          const abort = () => {
+            reject(options?.signal?.reason);
+          };
+          const finish = () => {
+            options?.signal?.removeEventListener("abort", abort);
+            resolve(value as T);
+          };
+          void released.then(finish);
+          if (options?.signal?.aborted) abort();
+          else options?.signal?.addEventListener("abort", abort, { once: true });
+        });
+      },
+    );
+    polls.push({ entered: enteredPromise, release });
+  }
+  return [polls[0]!, polls[1]!];
+}
 
 let root: string;
 let path: string;
@@ -41,16 +103,16 @@ async function collect<T>(records: AsyncIterable<T>): Promise<T[]> {
 }
 
 it.each([
-  ["--lines", "0"],
-  ["--lines", "1001"],
-  ["--lines", "1.5"],
-  ["--lines"],
-  ["--follow", "--follow"],
-  ["--log-file"],
-  ["--log-file", "--json"],
-  ["--unknown"],
-  ["extra"],
-])("refuses invalid arguments %j before accessing files", (...args) => {
+  { description: "zero line limit", args: ["--lines", "0"] },
+  { description: "large line limit", args: ["--lines", "1001"] },
+  { description: "fractional line limit", args: ["--lines", "1.5"] },
+  { description: "missing line limit", args: ["--lines"] },
+  { description: "repeated follow", args: ["--follow", "--follow"] },
+  { description: "missing log path", args: ["--log-file"] },
+  { description: "JSON option used as path", args: ["--log-file", "--json"] },
+  { description: "unknown flag", args: ["--unknown"] },
+  { description: "extra token", args: ["extra"] },
+])("refuses invalid arguments $description before accessing files", ({ args }) => {
   expect(() => parseLogsCliOptions(args)).toThrow("logs");
 });
 it("dispatches logs and command-specific help without serve flags", () => {
@@ -79,65 +141,127 @@ it("omits the leading partial tail instead of printing a possible credential fra
 it("holds partial lines and UTF-8 sequences until the complete line can be redacted", async () => {
   writeFileSync(path, "ready\nBearer ");
   const { records, controller } = reader(["--follow"]);
-  expect((await records.next()).value).toEqual({ kind: "line", text: "ready" });
-  const next = records.next();
-  appendFileSync(path, Buffer.from([0xe2, 0x82]));
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  appendFileSync(path, Buffer.from([0xac, 0x0a]));
-  expect((await next).value).toEqual({ kind: "line", text: "Bearer [redacted]" });
-  controller.abort();
-  expect((await records.next()).done).toBe(true);
+  const [firstPoll, secondPoll] = installTwoControlledPolls();
+  try {
+    expect((await records.next()).value).toEqual({ kind: "line", text: "ready" });
+    const next = records.next();
+    await expectPollBeforeRecord(firstPoll, next);
+    appendFileSync(path, Buffer.from([0xe2, 0x82]));
+    firstPoll.release();
+    await expectPollBeforeRecord(secondPoll, next);
+    appendFileSync(path, Buffer.from([0xac, 0x0a]));
+    secondPoll.release();
+    expect((await next).value).toEqual({ kind: "line", text: "Bearer [redacted]" });
+    controller.abort();
+    expect((await records.next()).done).toBe(true);
+  } finally {
+    firstPoll.release();
+    secondPoll.release();
+    controller.abort();
+    try {
+      await records.return(undefined);
+    } finally {
+      timerDelayMock.mockReset();
+    }
+  }
 });
 it("follows replacement and truncation without retaining the old file handle", async () => {
   writeFileSync(path, "original long line\n");
   const { records, controller } = reader(["--follow"]);
-  expect((await records.next()).value?.text).toBe("original long line");
-  renameSync(path, path + ".1");
-  writeFileSync(path, "replacement\n");
-  expect((await records.next()).value?.kind).toBe("notice");
-  expect((await records.next()).value?.text).toBe("replacement");
-  writeFileSync(path, "new\n");
-  expect((await records.next()).value?.kind).toBe("notice");
-  expect((await records.next()).value?.text).toBe("new");
-  controller.abort();
-  await records.next();
+  timerDelayMock.mockImplementationOnce(async () => undefined);
+  timerDelayMock.mockImplementationOnce(async () => undefined);
+  try {
+    expect((await records.next()).value?.text).toBe("original long line");
+    renameSync(path, path + ".1");
+    writeFileSync(path, "replacement\n");
+    expect((await records.next()).value?.kind).toBe("notice");
+    expect((await records.next()).value?.text).toBe("replacement");
+    writeFileSync(path, "new\n");
+    expect((await records.next()).value?.kind).toBe("notice");
+    expect((await records.next()).value?.text).toBe("new");
+    controller.abort();
+    await records.next();
+  } finally {
+    controller.abort();
+    try {
+      await records.return(undefined);
+    } finally {
+      timerDelayMock.mockReset();
+    }
+  }
 });
 it("bounds incomplete lines and discards their entire remainder before resuming", async () => {
   writeFileSync(path, "ready\n");
   const { records, controller } = reader(["--follow"]);
-  await records.next();
-  appendFileSync(path, "q".repeat(70000));
-  expect((await records.next()).value).toEqual({
-    kind: "notice",
-    text: expect.stringContaining("overlong"),
-  });
-  appendFileSync(path, "hidden-end\nsafe\n");
-  expect((await records.next()).value).toEqual({ kind: "line", text: "safe" });
-  controller.abort();
-  await records.next();
+  timerDelayMock.mockImplementationOnce(async () => undefined);
+  timerDelayMock.mockImplementationOnce(async () => undefined);
+  try {
+    await records.next();
+    appendFileSync(path, "q".repeat(70000));
+    expect((await records.next()).value).toEqual({
+      kind: "notice",
+      text: expect.stringContaining("overlong"),
+    });
+    appendFileSync(path, "hidden-end\nsafe\n");
+    expect((await records.next()).value).toEqual({ kind: "line", text: "safe" });
+    controller.abort();
+    await records.next();
+  } finally {
+    controller.abort();
+    try {
+      await records.return(undefined);
+    } finally {
+      timerDelayMock.mockReset();
+    }
+  }
 });
 it("also omits an oversized line completed in the next bounded read", async () => {
   writeFileSync(path, "ready\n");
   const { records, controller } = reader(["--follow"]);
-  await records.next();
-  appendFileSync(path, "x".repeat(65530));
-  const next = records.next();
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  appendFileSync(path, "end-of-secret\nsafe\n");
-  expect((await next).value?.kind).toBe("notice");
-  expect((await records.next()).value?.text).toBe("safe");
-  controller.abort();
-  await records.next();
+  const [firstPoll, secondPoll] = installTwoControlledPolls();
+  try {
+    await records.next();
+    const next = records.next();
+    await expectPollBeforeRecord(firstPoll, next);
+    appendFileSync(path, "x".repeat(65530));
+    firstPoll.release();
+    await expectPollBeforeRecord(secondPoll, next);
+    appendFileSync(path, "end-of-secret\nsafe\n");
+    secondPoll.release();
+    expect((await next).value?.kind).toBe("notice");
+    expect((await records.next()).value?.text).toBe("safe");
+    controller.abort();
+    await records.next();
+  } finally {
+    firstPoll.release();
+    secondPoll.release();
+    controller.abort();
+    try {
+      await records.return(undefined);
+    } finally {
+      timerDelayMock.mockReset();
+    }
+  }
 });
 it("missing snapshots fail actionably; follow waits without creating any root", async () => {
   await expect(collect(reader().records)).rejects.toThrow("same --base-dir");
   const { records, controller } = reader(["--follow"]);
-  expect((await records.next()).value?.text).toContain("No server was started");
-  expect(existsSync(path)).toBe(false);
-  writeFileSync(path, "created later\n");
-  expect((await records.next()).value?.text).toBe("created later");
-  controller.abort();
-  await records.next();
+  timerDelayMock.mockImplementationOnce(async () => undefined);
+  try {
+    expect((await records.next()).value?.text).toContain("No server was started");
+    expect(existsSync(path)).toBe(false);
+    writeFileSync(path, "created later\n");
+    expect((await records.next()).value?.text).toBe("created later");
+    controller.abort();
+    await records.next();
+  } finally {
+    controller.abort();
+    try {
+      await records.return(undefined);
+    } finally {
+      timerDelayMock.mockReset();
+    }
+  }
 });
 it("refuses a directory and a symlink instead of following a different file", async () => {
   mkdirSync(path);

@@ -136,10 +136,8 @@ describe("useRightPanelThreadLock", () => {
 
   it("reconciles a deferred git scope before revealing its tab", () => {
     usePanelStore.setState({ rightPanelTab: "usage" });
-    const { rerender } = renderHook(() => useRightPanelThreadLock());
 
     focusThread("thread-b");
-    rerender();
     syncRightPanelTabToFocusedThread("git");
 
     expect(usePanelStore.getState().gitReviewContext).toEqual({
@@ -249,10 +247,8 @@ describe("useRightPanelThreadLock", () => {
       tabs: [terminalTabA, terminalTabBWorktree],
       activeTabId: terminalTabA.id,
     });
-    const { rerender } = renderHook(() => useRightPanelThreadLock());
 
     focusThread("thread-b");
-    rerender();
     syncRightPanelTabToFocusedThread("terminal");
 
     expect(useDevTerminalStore.getState()).toMatchObject({

@@ -210,6 +210,37 @@ describe("supervisor-owned execution ids", () => {
     },
   );
 
+  it("refuses a duplicate answer while the first reply is still in flight", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    await f.control.control({ version: 1, action: "start", operationId, launch });
+    f.control.observe({
+      type: "request.opened",
+      threadId: "thread",
+      requestId: "ask",
+      requestType: "tool_call_approval",
+      payload: { summary: "Allow?" },
+    });
+    const target = { version: 2 as const, operationId, threadId: "thread" };
+    const answer = {
+      ...target,
+      action: "respond" as const,
+      requestId: "ask",
+      requestToken: await requestToken(f.control, target),
+      response: { optionId: "allow" },
+    };
+    const first = f.control.request(answer);
+    await expect(f.control.request(answer)).rejects.toThrow("no longer pending");
+    await expect(first).resolves.toMatchObject({ state: "responded" });
+    expect(f.ports.respond).toHaveBeenCalledExactlyOnceWith({
+      threadId: "thread",
+      requestId: "ask",
+      method: "requestPermission",
+      response: { optionId: "allow" },
+    });
+    await f.control.dispose();
+  });
+
   it("refuses old and future request versions and unknown tokens without reply effects", async () => {
     const f = fixture(),
       { operationId } = await f.prepare();
@@ -399,6 +430,17 @@ describe("supervisor-owned execution ids", () => {
     await expect(f.control.dispose()).resolves.toBe(true);
     expect(f.ports.start).not.toHaveBeenCalled();
     expect(f.ports.close).not.toHaveBeenCalled();
+    await expect(f.prepare()).rejects.toThrow("shutting down");
+  });
+
+  it("reports an unconfirmed shutdown retirement and retains thread custody", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    await f.control.control({ version: 1, action: "start", operationId, launch });
+    f.ports.close.mockResolvedValue({ confirmed: false });
+    await expect(f.control.dispose()).resolves.toBe(false);
+    expect(f.ports.close).toHaveBeenCalledExactlyOnceWith("thread");
+    expect(f.control.ownsThread("thread")).toBe(true);
     await expect(f.prepare()).rejects.toThrow("shutting down");
   });
 });

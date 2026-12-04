@@ -670,23 +670,59 @@ describe("loadCursorSdk authentication", () => {
 });
 
 describe("Cursor SDK version and runtime diagnostics", () => {
-  it("implements the documented Node >=22.13 boundary", () => {
+  it('isSupportedCursorSdkNodeVersion maps "22.12.99"', () => {
     expect(isSupportedCursorSdkNodeVersion("22.12.99")).toBe(false);
+  });
+
+  it('isSupportedCursorSdkNodeVersion maps "v22.13.0"', () => {
     expect(isSupportedCursorSdkNodeVersion("v22.13.0")).toBe(true);
+  });
+
+  it('isSupportedCursorSdkNodeVersion maps "22.13"', () => {
     expect(isSupportedCursorSdkNodeVersion("22.13")).toBe(true);
+  });
+
+  it('isSupportedCursorSdkNodeVersion maps "23.0.0"', () => {
     expect(isSupportedCursorSdkNodeVersion("23.0.0")).toBe(true);
+  });
+
+  it('isSupportedCursorSdkNodeVersion maps "not-a-version"', () => {
     expect(isSupportedCursorSdkNodeVersion("not-a-version")).toBe(false);
   });
 
-  it("accepts audited stable 1.x releases and rejects older, prerelease, and other majors", () => {
+  it('isSupportedCursorSdkVersion maps "1.0.23"', () => {
     expect(isSupportedCursorSdkVersion("1.0.23")).toBe(false);
+  });
+
+  it('isSupportedCursorSdkVersion maps "1.0.31"', () => {
     expect(isSupportedCursorSdkVersion("1.0.31")).toBe(false);
+  });
+
+  it('isSupportedCursorSdkVersion maps "1.0.37"', () => {
     expect(isSupportedCursorSdkVersion("1.0.37")).toBe(false);
+  });
+
+  it('isSupportedCursorSdkVersion maps "1.0.38"', () => {
     expect(isSupportedCursorSdkVersion("1.0.38")).toBe(true);
+  });
+
+  it('isSupportedCursorSdkVersion maps "1.1.0"', () => {
     expect(isSupportedCursorSdkVersion("1.1.0")).toBe(true);
+  });
+
+  it('isSupportedCursorSdkVersion maps "1.99.4"', () => {
     expect(isSupportedCursorSdkVersion("1.99.4")).toBe(true);
+  });
+
+  it('isSupportedCursorSdkVersion maps "1.0.38-beta.1"', () => {
     expect(isSupportedCursorSdkVersion("1.0.38-beta.1")).toBe(false);
+  });
+
+  it('isSupportedCursorSdkVersion maps "0.99.0"', () => {
     expect(isSupportedCursorSdkVersion("0.99.0")).toBe(false);
+  });
+
+  it('isSupportedCursorSdkVersion maps "2.0.0"', () => {
     expect(isSupportedCursorSdkVersion("2.0.0")).toBe(false);
   });
 

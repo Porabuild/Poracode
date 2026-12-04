@@ -10,12 +10,26 @@ const turnParams = (turnId: string, status = "inProgress") => ({
 });
 
 describe("isCodexCompactCommand", () => {
-  it("matches only the bare command", () => {
-    expect(isCodexCompactCommand("/compact")).toBe(true);
-    expect(isCodexCompactCommand("  /compact \n")).toBe(true);
-    expect(isCodexCompactCommand("/compact keep the API notes")).toBe(false);
-    expect(isCodexCompactCommand("/compacting")).toBe(false);
-    expect(isCodexCompactCommand("please /compact")).toBe(false);
+  describe("matches only the bare command", () => {
+    it("path-like string (8 chars)", () => {
+      expect(isCodexCompactCommand("/compact")).toBe(true);
+    });
+
+    it("multiline string (12 chars)", () => {
+      expect(isCodexCompactCommand("  /compact \n")).toBe(true);
+    });
+
+    it("path-like string (27 chars)", () => {
+      expect(isCodexCompactCommand("/compact keep the API notes")).toBe(false);
+    });
+
+    it("path-like string (11 chars)", () => {
+      expect(isCodexCompactCommand("/compacting")).toBe(false);
+    });
+
+    it("path-like string (15 chars)", () => {
+      expect(isCodexCompactCommand("please /compact")).toBe(false);
+    });
   });
 });
 

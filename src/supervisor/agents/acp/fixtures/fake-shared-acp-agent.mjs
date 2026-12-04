@@ -38,8 +38,9 @@
  *                 request attribution after the opening member released.
  *   - `session/close` rejects while that session's prompt is pending,
  *     otherwise records the id in FAKE_SHARED_CLOSE_MARKER; with
- *     FAKE_CLOSE_ALWAYS_FAILS=1 it always rejects, and with
- *     FAKE_CLOSE_HANGS=1 it never answers at all.
+ *     FAKE_CLOSE_ALWAYS_FAILS=1 it always rejects. FAKE_CLOSE_HANGS=1
+ *     never answers any close, while a literal session id (e.g. "s-1")
+ *     hangs only that id so other members' closes still succeed promptly.
  *   - FAKE_NO_CLOSE_CAPABILITY=1 omits `sessionCapabilities.close` from
  *     initialize, so the pool must retire members without session/close.
  *   - FAKE_SHARED_INIT_DELAY_MS=<ms> delays the initialize response so
@@ -58,7 +59,7 @@ const env = process.env;
 const initMarker = env.FAKE_SHARED_INIT_MARKER;
 const closeMarker = env.FAKE_SHARED_CLOSE_MARKER;
 const closeAlwaysFails = env.FAKE_CLOSE_ALWAYS_FAILS === "1";
-const closeHangs = env.FAKE_CLOSE_HANGS === "1";
+const closeHangs = env.FAKE_CLOSE_HANGS;
 const ignoreCancel = env.FAKE_IGNORE_CANCEL === "1";
 const noCloseCapability = env.FAKE_NO_CLOSE_CAPABILITY === "1";
 const failInitialize = env.FAKE_FAIL_INITIALIZE === "1";
@@ -388,7 +389,7 @@ rl.on("line", (line) => {
 
     case "session/close": {
       const sessionId = params?.sessionId;
-      if (closeHangs) {
+      if (closeHangs !== undefined && (closeHangs === "1" || closeHangs === sessionId)) {
         // Never answer: the pool's close deadline must escalate to killing
         // the process instead of waiting on this response forever.
         return;

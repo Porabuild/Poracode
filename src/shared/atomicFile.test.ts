@@ -175,6 +175,17 @@ describe("writeFileAtomic", () => {
     expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(1);
   });
 
+  it("retries the other retryable lock codes on the rename", () => {
+    renameControl.failCodes = ["EACCES", "EBUSY"];
+
+    const target = join(dir, "settings.json");
+    writeFileAtomic(target, '{"a":1}', { encoding: "utf8" });
+
+    // Two failed attempts + one successful call.
+    expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(3);
+    expect(readFileSync(target, "utf8")).toBe('{"a":1}');
+  });
+
   it.each(
     process.platform === "win32"
       ? (["file", "link"] as const)
@@ -217,6 +228,27 @@ describe("writeFileAtomic", () => {
     expect(() => fstatSync(fd)).toThrow(/EBADF/);
     expect(readFileSync(target, "utf8")).toBe("old target");
     expect(readdirSync(dir)).toEqual(["target.json"]);
+  });
+
+  it("removes only its own temporary file when a write fails", () => {
+    const target = join(dir, "target.json");
+    writeFileSync(target, "old target");
+    // A crashed earlier write leaves a stale sibling temp under a different
+    // UUID; failure cleanup must not sweep it.
+    const stale = `${target}.00000000-0000-4000-8000-000000000000.tmp`;
+    writeFileSync(stale, "crash leftover");
+    renameControl.writeFailure = true;
+
+    expect(() => writeFileAtomic(target, "replacement", { encoding: "utf8" })).toThrow(
+      /Synthetic write failure/,
+    );
+
+    expect(readFileSync(stale, "utf8")).toBe("crash leftover");
+    expect(readFileSync(target, "utf8")).toBe("old target");
+    expect(readdirSync(dir).sort()).toEqual([
+      "target.json",
+      "target.json.00000000-0000-4000-8000-000000000000.tmp",
+    ]);
   });
 
   it("preserves the requested encoding and creation mode", () => {

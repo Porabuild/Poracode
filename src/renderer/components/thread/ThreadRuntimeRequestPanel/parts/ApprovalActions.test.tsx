@@ -1,13 +1,13 @@
 import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import { ApprovalActions } from "./ApprovalActions";
 
 describe("approval option descriptions", () => {
   it("keeps identically labelled permission scopes inspectable and selects their own IDs", async () => {
     const onSelect = vi.fn<(id: string) => void>();
     const { getAllByRole, findByRole } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ApprovalActions
           requestType="tool_call_approval"
           isDisabled={false}
@@ -20,7 +20,7 @@ describe("approval option descriptions", () => {
           ]}
           onSelect={onSelect}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     const [first, second] = getAllByRole("button", { name: "Always allow" });
     expect(first).toHaveAccessibleDescription("domain:example.com");
@@ -44,7 +44,7 @@ describe("numbered approval actions", () => {
   it("keeps provider order and activates the displayed shortcut once", () => {
     const onSelect = vi.fn<(id: string) => void>();
     const { getAllByRole } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ApprovalActions
           requestType="tool_call_approval"
           isDisabled={false}
@@ -52,7 +52,7 @@ describe("numbered approval actions", () => {
           options={permissionOptions}
           onSelect={onSelect}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     const buttons = getAllByRole("button");
     expect(buttons.map((button) => button.textContent)).toEqual([
@@ -76,7 +76,7 @@ describe("numbered approval actions", () => {
   it("leaves typing alone and blocks shortcuts while resolving", () => {
     const onSelect = vi.fn<(id: string) => void>();
     const view = (isDisabled: boolean) => (
-      <AppProvider>
+      <I18nTestWrapper>
         <input aria-label="Composer" />
         <ApprovalActions
           requestType="tool_call_approval"
@@ -86,7 +86,7 @@ describe("numbered approval actions", () => {
           options={permissionOptions}
           onSelect={onSelect}
         />
-      </AppProvider>
+      </I18nTestWrapper>
     );
     const { getByRole, rerender } = render(view(false));
     fireEvent.keyDown(getByRole("textbox", { name: "Composer" }), { key: "1" });
@@ -102,7 +102,7 @@ describe("long approval labels", () => {
   it("truncates a long scope label and shows it in full on focus", async () => {
     const label = `Allow directories /Users/example/${"nested/".repeat(20)}notes`;
     const { getByRole, findByRole } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ApprovalActions
           requestType="tool_call_approval"
           isDisabled={false}
@@ -113,7 +113,7 @@ describe("long approval labels", () => {
           ]}
           onSelect={() => {}}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     const button = getByRole("button", { name: label });
     expect(button).toHaveClass("max-w-[min(100%,28rem)]");
@@ -128,7 +128,7 @@ describe("long approval labels", () => {
 
   it("opens no tooltip for a short label without a description", async () => {
     const { getByRole, queryByRole } = render(
-      <AppProvider>
+      <I18nTestWrapper>
         <ApprovalActions
           requestType="tool_call_approval"
           isDisabled={false}
@@ -136,7 +136,7 @@ describe("long approval labels", () => {
           options={permissionOptions}
           onSelect={() => {}}
         />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
     fireEvent.keyDown(document.body, { key: "Tab" });
     getByRole("button", { name: "Allow once" }).focus();

@@ -493,6 +493,9 @@ describe("pushDesktopSettingsDiff push ordering", () => {
     pushDesktopSettingsDiff(client, input("v1"));
     only.reject(new Error("network blip"));
     await flush();
+    // Settle the asynchronous recovery (toast + truth refresh) before the next
+    // test clears the toast mock; the dynamic imports outlive two macrotasks.
+    await vi.waitFor(() => expect(h.toastDanger).toHaveBeenCalled());
 
     // Snapshot invalidated → next push has nothing to diff against and no-ops
     // until the next hydration restores the desktop's truth.
@@ -773,10 +776,7 @@ describe("a refused push", () => {
       client,
       store({ searchUseIgnoreFiles: false, usage: edited({ refreshIntervalMinutes: 15 }) }),
     );
-    await flush();
-    await flush();
-
-    expect(h.toastDanger).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(h.toastDanger).toHaveBeenCalledTimes(1));
     expect(h.applyExternalSharedSettings).toHaveBeenLastCalledWith(
       view({ searchUseIgnoreFiles: false, usage }),
     );
@@ -786,6 +786,7 @@ describe("a refused push", () => {
       store({ searchUseIgnoreFiles: false, usage: edited({ autoRefresh: false }) }),
     );
     expect(client.updateSettings).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(h.toastDanger).toHaveBeenCalledTimes(2));
   });
 
   it("does not report a superseded push's failure", async () => {
@@ -818,10 +819,7 @@ describe("a refused push", () => {
     } as unknown as RemoteDesktopClient;
 
     pushDesktopSettingsDiff(client, store({ usage: edited({ autoRefresh: false }) }));
-    await flush();
-    await flush();
-
-    expect(h.toastDanger).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(h.toastDanger).toHaveBeenCalledTimes(1));
     // Nothing replaced the invalidated snapshot, so a later edit is not sent.
     pushDesktopSettingsDiff(
       client,

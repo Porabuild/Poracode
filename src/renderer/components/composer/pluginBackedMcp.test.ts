@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { Globe, Monitor, TerminalSquare } from "lucide-react";
 import type { McpMentionItem, PluginMentionItem } from "./MentionInput";

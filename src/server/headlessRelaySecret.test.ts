@@ -55,7 +55,9 @@ describe("owned headless relay credential", () => {
         writeFileSync(other, "fixture-linked", { mode: 0o600 });
         symlinkSync(other, test.path);
       } else writeFileSync(test.path, bytes, { mode: 0o600 });
-      expect(() => readSecret(test.runtime)).toThrow(/credential/u);
+      expect(() => readSecret(test.runtime)).toThrow(
+        new Error("Invalid stored relay credential; the existing file was preserved."),
+      );
       expect(readFileSync(test.path)).toEqual(
         shape === "symlink" ? Buffer.from("fixture-linked") : bytes,
       );
@@ -65,21 +67,27 @@ describe("owned headless relay credential", () => {
   it("does not rotate an empty existing relay credential", async () => {
     const test = await fixture();
     writeFileSync(test.path, "", { mode: 0o600 });
-    expect(() => readSecret(test.runtime)).toThrow(/credential/u);
+    expect(() => readSecret(test.runtime)).toThrow(
+      new Error("Invalid stored relay credential; the existing file was preserved."),
+    );
     expect(readFileSync(test.path, "utf8")).toBe("");
   });
 
   it("rejects explicit blank injection instead of silently using another credential", async () => {
     const test = await fixture();
     writeFileSync(test.path, "fixture-previous", { mode: 0o600 });
-    expect(() => readSecret(test.runtime, "  ")).toThrow(/credential/u);
+    expect(() => readSecret(test.runtime, "  ")).toThrow(
+      new Error("Invalid explicit relay credential."),
+    );
     expect(readFileSync(test.path, "utf8")).toBe("fixture-previous");
   });
 
   it("refuses a conflicting injected credential without changing the recorded identity", async () => {
     const test = await fixture();
     writeFileSync(test.path, "fixture-previous", { mode: 0o600 });
-    expect(() => readSecret(test.runtime, "fixture-other")).toThrow(/credential/u);
+    expect(() => readSecret(test.runtime, "fixture-other")).toThrow(
+      new Error("Relay credential change requires explicit activation."),
+    );
     expect(readFileSync(test.path, "utf8")).toBe("fixture-previous");
   });
 

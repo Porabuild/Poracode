@@ -148,3 +148,47 @@ describe("formatWindowValue / formatWindowSecondaryValue", () => {
     ).toBe("300");
   });
 });
+
+describe("formatWindowValue request counts", () => {
+  it.each([
+    ["used and limit", { usedPercent: 25, used: 250, limit: 1000 }, "25% · 250 / 1,000"],
+    ["used without limit", { usedPercent: 25, used: 250 }, "25% · 250"],
+    ["limit without used", { usedPercent: 25, limit: 1000 }, "25%"],
+    ["zero counts", { usedPercent: 0, used: 0, limit: 0 }, "0% · 0 / 0"],
+  ])("%s", (_name, counts, expected) => {
+    const window: UsageWindow = { id: "monthly", label: "Requests", unit: "requests", ...counts };
+    expect(formatWindowValue(window)).toEqual(expected);
+  });
+});
+
+describe("formatWindowSecondaryValue additional amounts", () => {
+  it.each([
+    ["money without limit", { unit: "usd", used: 3.08 }, "$3.08"],
+    ["currency on a percent window", { currency: "USD", used: 2, limit: 10 }, "$2.00 / $10.00"],
+    ["credit limit without used", { unit: "credits", limit: 6000 }, undefined],
+    ["zero credits", { unit: "credits", used: 0, limit: 0 }, "0 / 0"],
+    ["request counts", { unit: "requests", used: 250, limit: 1000 }, undefined],
+  ] as const)("%s", (_name, amounts, expected) => {
+    const window: UsageWindow = { id: "monthly", label: "Usage", usedPercent: 25, ...amounts };
+    expect(formatWindowSecondaryValue(window)).toEqual(expected);
+  });
+});
+
+describe("hasDisplayableCredits mixed quotas", () => {
+  it.each([
+    ["missing credits", undefined, [100, 50], false],
+    ["nonzero balance with remaining quotas", { balance: 1 }, [99, 50], true],
+    ["unlimited balance with remaining quotas", { balance: 0, unlimited: true }, [99, 50], true],
+    ["zero balance with both quotas remaining", { balance: 0 }, [99, 50], false],
+    ["zero balance with first quota exhausted", { balance: 0 }, [100, 50], true],
+    ["zero balance with second quota exhausted", { balance: 0 }, [50, 100], true],
+    ["zero balance with an overused quota", { balance: 0 }, [50, 101], true],
+  ] as const)("%s", (_name, credits, percentages, expected) => {
+    const windows = percentages.map((usedPercent, index) => ({
+      id: String(index),
+      label: "Quota",
+      usedPercent,
+    }));
+    expect(hasDisplayableCredits(credits, windows)).toEqual(expected);
+  });
+});

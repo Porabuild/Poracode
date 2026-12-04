@@ -2,26 +2,51 @@ import { describe, expect, it } from "vitest";
 import { canonicalizeEffortId, sortEffortsByCanonicalOrder } from "./effortOrder";
 
 describe("canonicalizeEffortId", () => {
-  it("maps extra-high spellings to xhigh", () => {
+  it("maps extra-high to xhigh", () => {
     expect(canonicalizeEffortId("extra-high")).toBe("xhigh");
+  });
+
+  it("maps Extra-High to xhigh", () => {
     expect(canonicalizeEffortId("Extra-High")).toBe("xhigh");
+  });
+
+  it("maps extra_high to xhigh", () => {
     expect(canonicalizeEffortId("extra_high")).toBe("xhigh");
   });
 
   it("leaves canonical ids unchanged", () => {
     expect(canonicalizeEffortId("high")).toBe("high");
   });
+
+  it("leaves off unchanged", () => {
+    expect(canonicalizeEffortId("off")).toBe("off");
+  });
+
+  it("maps very-high to xhigh", () => {
+    expect(canonicalizeEffortId("very-high")).toBe("xhigh");
+  });
+
+  it("trims surrounding whitespace", () => {
+    expect(canonicalizeEffortId("  HIGH  ")).toBe("high");
+  });
+
+  it("an empty string", () => {
+    expect(canonicalizeEffortId("")).toBe("");
+  });
+
+  it("a whitespace-only string", () => {
+    expect(canonicalizeEffortId("   ")).toBe("");
+  });
 });
 
 describe("sortEffortsByCanonicalOrder", () => {
-  it("places disabled reasoning before explicit tiers without changing its wire ID", () => {
+  it("places disabled reasoning before explicit tiers", () => {
     expect(sortEffortsByCanonicalOrder(["low", "high", "max", "off"])).toEqual([
       "off",
       "low",
       "high",
       "max",
     ]);
-    expect(canonicalizeEffortId("off")).toBe("off");
   });
 
   it("orders a scrambled ladder weakest to strongest", () => {
@@ -61,8 +86,11 @@ describe("sortEffortsByCanonicalOrder", () => {
     expect(efforts).toEqual(["high", "low"]);
   });
 
-  it("handles empty and single-element lists", () => {
+  it("handles an empty list", () => {
     expect(sortEffortsByCanonicalOrder([])).toEqual([]);
+  });
+
+  it("handles a single-element list", () => {
     expect(sortEffortsByCanonicalOrder(["high"])).toEqual(["high"]);
   });
 
@@ -79,6 +107,27 @@ describe("sortEffortsByCanonicalOrder", () => {
       "low",
       " HIGH ",
       "Extra-High",
+    ]);
+  });
+
+  it("ranks very-high with xhigh", () => {
+    expect(sortEffortsByCanonicalOrder(["max", "very-high", "low"])).toEqual([
+      "low",
+      "very-high",
+      "max",
+    ]);
+  });
+
+  it("places empty and whitespace-only levels after the ladder", () => {
+    expect(sortEffortsByCanonicalOrder(["", "high", "  "])).toEqual(["high", "", "  "]);
+  });
+
+  it("keeps both copies of repeated tiers in rank order", () => {
+    expect(sortEffortsByCanonicalOrder(["high", "low", "high", "low"])).toEqual([
+      "low",
+      "low",
+      "high",
+      "high",
     ]);
   });
 });

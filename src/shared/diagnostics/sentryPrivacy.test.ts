@@ -293,4 +293,21 @@ describe("sentryPrivacy", () => {
       "poracode.runtime_kind": "structured",
     });
   });
+
+  it("a credential keyword followed by a Bearer token (today: the token survives redaction)", () => {
+    const event = sanitizeSentryEvent({
+      message: "Authorization: Bearer abc123.def",
+    });
+
+    expect(event.message).toBe("Authorization=[redacted] abc123.def");
+  });
+
+  // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when sanitizeString redacts the token after a credential keyword
+  it.skip("a credential keyword followed by a Bearer token (bug: the token should be redacted)", () => {
+    const event = sanitizeSentryEvent({
+      message: "Authorization: Bearer abc123.def",
+    });
+
+    expect(event.message).not.toContain("abc123.def");
+  });
 });

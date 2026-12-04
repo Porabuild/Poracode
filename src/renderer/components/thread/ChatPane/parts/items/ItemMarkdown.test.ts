@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   normalizeGfmTableSeparators,
   normalizeShortCodeFenceClosers,
-  shouldUseChunkedPlainText,
   splitStreamingPlainText,
-} from "./ItemMarkdown";
+} from "./markdownText";
+import { shouldUseChunkedPlainText } from "./longPlainText";
 
 describe("long streaming text", () => {
   const longLine = "[stream-marker] " + "x".repeat(9_000);

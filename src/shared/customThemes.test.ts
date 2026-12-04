@@ -55,9 +55,10 @@ describe("custom theme compatibility", () => {
   it.each(["red", "#12", "#ggg", "url(https://example.com)", "var(--foreground)"])(
     "rejects non-hex color %s",
     (color) => {
-      expect(
-        customThemeSchema.safeParse({ ...theme, dark: { ...palette, bg: color } }).success,
-      ).toBe(false);
+      const result = customThemeSchema.safeParse({ ...theme, dark: { ...palette, bg: color } });
+      expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual(
+        [{ code: "invalid_format", path: ["dark", "bg"] }],
+      );
     },
   );
   it("rejects malformed, oversized and unsupported authoring files", () => {

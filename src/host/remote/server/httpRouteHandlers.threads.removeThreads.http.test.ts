@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   REMOTE_PROTOCOL_VERSION_HEADER,
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
@@ -17,6 +17,10 @@ import {
   dbUpsertThread,
   initDatabase,
 } from "@/host/db";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import {
   RemoteAccessServer,
@@ -101,12 +105,18 @@ describe.skipIf(!sqliteAvailable)("remove-threads HTTP route and capability adve
   let token: string;
   const dispatchThreadCommand =
     vi.fn<NonNullable<RemoteAccessServerOptions["dispatchThreadCommand"]>>();
+  let template: ClosedDatabaseTemplate;
   const callSupervisor = vi.fn<RemoteAccessServerOptions["callSupervisor"]>();
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(async () => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-http-remove-threads-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir), { schemaMode: "validate" });
     dbUpsertProject(PROJECT, 0);
     dispatchThreadCommand.mockReset();
     dispatchThreadCommand.mockReturnValue(true);

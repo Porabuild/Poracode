@@ -1,10 +1,11 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { build } from "esbuild";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 interface FixtureMessage {
   type: string;
@@ -19,8 +20,28 @@ interface FixtureMessage {
 
 describe("settings commit process boundaries", () => {
   let root: string;
+  let bundleDir: string | undefined;
+  let fixtureEntry: string;
   const children: ChildProcess[] = [];
   const original = '{"themeMode":"dark","futureField":{"retain":true}}\n';
+  beforeAll(async () => {
+    mkdirSync("tmp", { recursive: true });
+    bundleDir = mkdtempSync(resolve("tmp/settings-authority-process-"));
+    fixtureEntry = join(bundleDir, "SettingsAuthority.processFixture.mjs");
+    await build({
+      entryPoints: [resolve("src/backend/settings/SettingsAuthority.processFixture.ts")],
+      outfile: fixtureEntry,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      alias: { "@": resolve("src") },
+      target: "node26",
+      logLevel: "silent",
+    });
+  });
+  afterAll(() => {
+    if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
+  });
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "settings-process-"));
     await writeFile(join(root, "settings.json"), original);
@@ -36,18 +57,10 @@ describe("settings commit process boundaries", () => {
   });
 
   function launch(mode: string) {
-    const child = fork(
-      resolve("src/backend/settings/SettingsAuthority.processFixture.ts"),
-      [root, mode],
-      {
-        execArgv: [
-          "--disable-warning=ExperimentalWarning",
-          "--import",
-          pathToFileURL(resolve("scripts/remote-v3-ts-register.mjs")).href,
-        ],
-        stdio: ["ignore", "pipe", "pipe", "ipc"],
-      },
-    );
+    const child = fork(fixtureEntry, [root, mode], {
+      execArgv: ["--disable-warning=ExperimentalWarning"],
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    });
     children.push(child);
     const messages: FixtureMessage[] = [];
     let stderr = "";

@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppProvider } from "@/renderer/components/ui/provider";
+import { I18nTestWrapper } from "@/renderer/testUtils/i18n";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ReasoningInline } from "./ReasoningInline";
 
@@ -58,9 +58,9 @@ describe("ReasoningInline", () => {
     expect(preview).toHaveTextContent(initial);
 
     view.rerender(
-      <AppProvider>
+      <I18nTestWrapper>
         <ReasoningInline item={makeReasoningItem(target)} />
-      </AppProvider>,
+      </I18nTestWrapper>,
     );
 
     expect(preview).toHaveTextContent(initial);
@@ -90,9 +90,9 @@ describe("ReasoningInline", () => {
 
 function renderInline(item: RuntimeChatItem) {
   return render(
-    <AppProvider>
+    <I18nTestWrapper>
       <ReasoningInline item={item} />
-    </AppProvider>,
+    </I18nTestWrapper>,
   );
 }
 

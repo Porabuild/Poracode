@@ -207,7 +207,7 @@ describe("IPC procedure map versioning", () => {
     ).toBe(true);
   });
 
-  it("preserves the pre-memory map while keeping memory procedures off remote transports", () => {
+  it("the pre-memory procedure map keeps its fingerprint and local transports", () => {
     const previous = ipcProcedureMapFingerprint()
       .split("\n")
       .filter(preWorkspaceTerminalMap)
@@ -218,7 +218,13 @@ describe("IPC procedure map versioning", () => {
     );
     expect(ipcProcedureMap.memoryCommand.transport).toBe("main-local");
     expect(ipcProcedureMap.generateMemoryText.transport).toBe("supervisor");
+  });
+
+  it("isRemoteProcedure rejects memoryCommand", () => {
     expect(isRemoteProcedure("memoryCommand")).toBe(false);
+  });
+
+  it("isRemoteProcedure rejects generateMemoryText", () => {
     expect(isRemoteProcedure("generateMemoryText")).toBe(false);
   });
 

@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import { describe, expect, it } from "vitest";
+import { getSqlite } from "./connection";
 import {
   dbDeleteThread,
   dbGetProject,
@@ -8,7 +8,8 @@ import {
   dbUpsertThread,
 } from "./projectsThreads";
 import { dbSyncAll, dbSyncChanges } from "./sync";
-import { nativeBindingEnv, testThread } from "./runtimeItems.testFixtures";
+import { testThread } from "./runtimeItems.testFixtures";
+import { installWorkspaceGrantFixture } from "./threadWorkspaceGrants.testFixtures";
 import {
   dbBeginThreadWorkspaceGrantOperation,
   dbCommitThreadWorkspaceGrants,
@@ -28,25 +29,7 @@ function commitClear() {
   dbCommitThreadWorkspaceGrants("thread-1", "approval");
 }
 
-beforeEach(() => {
-  if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
-  initDatabase(":memory:");
-  dbUpsertProject(
-    {
-      id: "project-1",
-      name: "Project",
-      location: { kind: "posix", path: "/primary" },
-      createdAt: "2026-01-01",
-    },
-    0,
-  );
-  dbUpsertThread(testThread(), 0);
-  dbUpsertThread({ ...testThread(), id: "thread-2" }, 1);
-});
-afterEach(() => {
-  closeDatabase();
-  delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
-});
+installWorkspaceGrantFixture();
 
 describe("persisted workspace owner fencing", () => {
   it.each([
@@ -76,10 +59,10 @@ describe("persisted workspace owner fencing", () => {
     // request whose owner is resolved anew by the host but revision is still old.
     expect(() =>
       dbBeginThreadWorkspaceGrantOperation({ ...approval, owner: read().owner }),
-    ).toThrow(/conflict/);
+    ).toThrow(new Error("Workspace grant owner or revision conflict"));
     expect(() =>
       dbBeginThreadWorkspaceGrantOperation({ ...approval, expectedRevision: 2 }),
-    ).toThrow(/conflict/);
+    ).toThrow(new Error("Workspace grant owner or revision conflict"));
     expect(dbGetThread("thread-1")?.workspaceGrantRevision).toBe(2);
     expect(dbReadThreadWorkspaceGrantOwner("thread-2").revision).toBe(0);
   });
@@ -123,7 +106,9 @@ describe("persisted workspace owner fencing", () => {
     getSqlite().exec(`UPDATE threads SET project_id = 'project-2' WHERE id = 'thread-1';
       UPDATE threads SET project_id = 'project-1' WHERE id = 'thread-1';`);
     expect(read().revision).toBe(2);
-    expect(() => dbBeginThreadWorkspaceGrantOperation(before)).toThrow(/conflict/);
+    expect(() => dbBeginThreadWorkspaceGrantOperation(before)).toThrow(
+      new Error("Workspace grant owner or revision conflict"),
+    );
   });
 
   it.each([false, true])(
@@ -160,7 +145,9 @@ describe("persisted workspace owner fencing", () => {
     dbUpsertThread(testThread(), 0);
     expect(incarnation()).not.toBe(first);
     expect(read().revision).toBe(0);
-    expect(() => dbBeginThreadWorkspaceGrantOperation(before)).toThrow(/conflict/);
+    expect(() => dbBeginThreadWorkspaceGrantOperation(before)).toThrow(
+      new Error("Workspace grant owner or revision conflict"),
+    );
   });
 
   it("keeps normal replica owner changes uninitialized and unrelated changes revision-neutral", () => {

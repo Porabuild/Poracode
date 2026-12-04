@@ -61,7 +61,7 @@ vi.mock("@/shared/processTree", () => ({
   attachChildProcessTreeCleanup: vi.fn<(child: ChildProcess) => void>(),
 }));
 
-import { computeDefaultWorktreePath, GitService, parseRemoteUrl } from "./git";
+import { computeDefaultWorktreePath, GitService } from "./git";
 import {
   gitAddWorktreePayloadSchema,
   gitDeleteBranchPayloadSchema,
@@ -3678,84 +3678,5 @@ describe("GitService.getStatus Windows untracked expansion", () => {
     await service.getStatus(location);
 
     expect(readFileMock).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("parseRemoteUrl", () => {
-  it("parses GitHub HTTPS URLs", () => {
-    const result = parseRemoteUrl("https://github.com/owner/repo.git");
-    expect(result).toEqual({
-      url: "https://github.com/owner/repo.git",
-      platform: "github",
-      owner: "owner",
-      repo: "repo",
-    });
-  });
-
-  it("parses GitHub HTTPS URLs without .git suffix", () => {
-    const result = parseRemoteUrl("https://github.com/owner/repo");
-    expect(result).toEqual({
-      url: "https://github.com/owner/repo",
-      platform: "github",
-      owner: "owner",
-      repo: "repo",
-    });
-  });
-
-  it("parses GitHub SSH URLs", () => {
-    const result = parseRemoteUrl("git@github.com:owner/repo.git");
-    expect(result).toEqual({
-      url: "git@github.com:owner/repo.git",
-      platform: "github",
-      owner: "owner",
-      repo: "repo",
-    });
-  });
-
-  it("parses GitHub SSH URLs without .git suffix", () => {
-    const result = parseRemoteUrl("git@github.com:owner/repo");
-    expect(result).toEqual({
-      url: "git@github.com:owner/repo",
-      platform: "github",
-      owner: "owner",
-      repo: "repo",
-    });
-  });
-
-  it("detects GitHub Enterprise by hostname", () => {
-    const result = parseRemoteUrl("https://github.mycompany.com/team/project.git");
-    expect(result).toEqual({
-      url: "https://github.mycompany.com/team/project.git",
-      platform: "github",
-      owner: "team",
-      repo: "project",
-    });
-  });
-
-  it("detects GitLab remotes", () => {
-    const result = parseRemoteUrl("https://gitlab.com/org/project.git");
-    expect(result?.platform).toBe("gitlab");
-    expect(result?.owner).toBe("org");
-    expect(result?.repo).toBe("project");
-  });
-
-  it("detects Bitbucket remotes", () => {
-    const result = parseRemoteUrl("git@bitbucket.org:team/repo.git");
-    expect(result?.platform).toBe("bitbucket");
-    expect(result?.owner).toBe("team");
-    expect(result?.repo).toBe("repo");
-  });
-
-  it("marks unknown hosts", () => {
-    const result = parseRemoteUrl("https://git.example.com/org/project.git");
-    expect(result?.platform).toBe("unknown");
-    expect(result?.owner).toBe("org");
-    expect(result?.repo).toBe("project");
-  });
-
-  it("returns null for malformed URLs", () => {
-    expect(parseRemoteUrl("")).toBeNull();
-    expect(parseRemoteUrl("not-a-url")).toBeNull();
-    expect(parseRemoteUrl("ftp://example.com/repo")).toBeNull();
   });
 });

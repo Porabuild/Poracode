@@ -126,6 +126,10 @@ describe("statusNeedsInteractiveLogin", () => {
       ),
     ).toBe(false);
   });
+
+  it("needs login when the root auth state is missing", () => {
+    expect(statusNeedsInteractiveLogin(status({ authState: "missing" }))).toBe(true);
+  });
 });
 
 describe("statusHasAuthenticatedLogout", () => {
@@ -176,6 +180,10 @@ describe("statusHasAuthenticatedLogout", () => {
         undefined,
       ),
     ).toBe(true);
+  });
+
+  it("offers logout for a signed-in status when its ACP instance can sign out", () => {
+    expect(statusHasAuthenticatedLogout(status(), "acp-instance-1")).toBe(true);
   });
 });
 

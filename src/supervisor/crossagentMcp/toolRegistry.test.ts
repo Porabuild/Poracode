@@ -44,7 +44,10 @@ describe("buildSpawnableAgents", () => {
   it("advertises one profile and keeps same-model ACP and SDK choices distinct through launch", () => {
     const kind = "grok:work";
     const status = makeStatus({ kind, label: "Work" });
-    const caps = { ...status.capabilities, models: [{ id: "shared", label: "Shared" }] };
+    const caps = {
+      ...status.capabilities,
+      models: [{ id: "shared", label: "Shared" }],
+    };
     const installed = {
       installed: true,
       authState: "authenticated",
@@ -59,7 +62,10 @@ describe("buildSpawnableAgents", () => {
       },
       cli: { ...installed, presentationMode: "terminal", capabilities: caps },
     };
-    status.sessionRuntimeRouting = { prefixes: { "sdk:": "sdk" }, fallbackRuntime: "acp" };
+    status.sessionRuntimeRouting = {
+      prefixes: { "sdk:": "sdk" },
+      fallbackRuntime: "acp",
+    };
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         kind,
@@ -157,7 +163,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()]);
@@ -193,11 +201,15 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const status = makeStatus();
-    status.capabilities.modelEfforts = { "claude-opus-4": ["low", "high", "xhigh"] };
+    status.capabilities.modelEfforts = {
+      "claude-opus-4": ["low", "high", "xhigh"],
+    };
     status.capabilities.defaultEffort = "high";
     status.capabilities.fastModels = ["claude-opus-4"];
     const [provider] = buildSpawnableAgents(adapters, [status]);
@@ -219,7 +231,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()]);
@@ -269,7 +283,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     expect(
@@ -284,7 +300,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     expect(
@@ -300,7 +318,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     expect(
@@ -325,7 +345,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()], {
@@ -340,7 +362,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()], {
@@ -356,7 +380,9 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const [agent] = buildSpawnableAgents(adapters, [makeStatus()], {
@@ -370,11 +396,15 @@ describe("buildSpawnableAgents", () => {
     const adapters = new Map<AgentKind, AgentAdapter>([
       [
         "claude" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
       [
         "kimi" as AgentKind,
-        { createStructuredSession: async () => ({}) } as unknown as AgentAdapter,
+        {
+          createStructuredSession: async () => ({}),
+        } as unknown as AgentAdapter,
       ],
     ]);
     const claude = makeStatus();
@@ -433,7 +463,13 @@ function makeToolContext(): {
 } {
   const provider = (id: string, model: string): SpawnableAgent => ({
     provider: { value: id, label: id },
-    models: [{ value: model, label: model, reasoning: { values: ["high"], default: "high" } }],
+    models: [
+      {
+        value: model,
+        label: model,
+        reasoning: { values: ["high"], default: "high" },
+      },
+    ],
     reasoningOptions: [{ value: "high", label: "High" }],
     defaultModel: model,
     permissions: {
@@ -631,7 +667,10 @@ describe("provider discovery", () => {
     ctx.listSpawnableAgents = async () => [full];
     const result = await dispatchTool("get_agent", { id: "codex", model: "gpt-5.5" }, ctx);
     expect(result.isError).not.toBe(true);
-    expect(JSON.parse(resultText(result))).toEqual({ ...full, models: [provider.models[0]] });
+    expect(JSON.parse(resultText(result))).toEqual({
+      ...full,
+      models: [provider.models[0]],
+    });
     const all = await dispatchTool("get_agent", { id: "codex" }, ctx);
     expect(JSON.parse(resultText(all))).toEqual(full);
     expect(full.models).toHaveLength(2);
@@ -776,7 +815,9 @@ describe("subagent tool registration", () => {
       properties: {
         prompt: expect.anything(),
         user_requested: { type: "boolean" },
-        tasks: { items: { properties: { user_requested: { type: "boolean" } } } },
+        tasks: {
+          items: { properties: { user_requested: { type: "boolean" } } },
+        },
         role: {
           type: "string",
           description:
@@ -789,11 +830,18 @@ describe("subagent tool registration", () => {
         role: expect.anything(),
         user_requested: { type: "boolean" },
         tasks: {
-          items: { properties: { role: expect.anything(), user_requested: { type: "boolean" } } },
+          items: {
+            properties: {
+              role: expect.anything(),
+              user_requested: { type: "boolean" },
+            },
+          },
         },
       },
     });
-    expect(byName.get("get_agent")!.inputSchema).toMatchObject({ required: ["id"] });
+    expect(byName.get("get_agent")!.inputSchema).toMatchObject({
+      required: ["id"],
+    });
     expect(byName.get("set_routing_preference")!.inputSchema).toMatchObject({
       required: ["tags", "provider"],
     });
@@ -807,8 +855,12 @@ describe("subagent tool registration", () => {
         run_ids: expect.anything(),
       }),
     });
-    expect(byName.get("get_status")!.inputSchema).toMatchObject({ required: ["run_id"] });
-    expect(byName.get("cancel")!.inputSchema).toMatchObject({ required: ["run_id"] });
+    expect(byName.get("get_status")!.inputSchema).toMatchObject({
+      required: ["run_id"],
+    });
+    expect(byName.get("cancel")!.inputSchema).toMatchObject({
+      required: ["run_id"],
+    });
     const steerSchema = byName.get("steer_agent")!.inputSchema;
     expect(steerSchema.required).toEqual(["run_id", "prompt"]);
     expect(steerSchema.required).not.toContain("name");
@@ -897,10 +949,20 @@ describe("subagent tool registration", () => {
     expect(calls).toEqual([
       {
         timeoutMs: 30_000,
-        options: { outputMode: "quiet", fullOutput: false, afterOutputChars: 0 },
+        options: {
+          outputMode: "quiet",
+          fullOutput: false,
+          afterOutputChars: 0,
+        },
       },
       { timeoutMs: 480_000, options: { fullOutput: true } },
-      { options: { outputMode: "quiet", fullOutput: false, afterOutputChars: 25 } },
+      {
+        options: {
+          outputMode: "quiet",
+          fullOutput: false,
+          afterOutputChars: 25,
+        },
+      },
     ]);
   });
 
@@ -1049,7 +1111,13 @@ describe("subagent tool registration", () => {
           fast: { available: true },
         })),
         ...(agent.preference
-          ? { preference: { ...agent.preference, reasoning: "low", fast: false } }
+          ? {
+              preference: {
+                ...agent.preference,
+                reasoning: "low",
+                fast: false,
+              },
+            }
           : {}),
       }));
     ctx.runManager = {
@@ -1141,7 +1209,9 @@ describe("subagent tool registration", () => {
 
   it("advertises, spawns, and waits for sixteen parallel tasks", async () => {
     const { ctx } = makeToolContext();
-    const runs = Array.from({ length: 16 }, (_, index) => ({ runId: `run-${index}` }));
+    const runs = Array.from({ length: 16 }, (_, index) => ({
+      runId: `run-${index}`,
+    }));
     const results = runs.map(({ runId }) => ({
       run_id: runId,
       status: "completed" as const,
@@ -1149,7 +1219,10 @@ describe("subagent tool registration", () => {
     }));
     const spawnMany = vi.fn<SubagentRunManager["spawnMany"]>(() => runs);
     const waitForMany = vi.fn<SubagentRunManager["waitForMany"]>(async () => results);
-    ctx.runManager = { spawnMany, waitForMany } as unknown as SubagentRunManager;
+    ctx.runManager = {
+      spawnMany,
+      waitForMany,
+    } as unknown as SubagentRunManager;
 
     for (const [name, field] of [
       ["spawn_agent", "tasks"],
@@ -1314,7 +1387,9 @@ describe("subagent tool registration", () => {
 
   it("validates and routes steering with parent ownership", async () => {
     const { ctx } = makeToolContext();
-    const steer = vi.fn<SubagentRunManager["steer"]>(async (runId) => ({ runId }));
+    const steer = vi.fn<SubagentRunManager["steer"]>(async (runId) => ({
+      runId,
+    }));
     ctx.runManager = { steer } as unknown as SubagentRunManager;
     expect((await dispatchTool("steer_agent", { run_id: "r", prompt: "  " }, ctx)).isError).toBe(
       true,
@@ -1326,7 +1401,10 @@ describe("subagent tool registration", () => {
       { run_id: "r", prompt: "focus on tests", background: true },
       ctx,
     );
-    expect(JSON.parse(result.content[0]!.text)).toEqual({ run_id: "r", status: "accepted" });
+    expect(JSON.parse(result.content[0]!.text)).toEqual({
+      run_id: "r",
+      status: "accepted",
+    });
     expect(steer).toHaveBeenCalledWith(
       "r",
       "focus on tests",
@@ -1620,7 +1698,9 @@ describe("quiet monitoring contract", () => {
     "advertises output_mode on %s",
     (name) => {
       expect(TOOLS.find((tool) => tool.name === name)?.inputSchema).toMatchObject({
-        properties: { output_mode: { type: "string", enum: ["quiet", "progress"] } },
+        properties: {
+          output_mode: { type: "string", enum: ["quiet", "progress"] },
+        },
       });
     },
   );
@@ -1649,7 +1729,11 @@ describe("quiet monitoring contract", () => {
 
   it("passes quiet through foreground single/batch spawn and cursor-based single/batch reads", async () => {
     const { ctx } = makeToolContext();
-    const result = { status: "running" as const, output: "", total_output_chars: 0 };
+    const result = {
+      status: "running" as const,
+      output: "",
+      total_output_chars: 0,
+    };
     const waitFor = vi.fn<SubagentRunManager["waitFor"]>(async () => result);
     const waitForMany = vi.fn<SubagentRunManager["waitForMany"]>(async () => [
       { run_id: "a", ...result },
@@ -1760,7 +1844,11 @@ describe("compact result spawn contract", () => {
     ctx.runManager = { spawnMany } as unknown as SubagentRunManager;
     await dispatchTool(
       "spawn_agent",
-      { result_mode: "compact", background: true, tasks: [{ prompt: "one" }, { prompt: "two" }] },
+      {
+        result_mode: "compact",
+        background: true,
+        tasks: [{ prompt: "one" }, { prompt: "two" }],
+      },
       ctx,
     );
     expect(spawnMany.mock.calls[0]![1].map((task) => task.resultMode)).toEqual([
@@ -1787,7 +1875,9 @@ it("advertises workflow-specific retries and continuation", () => {
   expect(workflow.inputSchema).toMatchObject({
     properties: {
       tasks: { items: { properties: { retry_on: { enum: ["startup"] } } } },
-      timeout_s: { description: expect.stringContaining("run_workflow action=wait") },
+      timeout_s: {
+        description: expect.stringContaining("run_workflow action=wait"),
+      },
     },
   });
 });

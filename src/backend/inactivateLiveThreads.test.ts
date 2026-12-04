@@ -1,9 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { closeDatabase, initDatabase } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "@/host/db/projectsThreads";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import { inactivateLiveThreads } from "./inactivateLiveThreads";
@@ -29,10 +33,15 @@ function thread(id: string, status: Thread["status"]): Thread {
 
 describe.skipIf(!sqliteAvailable)("inactivateLiveThreads", () => {
   let directory: string;
+  let databaseTemplate: ClosedDatabaseTemplate | undefined;
+
+  afterAll(() => databaseTemplate?.cleanup());
+
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-inactivate-"));
-    initDatabase(join(directory, "state.sqlite"));
+    databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
+    initDatabase(databaseTemplate.copyInto(directory), { schemaMode: "validate" });
     dbUpsertProject(
       {
         id: "project-1",

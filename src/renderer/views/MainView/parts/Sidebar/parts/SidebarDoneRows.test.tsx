@@ -24,9 +24,24 @@ const renderRow = (row: SidebarRow) => (
   </button>
 );
 
-afterEach(() => vi.useRealTimers());
+// Deterministic per-case clock for the workspace-settle latch. Each case starts
+// a stride past any deadline (performance.now() + the 250 ms settle window) an
+// earlier, possibly reordered, case armed, so reveals stay enabled without
+// sleeping and without resetting the production module. Individual
+// vi.useFakeTimers() calls pass toNotFake: ["performance"] so they cannot
+// replace this clock.
+const CLOCK_STRIDE = 1_000;
+let clock = 0;
+
 beforeEach(() => {
+  clock += CLOCK_STRIDE;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
   selection.openThreadIds = ["selected"];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("SidebarDoneRows", () => {
@@ -53,7 +68,7 @@ describe("SidebarDoneRows", () => {
   });
 
   it("keeps the reveal clip until the insertion frame is painted", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     const { rerender } = render(<SidebarDoneRows rows={[rows[0]!]} renderRow={renderRow} />);
     rerender(<SidebarDoneRows rows={[rows[0]!, rows[1]!]} renderRow={renderRow} />);
     const second = screen.getByRole("button", { name: "second" });
@@ -66,7 +81,7 @@ describe("SidebarDoneRows", () => {
   });
 
   it("drops the reveal clip after the first paint without remounting the row", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     const { rerender } = render(<SidebarDoneRows rows={[rows[0]!]} renderRow={renderRow} />);
     rerender(<SidebarDoneRows rows={[rows[0]!, rows[1]!]} renderRow={renderRow} />);
     const second = screen.getByRole("button", { name: "second" });
@@ -99,7 +114,7 @@ describe("SidebarDoneRows", () => {
   });
 
   it("does not replay the section reveal when opening or switching Done threads", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     selection.openThreadIds = [];
     const { rerender } = render(<SidebarDoneRows rows={rows} renderRow={renderRow} />);
     await act(() => vi.advanceTimersByTime(50));
@@ -116,7 +131,7 @@ describe("SidebarDoneRows", () => {
   });
 
   it("keeps outgoing rows for the animation without exposing them to interaction", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     const { rerender } = render(<SidebarDoneRows rows={rows} renderRow={renderRow} />);
     const selected = screen.getByRole("button", { name: "selected" });
 
@@ -131,7 +146,7 @@ describe("SidebarDoneRows", () => {
   });
 
   it("reverses a closing section without removing rows that reopened", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     const { rerender } = render(<SidebarDoneRows rows={rows} renderRow={renderRow} />);
     const first = screen.getByRole("button", { name: "first" });
     rerender(<SidebarDoneRows rows={[]} renderRow={renderRow} />);
@@ -145,7 +160,7 @@ describe("SidebarDoneRows", () => {
   });
 
   it("cleans up a pending exit when unmounted", () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toNotFake: ["performance"] });
     const { rerender, unmount } = render(<SidebarDoneRows rows={rows} renderRow={renderRow} />);
     rerender(<SidebarDoneRows rows={[]} renderRow={renderRow} />);
     unmount();

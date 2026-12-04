@@ -58,6 +58,7 @@ describe("ProjectSwitchMenu", () => {
     useProjectGroupStore.setState({ manualGroups: {}, lastUsedAt: {} });
     useGitStore.setState({ statuses: {} });
     useSharedSettings.setState({
+      homeScopeEnabled: true,
       workspaces: [
         { id: "w1", name: "Work", icon: "briefcase", createdAt: "2026-07-27T00:00:00.000Z" },
         { id: "w2", name: "Side Hustle", icon: "rocket", createdAt: "2026-07-27T00:00:00.000Z" },

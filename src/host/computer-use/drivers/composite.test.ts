@@ -111,7 +111,11 @@ describe("CompositeComputerUseDriver", () => {
       ok: false,
       refused: { code: "background_unavailable" },
     });
-    await expect(driver.click(input)).resolves.toMatchObject({ ok: false });
+    await expect(driver.click(input)).resolves.toMatchObject({
+      ok: false,
+      refused: { code: "background_unavailable" },
+    });
+    expect(primary.click).toHaveBeenCalledOnce();
     expect(fallback.click).not.toHaveBeenCalled();
     expect(primary.dispose).toHaveBeenCalledOnce();
     expect(warn).toHaveBeenCalledOnce();
@@ -131,6 +135,22 @@ describe("CompositeComputerUseDriver", () => {
     expect(fallback.click).toHaveBeenCalledWith(input);
   });
 
+  it("serves passive calls through the legacy fallback after degradation", async () => {
+    const windows = [{ app: "app", id: 1 }];
+    const primary = createDriver({
+      listWindows: vi
+        .fn<ComputerUseDriver["listWindows"]>()
+        .mockRejectedValue(new HelperUnavailableError("handshake_failed", "bad handshake")),
+    });
+    const fallback = createDriver({
+      listWindows: vi.fn<ComputerUseDriver["listWindows"]>().mockResolvedValue(windows),
+    });
+    const driver = new CompositeComputerUseDriver({ primary, fallback });
+
+    await expect(driver.listWindows()).resolves.toEqual(windows);
+    expect(fallback.listWindows).toHaveBeenCalledOnce();
+  });
+
   it("does not degrade or fall back for action-level helper errors", async () => {
     const error = new JsonLineActionError("target rejected", "permission_denied");
     const primary = createDriver({
@@ -141,6 +161,29 @@ describe("CompositeComputerUseDriver", () => {
 
     await expect(driver.click({ window: { app: "app", id: 1 }, x: 1, y: 2 })).rejects.toBe(error);
     expect(fallback.click).not.toHaveBeenCalled();
+  });
+
+  it("refuses element actions without touching the legacy fallback", async () => {
+    const primary = createDriver({
+      invokeElement: vi
+        .fn<ComputerUseDriver["invokeElement"]>()
+        .mockRejectedValue(new HelperUnavailableError("handshake_failed", "bad handshake")),
+    });
+    const fallback = createDriver();
+    const driver = new CompositeComputerUseDriver({ primary, fallback });
+    const input = {
+      window: { app: "app", id: 1 },
+      action: "invoke" as const,
+      element_id: "element-1",
+    };
+
+    await expect(driver.invokeElement(input)).resolves.toMatchObject({
+      ok: false,
+      mode: "interactive",
+      window: input.window,
+      refused: { code: "capability_unavailable" },
+    });
+    expect(fallback.invokeElement).not.toHaveBeenCalled();
   });
 
   it("does not claim a legacy fallback when none is available", async () => {

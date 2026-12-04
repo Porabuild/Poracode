@@ -1,15 +1,33 @@
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, Thread } from "@/shared/contracts";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
+import { RemoteDesktopClient, type RemoteFetch } from "@/shared/remote/client";
+import { CATALOG_READS_CAPABILITY } from "@/shared/remote/catalogReadContract";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
+  hasPendingThreadRuntimeHydration,
+  invalidateThreadRuntimeHydration,
   loadOlderThreadRuntimeItems,
   releaseThreadRuntimeItems,
   retainThreadRuntimeItems,
   seedOlderThreadRuntimeItemsCursor,
 } from "@/renderer/state/chatRuntimePersister";
-import { remoteThreadId } from "@/renderer/state/remoteProjection";
-import { clearPendingRuntimeEvents, dispatchRemoteSupervisorEvent } from "../sync";
+import { forgetHistoryBaselines } from "@/renderer/state/historyBaselines";
+import { clearThreadHistoryNotice } from "@/renderer/state/remote/historyNoticeStore";
+import { projectRemoteThread, remoteThreadId } from "@/renderer/state/remoteProjection";
+import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import {
+  __resetEventSocketRegistryForTest,
+  recordRemoteThreadAppliedSeq,
+  remoteServerHostSession,
+} from "@/renderer/state/remoteServers/eventSocketRegistry";
+import { runtimeWindowPageCursor } from "@/renderer/state/runtimeHistoryPaging";
+import {
+  clearPendingRuntimeEvents,
+  clearSupervisorSequenceTracking,
+  dispatchRemoteSupervisorEvent,
+} from "../sync";
 import {
   createSupervisorEventReducer,
   type SupervisorEventReducerConfig,
@@ -82,7 +100,10 @@ function completed(threadId: string, itemId: string, units = ITEM_UNITS): Runtim
       threadId,
       itemId,
       itemType: "assistant_message",
-      payload: { role: "assistant", content: [{ kind: "text", text: "x".repeat(units) }] },
+      payload: {
+        role: "assistant",
+        content: [{ kind: "text", text: `${itemId}: ${"x".repeat(units)}` }],
+      },
     },
     { type: "item.completed", threadId, itemId },
   ];
@@ -111,6 +132,7 @@ function retainedUnits(threadId: string): number {
 }
 
 beforeEach(() => {
+  bridge.dbGetThreadRuntimeItemsPage.mockReset();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -126,7 +148,12 @@ beforeEach(() => {
 
 afterEach(() => {
   clearPendingRuntimeEvents();
-  for (const threadId of retained) releaseThreadRuntimeItems(threadId);
+  clearSupervisorSequenceTracking();
+  for (const threadId of retained) {
+    invalidateThreadRuntimeHydration(threadId);
+    useAppStore.getState().clearThreadRuntimeEvents(threadId);
+    releaseThreadRuntimeItems(threadId);
+  }
   retained.clear();
   useAppStore.setState(original, true);
   vi.restoreAllMocks();
@@ -140,10 +167,25 @@ describe.each<Delivery>(["foreground", "background", "immediate"])(
       const threadId = setupThread(delivery);
       grow(threadId, delivery);
       expect(retainedUnits(threadId)).toBeLessThanOrEqual(TAIL_UNITS);
-      const ids = useAppStore.getState().runtimeItemIdsByThread[threadId]!;
-      expect(ids.at(-1)).toBe("done-31");
-      expect(ids).not.toContain("done-0");
+      const { runtimeItemIdsByThread, runtimeItemsByIdByThread } = useAppStore.getState();
+      const ids = runtimeItemIdsByThread[threadId]!;
       expect(ids.length).toBeGreaterThan(1);
+      expect(ids.length).toBeLessThan(32);
+      // Retention can change where the tail starts. It must keep that suffix
+      // in source order and preserve the visible message for each surviving row.
+      expect(ids).toEqual(
+        Array.from({ length: ids.length }, (_, index) => `done-${32 - ids.length + index}`),
+      );
+      for (const id of ids) {
+        expect(runtimeItemsByIdByThread[threadId]?.[id]).toMatchObject({
+          type: "assistant_message",
+          state: "completed",
+          payload: {
+            role: "assistant",
+            content: [{ kind: "text", text: `${id}: ${"x".repeat(ITEM_UNITS)}` }],
+          },
+        });
+      }
     });
 
     it("preserves old live rows, goals and open requests beyond a full newer tail", () => {
@@ -322,43 +364,134 @@ it("retains local usage hooks and sequenced synchronous drain ordering", () => {
   }
 });
 
-it("rejects a pre-reset rebase page and uses the reconnect snapshot cursor", async () => {
-  const threadId = setupThread("immediate");
+it("installs a bounded reset snapshot, drains newer live history and rejects the pre-reset page", async () => {
+  const threadId = setupThread("foreground");
   grow(threadId, "immediate");
-  let resolvePage!: (page: { items: PersistedRuntimeItem[]; nextCursor: number | null }) => void;
-  bridge.dbGetThreadRuntimeItemsPage.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        resolvePage = resolve;
-      }),
-  );
-  const pending = loadOlderThreadRuntimeItems(threadId);
-  expect(bridge.dbGetThreadRuntimeItemsPage).toHaveBeenCalledTimes(1);
-  dispatchRemoteSupervisorEvent({ type: "thread-reset", threadId });
-  deliver(threadId, completed(threadId, "new-session", 10), "immediate");
-  seedOlderThreadRuntimeItemsCursor(threadId, 17);
-  resolvePage({
-    items: [{ id: "stale", type: "assistant_message", state: "completed", streams: {} }],
-    nextCursor: 9,
-  });
-  expect(await pending).toBe(false);
-  // The reset keeps the loaded transcript visible while its host re-reads it;
-  // the page read before the reset never lands in it.
-  expect(useAppStore.getState().runtimeItemIdsByThread[threadId]).not.toContain("stale");
+  const connection = "retention-host";
+  const hostId = threadId.slice(remoteThreadId(connection, "").length);
+  const { remoteServerId: _remoteServerId, ...resident } = useAppStore.getState().threads[0]!;
+  const thread = { ...resident, id: hostId };
+  useAppStore.setState({ threads: [projectRemoteThread(connection, thread)] });
 
-  bridge.dbGetThreadRuntimeItemsPage.mockResolvedValueOnce({
-    items: [
-      { id: "older-new-session", type: "assistant_message", state: "completed", streams: {} },
-    ],
-    nextCursor: null,
+  const oldPage =
+    Promise.withResolvers<Awaited<ReturnType<typeof bridge.dbGetThreadRuntimeItemsPage>>>();
+  bridge.dbGetThreadRuntimeItemsPage.mockImplementationOnce(() => oldPage.promise);
+  const snapshot = Promise.withResolvers<Response>();
+  const persisted = (id: string, text: string) => ({
+    id,
+    type: "assistant_message",
+    state: "completed" as const,
+    payload: { role: "assistant", content: [{ kind: "text", text }] },
+    streams: {},
   });
-  expect(await loadOlderThreadRuntimeItems(threadId)).toBe(true);
-  expect(bridge.dbGetThreadRuntimeItemsPage).toHaveBeenLastCalledWith(
-    expect.objectContaining({ beforePosition: 17 }),
-  );
-  const ids = useAppStore.getState().runtimeItemIdsByThread[threadId] ?? [];
-  expect(ids[0]).toBe("older-new-session");
-  expect(ids).not.toContain("stale");
+  const installed = [
+    persisted("snapshot-first", "First restored message"),
+    persisted("snapshot-last", "Last restored message"),
+  ];
+  const older = persisted("older-new-session", "Older restored message");
+  const fetch = vi.fn<RemoteFetch>((input) => {
+    const url = new URL(String(input));
+    if (url.pathname === `/api/threads/${hostId}/history`) return snapshot.promise;
+    if (url.pathname === `/api/threads/${hostId}/history/items`) {
+      return Promise.resolve(
+        Response.json({ reads: CATALOG_READS_CAPABILITY, items: [older], nextCursor: null }),
+      );
+    }
+    throw new Error(`Unexpected history read ${url.pathname}`);
+  });
+  const client = new RemoteDesktopClient("https://retention.test", "fixture", fetch);
+  const remoteState = useRemoteServersStore.getState();
+  vi.spyOn(useRemoteServersStore, "getState").mockReturnValue({
+    ...remoteState,
+    withClient: (key, read) => {
+      expect(key).toBe(connection);
+      return read(client);
+    },
+  });
+  const rows = () => {
+    const state = useAppStore.getState();
+    return state.runtimeItemIdsByThread[threadId]?.map(
+      (id) => state.runtimeItemsByIdByThread[threadId]?.[id],
+    );
+  };
+  const oldRows = [...useAppStore.getState().runtimeItemIdsByThread[threadId]!];
+  expect(oldRows.at(-1)).toBe("done-31");
+  const pending = loadOlderThreadRuntimeItems(threadId);
+  const resetSeq = 40;
+  const snapshotSeq = 41;
+  const liveSeq = 42;
+  const stalePage = {
+    items: [
+      persisted("stale", "Pre-reset history"),
+      persisted("snapshot-first", "Pre-reset version of the restored message"),
+      persisted(oldRows[0]!, "Old rebase anchor"),
+    ],
+    nextCursor: 9,
+  };
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bridge.dbGetThreadRuntimeItemsPage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ threadId, beforePosition: Number.MAX_SAFE_INTEGER }),
+    );
+    recordRemoteThreadAppliedSeq(connection, hostId, resetSeq);
+    dispatchRemoteSupervisorEvent({ type: "thread-reset", threadId });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().runtimeItemIdsByThread[threadId]).toEqual(oldRows);
+
+    recordRemoteThreadAppliedSeq(connection, hostId, liveSeq);
+    dispatchRemoteSupervisorEvent(
+      { type: "thread-runtime-events", threadId, events: completed(threadId, "new-session", 10) },
+      { runtimeSequence: liveSeq },
+    );
+    expect(useAppStore.getState().runtimeItemIdsByThread[threadId]).toEqual(oldRows);
+
+    // The host proves coverage through 41, leaving the queued frame at 42 to drain.
+    snapshot.resolve(
+      Response.json({
+        reads: CATALOG_READS_CAPABILITY,
+        thread,
+        snapshotSeq,
+        runtimeResumeCursor: "fixture-reset-prefix",
+        runtimeItems: installed,
+        runtimeNextCursor: 17,
+        completedTurns: [],
+        completedTurnsNextCursor: null,
+        contextUsage: null,
+        updatedAt: thread.updatedAt,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hasPendingThreadRuntimeHydration(threadId)).toBe(false);
+    expect(rows()).toEqual(installed);
+    expect(runtimeWindowPageCursor(threadId)).toBe(17);
+
+    vi.advanceTimersToNextFrame();
+    const live = persisted("new-session", "new-session: xxxxxxxxxx");
+    const expected = [...installed, { ...live, observedLive: true }];
+    expect(rows()).toEqual(expected);
+
+    oldPage.resolve(stalePage);
+    expect(await pending).toBe(false);
+    expect(rows()).toEqual(expected);
+    expect(runtimeWindowPageCursor(threadId)).toBe(17);
+
+    expect(await loadOlderThreadRuntimeItems(threadId)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const request = new URL(String(fetch.mock.calls[1]![0]));
+    expect(request.pathname).toBe(`/api/threads/${hostId}/history/items`);
+    expect(request.searchParams.get("beforePosition")).toBe("17");
+    expect(rows()).toEqual([older, ...expected]);
+    expect(runtimeWindowPageCursor(threadId)).toBeNull();
+  } finally {
+    invalidateThreadRuntimeHydration(threadId);
+    oldPage.resolve(stalePage);
+    snapshot.resolve(Response.json({}, { status: 404 }));
+    await pending;
+    clearThreadHistoryNotice(threadId);
+    forgetHistoryBaselines(remoteServerHostSession(connection));
+    __resetEventSocketRegistryForTest();
+  }
 });
 
 it.each(["rejected", "non-advancing"])(

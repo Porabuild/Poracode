@@ -58,6 +58,7 @@ describe.skipIf(!sqliteAvailable)("legacy read pre-check", () => {
 
   it("refuses over-reservation with a labelled stored-byte charge", () => {
     insertThread("thread-1", "x".repeat(4_096));
+    const reservation = assertLegacySnapshotWithinReservation();
     let failure: unknown;
     try {
       assertLegacySnapshotWithinReservation({}, 1_024);
@@ -67,13 +68,15 @@ describe.skipIf(!sqliteAvailable)("legacy read pre-check", () => {
     expect(failure).toBeInstanceOf(LegacyReadTooLargeError);
     const body = (failure as LegacyReadTooLargeError).body;
     expect(body.error.code).toBe(LEGACY_READ_TOO_LARGE_CODE);
+    expect(body.error.message).toContain("This catalog needs more storage");
+    expect(body.error.message).toContain("1024-byte legacy read reservation");
     expect(body.legacyRead).toMatchObject({
       resource: "catalog",
       charge: "stored-bytes",
+      reservationBytes: reservation,
       maxBytes: 1_024,
       meaning: LEGACY_READ_CHARGE_MEANING,
     });
-    expect(body.legacyRead.reservationBytes).toBeGreaterThan(1_024);
   });
 
   it("never refuses from an expanding-JSON upper bound when the stored bytes fit", () => {
@@ -109,6 +112,15 @@ describe.skipIf(!sqliteAvailable)("legacy read pre-check", () => {
     );
   });
 
+  it("admits a reservation exactly at the cap and refuses one byte under it", () => {
+    insertThread("thread-1", "small");
+    const reservation = assertLegacySnapshotWithinReservation();
+    expect(assertLegacySnapshotWithinReservation({}, reservation)).toBe(reservation);
+    expect(() => assertLegacySnapshotWithinReservation({}, reservation - 1)).toThrowError(
+      LegacyReadTooLargeError,
+    );
+  });
+
   it("refuses an over-reservation history with the thread-history resource", () => {
     insertThread("thread-1", "T");
     getSqlite()
@@ -117,17 +129,26 @@ describe.skipIf(!sqliteAvailable)("legacy read pre-check", () => {
          VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run("thread-1", "item-1", 0, "assistant", "completed", "y".repeat(2_048));
-    expect(() => assertLegacyHistoryWithinReservation("thread-1", {}, 1_024)).toThrowError(
-      expect.objectContaining({
-        body: expect.objectContaining({
-          legacyRead: expect.objectContaining({
-            resource: "thread-history",
-            charge: "stored-bytes",
-          }),
-        }),
-      }) as Error,
-    );
-    expect(assertLegacyHistoryWithinReservation("thread-1", {}, 8_192)).toBeGreaterThan(2_048);
+    const reservation = assertLegacyHistoryWithinReservation("thread-1", {}, 8_192);
+    expect(reservation).toBeGreaterThan(2_048);
+    let failure: unknown;
+    try {
+      assertLegacyHistoryWithinReservation("thread-1", {}, 1_024);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(LegacyReadTooLargeError);
+    const body = (failure as LegacyReadTooLargeError).body;
+    expect(body.error.code).toBe(LEGACY_READ_TOO_LARGE_CODE);
+    expect(body.error.message).toContain("thread history");
+    expect(body.error.message).toContain("1024-byte legacy read reservation");
+    expect(body.legacyRead).toMatchObject({
+      resource: "thread-history",
+      charge: "stored-bytes",
+      reservationBytes: reservation,
+      maxBytes: 1_024,
+      meaning: LEGACY_READ_CHARGE_MEANING,
+    });
   });
 
   it("does not charge omitted scrollback but refuses it when it is not omitted", () => {
@@ -165,5 +186,29 @@ describe.skipIf(!sqliteAvailable)("legacy read pre-check", () => {
         1_024,
       ),
     ).toThrowError(LegacyReadTooLargeError);
+  });
+
+  it("charges stream tails and context usage toward the history reservation", () => {
+    insertThread("thread-1", "T");
+    getSqlite()
+      .prepare(
+        `INSERT INTO thread_runtime_items (thread_id, item_id, position, type, state, payload)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run("thread-1", "item-1", 0, "assistant", "completed", "{}");
+    getSqlite()
+      .prepare(
+        `INSERT INTO thread_runtime_item_stream_chunks (thread_id, item_id, stream, seq, chars, text)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run("thread-1", "item-1", "stdout", 0, 768, "s".repeat(768));
+    getSqlite()
+      .prepare(`INSERT INTO thread_context_usage (thread_id, usage) VALUES (?, ?)`)
+      .run("thread-1", "u".repeat(768));
+    // Each source alone fits under 1 KiB; only their sum with the item row
+    // exceeds it, so the refusal proves both are charged.
+    expect(() => assertLegacyHistoryWithinReservation("thread-1", {}, 1_024)).toThrowError(
+      LegacyReadTooLargeError,
+    );
   });
 });

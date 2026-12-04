@@ -9,6 +9,7 @@ import { buildSyntheticCliEntry } from "./cliTestBundle";
 import { ensureDeclaredAssetsDir } from "./testDeclaredAssets";
 const execute = promisify(execFile);
 let directory: string, entry: string, marker: string;
+const pendingRuns = new Set<Promise<unknown>>();
 beforeAll(async () => {
   directory = mkdtempSync(join(tmpdir(), "poracode-cli-loading-"));
   mkdirSync(join(directory, "lib"));
@@ -33,24 +34,42 @@ beforeAll(async () => {
   );
   await buildSyntheticCliEntry(entry, marker);
 });
-afterAll(() => rmSync(directory, { recursive: true, force: true }));
-function run(args: string[], preload = "probe.cjs") {
+afterAll(async () => {
+  // A test can hit its own timeout while its execFile child is still inside
+  // the 15s kill window; settle every tracked child before removing the
+  // fixture directory it is executing from.
+  await Promise.allSettled([...pendingRuns]);
+  rmSync(directory, { recursive: true, force: true });
+});
+function run(args: string[], preload = "probe.cjs", target?: { marker: string; profile: string }) {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
-    PORACODE_BASE_DIR: join(directory, "profile"),
+    PORACODE_BASE_DIR: target?.profile ?? join(directory, "profile"),
     PORACODE_WSL_HELPERS_DIR: ensureDeclaredAssetsDir(),
     NODE_PATH: fileURLToPath(new URL("../../node_modules/", import.meta.url)),
   };
   delete env.NODE_OPTIONS;
   delete env.PORACODE_APP_VERSION;
-  return execute(process.execPath, ["--require", join(directory, preload), entry, ...args], {
+  // The probe env is set or cleared on every child so a per-case override
+  // can never leak into a sibling invocation through the parent environment.
+  if (target) env.PORACODE_TEST_CLI_IMPORT_PROBE = target.marker;
+  else delete env.PORACODE_TEST_CLI_IMPORT_PROBE;
+  const child = execute(process.execPath, ["--require", join(directory, preload), entry, ...args], {
     env,
     windowsHide: true,
     timeout: 15000,
     maxBuffer: 2 * 1024 * 1024,
   });
+  pendingRuns.add(child);
+  void child.then(
+    () => pendingRuns.delete(child),
+    () => pendingRuns.delete(child),
+  );
+  return child;
 }
-it.each(
+// Each early-exit case owns a unique marker and profile derived from its
+// args, so the eight invocations run concurrently without sharing state.
+it.concurrent.for(
   [
     ["--help"],
     ["--version"],
@@ -60,20 +79,45 @@ it.each(
     ["logs", "--help"],
     ["completion", "--json"],
     ["configure", "--show", "--json"],
-  ].map((args) => ({ args })),
+  ].map((args) => ({
+    args,
+    slug: args
+      .join("-")
+      .replaceAll(/[^a-zA-Z0-9]+/g, "-")
+      .replaceAll(/^-+|-+$/g, ""),
+  })),
 )(
   "answers $args without loading the server composition or preparing a host root",
-  async ({ args }) => {
-    rmSync(marker, { force: true });
-    rmSync(marker + ".persistence", { force: true });
-    rmSync(marker + ".database", { force: true });
-    await run(args);
-    expect(existsSync(marker)).toBe(false);
-    expect(existsSync(marker + ".persistence")).toBe(false);
-    expect(existsSync(marker + ".database")).toBe(false);
-    expect(existsSync(join(directory, "profile.host-v1"))).toBe(false);
+  async ({ args, slug }) => {
+    const caseMarker = join(directory, `marker-${slug}`);
+    const caseProfile = join(directory, `profile-${slug}`);
+    await run(args, "probe.cjs", { marker: caseMarker, profile: caseProfile });
+    expect(existsSync(caseMarker)).toBe(false);
+    expect(existsSync(caseMarker + ".persistence")).toBe(false);
+    expect(existsSync(caseMarker + ".database")).toBe(false);
+    expect(existsSync(caseProfile + ".host-v1")).toBe(false);
   },
 );
+it("redirects composition and persistence probes to per-invocation markers", async () => {
+  const controlMarker = join(directory, "marker-redirect-control");
+  const controlProfile = join(directory, "profile-redirect-control");
+  rmSync(marker, { force: true });
+  rmSync(marker + ".persistence", { force: true });
+  rmSync(marker + ".database", { force: true });
+  await expect(
+    run(["serve", "--host", "127.0.0.1", "--port", "0", "--no-open"], "probe.cjs", {
+      marker: controlMarker,
+      profile: controlProfile,
+    }),
+  ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("Owned composition probe") });
+  // The env override wins over the bundled fallback: the redirected markers
+  // appear while the shared fallback marker stays untouched, so the
+  // concurrent cases' marker-absence assertions are not vacuous.
+  expect(existsSync(controlMarker)).toBe(true);
+  expect(existsSync(controlMarker + ".persistence")).toBe(true);
+  expect(existsSync(marker)).toBe(false);
+  expect(existsSync(marker + ".persistence")).toBe(false);
+});
 it("loads the same composition when serve actually starts and reports a bounded startup failure", async () => {
   rmSync(marker, { force: true });
   await expect(

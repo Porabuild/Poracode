@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Experiment,
   ExperimentCandidate,
@@ -43,6 +43,10 @@ import {
   type DbExperimentIntentCommand,
 } from "@/host/db";
 import { getSqlite } from "@/host/db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import { runThreadHousekeeping } from "@/backend/ThreadHousekeepingService";
 import { nativeBindingEnv, sqliteAvailable, testThread } from "@/host/db/runtimeItems.testFixtures";
 import { resetRuntimePersistenceForTests } from "@/host/db/runtimePersistenceRuntime";
@@ -119,6 +123,7 @@ function removeCommand(
 describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + filesystem)", () => {
   let root: string;
   let paths: ReturnType<typeof resolvePoracodePaths>;
+  let template: ClosedDatabaseTemplate;
   let previousBinding: string | undefined;
   const unsubscribers: Array<() => void> = [];
   const services: AttachmentReclaimService[] = [];
@@ -146,12 +151,17 @@ describe.skipIf(!sqliteAvailable)("AttachmentReclaimService (real sqlite + files
     return existsSync(trashDir()) ? readdirSync(trashDir()) : [];
   }
 
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     root = mkdtempSync(join(tmpdir(), "poracode-attachment-reclaim-"));
     paths = resolvePoracodePaths(root);
-    initDatabase(join(root, "state.sqlite"));
+    initDatabase(template.copyInto(root));
     resetRuntimePersistenceForTests();
   });
 

@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { Terminal } from "@xterm/xterm";
 import { describe, expect, it, vi } from "vitest";
 import { MAX_TERMINAL_WRITE_BUFFER_UNITS, TerminalWriteQueue } from "./terminalWriteQueue";

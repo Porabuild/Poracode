@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   findProjectIcon,
@@ -34,9 +36,19 @@ describe("project icon catalog", () => {
     expect(searchProjectIcons("")).toHaveLength(PROJECT_ICONS.length);
   });
 
-  it("humanizes ids for display", () => {
-    expect(projectIconDisplayName("rocket")).toBe("Rocket");
-    expect(projectIconDisplayName("folder-git")).toBe("Folder Git");
-    expect(projectIconDisplayName("square-terminal")).toBe("Square Terminal");
+  describe("projectIconDisplayName", () => {
+    describe("humanizes ids for display", () => {
+      it('"rocket"', () => {
+        expect(projectIconDisplayName("rocket")).toBe("Rocket");
+      });
+
+      it('"folder-git"', () => {
+        expect(projectIconDisplayName("folder-git")).toBe("Folder Git");
+      });
+
+      it('"square-terminal"', () => {
+        expect(projectIconDisplayName("square-terminal")).toBe("Square Terminal");
+      });
+    });
   });
 });

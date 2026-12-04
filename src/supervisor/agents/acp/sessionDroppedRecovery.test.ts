@@ -116,9 +116,9 @@ describe("ACP dropped-session recovery", () => {
     expect(activeModel).toBe("model-b");
     expect(activeEffort).toBe("medium");
     expect(onPromptSubmitted).toHaveBeenCalledTimes(1);
-    expect(listener.onClose).not.toHaveBeenCalled();
+    expect(listener.onClose.calls).toEqual([]);
 
-    const runtimeEvents = listener.onRuntimeEvent.mock.calls.map(
+    const runtimeEvents = listener.onRuntimeEvent.calls.map(
       ([event]) => event as { type: string; state?: string; delta?: string; itemType?: string },
     );
     expect(runtimeEvents.filter((event) => event.type === "error")).toEqual([]);
@@ -159,10 +159,15 @@ describe("ACP dropped-session recovery", () => {
 
     await session.startTurn("hello", { model: "model-b", effort: "medium" });
 
-    expect(connection.resumeSession).not.toHaveBeenCalled();
-    expect(connection.loadSession).toHaveBeenCalledTimes(1);
-    expect(connection.prompt).toHaveBeenCalledTimes(2);
-    expect(listener.onClose).not.toHaveBeenCalled();
+    expect(connection.resumeSession.mock.calls).toEqual([]);
+    expect(connection.loadSession.mock.calls).toEqual([
+      [{ sessionId: "session-1", cwd: "C:\\repo", mcpServers: [] }],
+    ]);
+    expect(connection.prompt.mock.calls).toEqual([
+      [{ sessionId: "session-1", prompt: [{ type: "text", text: "hello" }] }],
+      [{ sessionId: "session-1", prompt: [{ type: "text", text: "hello" }] }],
+    ]);
+    expect(listener.onClose.calls).toEqual([]);
   });
 
   it("surfaces the error and retires the handle when reopening fails", async () => {
@@ -180,17 +185,21 @@ describe("ACP dropped-session recovery", () => {
 
     await session.startTurn("hello", { model: "model-b" });
 
-    expect(connection.resumeSession).toHaveBeenCalledTimes(1);
-    expect(connection.prompt).toHaveBeenCalledTimes(1);
-    expect(listener.onUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({
+    expect(connection.resumeSession.mock.calls).toEqual([
+      [{ sessionId: "session-1", cwd: "C:\\repo", mcpServers: [] }],
+    ]);
+    expect(connection.prompt.mock.calls).toEqual([
+      [{ sessionId: "session-1", prompt: [{ type: "text", text: "hello" }] }],
+    ]);
+    expect(listener.onUpdate.calls.at(-1)).toEqual([
+      {
         status: "error",
         attention: "error",
         errorMessage: "dropped live session during model switch",
-      }),
-    );
-    expect(listener.onClose).toHaveBeenCalledTimes(1);
-    expect(listener.onError).not.toHaveBeenCalled();
+      },
+    ]);
+    expect(listener.onClose.calls).toEqual([[]]);
+    expect(listener.onError.calls).toEqual([]);
   });
 
   it("retires the handle when the retried prompt still fails with a dropped-session error", async () => {
@@ -211,14 +220,14 @@ describe("ACP dropped-session recovery", () => {
 
     expect(connection.resumeSession).toHaveBeenCalledTimes(1);
     expect(connection.prompt).toHaveBeenCalledTimes(2);
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         status: "error",
         attention: "error",
         errorMessage: "Session not found: session-1",
       }),
-    );
-    expect(listener.onClose).toHaveBeenCalledTimes(1);
+    ]);
+    expect(listener.onClose.calls).toHaveLength(1);
   });
 
   it("does not auto-retry after partial output arrived, and retires the broken handle", async () => {
@@ -241,14 +250,14 @@ describe("ACP dropped-session recovery", () => {
 
     expect(connection.resumeSession).not.toHaveBeenCalled();
     expect(connection.prompt).toHaveBeenCalledTimes(1);
-    expect(listener.onUpdate).toHaveBeenCalledWith(
+    expect(listener.onUpdate.calls).toContainEqual([
       expect.objectContaining({
         status: "error",
         attention: "error",
         errorMessage: "Session not found: session-1",
       }),
-    );
-    expect(listener.onClose).toHaveBeenCalledTimes(1);
+    ]);
+    expect(listener.onClose.calls).toHaveLength(1);
   });
 
   it("cancels cleanly without retrying if interrupted while reopening a dropped session", async () => {
@@ -277,8 +286,8 @@ describe("ACP dropped-session recovery", () => {
     await turn;
 
     expect(connection.prompt).toHaveBeenCalledTimes(1);
-    expect(listener.onClose).not.toHaveBeenCalled();
-    const completed = listener.onRuntimeEvent.mock.calls
+    expect(listener.onClose.calls).toEqual([]);
+    const completed = listener.onRuntimeEvent.calls
       .map(([event]) => event as { type: string; state?: string })
       .filter((event) => event.type === "turn.completed");
     expect(completed).toEqual([
@@ -299,11 +308,11 @@ describe("ACP dropped-session recovery", () => {
       await originalDispose();
       events.push("dispose:end");
     });
-    listener.onUpdate.mockImplementation((update) => {
+    listener.onUpdate.observe((update) => {
       const status = (update as { status?: string }).status;
       if (status === "error") events.push("update:error");
     });
-    listener.onClose.mockImplementation(() => {
+    listener.onClose.observe(() => {
       events.push("close");
     });
 
@@ -362,6 +371,6 @@ describe("ACP dropped-session recovery", () => {
     expect(connection.prompt).toHaveBeenCalledTimes(1);
     expect(activeModel).toBe("model-b");
     expect(activeEffort).toBe("medium");
-    expect(listener.onClose).not.toHaveBeenCalled();
+    expect(listener.onClose.calls).toEqual([]);
   });
 });

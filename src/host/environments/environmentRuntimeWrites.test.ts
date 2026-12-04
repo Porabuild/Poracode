@@ -10,6 +10,8 @@ import {
   EnvironmentNotFoundError,
   EnvironmentRevisionConflictError,
   EnvironmentStoreBusyError,
+  EnvironmentStoreLockedError,
+  EnvironmentTrustMismatchError,
 } from "./environmentStoreErrors";
 import {
   pinTrust,
@@ -40,17 +42,20 @@ function storeRecord(revision: number): EnvironmentRecord {
 class FakeWriteStore implements EnvironmentRuntimeWriteStore {
   current: EnvironmentRecord | undefined = storeRecord(1);
   conflictsRemaining = 0;
+  revisionAdvanceOnConflict = 1;
   failure: Error | undefined;
   observedTrustCalls = 0;
   childIdentityCalls = 0;
   setRuntimeCalls = 0;
   pinTrustCalls = 0;
+  getRecordCalls = 0;
   readonly seenObservedTrustRevisions: number[] = [];
   lastPinInput: PinTrustInput | undefined;
   lastChildIdentity: RecordChildIdentityInput | undefined;
   lastSetRuntime: SetRuntimeInput | undefined;
 
   getRecord(id: string): EnvironmentRecord | undefined {
+    this.getRecordCalls += 1;
     return id === this.current?.environmentId ? this.current : undefined;
   }
 
@@ -107,8 +112,9 @@ class FakeWriteStore implements EnvironmentRuntimeWriteStore {
     if (this.conflictsRemaining > 0) {
       this.conflictsRemaining -= 1;
       const expected = this.current!.revision;
-      this.current = { ...this.current!, revision: expected + 1 };
-      throw new EnvironmentRevisionConflictError(environmentId, expected, expected + 1);
+      const current = expected + this.revisionAdvanceOnConflict;
+      this.current = { ...this.current!, revision: current };
+      throw new EnvironmentRevisionConflictError(environmentId, expected, current);
     }
   }
 }
@@ -125,39 +131,43 @@ describe("environmentRuntimeWrites runtime-owned convergence", () => {
   it("retries a revision conflict a bounded number of times and converges", async () => {
     const store = new FakeWriteStore();
     store.conflictsRemaining = 3;
+    store.revisionAdvanceOnConflict = 3;
     const updated = await recordObservedTrust(store, environmentId, fingerprint);
     expect(store.observedTrustCalls).toBe(4);
-    expect(store.seenObservedTrustRevisions).toEqual([1, 2, 3, 4]);
-    expect(updated.revision).toBe(5);
+    expect(store.seenObservedTrustRevisions).toEqual([1, 4, 7, 10]);
+    expect(updated.revision).toBe(11);
     expect(updated.trust).toEqual({ state: "observed", observedFingerprint: fingerprint });
   });
 
   it("exhausts the bounded attempts with a typed revision conflict", async () => {
     const store = new FakeWriteStore();
     store.conflictsRemaining = 4;
+    store.revisionAdvanceOnConflict = 3;
     await expect(recordObservedTrust(store, environmentId, fingerprint)).rejects.toMatchObject({
       name: "EnvironmentRuntimeError",
       code: "environment/revision-conflict",
     });
     expect(store.observedTrustCalls).toBe(4);
-    expect(store.seenObservedTrustRevisions).toEqual([1, 2, 3, 4]);
+    expect(store.seenObservedTrustRevisions).toEqual([1, 4, 7, 10]);
   });
 
   it("re-reads the revision for child identity and runtime writes", async () => {
     const store = new FakeWriteStore();
     store.conflictsRemaining = 1;
+    store.revisionAdvanceOnConflict = 3;
     await recordChildIdentity(store, environmentId, "child-desktop");
     expect(store.childIdentityCalls).toBe(2);
     expect(store.lastChildIdentity).toMatchObject({
-      expectedRevision: 2,
+      expectedRevision: 4,
       desktopId: "child-desktop",
     });
+    expect(store.current?.childIdentity).toEqual({ desktopId: "child-desktop" });
 
     store.conflictsRemaining = 1;
     const runtime = { hash: "b".repeat(64) };
     await setRuntime(store, environmentId, runtime);
     expect(store.setRuntimeCalls).toBe(2);
-    expect(store.lastSetRuntime).toMatchObject({ expectedRevision: 4, runtime });
+    expect(store.lastSetRuntime).toMatchObject({ expectedRevision: 8, runtime });
     expect(store.current?.runtime).toEqual(runtime);
   });
 
@@ -165,12 +175,15 @@ describe("environmentRuntimeWrites runtime-owned convergence", () => {
     const store = new FakeWriteStore();
     store.current = undefined;
     await expect(recordObservedTrust(store, environmentId, fingerprint)).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
       code: "environment/not-found",
     });
     await expect(recordChildIdentity(store, environmentId, "child")).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
       code: "environment/not-found",
     });
     await expect(setRuntime(store, environmentId, { hash: "b".repeat(64) })).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
       code: "environment/not-found",
     });
     expect(store.observedTrustCalls).toBe(0);
@@ -187,6 +200,18 @@ describe("environmentRuntimeWrites runtime-owned convergence", () => {
     });
     expect(store.observedTrustCalls).toBe(1);
   });
+
+  it("maps a contradicting pin observation to trust-mismatch without retrying", async () => {
+    const store = new FakeWriteStore();
+    store.failure = new EnvironmentTrustMismatchError(environmentId);
+    await expect(recordObservedTrust(store, environmentId, fingerprint)).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
+      code: "environment/trust-mismatch",
+      message: "The SSH host key does not match the accepted fingerprint.",
+    });
+    expect(store.observedTrustCalls).toBe(1);
+    expect(store.seenObservedTrustRevisions).toEqual([1]);
+  });
 });
 
 describe("environmentRuntimeWrites strict pin", () => {
@@ -200,6 +225,7 @@ describe("environmentRuntimeWrites strict pin", () => {
       hostKeyFingerprint: fingerprint,
       observedFingerprint: fingerprint,
     });
+    expect(store.getRecordCalls).toBe(0);
     expect(updated.trust).toEqual({ state: "pinned", hostKeyFingerprint: fingerprint });
   });
 
@@ -207,7 +233,9 @@ describe("environmentRuntimeWrites strict pin", () => {
     const store = new FakeWriteStore();
     store.conflictsRemaining = 1;
     await expect(pinTrust(store, environmentId, 1, fingerprint)).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
       code: "environment/revision-conflict",
+      message: "The environment changed; reload it and retry.",
     });
     expect(store.pinTrustCalls).toBe(1);
   });
@@ -216,7 +244,20 @@ describe("environmentRuntimeWrites strict pin", () => {
     const store = new FakeWriteStore();
     store.failure = new EnvironmentNotFoundError(environmentId);
     await expect(pinTrust(store, environmentId, 1, fingerprint)).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
       code: "environment/not-found",
+      message: "The environment does not exist on this host.",
+    });
+    expect(store.pinTrustCalls).toBe(1);
+  });
+
+  it("maps a locked store into the unavailable vocabulary", async () => {
+    const store = new FakeWriteStore();
+    store.failure = new EnvironmentStoreLockedError();
+    await expect(pinTrust(store, environmentId, 1, fingerprint)).rejects.toMatchObject({
+      name: "EnvironmentRuntimeError",
+      code: "environment/store-unavailable",
+      message: "The host environment registry is unavailable.",
     });
     expect(store.pinTrustCalls).toBe(1);
   });

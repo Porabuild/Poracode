@@ -36,21 +36,71 @@ describe("agent instance settings removal", () => {
     const before = structuredClone(current);
     const removed = removeAgentInstanceSettings(current, instance);
     expect(Object.keys(removed).sort()).toEqual([...AGENT_INSTANCE_REMOVAL_FIELDS].sort());
-    expect(removed.agentInstances).toEqual({ workshop: current.agentInstances.workshop });
-    for (const field of [
-      "providerConfigs",
-      "providerModelPreferences",
-      "hiddenModels",
-      "agentSettings",
-      "lastPresentationModeByAgent",
-    ] as const) {
-      expect(removed[field]).not.toHaveProperty("claude:work");
-      expect(removed[field]["claude:workshop"]).toEqual(current[field]["claude:workshop"]);
-    }
-    expect(removed.disabledAgents).toEqual(["claude:workshop"]);
-    expect(removed.favoriteModels).toEqual([current.favoriteModels[1]]);
-    expect(removed.recentModels).toEqual([current.recentModels[1]]);
-    expect(removed.providerOrder).toEqual(["claude", "claude:workshop"]);
+    expect(removed).toEqual({
+      agentInstances: { workshop: { id: "workshop", driver: "claude", displayName: "Work" } },
+      providerConfigs: { "claude:workshop": { model: "large" } },
+      providerModelPreferences: { "claude:workshop": { large: { effort: "high" } } },
+      hiddenModels: { "claude:workshop": ["large"] },
+      machineSettings: {},
+      agentSettings: { "claude:workshop": { structuredRuntime: "sdk" } },
+      lastPresentationModeByAgent: { "claude:workshop": "terminal" },
+      disabledAgents: ["claude:workshop"],
+      favoriteModels: [{ agentKind: "claude:workshop", modelId: "large", presentationMode: "gui" }],
+      recentModels: [{ agentKind: "claude:workshop", modelId: "large", presentationMode: "gui" }],
+      providerOrder: ["claude", "claude:workshop"],
+    });
+    expect(current).toEqual(before);
+  });
+
+  it("default settings with no saved instances", () => {
+    const instance = { id: "work", driver: "claude", displayName: "Work" };
+    const current: SharedSettings = structuredClone(defaultSharedSettings);
+    const before = structuredClone(current);
+    expect(removeAgentInstanceSettings(current, instance)).toEqual({
+      agentInstances: {},
+      providerConfigs: {},
+      providerModelPreferences: {},
+      hiddenModels: {},
+      machineSettings: {},
+      agentSettings: {},
+      lastPresentationModeByAgent: {},
+      disabledAgents: [],
+      favoriteModels: [],
+      recentModels: [],
+      providerOrder: [],
+    });
+    expect(current).toEqual(before);
+  });
+
+  it("an absent instance id preserves similarly prefixed keys", () => {
+    const instance = { id: "work", driver: "claude", displayName: "Work" };
+    const current: SharedSettings = {
+      ...structuredClone(defaultSharedSettings),
+      agentInstances: { workshop: { id: "workshop", driver: "claude", displayName: "Work" } },
+      providerConfigs: { "claude:workshop": { model: "large" } },
+      providerModelPreferences: { "claude:workshop": { large: { effort: "high" } } },
+      hiddenModels: { "claude:workshop": ["large"] },
+      agentSettings: { "claude:workshop": { structuredRuntime: "sdk" } },
+      lastPresentationModeByAgent: { "claude:workshop": "terminal" },
+      disabledAgents: ["claude:workshop"],
+      favoriteModels: [{ agentKind: "claude:workshop", modelId: "large", presentationMode: "gui" }],
+      recentModels: [{ agentKind: "claude:workshop", modelId: "large", presentationMode: "gui" }],
+      providerOrder: ["claude", "claude:workshop"],
+    };
+    const before = structuredClone(current);
+    expect(removeAgentInstanceSettings(current, instance)).toEqual({
+      agentInstances: { workshop: { id: "workshop", driver: "claude", displayName: "Work" } },
+      providerConfigs: { "claude:workshop": { model: "large" } },
+      providerModelPreferences: { "claude:workshop": { large: { effort: "high" } } },
+      hiddenModels: { "claude:workshop": ["large"] },
+      machineSettings: {},
+      agentSettings: { "claude:workshop": { structuredRuntime: "sdk" } },
+      lastPresentationModeByAgent: { "claude:workshop": "terminal" },
+      disabledAgents: ["claude:workshop"],
+      favoriteModels: [{ agentKind: "claude:workshop", modelId: "large", presentationMode: "gui" }],
+      recentModels: [{ agentKind: "claude:workshop", modelId: "large", presentationMode: "gui" }],
+      providerOrder: ["claude", "claude:workshop"],
+    });
     expect(current).toEqual(before);
   });
 

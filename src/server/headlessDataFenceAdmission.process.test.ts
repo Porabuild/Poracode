@@ -122,9 +122,9 @@ describe.skipIf(!sqliteAvailable || process.platform === "win32")(
     it("refuses before preparation while an orphan holds the fence, then admits after its confirmed exit", async () => {
       const candidate = launch();
       const observer = launch();
+      const backend = launch("src/backend/index.ts");
       const paths = resolveHostRootPaths(baseDir);
       expect(await admission(candidate, "prepare")).toMatchObject({ ok: true });
-      const backend = launch("src/backend/index.ts");
       const request: BackendHostRequest = {
         version: BACKEND_HOST_PROTOCOL_VERSION,
         id: "headless-fence-init",

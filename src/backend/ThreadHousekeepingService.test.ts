@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project, Thread } from "@/shared/contracts";
 import { EXPERIMENT_STORE_KEY, EXPERIMENT_STORE_VERSION } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "@/host/db/connection";
@@ -13,6 +13,10 @@ import {
   dbUpsertThread,
 } from "@/host/db";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "@/host/db/migratedDatabase.testFixtures";
 import {
   ARCHIVED_THREAD_PURGE_AFTER_DAYS,
   runThreadHousekeeping,
@@ -106,11 +110,17 @@ function createDependencies(
 
 describe.skipIf(!sqliteAvailable)("host thread housekeeping service (real sqlite)", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     dir = mkdtempSync(join(tmpdir(), "poracode-thread-sweep-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(testProject("p1"), 0);
   });
 

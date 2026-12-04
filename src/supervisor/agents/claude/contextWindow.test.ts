@@ -2,19 +2,21 @@ import { describe, expect, it } from "vitest";
 import { claudeContextSizeCapabilities, resolveClaudeContextWindowTokens } from "./contextWindow";
 
 describe("Claude working-window limits", () => {
-  it.each([
-    ["200k", 200_000],
-    ["400k", 400_000],
-    ["1m", 1_000_000],
-    ["400000", 400_000],
-  ])("resolves %s to the CLI token count", (size, tokens) => {
-    expect(resolveClaudeContextWindowTokens(size)).toBe(tokens);
-  });
+  describe("resolveClaudeContextWindowTokens", () => {
+    it.each([
+      ["200k", 200_000],
+      ["400k", 400_000],
+      ["1m", 1_000_000],
+      ["400000", 400_000],
+    ])("resolves %s to the CLI token count", (size, tokens) => {
+      expect(resolveClaudeContextWindowTokens(size)).toBe(tokens);
+    });
 
-  it.each([undefined, "", "auto", "99k", "2m", "-400k"])(
-    "leaves an absent or unsupported window %s to the CLI default",
-    (size) => expect(resolveClaudeContextWindowTokens(size)).toBeUndefined(),
-  );
+    it.each([undefined, "", "auto", "99k", "2m", "-400k"])(
+      "leaves an absent or unsupported window %s to the CLI default",
+      (size) => expect(resolveClaudeContextWindowTokens(size)).toBeUndefined(),
+    );
+  });
 });
 
 describe("Claude custom context-window catalog", () => {

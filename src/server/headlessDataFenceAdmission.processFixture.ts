@@ -1,8 +1,7 @@
 import { HostOwnerController } from "@/backend/ownership/HostOwnerController";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import { getSqlite } from "@/host/db/connection";
-import { createHeadlessRemoteHost, type HeadlessRemoteHost } from "./createHeadlessRemoteHost";
+import type { HeadlessRemoteHost } from "./createHeadlessRemoteHost";
 
 export type AdmissionOperation = "prepare" | "headless" | "cancel" | "lease" | "fence" | "dispose";
 export interface AdmissionRequest {
@@ -42,6 +41,7 @@ async function run({ operation, baseDir }: AdmissionRequest): Promise<AdmissionR
       host = undefined;
     } else {
       const cancellation = new AbortController();
+      const { createHeadlessRemoteHost } = await import("./createHeadlessRemoteHost");
       const creation = createHeadlessRemoteHost({
         appVersion: "9.9.9-test",
         baseDir,
@@ -55,6 +55,7 @@ async function run({ operation, baseDir }: AdmissionRequest): Promise<AdmissionR
       // across its await, before release and the initialization boundary.
       if (operation === "cancel") cancellation.abort(new Error("fixture-startup-canceled"));
       host = await creation;
+      const { getSqlite } = await import("@/host/db/connection");
       const row = getSqlite()
         .prepare("SELECT value FROM app_state WHERE key = 'schema_version'")
         .get() as { value: string };

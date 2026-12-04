@@ -6,9 +6,12 @@ describe("resolveLocalImageDisplayUrl", () => {
     setRemoteLocalImageResolver(null);
   });
 
-  it("returns URLs unchanged when no resolver is installed (desktop behavior)", () => {
+  it("local", () => {
     const local = "poracode-local://local/tmp/a.png";
     expect(resolveLocalImageDisplayUrl(local)).toBe(local);
+  });
+
+  it("https://example.com/a.png", () => {
     expect(resolveLocalImageDisplayUrl("https://example.com/a.png")).toBe(
       "https://example.com/a.png",
     );

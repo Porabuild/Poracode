@@ -61,14 +61,51 @@ describe("offline import physical identity fence", () => {
     expect(() => assertDistinctHostImportSource(paths, source)).toThrow(/physically aliases/u);
   });
 
-  it("allows independent inodes with identical bytes and absent protected roots", () => {
+  it("will not open the permanent owner lease through a backup alias during promotion", () => {
+    const { paths, source } = fixture();
+    writeFileSync(paths.leasePath, "synthetic lease identity");
+    identities.set(join(source, "state.sqlite"), paths.leasePath);
+    expect(() =>
+      assertDistinctHostImportSource(paths, source, { promoteProfileNamespaceSource: true }),
+    ).toThrow(
+      new Error(
+        "Offline backup physically aliases protected Poracode state; copy it to an independent directory first.",
+      ),
+    );
+  });
+
+  it("still refuses an aliased owned root while promoting the profile namespace", () => {
+    const { paths, source } = fixture();
+    mkdirSync(paths.dataRoot);
+    identities.set(source, paths.dataRoot);
+    expect(() =>
+      assertDistinctHostImportSource(paths, source, { promoteProfileNamespaceSource: true }),
+    ).toThrow(/physically aliases/u);
+  });
+
+  it("allows an independent backup while protected roots are absent", () => {
     const { paths, source } = fixture();
     expect(assertDistinctHostImportSource(paths, source)).toBeUndefined();
+  });
+
+  it("allows identical database bytes under an existing protected root", () => {
+    const { paths, source } = fixture();
     mkdirSync(paths.profileNamespace);
     writeFileSync(
       join(paths.profileNamespace, "state.sqlite"),
       "synthetic database metadata target",
     );
     expect(assertDistinctHostImportSource(paths, source)).toBeUndefined();
+  });
+
+  it("allows the lease's own profile namespace as the promotion source", () => {
+    const { paths } = fixture();
+    mkdirSync(paths.profileNamespace);
+    writeFileSync(join(paths.profileNamespace, "state.sqlite"), "synthetic profile database");
+    expect(
+      assertDistinctHostImportSource(paths, paths.profileNamespace, {
+        promoteProfileNamespaceSource: true,
+      }),
+    ).toBeUndefined();
   });
 });

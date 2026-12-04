@@ -2,9 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { resetRuntimeItemsWriterCache } from "./runtimeItemsWriter";
 import { resetRuntimePersistenceForTests } from "./runtimePersistenceRuntime";
@@ -36,11 +40,16 @@ export function delta(
 
 export function installPersistentHeadWriterFixture(): { directory: () => string } {
   let directory: string;
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     resetRuntimePersistenceForTests();
     directory = mkdtempSync(join(tmpdir(), "poracode-persistent-head-"));
-    const sqlite = initDatabase(join(directory, "state.sqlite"));
+    const sqlite = initDatabase(template.copyInto(directory));
     dbUpsertProject(
       {
         id: "project-1",

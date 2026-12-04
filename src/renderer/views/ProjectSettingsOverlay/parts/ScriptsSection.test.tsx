@@ -52,14 +52,23 @@ describe("ScriptsSection copy ignored files", () => {
   });
 
   it("clears the setting when the textarea is emptied", () => {
-    seedProject({ scripts: { actions: [], worktreeCopyPatterns: [".env"] } });
+    seedProject({
+      scripts: { actions: [], setupScript: "bun install", worktreeCopyPatterns: [".env"] },
+    });
     render(<ScriptsSection projectId="project-1" />);
 
     const textarea = screen.getByLabelText("Copy ignored files");
     fireEvent.change(textarea, { target: { value: "" } });
     fireEvent.blur(textarea);
 
-    expect(useAppStore.getState().projects[0]?.scripts?.worktreeCopyPatterns).toBeUndefined();
+    const project = useAppStore.getState().projects.find(({ id }) => id === "project-1");
+    expect(project).toStrictEqual({
+      id: "project-1",
+      name: "Repo",
+      location: { kind: "posix", path: "/repo" },
+      createdAt: "2026-06-10T00:00:00.000Z",
+      scripts: { actions: [], setupScript: "bun install" },
+    });
   });
 });
 

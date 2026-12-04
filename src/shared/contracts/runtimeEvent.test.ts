@@ -19,99 +19,164 @@ function roundTrip<T>(value: T): T {
 }
 
 describe("runtimeEventSchema discriminated union", () => {
-  it("keeps previous user messages valid and round-trips self-contained form answers", () => {
-    const previous = { content: [{ kind: "text", text: "Which scope?\nA" }] };
-    expect(messageItemPayloadSchema.parse(roundTrip(previous))).toEqual(previous);
-    const current = {
-      ...previous,
-      questionAnswer: {
-        questions: [{ header: "", question: "Which scope?", selected: [{ label: "A" }] }],
-      },
-    };
-    expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+  describe("keeps previous user messages valid and round-trips self-contained form answers", () => {
+    it("keeps a message without questionAnswer valid", () => {
+      const previous = { content: [{ kind: "text", text: "Which scope?\nA" }] };
+      expect(messageItemPayloadSchema.parse(roundTrip(previous))).toEqual(previous);
+    });
+
+    it("round-trips self-contained form answers", () => {
+      const previous = { content: [{ kind: "text", text: "Which scope?\nA" }] };
+      const current = {
+        ...previous,
+        questionAnswer: {
+          questions: [{ header: "", question: "Which scope?", selected: [{ label: "A" }] }],
+        },
+      };
+      expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+    });
   });
-  it("keeps uncorrelated answers valid and round-trips their optional source item", () => {
-    const previous = {
-      content: [{ kind: "text", text: "Which scope?\nA" }],
-      questionAnswer: {
-        questions: [{ header: "", question: "Which scope?", selected: [{ label: "A" }] }],
-      },
-    };
-    expect(messageItemPayloadSchema.parse(roundTrip(previous))).toEqual(previous);
-    const current = {
-      ...previous,
-      questionAnswer: { ...previous.questionAnswer, sourceItemId: "question-1" },
-    };
-    expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+
+  describe("keeps uncorrelated answers valid and round-trips their optional source item", () => {
+    it("keeps an answer without a source item valid", () => {
+      const previous = {
+        content: [{ kind: "text", text: "Which scope?\nA" }],
+        questionAnswer: {
+          questions: [{ header: "", question: "Which scope?", selected: [{ label: "A" }] }],
+        },
+      };
+      expect(messageItemPayloadSchema.parse(roundTrip(previous))).toEqual(previous);
+    });
+
+    it("round-trips an answer with its source item", () => {
+      const previous = {
+        content: [{ kind: "text", text: "Which scope?\nA" }],
+        questionAnswer: {
+          questions: [{ header: "", question: "Which scope?", selected: [{ label: "A" }] }],
+        },
+      };
+      const current = {
+        ...previous,
+        questionAnswer: { ...previous.questionAnswer, sourceItemId: "question-1" },
+      };
+      expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+    });
   });
-  it("preserves pre-reply-form messages and round-trips optional non-blocking questions", () => {
-    const previous = { content: [{ kind: "text", text: "Which scope?\n- A\n- B" }] };
-    expect(messageItemPayloadSchema.parse(roundTrip(previous))).toEqual(previous);
-    const current = {
-      ...previous,
-      replyForm: {
-        questions: [
-          { id: "q0", question: "Which scope?", options: [{ optionId: "A", label: "A" }] },
-        ],
-      },
-    };
-    expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+
+  describe("preserves pre-reply-form messages and round-trips optional non-blocking questions", () => {
+    it("keeps a pre-reply-form message valid", () => {
+      const previous = { content: [{ kind: "text", text: "Which scope?\n- A\n- B" }] };
+      expect(messageItemPayloadSchema.parse(roundTrip(previous))).toEqual(previous);
+    });
+
+    it("round-trips optional non-blocking questions", () => {
+      const previous = { content: [{ kind: "text", text: "Which scope?\n- A\n- B" }] };
+      const current = {
+        ...previous,
+        replyForm: {
+          questions: [
+            { id: "q0", question: "Which scope?", options: [{ optionId: "A", label: "A" }] },
+          ],
+        },
+      };
+      expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+    });
   });
-  it("keeps pre-thread message blocks valid and accepts thread blocks", () => {
-    const oldShape = { content: [{ kind: "mcp", name: "Browser" }] };
-    expect(messageItemPayloadSchema.parse(roundTrip(oldShape))).toEqual(oldShape);
+
+  describe("keeps pre-thread message blocks valid and accepts thread blocks", () => {
     // Pre-flag payloads (no `displayAuthoritative`) and flagged ones both
     // round-trip; readers treat a missing flag as stream-first.
-    const flagged = { content: [{ kind: "text", text: "" }], displayAuthoritative: true };
-    expect(messageItemPayloadSchema.parse(roundTrip(flagged))).toEqual(flagged);
-    expect(promptSegmentSchema.parse({ kind: "mcp", id: "browser", name: "Browser" })).toEqual({
-      kind: "mcp",
-      id: "browser",
-      name: "Browser",
+    it("keeps a pre-thread mcp block valid", () => {
+      const oldShape = { content: [{ kind: "mcp", name: "Browser" }] };
+      expect(messageItemPayloadSchema.parse(roundTrip(oldShape))).toEqual(oldShape);
     });
-    expect(
-      messageItemPayloadSchema.parse({
+
+    it("round-trips the displayAuthoritative flag", () => {
+      const flagged = { content: [{ kind: "text", text: "" }], displayAuthoritative: true };
+      expect(messageItemPayloadSchema.parse(roundTrip(flagged))).toEqual(flagged);
+    });
+
+    it("parses an mcp prompt segment", () => {
+      expect(promptSegmentSchema.parse({ kind: "mcp", id: "browser", name: "Browser" })).toEqual({
+        kind: "mcp",
+        id: "browser",
+        name: "Browser",
+      });
+    });
+
+    it("accepts a thread content block", () => {
+      expect(
+        messageItemPayloadSchema.parse({
+          content: [{ kind: "thread", threadId: "thread-1", title: "Source thread" }],
+        }),
+      ).toEqual({
         content: [{ kind: "thread", threadId: "thread-1", title: "Source thread" }],
-      }),
-    ).toEqual({
-      content: [{ kind: "thread", threadId: "thread-1", title: "Source thread" }],
+      });
     });
   });
 
-  it("accepts session.started with and without turnId", () => {
-    expect(runtimeEventSchema.parse(roundTrip({ type: "session.started", threadId: "t" }))).toEqual(
-      { type: "session.started", threadId: "t" },
-    );
-    const withTurn = { type: "session.started", threadId: "t", turnId: "turn-1" };
-    expect(runtimeEventSchema.parse(roundTrip(withTurn))).toEqual(withTurn);
-  });
+  describe("accepts session.started with and without turnId", () => {
+    it("accepts session.started without turnId", () => {
+      expect(
+        runtimeEventSchema.parse(roundTrip({ type: "session.started", threadId: "t" })),
+      ).toEqual({ type: "session.started", threadId: "t" });
+    });
 
-  it("accepts session.exited with optional reason", () => {
-    const withReason = { type: "session.exited", threadId: "t", reason: "ctrl-c" };
-    expect(runtimeEventSchema.parse(roundTrip(withReason))).toEqual(withReason);
-    expect(runtimeEventSchema.parse(roundTrip({ type: "session.exited", threadId: "t" }))).toEqual({
-      type: "session.exited",
-      threadId: "t",
+    it("accepts session.started with turnId", () => {
+      const withTurn = { type: "session.started", threadId: "t", turnId: "turn-1" };
+      expect(runtimeEventSchema.parse(roundTrip(withTurn))).toEqual(withTurn);
     });
   });
 
-  it("requires turnId on turn.started and turn.completed", () => {
-    expect(runtimeEventSchema.safeParse({ type: "turn.started", threadId: "t" }).success).toBe(
-      false,
-    );
-    expect(
-      runtimeEventSchema.safeParse({
-        type: "turn.completed",
+  describe("accepts session.exited with optional reason", () => {
+    it("accepts session.exited with reason", () => {
+      const withReason = { type: "session.exited", threadId: "t", reason: "ctrl-c" };
+      expect(runtimeEventSchema.parse(roundTrip(withReason))).toEqual(withReason);
+    });
+
+    it("accepts session.exited without reason", () => {
+      expect(
+        runtimeEventSchema.parse(roundTrip({ type: "session.exited", threadId: "t" })),
+      ).toEqual({
+        type: "session.exited",
         threadId: "t",
-        turnId: "x",
-        state: "not-a-real-state",
-      }).success,
-    ).toBe(false);
-    expect(
-      runtimeEventSchema.parse(
-        roundTrip({ type: "turn.completed", threadId: "t", turnId: "x", state: "completed" }),
-      ),
-    ).toEqual({ type: "turn.completed", threadId: "t", turnId: "x", state: "completed" });
+      });
+    });
+  });
+
+  describe("requires turnId on turn.started and turn.completed", () => {
+    it("rejects turn.started without turnId", () => {
+      expect(runtimeEventSchema.safeParse({ type: "turn.started", threadId: "t" })).toEqual({
+        success: false,
+        error: expect.objectContaining({
+          issues: [expect.objectContaining({ code: "invalid_type", path: ["turnId"] })],
+        }),
+      });
+    });
+
+    it("rejects turn.completed with an unknown state", () => {
+      expect(
+        runtimeEventSchema.safeParse({
+          type: "turn.completed",
+          threadId: "t",
+          turnId: "x",
+          state: "not-a-real-state",
+        }),
+      ).toEqual({
+        success: false,
+        error: expect.objectContaining({
+          issues: [expect.objectContaining({ code: "invalid_value", path: ["state"] })],
+        }),
+      });
+    });
+
+    it("round-trips turn.completed", () => {
+      expect(
+        runtimeEventSchema.parse(
+          roundTrip({ type: "turn.completed", threadId: "t", turnId: "x", state: "completed" }),
+        ),
+      ).toEqual({ type: "turn.completed", threadId: "t", turnId: "x", state: "completed" });
+    });
   });
 
   it("round-trips every item.* event with a representative payload", () => {
@@ -498,11 +563,22 @@ describe("asPermissionRequestDetails", () => {
     });
   });
 
-  it("returns undefined for non-object input", () => {
-    expect(asPermissionRequestDetails(null)).toBeUndefined();
-    expect(asPermissionRequestDetails(undefined)).toBeUndefined();
-    expect(asPermissionRequestDetails("string")).toBeUndefined();
-    expect(asPermissionRequestDetails(42)).toBeUndefined();
+  describe("returns undefined for non-object input", () => {
+    it("null", () => {
+      expect(asPermissionRequestDetails(null)).toBeUndefined();
+    });
+
+    it("undefined", () => {
+      expect(asPermissionRequestDetails(undefined)).toBeUndefined();
+    });
+
+    it("lowercase token (6 chars)", () => {
+      expect(asPermissionRequestDetails("string")).toBeUndefined();
+    });
+
+    it("42", () => {
+      expect(asPermissionRequestDetails(42)).toBeUndefined();
+    });
   });
 
   it("returns undefined when toolName is missing (does not throw)", () => {

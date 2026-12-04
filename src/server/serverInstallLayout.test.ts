@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, toNamespacedPath } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   AGENT_PLUGINS_DIR_ENV,
   BUNDLED_PLUGINS_DIR_ENV,
@@ -14,12 +14,24 @@ import {
   resolveServerResourceDirs,
 } from "./serverInstallLayout";
 
+const fixtureRoots: string[] = [];
+
+function makeTempRoot(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  fixtureRoots.push(root);
+  return root;
+}
+
+afterEach(() => {
+  for (const root of fixtureRoots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
 function makePrefixShape(options: {
   withSkills?: boolean;
   withPlugins?: boolean;
   withWslHelpers?: boolean;
 }): { root: string; libDir: string } {
-  const root = mkdtempSync(join(tmpdir(), "poracode-prefix-"));
+  const root = makeTempRoot("poracode-prefix-");
   const libDir = join(root, "lib");
   mkdirSync(libDir, { recursive: true });
   mkdirSync(join(root, "resources"), { recursive: true });
@@ -31,7 +43,7 @@ function makePrefixShape(options: {
 }
 
 function makeCheckoutShape(): { root: string; libDir: string } {
-  const root = mkdtempSync(join(tmpdir(), "poracode-checkout-"));
+  const root = makeTempRoot("poracode-checkout-");
   const libDir = join(root, "dist", "main");
   mkdirSync(libDir, { recursive: true });
   mkdirSync(join(root, "resources"), { recursive: true });
@@ -71,21 +83,35 @@ describe("resolveServerInstallLayout", () => {
   });
 
   it("refuses a bundle relocated outside any supported shape", () => {
-    const stray = mkdtempSync(join(tmpdir(), "poracode-stray-"));
+    const stray = makeTempRoot("poracode-stray-");
     expect(() => resolveServerInstallLayout({ libDir: stray })).toThrow(ServerLayoutError);
     expect(() => resolveServerInstallLayout({ libDir: stray })).toThrow(/Supported layouts/u);
   });
 
   it("refuses a prefix without its resources directory", () => {
-    const root = mkdtempSync(join(tmpdir(), "poracode-prefix-"));
+    const root = makeTempRoot("poracode-prefix-");
     const libDir = join(root, "lib");
     mkdirSync(libDir, { recursive: true });
     writeFileSync(join(root, "package.json"), "{}\n", "utf8");
     expect(() => resolveServerInstallLayout({ libDir })).toThrow(ServerLayoutError);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "refuses a resources directory reached through a symlink",
+    () => {
+      const root = makeTempRoot("poracode-prefix-");
+      const libDir = join(root, "lib");
+      mkdirSync(libDir, { recursive: true });
+      mkdirSync(join(root, "actual-resources", "wsl-helpers"), { recursive: true });
+      symlinkSync(join(root, "actual-resources"), join(root, "resources"));
+      writeFileSync(join(root, "package.json"), "{}\n", "utf8");
+      expect(() => resolveServerInstallLayout({ libDir })).toThrow(ServerLayoutError);
+      expect(() => resolveServerInstallLayout({ libDir })).toThrow(/Supported layouts/u);
+    },
+  );
+
   it("offers a non-throwing variant for informational callers", () => {
-    const stray = mkdtempSync(join(tmpdir(), "poracode-stray-"));
+    const stray = makeTempRoot("poracode-stray-");
     expect(resolveOptionalServerInstallLayout({ libDir: stray })).toBeUndefined();
     const { libDir } = makePrefixShape({});
     expect(resolveOptionalServerInstallLayout({ libDir })?.kind).toBe("prefix");
@@ -115,13 +141,13 @@ describe("resolveServerResourceDirs", () => {
   it("reports optional assets as absent when the layout omits them", () => {
     const { libDir } = makePrefixShape({});
     const dirs = resolveServerResourceDirs({ layout: resolveServerInstallLayout({ libDir }) });
-    expect(dirs.wslHelpersDir).toContain("wsl-helpers");
+    expect(dirs.wslHelpersDir).toBe(join(libDir, "..", "resources", "wsl-helpers"));
     expect(dirs.bundledSkillsDir).toBeUndefined();
     expect(dirs.bundledPluginsDir).toBeUndefined();
   });
 
   it("fails loudly when the required asset is missing from a resolved layout", () => {
-    const root = mkdtempSync(join(tmpdir(), "poracode-prefix-"));
+    const root = makeTempRoot("poracode-prefix-");
     const libDir = join(root, "lib");
     mkdirSync(libDir, { recursive: true });
     mkdirSync(join(root, "resources"), { recursive: true });
@@ -131,9 +157,9 @@ describe("resolveServerResourceDirs", () => {
     ).toThrow(/wsl-helpers/u);
   });
 
-  it("honors explicit declarations over the layout and validates them", () => {
+  it("honors explicit declarations over the layout", () => {
     const { libDir } = makePrefixShape({});
-    const declared = mkdtempSync(join(tmpdir(), "poracode-declared-"));
+    const declared = makeTempRoot("poracode-declared-");
     const dirs = resolveServerResourceDirs({
       env: {
         [WSL_HELPERS_DIR_ENV]: declared,
@@ -151,6 +177,32 @@ describe("resolveServerResourceDirs", () => {
       agentPluginsDir: declared,
       computerUseHelperRoot: declared,
     });
+  });
+
+  it("falls back to the layout for assets without a declaration", () => {
+    const { libDir } = makePrefixShape({ withSkills: true, withPlugins: true });
+    mkdirSync(join(libDir, "..", "resources", "agent-plugins"));
+    mkdirSync(join(libDir, "..", "resources", "computer-use-helper"));
+    const wslDeclared = makeTempRoot("poracode-declared-");
+    const pluginsDeclared = makeTempRoot("poracode-declared-");
+    const dirs = resolveServerResourceDirs({
+      env: {
+        [WSL_HELPERS_DIR_ENV]: wslDeclared,
+        [BUNDLED_PLUGINS_DIR_ENV]: pluginsDeclared,
+      },
+      layout: resolveServerInstallLayout({ libDir }),
+    });
+    expect(dirs).toEqual({
+      wslHelpersDir: wslDeclared,
+      bundledSkillsDir: join(libDir, "..", "resources", "skills"),
+      bundledPluginsDir: pluginsDeclared,
+      agentPluginsDir: join(libDir, "..", "resources", "agent-plugins"),
+      computerUseHelperRoot: join(libDir, "..", "resources", "computer-use-helper"),
+    });
+  });
+
+  it("rejects a declared directory that does not exist", () => {
+    const declared = makeTempRoot("poracode-declared-");
     expect(() =>
       resolveServerResourceDirs({
         env: { [WSL_HELPERS_DIR_ENV]: join(declared, "missing") },

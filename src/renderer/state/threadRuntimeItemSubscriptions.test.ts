@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { createRuntimeEventSlice, type RuntimeEventSlice } from "./slices/runtimeEventSlice";

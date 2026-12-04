@@ -343,14 +343,35 @@ describe("parseQoderUsage", () => {
 });
 
 describe("formatQoderPlan", () => {
-  it("formats known Qoder plan tiers", () => {
+  it("the Pro+ tier token", () => {
     expect(formatQoderPlan("PLAN_TIER_PRO_PLUS")).toBe("Pro+");
+  });
+
+  it("the Pro tier token", () => {
     expect(formatQoderPlan("PLAN_TIER_PRO")).toBe("Pro");
+  });
+
+  it("the Free tier token", () => {
     expect(formatQoderPlan("PLAN_TIER_FREE")).toBe("Free");
+  });
+
+  it("the Enterprise tier token", () => {
     expect(formatQoderPlan("PLAN_TIER_ENTERPRISE")).toBe("Enterprise");
+  });
+
+  it("the Team tier token", () => {
     expect(formatQoderPlan("PLAN_TIER_TEAM")).toBe("Team");
+  });
+
+  it("an already formatted plan name", () => {
     expect(formatQoderPlan("Qoder Pro")).toBe("Qoder Pro");
+  });
+
+  it("an undefined plan tier", () => {
     expect(formatQoderPlan(undefined)).toBeUndefined();
+  });
+
+  it("an empty plan tier string", () => {
     expect(formatQoderPlan("")).toBeUndefined();
   });
 });
@@ -360,29 +381,37 @@ describe("resolveQoderUsagesUrl", () => {
     expect(resolveQoderUsagesUrl()).toBe(QODER_USAGES_ENDPOINT);
   });
 
-  it("normalizes endpoint and baseUrl overrides", () => {
+  it("a full endpoint override", () => {
     expect(
       resolveQoderUsagesUrl({
         accessToken: "pat",
         raw: { endpoint: "https://qoder.com.cn/api/v2/me/usages/big_model_credits" },
       }),
     ).toBe("https://qoder.com.cn/api/v2/me/usages/big_model_credits");
+  });
 
+  it("an https origin baseUrl", () => {
     expect(
       resolveQoderUsagesUrl({ accessToken: "pat", raw: { baseUrl: "https://qoder.com.cn" } }),
     ).toBe("https://qoder.com.cn/api/v2/me/usages/big_model_credits");
+  });
 
+  it("a bare hostname baseUrl", () => {
     expect(resolveQoderUsagesUrl({ accessToken: "pat", raw: { baseUrl: "qoder.com.cn" } })).toBe(
       "https://qoder.com.cn/api/v2/me/usages/big_model_credits",
     );
+  });
 
+  it("a baseUrl ending at the me segment", () => {
     expect(
       resolveQoderUsagesUrl({
         accessToken: "pat",
         raw: { baseUrl: "https://qoder.com.cn/api/v2/me" },
       }),
     ).toBe("https://qoder.com.cn/api/v2/me/usages/big_model_credits");
+  });
 
+  it("a baseUrl ending at the v2 segment", () => {
     expect(
       resolveQoderUsagesUrl({
         accessToken: "pat",

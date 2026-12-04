@@ -97,6 +97,7 @@ describe("workflowRunStore retention", () => {
 
     dispose();
     const cached = store.getState().byItemId.item?.run;
+    expect(cached?.phases[0]?.agents[0]).toMatchObject({ agentId: "phased", label: "Phased" });
     expect(cached?.phases[0]?.agents[0]?.chat).toBeUndefined();
     expect(cached?.unphasedAgents[0]?.chat).toBeUndefined();
     expect(cached?.totalTokens).toBe(42);
@@ -116,6 +117,10 @@ describe("workflowRunStore retention", () => {
     const entries = store.getState().byItemId;
     expect(Object.keys(entries)).toHaveLength(32);
     expect(entries["item-0"]).toBeUndefined();
+    expect(entries["item-999"]?.run?.phases[0]?.agents[0]).toMatchObject({
+      agentId: "phased",
+      label: "Phased",
+    });
     expect(entries["item-999"]?.run?.phases[0]?.agents[0]?.chat).toBeUndefined();
     expect(vi.getTimerCount()).toBe(0);
   });
@@ -233,10 +238,18 @@ describe("workflowRunStore subscriptions", () => {
     first();
     expect(store.getState().byItemId.item?.run).toBe(complete);
     second();
+    expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]).toMatchObject({
+      agentId: "phased",
+      label: "Phased",
+    });
     expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]?.chat).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1500);
     expect(workflowGetRun).toHaveBeenCalledTimes(2);
     expect(workflowGetRun.mock.lastCall?.[0]).not.toHaveProperty("includeAgentChats");
+    expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]).toMatchObject({
+      agentId: "phased",
+      label: "Phased",
+    });
     expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]?.chat).toBeUndefined();
   });
 
@@ -277,7 +290,15 @@ describe("workflowRunStore subscriptions", () => {
     disposeDetails();
     pending.resolve({ run: run() });
     await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]).toMatchObject({
+      agentId: "phased",
+      label: "Phased",
+    });
     expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]?.chat).toBeUndefined();
+    expect(store.getState().byItemId.item?.run?.unphasedAgents[0]).toMatchObject({
+      agentId: "unphased",
+      label: "Unphased",
+    });
     expect(store.getState().byItemId.item?.run?.unphasedAgents[0]?.chat).toBeUndefined();
     expect(workflowGetRun).toHaveBeenCalledTimes(1);
   });
@@ -287,6 +308,10 @@ describe("workflowRunStore subscriptions", () => {
     const details = subscribe("item", true);
     await vi.advanceTimersByTimeAsync(0);
     details();
+    expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]).toMatchObject({
+      agentId: "phased",
+      label: "Phased",
+    });
     expect(store.getState().byItemId.item?.run?.phases[0]?.agents[0]?.chat).toBeUndefined();
     subscribe("item", true);
     await vi.advanceTimersByTimeAsync(0);

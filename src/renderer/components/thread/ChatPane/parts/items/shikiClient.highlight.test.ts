@@ -38,12 +38,14 @@ function styledLines(html: string) {
 
 describe("highlighting fidelity", () => {
   it("loads JSON without unrelated grammars", async () => {
-    expect(getLoadedShikiHighlighter("json")).toBeNull();
-    await ensureLanguage("json");
-    const highlighter = await getShikiHighlighter();
+    vi.resetModules();
+    const coldClient = await import("./shikiClient");
+    expect(coldClient.getLoadedShikiHighlighter("json")).toBeNull();
+    await coldClient.ensureLanguage("json");
+    const highlighter = await coldClient.getShikiHighlighter();
     expect(highlighter.getLoadedLanguages()).toEqual(["json"]);
-    expect(getLoadedShikiHighlighter("json")).toBe(highlighter);
-    expect(getLoadedShikiHighlighter("markdown")).toBeNull();
+    expect(coldClient.getLoadedShikiHighlighter("json")).toBe(highlighter);
+    expect(coldClient.getLoadedShikiHighlighter("markdown")).toBeNull();
   });
 
   it("preserves existing grammar colors, embedded code and text while merging equal-style spans", async () => {

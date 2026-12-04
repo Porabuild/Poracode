@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { threadSchema } from "@/shared/contracts";
 import { sidebarThreadChoices } from "./sidebarChoices";

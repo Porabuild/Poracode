@@ -3,7 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use poracode_git_helper::protocol::HelperResponse;
+use poracode_git_helper::protocol::{GIT_HELPER_PROTOCOL_VERSION, HelperResponse};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -570,7 +570,7 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
         .collect();
     assert_eq!(tree_names, vec!["cmdplt.ts", "CommandPalette.tsx"]);
 
-    // 4. searchFiles + invalidateSearch
+    // 4. searchFiles
     let search_files_req = serde_json::json!({
         "protocolVersion": 4,
         "id": 4,
@@ -593,22 +593,6 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
         files_resp.file_entries.expect("file entries")[0].name,
         "tracked.txt"
     );
-
-    let inv_req = serde_json::json!({
-        "protocolVersion": 4,
-        "id": 5,
-        "kind": "invalidateSearch",
-        "rootPath": paths[0]
-    });
-    writeln!(stdin, "{inv_req}").expect("write invalidateSearch req");
-    stdin.flush().expect("flush");
-
-    line.clear();
-    stdout
-        .read_line(&mut line)
-        .expect("read invalidateSearch line");
-    let inv_resp: HelperResponse = serde_json::from_str(&line).expect("parse invalidateSearch");
-    assert!(inv_resp.ok);
 
     // 5. Corrupt index inside a real git repo omits the entry on full status
     // rather than falsely reporting `isRepo: false`!
@@ -639,4 +623,91 @@ fn serves_parallel_worktree_batches_and_search_indexes() {
     drop(stdin);
     let exit = child.wait().expect("wait clean exit");
     assert!(exit.success());
+}
+
+#[test]
+fn invalidates_both_search_caches_by_root_and_globally() {
+    fn assert_searches(
+        request: &mut impl FnMut(serde_json::Value) -> HelperResponse,
+        root: &Path,
+        expected: &str,
+    ) {
+        for kind in ["searchTree", "searchFiles"] {
+            let response = request(serde_json::json!({
+                "kind": kind, "rootPath": root, "query": "marker", "limit": 10,
+                "useIgnoreFiles": false, "excludePatterns": [],
+            }));
+            let paths: Vec<String> = match kind {
+                "searchTree" => response
+                    .tree_entries
+                    .expect("tree entries")
+                    .into_iter()
+                    .map(|e| e.path)
+                    .collect(),
+                "searchFiles" => response
+                    .file_entries
+                    .expect("file entries")
+                    .into_iter()
+                    .map(|e| e.path)
+                    .collect(),
+                _ => panic!("unexpected search kind: {kind}"),
+            };
+            assert_eq!(paths, [expected], "{kind} on {}", root.display());
+        }
+    }
+
+    let temp = TempDir::new("search-invalidation");
+    let a = temp.path.join("a");
+    let b = temp.path.join("b");
+    for root in [&a, &b] {
+        fs::create_dir(root).expect("create root");
+        git(root, &["init", "-b", "main"]);
+        fs::write(root.join("marker-old.txt"), "").expect("old file");
+    }
+    let mut child = Command::new(bin_path())
+        .arg("--serve-v3")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn daemon");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+    let mut id = 0;
+    let mut request = |mut request: serde_json::Value| -> HelperResponse {
+        id += 1;
+        request["protocolVersion"] = GIT_HELPER_PROTOCOL_VERSION.into();
+        request["id"] = id.into();
+        writeln!(stdin, "{request}").expect("write request");
+        stdin.flush().expect("flush request");
+        let mut line = String::new();
+        stdout.read_line(&mut line).expect("read response");
+        let response: HelperResponse = serde_json::from_str(&line).expect("parse response");
+        assert_eq!(response.id, id, "response correlation");
+        assert_eq!(response.protocol_version, GIT_HELPER_PROTOCOL_VERSION);
+        assert!(response.ok, "{response:?}");
+        response
+    };
+    for root in [&a, &b] {
+        assert_searches(&mut request, root, "marker-old.txt");
+    }
+    for root in [&a, &b] {
+        fs::remove_file(root.join("marker-old.txt")).expect("remove old file");
+        fs::write(root.join("marker-new.txt"), "").expect("new file");
+    }
+    for root in [&a, &b] {
+        assert_searches(&mut request, root, "marker-old.txt");
+    }
+
+    request(serde_json::json!({"kind": "invalidateSearch", "rootPath": a}));
+    assert_searches(&mut request, &a, "marker-new.txt");
+    assert_searches(&mut request, &b, "marker-old.txt");
+    fs::remove_file(a.join("marker-new.txt")).expect("remove new file");
+    fs::write(a.join("marker-latest.txt"), "").expect("latest file");
+    assert_searches(&mut request, &a, "marker-new.txt");
+    assert_searches(&mut request, &b, "marker-old.txt");
+    request(serde_json::json!({"kind": "invalidateSearch"}));
+    assert_searches(&mut request, &a, "marker-latest.txt");
+    assert_searches(&mut request, &b, "marker-new.txt");
+    drop(stdin);
+    assert!(child.wait().expect("exit").success());
 }

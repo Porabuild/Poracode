@@ -27,9 +27,14 @@ describe("classifyModelTier", () => {
     expect(classifyModelTier(id, label)).toBe(expected);
   });
 
-  it("matches keywords case-insensitively", () => {
-    expect(classifyModelTier("HAIKU-4", "MODEL")).toBe("fast-cheap");
-    expect(classifyModelTier("model", "OPUS 4.8")).toBe("max-capability");
+  describe("matches keywords case-insensitively", () => {
+    it("string (7 chars), uppercase token (5 chars)", () => {
+      expect(classifyModelTier("HAIKU-4", "MODEL")).toBe("fast-cheap");
+    });
+
+    it("lowercase token (5 chars), string (8 chars)", () => {
+      expect(classifyModelTier("model", "OPUS 4.8")).toBe("max-capability");
+    });
   });
 });
 
@@ -82,27 +87,33 @@ describe("pickCheaperHelperModel", () => {
     ).toEqual({ agentKind: "beta", model: "beta-haiku" });
   });
 
-  it("never picks the lead's exact model while another candidate exists", () => {
-    const fastLead = { agentKind: "alpha", model: "alpha-haiku" };
-    expect(
-      pickCheaperHelperModel(
-        [
-          { agentKind: "alpha", model: "alpha-haiku" },
-          { agentKind: "alpha", model: "alpha-opus" },
-        ],
-        fastLead,
-      ),
-    ).toEqual({ agentKind: "alpha", model: "alpha-opus" });
-    // The same model id under another provider is a different model.
-    expect(
-      pickCheaperHelperModel(
-        [
-          { agentKind: "alpha", model: "alpha-haiku" },
-          { agentKind: "beta", model: "alpha-haiku" },
-        ],
-        fastLead,
-      ),
-    ).toEqual({ agentKind: "beta", model: "alpha-haiku" });
+  describe("never picks the lead's exact model while another candidate exists", () => {
+    it("different model from same provider", () => {
+      const fastLead = { agentKind: "alpha", model: "alpha-haiku" };
+      expect(
+        pickCheaperHelperModel(
+          [
+            { agentKind: "alpha", model: "alpha-haiku" },
+            { agentKind: "alpha", model: "alpha-opus" },
+          ],
+          fastLead,
+        ),
+      ).toEqual({ agentKind: "alpha", model: "alpha-opus" });
+    });
+
+    it("same model ID from another provider", () => {
+      const fastLead = { agentKind: "alpha", model: "alpha-haiku" };
+      // The same model id under another provider is a different model.
+      expect(
+        pickCheaperHelperModel(
+          [
+            { agentKind: "alpha", model: "alpha-haiku" },
+            { agentKind: "beta", model: "alpha-haiku" },
+          ],
+          fastLead,
+        ),
+      ).toEqual({ agentKind: "beta", model: "alpha-haiku" });
+    });
   });
 
   it("falls back to the lead's model when it is the only candidate", () => {

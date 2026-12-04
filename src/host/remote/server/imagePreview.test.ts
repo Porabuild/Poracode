@@ -460,21 +460,21 @@ describe("preview worker lifecycle", () => {
 });
 
 describe("preview cache bounds", () => {
-  it.each(["A".repeat(4097), "é".repeat(2049)])(
-    "refuses an oversized encoded preview",
-    async (oversized) => {
-      setImagePreviewGenerator(() => oversized);
-      expect(scheduleImagePreview("key", sourceBytes, source)).toBe(true);
-      await flush();
-      expect(getCachedImagePreview("key")).toBeUndefined();
-      expect(getImagePreviewRetentionSnapshot()).toMatchObject({ cachedCount: 0, cachedBytes: 0 });
-      expectWorkReleased();
-      setImagePreviewGenerator(() => preview);
-      expect(scheduleImagePreview("key", sourceBytes, source)).toBe(true);
-      await flush();
-      expect(getCachedImagePreview("key")).toBe(preview);
-    },
-  );
+  it.each([
+    { name: "refuses a preview over the byte limit", oversized: "A".repeat(4097) },
+    { name: "multibyte preview: refused", oversized: "é".repeat(2049) },
+  ])("$name", async ({ oversized }) => {
+    setImagePreviewGenerator(() => oversized);
+    expect(scheduleImagePreview("key", sourceBytes, source)).toBe(true);
+    await flush();
+    expect(getCachedImagePreview("key")).toBeUndefined();
+    expect(getImagePreviewRetentionSnapshot()).toMatchObject({ cachedCount: 0, cachedBytes: 0 });
+    expectWorkReleased();
+    setImagePreviewGenerator(() => preview);
+    expect(scheduleImagePreview("key", sourceBytes, source)).toBe(true);
+    await flush();
+    expect(getCachedImagePreview("key")).toBe(preview);
+  });
 
   it("accepts 4 KiB UTF-8 keys and previews and evicts by their aggregate LRU cost", async () => {
     const output = "é".repeat(2048);

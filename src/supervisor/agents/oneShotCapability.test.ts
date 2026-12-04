@@ -81,18 +81,31 @@ describe("one-shot builder projection inventory", () => {
     ),
   );
 
-  it.each(lanes)("checks positionals for $adapter.kind $lane", async ({ adapter, lane }) => {
-    const selection: ModelSelection = { model: "fixture-model", effort: "", fast: false };
-    for (const [model, effort, fast] of [
-      ["other", "", false],
-      [selection.model, undefined, false],
-      [selection.model, "", undefined],
-    ] as const) {
-      await expect(
-        Promise.resolve().then(() =>
-          adapter[lane]?.(model, effort, "title", location, fast, { selection }),
-        ),
-      ).rejects.toThrow("positional arguments disagree");
-    }
-  });
+  const selection: ModelSelection = { model: "fixture-model", effort: "", fast: false };
+  const disagreements = [
+    { axis: "model", model: "other", effort: "", fast: false },
+    { axis: "effort", model: selection.model, effort: undefined, fast: false },
+    { axis: "fast", model: selection.model, effort: "", fast: undefined },
+  ] as const;
+  const cases = lanes.flatMap(({ adapter, lane }) =>
+    disagreements.map((entry) => ({ adapter, lane, ...entry })),
+  );
+
+  it.each(cases)(
+    "checks positionals for $adapter.kind $lane ($axis disagreement)",
+    async ({ adapter, lane, model, effort, fast, axis }) => {
+      const failure: unknown = await Promise.resolve()
+        .then(() => adapter[lane]?.(model, effort, "title", location, fast, { selection }))
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).constructor).toBe(Error);
+      expect((failure as Error).message).toBe(
+        `One-shot selection and its positional arguments disagree (${axis}); ` +
+          "the positionals are a checked projection of one selection and cannot be resolved independently.",
+      );
+    },
+  );
 });

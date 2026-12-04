@@ -31,7 +31,10 @@ const claudeAdapter = {
 const genericAdapter = { kind: "gemini" } as AgentAdapter;
 
 const NATIVE: ProjectLocation = { kind: "windows", path: "C:\\proj" };
-const sessionRef = { id: "sess-1" } as unknown as SessionRef;
+const sessionRef: SessionRef = {
+  providerSessionId: "sess-1",
+  discoveredAt: "2026-11-29T00:00:00Z",
+};
 
 describe("mergeCliHookExtraArgs", () => {
   it("returns argv unchanged when there are no hook extras", () => {
@@ -54,6 +57,19 @@ describe("mergeCliHookExtraArgs", () => {
       "--enable",
       "hooks",
     ]);
+  });
+
+  it("inserts codex launch extras before the trailing prompt positional", () => {
+    // Launch argv keeps options first and the prompt last; hook flags must stay
+    // in the option section or Codex reads `--enable hooks` as trailing input.
+    expect(
+      mergeCliHookExtraArgs(
+        codexAdapter,
+        ["codex", "--model", "gpt-5", "do the thing"],
+        ["--enable", "hooks"],
+        "do the thing",
+      ),
+    ).toEqual(["codex", "--model", "gpt-5", "--enable", "hooks", "do the thing"]);
   });
 
   it("inserts codex resume extras before the session-id positional", () => {
@@ -142,6 +158,37 @@ describe("applyLaunchArgsConfigRewrite", () => {
     expect(prepareClaudeMergedSettingsFile).toHaveBeenCalledWith("/orig/path", NATIVE, {
       ultracode: true,
       fastMode: true,
+    });
+  });
+
+  it("swaps only the --settings value and preserves the surrounding user options", async () => {
+    vi.mocked(prepareClaudeMergedSettingsFile).mockResolvedValue("/merged/settings.json");
+    const args = [
+      "claude",
+      "--model",
+      "opus",
+      "--settings",
+      "/orig/path",
+      "--permission-mode",
+      "plan",
+      "-p",
+      "hi",
+    ];
+    const config = { effort: "ultracode" } as ThreadConfig;
+    const out = await applyLaunchArgsConfigRewrite(claudeAdapter, args, config, NATIVE);
+    expect(out).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--settings",
+      "/merged/settings.json",
+      "--permission-mode",
+      "plan",
+      "-p",
+      "hi",
+    ]);
+    expect(prepareClaudeMergedSettingsFile).toHaveBeenCalledWith("/orig/path", NATIVE, {
+      ultracode: true,
     });
   });
 

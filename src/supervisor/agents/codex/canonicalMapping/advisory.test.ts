@@ -8,10 +8,13 @@ function map(method: string, params: Record<string, unknown>) {
 }
 
 describe("Codex advisory notifications", () => {
-  it("maps each advisory kind to a canonical warning, noticing all but generic warnings", () => {
+  it("maps warning advisories to a canonical warning without notice presentation", () => {
     expect(map("warning", { threadId: null, message: "Skills were shortened." })).toEqual([
       { type: "warning", threadId: "local-thread", message: "Skills were shortened." },
     ]);
+  });
+
+  it("maps configWarning advisories to a noticed canonical warning", () => {
     expect(
       map("configWarning", {
         summary: "Unknown key `foo`",
@@ -26,12 +29,21 @@ describe("Codex advisory notifications", () => {
         presentation: "notice",
       },
     ]);
+  });
+
+  it("maps deprecationNotice advisories to a noticed canonical warning", () => {
     expect(map("deprecationNotice", { summary: "Old flag", details: null })).toEqual([
       { type: "warning", threadId: "local-thread", message: "Old flag", presentation: "notice" },
     ]);
+  });
+
+  it("maps guardianWarning advisories to a noticed canonical warning", () => {
     expect(map("guardianWarning", { threadId: "provider-thread", message: "Risky." })).toEqual([
       { type: "warning", threadId: "local-thread", message: "Risky.", presentation: "notice" },
     ]);
+  });
+
+  it("maps model/rerouted advisories to a noticed canonical warning with the localized message", () => {
     expect(
       map("model/rerouted", {
         threadId: "provider-thread",
@@ -50,13 +62,19 @@ describe("Codex advisory notifications", () => {
     ]);
   });
 
-  it("drops advisories without user-facing text", () => {
+  it("drops a warning advisory whose message is blank", () => {
     expect(map("warning", { threadId: null, message: "  " })).toEqual([]);
+  });
+
+  it("drops a configWarning advisory that has no summary", () => {
     expect(map("configWarning", { details: "no summary" })).toEqual([]);
+  });
+
+  it("drops a model/rerouted advisory without a target model", () => {
     expect(map("model/rerouted", { threadId: "provider-thread", fromModel: "a" })).toEqual([]);
   });
 
-  it("keeps successful automatic reviews out of the warning dock", () => {
+  it("keeps an approved automatic review out of the notice dock", () => {
     expect(
       map("guardianWarning", {
         threadId: "provider-thread",
@@ -71,6 +89,9 @@ describe("Codex advisory notifications", () => {
           "Automatic approval review approved (risk low, authorization high): Read-only inspection.",
       },
     ]);
+  });
+
+  it("surfaces a rejected automatic review as a noticed warning", () => {
     expect(
       map("guardianWarning", {
         threadId: "provider-thread",
@@ -89,11 +110,13 @@ describe("Codex advisory notifications", () => {
   it("surfaces a repeated advisory once per session", () => {
     const state = createCodexMapperState("local-thread");
     const params = { threadId: null, message: "Skills were shortened." };
-    expect(mapCodexNotification("warning", params, state)).toHaveLength(1);
+    expect(mapCodexNotification("warning", params, state)).toEqual([
+      { type: "warning", threadId: "local-thread", message: "Skills were shortened." },
+    ]);
     expect(mapCodexNotification("warning", params, state)).toEqual([]);
     expect(
       mapCodexNotification("warning", { threadId: null, message: "Something else." }, state),
-    ).toHaveLength(1);
+    ).toEqual([{ type: "warning", threadId: "local-thread", message: "Something else." }]);
   });
 });
 

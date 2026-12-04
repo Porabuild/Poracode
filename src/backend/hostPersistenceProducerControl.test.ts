@@ -99,6 +99,20 @@ describe("HostPersistenceProducerControl", () => {
     expect(control.getLastSignal()).toEqual({ kind: "resume", reason: "recovered" });
   });
 
+  it("keeps a stop with an empty thread scope global", () => {
+    const { control, setEventBackpressured } = makeControl();
+    const signal: RuntimeProducerSignal = { kind: "stop", reason: "hard-cap", threadIds: [] };
+
+    listenerRef.onSignal?.(signal);
+
+    expect(setEventBackpressured).toHaveBeenCalledExactlyOnceWith(
+      true,
+      "host-persistence-refusing",
+      {},
+    );
+    expect(control.getLastSignal()).toEqual(signal);
+  });
+
   it("carries the granted credit window on every raise and re-raises it after a restart", () => {
     const { control, setEventBackpressured } = makeControl();
 
@@ -169,6 +183,62 @@ describe("HostPersistenceProducerControl", () => {
       expect(control.getCanonicalCreditWindow()).toBeNull();
     },
   );
+
+  it.each<{
+    label: string;
+    peer: ReturnType<SupervisorClient["getPeerCanonicalCapabilities"]>;
+  }>([
+    {
+      label: "no boot generation",
+      peer: {
+        supportsCanonicalCredit: true,
+        generation: null,
+        maxInFlightBytes: 17 * 1024 * 1024,
+        maxEnvelopeBytes: 8 * 1024 * 1024,
+      },
+    },
+    {
+      label: "no advertised envelope bound",
+      peer: {
+        supportsCanonicalCredit: true,
+        generation: "boot-1",
+        maxInFlightBytes: 17 * 1024 * 1024,
+      },
+    },
+    {
+      label: "a zero envelope bound",
+      peer: {
+        supportsCanonicalCredit: true,
+        generation: "boot-1",
+        maxInFlightBytes: 17 * 1024 * 1024,
+        maxEnvelopeBytes: 0,
+      },
+    },
+    {
+      label: "an envelope bound above the in-flight window",
+      peer: {
+        supportsCanonicalCredit: true,
+        generation: "boot-1",
+        maxInFlightBytes: 17 * 1024 * 1024,
+        maxEnvelopeBytes: 32 * 1024 * 1024,
+      },
+    },
+  ])("reserves headroom but withholds credit when the peer has $label", ({ peer }) => {
+    const { control, setEventBackpressured, getPeerCanonicalCapabilities } = makeControl();
+    getPeerCanonicalCapabilities.mockReturnValue(peer);
+    listenerRef.onSignal?.({ kind: "pause", reason: "watermark" });
+    setEventBackpressured.mockClear();
+
+    control.refreshPeerCapabilities();
+
+    expect(listenerRef.setInFlightWindow).toHaveBeenCalledExactlyOnceWith(17 * 1024 * 1024);
+    expect(control.getCanonicalCreditWindow()).toBeNull();
+    expect(setEventBackpressured).toHaveBeenCalledExactlyOnceWith(
+      true,
+      "host-persistence-degraded",
+      {},
+    );
+  });
 
   it("uses the new credit when installing headroom synchronously raises storage pressure", () => {
     const { control, setEventBackpressured, getPeerCanonicalCapabilities } = makeControl();

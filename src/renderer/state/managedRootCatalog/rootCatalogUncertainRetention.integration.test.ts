@@ -6,6 +6,7 @@ import {
   retainPendingThreadLaunch,
   retainedUncertainLaunchThreadIds,
 } from "@/renderer/state/threadLaunchIntents";
+import { toast } from "@heroui/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RemoteClientError, RemoteDesktopClient } from "@/shared/remote/client";
 import type { StartRemoteNewThreadInput } from "@/shared/remote/client";
@@ -24,6 +25,8 @@ import {
   teardownManagedRootFixture,
   threadRow,
 } from "@/renderer/state/managedRootCatalog/managedRootFixture";
+
+vi.mock("@heroui/react", () => import("./catalogToast.testFixtures"));
 
 /**
  * R2 uncertain launch identity (absent-host-row case): a managed-root
@@ -143,10 +146,17 @@ async function attemptLaunch(threadId: string): Promise<unknown> {
   );
 }
 
-/** Drive one confirmation-gated deletion pass and let it finish. */
+/**
+ * Drive one confirmation-gated deletion pass and let it finish. The fresh,
+ * host-absent control row's confirmed removal witnesses an applied gate —
+ * including on a pass the retained row turns into a protected no-op.
+ */
 async function runDeletionPass(): Promise<void> {
+  const control = createLaunchRow();
+  useAppStore.setState({ view: { kind: "home" } });
+  expect(threadRow(control.id)).toBeDefined();
   refreshManagedRootCatalogSoon();
-  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  await vi.waitFor(() => expect(threadRow(control.id)).toBeUndefined(), { timeout: 15_000 });
 }
 
 /** A synthetic replay body; the accessor only ever reads its presence. */
@@ -189,6 +199,9 @@ describe("retained uncertain root launch identity", () => {
       useAppStore.setState({ view: { kind: "thread", panes: [row.id] } });
       const first = await attemptLaunch(row.id);
       expect(first).toMatchObject({ ok: false, uncertain: true });
+      expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+        "Couldn't confirm this command with the host. It may still have been applied — check the thread before trying again.",
+      );
 
       // Epistemic worst case: the host never persisted the row, and the
       // reconcile read answered "absent" — evidence only, never a verdict.
@@ -271,7 +284,10 @@ describe("retained uncertain root launch identity", () => {
       deleteInjection = injectUncertainDelete();
 
       deleteThread(row.id);
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // deleteThread paints the archive optimistically before dispatching the
+      // host command; the injected uncertain rejection rolls that paint back.
+      expect(threadRow(row.id)?.archived).toBe(true);
+      await vi.waitFor(() => expect(threadRow(row.id)?.archived).toBe(false));
       expect(threadRow(row.id)).toBeDefined();
       expect(peekPendingThreadLaunch(row.id)).toEqual(retained);
     } finally {

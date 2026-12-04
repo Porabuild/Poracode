@@ -20,12 +20,28 @@ const content: DraftContent = {
   ],
 };
 
+const stores: ReturnType<typeof createComposerDraftStorage>[] = [];
+function instance() {
+  const store = createComposerDraftStorage(localStorage, window);
+  stores.push(store);
+  return store;
+}
+
+const draftSaveFailedListeners: EventListener[] = [];
+function onDraftSaveFailed(listener: EventListener) {
+  draftSaveFailedListeners.push(listener);
+  window.addEventListener("poracode:composer-draft-save-failed", listener);
+}
+
 describe("composer draft checkpoints", () => {
   beforeEach(() => {
     localStorage.clear();
     vi.useFakeTimers();
   });
   afterEach(() => {
+    for (const store of stores.splice(0)) store.dispose();
+    for (const listener of draftSaveFailedListeners.splice(0))
+      window.removeEventListener("poracode:composer-draft-save-failed", listener);
     vi.runAllTimers();
     vi.useRealTimers();
     localStorage.clear();
@@ -34,10 +50,10 @@ describe("composer draft checkpoints", () => {
   });
 
   it("recovers serialized text and durable attachments in a new client instance", () => {
-    const first = createComposerDraftStorage(localStorage, window);
+    const first = instance();
     first.save("thread", "remote:server-a:thread:1", content);
     vi.advanceTimersByTime(250);
-    const reloaded = createComposerDraftStorage(localStorage, window);
+    const reloaded = instance();
     expect(reloaded.load("thread")["remote:server-a:thread:1"]).toEqual({
       segments: content.segments,
       attachments: [{ id: "image", path: "/saved/image.png", name: "image.png", isImage: true }],
@@ -50,7 +66,7 @@ describe("composer draft checkpoints", () => {
       'poracode-composer-draft-v2:["thread","old"]',
       JSON.stringify({ formatVersion: 2, draftId: "old", revision: 1, content: oldContent }),
     );
-    const store = createComposerDraftStorage(localStorage, window);
+    const store = instance();
     expect(store.load("thread").old).toEqual(oldContent);
     const segments: DraftContent["segments"] = [
       { kind: "text", content: "old draft" },
@@ -58,15 +74,17 @@ describe("composer draft checkpoints", () => {
     ];
     store.save("thread", "one", { segments, attachments: [] });
     store.flush();
-    expect(createComposerDraftStorage(localStorage, window).load("thread").one?.segments).toEqual(
-      segments,
-    );
+    const restored = instance().load("thread").one?.segments;
+    expect(restored).toEqual(segments);
     const oldTextReader = z.object({ kind: z.literal("text"), content: z.string() });
-    expect(oldTextReader.parse(segments[1])).toEqual({ kind: "text", content: "selected\ntext" });
+    expect(oldTextReader.parse(restored?.[1])).toEqual({
+      kind: "text",
+      content: "selected\ntext",
+    });
   });
 
   it("coalesces rapid typing and flushes the latest content on pagehide", () => {
-    const store = createComposerDraftStorage(localStorage, window);
+    const store = instance();
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     store.save("project", "one", content);
     store.save("project", "one", { ...content, segments: [{ kind: "text", content: "latest" }] });
@@ -79,10 +97,13 @@ describe("composer draft checkpoints", () => {
   });
 
   it("does not resurrect a sent or discarded draft from a queued checkpoint", () => {
-    const store = createComposerDraftStorage(localStorage, window);
+    const store = instance();
     store.save("thread", "one", content);
     store.flush();
-    store.save("thread", "one", content);
+    store.save("thread", "one", {
+      ...content,
+      segments: [{ kind: "text", content: "retyped before discard" }],
+    });
     store.remove("thread", "one");
     window.dispatchEvent(new Event("pagehide"));
     vi.advanceTimersByTime(1000);
@@ -90,8 +111,8 @@ describe("composer draft checkpoints", () => {
   });
 
   it("keeps different servers, projects and windows from overwriting unrelated drafts", () => {
-    const first = createComposerDraftStorage(localStorage, window);
-    const second = createComposerDraftStorage(localStorage, window);
+    const first = instance();
+    const second = instance();
     first.save("thread", "remote:a:thread:1", content);
     second.save("thread", "remote:b:thread:1", content);
     second.save("project", "remote:a:thread:1", content);
@@ -106,10 +127,10 @@ describe("composer draft checkpoints", () => {
       segments: [{ kind: "text", content: value }],
       attachments: [],
     });
-    const main = createComposerDraftStorage(localStorage, window);
+    const main = instance();
     main.save("thread", "one", text("typed in main"));
     main.flush();
-    const threadWindow = createComposerDraftStorage(localStorage, window);
+    const threadWindow = instance();
     expect(threadWindow.load("thread").one).toEqual(text("typed in main"));
     threadWindow.save("thread", "one", text("edited in its own window"));
     threadWindow.flush();
@@ -118,9 +139,7 @@ describe("composer draft checkpoints", () => {
     expect(main.load("thread").one).toEqual(text("edited in its own window"));
     main.save("thread", "one", text("continued in main"));
     main.flush();
-    expect(createComposerDraftStorage(localStorage, window).load("thread").one).toEqual(
-      text("continued in main"),
-    );
+    expect(instance().load("thread").one).toEqual(text("continued in main"));
   });
 
   it("drops a write this window still had queued when the draft comes back", () => {
@@ -128,10 +147,10 @@ describe("composer draft checkpoints", () => {
       segments: [{ kind: "text", content: value }],
       attachments: [],
     });
-    const main = createComposerDraftStorage(localStorage, window);
+    const main = instance();
     main.save("thread", "one", text("typed in main"));
     main.flush();
-    const threadWindow = createComposerDraftStorage(localStorage, window);
+    const threadWindow = instance();
     threadWindow.load("thread");
     threadWindow.save("thread", "one", text("edited in its own window"));
     threadWindow.flush();
@@ -140,14 +159,12 @@ describe("composer draft checkpoints", () => {
     main.refresh("thread", "one");
     main.flush();
     expect(main.load("thread").one).toEqual(text("edited in its own window"));
-    expect(createComposerDraftStorage(localStorage, window).load("thread").one).toEqual(
-      text("edited in its own window"),
-    );
+    expect(instance().load("thread").one).toEqual(text("edited in its own window"));
   });
 
   it("starts without drafts for a previous-version profile and isolates corrupt records", () => {
     localStorage.setItem("poracode-app-v2", JSON.stringify({ version: 5, state: { threads: [] } }));
-    const store = createComposerDraftStorage(localStorage, window);
+    const store = instance();
     expect(store.load("thread")).toEqual({});
     localStorage.setItem('poracode-composer-draft-v1:["thread","bad"]', "{broken");
     localStorage.setItem(
@@ -179,8 +196,8 @@ describe("composer draft checkpoints", () => {
     });
     registerLocalStoragePressureRelief(relieved);
     const failed = vi.fn<() => void>();
-    window.addEventListener("poracode:composer-draft-save-failed", failed);
-    const store = createComposerDraftStorage(localStorage, window);
+    onDraftSaveFailed(failed);
+    const store = instance();
     store.save("thread", "one", content);
     store.flush();
     expect(relieved).toHaveBeenCalledTimes(1);
@@ -195,13 +212,57 @@ describe("composer draft checkpoints", () => {
       throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
     });
     const failed = vi.fn<() => void>();
-    window.addEventListener("poracode:composer-draft-save-failed", failed);
-    const store = createComposerDraftStorage(localStorage, window);
+    onDraftSaveFailed(failed);
+    const store = instance();
     store.save("thread", "one", content);
     store.flush();
     expect(failed).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem('poracode-composer-draft-v2:["thread","one"]')).toBeNull();
     // The unsent text stays available to the composer.
     expect(store.currentDraft("thread", "one")?.segments).toEqual(content.segments);
+  });
+
+  it("reports a cross-window conflict and keeps both windows' drafts", () => {
+    const text = (value: string): DraftContent => ({
+      segments: [{ kind: "text", content: value }],
+      attachments: [],
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failed = vi.fn<() => void>();
+    onDraftSaveFailed(failed);
+    const first = instance();
+    first.save("thread", "one", text("typed in first"));
+    first.flush();
+    const second = instance();
+    second.load("thread");
+    first.save("thread", "one", text("rewritten in first"));
+    first.flush();
+    second.save("thread", "one", text("typed in second"));
+    second.flush();
+
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0]?.[1])).toContain("another window");
+    // The other window's bytes stay durable; this window's text stays in memory.
+    expect(instance().load("thread").one).toEqual(text("rewritten in first"));
+    expect(second.currentDraft("thread", "one")).toEqual(text("typed in second"));
+  });
+
+  it("clears a draft's text but keeps its selection", () => {
+    const store = instance();
+    store.save("project", "one", content);
+    store.saveSelection("project", "one", {
+      agentKind: "codex",
+      model: "gpt-5.4",
+      mode: "plan",
+    });
+    store.flush();
+    store.remove("project", "one");
+    store.flush();
+    expect(store.load("project").one).toEqual({ segments: [], attachments: [] });
+    expect(store.selection("project", "one")).toMatchObject({
+      agentKind: "codex",
+      model: "gpt-5.4",
+      mode: "plan",
+    });
   });
 });

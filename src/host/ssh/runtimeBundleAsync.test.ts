@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -23,6 +24,7 @@ import { RUNTIME_BUILD_SOURCE_HASH } from "@/shared/runtimeBuildIdentity";
 import { ptyJobOwnerResource, runtimeResourceIdentity } from "@/shared/runtimeResourceInventory";
 import { ensureSshRuntimeBundle } from "./runtimeBundle";
 import { ensureSshRuntimeBundleAsync, resetSshRuntimeBundleAsyncCache } from "./runtimeBundleAsync";
+import { manifestPath as bundleManifestPath } from "./runtimeBundleShared";
 import {
   SSH_RUNTIME_ARCHIVE_MANIFEST_FILE,
   SSH_RUNTIME_ARCHIVE_MANIFEST_VERSION,
@@ -124,6 +126,36 @@ function tarEntries(archivePath: string): string[] {
     .split(/\r?\n/g)
     .filter(Boolean)
     .sort();
+}
+
+/**
+ * POSIX sh tar stand-in: the first invocation writes a partial archive and
+ * exits 1 like a tar killed mid-write, later invocations run the real tar.
+ * Returns the script path to pass as `tarCommand`.
+ */
+function writeOneShotFailingTar(root: string): string {
+  const scriptPath = join(root, "one-shot-failing-tar");
+  const markerPath = join(root, "one-shot-failing-tar-ran");
+  writeFileSync(
+    scriptPath,
+    `#!/bin/sh
+archive=""
+previous=""
+for argument in "$@"; do
+  if [ "$previous" = "-czf" ]; then archive="$argument"; fi
+  previous="$argument"
+done
+if [ ! -e ${JSON.stringify(markerPath)} ]; then
+  touch ${JSON.stringify(markerPath)}
+  printf "partial" > "$archive"
+  exit 1
+fi
+exec tar "$@"
+`,
+    "utf8",
+  );
+  chmodSync(scriptPath, 0o755);
+  return scriptPath;
 }
 
 describe("asynchronous SSH runtime bundle", () => {
@@ -245,6 +277,69 @@ describe("asynchronous SSH runtime bundle", () => {
     await expect(
       ensureSshRuntimeBundleAsync({ ...fixture, signal: controller.signal }),
     ).rejects.toSatisfy((error: unknown) => error instanceof Error && error.name === "AbortError");
+  });
+
+  it("reuses the in-memory staged bundle without re-reading sources", async () => {
+    const fixture = createRuntimeFixture();
+    const first = await ensureSshRuntimeBundleAsync(fixture);
+    // A rebuild would stage an empty wsl-helpers/ and hash differently, so an
+    // identical result proves the repeat call hit the memory cache before the
+    // signature check or any source read.
+    rmSync(fixture.wslHelpersDir, { recursive: true, force: true });
+
+    const second = await ensureSshRuntimeBundleAsync(fixture);
+
+    expect(second).toEqual(first);
+    expect(existsSync(first.archivePath)).toBe(true);
+  });
+
+  it("rebuilds the staged archive when a source changes after restart", async () => {
+    const fixture = createRuntimeFixture();
+    const first = await ensureSshRuntimeBundleAsync(fixture);
+    writeFileSync(join(fixture.wslHelpersDir, "bridge.mjs"), "changed", "utf8");
+    resetSshRuntimeBundleAsyncCache();
+
+    const rebuilt = await ensureSshRuntimeBundleAsync(fixture);
+
+    expect(rebuilt.source).toBe("staged");
+    expect(rebuilt.hash).toMatch(/^[a-f0-9]{64}$/u);
+    expect(rebuilt.hash).not.toBe(first.hash);
+    expect(existsSync(rebuilt.archivePath)).toBe(true);
+    const manifest = JSON.parse(readFileSync(bundleManifestPath(fixture.cacheDir), "utf8")) as {
+      hash?: unknown;
+    };
+    expect(manifest.hash).toBe(rebuilt.hash);
+  });
+
+  describe.skipIf(process.platform === "win32")("after a tar failure", () => {
+    it("a partial archive left by a failed tar on retry (today: accepted as the bundle)", async () => {
+      const fixture = createRuntimeFixture();
+      const tarCommand = writeOneShotFailingTar(fixture.root);
+      const attempt = () => ensureSshRuntimeBundleAsync({ ...fixture, tarCommand });
+
+      await expect(attempt()).rejects.toThrow("tar exited with code 1");
+      const result = await attempt();
+
+      expect(result.source).toBe("staged");
+      expect(readFileSync(result.archivePath, "utf8")).toBe("partial");
+    });
+
+    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when stageBundle drops a partial archive after createArchive fails
+    it.skip("a partial archive left by a failed tar on retry (bug: should be rebuilt instead of accepted)", async () => {
+      const fixture = createRuntimeFixture();
+      const tarCommand = writeOneShotFailingTar(fixture.root);
+      const attempt = () => ensureSshRuntimeBundleAsync({ ...fixture, tarCommand });
+
+      await expect(attempt()).rejects.toThrow("tar exited with code 1");
+      const result = await attempt();
+
+      expect(result.source).toBe("staged");
+      expect(
+        tarEntries(result.archivePath).some((name) =>
+          name.endsWith("supervisor.ssh-runtime-manifest.json"),
+        ),
+      ).toBe(true);
+    });
   });
 });
 

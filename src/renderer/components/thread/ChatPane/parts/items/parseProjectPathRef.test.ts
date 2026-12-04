@@ -4,6 +4,10 @@ import { describe, expect, it } from "vitest";
 import { parseChatPathRef, parseProjectPathRef } from "./parseProjectPathRef";
 
 describe("parseProjectPathRef", () => {
+  it("only path separators", () => {
+    expect(parseProjectPathRef("//")).toBeNull();
+  });
+
   it("recognizes a file path with extension", () => {
     expect(parseProjectPathRef("src/foo/bar.ts")).toEqual({
       kind: "file",
@@ -36,10 +40,18 @@ describe("parseProjectPathRef", () => {
     expect(parseProjectPathRef("src/foo/bar")).toEqual({ kind: "folder", path: "src/foo/bar" });
   });
 
-  it("rejects whitespace, urls, and bare words", () => {
-    expect(parseProjectPathRef("not a path")).toBeNull();
-    expect(parseProjectPathRef("https://example.com/foo")).toBeNull();
-    expect(parseProjectPathRef("hello")).toBeNull();
+  describe("rejects whitespace, urls, and bare words", () => {
+    it("string (10 chars)", () => {
+      expect(parseProjectPathRef("not a path")).toBeNull();
+    });
+
+    it("HTTP URL (23 chars)", () => {
+      expect(parseProjectPathRef("https://example.com/foo")).toBeNull();
+    });
+
+    it("lowercase token (5 chars)", () => {
+      expect(parseProjectPathRef("hello")).toBeNull();
+    });
   });
 
   it.each([
@@ -63,6 +75,16 @@ describe("parseProjectPathRef", () => {
       expect(parseProjectPathRef(path)).toEqual({ kind: "file", path });
     },
   );
+
+  it.each([
+    "/tmp/report.pdf",
+    "/tmp/report.csv",
+    "/tmp/report.png",
+    "/tmp/report.docx",
+    "/tmp/report.xlsx",
+  ])("recognizes an absolute file path: %s", (path) => {
+    expect(parseProjectPathRef(path)).toEqual({ kind: "file", path });
+  });
 
   describe("with rootNames validation", () => {
     const rootNames = new Set(["src", "package.json", "scripts"]);
@@ -143,15 +165,20 @@ describe("parseChatPathRef", () => {
     },
   );
 
-  it("without root names, still recognizes files", () => {
-    expect(parseChatPathRef("src/main.ts:12", undefined)).toEqual({
-      kind: "file",
-      path: "src/main.ts",
-      line: 12,
+  describe("without root names, still recognizes files", () => {
+    it("path-like string (14 chars), undefined", () => {
+      expect(parseChatPathRef("src/main.ts:12", undefined)).toEqual({
+        kind: "file",
+        path: "src/main.ts",
+        line: 12,
+      });
     });
-    expect(parseChatPathRef("README.md", undefined)).toEqual({
-      kind: "file",
-      path: "README.md",
+
+    it("string (9 chars), undefined", () => {
+      expect(parseChatPathRef("README.md", undefined)).toEqual({
+        kind: "file",
+        path: "README.md",
+      });
     });
   });
 

@@ -179,12 +179,17 @@ describe("buildProviderModelItems", () => {
       currentModel: "",
     });
 
-    const rows = items.filter((item) => item.type === "model");
-    const byKind = new Map(rows.map((item) => [item.providerKind, item]));
-    expect(byKind.get("alpha")?.subProviderLabel).toBe("Go · Alpha");
-    expect(byKind.get("beta")?.subProviderLabel).toBe("Go · Beta");
-    // A model offered by a single provider stays undecorated.
-    expect(byKind.get("gamma")?.subProviderLabel).toBeUndefined();
+    const rows = items
+      .filter((item) => item.type === "model")
+      .map((item) => [item.providerKind, item.modelId, item.subProviderLabel]);
+    expect(rows).toHaveLength(3);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        ["alpha", "go/shared-model", "Go · Alpha"],
+        ["beta", "go/shared-model", "Go · Beta"],
+        ["gamma", "gamma-unique", undefined],
+      ]),
+    );
   });
 
   it("leaves the unsearched grouped picker undecorated", () => {
@@ -199,11 +204,16 @@ describe("buildProviderModelItems", () => {
       currentModel: "",
     });
 
-    // Unsearched rows group under sub-provider headers, so the row itself
-    // carries no sub-provider label and needs no decoration.
-    for (const item of items.filter((entry) => entry.type === "model")) {
-      expect(item.subProviderLabel).toBeUndefined();
-    }
+    const rows = items
+      .filter((item) => item.type === "model")
+      .map((item) => [item.providerKind, item.modelId, item.label, item.subProviderLabel]);
+    expect(rows).toHaveLength(2);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        ["alpha", "go/shared-model", "Shared Model", undefined],
+        ["beta", "go/shared-model", "Shared Model", undefined],
+      ]),
+    );
   });
 
   it("decorates favorite rows while searching ambiguous models", () => {

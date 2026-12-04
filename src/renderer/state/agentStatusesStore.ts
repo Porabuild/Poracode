@@ -9,8 +9,12 @@ import {
   type ProjectLocation,
 } from "@/shared/contracts";
 import type { AgentStatusSupervisorEvent } from "@/shared/ipc";
-import { decodeAgentStatusCache } from "@/shared/agentStatusCache";
 import { createBestEffortJsonStorage } from "@/renderer/utils/bestEffortJsonStorage";
+import {
+  hasCompletedDiscovery,
+  migrateAgentStatusCache,
+  type PersistedAgentStatusCache,
+} from "./agentStatusCacheMigration";
 import { isTestingOnboardingSkipped } from "./welcomeGateStore";
 
 export type AgentDiscoveryScope =
@@ -77,14 +81,6 @@ interface AgentStatusesStore {
    */
   mergeAgentStatus: (status: AgentStatus, markLoaded?: boolean) => void;
   removeAgentStatus: (kind: string) => void;
-}
-
-function hasCompletedDiscovery(state: Partial<AgentStatusesStore>): boolean {
-  return (
-    state.hasCompletedDiscovery === true ||
-    state.windowsLoaded === true ||
-    (state.agentStatuses?.length ?? 0) > 0
-  );
 }
 
 function sameAgentStatusTarget(a: AgentStatus, b: AgentStatus): boolean {
@@ -420,23 +416,7 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
       // change the persisted format.
       // v63-v84 mirror host generations v67-v88. Reuse their unchanged rows
       // through the host codec; only affected providers need new observations.
-      migrate: (persisted, version) => {
-        const prev = (persisted ?? {}) as Partial<AgentStatusesStore>;
-        const hostVersion = version >= 63 && version <= 84 ? version + 4 : 1;
-        const cached = decodeAgentStatusCache({
-          version: hostVersion,
-          windows: prev.agentStatuses ?? [],
-          wsl: prev.wslAgentStatuses ?? [],
-        }).statuses;
-        return {
-          ...prev,
-          hasCompletedDiscovery: hasCompletedDiscovery(prev),
-          agentStatuses: cached.windows,
-          wslAgentStatuses: cached.wsl,
-          windowsLoaded: false,
-          wslLoaded: false,
-        } as AgentStatusesStore;
-      },
+      migrate: migrateAgentStatusCache,
       // Synchronous localStorage hydration (unlike the IndexedDB-backed app
       // store) so the last-known statuses — and their already-cached provider
       // icons — are in the store on the very first paint, before the async
@@ -444,7 +424,7 @@ export const useAgentStatusesStore = create<AgentStatusesStore>()(
       // overwrites this with fresh results via hydrateFromCache.
       storage: createBestEffortJsonStorage(),
       merge: (persisted, current) => {
-        const previous = (persisted ?? {}) as Partial<AgentStatusesStore>;
+        const previous = (persisted ?? {}) as PersistedAgentStatusCache;
         return {
           ...current,
           ...previous,

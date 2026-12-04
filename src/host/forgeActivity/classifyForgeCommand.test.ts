@@ -96,6 +96,12 @@ describe("classifyForgeCommand", () => {
 });
 
 describe("classifyForgeToolCall", () => {
+  it("a pull request creation with empty arguments", () => {
+    expect(classifyForgeToolCall("mcp__github__create_pull_request", {})).toEqual({
+      action: "create",
+    });
+  });
+
   it.each(toolCases)("classifies %s", (name, args, expected) => {
     expect(classifyForgeToolCall(name, args)).toEqual(expected);
   });

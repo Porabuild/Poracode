@@ -383,4 +383,67 @@ describe("host canonical admission2 owner", () => {
     expect(h.controls.at(-1)).toMatchObject({ outcome: "invalid", requestSeq: 1 });
     expect(h.published).toHaveLength(CANONICAL_ADMISSION_MAX_REQUESTS + 1);
   });
+
+  it("fences every message kind from another generation without touching capacity or state", () => {
+    const h = harness();
+    h.owner.negotiate();
+    h.owner.handle(request(1, "a"));
+    const g = h.grant(1);
+    const foreign = { version: 2 as const, generation: "other" };
+    h.owner.handle({ ...request(2, "b"), generation: "other" });
+    h.owner.handle({
+      ...foreign,
+      kind: "canonical-admission-delivery",
+      requestSeq: 1,
+      threadId: "a",
+      reservationId: g.reservationId,
+      events: [event("a")],
+    });
+    h.owner.handle({
+      ...foreign,
+      kind: "canonical-admission-release",
+      requestSeq: 1,
+      threadId: "a",
+      reservationId: g.reservationId,
+    });
+    h.owner.handle({
+      ...foreign,
+      kind: "canonical-admission-cancel",
+      requestSeq: 1,
+      threadId: "a",
+    });
+    expect(h.controls.map((c) => c.control)).toEqual([
+      "canonical-admission-enable",
+      "canonical-admission-grant",
+    ]);
+    expect(h.controller.capacitySnapshot().global.reservedEvents).toBe(1);
+    h.owner.handle(request(2, "b"));
+    expect(h.grant(2).threadId).toBe("b");
+    h.deliver(1, [event("a")]);
+    expect(h.published).toHaveLength(1);
+  });
+
+  it("cancelling a granted quote releases the reservation and resolves cancelled", () => {
+    const h = harness();
+    h.owner.negotiate();
+    h.owner.handle(request(1, "a"));
+    h.grant(1);
+    expect(h.controller.capacitySnapshot().global.reservedEvents).toBe(1);
+    h.owner.handle({
+      kind: "canonical-admission-cancel",
+      version: 2,
+      generation: "boot",
+      requestSeq: 1,
+      threadId: "a",
+    });
+    expect(h.controls.at(-1)).toMatchObject({
+      control: "canonical-admission-resolved",
+      outcome: "cancelled",
+      requestSeq: 1,
+    });
+    expect(h.controller.capacitySnapshot().global.reservedEvents).toBe(0);
+    h.deliver(1, [event("a")]);
+    vi.runOnlyPendingTimers();
+    expect(h.published).toEqual([]);
+  });
 });

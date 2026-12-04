@@ -18,6 +18,25 @@ describe("paneSizeStorage", () => {
     localStorage.clear();
   });
 
+  describe("readStoredSizes", () => {
+    it("a missing or corrupt stored entry", () => {
+      const storedKey = key("vertical", ["a", "b"]);
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+      localStorage.setItem(storedKey, "{not json");
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+      localStorage.setItem(storedKey, JSON.stringify({ sizes: [70, 30] }));
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+      localStorage.setItem(storedKey, JSON.stringify([70, 30, 10]));
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+      localStorage.setItem(storedKey, JSON.stringify([5, 95]));
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+      localStorage.setItem(storedKey, JSON.stringify([15, 1000]));
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+      localStorage.setItem(storedKey, "[50,1e999]");
+      expect(readStoredSizes(storedKey, 2)).toEqual([50, 50]);
+    });
+  });
+
   describe("migratePaneSizeStorage", () => {
     it("renames a single pane id in the storage key while preserving sizes", () => {
       writeStoredSizes(key("vertical", ["draft-a", "thread-x"]), [70, 30]);
@@ -193,6 +212,46 @@ describe("paneSizeStorage", () => {
       const sizes = readStoredSizes(key("vertical", ["left", "top"]), 2);
       expect(sizes[0]).toBeCloseTo(42);
       expect(sizes[1]).toBeCloseTo(58);
+    });
+
+    it("does not borrow sizes across axes when a nested split flips axis", () => {
+      const previous: PaneLayout = {
+        kind: "split",
+        axis: "vertical",
+        children: [
+          {
+            kind: "split",
+            axis: "horizontal",
+            children: [
+              { kind: "leaf", paneId: "x" },
+              { kind: "leaf", paneId: "y" },
+            ],
+          },
+          { kind: "leaf", paneId: "z" },
+        ],
+      };
+      const next: PaneLayout = {
+        kind: "split",
+        axis: "horizontal",
+        children: [
+          {
+            kind: "split",
+            axis: "vertical",
+            children: [
+              { kind: "leaf", paneId: "x" },
+              { kind: "leaf", paneId: "y" },
+            ],
+          },
+          { kind: "leaf", paneId: "z" },
+        ],
+      };
+
+      writeStoredSizes(key("vertical", ["x", "y", "z"]), [60, 40]);
+      writeStoredSizes(key("horizontal", ["x", "y"]), [25, 75]);
+      preservePaneSizeStorageForLayoutChange(previous, next);
+
+      expect(readStoredSizes(key("horizontal", ["x", "y", "z"]), 2)).toEqual([25, 75]);
+      expect(readStoredSizes(key("vertical", ["x", "y"]), 2)).toEqual([60, 40]);
     });
   });
 });

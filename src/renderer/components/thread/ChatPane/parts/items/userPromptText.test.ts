@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { buildUserPromptPreview } from "./userPromptText";
 
@@ -39,10 +41,15 @@ describe("buildUserPromptPreview", () => {
     ).toBe("screenshot.png");
   });
 
-  it("returns null when there is neither text nor a named attachment", () => {
-    expect(buildUserPromptPreview([])).toBeNull();
-    expect(
-      buildUserPromptPreview([{ kind: "image", mimeType: "image/png", dataUrl: "data:," }]),
-    ).toBeNull();
+  describe("returns null when there is neither text nor a named attachment", () => {
+    it("empty array", () => {
+      expect(buildUserPromptPreview([])).toBeNull();
+    });
+
+    it("array with 1 element", () => {
+      expect(
+        buildUserPromptPreview([{ kind: "image", mimeType: "image/png", dataUrl: "data:," }]),
+      ).toBeNull();
+    });
   });
 });

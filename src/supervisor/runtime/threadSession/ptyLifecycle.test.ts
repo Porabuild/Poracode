@@ -95,6 +95,52 @@ describe("PtyLifecycle shutdown", () => {
     expect(nativeKill).not.toHaveBeenCalled();
   });
 
+  it("forwards the kill to node-pty while the OS reports the pid", () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const osKill = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      const lifecycle = new PtyLifecycle();
+      const kill = vi.fn<IPty["kill"]>();
+      const session = {
+        pty: { pid: 4321, kill } as unknown as IPty,
+        ptyExited: false,
+      } as SessionRuntime;
+
+      lifecycle.kill(session);
+      lifecycle.killShell(session as unknown as ShellSessionRuntime);
+
+      expect(kill).toHaveBeenCalledTimes(2);
+      expect(osKill).toHaveBeenCalledWith(4321, 0);
+    } finally {
+      osKill.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
+  it("skips node-pty kill when the OS reports the pid gone", () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    const osKill = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw new Error("ESRCH");
+    });
+    try {
+      const lifecycle = new PtyLifecycle();
+      const kill = vi.fn<IPty["kill"]>();
+      const session = {
+        pty: { pid: 4321, kill } as unknown as IPty,
+        ptyExited: false,
+      } as SessionRuntime;
+
+      lifecycle.kill(session);
+      lifecycle.killShell(session as unknown as ShellSessionRuntime);
+
+      expect(kill).not.toHaveBeenCalled();
+      expect(osKill).toHaveBeenCalledTimes(2);
+    } finally {
+      osKill.mockRestore();
+      platform.mockRestore();
+    }
+  });
+
   it("joins every tracked PTY until its exit callback resolves", async () => {
     const lifecycle = new PtyLifecycle();
     const first = runtimeWithResize(() => {});

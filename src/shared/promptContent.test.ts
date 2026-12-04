@@ -12,25 +12,58 @@ import {
 } from "./promptContent";
 
 describe("attachment MIME inference", () => {
-  it("recognizes ACP audio and embedded-resource MIME types", () => {
-    expect(isAudioPath("recording.mp3")).toBe(true);
-    expect(isAudioPath("recording.bin", "audio/flac")).toBe(true);
-    expect(mimeForPath("recording.m4a")).toBe("audio/mp4");
-    expect(mimeForPath("notes.md")).toBe("text/markdown");
-    expect(mimeForPath("component.tsx")).toBe("text/plain");
-    expect(mimeForPath("workflow.yaml")).toBe("text/plain");
-    expect(mimeForPath("brief.pdf")).toBe("application/pdf");
+  describe("isAudioPath", () => {
+    it("recording.mp3", () => {
+      expect(isAudioPath("recording.mp3")).toBe(true);
+    });
+
+    it("recording.bin, audio/flac", () => {
+      expect(isAudioPath("recording.bin", "audio/flac")).toBe(true);
+    });
+  });
+
+  describe("mimeForPath", () => {
+    it("recording.m4a", () => {
+      expect(mimeForPath("recording.m4a")).toBe("audio/mp4");
+    });
+
+    it("notes.md", () => {
+      expect(mimeForPath("notes.md")).toBe("text/markdown");
+    });
+
+    it("component.tsx", () => {
+      expect(mimeForPath("component.tsx")).toBe("text/plain");
+    });
+
+    it("workflow.yaml", () => {
+      expect(mimeForPath("workflow.yaml")).toBe("text/plain");
+    });
+
+    it("brief.pdf", () => {
+      expect(mimeForPath("brief.pdf")).toBe("application/pdf");
+    });
   });
 });
 
 describe("hasSendablePromptContent", () => {
-  it("accepts text, or an attachment with no text at all", () => {
-    expect(hasSendablePromptContent("hi")).toBe(true);
-    expect(hasSendablePromptContent("", [{ kind: "attachment", path: "/tmp/shot.png" }])).toBe(
-      true,
-    );
-    expect(hasSendablePromptContent("   ", [{ kind: "text", content: "" }])).toBe(false);
-    expect(hasSendablePromptContent("")).toBe(false);
+  describe("accepts text, or an attachment with no text at all", () => {
+    it("lowercase token (2 chars)", () => {
+      expect(hasSendablePromptContent("hi")).toBe(true);
+    });
+
+    it("empty string, array with 1 element", () => {
+      expect(hasSendablePromptContent("", [{ kind: "attachment", path: "/tmp/shot.png" }])).toBe(
+        true,
+      );
+    });
+
+    it("whitespace-only string, array with 1 element", () => {
+      expect(hasSendablePromptContent("   ", [{ kind: "text", content: "" }])).toBe(false);
+    });
+
+    it("empty string", () => {
+      expect(hasSendablePromptContent("")).toBe(false);
+    });
   });
 });
 
@@ -251,9 +284,17 @@ describe("toLocalFileUrl", () => {
 });
 
 describe("isPdfPath", () => {
-  it("recognizes PDF MIME types and file extensions", () => {
-    expect(isPdfPath("C:\\tmp\\document.PDF")).toBe(true);
-    expect(isPdfPath("C:\\tmp\\document.bin", "application/pdf")).toBe(true);
-    expect(isPdfPath("C:\\tmp\\document.txt", "text/plain")).toBe(false);
+  describe("recognizes PDF MIME types and file extensions", () => {
+    it("path-like string (19 chars)", () => {
+      expect(isPdfPath("C:\\tmp\\document.PDF")).toBe(true);
+    });
+
+    it("path-like string (19 chars), path-like string (15 chars)", () => {
+      expect(isPdfPath("C:\\tmp\\document.bin", "application/pdf")).toBe(true);
+    });
+
+    it("path-like string (19 chars), path-like string (10 chars)", () => {
+      expect(isPdfPath("C:\\tmp\\document.txt", "text/plain")).toBe(false);
+    });
   });
 });

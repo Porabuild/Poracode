@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   AUTO_PATH_FILE_HREF_PREFIX,

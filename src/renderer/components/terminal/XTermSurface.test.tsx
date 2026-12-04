@@ -11,7 +11,6 @@ import { resizeTerminalPayloadSchema, type TerminalSize } from "@/shared/contrac
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { TerminalFeedListener } from "@/shared/remote/terminalFeed";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
-import { resolveTerminalFontFamily } from "./terminalFonts";
 import type { RemoteTerminalWatchResultReady } from "@/shared/remote/protocol";
 import { sendTerminalInput } from "./terminalInputQueue";
 import * as terminalRouting from "@/renderer/remoteProcedureRouter";
@@ -494,7 +493,9 @@ describe("XTermSurface", () => {
     state.fitSize = { cols: 100, rows: 30 };
     act(() => useSharedSettings.getState().setTerminalFontFamily("Menlo"));
     await flushFrame();
-    expect(state.terminalOptions?.fontFamily).toBe(resolveTerminalFontFamily("Menlo"));
+    expect(state.terminalOptions?.fontFamily).toBe(
+      "\"Menlo\", 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace",
+    );
     expect(terminal()).toBe(instance);
     expect(instance.reset).not.toHaveBeenCalled();
     expect(instance.dispose).not.toHaveBeenCalled();
@@ -526,11 +527,15 @@ describe("XTermSurface", () => {
     pending.get('12px "Geist Mono"')?.forEach((resolve) => resolve());
     pending.get('700 12px "Geist Mono"')?.forEach((resolve) => resolve());
     await flushFrame();
-    expect(state.terminalOptions?.fontFamily).toBe(resolveTerminalFontFamily("New Mono"));
+    expect(state.terminalOptions?.fontFamily).toBe(
+      "\"New Mono\", 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace",
+    );
     pending.get('12px "Old Mono"')?.forEach((resolve) => resolve());
     pending.get('700 12px "Old Mono"')?.forEach((resolve) => resolve());
     await flushFrame();
-    expect(state.terminalOptions?.fontFamily).toBe(resolveTerminalFontFamily("New Mono"));
+    expect(state.terminalOptions?.fontFamily).toBe(
+      "\"New Mono\", 'Geist Mono', 'JetBrains Mono', 'Cascadia Code', monospace",
+    );
   });
 
   it("minimizes xterm's internal scrollbar gutter", () => {

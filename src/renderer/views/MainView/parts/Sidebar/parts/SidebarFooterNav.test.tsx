@@ -1,5 +1,6 @@
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DeferredFeedbackDialog } from "@/renderer/deferredFeatures";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { beginPanelResize, endPanelResize } from "@/renderer/state/panelResizeSignal";
@@ -41,6 +42,13 @@ vi.mock("@/renderer/bridge", async (importOriginal) => ({
   readBridge: () => ({ openExternal }),
 }));
 
+async function openFeedbackDialog() {
+  fireEvent.click(screen.getByRole("button", { name: "Send feedback" }));
+  // Wait for the import the click started and flush the Suspense retry.
+  await act(() => DeferredFeedbackDialog.preload());
+  return screen.getByRole("dialog", { name: "Send feedback" });
+}
+
 describe("SidebarFooterNav", () => {
   beforeEach(() => {
     openExternal.mockClear();
@@ -75,17 +83,20 @@ describe("SidebarFooterNav", () => {
     async (collapsed) => {
       useSidebarUiStore.setState({ footerCollapsed: collapsed });
       render(<SidebarFooterNav remoteAccessStatus="off" />);
-      fireEvent.click(screen.getByRole("button", { name: "Send feedback" }));
-      expect(await screen.findByRole("textbox", { name: "Title" })).toBeInTheDocument();
+      const dialog = await openFeedbackDialog();
+      const title = within(dialog).getByRole("textbox", { name: "Title" });
+      expect(title.closest("form")).toBeInTheDocument();
       expect(screen.queryByTitle("Send feedback")).not.toBeInTheDocument();
-      expect(screen.getByRole("dialog")).toHaveAccessibleName("Send feedback");
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(dialog).not.toBeInTheDocument();
     },
   );
 
   it("opens existing issues from the native dialog", async () => {
     render(<SidebarFooterNav remoteAccessStatus="off" />);
-    fireEvent.click(screen.getByRole("button", { name: "Send feedback" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Existing issues" }));
+    const dialog = await openFeedbackDialog();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Existing issues" }));
     expect(openExternal).toHaveBeenCalledWith("https://github.com/Porabuild/Poracode/issues");
   });
 
@@ -321,7 +332,11 @@ describe("SidebarFooterNav", () => {
       expect(screen.queryByRole("button", { name: "Settings" })).not.toBeInTheDocument();
     });
 
-    it("debounces width changes when no drag is in progress", async () => {
+    it("debounces width changes when no drag is in progress", async ({ onTestFinished }) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
       useSidebarUiStore.setState({ footerCollapsed: true });
       render(<SidebarFooterNav remoteAccessStatus="off" />);
 
@@ -333,7 +348,12 @@ describe("SidebarFooterNav", () => {
       expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
 
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await vi.advanceTimersByTimeAsync(149);
+      });
+      expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
       });
       expect(screen.getByRole("button", { name: "More" })).toBeInTheDocument();
     });

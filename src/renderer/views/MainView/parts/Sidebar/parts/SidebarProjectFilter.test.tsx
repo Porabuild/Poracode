@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as terminalActions from "@/renderer/actions/terminalActions";
 import { renderWithI18n as render } from "@/renderer/testUtils/i18n";
 import type { Project, Workspace } from "@/shared/contracts";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
@@ -472,7 +473,7 @@ describe("SidebarProjectFilter", () => {
 
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Beta/ }));
 
-    expect(onChange).toHaveBeenCalledWith(["a", "c"]);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(["a", "c"]);
   });
 
   it("toggling a project adds it to an active filter", async () => {
@@ -481,7 +482,7 @@ describe("SidebarProjectFilter", () => {
 
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Gamma/ }));
 
-    expect(onChange).toHaveBeenCalledWith(["a", "c"]);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(["a", "c"]);
   });
 
   it("resetting via All projects clears the filter", async () => {
@@ -499,7 +500,7 @@ describe("SidebarProjectFilter", () => {
 
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Beta/ }));
 
-    expect(onChange).toHaveBeenCalledWith(null);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it("selecting every project individually collapses back to all projects", async () => {
@@ -508,7 +509,7 @@ describe("SidebarProjectFilter", () => {
 
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Gamma/ }));
 
-    expect(onChange).toHaveBeenCalledWith(null);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(null);
   });
 
   it("keeps the mobile project drawer open while the controlled selection changes", async () => {
@@ -651,7 +652,10 @@ describe("SidebarProjectFilter", () => {
       await openMenu();
 
       fireEvent.click(screen.getByRole("button", { name: "Project actions for Beta" }));
+      using showTerminalPanel = vi.spyOn(terminalActions, "showTerminalPanel");
       fireEvent.click(await screen.findByRole("menuitem", { name: "Open terminal" }));
+
+      expect(showTerminalPanel).toHaveBeenCalledExactlyOnceWith("b");
 
       expect(useDevTerminalStore.getState().isOpen).toBe(true);
       expect(useDevTerminalStore.getState().activeProjectId).toBe("b");
@@ -676,8 +680,8 @@ describe("SidebarProjectFilter", () => {
       fireEvent.click(await screen.findByRole("menuitem", { name: "Enable Project" }));
 
       expect(
-        useAppStore.getState().projects.find((candidate) => candidate.id === "b")?.disabled,
-      ).toBe(undefined);
+        useAppStore.getState().projects.find((candidate) => candidate.id === "b"),
+      ).toStrictEqual(projects[1]);
     });
 
     it("stacks project and nested action drawers on mobile", async () => {
@@ -762,8 +766,8 @@ describe("SidebarProjectFilter", () => {
       fireEvent.click(screen.getByRole("button", { name: "Enable Project" }));
 
       expect(
-        useAppStore.getState().projects.find((candidate) => candidate.id === "b")?.disabled,
-      ).toBe(undefined);
+        useAppStore.getState().projects.find((candidate) => candidate.id === "b"),
+      ).toStrictEqual(projects[1]);
     });
 
     it("keeps host actions disabled for an unreachable remote project", async () => {

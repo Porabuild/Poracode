@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { AppStoreState } from "@/renderer/state/slices/shared";
 import {
@@ -12,16 +14,32 @@ import {
 } from "./promptRailTarget";
 
 describe("findActivePromptPosition", () => {
-  it("picks the nearest prompt at or above the first visible row", () => {
-    expect(findActivePromptPosition([0, 4, 9], 0)).toBe(0);
-    expect(findActivePromptPosition([0, 4, 9], 3)).toBe(0);
-    expect(findActivePromptPosition([0, 4, 9], 4)).toBe(1);
-    expect(findActivePromptPosition([0, 4, 9], 12)).toBe(2);
+  describe("picks the nearest prompt at or above the first visible row", () => {
+    it("[0, 4, 9], 0", () => {
+      expect(findActivePromptPosition([0, 4, 9], 0)).toBe(0);
+    });
+
+    it("[0, 4, 9], 3", () => {
+      expect(findActivePromptPosition([0, 4, 9], 3)).toBe(0);
+    });
+
+    it("[0, 4, 9], 4", () => {
+      expect(findActivePromptPosition([0, 4, 9], 4)).toBe(1);
+    });
+
+    it("[0, 4, 9], 12", () => {
+      expect(findActivePromptPosition([0, 4, 9], 12)).toBe(2);
+    });
   });
 
-  it("falls back to the first prompt above all of them and the last before measuring", () => {
-    expect(findActivePromptPosition([2, 5], 0)).toBe(0);
-    expect(findActivePromptPosition([2, 5], null)).toBe(1);
+  describe("falls back to the first prompt above all of them and the last before measuring", () => {
+    it("[2, 5], 0", () => {
+      expect(findActivePromptPosition([2, 5], 0)).toBe(0);
+    });
+
+    it("[2, 5], null", () => {
+      expect(findActivePromptPosition([2, 5], null)).toBe(1);
+    });
   });
 });
 
@@ -30,10 +48,18 @@ describe("windowRailPositions", () => {
     expect(windowRailPositions(5, 2, 8)).toEqual({ start: 0, end: 5 });
   });
 
-  it("keeps the active position centered and clamps at both ends", () => {
-    expect(windowRailPositions(30, 15, 10)).toEqual({ start: 10, end: 20 });
-    expect(windowRailPositions(30, 1, 10)).toEqual({ start: 0, end: 10 });
-    expect(windowRailPositions(30, 29, 10)).toEqual({ start: 20, end: 30 });
+  describe("keeps the active position centered and clamps at both ends", () => {
+    it("30, 15, 10", () => {
+      expect(windowRailPositions(30, 15, 10)).toEqual({ start: 10, end: 20 });
+    });
+
+    it("30, 1, 10", () => {
+      expect(windowRailPositions(30, 1, 10)).toEqual({ start: 0, end: 10 });
+    });
+
+    it("30, 29, 10", () => {
+      expect(windowRailPositions(30, 29, 10)).toEqual({ start: 20, end: 30 });
+    });
   });
 });
 
@@ -157,30 +183,54 @@ describe("buildRailPrompts", () => {
 });
 
 describe("with prompts that are not loaded", () => {
-  it("picks the nearest loaded prompt as active", () => {
-    expect(findActivePromptPosition([null, null, 0, 4], 1)).toBe(2);
-    expect(findActivePromptPosition([null, null, 0, 4], 4)).toBe(3);
+  describe("findActivePromptPosition", () => {
+    describe("picks the nearest loaded prompt as active", () => {
+      it("1", () => {
+        expect(findActivePromptPosition([null, null, 0, 4], 1)).toBe(2);
+      });
+
+      it("4", () => {
+        expect(findActivePromptPosition([null, null, 0, 4], 4)).toBe(3);
+      });
+    });
+
+    // uses the nearest indexed predecessor before the first loaded prompt.
+    it("a visible index before the first loaded prompt", () => {
+      expect(findActivePromptPosition([null, null, 3, 6], 1)).toBe(1);
+    });
+
+    // uses the latest indexed prompt when none of the prompts are loaded.
+    it("a prompt list with no loaded index", () => {
+      expect(findActivePromptPosition([null, null, null], 5)).toBe(2);
+    });
   });
 
-  it("uses the nearest indexed predecessor before the first loaded prompt", () => {
-    expect(findActivePromptPosition([null, null, 3, 6], 1)).toBe(1);
-  });
+  describe("isPromptTurnInView", () => {
+    describe("never reports an unloaded prompt as in view", () => {
+      it("0 / last 9", () => {
+        expect(isPromptTurnInView([null, 0, 4], 0, { first: 0, last: 9 }, 10)).toBe(false);
+      });
 
-  it("uses the latest indexed prompt when none of the prompts are loaded", () => {
-    expect(findActivePromptPosition([null, null, null], 5)).toBe(2);
-  });
-
-  it("never reports an unloaded prompt as in view", () => {
-    expect(isPromptTurnInView([null, 0, 4], 0, { first: 0, last: 9 }, 10)).toBe(false);
-    expect(isPromptTurnInView([null, 0, 4], 1, { first: 0, last: 2 }, 10)).toBe(true);
+      it("1 / last 2", () => {
+        expect(isPromptTurnInView([null, 0, 4], 1, { first: 0, last: 2 }, 10)).toBe(true);
+      });
+    });
   });
 });
 
 describe("nextLoadedIndexAfter", () => {
-  it("skips unloaded prompts and reports none past the last one", () => {
-    expect(nextLoadedIndexAfter([null, 0, null, 4], 0)).toBe(0);
-    expect(nextLoadedIndexAfter([null, 0, null, 4], 1)).toBe(4);
-    expect(nextLoadedIndexAfter([null, 0, null, 4], 3)).toBeUndefined();
+  describe("skips unloaded prompts and reports none past the last one", () => {
+    it("array with 4 elements, 0", () => {
+      expect(nextLoadedIndexAfter([null, 0, null, 4], 0)).toBe(0);
+    });
+
+    it("array with 4 elements, 1", () => {
+      expect(nextLoadedIndexAfter([null, 0, null, 4], 1)).toBe(4);
+    });
+
+    it("array with 4 elements, 3", () => {
+      expect(nextLoadedIndexAfter([null, 0, null, 4], 3)).toBeUndefined();
+    });
   });
 });
 

@@ -131,19 +131,39 @@ describe("Claude profile instance helpers", () => {
     expect(() => parseClaudeProfileInstanceConfig({ configDir: "" })).toThrow(Error);
   });
 
-  it("maps profile ids to synthetic Claude provider kinds", () => {
-    expect(claudeProfileKind("work")).toBe("claude:work");
-    expect(isClaudeProfileKind("claude:work")).toBe(true);
-    expect(isClaudeProfileKind("claude")).toBe(false);
-    expect(extractClaudeProfileInstanceId("claude:work")).toBe("work");
-    expect(extractClaudeProfileInstanceId("codex")).toBeUndefined();
+  describe("claudeProfileKind", () => {
+    it("work", () => {
+      expect(claudeProfileKind("work")).toBe("claude:work");
+    });
+  });
+
+  describe("isClaudeProfileKind", () => {
+    it("claude:work", () => {
+      expect(isClaudeProfileKind("claude:work")).toBe(true);
+    });
+
+    it("claude", () => {
+      expect(isClaudeProfileKind("claude")).toBe(false);
+    });
+  });
+
+  describe("extractClaudeProfileInstanceId", () => {
+    it("claude:work", () => {
+      expect(extractClaudeProfileInstanceId("claude:work")).toBe("work");
+    });
+
+    it("codex", () => {
+      expect(extractClaudeProfileInstanceId("codex")).toBeUndefined();
+    });
   });
 });
 
 describe("Codex profile instance helpers", () => {
-  it("parses a Codex profile home directory", () => {
-    expect(parseCodexProfileInstanceConfig({ homeDir: "~/.codex-work" })).toEqual({
-      homeDir: "~/.codex-work",
+  describe("parseCodexProfileInstanceConfig", () => {
+    it("parses a Codex profile home directory", () => {
+      expect(parseCodexProfileInstanceConfig({ homeDir: "~/.codex-work" })).toEqual({
+        homeDir: "~/.codex-work",
+      });
     });
   });
 
@@ -163,9 +183,11 @@ describe("Codex profile instance helpers", () => {
 });
 
 describe("Gemini profile instance helpers", () => {
-  it("parses a Gemini profile home directory", () => {
-    expect(parseGeminiProfileInstanceConfig({ homeDir: "~/.gemini-work" })).toEqual({
-      homeDir: "~/.gemini-work",
+  describe("parseGeminiProfileInstanceConfig", () => {
+    it("parses a Gemini profile home directory", () => {
+      expect(parseGeminiProfileInstanceConfig({ homeDir: "~/.gemini-work" })).toEqual({
+        homeDir: "~/.gemini-work",
+      });
     });
   });
 

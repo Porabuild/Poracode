@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { TerminalColumnChange } from "@/shared/terminalColumnHistory";
-import { MAX_TERMINAL_COLUMN_CHANGES } from "@/shared/terminalColumnHistory";
+import { resetRuntimePersistenceForTests } from "@/host/db/runtimePersistenceRuntime";
+import {
+  MAX_TERMINAL_COLUMN_CHANGES,
+  type TerminalColumnChange,
+} from "@/shared/terminalColumnHistory";
 import { TerminalScrollbackPersistence } from "./terminalScrollbackPersistence";
 
 describe("TerminalScrollbackPersistence", () => {
@@ -59,6 +62,17 @@ describe("TerminalScrollbackPersistence", () => {
     });
     persistence.flush();
     expect(append).not.toHaveBeenCalled();
+  });
+
+  it("ignores supervisor events that are not terminal output", () => {
+    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
+    const persistence = new TerminalScrollbackPersistence({ append });
+
+    persistence.handle({ type: "thread-scrollback-resync", threadId: "thread-1" });
+    persistence.flush();
+
+    expect(append).not.toHaveBeenCalled();
+    expect(persistence.getPendingBytes()).toBe(0);
   });
 
   it("flushes pending output before a generation change (mirrors SupervisorIpcSender)", () => {
@@ -128,30 +142,6 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     }
   });
 
-  it("drops rebuildable pending output at the hard cap and requests a resync", () => {
-    vi.useFakeTimers();
-    try {
-      const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
-        throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
-      });
-      const onOverflow = vi.fn<(threadIds: string[]) => void>();
-      const persistence = new TerminalScrollbackPersistence({
-        append,
-        onOverflow,
-        maxPendingBytes: 10,
-        maxPendingBytesPerThread: 10,
-      });
-
-      persistence.handle(output("thread-1", "x".repeat(20)));
-
-      expect(onOverflow).toHaveBeenCalledWith(["thread-1"]);
-      expect(persistence.getPendingBytes()).toBe(0);
-      expect(persistence.getDroppedBytes()).toBe(20);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("never lets a clear failure escape the supervisor handler", () => {
     const clear = vi.fn<(threadId: string) => void>(() => {
       throw Object.assign(new Error("readonly"), { code: "SQLITE_READONLY" });
@@ -162,6 +152,100 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
     });
     expect(() => persistence.handle({ type: "thread-reset", threadId: "thread-1" })).not.toThrow();
     expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it("commits the healthy thread and retries only the failed one", () => {
+    vi.useFakeTimers();
+    try {
+      let failThread2 = true;
+      const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(
+        (threadId) => {
+          if (threadId === "thread-2" && failThread2) {
+            throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
+          }
+        },
+      );
+      const persistence = new TerminalScrollbackPersistence({ append });
+
+      persistence.handle(output("thread-1", "aaa"));
+      persistence.handle(output("thread-2", "bbb"));
+      vi.advanceTimersByTime(250);
+
+      expect(append).toHaveBeenCalledWith("thread-1", "aaa", 3);
+      expect(append).toHaveBeenCalledWith("thread-2", "bbb", 3);
+      expect(persistence.getPendingBytes()).toBe(3);
+      expect(persistence.getDroppedBytes()).toBe(0);
+
+      const firstFlushAttempts = append.mock.calls.length;
+      vi.advanceTimersByTime(250);
+      expect(append.mock.calls.slice(firstFlushAttempts).map(([threadId]) => threadId)).toEqual([
+        "thread-2",
+      ]);
+      expect(persistence.getPendingBytes()).toBe(3);
+
+      failThread2 = false;
+      vi.advanceTimersByTime(250);
+      expect(append).toHaveBeenLastCalledWith("thread-2", "bbb", 3);
+      expect(persistence.getPendingBytes()).toBe(0);
+      const committedAttempts = append.mock.calls.length;
+      vi.advanceTimersByTime(1000);
+      expect(append).toHaveBeenCalledTimes(committedAttempts);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("folds new output into a retained failed batch and retries the combined data", () => {
+    vi.useFakeTimers();
+    try {
+      let fail = true;
+      const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
+        if (fail) throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
+      });
+      const persistence = new TerminalScrollbackPersistence({ append });
+
+      persistence.handle(output("thread-1", "old", 3));
+      vi.advanceTimersByTime(250);
+      expect(persistence.getPendingBytes()).toBe(3);
+
+      persistence.handle(output("thread-1", "new", 6));
+      expect(persistence.getPendingBytes()).toBe(6);
+
+      fail = false;
+      vi.advanceTimersByTime(250);
+      expect(append).toHaveBeenLastCalledWith("thread-1", "oldnew", 6);
+      expect(persistence.getPendingBytes()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still sheds rebuildable output when the overflow hook throws", () => {
+    const hookError = new Error("hook failed");
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>(() => {
+        throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
+      });
+      const persistence = new TerminalScrollbackPersistence({
+        append,
+        onOverflow: () => {
+          throw hookError;
+        },
+        maxPendingBytes: 10,
+        maxPendingBytesPerThread: 10,
+      });
+
+      expect(() => persistence.handle(output("thread-1", "x".repeat(20)))).not.toThrow();
+      expect(persistence.getPendingBytes()).toBe(0);
+      expect(persistence.getDroppedBytes()).toBe(20);
+      expect(consoleError).toHaveBeenCalledWith(
+        "[db] terminal scrollback overflow handler failed:",
+        hookError,
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
   it("enforces the per-thread cap after failure even below the global cap", () => {
@@ -215,6 +299,7 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
   });
 
   it("removes failed old-generation accounting before accepting its replacement", () => {
+    resetRuntimePersistenceForTests();
     vi.useFakeTimers();
     try {
       let fail = true;
@@ -229,10 +314,46 @@ describe("TerminalScrollbackPersistence B1 bounds and failure contract", () => {
       persistence.flush();
       expect(append).toHaveBeenLastCalledWith("thread-1", "new", 3);
       expect(persistence.getPendingBytes()).toBe(0);
-      vi.runAllTimers();
+      const successfulFlushAttempts = append.mock.calls.length;
+      vi.advanceTimersByTime(250);
+      expect(append).toHaveBeenCalledTimes(successfulFlushAttempts);
     } finally {
+      resetRuntimePersistenceForTests();
       vi.useRealTimers();
     }
+  });
+
+  it("flushes immediately once a coalesced batch reaches the 64 KiB write bound", () => {
+    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
+    const persistence = new TerminalScrollbackPersistence({ append });
+    const chunk = "x".repeat(32 * 1024);
+
+    persistence.handle(output("thread-1", chunk, chunk.length));
+    expect(append).not.toHaveBeenCalled();
+
+    persistence.handle(output("thread-1", chunk, chunk.length * 2));
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledWith("thread-1", chunk + chunk, chunk.length * 2);
+    expect(persistence.getPendingBytes()).toBe(0);
+  });
+
+  it("drops only the reset thread's pending output", () => {
+    const append = vi.fn<(threadId: string, data: string, outputLength: number) => void>();
+    const clear = vi.fn<(threadId: string) => void>();
+    const persistence = new TerminalScrollbackPersistence({ append, clear });
+
+    persistence.handle(output("thread-1", "aaa"));
+    persistence.handle(output("thread-2", "bbb"));
+    persistence.handle({ type: "thread-reset", threadId: "thread-1" });
+
+    expect(append).not.toHaveBeenCalled();
+    expect(clear).toHaveBeenCalledWith("thread-1");
+    expect(clear).not.toHaveBeenCalledWith("thread-2");
+    expect(persistence.getPendingBytes()).toBe(3);
+
+    persistence.flush();
+    expect(append).toHaveBeenCalledTimes(1);
+    expect(append).toHaveBeenCalledWith("thread-2", "bbb", 3);
   });
 
   it("accounts for UTF-8 bytes when a surrogate pair crosses output chunks", () => {

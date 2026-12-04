@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import type { AppStoreState } from "@/renderer/state/appStore";

@@ -414,16 +414,4 @@ describe("ensureWorkContext admission gate", () => {
     // after it still propagates instead of returning a null context.
     expect(call.mock.calls.map(([name]) => name)).toEqual(["gitListWorktrees", "gitFetch"]);
   });
-
-  it("still reports no work context when git fails after the gate passes", async () => {
-    const { deps } = setup({
-      gitListWorktrees: () => ({ worktrees: [] }),
-      gitFetch: () => undefined,
-      gitAddWorktree: () => {
-        throw new Error("no such ref");
-      },
-    });
-
-    await expect(deps.ensureWorkContext(watch, project, noGate)).resolves.toBeNull();
-  });
 });

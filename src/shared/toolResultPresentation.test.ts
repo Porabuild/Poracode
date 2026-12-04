@@ -35,19 +35,50 @@ describe("canonical tool text projection", () => {
     expect(fixture.version).toBe(1);
   });
 
-  it.each(fixture.cases)("$id", (entry) => {
-    const originalPayload = JSON.stringify(entry.payload);
-    const actual =
-      entry.selection === "args"
-        ? presentToolArguments(entry.payload)
-        : entry.selection === "result"
-          ? presentToolResult(entry.payload)
-          : resolveToolTextSource(entry.source!, {
-              ...(entry.payload !== undefined ? { payload: entry.payload } : {}),
-              ...(entry.streams ? { streams: entry.streams } : {}),
-            });
-    expect(actual).toEqual(entry.expected);
-    expect(JSON.stringify(entry.payload)).toBe(originalPayload);
+  const {
+    args: argsCases = [],
+    result: resultCases = [],
+    source: sourceCases = [],
+    ...unsupported
+  } = Object.groupBy(fixture.cases, (entry) => entry.selection);
+  if (Object.keys(unsupported).length > 0) {
+    throw new Error(
+      `client-tool-text-projection fixture declares unsupported selections: ${Object.keys(unsupported).join(", ")}`,
+    );
+  }
+
+  describe("presentToolArguments", () => {
+    it.each(argsCases)("$id", (entry) => {
+      const originalPayload = JSON.stringify(entry.payload);
+      const actual = presentToolArguments(entry.payload);
+      expect(actual).toEqual(entry.expected);
+      expect(JSON.stringify(entry.payload)).toBe(originalPayload);
+    });
+  });
+
+  describe("presentToolResult", () => {
+    it.each(resultCases)("$id", (entry) => {
+      const originalPayload = JSON.stringify(entry.payload);
+      const actual = presentToolResult(entry.payload);
+      expect(actual).toEqual(entry.expected);
+      expect(JSON.stringify(entry.payload)).toBe(originalPayload);
+    });
+  });
+
+  describe("resolveToolTextSource", () => {
+    it.each(sourceCases)("$id", (entry) => {
+      const originalPayload = JSON.stringify(entry.payload);
+      const textSource = entry.source;
+      if (textSource === undefined) {
+        throw new Error(`fixture case ${entry.id} declares no text source`);
+      }
+      const actual = resolveToolTextSource(textSource, {
+        ...(entry.payload !== undefined ? { payload: entry.payload } : {}),
+        ...(entry.streams ? { streams: entry.streams } : {}),
+      });
+      expect(actual).toEqual(entry.expected);
+      expect(JSON.stringify(entry.payload)).toBe(originalPayload);
+    });
   });
 
   it("resolves replacements through the same reference without copying or clipping content", () => {

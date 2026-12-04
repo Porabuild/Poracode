@@ -434,16 +434,17 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
     };
     manager.sessions.set(THREAD_ID, session);
 
-    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
-      async () => undefined,
-    );
+    const startTurnReached = Promise.withResolvers<void>();
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => {
+      startTurnReached.resolve();
+      return undefined;
+    });
     const replacementSession = createStructuredSession({ startTurn });
     vi.mocked(adapter.createStructuredSession).mockResolvedValue(replacementSession);
 
     await manager.interruptThread({ threadId: THREAD_ID });
     await vi.advanceTimersByTimeAsync(STRUCTURED_INTERRUPT_FORCE_STOP_MS);
-    await Promise.resolve();
-    await Promise.resolve();
+    await startTurnReached.promise;
 
     const optimisticStart = events.find(
       (event) =>

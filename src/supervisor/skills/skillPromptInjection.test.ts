@@ -20,11 +20,16 @@ describe("isPathUnderAny", () => {
     ).toBe(true);
   });
 
-  it("requires a full path-segment boundary", () => {
-    expect(isPathUnderAny("/home/dev/.claude/skills-extra/x", ["/home/dev/.claude/skills"])).toBe(
-      false,
-    );
-    expect(isPathUnderAny("/home/dev/.claude/skills", ["/home/dev/.claude/skills"])).toBe(true);
+  describe("requires a full path-segment boundary", () => {
+    it("path-like string (32 chars), array with 1 element", () => {
+      expect(isPathUnderAny("/home/dev/.claude/skills-extra/x", ["/home/dev/.claude/skills"])).toBe(
+        false,
+      );
+    });
+
+    it("path-like string (24 chars), array with 1 element", () => {
+      expect(isPathUnderAny("/home/dev/.claude/skills", ["/home/dev/.claude/skills"])).toBe(true);
+    });
   });
 
   it("ignores empty roots", () => {

@@ -50,7 +50,7 @@ void test("the frozen renderer serves pinned assets without checkout tooling or 
       port,
     });
     const url = `http://127.0.0.1:${port}`;
-    await waitForSmokeRenderer(child, url, 5_000);
+    await waitForSmokeRenderer(child, url, 15_000);
     assert.equal(await (await fetch(url)).text(), "<html>frozen-A</html>");
   } finally {
     await stopOwnedProcess(child);

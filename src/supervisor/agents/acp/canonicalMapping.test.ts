@@ -21,8 +21,47 @@ import { PORACODE_ACP_USAGE_BREAKDOWN_META_KEY } from "./canonicalMapping/usageM
  * codex-acp shim by extension).
  */
 
+const TOOL_ITEM_ID = /^tool-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const SUBAGENT_ITEM_ID =
+  /^subagent-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+
 function note(update: SessionNotification["update"]): SessionNotification {
   return { sessionId: "s1", update };
+}
+
+function startedItemId(events: ReturnType<typeof mapAcpSessionUpdate>, threadId: string): string {
+  const started = events.find((event) => event.type === "item.started");
+  expect(started).toMatchObject({ type: "item.started", threadId });
+  if (!started || started.type !== "item.started") throw new Error("Expected item.started");
+  expect(started.itemId).toMatch(/\S/u);
+  return started.itemId;
+}
+
+function expectAssistantTextStart(
+  events: ReturnType<typeof mapAcpSessionUpdate>,
+  threadId: string,
+  delta: string,
+): string {
+  const itemId = startedItemId(events, threadId);
+  expect(itemId).toMatch(
+    /^asst-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+  );
+  expect(events).toEqual([
+    { type: "item.started", threadId, itemId, itemType: "assistant_message" },
+    { type: "content.delta", threadId, itemId, stream: "assistant_text", delta },
+  ]);
+  return itemId;
+}
+
+function completedItem(
+  events: ReturnType<typeof mapAcpSessionUpdate>,
+  threadId: string,
+  itemId: string,
+) {
+  const completed = events.find((event) => event.type === "item.completed");
+  expect(completed).toMatchObject({ type: "item.completed", threadId, itemId });
+  if (!completed || completed.type !== "item.completed") throw new Error("Expected item.completed");
+  return completed;
 }
 
 describe("mapAcpSessionUpdate", () => {
@@ -135,10 +174,16 @@ describe("mapAcpSessionUpdate", () => {
       );
       expect(events).toContainEqual(
         expect.objectContaining({
+          type: "item.completed",
           payload: expect.objectContaining({
             result: {
               content: [
-                expect.objectContaining({ type: "resource_link" }),
+                {
+                  type: "resource_link",
+                  uri: "file:///tmp/demo.mp4",
+                  mimeType: "video/mp4",
+                  name: "Demo",
+                },
                 { type: "text", text: "recording finished\n" },
               ],
             },
@@ -352,16 +397,14 @@ describe("mapAcpSessionUpdate", () => {
       },
       state,
     );
-    expect(events).toContainEqual({
+    const assistant = events.slice(1);
+    const itemId = expectAssistantTextStart(assistant, "boundary-thread", "next message");
+    expect(events[0]).toEqual({
       type: "item.completed",
       threadId: "boundary-thread",
       itemId: "root-before",
     });
-    expect(events).not.toContainEqual({
-      type: "item.completed",
-      threadId: "boundary-thread",
-      itemId: "child-before",
-    });
+    expect(itemId).toBe(state.openAssistantItemId);
     expect(state.subAgentContentItems.get("child")?.openAssistantItemId).toBe("child-before");
   });
 
@@ -542,18 +585,11 @@ describe("mapAcpSessionUpdate", () => {
       state,
     );
 
-    // First chunk → item.started + content.delta on a fresh assistant id.
-    expect(first.map((e) => e.type)).toEqual(["item.started", "content.delta"]);
-    expect(state.openAssistantItemId).toBeDefined();
-    const itemId = state.openAssistantItemId!;
-    expect((first[0] as { itemType?: string }).itemType).toBe("assistant_message");
-    expect((first[1] as { itemId: string; delta: string }).itemId).toBe(itemId);
-    expect((first[1] as { delta: string }).delta).toBe("Hello");
-
-    // Second chunk → only content.delta on the same item.
-    expect(second.map((e) => e.type)).toEqual(["content.delta"]);
-    expect((second[0] as { itemId: string; delta: string }).itemId).toBe(itemId);
-    expect((second[0] as { delta: string }).delta).toBe(" world");
+    const itemId = expectAssistantTextStart(first, "t-1", "Hello");
+    expect(second).toEqual([
+      { type: "content.delta", threadId: "t-1", itemId, stream: "assistant_text", delta: " world" },
+    ]);
+    expect(state.openAssistantItemId).toBe(itemId);
   });
 
   it("drops empty agent text chunks without opening or updating an assistant item", () => {
@@ -567,11 +603,11 @@ describe("mapAcpSessionUpdate", () => {
     ).toEqual([]);
     expect(state.openAssistantItemId).toBeUndefined();
 
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } }),
       state,
     );
-    const itemId = state.openAssistantItemId;
+    const itemId = expectAssistantTextStart(started, "t-empty-agent-chunk", "answer");
 
     expect(
       mapAcpSessionUpdate(
@@ -595,11 +631,11 @@ describe("mapAcpSessionUpdate", () => {
     ).toEqual([]);
     expect(state.openAssistantItemId).toBeUndefined();
 
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Line" } }),
       state,
     );
-    const itemId = state.openAssistantItemId;
+    const itemId = expectAssistantTextStart(started, "t-blank-agent-chunk", "Line");
 
     // Once a message is streaming, whitespace is real spacing.
     expect(
@@ -690,7 +726,7 @@ describe("mapAcpSessionUpdate", () => {
   it("brackets reasoning items independently from assistant items", () => {
     const state = createAcpMapperState("t-2");
 
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } }),
       state,
     );
@@ -702,15 +738,24 @@ describe("mapAcpSessionUpdate", () => {
       state,
     );
 
-    // Switching to reasoning must close the assistant item then open a reasoning item.
-    expect(switchToReasoning.map((e) => e.type)).toEqual([
-      "item.completed",
-      "item.started",
-      "content.delta",
+    const assistantId = expectAssistantTextStart(started, "t-2", "answer");
+    const reasoningId = startedItemId(switchToReasoning, "t-2");
+    expect(reasoningId).toMatch(
+      /^reason-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+    expect(switchToReasoning).toEqual([
+      { type: "item.completed", threadId: "t-2", itemId: assistantId },
+      { type: "item.started", threadId: "t-2", itemId: reasoningId, itemType: "reasoning" },
+      {
+        type: "content.delta",
+        threadId: "t-2",
+        itemId: reasoningId,
+        stream: "reasoning_text",
+        delta: "thinking...",
+      },
     ]);
-    expect((switchToReasoning[1] as { itemType: string }).itemType).toBe("reasoning");
     expect(state.openAssistantItemId).toBeUndefined();
-    expect(state.openReasoningItemId).toBeDefined();
+    expect(state.openReasoningItemId).toBe(reasoningId);
   });
 
   it("starts a tool_call item, streams updates, and seals on terminal status", () => {
@@ -727,19 +772,25 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    expect(started[0]?.type).toBe("item.started");
-    expect((started[0] as { itemType: string }).itemType).toBe("command_execution");
-    // Canonical command_execution payload must carry `command`/`cwd` so the
-    // chat renderer can surface them — ACP's source shape is `rawInput.{...}`.
-    const startedPayload = (started[0] as { payload: Record<string, unknown> }).payload;
-    expect(startedPayload.command).toBe("pnpm run test");
-    expect(startedPayload.cwd).toBe("C:\\repo");
-    // Original ACP fields stay on the payload so the accordion body can show
-    // both the request and the eventual result.
-    expect(startedPayload.name).toBe("shell exec");
-    expect(startedPayload.title).toBe("shell exec");
-    expect(startedPayload.kind).toBe("execute");
-    expect(startedPayload.args).toEqual({ command: "pnpm run test", cwd: "C:\\repo" });
+    const itemId = startedItemId(started, "t-3");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-3",
+        itemId,
+        itemType: "command_execution",
+        payload: {
+          name: "shell exec",
+          title: "shell exec",
+          kind: "execute",
+          status: "running",
+          args: { command: "pnpm run test", cwd: "C:\\repo" },
+          command: "pnpm run test",
+          cwd: "C:\\repo",
+        },
+      },
+    ]);
 
     const updated = mapAcpSessionUpdate(
       note({
@@ -749,7 +800,9 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    expect(updated[0]?.type).toBe("item.updated");
+    expect(updated).toMatchObject([
+      { type: "item.updated", threadId: "t-3", itemId, payload: { status: "running" } },
+    ]);
 
     const completed = mapAcpSessionUpdate(
       note({
@@ -759,9 +812,46 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    expect(completed[0]?.type).toBe("item.completed");
+    expect(completed).toMatchObject([
+      { type: "item.completed", threadId: "t-3", itemId, payload: { status: "success" } },
+    ]);
     // Item map cleared so subsequent updates with the same id are ignored.
     expect(state.toolCallItems.has("tc-1")).toBe(false);
+  });
+
+  it("a running tool without command args", () => {
+    const state = createAcpMapperState("t-placeholder");
+
+    const events = mapAcpSessionUpdate(
+      note({
+        sessionUpdate: "tool_call",
+        toolCallId: "tool-placeholder",
+        title: "Running command",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: {},
+      } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
+      state,
+    );
+
+    expect(events).toEqual([
+      {
+        type: "item.started",
+        threadId: "t-placeholder",
+        itemId: expect.stringMatching(
+          /^tool-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+        ),
+        itemType: "command_execution",
+        payload: {
+          name: "Running command",
+          args: {},
+          status: "running",
+          title: "Running command",
+          kind: "execute",
+          command: "Running command",
+        },
+      },
+    ]);
   });
 
   it("suppresses AskUserQuestion tool rows that are presented as ACP reply forms", () => {
@@ -849,7 +939,7 @@ describe("mapAcpSessionUpdate", () => {
     );
     expect(started[0]?.type).toBe("item.started");
     const payload = (started[0] as { payload: Record<string, unknown> }).payload;
-    expect(payload.name).toBeUndefined();
+    expect(payload).not.toHaveProperty("name");
   });
 
   it("keeps a kind-derived name when only `kind` is present on the initial event", () => {
@@ -898,13 +988,15 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const completed = events.find((e) => e.type === "item.completed");
-    expect((completed as { payload: Record<string, unknown> }).payload.name).toBe("Tool");
+    expect(events.map((event) => event.type)).toEqual(["item.started", "item.completed"]);
+    const itemId = startedItemId(events, "t-single");
+    const completed = completedItem(events, "t-single", itemId);
+    expect(completed.payload).toMatchObject({ name: "Tool" });
   });
 
   it("names an orphaned bare tool_call when the turn ends", () => {
     const state = createAcpMapperState("t-orphan");
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-o",
@@ -913,8 +1005,10 @@ describe("mapAcpSessionUpdate", () => {
       state,
     );
     const closed = closeOpenTurnItems(state);
-    const completed = closed.find((e) => e.type === "item.completed");
-    expect((completed as { payload: Record<string, unknown> }).payload.name).toBe("Tool");
+    const itemId = startedItemId(started, "t-orphan");
+    expect(closed).toHaveLength(1);
+    const completed = completedItem(closed, "t-orphan", itemId);
+    expect(completed.payload).toMatchObject({ name: "Tool" });
   });
 
   it("sets the name from a kind-only update when the tool call has no name yet", () => {
@@ -1136,8 +1230,12 @@ describe("mapAcpSessionUpdate", () => {
     const state = createAcpMapperState("t-image-reject");
     // Missing / oversized / non-image files all surface the same way: the
     // resolver returns undefined and must never throw.
-    state.resolveLocalImage = () => undefined;
-    mapAcpSessionUpdate(
+    const requested: string[] = [];
+    state.resolveLocalImage = (source) => {
+      requested.push(source);
+      return undefined;
+    };
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-reject",
@@ -1157,10 +1255,11 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const sealed = completed.find((e) => e.type === "item.completed") as
-      | { payload?: Record<string, unknown> }
-      | undefined;
-    expect(sealed?.payload?.images).toBeUndefined();
+    const itemId = startedItemId(started, "t-image-reject");
+    const sealed = completedItem(completed, "t-image-reject", itemId);
+    expect(sealed.payload).toMatchObject({ status: "success" });
+    expect(requested).toContain("file:///tmp/huge.png");
+    expect((sealed.payload as Record<string, unknown>).images).toBeUndefined();
   });
 
   it("resolves a completed read-kind tool call's locations when no image content is present", () => {
@@ -1204,7 +1303,7 @@ describe("mapAcpSessionUpdate", () => {
       requested.push(source);
       return "data:image/png;base64,NOPE";
     };
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-search",
@@ -1223,11 +1322,11 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const sealed = completed.find((e) => e.type === "item.completed") as
-      | { payload?: Record<string, unknown> }
-      | undefined;
+    const itemId = startedItemId(started, "t-image-kind-gate");
+    const sealed = completedItem(completed, "t-image-kind-gate", itemId);
+    expect(sealed.payload).toMatchObject({ status: "success" });
     expect(requested).toEqual([]);
-    expect(sealed?.payload?.images).toBeUndefined();
+    expect((sealed.payload as Record<string, unknown>).images).toBeUndefined();
   });
 
   it("dedupes a uri block and a location pointing at the same file", () => {
@@ -1269,7 +1368,7 @@ describe("mapAcpSessionUpdate", () => {
 
   it("leaves referenced images alone when no resolver is wired (baseline behavior)", () => {
     const state = createAcpMapperState("t-image-noresolver");
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-none",
@@ -1289,10 +1388,10 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const sealed = completed.find((e) => e.type === "item.completed") as
-      | { payload?: Record<string, unknown> }
-      | undefined;
-    expect(sealed?.payload?.images).toBeUndefined();
+    const itemId = startedItemId(started, "t-image-noresolver");
+    const sealed = completedItem(completed, "t-image-noresolver", itemId);
+    expect(sealed.payload).toMatchObject({ status: "success" });
+    expect((sealed.payload as Record<string, unknown>).images).toBeUndefined();
   });
 
   it("falls back to the tool title for command_execution when rawInput.command is missing", () => {
@@ -1311,10 +1410,23 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const started = events[0] as { itemType: string; payload: Record<string, unknown> };
-    expect(started.itemType).toBe("command_execution");
-    expect(started.payload.command).toBe("git status");
-    expect(started.payload.title).toBe("git status");
+    const itemId = startedItemId(events, "t-gemini-shell");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(events).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-gemini-shell",
+        itemId,
+        itemType: "command_execution",
+        payload: {
+          name: "git status",
+          title: "git status",
+          kind: "execute",
+          status: "running",
+          command: "git status",
+        },
+      },
+    ]);
   });
 
   it("inlines ACP terminal output when the tool_call references a `terminal` content block", () => {
@@ -1399,12 +1511,26 @@ describe("mapAcpSessionUpdate", () => {
       state,
     );
 
-    expect(events).toHaveLength(2);
-    expect(events[0]?.type).toBe("item.started");
-    expect(events[1]).toMatchObject({
-      type: "item.completed",
-      payload: { result: "On branch master\nnothing to commit" },
-    });
+    const itemId = startedItemId(events, "t-gemini-terminal-immediate");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    const payload = {
+      name: "git status",
+      title: "git status",
+      kind: "execute",
+      command: "git status",
+      status: "success",
+      result: "On branch master\nnothing to commit",
+    };
+    expect(events).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-gemini-terminal-immediate",
+        itemId,
+        itemType: "command_execution",
+        payload,
+      },
+      { type: "item.completed", threadId: "t-gemini-terminal-immediate", itemId, payload },
+    ]);
     expect(closeOpenTurnItems(state)).toEqual([]);
   });
 
@@ -1414,7 +1540,7 @@ describe("mapAcpSessionUpdate", () => {
     // chat row's accordion body reads from `payload.result`, so we must mirror
     // the content text onto `result` here.
     const state = createAcpMapperState("t-gemini-output");
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-gemini-out",
@@ -1424,6 +1550,23 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
+    const itemId = startedItemId(started, "t-gemini-output");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-gemini-output",
+        itemId,
+        itemType: "command_execution",
+        payload: {
+          name: "git status",
+          title: "git status",
+          kind: "execute",
+          status: "running",
+          command: "git status",
+        },
+      },
+    ]);
     const completed = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call_update",
@@ -1438,9 +1581,14 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const terminal = completed[0] as { type: string; payload: Record<string, unknown> };
-    expect(terminal.type).toBe("item.completed");
-    expect(terminal.payload.result).toBe("On branch master\nnothing to commit");
+    expect(completed).toMatchObject([
+      {
+        type: "item.completed",
+        threadId: "t-gemini-output",
+        itemId,
+        payload: { status: "success", result: "On branch master\nnothing to commit" },
+      },
+    ]);
   });
 
   it("prefers rawOutput over content text when both are present", () => {
@@ -1448,7 +1596,7 @@ describe("mapAcpSessionUpdate", () => {
     // sometimes also echo a text summary in `content`. Keep rawOutput so the
     // renderer can pretty-print JSON.
     const state = createAcpMapperState("t-rawoutput-wins");
-    mapAcpSessionUpdate(
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-mixed",
@@ -1459,6 +1607,24 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
+    const itemId = startedItemId(started, "t-rawoutput-wins");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-rawoutput-wins",
+        itemId,
+        itemType: "command_execution",
+        payload: {
+          name: "shell exec",
+          title: "shell exec",
+          kind: "execute",
+          status: "running",
+          args: { command: "ls" },
+          command: "ls",
+        },
+      },
+    ]);
     const completed = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call_update",
@@ -1469,8 +1635,14 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const terminal = completed[0] as { payload: Record<string, unknown> };
-    expect(terminal.payload.result).toEqual({ stdout: "file.txt" });
+    expect(completed).toMatchObject([
+      {
+        type: "item.completed",
+        threadId: "t-rawoutput-wins",
+        itemId,
+        payload: { status: "success", result: { stdout: "file.txt" } },
+      },
+    ]);
   });
 
   it("does not use a generic ACP title as the command (Copilot 'shell exec')", () => {
@@ -1487,9 +1659,23 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const started = events[0] as { itemType: string; payload: Record<string, unknown> };
-    expect(started.itemType).toBe("command_execution");
-    expect(started.payload.command).toBe("");
+    const itemId = startedItemId(events, "t-copilot-shell-generic");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(events).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-copilot-shell-generic",
+        itemId,
+        itemType: "command_execution",
+        payload: {
+          name: "shell exec",
+          title: "shell exec",
+          kind: "execute",
+          status: "running",
+          command: "",
+        },
+      },
+    ]);
   });
 
   it("reuses the live item when an in-flight tool_call id is resent", () => {
@@ -1505,7 +1691,23 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const itemId = (started[0] as { itemId: string }).itemId;
+    const itemId = startedItemId(started, "t-reuse-tool");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-reuse-tool",
+        itemId,
+        itemType: "tool_call",
+        payload: {
+          name: "Running client_view_file",
+          title: "Running client_view_file",
+          kind: "read",
+          status: "running",
+          args: { absolute_path: "src/file.ts", start_line: 1, end_line: 40 },
+        },
+      },
+    ]);
 
     const resent = mapAcpSessionUpdate(
       note({
@@ -1520,10 +1722,19 @@ describe("mapAcpSessionUpdate", () => {
       state,
     );
 
-    expect(resent.some((event) => event.type === "item.started")).toBe(false);
-    expect(resent).toEqual(
-      expect.arrayContaining([expect.objectContaining({ type: "item.completed", itemId })]),
-    );
+    expect(resent).toEqual([
+      expect.objectContaining({
+        type: "item.completed",
+        threadId: "t-reuse-tool",
+        itemId,
+        payload: expect.objectContaining({
+          name: "Running client_view_file",
+          status: "error",
+          result: "Tool execution failed",
+          args: { absolute_path: "src/file.ts", start_line: 1, end_line: 40 },
+        }),
+      }),
+    ]);
     expect(state.toolCallItems.size).toBe(0);
   });
 
@@ -1540,7 +1751,24 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const itemId = (started[0] as { itemId: string }).itemId;
+    const itemId = startedItemId(started, "t-stop-tool");
+    expect(itemId).toMatch(TOOL_ITEM_ID);
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId: "t-stop-tool",
+        itemId,
+        itemType: "command_execution",
+        payload: {
+          name: "shell exec",
+          title: "shell exec",
+          kind: "execute",
+          status: "running",
+          args: { command: "pnpm run test" },
+          command: "pnpm run test",
+        },
+      },
+    ]);
 
     expect(closeOpenTurnItems(state)).toEqual([
       {
@@ -2406,7 +2634,31 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    const parentItemId = (started[0] as { itemId: string }).itemId;
+    const threadId = "t-subagent-progress";
+    const parentItemId = startedItemId(started, threadId);
+    expect(parentItemId).toMatch(TOOL_ITEM_ID);
+    const args = {
+      description: "Explore worktree watcher",
+      subagent_type: "worker",
+      model: "gemini-2.5-pro",
+      prompt: "Trace watcher flow",
+    };
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId,
+        itemId: parentItemId,
+        itemType: "tool_call",
+        payload: {
+          name: "Explore worktree watcher",
+          args,
+          status: "running",
+          isSubAgent: true,
+          progress: { model: "gemini-2.5-pro" },
+        },
+      },
+    ]);
+    const expectedText = "Reading README.md\n\nFound the watcher initialization path.";
 
     const update = mapAcpSessionUpdate(
       note({
@@ -2414,58 +2666,54 @@ describe("mapAcpSessionUpdate", () => {
         toolCallId: "tc-subagent-progress",
         title: "Reading README.md",
         status: "in_progress",
-        rawOutput: {
-          text: "Reading README.md\n\nFound the watcher initialization path.",
-        },
+        rawOutput: { text: expectedText },
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
 
-    expect(update).toMatchObject([
-      {
-        type: "item.updated",
-        threadId: "t-subagent-progress",
-        itemId: parentItemId,
-        payload: {
-          title: "Reading README.md",
-          isSubAgent: true,
-          progress: {
-            description: "Reading README.md",
-            model: "gemini-2.5-pro",
-            summary: "Reading README.md",
-          },
-        },
+    const childItemId = startedItemId(update, threadId);
+    expect(childItemId).toMatch(SUBAGENT_ITEM_ID);
+    const payload = {
+      name: "Reading README.md",
+      title: "Reading README.md",
+      status: "running",
+      result: { text: expectedText },
+      isSubAgent: true,
+      progress: {
+        description: "Reading README.md",
+        model: "gemini-2.5-pro",
+        summary: "Reading README.md",
       },
+    };
+    expect(update).toMatchObject([
+      { type: "item.updated", threadId, itemId: parentItemId, payload },
       {
         type: "item.started",
-        threadId: "t-subagent-progress",
+        threadId,
+        itemId: childItemId,
         itemType: "assistant_message",
         parentItemId,
       },
       {
         type: "content.delta",
-        threadId: "t-subagent-progress",
+        threadId,
+        itemId: childItemId,
         stream: "assistant_text",
-        delta: "Reading README.md\n\nFound the watcher initialization path.",
+        delta: expectedText,
       },
       {
         type: "item.updated",
-        threadId: "t-subagent-progress",
+        threadId,
         itemId: parentItemId,
-        payload: {
-          isSubAgent: true,
-          progress: {
-            description: "Reading README.md",
-            stepCount: 1,
-          },
-        },
+        payload: { ...payload, args, progress: { ...payload.progress, stepCount: 1 } },
       },
     ]);
   });
 
   it("does not repeat an unchanged subagent status line in its child markdown", () => {
-    const state = createAcpMapperState("t-subagent-status");
-    mapAcpSessionUpdate(
+    const threadId = "t-subagent-status";
+    const state = createAcpMapperState(threadId);
+    const started = mapAcpSessionUpdate(
       note({
         sessionUpdate: "tool_call",
         toolCallId: "tc-subagent-status",
@@ -2475,6 +2723,23 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
+    const parentItemId = startedItemId(started, threadId);
+    expect(parentItemId).toMatch(TOOL_ITEM_ID);
+    expect(started).toMatchObject([
+      {
+        type: "item.started",
+        threadId,
+        itemId: parentItemId,
+        itemType: "tool_call",
+        payload: {
+          name: "Agent",
+          title: "Agent",
+          args: { _toolName: "task", subagent_type: "Explore" },
+          status: "running",
+          isSubAgent: true,
+        },
+      },
+    ]);
     const update = (fields: Record<string, unknown>) =>
       mapAcpSessionUpdate(
         note({
@@ -2484,25 +2749,65 @@ describe("mapAcpSessionUpdate", () => {
         } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
         state,
       );
-    // Streamed launch input re-sends the same title many times.
-    const events = [
-      ...["Running A", "Running A", "Running B", "Running B", "Running B now"].flatMap((title) =>
-        update({ title }),
-      ),
-      ...update({ status: "completed", rawOutput: "Done" }),
-    ];
-
-    const progressItemId = events.find(
-      (event): event is Extract<(typeof events)[number], { type: "item.started" }> =>
-        event.type === "item.started" && event.itemType === "assistant_message",
-    )?.itemId;
-    expect(progressItemId).toBeDefined();
-    expect(
-      events.filter((event) => event.type === "content.delta").map((event) => event.delta),
-    ).toEqual(["Running A", "\n\nRunning B", " now", "\n\nDone"]);
-    expect(events).toContainEqual(
-      expect.objectContaining({ type: "item.completed", itemId: progressItemId }),
-    );
+    // Replayed titles update the parent without repeating the child markdown.
+    const first = update({ title: "Running A" });
+    const childItemId = startedItemId(first, threadId);
+    expect(childItemId).toMatch(SUBAGENT_ITEM_ID);
+    const parentUpdate = (title: string, stepCount?: number) => ({
+      type: "item.updated",
+      threadId,
+      itemId: parentItemId,
+      payload: {
+        name: title,
+        title,
+        status: "running",
+        isSubAgent: true,
+        progress: {
+          description: title,
+          summary: title,
+          ...(stepCount === undefined ? {} : { stepCount }),
+        },
+      },
+    });
+    const childDelta = (delta: string) => ({
+      type: "content.delta",
+      threadId,
+      itemId: childItemId,
+      stream: "assistant_text",
+      delta,
+    });
+    expect(first).toMatchObject([
+      parentUpdate("Running A"),
+      {
+        type: "item.started",
+        threadId,
+        itemId: childItemId,
+        itemType: "assistant_message",
+        parentItemId,
+      },
+      childDelta("Running A"),
+      parentUpdate("Running A", 1),
+    ]);
+    expect(update({ title: "Running A" })).toMatchObject([parentUpdate("Running A", 1)]);
+    expect(update({ title: "Running B" })).toMatchObject([
+      parentUpdate("Running B", 1),
+      childDelta("\n\nRunning B"),
+    ]);
+    expect(update({ title: "Running B" })).toMatchObject([parentUpdate("Running B", 1)]);
+    expect(update({ title: "Running B now" })).toMatchObject([
+      parentUpdate("Running B now", 1),
+      childDelta(" now"),
+    ]);
+    expect(update({ status: "completed", rawOutput: "Done" })).toEqual([
+      childDelta("\n\nDone"),
+      { type: "item.completed", threadId, itemId: childItemId },
+      {
+        type: "item.completed",
+        threadId,
+        itemId: parentItemId,
+        payload: { status: "success", result: "Done", isSubAgent: true },
+      },
+    ]);
   });
 
   it("switches the inferred ACP parent for nested subagents", () => {
@@ -3046,9 +3351,8 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    expect(started.map((e) => e.type)).toEqual(["item.started", "content.delta", "item.completed"]);
-    expect((started[0] as { itemType: string }).itemType).toBe("assistant_message");
-    expect((started[1] as { delta: string }).delta).toBe(summary);
+    const itemId = expectAssistantTextStart(started.slice(0, 2), "t-tc", summary);
+    expect(started.slice(2)).toEqual([{ type: "item.completed", threadId: "t-tc", itemId }]);
     expect(state.toolCallItems.has("tc-summary")).toBe(false);
     expect(state.suppressedToolCallIds.has("tc-summary")).toBe(true);
 
@@ -3075,7 +3379,8 @@ describe("mapAcpSessionUpdate", () => {
       } as Parameters<typeof mapAcpSessionUpdate>[0]["update"]),
       state,
     );
-    expect((events[1] as { delta: string }).delta).toBe("All set.");
+    const itemId = expectAssistantTextStart(events.slice(0, 2), "t-tc-str", "All set.");
+    expect(events.slice(2)).toEqual([{ type: "item.completed", threadId: "t-tc-str", itemId }]);
   });
 
   it("drops Gemini's `update_topic` tool call entirely", () => {
@@ -3284,318 +3589,6 @@ describe("mapAcpSessionUpdate", () => {
 });
 
 describe("mapAcpPermissionRequest", () => {
-  it("extracts Kimi Bash commands from sparse approval content", () => {
-    const state = createAcpMapperState("t-perm-kimi");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          toolCallId: "tool-kimi-1",
-          title: "Bash",
-          content: [
-            {
-              type: "content",
-              content: { type: "text", text: "Requesting approval to Running: pwd" },
-            },
-          ],
-        },
-        options: [
-          { optionId: "approve_once", name: "Approve once", kind: "allow_once" },
-          {
-            optionId: "approve_always",
-            name: "Approve for this session",
-            kind: "allow_always",
-          },
-          { optionId: "reject", name: "Reject", kind: "reject_once" },
-        ],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-kimi-0",
-    );
-
-    expect(event).toEqual({
-      type: "request.opened",
-      threadId: "t-perm-kimi",
-      requestId: "acp-perm-kimi-0",
-      requestType: "command_execution_approval",
-      payload: {
-        summary: "Bash",
-        details: {
-          toolName: "Bash",
-          displayName: "command",
-          input: { command: "pwd" },
-        },
-        options: [
-          { optionId: "approve_once", label: "Approve once", description: undefined },
-          {
-            optionId: "approve_always",
-            label: "Approve for this session",
-            description: undefined,
-          },
-          { optionId: "reject", label: "Reject", description: undefined },
-        ],
-      },
-    });
-  });
-
-  it("maps ExitPlanMode approvals to the unified plan review shape", () => {
-    const state = createAcpMapperState("t-perm-plan");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          toolCallId: "tool-plan-1",
-          title: "ExitPlanMode",
-          content: [
-            {
-              type: "content",
-              content: {
-                type: "text",
-                text: "Plan saved to: /home/me/.kimi-code/sessions/ws/sid/agents/main/plans/p.md\n\n# KIMI_PLAN_SMOKE\n\n1. Step one\n2. Step two",
-              },
-            },
-            {
-              type: "content",
-              content: {
-                type: "text",
-                text: "Requesting approval to Presenting plan and exiting plan mode",
-              },
-            },
-          ],
-        },
-        options: [
-          { optionId: "plan_approve", name: "Approve", kind: "allow_once" },
-          { optionId: "plan_revise", name: "Revise", kind: "reject_once" },
-          { optionId: "plan_reject_and_exit", name: "Reject and Exit", kind: "reject_once" },
-        ],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-plan-0",
-    );
-
-    expect(event).toEqual({
-      type: "request.opened",
-      threadId: "t-perm-plan",
-      requestId: "acp-perm-plan-0",
-      requestType: "tool_call_approval",
-      payload: {
-        summary: "Proposed plan",
-        details: {
-          toolName: "ExitPlanMode",
-          input: {
-            plan: "# KIMI_PLAN_SMOKE\n\n1. Step one\n2. Step two",
-            planFilePath: "/home/me/.kimi-code/sessions/ws/sid/agents/main/plans/p.md",
-          },
-        },
-        options: [
-          { optionId: "plan_approve", label: "Approve", description: undefined },
-          { optionId: "plan_revise", label: "Revise", description: undefined },
-          { optionId: "plan_reject_and_exit", label: "Reject and Exit", description: undefined },
-        ],
-      },
-    });
-  });
-
-  it("maps ExitPlanMode approvals without a saved-path prefix", () => {
-    const state = createAcpMapperState("t-perm-plan-bare");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          toolCallId: "tool-plan-2",
-          title: "exit_plan_mode",
-          content: [
-            {
-              type: "content",
-              content: { type: "text", text: "Just the plan body" },
-            },
-          ],
-        },
-        options: [{ optionId: "plan_approve", name: "Approve", kind: "allow_once" }],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-plan-1",
-    );
-
-    expect(event.type).toBe("request.opened");
-    if (event.type !== "request.opened") return;
-    expect(event.payload.summary).toBe("Proposed plan");
-    expect(event.payload.details).toEqual({
-      toolName: "exit_plan_mode",
-      input: { plan: "Just the plan body" },
-    });
-  });
-
-  it("echoes Kimi v2 plan_review option ids (plan_opt_*) verbatim", () => {
-    const state = createAcpMapperState("t-perm-plan-opts");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          toolCallId: "3:tool-plan",
-          title: "ExitPlanMode",
-          content: [
-            {
-              type: "content",
-              content: {
-                type: "text",
-                text: "Plan saved to: /repo/.kimi-code/plans/p.md\n\n# Plan\n\n1. Step one",
-              },
-            },
-            {
-              type: "content",
-              content: {
-                type: "text",
-                text: "Requesting approval to Presenting plan and exiting plan mode",
-              },
-            },
-          ],
-        },
-        options: [
-          { optionId: "plan_opt_0", name: "Use REST", kind: "allow_once" },
-          { optionId: "plan_opt_1", name: "Use GraphQL", kind: "allow_once" },
-          { optionId: "plan_revise", name: "Revise", kind: "reject_once" },
-          { optionId: "plan_reject_and_exit", name: "Reject and Exit", kind: "reject_once" },
-        ],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-plan-2",
-    );
-
-    expect(event.type).toBe("request.opened");
-    if (event.type !== "request.opened") return;
-    expect(event.payload.details).toEqual({
-      toolName: "ExitPlanMode",
-      input: { plan: "# Plan\n\n1. Step one", planFilePath: "/repo/.kimi-code/plans/p.md" },
-    });
-    expect(event.payload.options).toEqual([
-      { optionId: "plan_opt_0", label: "Use REST", description: undefined },
-      { optionId: "plan_opt_1", label: "Use GraphQL", description: undefined },
-      { optionId: "plan_revise", label: "Revise", description: undefined },
-      { optionId: "plan_reject_and_exit", label: "Reject and Exit", description: undefined },
-    ]);
-  });
-
-  it("unwraps command approval input instead of surfacing raw JSON details", () => {
-    const state = createAcpMapperState("t-perm-command");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          title: "Run command: cd /repo && pnpm run typecheck 2>&1",
-          kind: "execute",
-          rawInput: {
-            command: "cd /repo && pnpm run typecheck 2>&1",
-            cwd: "/repo",
-          },
-        },
-        options: [
-          { optionId: "allow", name: "Allow", kind: "allow_once" },
-          { optionId: "reject", name: "Skip", kind: "reject_once" },
-        ],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-0",
-    );
-
-    expect(event).toEqual({
-      type: "request.opened",
-      threadId: "t-perm-command",
-      requestId: "acp-perm-0",
-      requestType: "command_execution_approval",
-      payload: {
-        summary: "Run command",
-        details: {
-          toolName: "execute",
-          displayName: "command",
-          input: {
-            command: "cd /repo && pnpm run typecheck 2>&1",
-            cwd: "/repo",
-          },
-        },
-        options: [
-          { optionId: "allow", label: "Allow", description: undefined },
-          { optionId: "reject", label: "Skip", description: undefined },
-        ],
-      },
-    });
-  });
-
-  it("classifies generic tool-call approvals as tool_call_approval with structured details", () => {
-    const state = createAcpMapperState("t-perm-tool");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          title: "browser__new_tab",
-          kind: "other",
-          rawInput: {
-            variant: "UseTool",
-            tool_name: "browser__new_tab",
-            tool_input: { url: "https://www.bing.com", activate: true },
-          },
-        },
-        options: [
-          { optionId: "always-allow", name: "always allow", kind: "allow_always" },
-          { optionId: "allow-once", name: "allow once", kind: "allow_once" },
-          { optionId: "reject-once", name: "reject once", kind: "reject_once" },
-        ],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-tool-0",
-    );
-
-    expect(event).toEqual({
-      type: "request.opened",
-      threadId: "t-perm-tool",
-      requestId: "acp-perm-tool-0",
-      requestType: "tool_call_approval",
-      payload: {
-        summary: "browser__new_tab",
-        details: {
-          toolName: "browser__new_tab",
-          input: { url: "https://www.bing.com", activate: true },
-        },
-        options: [
-          { optionId: "always-allow", label: "always allow", description: undefined },
-          { optionId: "allow-once", label: "allow once", description: undefined },
-          { optionId: "reject-once", label: "reject once", description: undefined },
-        ],
-      },
-    });
-  });
-
-  it("classifies Droid ApplyPatch approvals as apply_patch_approval", () => {
-    const state = createAcpMapperState("t-perm-applypatch");
-
-    const event = mapAcpPermissionRequest(
-      {
-        sessionId: "s1",
-        toolCall: {
-          title: "ApplyPatch",
-          kind: "other",
-          rawInput: {
-            patch: "*** Begin Patch\n*** Update File: src/foo.ts\n@@\n-old\n+new\n*** End Patch",
-          },
-        },
-        options: [
-          { optionId: "allow", name: "Allow", kind: "allow_once" },
-          { optionId: "reject", name: "Reject", kind: "reject_once" },
-        ],
-      } as Parameters<typeof mapAcpPermissionRequest>[0],
-      state,
-      "acp-perm-applypatch-0",
-    );
-
-    expect(event).toMatchObject({ requestType: "apply_patch_approval" });
-  });
-
   function seedToolCall(
     state: ReturnType<typeof createAcpMapperState>,
     toolCallId: string,
@@ -3634,7 +3627,7 @@ describe("mapAcpPermissionRequest", () => {
     );
   }
 
-  it("shows permission text from authoritative same-tool metadata", () => {
+  it("a request using same-tool command metadata", () => {
     const state = createAcpMapperState("t-perm-authoritative");
     seedToolCall(state, "tool-live", {
       command: "printf Q16_REAL > marker.txt",
@@ -3645,18 +3638,33 @@ describe("mapAcpPermissionRequest", () => {
       title: "Running command",
       kind: "execute",
     });
-    expect(event).toMatchObject({
+    expect(event).toEqual({
+      type: "request.opened",
+      threadId: "t-perm-authoritative",
+      requestId: "acp-perm-meta",
       requestType: "command_execution_approval",
       payload: {
+        summary: "Running command",
         details: {
+          toolName: "execute",
           displayName: "command",
-          input: { command: "printf Q16_REAL > marker.txt", cwd: "/work" },
+          input: {
+            command: "printf Q16_REAL > marker.txt",
+            cwd: "/work",
+          },
         },
+        options: [
+          {
+            optionId: "allow",
+            label: "Allow once",
+            description: undefined,
+          },
+        ],
       },
     });
   });
 
-  it("keeps an explicit request command ahead of retained metadata", () => {
+  it("a request with an explicit command overriding retained metadata", () => {
     const state = createAcpMapperState("t-perm-explicit");
     seedToolCall(state, "tool-live", { command: "from-state", cwd: "/state" });
     const event = permissionEvent(state, {
@@ -3665,12 +3673,33 @@ describe("mapAcpPermissionRequest", () => {
       kind: "execute",
       rawInput: { command: "from-request" },
     });
-    expect(event).toMatchObject({
-      payload: { details: { input: { command: "from-request", cwd: "/state" } } },
+    expect(event).toEqual({
+      type: "request.opened",
+      threadId: "t-perm-explicit",
+      requestId: "acp-perm-meta",
+      requestType: "command_execution_approval",
+      payload: {
+        summary: "Running command",
+        details: {
+          toolName: "execute",
+          displayName: "command",
+          input: {
+            command: "from-request",
+            cwd: "/state",
+          },
+        },
+        options: [
+          {
+            optionId: "allow",
+            label: "Allow once",
+            description: undefined,
+          },
+        ],
+      },
     });
   });
 
-  it("presents a retained file target when the request omits it", () => {
+  it("a read request using the retained file path", () => {
     const state = createAcpMapperState("t-perm-path");
     seedToolCall(state, "tool-read", { file_path: "/outside/shot.png" }, "Read", "read");
     const event = permissionEvent(state, {
@@ -3678,17 +3707,34 @@ describe("mapAcpPermissionRequest", () => {
       title: "Read",
       kind: "read",
     });
-    expect(event).toMatchObject({
+    expect(event).toEqual({
+      type: "request.opened",
+      threadId: "t-perm-path",
+      requestId: "acp-perm-meta",
       requestType: "tool_call_approval",
-      payload: { details: { input: { file_path: "/outside/shot.png" } } },
+      payload: {
+        summary: "Read",
+        details: {
+          toolName: "Read",
+          input: {
+            file_path: "/outside/shot.png",
+          },
+        },
+        options: [
+          {
+            optionId: "allow",
+            label: "Allow once",
+            description: undefined,
+          },
+        ],
+      },
     });
   });
 
-  it("shows permission text only from authoritative same-tool metadata, not a prompt, option label, title, or another tool", () => {
+  it("a command request with display text only", () => {
     const state = createAcpMapperState("t-perm-guess");
     seedToolCall(state, "tool-other", { command: "FOREIGN_COMMAND_SHOULD_NOT_APPEAR" });
     seedToolCall(state, "tool-placeholder", {});
-    expect(state.toolCallItems.get("tool-placeholder")?.payload.command).toBe("Running command");
 
     const guessed = permissionEvent(
       state,
@@ -3714,24 +3760,55 @@ describe("mapAcpPermissionRequest", () => {
         },
       ],
     );
-    const payload = (guessed as { payload?: { summary?: unknown; details?: unknown } }).payload;
-    expect(JSON.stringify(payload?.summary ?? "")).not.toContain("PRINTF_GUESS_SHOULD_NOT_APPEAR");
-    expect(JSON.stringify(payload?.summary ?? "")).not.toContain(
-      "FOREIGN_COMMAND_SHOULD_NOT_APPEAR",
-    );
-    expect(JSON.stringify(payload?.details ?? {})).not.toContain("PRINTF_GUESS_SHOULD_NOT_APPEAR");
-    expect(JSON.stringify(payload?.details ?? {})).not.toContain(
-      "FOREIGN_COMMAND_SHOULD_NOT_APPEAR",
-    );
-    expect(JSON.stringify(payload?.details ?? {})).not.toContain("Running command");
+    expect(guessed).toEqual({
+      type: "request.opened",
+      threadId: "t-perm-guess",
+      requestId: "acp-perm-meta",
+      requestType: "command_execution_approval",
+      payload: {
+        summary: "Running command",
+        details: undefined,
+        options: [
+          {
+            optionId: "allow",
+            label: "Allow printf PRINTF_GUESS_SHOULD_NOT_APPEAR",
+            description: undefined,
+          },
+        ],
+      },
+    });
+  });
+
+  it("a request with metadata only on another tool", () => {
+    const state = createAcpMapperState("t-perm-guess");
+    seedToolCall(state, "tool-other", { command: "FOREIGN_COMMAND_SHOULD_NOT_APPEAR" });
+    seedToolCall(state, "tool-placeholder", {});
 
     const foreign = permissionEvent(state, {
       toolCallId: "tool-missing",
       title: "tool",
       kind: "other",
     });
-    expect(JSON.stringify(foreign)).not.toContain("FOREIGN_COMMAND_SHOULD_NOT_APPEAR");
-    expect(JSON.stringify(foreign)).not.toContain("PRINTF_GUESS_SHOULD_NOT_APPEAR");
+    expect(foreign).toEqual({
+      type: "request.opened",
+      threadId: "t-perm-guess",
+      requestId: "acp-perm-meta",
+      requestType: "tool_call_approval",
+      payload: {
+        summary: "tool",
+        details: {
+          toolName: "tool",
+          input: undefined,
+        },
+        options: [
+          {
+            optionId: "allow",
+            label: "Allow once",
+            description: undefined,
+          },
+        ],
+      },
+    });
   });
 
   it("drops background task wait text chunks without opening an assistant message", () => {
@@ -3788,6 +3865,11 @@ describe("mapAcpPermissionRequest", () => {
       },
     ]);
 
+    const reasoningId = state.openReasoningItemId;
+    expect(reasoningId).toMatch(
+      /^reason-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u,
+    );
+
     // Chunk 2: finishes thinking and begins assistant message
     const events2 = mapAcpSessionUpdate(
       note({
@@ -3800,16 +3882,17 @@ describe("mapAcpPermissionRequest", () => {
     expect(state.openReasoningItemId).toBeUndefined();
     expect(state.openAssistantItemId).toBeDefined();
 
-    expect(events2.some((e) => e.type === "item.completed")).toBe(true);
-    const asstStarted = events2.find(
-      (e) =>
-        e.type === "item.started" && (e as { itemType?: string }).itemType === "assistant_message",
+    expect(events2[0]).toEqual({
+      type: "item.completed",
+      threadId: "t-thinking-msg",
+      itemId: reasoningId,
+    });
+    const assistantId = expectAssistantTextStart(
+      events2.slice(1),
+      "t-thinking-msg",
+      "Here is the result.",
     );
-    expect(asstStarted).toBeDefined();
-    const asstDelta = events2.find(
-      (e) => e.type === "content.delta" && (e as { stream?: string }).stream === "assistant_text",
-    );
-    expect(asstDelta).toMatchObject({ delta: "Here is the result." });
+    expect(state.openAssistantItemId).toBe(assistantId);
   });
 
   it("swallows background task wait text inside <thinking> blocks without emitting reasoning or assistant items", () => {

@@ -50,18 +50,42 @@ describe("parseAcpPermissionQuestions (Kimi v2 content shape)", () => {
     ]);
   });
 
-  it("recognizes the AskUserQuestion tool call by title without rawInput", () => {
-    expect(isAcpAskUserQuestionToolCall({ title: "AskUserQuestion" })).toBe(true);
-    expect(isAcpAskUserQuestionToolCall({ title: "Ask user 2 questions" })).toBe(true);
-    expect(isAcpAskUserQuestionToolCall({ title: "Bash" })).toBe(false);
-  });
+  describe("isAcpAskUserQuestionToolCall", () => {
+    describe("recognizes the AskUserQuestion tool call by title without rawInput", () => {
+      it('title "AskUserQuestion"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "AskUserQuestion" })).toBe(true);
+      });
 
-  it("recognizes Factory droid's bare AskUser tool call by title and name", () => {
-    expect(isAcpAskUserQuestionToolCall({ title: "AskUser" })).toBe(true);
-    expect(isAcpAskUserQuestionToolCall({ name: "ask_user" })).toBe(true);
-    expect(isAcpAskUserQuestionToolCall({ title: "AskUser", name: "ask_user" })).toBe(true);
-    expect(isAcpAskUserQuestionToolCall({ title: "TodoWrite" })).toBe(false);
-    expect(isAcpAskUserQuestionToolCall({ title: "Execute" })).toBe(false);
+      it('title "Ask user 2 questions"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "Ask user 2 questions" })).toBe(true);
+      });
+
+      it('title "Bash"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "Bash" })).toBe(false);
+      });
+    });
+
+    describe("recognizes Factory droid's bare AskUser tool call by title and name", () => {
+      it('title "AskUser"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "AskUser" })).toBe(true);
+      });
+
+      it('name "ask_user"', () => {
+        expect(isAcpAskUserQuestionToolCall({ name: "ask_user" })).toBe(true);
+      });
+
+      it('title "AskUser", name "ask_user"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "AskUser", name: "ask_user" })).toBe(true);
+      });
+
+      it('title "TodoWrite"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "TodoWrite" })).toBe(false);
+      });
+
+      it('title "Execute"', () => {
+        expect(isAcpAskUserQuestionToolCall({ title: "Execute" })).toBe(false);
+      });
+    });
   });
 
   it("does not reinterpret ordinary approvals as questions", () => {
@@ -310,8 +334,12 @@ describe("buildAcpQuestionPermissionAnswerEvents (Kimi v2 ids)", () => {
     ]);
   });
 
-  it("emits nothing for skipped or cancelled replies", () => {
-    for (const response of [{ optionId: "q0_skip" }, { action: "cancel" }]) {
+  describe("emits nothing for skipped or cancelled replies", () => {
+    it.each([
+      { name: "skip option", input: { optionId: "q0_skip" } },
+      { name: "cancel action", input: { action: "cancel" } },
+    ])("$name", ({ input }) => {
+      const response = input;
       expect(
         buildAcpQuestionPermissionAnswerEvents({
           threadId: "thread-1",
@@ -320,6 +348,6 @@ describe("buildAcpQuestionPermissionAnswerEvents (Kimi v2 ids)", () => {
           response,
         }),
       ).toEqual([]);
-    }
+    });
   });
 });

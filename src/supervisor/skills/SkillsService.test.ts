@@ -1108,54 +1108,78 @@ describe("SkillsService", () => {
     expect(winner?.providerId).toBe("agents");
   });
 
-  it.each(createAgentRegistry().map((adapter) => [adapter.kind, adapter] as const))(
+  describe.each(createAgentRegistry().map((adapter) => [adapter.kind, adapter] as const))(
     "delivers an inline portable skill through %s in both presentations",
-    async (kind, adapter) => {
-      await writeSkill(join(home, ".poracode", "skills", "inline-review"), "inline-review");
-      const providerService = new SkillsService({
-        adapters: new Map([[kind, adapter]]),
-        homeDirectory: () => home,
-        env: {},
+    (kind, adapter) => {
+      const arrange = async () => {
+        const skillDirectory = join(home, ".poracode", "skills", "inline-review");
+        await writeSkill(skillDirectory, "inline-review");
+        const providerService = new SkillsService({
+          adapters: new Map([[kind, adapter]]),
+          homeDirectory: () => home,
+          env: {},
+        });
+        const skillPath = join(skillDirectory, "SKILL.md");
+        const segments: PromptSegment[] = [
+          { kind: "text", content: "Please " },
+          {
+            kind: "skill",
+            name: "inline-review",
+            path: skillPath,
+            invocation: formatSkillInvocation(
+              adapter.skillSupport?.invocation ?? "prompt",
+              "inline-review",
+            ),
+            provider: adapter.label,
+            scope: "global",
+          },
+          { kind: "text", content: " before answering." },
+        ];
+        return { providerService, segments, skillDirectory, skillPath };
+      };
+
+      it("inlines the exact portable skill block for the GUI presentation", async () => {
+        const { providerService, segments, skillDirectory } = await arrange();
+        const dir = skillDirectory.replaceAll("\\", "/");
+        await expect(
+          providerService.buildTurnSkillInjection({
+            agentKind: kind,
+            projectLocation,
+            segments,
+          }),
+        ).resolves.toBe(
+          `The user invoked the following agent skill(s) for this request. Follow each skill's instructions. File paths referenced inside a skill are relative to its "dir" attribute.
+
+<skill name="inline-review" dir=${JSON.stringify(dir)}>
+---
+name: "inline-review"
+description: "inline-review description"
+---
+
+# inline-review
+</skill>`,
+        );
       });
-      const segments: PromptSegment[] = [
-        { kind: "text", content: "Please " },
-        {
-          kind: "skill",
-          name: "inline-review",
-          path: join(home, ".poracode", "skills", "inline-review", "SKILL.md"),
-          invocation: formatSkillInvocation(
-            adapter.skillSupport?.invocation ?? "prompt",
-            "inline-review",
-          ),
-          provider: adapter.label,
-          scope: "global",
-        },
-        { kind: "text", content: " before answering." },
-      ];
-      expect(
-        await providerService.buildTurnSkillInjection({
+
+      it("rewrites the portable skill as a path hint in the terminal prompt", async () => {
+        const { providerService, segments, skillPath } = await arrange();
+        const terminalSegments = await providerService.rewriteTerminalSkillSegments({
           agentKind: kind,
           projectLocation,
           segments,
-        }),
-      ).toContain('<skill name="inline-review"');
-      const terminalSegments = await providerService.rewriteTerminalSkillSegments({
-        agentKind: kind,
-        projectLocation,
-        segments,
+        });
+        const hintPath = skillPath.replaceAll("\\", "/");
+        const hint = `Use the "inline-review" agent skill: read ${hintPath} and follow its instructions.`;
+        expect(terminalSegments).toEqual([
+          { kind: "text", content: "Please " },
+          { kind: "text", content: hint },
+          { kind: "text", content: " before answering." },
+        ]);
+        const prompt = (adapter.formatPromptSegments ?? defaultFormatPromptSegments)(
+          terminalSegments,
+        );
+        expect(prompt).toBe(`Please ${hint} before answering.`);
       });
-      expect(terminalSegments[0]).toEqual(segments[0]);
-      expect(terminalSegments[2]).toEqual(segments[2]);
-      expect(terminalSegments[1]).toMatchObject({
-        kind: "text",
-        content: expect.stringContaining('Use the "inline-review" agent skill: read '),
-      });
-      const prompt = (adapter.formatPromptSegments ?? defaultFormatPromptSegments)(
-        terminalSegments,
-      );
-      expect(prompt).toContain("Please ");
-      expect(prompt).toContain("inline-review/SKILL.md");
-      expect(prompt).toContain(" before answering.");
     },
   );
 

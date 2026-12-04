@@ -167,6 +167,20 @@ describe("McpOAuthRelay", () => {
     expect(tokens).toHaveLength(2);
   });
 
+  it("fails closed when OAuth cannot authorize an open route", async () => {
+    let upstreamCalls = 0;
+    const upstream = await listen((_req, res) => {
+      upstreamCalls += 1;
+      res.end();
+    });
+    const { relay, authorize } = fixture();
+    const source = config(upstream);
+    const prepared = endpoint((await relay.prepare([source], location))[0]!);
+    authorize.mockResolvedValueOnce(source);
+    expect((await fetch(prepared.url, { headers: prepared.headers })).status).toBe(401);
+    expect(upstreamCalls).toBe(0);
+  });
+
   it("reuses redirect targets and rejects cross-origin redirects", async () => {
     const upstream = await listen((req, res) => {
       if (req.url === "/mcp") res.writeHead(307, { Location: "/canonical" }).end();
@@ -364,6 +378,25 @@ describe("McpOAuthRelay", () => {
       endpoint((await relay.prepare([config("https://upstream.test")], wsl))[0]!).headers
         .Authorization,
     ).toBe("Bearer upstream-one");
+  });
+
+  it("closes the upstream stream when the relay client disconnects", async () => {
+    const connected = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    const upstream = await listen((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(": ready\n\n");
+      res.once("close", () => closed.resolve());
+      connected.resolve();
+    });
+    const { relay } = fixture();
+    const server = endpoint((await relay.prepare([config(upstream)], location))[0]!);
+    const client = new AbortController();
+    const response = await fetch(server.url, { headers: server.headers, signal: client.signal });
+    await connected.promise;
+    client.abort();
+    await closed.promise;
+    await expect(response.text()).rejects.toThrow("operation was aborted");
   });
 
   it("cancels open upstream streams and rejects preparation after shutdown", async () => {

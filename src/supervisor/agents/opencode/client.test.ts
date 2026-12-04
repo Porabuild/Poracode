@@ -557,13 +557,15 @@ describe("acquireOpenCodeServer", () => {
   });
 
   it("does not leak a rejected server startup and respawns on the next acquire", async () => {
-    const failed = {
-      ...makeHandle("http://127.0.0.1:4096"),
-      baseUrl: Promise.reject(new Error("database is locked")),
-      password: Promise.reject(new Error("database is locked")),
-    };
+    const failed = makeHandle("http://127.0.0.1:4096");
     const recovered = makeHandle("http://127.0.0.1:4097");
-    mocks.spawnOpenCodeServer.mockReturnValueOnce(failed).mockReturnValueOnce(recovered);
+    mocks.spawnOpenCodeServer
+      .mockImplementationOnce(() => ({
+        ...failed,
+        baseUrl: Promise.reject(new Error("database is locked")),
+        password: Promise.reject(new Error("database is locked")),
+      }))
+      .mockReturnValueOnce(recovered);
 
     const { acquireOpenCodeServer } = await import("./client");
     await expect(

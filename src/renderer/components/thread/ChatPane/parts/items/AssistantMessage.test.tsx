@@ -29,7 +29,7 @@ describe("AssistantMessage", () => {
         return nextFrame;
       });
       vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
-      const text = "First buffered paragraph. ".repeat(80);
+      const text = "First buffered paragraph. ".repeat(80).trimEnd();
       const item: RuntimeChatItem = {
         id: `first-burst-${separateStart}`,
         type: "assistant_message",
@@ -75,7 +75,7 @@ describe("AssistantMessage", () => {
     { state: "updated", observedLive: true, isTurnActive: false },
     { state: "updated", observedLive: false, isTurnActive: true },
   ] as const)("shows existing or settled text immediately: %j", ({ isTurnActive, ...item }) => {
-    const text = "Existing paragraph. ".repeat(80);
+    const text = "Existing paragraph. ".repeat(80).trimEnd();
     const view = render(
       <AppProvider>
         <AssistantMessage
@@ -241,10 +241,13 @@ describe("AssistantMessage", () => {
       const { container, rerender } = render(reply("updated"));
       expect(readProjectFile).not.toHaveBeenCalled();
       rerender(reply("completed"));
+      const selectFrame = () =>
+        container.querySelector('iframe[title="Surface proposals with tighter corners"]');
+      await waitFor(() => expect(selectFrame()).toBeInTheDocument());
+      // The frame effect starts the real view import before it can assign a URL.
+      await act(() => vi.dynamicImportSettled());
       const frame = await waitFor(() => {
-        const preview = container.querySelector(
-          'iframe[title="Surface proposals with tighter corners"]',
-        );
+        const preview = selectFrame();
         expect(preview).toHaveAttribute("src", expect.stringContaining("/mcp-apps/sandbox/v1"));
         return preview;
       });

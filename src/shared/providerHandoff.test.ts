@@ -67,15 +67,24 @@ describe("resolveProviderHandoffStrategy", () => {
 });
 
 describe("targetGuaranteesReadThreadTool", () => {
-  it("trusts a chat target that bakes or rebuilds its MCP set", () => {
+  it("gui launch scope", () => {
     expect(targetGuaranteesReadThreadTool({ mcpScope: { gui: "launch" } }, "gui")).toBe(true);
+  });
+
+  it("gui always scope", () => {
     expect(targetGuaranteesReadThreadTool({ mcpScope: { gui: "always" } }, "gui")).toBe(true);
+  });
+
+  it("gui with no scope field", () => {
     // Absent scope falls back to the generic structured-runtime behavior.
     expect(targetGuaranteesReadThreadTool({}, "gui")).toBe(true);
   });
 
-  it("rejects a target whose runtime has no MCP wiring", () => {
+  it("gui none scope", () => {
     expect(targetGuaranteesReadThreadTool({ mcpScope: { gui: "none" } }, "gui")).toBe(false);
+  });
+
+  it("terminal none scope", () => {
     expect(targetGuaranteesReadThreadTool({ mcpScope: { terminal: "none" } }, "terminal")).toBe(
       false,
     );

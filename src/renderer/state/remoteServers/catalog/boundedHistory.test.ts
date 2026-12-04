@@ -11,6 +11,7 @@ import {
   invokeBoundedRuntimeItemsPage,
   loadOlderBoundedCompletedTurns,
   mergeBoundedTailTurns,
+  toCompletedTurnRecords,
 } from "./boundedHistory";
 import {
   invokeRecordedRuntimeItemsPage,
@@ -198,9 +199,11 @@ describe("boundedHistory", () => {
     };
     const merged = mergeBoundedTailTurns(snapshot, VIEW_THREAD_ID);
     expect(merged.completedTurns).toHaveLength(250);
-    expect(merged.completedTurns[0]?.startedAt).toBe(
-      older[0]?.startedAt ? new Date(older[0].startedAt).toISOString() : undefined,
-    );
+    expect(merged.completedTurns[0]).toEqual({
+      startedAt: new Date(BASE_TIME).toISOString(),
+      endedAt: new Date(BASE_TIME + 5_000).toISOString(),
+      anchorItemId: null,
+    });
   });
 
   it("replaces the turn level when the bounded tail is complete", () => {
@@ -212,6 +215,40 @@ describe("boundedHistory", () => {
     const snapshot = historyPage(null);
     const merged = mergeBoundedTailTurns(snapshot, VIEW_THREAD_ID);
     expect(merged).toBe(snapshot);
+  });
+
+  it("returns false without a request when the recorded tail is already complete", async () => {
+    const calls: TurnsCall[] = [];
+    configureBoundedHistoryClient((_desktopId, invoke) => invoke(makeTurnsClient(10, calls)));
+    recordBoundedHistoryTail({ desktopId: "d1", threadId: "rt-1", page: historyPage(null) });
+    expect(readBoundedHistoryTail(VIEW_THREAD_ID)?.cursor).toBeNull();
+
+    await expect(loadOlderBoundedCompletedTurns(VIEW_THREAD_ID)).resolves.toBe(false);
+
+    expect(calls).toHaveLength(0);
+    expect(readBoundedHistoryTail(VIEW_THREAD_ID)?.cursor).toBeNull();
+  });
+
+  it("drops completed turns whose timestamps do not parse", () => {
+    expect(
+      toCompletedTurnRecords([
+        {
+          startedAt: new Date(BASE_TIME).toISOString(),
+          endedAt: new Date(BASE_TIME + 5_000).toISOString(),
+          anchorItemId: "item-1",
+        },
+        {
+          startedAt: "not-a-date",
+          endedAt: new Date(BASE_TIME + 5_000).toISOString(),
+          anchorItemId: null,
+        },
+        {
+          startedAt: new Date(BASE_TIME + 10_000).toISOString(),
+          endedAt: "",
+          anchorItemId: null,
+        },
+      ]),
+    ).toEqual([{ startedAt: BASE_TIME, endedAt: BASE_TIME + 5_000, anchorItemId: "item-1" }]);
   });
 
   it("routes older runtime items through the bounded items route only with a tail", async () => {
@@ -241,9 +278,16 @@ describe("boundedHistory", () => {
     });
     expect(page).toEqual({ items: [], nextCursor: 4 });
     expect(itemsCalls).toHaveLength(1);
-    const input = itemsCalls[0] as { beforePosition: number; after: unknown };
+    const input = itemsCalls[0] as {
+      threadId: string;
+      beforePosition: number;
+      limit: number;
+      after: unknown;
+    };
+    expect(input.threadId).toBe("rt-1");
     expect(input.beforePosition).toBe(5);
-    expect(input.after).toBeDefined();
+    expect(input.limit).toBe(500);
+    expect(input.after).toEqual({ reads: "bounded-v1" });
   });
 
   it("forgets continuation state for a removed server", async () => {

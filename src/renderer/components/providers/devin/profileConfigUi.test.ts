@@ -430,12 +430,19 @@ describe("devinCloudDefaultsFormFromConfig", () => {
 });
 
 describe("parseDevinCloudRepositoryEntries and devinCloudFormIssues", () => {
-  it("splits on commas, trims, and drops blank segments", () => {
-    expect(parseDevinCloudRepositoryEntries("")).toEqual([]);
-    expect(parseDevinCloudRepositoryEntries(" acme/web , ,acme/api,")).toEqual([
-      "acme/web",
-      "acme/api",
-    ]);
+  describe("parseDevinCloudRepositoryEntries", () => {
+    describe("splits on commas, trims, and drops blank segments", () => {
+      it('""', () => {
+        expect(parseDevinCloudRepositoryEntries("")).toEqual([]);
+      });
+
+      it('" acme/web , ,acme/api,"', () => {
+        expect(parseDevinCloudRepositoryEntries(" acme/web , ,acme/api,")).toEqual([
+          "acme/web",
+          "acme/api",
+        ]);
+      });
+    });
   });
 
   it("reports no issues for savable forms", () => {

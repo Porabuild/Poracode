@@ -60,18 +60,28 @@ describe("telemetry consent", () => {
     ).toBe(true);
   });
 
-  it("lets environment hard-off switches win over an opt-in", () => {
-    for (const env of [
-      { PORACODE_TELEMETRY_ENABLED: "0" },
-      { PORACODE_TELEMETRY_ENABLED: "false" },
-      { DO_NOT_TRACK: "1" },
-      { CI: "true" },
-    ]) {
-      expect(isTelemetryHardDisabledByEnv(env)).toBe(true);
-    }
+  it.each([
+    ["PORACODE_TELEMETRY_ENABLED=0", { PORACODE_TELEMETRY_ENABLED: "0" }],
+    ["PORACODE_TELEMETRY_ENABLED=false", { PORACODE_TELEMETRY_ENABLED: "false" }],
+    ["DO_NOT_TRACK=1", { DO_NOT_TRACK: "1" }],
+    ["CI=true", { CI: "true" }],
+  ])("isTelemetryHardDisabledByEnv disables telemetry for %s", (_label, env) => {
+    expect(isTelemetryHardDisabledByEnv(env)).toBe(true);
+  });
+
+  it("isProductAnalyticsDisabledByEnv is disabled by POSTHOG_ENABLED 0", () => {
     expect(isProductAnalyticsDisabledByEnv({ POSTHOG_ENABLED: "0" })).toBe(true);
+  });
+
+  it("isCrashReportsDisabledByEnv is disabled by PORACODE_CRASH_REPORTS_ENABLED 0", () => {
     expect(isCrashReportsDisabledByEnv({ PORACODE_CRASH_REPORTS_ENABLED: "0" })).toBe(true);
+  });
+
+  it("isCrashReportsDisabledByEnv is disabled by SENTRY_DSN off", () => {
     expect(isCrashReportsDisabledByEnv({ SENTRY_DSN: "off" })).toBe(true);
+  });
+
+  it("isCrashReportsDisabledByEnv keeps the build DSN fallback for an empty SENTRY_DSN", () => {
     // An empty SENTRY_DSN means "unset" and keeps the build DSN fallback.
     expect(isCrashReportsDisabledByEnv({ SENTRY_DSN: "" })).toBe(false);
   });

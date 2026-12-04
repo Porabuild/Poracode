@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import type { MessageReplyForm } from "@/shared/contracts";
 import { buildMessageReplyAnswer, readMessageReplyAnswer } from "./messageReplyAnswerPayload";

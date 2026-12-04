@@ -1,10 +1,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { RuntimeHistoryGapAcknowledgeResult } from "@/shared/runtimeHistoryNotice";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import {
   dbApplyThreadRuntimeEvents,
@@ -108,11 +112,17 @@ describe.skipIf(!sqliteAvailable)(
   () => {
     let dir: string;
     let dbPath: string;
+    let template: ClosedDatabaseTemplate;
+
+    beforeAll(() => {
+      template = createClosedDatabaseTemplate(nativeBindingEnv);
+      return () => template.cleanup();
+    });
 
     beforeEach(() => {
       if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
       dir = mkdtempSync(join(tmpdir(), "poracode-history-ack-"));
-      dbPath = join(dir, "state.sqlite");
+      dbPath = template.copyInto(dir);
       initDatabase(dbPath);
       dbUpsertProject(
         {
@@ -262,7 +272,15 @@ describe.skipIf(!sqliteAvailable)(
       // The next refusal's durable write fails: it becomes a bounded obligation.
       getSqlite().pragma("query_only = ON");
       try {
-        expect(dbApplyThreadRuntimeEvents(A, [oversize(A)])).toMatchObject({ kind: "refused" });
+        // Thread A is still contaminated (`oversize`, thread scope) from the
+        // first refusal, so this batch is refused by the contamination gate
+        // before it can reach the queue; its durable recordGap then fails
+        // under query_only and becomes the bounded pending obligation.
+        expect(dbApplyThreadRuntimeEvents(A, [oversize(A)])).toMatchObject({
+          kind: "refused",
+          reason: "oversize",
+          scope: "thread",
+        });
       } finally {
         getSqlite().pragma("query_only = OFF");
       }

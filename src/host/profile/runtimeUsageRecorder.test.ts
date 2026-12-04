@@ -22,20 +22,27 @@ function makeThread(id: string, agentKind: string, overrides: Partial<Thread> = 
   };
 }
 
-function createHarness(threadsList: Thread[], initialNow = 10_000) {
+function createHarness(
+  threadsList: Thread[],
+  initialNow = 10_000,
+  appendUsageEvents?: (events: readonly UsageEventInputPayload[]) => void,
+) {
   let now = initialNow;
   const threads = new Map(threadsList.map((t) => [t.id, t]));
   const getThread = vi.fn<(id: string) => Thread | null>((id) => threads.get(id) ?? null);
   const appended: UsageEventInputPayload[] = [];
+  const errors: unknown[] = [];
   const recorder = new RuntimeUsageRecorder({
     getThread,
-    appendUsageEvents: (events) => appended.push(...events),
+    appendUsageEvents: appendUsageEvents ?? ((events) => appended.push(...events)),
     now: () => now,
+    onError: (error) => errors.push(error),
   });
   return {
     recorder,
     getThread,
     appended,
+    errors,
     setNow: (next: number) => {
       now = next;
     },
@@ -308,6 +315,63 @@ describe("RuntimeUsageRecorder", () => {
         value: 1,
       },
     ]);
+  });
+
+  it("counts a repeated turn completion once", () => {
+    const h = createHarness([makeThread("t-1", "provider-a")], 1_000);
+    h.recorder.observeRuntimeEvents("t-1", [
+      { type: "turn.started", threadId: "t-1", turnId: "turn-1" },
+    ]);
+    h.setNow(4_500);
+    h.recorder.observeRuntimeEvents("t-1", [
+      { type: "turn.completed", threadId: "t-1", turnId: "turn-1", state: "completed" },
+    ]);
+    h.recorder.observeRuntimeEvents("t-1", [
+      { type: "turn.completed", threadId: "t-1", turnId: "turn-1", state: "completed" },
+    ]);
+    h.recorder.flush();
+
+    expect(h.emitted("turn")).toEqual([
+      expect.objectContaining({ provider: "provider-a", value: 3_500 }),
+    ]);
+  });
+
+  it("an append failure is reported and recording continues", () => {
+    const persisted: UsageEventInputPayload[] = [];
+    const failure = new Error("append failed");
+    let failing = true;
+    const h = createHarness([makeThread("t-1", "provider-a")], 10_000, (events) => {
+      if (failing) throw failure;
+      persisted.push(...events);
+    });
+
+    h.recorder.observeRuntimeEvents("t-1", [
+      {
+        type: "item.started",
+        threadId: "t-1",
+        itemId: "msg-1",
+        itemType: "user_message",
+        payload: { text: "hello" },
+      },
+    ]);
+    h.recorder.flush();
+
+    expect(h.errors).toEqual([failure]);
+    expect(persisted).toEqual([]);
+
+    failing = false;
+    h.recorder.observeRuntimeEvents("t-1", [
+      {
+        type: "item.started",
+        threadId: "t-1",
+        itemId: "msg-2",
+        itemType: "user_message",
+        payload: { text: "again" },
+      },
+    ]);
+    h.recorder.flush();
+
+    expect(persisted).toEqual([expect.objectContaining({ kind: "message" })]);
   });
 });
 

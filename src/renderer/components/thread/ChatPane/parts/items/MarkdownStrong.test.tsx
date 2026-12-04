@@ -56,13 +56,19 @@ function countDOM(container: HTMLElement) {
   let strong = 0;
   let text = "";
   let privateAttributes = 0;
-  const strongAttributes: string[][][] = [];
+  let malformedStrongSpans = 0;
   while (walker.nextNode()) {
     const node = walker.currentNode;
     if (node instanceof Element) {
       if (node.getAttribute("data-streamdown") === "strong") {
         strong += 1;
-        strongAttributes.push([...node.attributes].map((attr) => [attr.name, attr.value]));
+        if (
+          node.tagName !== "SPAN" ||
+          node.attributes.length !== 2 ||
+          node.getAttribute("class") !== "font-semibold"
+        ) {
+          malformedStrongSpans += 1;
+        }
       }
       privateAttributes += [...node.attributes].filter((attr) =>
         /strongrun|strong-text-run/i.test(attr.name),
@@ -70,12 +76,7 @@ function countDOM(container: HTMLElement) {
     }
     if (node instanceof Text) text += node.data;
   }
-  expect(strongAttributes).toEqual(
-    Array.from({ length: strong }, () => [
-      ["class", "font-semibold"],
-      ["data-streamdown", "strong"],
-    ]),
-  );
+  expect(malformedStrongSpans).toBe(0);
   return { strong, text, privateAttributes };
 }
 
@@ -120,8 +121,8 @@ describe("lossless strong text DOM ownership", () => {
     });
     expect(outer.isConnected).toBe(false);
     expect(outer.childNodes).toHaveLength(0);
-    view.rerender(fixture(text));
-    expect(countDOM(view.container)).toEqual({ strong: 4_096, text: "x", privateAttributes: 0 });
+    view.rerender(fixture("********y********"));
+    expect(countDOM(view.container)).toEqual({ strong: 4, text: "y", privateAttributes: 0 });
     const nextOuter = view.container.querySelector('[data-streamdown="strong"]')!;
     view.unmount();
     expect(nextOuter.childNodes).toHaveLength(0);

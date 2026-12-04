@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { GitFileChange, GitStatusResult } from "./contracts";
+import { buildGitStatusSummaryFromOutput } from "../supervisor/git/statusParsing";
+import type { GitStatusResult } from "./contracts";
 import {
   applyGitStatePatch,
   mergedPrBasePullRemote,
@@ -114,15 +115,8 @@ describe("applyGitStatePatch", () => {
   });
 });
 
-describe("merged PR base pull eligibility", () => {
-  const change = (path: string): GitFileChange => ({
-    path,
-    status: "modified",
-    staged: false,
-    insertions: 1,
-    deletions: 0,
-  });
-  const status = (overrides: Partial<GitStatusResult> = {}): GitStatusResult => ({
+describe("mergedPrBasePullRemote", () => {
+  const cleanBaseStatus: GitStatusResult = {
     isRepo: true,
     branch: "main",
     tracking: "origin/main",
@@ -134,23 +128,76 @@ describe("merged PR base pull eligibility", () => {
     unstaged: [],
     totalInsertions: 0,
     totalDeletions: 0,
-    ...overrides,
+  };
+
+  it("a clean base checkout tracking origin/main", () => {
+    expect(mergedPrBasePullRemote(cleanBaseStatus, "main")).toEqual("origin");
   });
 
-  it("pulls the tracked remote only from a clean base checkout with nothing unpushed", () => {
-    expect(mergedPrBasePullRemote(status(), "main")).toBe("origin");
-  });
-
-  it.each([
-    ["another branch", { branch: "feature" }],
-    ["no remote", { hasRemote: false }],
-    ["no tracking", { tracking: "" }],
-    ["unpushed commits", { ahead: 1 }],
-    ["staged changes", { staged: [change("a.ts")] }],
-    ["unstaged changes", { unstaged: [change("b.ts")] }],
-    ["a merge in progress", { mergeInProgress: true }],
+  it.each<[string, Partial<GitStatusResult>]>([
+    ["a checkout on another branch", { branch: "feature" }],
+    ["a checkout with no remote", { hasRemote: false }],
+    ["an empty tracking string", { tracking: "" }],
+    ["a checkout one commit ahead", { ahead: 1 }],
+    [
+      "a checkout with one staged change",
+      {
+        staged: [{ path: "a.ts", status: "modified", staged: false, insertions: 1, deletions: 0 }],
+      },
+    ],
+    [
+      "a checkout with one unstaged change",
+      {
+        unstaged: [
+          { path: "b.ts", status: "modified", staged: false, insertions: 1, deletions: 0 },
+        ],
+      },
+    ],
+    ["a checkout with a merge in progress", { mergeInProgress: true }],
     ["tracking without a remote separator", { tracking: "main" }],
-  ])("declines %s", (_label, overrides) => {
-    expect(mergedPrBasePullRemote(status(overrides), "main")).toBeNull();
+  ])("%s", (_name, overrides) => {
+    expect(mergedPrBasePullRemote({ ...cleanBaseStatus, ...overrides }, "main")).toEqual(null);
+  });
+
+  it("tracking u/release/next on a clean base checkout", () => {
+    expect(
+      mergedPrBasePullRemote(
+        { ...cleanBaseStatus, branch: "release/next", tracking: "u/release/next" },
+        "release/next",
+      ),
+    ).toEqual("u");
+  });
+
+  it("tracking with a leading remote separator", () => {
+    expect(mergedPrBasePullRemote({ ...cleanBaseStatus, tracking: "/main" }, "main")).toEqual(null);
+  });
+
+  it("a checkout with full merge status and an unmerged file", () => {
+    const status: GitStatusResult = {
+      ...cleanBaseStatus,
+      detail: "full",
+      headSha: "0123456789abcdef0123456789abcdef01234567",
+      mergeInProgress: true,
+      mergeMessage: "Merge branch 'feature'",
+      // Git status reports unmerged entries separately from staged and unstaged changes.
+      conflictFiles: [{ path: "a.ts", status: "U", staged: false, insertions: 4, deletions: 1 }],
+    };
+    expect(mergedPrBasePullRemote(status, "main")).toEqual(null);
+  });
+
+  it("a base checkout with a staged change from git status", () => {
+    const status = buildGitStatusSummaryFromOutput(
+      [
+        "# branch.head main",
+        "# branch.upstream origin/main",
+        "# branch.ab +0 -1",
+        "1 M. N... 100644 100644 100644 0123456789abcdef0123456789abcdef01234567 89abcdef0123456789abcdef0123456789abcdef a.ts",
+      ].join("\n"),
+      "",
+    );
+    expect(status.staged).toEqual([
+      { path: "a.ts", status: "M", staged: true, insertions: 0, deletions: 0 },
+    ]);
+    expect(mergedPrBasePullRemote(status, "main")).toEqual(null);
   });
 });

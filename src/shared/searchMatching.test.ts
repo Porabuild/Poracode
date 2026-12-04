@@ -55,9 +55,18 @@ describe("search matching", () => {
     ]);
   });
 
-  it("treats empty searches as unfiltered and does not highlight them", () => {
-    const query = createSearchQuery("  ");
-    expect(scoreSearchFields([{ text: "Any name" }], query)).toBe(0);
-    expect(getSearchMatchRanges("Any name", query)).toEqual([]);
+  // treats empty searches as unfiltered and does not highlight them.
+  describe("scoreSearchFields", () => {
+    it("a whitespace-only query", () => {
+      const query = createSearchQuery("  ");
+      expect(scoreSearchFields([{ text: "Any name" }], query)).toBe(0);
+    });
+  });
+
+  describe("getSearchMatchRanges", () => {
+    it("a whitespace-only query", () => {
+      const query = createSearchQuery("  ");
+      expect(getSearchMatchRanges("Any name", query)).toEqual([]);
+    });
   });
 });

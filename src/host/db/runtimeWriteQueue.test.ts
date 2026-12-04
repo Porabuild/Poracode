@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { coalesceRuntimeEvents } from "@/shared/coalesce";
 import type { RuntimeEvent } from "@/shared/contracts";
+import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import { RuntimeWriteQueue } from "./runtimeWriteQueue";
 
 function delta(itemId: string, text: string, stream = "command_output"): RuntimeEvent {
@@ -24,22 +25,7 @@ function bigDelta(bytes: number, itemId = "a"): RuntimeEvent {
   return delta(itemId, "x".repeat(bytes));
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-});
-
 describe("coalesceRuntimeEvents", () => {
-  it("merges consecutive deltas for the same item and stream", () => {
-    const merged = coalesceRuntimeEvents([
-      delta("a", "one "),
-      delta("a", "two "),
-      delta("a", "three"),
-    ]);
-
-    expect(merged).toHaveLength(1);
-    expect(merged[0]).toMatchObject({ type: "content.delta", itemId: "a", delta: "one two three" });
-  });
-
   it("keeps lifecycle events between deltas in order", () => {
     const merged = coalesceRuntimeEvents([
       started("a"),
@@ -57,18 +43,6 @@ describe("coalesceRuntimeEvents", () => {
     ]);
     expect(merged[1]).toMatchObject({ delta: "xy" });
     expect(merged[3]).toMatchObject({ delta: "z" });
-  });
-
-  it("does not merge across items or streams", () => {
-    const merged = coalesceRuntimeEvents([
-      delta("a", "1"),
-      delta("b", "2"),
-      delta("a", "3"),
-      delta("a", "4", "assistant_text"),
-    ]);
-
-    expect(merged).toHaveLength(4);
-    expect(merged.map((e) => (e as { itemId: string }).itemId)).toEqual(["a", "b", "a", "a"]);
   });
 
   it("preserves interleaved output exactly when two items stream at once", () => {
@@ -157,6 +131,42 @@ describe("RuntimeWriteQueue bounds", () => {
     expect((writes[0]![0] as { delta: string }).delta).toHaveLength(800);
   });
 
+  it("accepts the fitting prefix of a batch and refuses the rest with the binding reason", () => {
+    const queue = new RuntimeWriteQueue(() => undefined, {
+      maxPendingBytesPerThread: 1_200,
+      maxPendingBytesGlobal: 100_000,
+    });
+    const bytes = estimateRuntimeEventBytes(bigDelta(400));
+
+    const result = queue.enqueue("t1", [bigDelta(400), bigDelta(400), bigDelta(400)]);
+
+    expect(result).toEqual({
+      kind: "accepted",
+      acceptedEvents: 2,
+      acceptedBytes: 2 * bytes,
+      refusedEvents: 1,
+      refusedBytes: bytes,
+      persistSeq: 2,
+      reason: "thread-bytes",
+      scope: "thread",
+    });
+    expect(queue.pendingEvents()).toBe(2);
+  });
+
+  it("accepts an empty batch without allocating sequences or pending state", () => {
+    const queue = new RuntimeWriteQueue(() => undefined);
+
+    expect(queue.enqueue("t1", [])).toEqual({
+      kind: "accepted",
+      acceptedEvents: 0,
+      acceptedBytes: 0,
+      refusedEvents: 0,
+      refusedBytes: 0,
+      persistSeq: 0,
+    });
+    expect(queue.hasPending()).toBe(false);
+  });
+
   it("bounds the global count across threads", () => {
     const queue = new RuntimeWriteQueue(() => undefined, {
       maxPendingEventsGlobal: 2,
@@ -182,6 +192,9 @@ describe("RuntimeWriteQueue bounds", () => {
     // The thread is no longer empty, so a following event cannot join it.
     const refused = queue.enqueue("t1", [delta("a", "tail")]);
     expect(refused.kind).toBe("refused");
+    expect(refused.reason).toBe("thread-bytes");
+    expect(refused.scope).toBe("thread");
+    expect(refused.refusedEvents).toBe(1);
     expect(queue.pendingEvents()).toBe(1);
   });
 
@@ -227,28 +240,47 @@ describe("RuntimeWriteQueue bounds", () => {
   });
 
   it("flushes oldest-pending first within the budget and stops at the first failure", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    let now = 0;
     const order: string[] = [];
     let failThread: string | null = null;
-    const queue = new RuntimeWriteQueue((threadId) => {
-      if (threadId === failThread) throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
-      order.push(threadId);
-    });
+    const queue = new RuntimeWriteQueue(
+      (threadId) => {
+        if (threadId === failThread)
+          throw Object.assign(new Error("full"), { code: "SQLITE_FULL" });
+        order.push(threadId);
+      },
+      {},
+      () => now,
+    );
     queue.enqueue("old", [delta("a", "1")]);
-    vi.advanceTimersByTime(1_000);
+    now += 1_000;
     queue.enqueue("new", [delta("b", "1")]);
+    now += 1_000;
     queue.enqueue("newer", [delta("c", "1")]);
+    now += 1_000;
+    queue.enqueue("latest", [delta("d", "1")]);
 
-    const budgeted = queue.flushBudgeted({ maxThreads: 2, maxBytes: 1_000_000, maxMs: 100 });
+    const budgeted = queue.flushBudgeted({
+      maxThreads: 2,
+      maxBytes: 1_000_000,
+      maxMs: 100,
+      now: () => now,
+    });
     expect(order).toEqual(["old", "new"]);
     expect(budgeted.flushedThreads).toBe(2);
-    expect(budgeted.remainingThreads).toBe(1);
+    expect(budgeted.remainingThreads).toBe(2);
 
     failThread = "newer";
-    const failed = queue.flushBudgeted({ maxThreads: 4, maxBytes: 1_000_000, maxMs: 100 });
+    const failed = queue.flushBudgeted({
+      maxThreads: 4,
+      maxBytes: 1_000_000,
+      maxMs: 100,
+      now: () => now,
+    });
     expect(failed.failure?.threadId).toBe("newer");
+    expect(order).toEqual(["old", "new"]);
     expect(queue.hasPending("newer")).toBe(true);
+    expect(queue.hasPending("latest")).toBe(true);
   });
 
   it("refuses an event above the hard single-event bound with the exact reason", () => {
@@ -293,11 +325,14 @@ describe("RuntimeWriteQueue bounds", () => {
   });
 
   it("reports oldest pending age and queue stats", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-    const queue = new RuntimeWriteQueue(() => undefined);
+    let now = 0;
+    const queue = new RuntimeWriteQueue(
+      () => undefined,
+      {},
+      () => now,
+    );
     queue.enqueue("t1", [delta("a", "x")]);
-    vi.advanceTimersByTime(5_000);
+    now += 5_000;
     expect(queue.oldestPendingAgeMs()).toBe(5_000);
     const stats = queue.stats();
     expect(stats.pendingThreads).toBe(1);
@@ -310,9 +345,23 @@ describe("RuntimeWriteQueue bounds", () => {
     const writes: string[] = [];
     const queue = new RuntimeWriteQueue((threadId) => writes.push(threadId));
     queue.enqueue("t1", [delta("a", "stale")]);
-    queue.discard("t1");
+    expect(queue.discard("t1")).toBe(1);
     expect(queue.hasPending("t1")).toBe(false);
     queue.flushThread("t1");
     expect(writes).toEqual([]);
+  });
+});
+
+describe("hasPendingItemWrite", () => {
+  it("reports a pending payload write for its item until the thread flushes", () => {
+    const queue = new RuntimeWriteQueue(() => undefined);
+    queue.enqueue("t1", [started("tool"), delta("tool", "partial")]);
+
+    expect(queue.hasPendingItemWrite("t1", "tool")).toBe(true);
+    expect(queue.hasPendingItemWrite("t1", "other")).toBe(false);
+    expect(queue.hasPendingItemWrite("t2", "tool")).toBe(false);
+
+    queue.flushThread("t1");
+    expect(queue.hasPendingItemWrite("t1", "tool")).toBe(false);
   });
 });

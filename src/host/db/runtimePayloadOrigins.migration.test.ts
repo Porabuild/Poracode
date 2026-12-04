@@ -1,7 +1,15 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  constants,
+  copyFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
 import {
   assertRequiredDatabaseSchema,
@@ -28,6 +36,30 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin migration 54", () => {
   let directory: string;
   let path: string;
   let handles: SqliteDatabase[];
+  let fixtureDirectory: string | undefined;
+  let fixturePath: string;
+
+  beforeAll(() => {
+    mkdirSync("tmp", { recursive: true });
+    fixtureDirectory = mkdtempSync(join("tmp", "origin-migration-fixture-"));
+    try {
+      fixturePath = join(fixtureDirectory, "schema53.sqlite");
+      const fixture = createSchema53PayloadOriginDatabase(fixturePath);
+      fixture.close();
+      const sidecars = readdirSync(fixtureDirectory).filter((name) => name !== "schema53.sqlite");
+      if (sidecars.length > 0) {
+        throw new Error(`schema53 fixture left sidecar files: ${sidecars.join(", ")}`);
+      }
+    } catch (error) {
+      rmSync(fixtureDirectory, { recursive: true, force: true });
+      fixtureDirectory = undefined;
+      throw error;
+    }
+  });
+
+  afterAll(() => {
+    if (fixtureDirectory) rmSync(fixtureDirectory, { recursive: true, force: true });
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
@@ -45,9 +77,54 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin migration 54", () => {
   });
 
   function schema53() {
-    const sqlite = createSchema53PayloadOriginDatabase(path);
+    copyFileSync(fixturePath, path, constants.COPYFILE_EXCL);
+    const sqlite = new Database(path, {
+      ...(nativeBindingEnv ? { nativeBinding: nativeBindingEnv } : {}),
+    });
+    sqlite.pragma("foreign_keys = ON");
     handles.push(sqlite);
     return sqlite;
+  }
+
+  function expectPayloadOriginSchemaObjects(sqlite: SqliteDatabase): void {
+    expect(
+      sqlite
+        .prepare(`SELECT type, name, tbl_name FROM sqlite_master WHERE name IN (
+          'thread_runtime_item_payload_origins',
+          'runtime_payload_origin_insert_reset',
+          'runtime_payload_origin_update_reset') ORDER BY name`)
+        .all(),
+    ).toEqual([
+      {
+        type: "trigger",
+        name: "runtime_payload_origin_insert_reset",
+        tbl_name: "thread_runtime_items",
+      },
+      {
+        type: "trigger",
+        name: "runtime_payload_origin_update_reset",
+        tbl_name: "thread_runtime_items",
+      },
+      {
+        type: "table",
+        name: "thread_runtime_item_payload_origins",
+        tbl_name: "thread_runtime_item_payload_origins",
+      },
+    ]);
+    const indexes = sqlite
+      .prepare('SELECT name, origin, "unique" FROM pragma_index_list(?)')
+      .all("thread_runtime_item_payload_origins") as {
+      name: string;
+      origin: string;
+      unique: number;
+    }[];
+    const primaryKeys = indexes.filter((index) => index.origin === "pk");
+    expect(primaryKeys).toHaveLength(1);
+    expect(primaryKeys[0]!.unique).toBe(1);
+    const keyColumns = sqlite
+      .prepare("SELECT name FROM pragma_index_info(?) ORDER BY seqno")
+      .all(primaryKeys[0]!.name) as { name: string }[];
+    expect(keyColumns.map((column) => column.name)).toEqual(["thread_id", "item_id"]);
   }
 
   it("migrates actual schema53 and reopens without changing payload, head, tail or gap bytes", async () => {
@@ -110,6 +187,8 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin migration 54", () => {
     const fresh = initDatabase(join(directory, "fresh.sqlite"));
     expect(originSchemaEvidence(fresh)).toEqual(originSchemaEvidence(sqlite));
     expect(() => assertRequiredDatabaseSchema(fresh)).not.toThrow();
+    expectPayloadOriginSchemaObjects(sqlite);
+    expectPayloadOriginSchemaObjects(fresh);
     expect(
       fresh.prepare("PRAGMA foreign_key_list(thread_runtime_item_payload_origins)").all(),
     ).toMatchObject([
@@ -135,6 +214,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin migration 54", () => {
     expect(() => initDatabase(path, { schemaMode: "validate" })).toThrow(/payload_origins/);
     closeDatabase();
     expect(() => initDatabase(path)).not.toThrow();
+    expectPayloadOriginSchemaObjects(getSqlite());
   });
 
   it("rolls back origin DDL and schema version together when the schema54 version write fails", () => {
@@ -152,6 +232,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin migration 54", () => {
     sqlite.exec("DROP TRIGGER fail_schema54");
     runDatabaseMigrations(sqlite, 53);
     expect(() => assertRequiredDatabaseSchema(sqlite)).not.toThrow();
+    expectPayloadOriginSchemaObjects(sqlite);
   });
 
   it.each(["migrate", "validate"] as const)(
@@ -181,6 +262,7 @@ describe.skipIf(!sqliteAvailable)("runtime payload origin migration 54", () => {
       });
       handles.push(copied);
       expect(() => assertRequiredDatabaseSchema(copied)).not.toThrow();
+      expectPayloadOriginSchemaObjects(copied);
       expect(readRuntimePayloadOrigin(copied, "thread-1", "growing")).toEqual(ORIGIN_A);
       expect(captureSchema53PayloadOriginEvidence(copied)).toEqual(before);
     }

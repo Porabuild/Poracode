@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 import {
+  CursorSdkWorkerStartupError,
   spawnCursorSdkWorker,
   terminateCursorSdkWorkerTree,
   type CursorSdkWorkerClientDependencies,
@@ -25,13 +26,21 @@ const nativeProjectLocation = (path: string): ProjectLocation =>
 afterEach(() => {
   for (const child of children.splice(0)) child.kill();
   for (const directory of tempDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    rmSync(directory, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 50,
+    });
   }
 });
 
 describe("spawnCursorSdkWorker", () => {
   beforeEach(() => {
-    primeWslLaunchEnvironment("Ubuntu", { shellPath: "/bin/bash", home: "/home/demo" });
+    primeWslLaunchEnvironment("Ubuntu", {
+      shellPath: "/bin/bash",
+      home: "/home/demo",
+    });
   });
 
   it("fails the boot when a staged helper speaks an older protocol", async () => {
@@ -91,7 +100,9 @@ describe("spawnCursorSdkWorker", () => {
     });
 
     const probeResult = await client.probe();
-    expect(discoveryEchoOf(probeResult)).toEqual({ configuredPath: "/opt/configured/sdk" });
+    expect(discoveryEchoOf(probeResult)).toEqual({
+      configuredPath: "/opt/configured/sdk",
+    });
     await client.dispose();
   });
 
@@ -158,7 +169,9 @@ describe("spawnCursorSdkWorker", () => {
         },
       }),
     ).resolves.toEqual({ agentId: "agent-fixture", model: { id: "fixture" } });
-    await expect(client.start({ message: "hello" })).resolves.toEqual({ runId: "run-fixture" });
+    await expect(client.start({ message: "hello" })).resolves.toEqual({
+      runId: "run-fixture",
+    });
     await expect(client.summarize()).resolves.toEqual({ runId: "run-fixture" });
     await waitFor(() => received.includes("result"));
     expect(received).toContain("delta");
@@ -168,7 +181,11 @@ describe("spawnCursorSdkWorker", () => {
 
   it("stages into WSL, uses the resolved in-distro Node, and keeps API keys off argv", async () => {
     const fixture = makeProtocolFixture();
-    const calls: Array<{ command: string; args: readonly string[]; options: SpawnOptions }> = [];
+    const calls: Array<{
+      command: string;
+      args: readonly string[];
+      options: SpawnOptions;
+    }> = [];
     vi.stubEnv("CURSOR_API_KEY", "windows-cursor-key");
     vi.stubEnv("GROK_BUILD_API_KEY", "windows-grok-key");
     vi.stubEnv("WSLENV", "PATH/p:CURSOR_API_KEY/u:grok_build_api_key/u:KEEP_SDK_TEST");
@@ -422,39 +439,57 @@ describe("spawnCursorSdkWorker", () => {
     // real child enough time to acknowledge initialize under parallel CI load.
     const shortTimeoutMs = 1_000;
     const delayedAckMs = 1_500;
-    const slowStart = makeDelayedMethodFixture("start", delayedAckMs);
-    const starter = await spawnCursorSdkWorker({
-      projectLocation: nativeProjectLocation(slowStart.directory),
-      workerPath: slowStart.path,
-      requestTimeoutMs: shortTimeoutMs,
-    });
-    await starter.initialize({
-      createOptions: {
-        model: { id: "fixture" },
-        local: { cwd: slowStart.directory },
-      },
-    });
-    await expect(starter.start({ message: "slow but healthy" })).resolves.toEqual({
-      runId: "late-run",
-    });
-    await starter.dispose();
+    const workers: CursorSdkWorkerStartupError["worker"][] = [];
 
-    const slowReload = makeDelayedMethodFixture("reload", delayedAckMs);
-    const reloader = await spawnCursorSdkWorker({
-      projectLocation: nativeProjectLocation(slowReload.directory),
-      workerPath: slowReload.path,
-      requestTimeoutMs: shortTimeoutMs,
-    });
-    await reloader.initialize({
-      createOptions: {
-        model: { id: "fixture" },
-        local: { cwd: slowReload.directory },
-      },
-    });
-    await expect(reloader.reload()).rejects.toThrow(
-      "Grok Build SDK worker request reload timed out after 1s.",
+    async function initialize(method: "start" | "reload") {
+      const fixture = makeDelayedMethodFixture(method, delayedAckMs);
+      let client;
+      try {
+        client = await spawnCursorSdkWorker({
+          projectLocation: nativeProjectLocation(fixture.directory),
+          workerPath: fixture.path,
+          requestTimeoutMs: shortTimeoutMs,
+        });
+      } catch (error) {
+        if (error instanceof CursorSdkWorkerStartupError) workers.push(error.worker);
+        throw error;
+      }
+      workers.push(client);
+      await client.initialize({
+        createOptions: {
+          model: { id: "fixture" },
+          local: { cwd: fixture.directory },
+        },
+      });
+      return client;
+    }
+
+    async function startWithDelayedAck() {
+      const starter = await initialize("start");
+      await expect(starter.start({ message: "slow but healthy" })).resolves.toEqual({
+        runId: "late-run",
+      });
+    }
+
+    async function reloadWithDelayedAck() {
+      const reloader = await initialize("reload");
+      await expect(reloader.reload()).rejects.toThrow(
+        "Grok Build SDK worker request reload timed out after 1s.",
+      );
+    }
+
+    let scenarios: PromiseSettledResult<void>[];
+    let cleanup: PromiseSettledResult<void>[];
+    try {
+      scenarios = await Promise.allSettled([startWithDelayedAck(), reloadWithDelayedAck()]);
+    } finally {
+      cleanup = await Promise.allSettled(workers.map(async (worker) => worker.dispose()));
+    }
+    const failures = [...scenarios, ...cleanup].flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
     );
-    await reloader.dispose();
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Cursor worker scenarios failed");
   });
 
   it("makes an initialize timeout fatal so a late create cannot orphan an agent", async () => {

@@ -18,7 +18,14 @@ import { callHostControl } from "./hostControlClient";
 
 const cleanups: Array<() => Promise<void>> = [];
 
-async function fixture(issue?: (context: HostControlContext) => string | Promise<string>) {
+type FixtureCleanup = () => Promise<void>;
+
+async function fixture(
+  issue?: (context: HostControlContext) => string | Promise<string>,
+  registerCleanup: (cleanup: FixtureCleanup) => void = (cleanup) => {
+    cleanups.push(cleanup);
+  },
+) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), "poracode-control-input-")));
   const paths = resolveHostRootPaths(join(root, "profile"));
   const lease = HostOwnerLease.acquire(paths, "headless");
@@ -46,7 +53,7 @@ async function fixture(issue?: (context: HostControlContext) => string | Promise
     }),
   });
   const sockets = new Set<Socket>();
-  cleanups.push(async () => {
+  registerCleanup(async () => {
     for (const socket of sockets) socket.destroy();
     await control.dispose();
     lease.release();
@@ -163,24 +170,28 @@ describe("owner control input admission", () => {
     expect(test.issuePairing).not.toHaveBeenCalled();
   });
 
-  it.each(["headers", "body"])("applies an absolute deadline to dripping %s", async (part) => {
-    const test = await fixture();
-    const wire = await test.socket();
-    const started = performance.now();
-    if (part === "headers") wire.client.write("POST /control HTTP/1.1\r\nX-Synthetic: ");
-    else wire.client.write(test.signed(test.body(), "Transfer-Encoding: chunked"));
-    const drip = setInterval(() => {
-      wire.client.write(part === "headers" ? "a" : "1\r\n \r\n");
-    }, 100);
-    try {
-      await within(wire.closed, 3_500);
-      expect(performance.now() - started).toBeGreaterThanOrEqual(1_750);
-      expect(wire.response()).not.toContain("HTTP/1.1 200");
-      expect(test.issuePairing).not.toHaveBeenCalled();
-    } finally {
-      clearInterval(drip);
-    }
-  });
+  it.concurrent.for(["headers", "body"])(
+    "applies an absolute deadline to dripping %s",
+    async (part, context) => {
+      const test = await fixture(undefined, context.onTestFinished);
+      const wire = await test.socket();
+      const started = performance.now();
+      if (part === "headers") wire.client.write("POST /control HTTP/1.1\r\nX-Synthetic: ");
+      else wire.client.write(test.signed(test.body(), "Transfer-Encoding: chunked"));
+      const drip = setInterval(() => {
+        wire.client.write(part === "headers" ? "a" : "1\r\n \r\n");
+      }, 100);
+      context.onTestFinished(() => clearInterval(drip));
+      try {
+        await within(wire.closed, 3_500);
+        expect(performance.now() - started).toBeGreaterThanOrEqual(1_750);
+        expect(wire.response()).not.toContain("HTTP/1.1 200");
+        expect(test.issuePairing).not.toHaveBeenCalled();
+      } finally {
+        clearInterval(drip);
+      }
+    },
+  );
 
   it("refuses a ninth connection and recovers admission after an existing connection closes", async () => {
     const test = await fixture();

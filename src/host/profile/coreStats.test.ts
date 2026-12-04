@@ -3,8 +3,12 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "../db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "../db/migratedDatabase.testFixtures";
 import { dbAppendUsageEvents, dbQueryUsageEventsBounds } from "../db/usageEvents";
 import { computeProfileCoreStats } from "./coreStats";
 import { setProfileIdentity } from "./identity";
@@ -40,13 +44,17 @@ if (!databaseOpens()) {
 
 describe("computeProfileCoreStats (real sqlite)", () => {
   let dir: string;
+  let databaseTemplate: ClosedDatabaseTemplate | undefined;
+
+  afterAll(() => databaseTemplate?.cleanup());
 
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     dir = mkdtempSync(join(tmpdir(), "lc-corestats-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    databaseTemplate ??= createClosedDatabaseTemplate(nativeBindingEnv);
+    initDatabase(databaseTemplate.copyInto(dir), { schemaMode: "validate" });
   });
 
   afterEach(() => {

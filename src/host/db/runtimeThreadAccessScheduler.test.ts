@@ -53,3 +53,31 @@ describe("runtime thread access availability", () => {
     expect(scheduler.waiterCount()).toBe(0);
   });
 });
+
+describe("RuntimeThreadAccessScheduler", () => {
+  describe("tryRunMutationSync", () => {
+    it("refuses while a fence holds the thread, then runs once after it settles", async () => {
+      const scheduler = new RuntimeThreadAccessScheduler();
+      try {
+        const fence = scheduler.beginFence("a", 0, 1);
+        const turn = await scheduler.waitFenceTurn(fence);
+        expect(turn).toEqual({ kind: "granted" });
+
+        const operation = vi.fn<() => string>(() => "truncated");
+        expect(scheduler.tryRunMutationSync("a", "truncate", operation)).toEqual({
+          granted: false,
+        });
+        expect(operation).not.toHaveBeenCalled();
+
+        scheduler.settleFence(fence);
+        expect(scheduler.tryRunMutationSync("a", "truncate", operation)).toEqual({
+          granted: true,
+          value: "truncated",
+        });
+        expect(operation).toHaveBeenCalledTimes(1);
+      } finally {
+        scheduler.dispose();
+      }
+    });
+  });
+});

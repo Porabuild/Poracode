@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Project } from "@/shared/contracts";
 import type { OllamaModelPullCompletion } from "./ollamaModelPull";

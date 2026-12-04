@@ -61,6 +61,11 @@ interface AttemptCallbacks {
   onSettle(status: Exclude<SubagentRunStatus, "running">, errorMessage?: string): void;
 }
 
+export interface SubagentAttemptEnvironment {
+  resolveAgentProjectLocation: typeof resolveAgentProjectLocation;
+  primeProjectShellEnv: typeof primeProjectShellEnv;
+}
+
 /**
  * Provider-neutral projection of live host settings onto the keys a provider
  * explicitly declares for its structured child launches. Undeclared providers
@@ -69,7 +74,9 @@ interface AttemptCallbacks {
  */
 export function declaredSubagentAgentSettings(
   adapter: {
-    capabilities: { agentSettingsDefaults?: Record<string, boolean | string> | undefined };
+    capabilities: {
+      agentSettingsDefaults?: Record<string, boolean | string> | undefined;
+    };
     subagentAgentSettingKeys?: readonly string[] | undefined;
   },
   resolveSettings: () => Record<string, boolean | string>,
@@ -100,6 +107,10 @@ export class SubagentAttemptRunner {
     private readonly admission?: HostResourceAdmission,
     private readonly structuredDisposalTimeoutMs: number = STRUCTURED_DISPOSAL_TIMEOUT_MS,
     private readonly onRetired?: (parentThreadId: string) => void,
+    private readonly environment: SubagentAttemptEnvironment = {
+      resolveAgentProjectLocation,
+      primeProjectShellEnv,
+    },
   ) {}
 
   run(
@@ -205,7 +216,7 @@ export class SubagentAttemptRunner {
         resources.lease = lease;
         state.resourceLease = lease;
       }
-      const projectLocation = await resolveAgentProjectLocation(
+      const projectLocation = await this.environment.resolveAgentProjectLocation(
         state.plan.projectLocation,
         attempt.config.executionEnvironment,
       );
@@ -213,7 +224,7 @@ export class SubagentAttemptRunner {
       // steer projects live settings against the same machine.
       state.resolvedProjectLocation = projectLocation;
       if (projectLocation.kind !== "wsl") {
-        await primeProjectShellEnv(projectLocation.path);
+        await this.environment.primeProjectShellEnv(projectLocation.path);
       }
       if (!this.isActive(state, resources, callbacks)) return;
       if (attempt.execution === "one-shot") {
@@ -304,7 +315,10 @@ export class SubagentAttemptRunner {
           if (this.attempts.get(state) === resources) {
             state.handle = created;
             if (resources.retiring)
-              state.pendingDisposal = { handle: created, custody: resources.disposal };
+              state.pendingDisposal = {
+                handle: created,
+                custody: resources.disposal,
+              };
           }
         },
       );

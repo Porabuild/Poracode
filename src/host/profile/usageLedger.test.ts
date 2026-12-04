@@ -2,9 +2,13 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent, Thread, UsageSpent } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "../db/connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "../db/migratedDatabase.testFixtures";
 import { dbUpsertProject, dbUpsertThread } from "../db/projectsThreads";
 import { recordUsageSpentFromRuntimeEvents } from "./usageLedger";
 import type { SDKAssistantMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -100,6 +104,12 @@ function sampleCount(): number {
 
 describe.skipIf(!sqliteAvailable)("usageLedger (real sqlite round-trip)", () => {
   let dir: string;
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
 
   beforeEach(() => {
     if (nativeBindingEnv) {
@@ -107,7 +117,7 @@ describe.skipIf(!sqliteAvailable)("usageLedger (real sqlite round-trip)", () => 
     }
     seq = 0;
     dir = mkdtempSync(join(tmpdir(), "poracode-usage-ledger-test-"));
-    initDatabase(join(dir, "state.sqlite"));
+    initDatabase(template.copyInto(dir));
     dbUpsertProject(
       {
         id: "project-1",

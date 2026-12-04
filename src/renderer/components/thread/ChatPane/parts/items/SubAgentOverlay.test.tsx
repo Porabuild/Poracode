@@ -1210,6 +1210,9 @@ describe("SubAgentContent", () => {
   });
 
   it("does not restart the timer fallback when child entries arrive", async () => {
+    // Warm the deferred Markdown module locally so a reordered first render
+    // does not stall on its preload and leave only the Loading skeleton.
+    await DeferredItemMarkdownInner.preload();
     vi.useFakeTimers();
     vi.stubGlobal("requestIdleCallback", undefined);
     const threadId = "thread-1";
@@ -1306,6 +1309,9 @@ describe("SubAgentContent", () => {
   });
 
   it("applies complete tool-group appends and truncations without restarting the reveal", async () => {
+    // Warm the deferred Markdown module locally so a reordered first render
+    // does not stall on its preload and leave only the Loading skeleton.
+    await DeferredItemMarkdownInner.preload();
     const threadId = "thread-1";
     const parentItem = makeSubAgentItem("parent-1");
     const commands = Array.from({ length: 201 }, (_entry, index) =>

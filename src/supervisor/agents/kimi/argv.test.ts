@@ -27,20 +27,28 @@ describe("buildKimiArgs (TUI/PTY)", () => {
     expect(args).not.toContain("--auto");
   });
 
-  it("maps the most permissive policies to --auto", () => {
-    for (const policy of ["auto", "bypassPermissions"]) {
+  describe("maps the most permissive policies to --auto", () => {
+    it.each([
+      { name: "auto", input: "auto" },
+      { name: "bypassPermissions", input: "bypassPermissions" },
+    ])("$name", ({ input }) => {
+      const policy = input;
       expect(
         buildKimiArgs({ mode: "agent", approvalPolicy: policy } as any, "", undefined),
       ).toEqual(["--auto"]);
-    }
+    });
   });
 
-  it("maps the terminal and saved GUI ask-when-needed policies to --yolo", () => {
-    for (const policy of ["yolo", "never"]) {
+  describe("maps the terminal and saved GUI ask-when-needed policies to --yolo", () => {
+    it.each([
+      { name: "yolo", input: "yolo" },
+      { name: "never", input: "never" },
+    ])("$name", ({ input }) => {
+      const policy = input;
       expect(
         buildKimiArgs({ mode: "agent", approvalPolicy: policy } as any, "", undefined),
       ).toEqual(["--yolo"]);
-    }
+    });
   });
 
   it("does not emit an approval flag for the default policy", () => {
@@ -96,14 +104,36 @@ describe("buildKimiAcpArgs (`kimi acp` prefix)", () => {
 });
 
 describe("resolveKimiAcpMode", () => {
-  it("maps full access and saved GUI selections to their native ACP modes", () => {
-    const modes = ["default", "plan", "auto", "yolo"];
-    expect(resolveKimiAcpMode({ model: "", approvalPolicy: "bypassPermissions" }, modes)).toBe(
-      "auto",
-    );
-    expect(resolveKimiAcpMode({ model: "", approvalPolicy: "never" }, modes)).toBe("yolo");
-    expect(
-      resolveKimiAcpMode({ model: "", mode: "plan", approvalPolicy: "bypassPermissions" }, modes),
-    ).toBe("plan");
+  describe("maps full access and saved GUI selections to their native ACP modes", () => {
+    it("bypass policy", () => {
+      const modes = ["default", "plan", "auto", "yolo"];
+      expect(resolveKimiAcpMode({ model: "", approvalPolicy: "bypassPermissions" }, modes)).toBe(
+        "auto",
+      );
+    });
+
+    it("never-ask policy", () => {
+      const modes = ["default", "plan", "auto", "yolo"];
+      expect(resolveKimiAcpMode({ model: "", approvalPolicy: "never" }, modes)).toBe("yolo");
+    });
+
+    it("explicit plan mode", () => {
+      const modes = ["default", "plan", "auto", "yolo"];
+      expect(
+        resolveKimiAcpMode({ model: "", mode: "plan", approvalPolicy: "bypassPermissions" }, modes),
+      ).toBe("plan");
+    });
+  });
+});
+
+describe("buildKimiArgs with a discovered session", () => {
+  it("preserves the session target before the model and plan flags", () => {
+    expect(buildKimiArgs({ mode: "plan", model: "k3" }, "", "sess-123")).toEqual([
+      "--session",
+      "sess-123",
+      "-m",
+      "k3",
+      "--plan",
+    ]);
   });
 });

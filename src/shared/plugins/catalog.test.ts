@@ -194,11 +194,22 @@ describe("plugin catalog", () => {
     expect(isPluginMcpServerEnabled(GITHUB, installed.github!, "not-a-server")).toBe(false);
   });
 
-  it("gates plugins on host platform and project kind", () => {
-    expect(isPluginSupportedForProject(COMPUTER_USE, "linux", undefined)).toBe(true);
-    expect(isPluginSupportedForProject(COMPUTER_USE, "win32", undefined)).toBe(true);
-    expect(isPluginSupportedForProject(CHROME_TOOLS, "win32", WSL_PROJECT)).toBe(false);
-    expect(isPluginSupportedForProject(BROWSER_TOOLS, "win32", WSL_PROJECT)).toBe(true);
+  describe("isPluginSupportedForProject", () => {
+    it("COMPUTER_USE, linux, undefined", () => {
+      expect(isPluginSupportedForProject(COMPUTER_USE, "linux", undefined)).toBe(true);
+    });
+
+    it("COMPUTER_USE, win32, undefined", () => {
+      expect(isPluginSupportedForProject(COMPUTER_USE, "win32", undefined)).toBe(true);
+    });
+
+    it("CHROME_TOOLS, win32, WSL_PROJECT", () => {
+      expect(isPluginSupportedForProject(CHROME_TOOLS, "win32", WSL_PROJECT)).toBe(false);
+    });
+
+    it("BROWSER_TOOLS, win32, WSL_PROJECT", () => {
+      expect(isPluginSupportedForProject(BROWSER_TOOLS, "win32", WSL_PROJECT)).toBe(true);
+    });
   });
 
   it("offers a skill only where its plugin is supported", () => {

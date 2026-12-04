@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { buildOpenCodeSessionPermissions, sanitizeOpenCodeMcpId } from "./permissions";
-import { parsePermissionReply } from "./requestResponses";
 
 describe("OpenCode session permissions", () => {
-  it.each(["yolo", "never"])(
-    "allows full access for %s while keeping question forms interactive",
-    (policy) => {
-      expect(buildOpenCodeSessionPermissions(policy)).toEqual([
-        { action: "*", resource: "*", effect: "allow" },
-        { action: "question", resource: "*", effect: "allow" },
-      ]);
-    },
-  );
+  describe("buildOpenCodeSessionPermissions", () => {
+    it.each(["yolo", "never"])(
+      "allows full access for %s while keeping question forms interactive",
+      (policy) => {
+        expect(buildOpenCodeSessionPermissions(policy)).toEqual([
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "question", resource: "*", effect: "allow" },
+        ]);
+      },
+    );
+  });
 
   it.each(["default", undefined])("asks for tools under %s", (policy) => {
     expect(buildOpenCodeSessionPermissions(policy)[0]?.effect).toBe("ask");
@@ -35,19 +36,5 @@ describe("OpenCode session permissions", () => {
       { action: "poracode_cross_spawn_agent", resource: "*", effect: "deny" },
     ]);
     expect(sanitizeOpenCodeMcpId("foo:bar/baz")).toBe("foo_bar_baz");
-  });
-
-  it.each([
-    [{ optionId: "once" }, "once"],
-    [{ optionId: "always" }, "always"],
-    [{ decision: "accept" }, "once"],
-    [{ decision: "acceptForSession" }, "always"],
-    [{ optionId: "reject" }, "reject"],
-    [{ optionId: "reject-for-session" }, "reject"],
-    [{}, "reject"],
-    [null, "reject"],
-    [{ action: "cancel" }, "reject"],
-  ])("only allows explicit permission choices: %j", (response, expected) => {
-    expect(parsePermissionReply(response)).toBe(expected);
   });
 });

@@ -45,6 +45,24 @@ describe("Markdown local-image authority", () => {
     },
   );
 
+  it("decodes Markdown local images through the supplied host decoder", () => {
+    const decodePath = vi.fn<(url: string) => string>(() => "/host/fs/image.png");
+    const resolvePath = vi.fn<(path: string) => string>(() => "blob:host-owned");
+    const actions = createMarkdownLocalImageAuthority({
+      projectLocation: { kind: "posix", path: "/work" },
+      isManagedThread: false,
+      remote: { available: true, resolvePath, readiness, pathForUrl: decodePath },
+    });
+    const url = toLocalFileUrl("/local/client/image.png");
+
+    expect(actions.markdownLocalImageReadiness?.readiness).toBe(readiness);
+    expect(actions.markdownLocalImageReadiness?.pathForUrl(url)).toBe("/host/fs/image.png");
+    expect(actions.remoteLocalImageUrl?.(url)).toBe("blob:host-owned");
+    expect(resolvePath).toHaveBeenCalledExactlyOnceWith("/host/fs/image.png");
+    expect(decodePath).toHaveBeenCalledTimes(2);
+    expect(decodePath).toHaveBeenCalledWith(url);
+  });
+
   it("rejects an unavailable remote owner before considering the managed host", () => {
     const resolvePath = vi.fn<(path: string) => string>(() => "blob:wrong-owner");
     const actions = createMarkdownLocalImageAuthority({
@@ -54,6 +72,19 @@ describe("Markdown local-image authority", () => {
     expect(actions.remoteLocalImageUrl?.(toLocalFileUrl("/tmp/image.png"))).toBe("");
     expect(actions.markdownLocalImageReadiness).toBeUndefined();
     expect(resolvePath).not.toHaveBeenCalled();
+  });
+
+  it("resolves remote images without keyed readiness when the owner has none", () => {
+    const resolvePath = vi.fn<(path: string) => string>(() => "blob:owned");
+    const actions = createMarkdownLocalImageAuthority({
+      isManagedThread: false,
+      remote: { available: true, resolvePath },
+    });
+    const url = toLocalFileUrl("/tmp/image.png");
+
+    expect(actions.remoteLocalImageUrl?.(url)).toBe("blob:owned");
+    expect(actions.markdownLocalImageReadiness).toBeUndefined();
+    expect(resolvePath).toHaveBeenCalledExactlyOnceWith("/tmp/image.png");
   });
 
   it("keeps managed filesystem images native and standalone callers unbound", () => {

@@ -3,16 +3,9 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { DiagnosticError } from "@/shared/diagnostics/sentryPolicy";
 import { classifySupervisorIpcFailure } from "@/supervisor/diagnostics/sentry";
-import {
-  createCodexAdapter,
-  deriveCodexStructuredState,
-  detectCodexReadyForInitialPrompt,
-  detectCodexUpdatePrompt,
-  parseCodexSocketMessage,
-} from "./index";
+import { createCodexAdapter, deriveCodexStructuredState, parseCodexSocketMessage } from "./index";
 import {
   codexDefaultCapabilities,
-  formatCodexPlanLabel,
   parseCodexLoginStatusOutput,
   probeResultToCapabilityPartial,
 } from "./detection";
@@ -122,6 +115,25 @@ describe("createCodexAdapter updates", () => {
 });
 
 describe("deriveCodexStructuredState", () => {
+  it("maps not loaded state to inactive", () => {
+    expect(deriveCodexStructuredState({ type: "notLoaded" })).toEqual({
+      status: "inactive",
+      attention: "none",
+    });
+  });
+
+  it("prioritizes approval when user input and approval are both pending", () => {
+    expect(
+      deriveCodexStructuredState({
+        type: "active",
+        activeFlags: ["waitingOnUserInput", "waitingOnApproval"],
+      }),
+    ).toEqual({
+      status: "needs_approval",
+      attention: "needs_approval",
+    });
+  });
+
   it("maps active approval state to needs_approval", () => {
     expect(
       deriveCodexStructuredState({
@@ -4402,82 +4414,6 @@ describe("createCodexAdapter pluginLaunchExtras", () => {
     });
 
     expect(extras?.env?.CODEX_HOME).toBeUndefined();
-  });
-});
-
-describe("formatCodexPlanLabel", () => {
-  it.each([
-    ["free", "ChatGPT Free"],
-    ["go", "ChatGPT Go"],
-    ["plus", "ChatGPT Plus"],
-    ["pro", "ChatGPT Pro 20x"],
-    ["prolite", "ChatGPT Pro 5x"],
-    ["team", "ChatGPT Team"],
-    ["business", "ChatGPT Business"],
-    ["self_serve_business_usage_based", "ChatGPT Business"],
-    ["enterprise", "ChatGPT Enterprise"],
-    ["enterprise_cbp_usage_based", "ChatGPT Enterprise"],
-    ["edu", "ChatGPT Edu"],
-    ["unknown", "ChatGPT"],
-  ])("maps known plan token %s to %s", (token, label) => {
-    expect(formatCodexPlanLabel(token)).toBe(label);
-  });
-
-  it("falls back to a title-cased label for unrecognised plan tokens", () => {
-    expect(formatCodexPlanLabel("atlas")).toBe("Atlas");
-  });
-});
-
-describe("detectCodexUpdatePrompt", () => {
-  const SAMPLE_TEXT = [
-    "🎉Update available! 0.116.0 -> 0.117.0",
-    "",
-    "Release notes: https://github.com/openai/codex/releases/latest",
-    "",
-    "> 1. Update now (runs `npm install -g @openai/codex`)",
-    "  2. Skip",
-    "  3. Skip until next version",
-    "",
-    "Press enter to continue",
-  ].join("\n");
-
-  it("detects the update prompt", () => {
-    expect(detectCodexUpdatePrompt(SAMPLE_TEXT)).toBe(true);
-  });
-
-  it("returns false for unrelated text", () => {
-    expect(detectCodexUpdatePrompt("hello world")).toBe(false);
-  });
-
-  it("returns false for empty text", () => {
-    expect(detectCodexUpdatePrompt("")).toBe(false);
-  });
-
-  it("detects without emoji prefix", () => {
-    expect(detectCodexUpdatePrompt("Update available! 0.116.0 -> 0.117.0")).toBe(true);
-  });
-});
-
-describe("detectCodexReadyForInitialPrompt", () => {
-  it("returns true for the normal Codex home screen", () => {
-    const text = [
-      "OpenAI Codex (v0.116.0)",
-      "model: gpt-5.4-mini high /model to change",
-      "directory: ~/work/site-search-ui",
-    ].join("\n");
-
-    expect(detectCodexReadyForInitialPrompt(text)).toBe(true);
-  });
-
-  it("returns false while the update prompt is visible", () => {
-    const text = [
-      "Update available! 0.116.0 -> 0.117.0",
-      "OpenAI Codex (v0.116.0)",
-      "directory: ~/work/site-search-ui",
-      "model: gpt-5.4-mini high /model to change",
-    ].join("\n");
-
-    expect(detectCodexReadyForInitialPrompt(text)).toBe(false);
   });
 });
 

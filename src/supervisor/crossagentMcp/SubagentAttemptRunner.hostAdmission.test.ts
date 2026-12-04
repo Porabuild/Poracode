@@ -252,6 +252,60 @@ describe("SubagentAttemptRunner host admission", () => {
     expect(owner.usage().total).toBe(0);
   });
 
+  it("releases the pending slot when session creation yields no handle", async () => {
+    const owner = new HostResourceAdmissionOwner(() => policy({ maxActiveAgentSessions: 1 }));
+    const runner = new SubagentAttemptRunner(
+      { getParentContext: () => undefined, appendRuntimeEvent: () => {} },
+      owner,
+    );
+    const state = makeState("child-nohandle");
+    const onSettle = vi.fn<(status: string, message?: string) => void>();
+    const attempt = structuredAttempt(makeHandle());
+    attempt.adapter.createStructuredSession = async () => undefined;
+    runner.run(state, 0, attempt, {
+      isActive: () => true,
+      onWorking: vi.fn<() => void>(),
+      onRuntimeEvent: vi.fn<() => void>(),
+      onSettle: (status, message) => onSettle(status, message),
+    });
+    await vi.waitFor(() => expect(onSettle).toHaveBeenCalled());
+    expect(onSettle).toHaveBeenCalledWith("failed", "Failed to create subagent session");
+    // No process ever existed, so the never-activated lease is cancelled, not retired.
+    expect(state.resourceLease?.state).toBe("released");
+    expect(owner.usage().total).toBe(0);
+  });
+
+  it("keeps the slot counted for disposal when the session cannot start a turn", async () => {
+    const owner = new HostResourceAdmissionOwner(() => policy({ maxActiveAgentSessions: 1 }));
+    const runner = new SubagentAttemptRunner(
+      { getParentContext: () => undefined, appendRuntimeEvent: () => {} },
+      owner,
+    );
+    const state = makeState("child-noturn");
+    const handle = makeHandle();
+    delete handle.startTurn;
+    const onSettle = vi.fn<(status: string, message?: string) => void>();
+    runner.run(state, 0, structuredAttempt(handle), {
+      isActive: () => !state.cancelRequested,
+      onWorking: vi.fn<() => void>(),
+      onRuntimeEvent: vi.fn<() => void>(),
+      onSettle: (status, message) => onSettle(status, message),
+    });
+    await vi.waitFor(() => expect(onSettle).toHaveBeenCalled());
+    expect(onSettle).toHaveBeenCalledWith("failed", "Subagent session cannot start a turn");
+    // The child process exists, so its slot stays counted until disposal confirms.
+    expect(owner.usage()).toMatchObject({
+      total: 1,
+      agentSessions: { active: 1, pending: 0, retiring: 0 },
+    });
+    expect(handle.dispose).not.toHaveBeenCalled();
+
+    await runner.teardown(state);
+    expect(handle.dispose).toHaveBeenCalledOnce();
+    expect(state.handle).toBeUndefined();
+    expect(owner.usage().total).toBe(0);
+  });
+
   it("releases a structured child's slot on transport close", async () => {
     const owner = new HostResourceAdmissionOwner(() => policy({ maxActiveAgentSessions: 1 }));
     const runner = new SubagentAttemptRunner(

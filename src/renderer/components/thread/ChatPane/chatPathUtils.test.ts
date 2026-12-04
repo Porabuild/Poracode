@@ -4,10 +4,16 @@ import { describe, expect, it } from "vitest";
 import { normalizeChatProjectPath, toProjectRelativeDisplayPath } from "./chatPathUtils";
 
 describe("normalizeChatProjectPath", () => {
-  it("normalizes slash-prefixed Windows paths inside and outside the project", () => {
-    const location = { kind: "windows", path: "E:/work/repo" } as const;
-    expect(normalizeChatProjectPath("/E:/work/repo/src/app.ts", location)).toBe("src/app.ts");
-    expect(normalizeChatProjectPath("/D:/other/report.md", location)).toBe("D:/other/report.md");
+  describe("normalizes slash-prefixed Windows paths inside and outside the project", () => {
+    it("Windows path inside the project", () => {
+      const location = { kind: "windows", path: "E:/work/repo" } as const;
+      expect(normalizeChatProjectPath("/E:/work/repo/src/app.ts", location)).toBe("src/app.ts");
+    });
+
+    it("Windows path outside the project", () => {
+      const location = { kind: "windows", path: "E:/work/repo" } as const;
+      expect(normalizeChatProjectPath("/D:/other/report.md", location)).toBe("D:/other/report.md");
+    });
   });
 
   it.each([String.raw`\\server\share\report.pdf`, "//server/share/report.pdf"])(
@@ -126,17 +132,30 @@ describe("toProjectRelativeDisplayPath", () => {
     ).toBe("packages/agents-usage/src/types.ts");
   });
 
-  it("relativizes WSL Linux and UNC paths", () => {
-    const location = {
-      kind: "wsl" as const,
-      distro: "Ubuntu",
-      linuxPath: "/home/me/repo",
-      uncPath: "\\\\wsl$\\Ubuntu\\home\\me\\repo",
-    };
-    expect(toProjectRelativeDisplayPath("/home/me/repo/src/main.ts", location)).toBe("src/main.ts");
-    expect(
-      toProjectRelativeDisplayPath("\\\\wsl$\\Ubuntu\\home\\me\\repo\\src\\main.ts", location),
-    ).toBe("src/main.ts");
+  describe("relativizes WSL Linux and UNC paths", () => {
+    it("WSL Linux path", () => {
+      const location = {
+        kind: "wsl" as const,
+        distro: "Ubuntu",
+        linuxPath: "/home/me/repo",
+        uncPath: "\\\\wsl$\\Ubuntu\\home\\me\\repo",
+      };
+      expect(toProjectRelativeDisplayPath("/home/me/repo/src/main.ts", location)).toBe(
+        "src/main.ts",
+      );
+    });
+
+    it("WSL UNC path", () => {
+      const location = {
+        kind: "wsl" as const,
+        distro: "Ubuntu",
+        linuxPath: "/home/me/repo",
+        uncPath: "\\\\wsl$\\Ubuntu\\home\\me\\repo",
+      };
+      expect(
+        toProjectRelativeDisplayPath("\\\\wsl$\\Ubuntu\\home\\me\\repo\\src\\main.ts", location),
+      ).toBe("src/main.ts");
+    });
   });
 
   it("keeps out-of-root Windows paths absolute with their original separators", () => {

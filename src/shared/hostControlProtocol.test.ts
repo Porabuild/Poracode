@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import type { ZodError } from "zod";
 import {
   HOST_CONTROL_PROTOCOL_VERSION,
   hostControlReplySchema,
@@ -7,6 +8,14 @@ import {
   hostControlStatusResultSchema,
   hostDescriptionSchema,
 } from "./hostControlProtocol";
+
+const projectedIssues = (error: ZodError | undefined) =>
+  error?.issues.map((issue) => ({
+    code: issue.code,
+    path: issue.path,
+    discriminator: issue.code === "invalid_union" ? issue.discriminator : undefined,
+    keys: issue.code === "unrecognized_keys" ? issue.keys : undefined,
+  }));
 
 const request = {
   version: HOST_CONTROL_PROTOCOL_VERSION,
@@ -92,15 +101,31 @@ describe("owner management contract", () => {
   });
 
   it.each([
-    { version: HOST_CONTROL_PROTOCOL_VERSION - 1 },
-    { version: HOST_CONTROL_PROTOCOL_VERSION + 1 },
-    { ownerGeneration: undefined },
-    { operation: "attach" },
-    { operation: "call-database" },
-    { payload: { baseDir: "/other" } },
-    { actor: "administrator" },
-  ])("refuses incompatible or expanded requests (%j)", (changed) => {
-    expect(hostControlRequestSchema.safeParse({ ...request, ...changed }).success).toBe(false);
+    [
+      { version: HOST_CONTROL_PROTOCOL_VERSION - 1 },
+      [{ code: "invalid_value", path: ["version"] }],
+    ],
+    [
+      { version: HOST_CONTROL_PROTOCOL_VERSION + 1 },
+      [{ code: "invalid_value", path: ["version"] }],
+    ],
+    [{ ownerGeneration: undefined }, [{ code: "invalid_type", path: ["ownerGeneration"] }]],
+    [
+      { operation: "attach" },
+      [{ code: "invalid_union", path: ["operation"], discriminator: "operation" }],
+    ],
+    [
+      { operation: "call-database" },
+      [{ code: "invalid_union", path: ["operation"], discriminator: "operation" }],
+    ],
+    [
+      { payload: { baseDir: "/other" } },
+      [{ code: "unrecognized_keys", path: ["payload"], keys: ["baseDir"] }],
+    ],
+    [{ actor: "administrator" }, [{ code: "unrecognized_keys", path: [], keys: ["actor"] }]],
+  ])("refuses incompatible or expanded requests (%j)", (changed, expectedIssues) => {
+    const result = hostControlRequestSchema.safeParse({ ...request, ...changed });
+    expect(projectedIssues(result.error)).toEqual(expectedIssues);
   });
 
   it("rejects a version-1 peer on both directions of the capabilities boundary", () => {
@@ -137,7 +162,8 @@ describe("owner management contract", () => {
     "https://example.test/s/host/#token=secret",
     "file:///profile",
   ])("does not advertise credential-bearing or non-HTTP endpoints (%s)", (endpoint) => {
-    expect(hostDescriptionSchema.safeParse({ ...description, endpoint }).success).toBe(false);
+    const result = hostDescriptionSchema.safeParse({ ...description, endpoint });
+    expect(projectedIssues(result.error)).toEqual([{ code: "custom", path: ["endpoint"] }]);
   });
 
   it("requires correlated, closed replies with no secret-bearing error details", () => {

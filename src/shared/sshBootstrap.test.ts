@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -11,12 +11,17 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 import { PORACODE_REMOTE_PROTOCOL_VERSION } from "./remote/protocol";
 import { SSH_FIXTURE_SERVER_SOURCE } from "@/host/ssh/sshBootstrapFixtureServer";
+import {
+  createSshFixtureLifecycle,
+  FIXTURE_CLOSED_REGISTRATION_DIR,
+  FIXTURE_REGISTRATION_DIR,
+  waitForFixtureExit as waitForExit,
+} from "@/host/ssh/sshFixtureLifecycle.testFixtures";
 import { INSTALL_REMOTE_RUNTIME_SCRIPT, LAUNCH_REMOTE_SERVER_SCRIPT } from "./sshRemoteScripts";
 import { REMOTE_OWNER_SHELL_LIBRARY } from "./sshRemoteShell";
 import {
@@ -33,46 +38,61 @@ const GENERATION = "3f6a1f0e-6f4e-4a3e-8b2f-4d1e0b7a9c11";
 
 const fixtureServerSource = SSH_FIXTURE_SERVER_SOURCE;
 
-const tempDirs: string[] = [];
-const fixtureChildren: ChildProcess[] = [];
-const activePorts = new Set<number>();
+const lifecycle = createSshFixtureLifecycle();
+const IPC_MESSAGE_TIMEOUT_MS = 2_000;
 
-afterEach(async () => {
-  for (const child of fixtureChildren.splice(0)) {
-    if (child.exitCode === null) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Already gone.
-      }
+afterEach(() => lifecycle.cleanupFixtures());
+
+// Bounded IPC waiter for test-owned children: resolves on the next 'message',
+// rejects promptly on 'exit' or 'error', and always detaches its listeners
+// and clears its timer, so a silent child can never stall a test past the
+// requested bound.
+// A child that already exited rejects immediately.
+function nextChildMessage(
+  child: ChildProcess,
+  timeoutMs = IPC_MESSAGE_TIMEOUT_MS,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      reject(new Error(`fixture child pid=${child.pid} already exited`));
+      return;
     }
-  }
-  for (const directory of tempDirs.splice(0)) {
-    // Owners started by the launch script are detached; the guard ends them
-    // and the identity PID is a second, immediate kill for the common case.
-    rmSync(join(directory, "fixture-alive"), { force: true });
-    let identityPid = 0;
-    try {
-      identityPid = Number(readIdentity(directory).pid);
-    } catch {
-      identityPid = 0;
+    const timer = setTimeout(onTimeout, timeoutMs);
+    const onMessage = (message: unknown) => finish(() => resolve(message));
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
+      finish(() =>
+        reject(
+          new Error(
+            `fixture child pid=${child.pid} exited (${code ?? signal ?? "unknown"}) before its IPC reply`,
+          ),
+        ),
+      );
+    const onError = (error: Error) => finish(() => reject(error));
+    function onTimeout() {
+      finish(() =>
+        reject(
+          new Error(`fixture child pid=${child.pid} sent no IPC message within ${timeoutMs}ms`),
+        ),
+      );
     }
-    if (Number.isSafeInteger(identityPid) && identityPid > 0) {
-      try {
-        process.kill(identityPid, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
+    function finish(settle: () => void) {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      child.off("error", onError);
+      settle();
     }
-    rmSync(directory, { recursive: true, force: true });
-  }
-  activePorts.clear();
-});
+    child.on("message", onMessage);
+    child.on("exit", onExit);
+    child.on("error", onError);
+  });
+}
 
 function createHome(): string {
   const home = mkdtempSync(join(tmpdir(), "poracode-ssh-owner-test-"));
-  tempDirs.push(home);
+  lifecycle.registerHome(home);
   mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  mkdirSync(join(home, FIXTURE_REGISTRATION_DIR), { recursive: true });
   symlinkSync(process.execPath, join(home, ".local", "bin", "node"));
   writeFileSync(join(home, "fixture-alive"), "alive\n");
   return home;
@@ -122,37 +142,17 @@ function fixtureEnv(home: string, paths: FixturePaths, extra: Record<string, str
     PORACODE_FIXTURE_LEASE_PATH: paths.leasePath,
     PORACODE_FIXTURE_GENERATION: GENERATION,
     PORACODE_FIXTURE_LIFETIME_GUARD: join(home, "fixture-alive"),
+    PORACODE_FIXTURE_REGISTRATION_DIR: join(home, FIXTURE_REGISTRATION_DIR),
     ...extra,
   });
 }
 
-// Fixture ports stay below 49152 so the script's own 49152+ scan can never
-// race a reserved-but-not-yet-bound fixture port in a parallel test file.
-let nextPort = 47_000;
-function reserveFixturePort(): number {
-  while (activePorts.has(nextPort)) nextPort += 1;
-  activePorts.add(nextPort);
-  return nextPort;
-}
-
-async function waitForPort(port: number, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const connected = await new Promise<boolean>((resolve) => {
-      const socket = connect({ host: "127.0.0.1", port });
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(true);
-      });
-      socket.once("error", () => {
-        socket.destroy();
-        resolve(false);
-      });
-    });
-    if (connected) return;
-    if (Date.now() > deadline) throw new Error(`Fixture port ${port} never opened.`);
-    await delay(100);
+async function waitForFixtureOwnerPort(child: ChildProcess): Promise<number> {
+  const port = await nextChildMessage(child, 10_000);
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new Error(`Fixture child pid=${child.pid} reported an invalid listener port.`);
   }
+  return port;
 }
 
 function delay(ms: number): Promise<void> {
@@ -199,28 +199,25 @@ function osHome(): string {
 function spawnFixtureOwner(
   home: string,
   runtimeDir: string,
-  port: number,
   env: Record<string, string> = {},
 ): ChildProcess {
   const paths = fixturePaths(home);
   const child = spawn(process.execPath, [join(runtimeDir, "server.cjs")], {
     env: fixtureEnv(home, paths, {
-      PORACODE_REMOTE_ACCESS_PORT: String(port),
+      PORACODE_REMOTE_ACCESS_PORT: "0",
       PORACODE_BASE_DIR: join(stateDir(home), "data"),
       ...env,
     }),
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
-  fixtureChildren.push(child);
-  return child;
+  return lifecycle.trackFixtureChild(child);
 }
 
 function spawnUnrelatedChild(): ChildProcess {
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
     stdio: ["ignore", "ignore", "ignore"],
   });
-  fixtureChildren.push(child);
-  return child;
+  return lifecycle.trackFixtureChild(child);
 }
 
 async function spawnTitledChild(title: string): Promise<ChildProcess> {
@@ -233,21 +230,9 @@ async function spawnTitledChild(title: string): Promise<ChildProcess> {
     ],
     { stdio: ["ignore", "ignore", "ignore", "ipc"] },
   );
-  fixtureChildren.push(child);
-  const [message] = await once(child, "message");
-  expect(message).toBe("ready");
+  lifecycle.trackFixtureChild(child);
+  expect(await nextChildMessage(child)).toBe("ready");
   return child;
-}
-
-async function waitForExit(child: ChildProcess, timeoutMs = 5_000): Promise<void> {
-  if (child.exitCode !== null) return;
-  await new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, timeoutMs);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
 }
 
 function writeIdentity(home: string, fields: Partial<Record<string, string>>): void {
@@ -320,7 +305,7 @@ async function spawnDeadProcess(): Promise<{ pid: number; token: string }> {
   return { pid: child.pid!, token };
 }
 
-/** A live shell that holds `lock` (published with its own pid/token). */
+/** A live process that holds `lock` (published with its own pid/token). */
 function startLockHolder(home: string, name: string): { child: ChildProcess; lock: string } {
   const lock = lockPath(home, name);
   mkdirSync(dirname(lock), { recursive: true });
@@ -328,13 +313,13 @@ function startLockHolder(home: string, name: string): { child: ChildProcess; loc
     env: homeEnv(home),
     stdio: ["pipe", "pipe", "pipe"],
   });
-  fixtureChildren.push(child);
+  lifecycle.trackFixtureChild(child);
   child.stdin!.end(
     `${REMOTE_OWNER_SHELL_LIBRARY}
 TOKEN="$(poracode_process_token $$ 2>/dev/null || true)"
 poracode_lock_acquire "$1" "$2" "$TOKEN"
 printf 'acquired\n'
-sleep 60
+exec sleep 60
 `,
   );
   return { child, lock };
@@ -396,12 +381,29 @@ function writeFixtureArchive(home: string, name: string): void {
   execFileSync("tar", ["-czf", join(uploads, name), "-C", stage, "."]);
 }
 
-function writeFakeNpm(home: string, options: { sleepMs?: number; exitCode?: number } = {}): void {
+// Bounded release poll for hold-mode installs: exits as soon as
+// $HOME/npm-hold disappears and self-terminates after 5s even if the test
+// never removes it, so a failed unlink cannot leave a spinner behind.
+const NPM_HOLD_POLL_SCRIPT = [
+  'const fs = require("fs");',
+  'const path = require("path");',
+  'const hold = path.join(process.env.HOME, "npm-hold");',
+  "const deadline = Date.now() + 5000;",
+  "(function poll() {",
+  "  if (!fs.existsSync(hold) || Date.now() >= deadline) process.exit(0);",
+  "  setTimeout(poll, 20);",
+  "})();",
+].join("\n");
+
+function writeFakeNpm(
+  home: string,
+  options: { sleepMs?: number; exitCode?: number; holdUntilReleased?: boolean } = {},
+): void {
   const target = join(home, ".local", "bin", "npm");
-  writeFileSync(
-    target,
-    `#!/bin/sh\nprintf '%s\\n' npm >>"$HOME/npm-calls.log"\nsleep ${((options.sleepMs ?? 0) / 1000).toFixed(3)}\nexit ${options.exitCode ?? 0}\n`,
-  );
+  const body = options.holdUntilReleased
+    ? `exec node -e '${NPM_HOLD_POLL_SCRIPT}'\n`
+    : `sleep ${((options.sleepMs ?? 0) / 1000).toFixed(3)}\nexit ${options.exitCode ?? 0}\n`;
+  writeFileSync(target, `#!/bin/sh\nprintf '%s\\n' npm >>"$HOME/npm-calls.log"\n${body}`);
   chmodSync(target, 0o755);
 }
 
@@ -435,6 +437,202 @@ describe("SSH launch outcome protocol", () => {
   });
 });
 
+describe.runIf(process.platform !== "win32")("SSH harness cleanup safety", () => {
+  it("never signals a live process named by an identity record during full fixture cleanup", async () => {
+    const home = createHome();
+    const victim = spawn(
+      process.execPath,
+      [
+        "-e",
+        'process.on("message", (message) => { if (message === "ping") process.send("pong"); }); process.send("ready");',
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    // Deliberately NOT added to the lifecycle's tracked children: cleanup
+    // must work without knowing this handle, so only signalling from file
+    // contents could hurt it. Its close listener is still registered so the
+    // finally block can join it through its own handle — and the try starts
+    // immediately so any failure still terminates it.
+    lifecycle.watchChildClose(victim);
+    try {
+      expect(await nextChildMessage(victim)).toBe("ready");
+
+      // Even a current-version record naming a real live pid is never kill
+      // authority: cleanup must leave the process answering IPC.
+      writeIdentity(home, { pid: String(victim.pid) });
+
+      await lifecycle.cleanupFixtures();
+      expect(existsSync(home)).toBe(false);
+
+      const pong = nextChildMessage(victim);
+      victim.send("ping");
+      expect(await pong).toBe("pong");
+      expect(victim.exitCode).toBeNull();
+      expect(victim.signalCode).toBeNull();
+    } finally {
+      await lifecycle.stopFixtureChild(victim);
+    }
+  }, 15_000);
+
+  it("rejects promptly and still joins the victim when it exits without an IPC reply", async () => {
+    // The child exits on its own; the bounded waiter must reject on 'exit'
+    // rather than stall, and the finally join observes the same handle.
+    const victim = spawn(process.execPath, ["-e", "process.exit(0)"], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    lifecycle.watchChildClose(victim);
+    let failure: unknown;
+    try {
+      await nextChildMessage(victim);
+    } catch (error) {
+      failure = error;
+    } finally {
+      await lifecycle.stopFixtureChild(victim);
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/exited/);
+    expect(victim.exitCode).toBe(0);
+    expect(victim.signalCode).toBeNull();
+  }, 15_000);
+
+  it("fails and retains a home whose owner registry is missing entirely", async () => {
+    const home = createHome();
+    rmSync(join(home, FIXTURE_REGISTRATION_DIR), { recursive: true });
+    rmSync(join(home, FIXTURE_CLOSED_REGISTRATION_DIR), { recursive: true, force: true });
+
+    await expect(lifecycle.cleanupFixtures()).rejects.toThrow(/registry missing/);
+
+    // Retained for retry: restoring the gate lets the next cleanup finish.
+    expect(existsSync(home)).toBe(true);
+    mkdirSync(join(home, FIXTURE_REGISTRATION_DIR), { recursive: true });
+    await lifecycle.cleanupFixtures();
+    expect(existsSync(home)).toBe(false);
+  }, 15_000);
+
+  it("closes every guard and gate even when a tracked child cannot be proven closed", async () => {
+    const homeA = createHome();
+    const homeB = createHome();
+    // An in-memory fake ChildProcess: kill is a recorder, and 'close' stays
+    // under test control so the unproven-exit path is deterministic — no real
+    // subprocess, no guessed pid, no fake timers.
+    const kills: Array<string | undefined> = [];
+    const fake = Object.assign(new EventEmitter(), {
+      pid: 0,
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill(signal?: string) {
+        kills.push(signal);
+        return true;
+      },
+    });
+    lifecycle.trackFixtureChild(fake as unknown as ChildProcess);
+
+    try {
+      // A small real deadline makes the uncloseable child fail fast; the
+      // default remains the shared 10s bound for real fixtures.
+      await expect(lifecycle.cleanupFixtures(50)).rejects.toThrow(/did not close/);
+      expect(kills).toEqual(["SIGKILL"]);
+
+      // Phase one still ran for every home before the child wait failed.
+      for (const home of [homeA, homeB]) {
+        expect(existsSync(join(home, "fixture-alive"))).toBe(false);
+        expect(existsSync(join(home, FIXTURE_REGISTRATION_DIR))).toBe(false);
+        expect(existsSync(join(home, FIXTURE_CLOSED_REGISTRATION_DIR))).toBe(true);
+        // Uncertain children mean the homes are retained, not deleted.
+        expect(existsSync(home)).toBe(true);
+      }
+    } finally {
+      // Emit close under test control, then rerun the same cleanup path so
+      // the retained homes are deleted and nothing leaks into later tests.
+      fake.exitCode = 0;
+      fake.emit("close", 0, null);
+      await lifecycle.cleanupFixtures();
+      expect(existsSync(homeA)).toBe(false);
+      expect(existsSync(homeB)).toBe(false);
+    }
+  }, 15_000);
+
+  it("joins an IPC victim through its own handle when the test fails before cleanup", async () => {
+    const home = createHome();
+    const victim = spawn(
+      process.execPath,
+      [
+        "-e",
+        'process.on("message", (message) => { if (message === "ping") process.send("pong"); }); process.send("ready");',
+      ],
+      { stdio: ["ignore", "ignore", "ignore", "ipc"] },
+    );
+    lifecycle.watchChildClose(victim);
+    let failure: unknown;
+    try {
+      expect(await nextChildMessage(victim)).toBe("ready");
+      writeIdentity(home, { pid: String(victim.pid) });
+      throw new Error("simulated failure before fixture cleanup");
+    } catch (error) {
+      failure = error;
+    } finally {
+      // Only the victim's own tracked handle terminates and joins it.
+      await lifecycle.stopFixtureChild(victim);
+    }
+    expect((failure as Error).message).toBe("simulated failure before fixture cleanup");
+    expect(victim.exitCode !== null || victim.signalCode !== null).toBe(true);
+  }, 15_000);
+
+  it("refuses to run a fixture owner that registers after the gate closed", async () => {
+    const home = createHome();
+    const runtime = writeRuntime(home, NEW_HASH);
+    lifecycle.closeRegistrationGate(home);
+
+    const owner = spawnFixtureOwner(home, runtime);
+    await waitForExit(owner, 10_000);
+
+    // The fixture exits by itself instead of running unregistered; nothing
+    // signalled it.
+    expect(owner.exitCode).toBe(0);
+    expect(owner.signalCode).toBeNull();
+  }, 15_000);
+
+  it("exits a registered fixture owner when its registration marker disappears", async () => {
+    const home = createHome();
+    const runtime = writeRuntime(home, NEW_HASH);
+    const owner = spawnFixtureOwner(home, runtime);
+
+    const registrationDir = join(home, FIXTURE_REGISTRATION_DIR);
+    const deadline = Date.now() + 10_000;
+    while (readdirSync(registrationDir).length === 0) {
+      if (Date.now() > deadline) throw new Error("fixture owner never registered");
+      await delay(50);
+    }
+
+    // Only the gate closes here — the lifetime guard stays — so the exit can
+    // only come from the missing registration marker.
+    lifecycle.closeRegistrationGate(home);
+    await waitForExit(owner, 10_000);
+
+    expect(owner.exitCode).toBe(0);
+    expect(owner.signalCode).toBeNull();
+  }, 15_000);
+
+  it("resolves waitForExit for a child terminated by signal and already exited", async () => {
+    const child = spawnUnrelatedChild();
+    child.kill("SIGKILL");
+    await waitForExit(child, 10_000);
+    expect(child.signalCode).toBe("SIGKILL");
+    expect(child.exitCode).toBeNull();
+    // A second wait on the dead handle resolves immediately.
+    await waitForExit(child, 50);
+  }, 15_000);
+
+  it("rejects waitForExit on timeout for a child that never exits", async () => {
+    const child = spawnUnrelatedChild();
+    await expect(waitForExit(child, 50)).rejects.toThrow(/did not exit/);
+    // Rejection is a timeout, not an exit: the child is still running and is
+    // joined later through its tracked handle.
+    expect(child.exitCode).toBeNull();
+    expect(child.signalCode).toBeNull();
+  }, 15_000);
+});
+
 // Remote-host integration fixtures require native POSIX shells and process identities.
 describe.runIf(process.platform !== "win32")("SSH ownership-safe launch", () => {
   it.each(["0.1.0", "99.0.0"])(
@@ -443,12 +641,11 @@ describe.runIf(process.platform !== "win32")("SSH ownership-safe launch", () => 
       const home = createHome();
       const oldRuntime = writeRuntime(home, OLD_HASH, appVersion);
       writeRuntime(home, NEW_HASH, "1.0.0");
-      const port = reserveFixturePort();
-      const owner = spawnFixtureOwner(home, oldRuntime, port, {
+      const owner = spawnFixtureOwner(home, oldRuntime, {
         PORACODE_FIXTURE_APP_VERSION: appVersion,
         PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
       });
-      await waitForPort(port);
+      const port = await waitForFixtureOwnerPort(owner);
       const token = await processToken(owner.pid!);
       expect(token).not.toBe("");
       writeIdentity(home, {
@@ -485,11 +682,10 @@ describe.runIf(process.platform !== "win32")("SSH ownership-safe launch", () => 
     const home = createHome();
     const oldRuntime = writeRuntime(home, OLD_HASH);
     writeRuntime(home, NEW_HASH);
-    const port = reserveFixturePort();
-    const owner = spawnFixtureOwner(home, oldRuntime, port, {
+    const owner = spawnFixtureOwner(home, oldRuntime, {
       PORACODE_FIXTURE_PROTOCOL: "999",
     });
-    await waitForPort(port);
+    const port = await waitForFixtureOwnerPort(owner);
     const token = await processToken(owner.pid!);
     writeIdentity(home, {
       pid: String(owner.pid),
@@ -602,12 +798,11 @@ describe.runIf(process.platform !== "win32")("SSH ownership-safe launch", () => 
     const home = createHome();
     const oldRuntime = writeRuntime(home, OLD_HASH, "1.0.0");
     writeRuntime(home, NEW_HASH, "2.0.0");
-    const port = reserveFixturePort();
-    const owner = spawnFixtureOwner(home, oldRuntime, port, {
+    const owner = spawnFixtureOwner(home, oldRuntime, {
       PORACODE_FIXTURE_APP_VERSION: "1.0.0",
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
-    await waitForPort(port);
+    const port = await waitForFixtureOwnerPort(owner);
     const token = await processToken(owner.pid!);
     const content = `version=7\npid=${owner.pid}\ntoken=${token}\ngeneration=${GENERATION}\nruntime=${OLD_HASH}\nport=${port}\nfutureField=keep-me\n`;
     const identityPath = writeRawIdentity(home, content);
@@ -626,7 +821,7 @@ describe.runIf(process.platform !== "win32")("SSH ownership-safe launch", () => 
 
   it("never overwrites an unknown identity record from the writer itself", async () => {
     const home = createHome();
-    const content = `version=4\npid=1\ntoken=t\ngeneration=${GENERATION}\n`;
+    const content = `version=4\npid=0\ntoken=t\ngeneration=${GENERATION}\n`;
     const identityPath = writeRawIdentity(home, content);
 
     const result = await runLibrary(
@@ -775,15 +970,15 @@ poracode_identity_write "$1"`,
   it("reuses an orphaned booting owner whose starter never published identity", async () => {
     const home = createHome();
     const runtime = writeRuntime(home, NEW_HASH);
-    const port = reserveFixturePort();
     // A starter that died between spawning its owner and publishing the
     // identity leaves a booting owner holding the data-root lease with no
     // record to reuse. The connect's own child dies on that lease, and
     // bounded rediscovery must pick the orphan up once its status answers.
-    const orphan = spawnFixtureOwner(home, runtime, port, {
+    const orphan = spawnFixtureOwner(home, runtime, {
       PORACODE_FIXTURE_START_DELAY_MS: "1200",
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
+    const port = await waitForFixtureOwnerPort(orphan);
 
     const { result, error } = await runLaunch(home, launchArgs(NEW_HASH), {
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
@@ -817,12 +1012,11 @@ describe.runIf(process.platform !== "win32")("SSH explicit upgrade", () => {
     const home = createHome();
     const oldRuntime = writeRuntime(home, OLD_HASH, "1.0.0");
     writeRuntime(home, NEW_HASH, "2.0.0");
-    const oldPort = reserveFixturePort();
-    const owner = spawnFixtureOwner(home, oldRuntime, oldPort, {
+    const owner = spawnFixtureOwner(home, oldRuntime, {
       PORACODE_FIXTURE_DRAIN_MS: "800",
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
-    await waitForPort(oldPort);
+    const oldPort = await waitForFixtureOwnerPort(owner);
     const token = await processToken(owner.pid!);
     writeIdentity(home, {
       pid: String(owner.pid),
@@ -863,12 +1057,11 @@ describe.runIf(process.platform !== "win32")("SSH explicit upgrade", () => {
     const home = createHome();
     const oldRuntime = writeRuntime(home, OLD_HASH, "1.0.0");
     writeRuntime(home, NEW_HASH, "2.0.0");
-    const oldPort = reserveFixturePort();
-    const owner = spawnFixtureOwner(home, oldRuntime, oldPort, {
+    const owner = spawnFixtureOwner(home, oldRuntime, {
       PORACODE_FIXTURE_DRAIN_MS: "5000",
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
-    await waitForPort(oldPort);
+    const oldPort = await waitForFixtureOwnerPort(owner);
     const token = await processToken(owner.pid!);
     writeIdentity(home, {
       pid: String(owner.pid),
@@ -891,11 +1084,10 @@ describe.runIf(process.platform !== "win32")("SSH explicit upgrade", () => {
     const home = createHome();
     const oldRuntime = writeRuntime(home, OLD_HASH);
     writeRuntime(home, NEW_HASH);
-    const oldPort = reserveFixturePort();
-    const owner = spawnFixtureOwner(home, oldRuntime, oldPort, {
+    const owner = spawnFixtureOwner(home, oldRuntime, {
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
-    await waitForPort(oldPort);
+    const oldPort = await waitForFixtureOwnerPort(owner);
     // The authenticated describe matches the record, but the recorded token
     // is empty: unknown identity is not authority to signal.
     writeIdentity(home, {
@@ -920,12 +1112,11 @@ describe.runIf(process.platform !== "win32")("SSH explicit upgrade", () => {
     const home = createHome();
     const oldRuntime = writeRuntime(home, OLD_HASH);
     writeRuntime(home, NEW_HASH);
-    const oldPort = reserveFixturePort();
     // No status file: the running process cannot authenticate as the owner.
-    const owner = spawnFixtureOwner(home, oldRuntime, oldPort, {
+    const owner = spawnFixtureOwner(home, oldRuntime, {
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
-    await waitForPort(oldPort);
+    const oldPort = await waitForFixtureOwnerPort(owner);
     const token = await processToken(owner.pid!);
     writeIdentity(home, {
       pid: String(owner.pid),
@@ -1008,21 +1199,36 @@ describe.runIf(process.platform !== "win32")("SSH install lock", () => {
 
   it("reclaims an interrupted installer's stale lock and stale staging", async () => {
     const home = createHome();
-    writeFakeNpm(home, { sleepMs: 5_000 });
+    writeFakeNpm(home, { holdUntilReleased: true });
     writeFixtureArchive(home, "interrupted.tar.gz");
+    const holdPath = join(home, "npm-hold");
+    writeFileSync(holdPath, "hold\n");
 
     const interrupted = spawn(
       "sh",
       ["-s", "--", ...installArgs(NEW_HASH, "interrupted.tar.gz", 5_000)],
       { env: homeEnv(home), stdio: ["pipe", "pipe", "pipe"] },
     );
+    lifecycle.trackFixtureChild(interrupted);
     interrupted.stdin.end(INSTALL_REMOTE_RUNTIME_SCRIPT);
-    const deadline = Date.now() + 10_000;
-    const callsPath = join(home, "npm-calls.log");
-    while (!existsSync(callsPath) && Date.now() < deadline) await delay(50);
-    expect(existsSync(lockPath(home, `install-${NEW_HASH}`))).toBe(true);
-    interrupted.kill("SIGKILL");
-    await waitForExit(interrupted);
+    interrupted.stdout.resume();
+    interrupted.stderr.resume();
+    try {
+      const deadline = Date.now() + 10_000;
+      const callsPath = join(home, "npm-calls.log");
+      while (!existsSync(callsPath) && Date.now() < deadline) await delay(50);
+      expect(existsSync(callsPath)).toBe(true);
+      expect(existsSync(lockPath(home, `install-${NEW_HASH}`))).toBe(true);
+      expect(existsSync(holdPath)).toBe(true);
+      interrupted.kill("SIGKILL");
+      await waitForExit(interrupted);
+    } finally {
+      try {
+        rmSync(holdPath, { force: true });
+      } finally {
+        await lifecycle.stopFixtureChild(interrupted);
+      }
+    }
     const stagingRoot = join(home, ".poracode", "ssh", "runtime");
     expect(
       readdirSync(stagingRoot).filter((name) => name.startsWith(`.staging-${NEW_HASH}-`)).length,
@@ -1281,6 +1487,63 @@ describe.runIf(process.platform !== "win32")("SSH process token parsing", () => 
   );
 });
 
+describe.runIf(process.platform !== "win32" && existsSync("/bin/bash"))(
+  "SSH owner identity record parsing (bash-backed sh)",
+  () => {
+    // The reader captures each field through command substitution, which
+    // drops NUL bytes under bash: a version value of `1\0` still compares
+    // equal to "1". Other sh implementations differ — zsh preserves the NUL
+    // and reports unknown — so each home gets .local/bin/sh symlinked to
+    // /bin/bash; homeEnv puts that directory first on PATH and runShell's
+    // spawn("sh") then executes bash as sh. The contract above calls corrupt
+    // records unknown, so the pin below records what bash-as-sh accepts
+    // today; the skipped test records the desired fail-closed behavior.
+    // stderr is not asserted: shells may warn about ignored NUL bytes.
+    // pid= stays empty on purpose: the fixture record never names a real
+    // process; home cleanup never treats file contents as kill authority.
+    function writeNulVersionIdentity(home: string): string {
+      const target = join(stateDir(home), "owner-identity");
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(
+        target,
+        Buffer.from(
+          "version=1\0\npid=\ntoken=boot:nul-version\n" +
+            "generation=g\nprofile=p\nroot=r\nruntime=r\nport=1\n",
+          "utf8",
+        ),
+      );
+      return target;
+    }
+
+    const READ_IDENTITY = `set -eu
+poracode_identity_read "$1" || true
+printf 'STATUS=%s\\nSEEN=%s\\nPID=%s\\n' "$PC_ID_STATUS" "$PC_ID_SEEN" "$PC_ID_PID"`;
+
+    it("accepts a version value with a trailing NUL byte as the accepted version", async () => {
+      const home = createHome();
+      symlinkSync("/bin/bash", join(home, ".local", "bin", "sh"));
+      const identityPath = writeNulVersionIdentity(home);
+
+      const result = await runLibrary(READ_IDENTITY, [identityPath], homeEnv(home));
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe("STATUS=current\nSEEN=1\nPID=\n");
+    });
+
+    // oxlint-disable-next-line vitest/no-disabled-tests -- red test for a reported bug; unskip when the reader rejects NUL-corrupted records instead of accepting the stripped version
+    it.skip("rejects a version value with a trailing NUL byte as corrupt (bug: command substitution strips NUL so `1\\0` still reads as version 1)", async () => {
+      const home = createHome();
+      symlinkSync("/bin/bash", join(home, ".local", "bin", "sh"));
+      const identityPath = writeNulVersionIdentity(home);
+
+      const result = await runLibrary(READ_IDENTITY, [identityPath], homeEnv(home));
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toBe("STATUS=unknown\nSEEN=0\nPID=\n");
+    });
+  },
+);
+
 describe.runIf(process.platform !== "win32")("SSH bounded waits and launch failure cleanup", () => {
   it("bounds a hung owner status command instead of stalling the launch", async () => {
     const home = createHome();
@@ -1294,17 +1557,43 @@ describe.runIf(process.platform !== "win32")("SSH bounded waits and launch failu
       runtime: OLD_HASH,
     });
 
-    const started = Date.now();
+    const phaseFile = join(home, "fixture-phases");
+    const started = Number(process.hrtime.bigint() / 1_000_000n);
     const { result, stderr } = await runLaunch(home, launchArgs(NEW_HASH, "connect", 5_000), {
+      PORACODE_FIXTURE_PHASE_FILE: phaseFile,
       PORACODE_FIXTURE_STATUS_HANG_MS: "60000",
       PORACODE_FIXTURE_STATUS_SCOPE_HASH: OLD_HASH,
       PORACODE_OWNER_STATUS_TIMEOUT_MS: "800",
       PORACODE_FIXTURE_PROTOCOL: String(PORACODE_REMOTE_PROTOCOL_VERSION),
     });
 
+    const elapsed = Number(process.hrtime.bigint() / 1_000_000n) - started;
+    const phases = existsSync(phaseFile)
+      ? readFileSync(phaseFile, "utf8")
+          .split("\n")
+          .slice(0, 8)
+          .flatMap((line) => {
+            const match = /^(status-delay-entered|status-delay-resumed|owner-ready) (\d+)$/u.exec(
+              line,
+            );
+            if (!match) return [];
+            const [, phase, timestamp] = match;
+            return [{ phase, elapsed: Number(timestamp) - started }];
+          })
+      : [];
+    const detail = phases.map((event) => `${event.phase}=+${event.elapsed}ms`).join(", ");
+    const diagnostic = `launch elapsed=${elapsed}ms, phases: ${detail || "none"}`;
     expect(stderr).toBe("");
     expect(result).toMatchObject({ reusedOwner: false, ownerRuntimeHash: NEW_HASH });
-    expect(Date.now() - started).toBeLessThan(20_000);
+    assert.isBelow(elapsed, 20_000, diagnostic);
+    assert.isTrue(
+      phases.some((event) => event.phase === "status-delay-entered"),
+      `Old-runtime status delay was never entered. ${diagnostic}`,
+    );
+    assert.isFalse(
+      phases.some((event) => event.phase === "status-delay-resumed"),
+      `Old-runtime status delay resumed before launch returned. ${diagnostic}`,
+    );
     expect(unrelated.exitCode).toBeNull();
     expect(readLog(home).filter((line) => line.startsWith("stopping"))).toEqual([]);
   }, 40_000);

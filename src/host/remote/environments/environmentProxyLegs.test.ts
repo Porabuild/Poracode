@@ -174,6 +174,28 @@ describe("EnvironmentProxyLegs", () => {
     expect(secondDestroy).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a separate agent pool per environment at the same generation", () => {
+    const legs = new EnvironmentProxyLegs(makeAdmission());
+    const first = makeTarget();
+    const second = makeTarget({ environmentId: "env-2" });
+
+    try {
+      const firstAgent = legs.agentFor(first.target);
+      const secondAgent = legs.agentFor(second.target);
+      expect(secondAgent).not.toBe(firstAgent);
+
+      const firstDestroy = vi.spyOn(firstAgent, "destroy");
+      const secondDestroy = vi.spyOn(secondAgent, "destroy");
+      first.invalidation.abort();
+      expect(firstDestroy).toHaveBeenCalledTimes(1);
+      expect(secondDestroy).not.toHaveBeenCalled();
+      // The surviving environment's pool is still the cached one.
+      expect(legs.agentFor(second.target)).toBe(secondAgent);
+    } finally {
+      legs.dispose();
+    }
+  });
+
   it("ends the leg before throwing when work admission is refused", () => {
     const admission = makeAdmission({
       maxConcurrentPrincipalWork: 2,
@@ -220,6 +242,44 @@ describe("EnvironmentProxyLegs", () => {
       work: { bulk: 0, control: 0 },
       sockets: 0,
     });
+  });
+
+  it("dispose aborts every leg and frees each permit only when the leg ends", () => {
+    const admission = makeAdmission();
+    const legs = new EnvironmentProxyLegs(admission);
+    const bulk = legs.begin("session-1", "env-1", makeTarget().target);
+    const bulkLeases = legs.admit("session-1", "bulk", bulk);
+    const control = legs.begin("session-1", "env-2", makeTarget({ environmentId: "env-2" }).target);
+    const controlLeases = legs.admit("session-1", "control", control);
+    const foreign = legs.begin("session-2", "env-1", makeTarget().target);
+    const foreignLeases = legs.admit("session-2", "bulk", foreign);
+
+    legs.dispose();
+
+    for (const leg of [bulk, control, foreign]) {
+      expect(leg.controller.signal.aborted).toBe(true);
+    }
+    // Disposal cancels the transports; it releases nothing itself.
+    expect(legs.activeLegCount()).toBe(3);
+    expect(legs.usage("session-1")).toEqual({ legs: 2, bulkLegs: 1 });
+    expect(legs.usage("session-1", "env-1")).toEqual({ legs: 1, bulkLegs: 1 });
+    expect(legs.usage("session-1", "env-2")).toEqual({ legs: 1, bulkLegs: 0 });
+    expect(admission.usage("session-1")).toMatchObject({
+      work: { bulk: 1, control: 1 },
+      sockets: 2,
+    });
+    expect(admission.usage("session-2")).toMatchObject({
+      work: { bulk: 1, control: 0 },
+      sockets: 1,
+    });
+
+    legs.end(bulk, bulkLeases);
+    legs.end(control, controlLeases);
+    legs.end(foreign, foreignLeases);
+    expect(legs.activeLegCount()).toBe(0);
+    expect(legs.usage("session-1")).toEqual({ legs: 0, bulkLegs: 0 });
+    expect(legs.usage("session-2")).toEqual({ legs: 0, bulkLegs: 0 });
+    expect(admission.totals()).toMatchObject({ work: { bulk: 0, control: 0 }, sockets: 0 });
   });
 });
 

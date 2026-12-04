@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { makeConfigSyncSession } from "./sessionTestFixture";
+import { PROTOCOL_VERSION, type SessionNotification } from "@agentclientprotocol/sdk/unstable";
+import type { StructuredSessionUpdate } from "../base";
+import type { AcpClientConnection } from "./clientConnection";
+import { AcpStructuredSession, type AcpStructuredSessionOptions } from "./session";
+import type { AcpSharedProcessLease, AcpSharedProcessMember } from "./sharedProcess";
 import { PORACODE_ACP_TEXT_STREAM_META_KEY } from "./canonicalMapping/textStreamSnapshots";
 import type { RuntimeEvent } from "@/shared/contracts";
 
@@ -31,7 +35,7 @@ function snapshotChunk(
   text: string,
   streamId: string,
   mode: SnapshotMode,
-): { update: unknown } {
+): Pick<SessionNotification, "update"> {
   return {
     update: {
       sessionUpdate: kind,
@@ -50,52 +54,146 @@ function thoughtSnapshot(text: string, streamId: string, mode: SnapshotMode) {
 }
 
 type RecordingListener = {
-  onUpdate: { mock: { calls: unknown[][] } };
-  onRuntimeEvent: { mock: { calls: unknown[][] } };
+  onUpdate: { calls: unknown[][] };
+  onRuntimeEvent: { calls: unknown[][] };
 };
 
 function runtimeEvents(listener: RecordingListener): RuntimeEvent[] {
-  return listener.onRuntimeEvent.mock.calls.map(([event]) => event as RuntimeEvent);
+  return listener.onRuntimeEvent.calls.map(([event]) => event as RuntimeEvent);
 }
 
 function statusUpdates(listener: RecordingListener): string[] {
-  return listener.onUpdate.mock.calls.map((call) => (call[0] as { status: string }).status);
+  return listener.onUpdate.calls.map((call) => (call[0] as { status: string }).status);
 }
 
 function eventTypes(listener: RecordingListener): string[] {
   return runtimeEvents(listener).map((event) => event.type);
 }
 
-afterEach(() => {
+const openedSessions: AcpStructuredSession[] = [];
+
+async function setupSnapshotSession(controlled = false, options: AcpStructuredSessionOptions = {}) {
+  const promptStarted = Promise.withResolvers<void>();
+  const promptResponse =
+    Promise.withResolvers<Awaited<ReturnType<AcpClientConnection["prompt"]>>>();
+  const unsupported = async (): Promise<never> => {
+    throw new Error("Unexpected ACP snapshot fixture method");
+  };
+  const connection: AcpClientConnection = {
+    signal: new AbortController().signal,
+    closed: Promise.resolve(),
+    newSession: async () => ({
+      sessionId: "session-1",
+      configOptions: [],
+    }),
+    prompt: async () => {
+      promptStarted.resolve();
+      return controlled ? promptResponse.promise : { stopReason: "end_turn" };
+    },
+    cancel: async () => {},
+    setSessionMode: async () => ({}),
+    setSessionConfigOption: async () => ({ configOptions: [] }),
+    initialize: unsupported,
+    loadSession: unsupported,
+    deleteSession: unsupported,
+    resumeSession: unsupported,
+    closeSession: unsupported,
+    authenticate: unsupported,
+    logout: unsupported,
+    extMethod: unsupported,
+    extNotification: unsupported,
+    request: unsupported,
+  };
+  let member: AcpSharedProcessMember | undefined;
+  const lease: AcpSharedProcessLease = {
+    connection,
+    initialized: Promise.resolve({
+      protocolVersion: PROTOCOL_VERSION,
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      authMethods: [],
+    }),
+    attach: (next) => {
+      member = next;
+    },
+    openKnown: unsupported,
+    openNew: (open) => open(),
+    release: async () => {},
+  };
+  const session = AcpStructuredSession.createShared(
+    lease,
+    { kind: "windows", path: "C:\\repo" },
+    "thread-1",
+    options,
+  );
+  openedSessions.push(session);
+  await session.activate();
+  await session.openThread(BASE_CONFIG);
+  const listener = {
+    onRuntimeEvent: {
+      calls: [] as [RuntimeEvent][],
+      clear() {
+        this.calls.length = 0;
+      },
+    },
+    onUpdate: {
+      calls: [] as [StructuredSessionUpdate][],
+      clear() {
+        this.calls.length = 0;
+      },
+    },
+  };
+  session.setListener({
+    onClose() {},
+    onError(message) {
+      throw new Error(message);
+    },
+    onRuntimeEvent(event) {
+      listener.onRuntimeEvent.calls.push([event]);
+    },
+    onUpdate(value) {
+      listener.onUpdate.calls.push([value]);
+    },
+  });
+  listener.onRuntimeEvent.clear();
+  listener.onUpdate.clear();
+  return {
+    listener,
+    session,
+    update: ({ update }: Pick<SessionNotification, "update">) => {
+      if (!member) throw new Error("ACP snapshot fixture member was not attached");
+      void member.client.sessionUpdate({ sessionId: "session-1", update });
+    },
+    promptStarted: promptStarted.promise,
+    finishPrompt: () => promptResponse.resolve({ stopReason: "end_turn" }),
+  };
+}
+
+afterEach(async () => {
   vi.useRealTimers();
+  for (const session of openedSessions.splice(0)) await session.dispose();
 });
 
 describe("ACP text-snapshot turn ownership — late replacement is not new work", () => {
   it("maps a late correlated replacement onto the completed item without opening an orphan turn", async () => {
-    const { connection, listener, session } = makeConfigSyncSession();
-    let resolvePrompt!: (result: { stopReason: string }) => void;
-    connection.prompt.mockReturnValueOnce(
-      new Promise<{ stopReason: string }>((resolve) => {
-        resolvePrompt = resolve;
-      }),
-    );
+    const { listener, session, update, promptStarted, finishPrompt } =
+      await setupSnapshotSession(true);
     const turn = session.startTurn("reply", BASE_CONFIG);
-    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+    await promptStarted;
 
-    session.handleSessionUpdate(messageSnapshot("ANSWER_41", "answer", "append"));
-    resolvePrompt({ stopReason: "end_turn" });
+    update(messageSnapshot("ANSWER_41", "answer", "append"));
+    finishPrompt();
     await turn;
 
     const asstStart = runtimeEvents(listener).find(
       (event) => event.type === "item.started" && event.itemType === "assistant_message",
     );
     expect(asstStart).toBeDefined();
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     // The provider re-sends the full text after the prompt settled: the only
     // canonical effect is a replace delta on the already-completed item.
-    session.handleSessionUpdate(messageSnapshot("ANSWER_42", "answer", "replace"));
+    update(messageSnapshot("ANSWER_42", "answer", "replace"));
 
     expect(runtimeEvents(listener)).toEqual([
       {
@@ -112,19 +210,14 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
   });
 
   it("replaces reasoning that followed the assistant without reopening a turn", async () => {
-    const { connection, listener, session } = makeConfigSyncSession();
-    let resolvePrompt!: (result: { stopReason: string }) => void;
-    connection.prompt.mockReturnValueOnce(
-      new Promise<{ stopReason: string }>((resolve) => {
-        resolvePrompt = resolve;
-      }),
-    );
+    const { listener, session, update, promptStarted, finishPrompt } =
+      await setupSnapshotSession(true);
     const turn = session.startTurn("reply", BASE_CONFIG);
-    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+    await promptStarted;
 
-    session.handleSessionUpdate(messageSnapshot("final answer", "answer", "append"));
-    session.handleSessionUpdate(thoughtSnapshot("because the setup says so", "why", "append"));
-    resolvePrompt({ stopReason: "end_turn" });
+    update(messageSnapshot("final answer", "answer", "append"));
+    update(thoughtSnapshot("because the setup says so", "why", "append"));
+    finishPrompt();
     await turn;
 
     const reasonStart = runtimeEvents(listener).find(
@@ -132,12 +225,10 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
     );
     expect(reasonStart).toBeDefined();
     const reasonItemId = (reasonStart as { itemId: string }).itemId;
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
-    session.handleSessionUpdate(
-      thoughtSnapshot("because the corrected setup says so", "why", "replace"),
-    );
+    update(thoughtSnapshot("because the corrected setup says so", "why", "replace"));
 
     expect(runtimeEvents(listener)).toEqual([
       {
@@ -154,28 +245,23 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
   });
 
   it("still opens the orphan turn for a fresh autonomous append on a correlated stream", async () => {
-    const { connection, listener, session } = makeConfigSyncSession();
-    let resolvePrompt!: (result: { stopReason: string }) => void;
-    connection.prompt.mockReturnValueOnce(
-      new Promise<{ stopReason: string }>((resolve) => {
-        resolvePrompt = resolve;
-      }),
-    );
+    const { listener, session, update, promptStarted, finishPrompt } =
+      await setupSnapshotSession(true);
     const turn = session.startTurn("reply", BASE_CONFIG);
-    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+    await promptStarted;
 
-    session.handleSessionUpdate(messageSnapshot("ANSWER_41", "answer", "append"));
-    resolvePrompt({ stopReason: "end_turn" });
+    update(messageSnapshot("ANSWER_41", "answer", "append"));
+    finishPrompt();
     await turn;
 
     const asstStart = runtimeEvents(listener).find(
       (event) => event.type === "item.started" && event.itemType === "assistant_message",
     );
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     // Same stream id, but append mode: new prose after the turn — real work.
-    session.handleSessionUpdate(messageSnapshot("and one more note", "answer", "append"));
+    update(messageSnapshot("and one more note", "answer", "append"));
 
     expect(runtimeEvents(listener)).toEqual([
       expect.objectContaining({
@@ -191,15 +277,14 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
   });
 
   it("keeps a first-seen replace snapshot an ordinary orphan turn — it allocates an item", async () => {
-    const { connection, listener, session } = makeConfigSyncSession();
-    connection.prompt.mockResolvedValueOnce({ stopReason: "end_turn" });
+    const { listener, session, update } = await setupSnapshotSession();
     await session.startTurn("reply", BASE_CONFIG);
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     // No correlation exists for this stream id, so replace-mode still has to
     // allocate: item.started plus the delta is new work, and an orphan turn.
-    session.handleSessionUpdate(messageSnapshot("whole final answer", "final", "replace"));
+    update(messageSnapshot("whole final answer", "final", "replace"));
 
     expect(runtimeEvents(listener)).toEqual([
       expect.objectContaining({ type: "item.started", itemType: "assistant_message" }),
@@ -214,12 +299,21 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
     expect(statusUpdates(listener)).toEqual(["working"]);
   });
 
-  it("leaves output suppression untouched — a suppressed late snapshot paints nothing", () => {
-    const { listener, session } = makeConfigSyncSession();
-    (session as unknown as Record<string, unknown>)["suppressAgentOutputUntilNextTurn"] = true;
+  it("leaves output suppression untouched — a suppressed late snapshot paints nothing", async () => {
+    const { listener, session, update, promptStarted, finishPrompt } = await setupSnapshotSession(
+      true,
+      { behavior: { suppressOutputAfterInterrupt: true } },
+    );
+    const turn = session.startTurn("reply", BASE_CONFIG);
+    await promptStarted;
+    await session.interruptTurn();
+    finishPrompt();
+    await turn;
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
-    session.handleSessionUpdate(messageSnapshot("late replay", "final", "replace"));
-    session.handleSessionUpdate({
+    update(messageSnapshot("late replay", "final", "replace"));
+    update({
       update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "plain" } },
     });
 
@@ -229,24 +323,23 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
   });
 
   it("does not let replacement replays hold an open orphan turn past its idle window", async () => {
-    const { connection, listener, session } = makeConfigSyncSession();
-    connection.prompt.mockResolvedValueOnce({ stopReason: "end_turn" });
+    const { listener, session, update } = await setupSnapshotSession();
     await session.startTurn("reply", BASE_CONFIG);
 
     vi.useFakeTimers();
-    listener.onUpdate.mockClear();
-    listener.onRuntimeEvent.mockClear();
+    listener.onUpdate.clear();
+    listener.onRuntimeEvent.clear();
     // A genuine post-turn append opens the orphan turn and seeds correlation.
-    session.handleSessionUpdate(messageSnapshot("ANSWER_41", "answer", "append"));
+    update(messageSnapshot("ANSWER_41", "answer", "append"));
     expect(statusUpdates(listener)).toEqual(["working"]);
     expect(eventTypes(listener)).toContain("turn.started");
 
-    listener.onUpdate.mockClear();
-    listener.onRuntimeEvent.mockClear();
+    listener.onUpdate.clear();
+    listener.onRuntimeEvent.clear();
     vi.advanceTimersByTime(9_000);
-    session.handleSessionUpdate(messageSnapshot("ANSWER_42", "answer", "replace"));
+    update(messageSnapshot("ANSWER_42", "answer", "replace"));
     vi.advanceTimersByTime(9_000);
-    session.handleSessionUpdate(messageSnapshot("ANSWER_42", "answer", "replace"));
+    update(messageSnapshot("ANSWER_42", "answer", "replace"));
 
     // The replays revised history, painted nothing new, and did not re-arm the
     // idle deadline armed by the append.
@@ -261,33 +354,30 @@ describe("ACP text-snapshot turn ownership — late replacement is not new work"
   });
 
   it("counts observer events against the strict replacement-only criterion", async () => {
-    const { connection, listener, session } = makeConfigSyncSession({
-      textStreamExtension: {
-        id: "test-observer",
-        observeSessionUpdate: ({ update }) =>
-          update.sessionUpdate === "agent_message_chunk"
-            ? [{ type: "warning", threadId: "thread-1", message: "observed" }]
-            : [],
+    const { listener, session, update, promptStarted, finishPrompt } = await setupSnapshotSession(
+      true,
+      {
+        textStreamExtension: {
+          id: "test-observer",
+          observeSessionUpdate: ({ update: sessionUpdate }) =>
+            sessionUpdate.sessionUpdate === "agent_message_chunk"
+              ? [{ type: "warning", threadId: "thread-1", message: "observed" }]
+              : [],
+        },
       },
-    });
-    let resolvePrompt!: (result: { stopReason: string }) => void;
-    connection.prompt.mockReturnValueOnce(
-      new Promise<{ stopReason: string }>((resolve) => {
-        resolvePrompt = resolve;
-      }),
     );
     const turn = session.startTurn("reply", BASE_CONFIG);
-    await vi.waitFor(() => expect(connection.prompt).toHaveBeenCalledOnce());
+    await promptStarted;
 
-    session.handleSessionUpdate(messageSnapshot("ANSWER_41", "answer", "append"));
-    resolvePrompt({ stopReason: "end_turn" });
+    update(messageSnapshot("ANSWER_41", "answer", "append"));
+    finishPrompt();
     await turn;
-    listener.onRuntimeEvent.mockClear();
-    listener.onUpdate.mockClear();
+    listener.onRuntimeEvent.clear();
+    listener.onUpdate.clear();
 
     // The batch carries an observer event alongside the replace delta, so it
     // is not replacement-only — the strict criterion must not widen to cover it.
-    session.handleSessionUpdate(messageSnapshot("ANSWER_42", "answer", "replace"));
+    update(messageSnapshot("ANSWER_42", "answer", "replace"));
 
     expect(eventTypes(listener)).toContain("turn.started");
     expect(statusUpdates(listener)).toEqual(["working"]);

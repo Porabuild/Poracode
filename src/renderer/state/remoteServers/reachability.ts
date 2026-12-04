@@ -1,14 +1,9 @@
 import { useShallow } from "zustand/shallow";
 import type { Project } from "@/shared/contracts";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
-import type { RemoteServerStatus } from "./types";
+import { isRemoteProjectStatusUnreachable } from "./reachabilityStatus";
 
-export function isRemoteProjectStatusUnreachable(
-  project: Pick<Project, "remoteServerId">,
-  status: RemoteServerStatus | undefined,
-): boolean {
-  return !!project.remoteServerId && status !== "online" && status !== "error";
-}
+export { isRemoteProjectStatusUnreachable };
 
 /**
  * True when a project lives on a paired server this client can't reach right

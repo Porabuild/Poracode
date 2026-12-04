@@ -29,7 +29,7 @@ Use for in-progress work and focused fixes.
    ```sh
    bun run vitest run <test paths or dirs>
    ```
-   Use `bun run vitest run`; Jest-only flags such as `--runInBand` do not exist here.
+   Use `bun run vitest run`; Jest-only flags such as `--runInBand` do not exist here. `bun run test` runs the same selection automatically for local changes (staged and unstaged diffs are unioned, and tests exercise worktree bytes; `--since <ref>` compares against a merge base); ordinary Vitest options are forwarded, while explicit paths, selection flags, help/last-failed/tags, shards, and CI run the full runner.
 3. `bun run typecheck --force`.
 
 ## Full gate
@@ -40,9 +40,9 @@ Run all four when asked to fix all checks, before marking a PR ready for review,
 bun run verify
 ```
 
-`verify` runs fresh format, lint, and type checks, then the full unit suite. Under `finalize`, which merges only after CI passes on the exact pushed head, CI's sharded `bun run test` replaces the local run: run `bun run checks --force` locally plus the focused tests (focused gate step 2). Every other flow runs `verify`.
+`verify` runs fresh format, lint, and type checks, then the full unit suite via `bun run test:all`. Under `finalize`, which merges only after CI passes on the exact pushed head, CI's sharded `bun run test` replaces the local run: run `bun run checks --force` locally plus the focused tests (focused gate step 2). Every other flow runs `verify`.
 
-Other worktrees may be verifying on the same machine. `bun run test` and executed Turbo tasks queue behind `scripts/heavy-run-gate.mjs` (2 concurrent heavy runs per repository); a "waiting for a free slot" message is expected, not a hang. Do not bypass the gate or launch the full suite another way to jump the queue.
+Other worktrees may be verifying on the same machine. The full suite (`bun run test:all`) and executed Turbo tasks queue behind `scripts/heavy-run-gate.mjs` (2 concurrent heavy runs per repository); a "waiting for a free slot" message is expected, not a hang. Do not bypass the gate or launch the full suite another way to jump the queue.
 
 ## Conditional gates
 

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_SCHEDULE_AUTOMATION,
   type ScheduleRunResult,
@@ -10,6 +10,10 @@ import {
   type ScheduledTaskRun,
 } from "@/shared/contracts";
 import { closeDatabase, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import {
   dbDeleteScheduleRuns,
   dbGetUnreadScheduleRunCount,
@@ -99,13 +103,20 @@ describe.skipIf(!sqliteAvailable)("scheduleRuns (real sqlite round-trip)", () =>
   let dir: string;
   let dbPath: string;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     if (nativeBindingEnv) {
       process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     }
     runSeq = 0;
     dir = mkdtempSync(join(tmpdir(), "lc-runs-test-"));
-    dbPath = join(dir, "state.sqlite");
+    dbPath = template.copyInto(dir);
     initDatabase(dbPath);
     dbUpsertSchedule(schedule());
   });

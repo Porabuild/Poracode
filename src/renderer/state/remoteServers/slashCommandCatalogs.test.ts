@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it, vi } from "vitest";
 import type { AgentSlashCommand } from "@/shared/contracts";
 import type { RemoteAgentStatuses } from "@/shared/remote/protocol";
@@ -41,9 +43,27 @@ describe("slashCommandCatalogs", () => {
     expect(patched.windows[0]?.capabilities?.slashCommands).toEqual(commands);
   });
 
-  it("scopes caches per server and leaves unknown agents untouched", () => {
-    const patched = applyCachedSlashCommandCatalogs("http://host-b", statuses(false));
-    expect(patched.windows[0]?.capabilities?.slashCommands).toBeUndefined();
+  it("scopes caches per server and leaves unknown agents untouched", async () => {
+    const seedScope = "http://slash-scope-isolation-seed";
+    const otherScope = "http://slash-scope-isolation-other";
+    await fetchSlashCommandCatalog(seedScope, "claude", async () => commands);
+
+    const otherStatuses = statuses(false);
+    const otherRow = otherStatuses.windows[0]!;
+    const otherPatched = applyCachedSlashCommandCatalogs(otherScope, otherStatuses);
+    expect(otherPatched.windows[0]).toBe(otherRow);
+    expect(otherPatched.windows[0]?.kind).toBe("claude");
+    expect(otherPatched.windows[0]?.capabilities.slashCommands).toBeUndefined();
+
+    const seedStatuses = statuses(false);
+    const unknownRow = { ...seedStatuses.windows[0]!, kind: "codex" };
+    seedStatuses.windows.push(unknownRow);
+    const seedPatched = applyCachedSlashCommandCatalogs(seedScope, seedStatuses);
+    expect(seedPatched.windows[0]?.kind).toBe("claude");
+    expect(seedPatched.windows[0]?.capabilities.slashCommands).toEqual(commands);
+    expect(seedPatched.windows[1]).toBe(unknownRow);
+    expect(seedPatched.windows[1]?.kind).toBe("codex");
+    expect(seedPatched.windows[1]?.capabilities.slashCommands).toBeUndefined();
   });
 
   it("does not cache failures, so a retry can succeed", async () => {
@@ -68,6 +88,7 @@ describe("slashCommandCatalogs", () => {
     const result = await refreshSlashCommandCatalogs(scope, input, fetcher);
     expect(fetcher.mock.calls).toEqual([["claude"]]);
     expect(result.windows[0]?.capabilities.slashCommands).toEqual(fresh);
+    expect(result.windows[1]?.kind).toBe("codex");
     expect(result.windows[1]?.capabilities.slashCommands).toBeUndefined();
     expect(cachedSlashCommands("http://other-refresh-host", "claude")).toEqual(commands);
   });
@@ -93,6 +114,7 @@ describe("slashCommandCatalogs", () => {
     const result = await refreshSlashCommandCatalogs(scope, statuses(false), async () => {
       throw new Error("unavailable");
     });
+    expect(result.windows[0]?.kind).toBe("claude");
     expect(result.windows[0]?.capabilities.slashCommands).toBeUndefined();
     expect(cachedSlashCommands(scope, "claude")).toBeUndefined();
     await expect(fetchSlashCommandCatalog(scope, "claude", async () => [])).resolves.toEqual([]);

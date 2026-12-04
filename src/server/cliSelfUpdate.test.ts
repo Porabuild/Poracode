@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -36,6 +37,10 @@ function tempDir(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "poracode-self-update-")));
   roots.push(root);
   return root;
+}
+
+function updateTempDirs(prefix: string): string[] {
+  return readdirSync(prefix).filter((name) => name.startsWith(".update-"));
 }
 
 function writeRelease(directory: string, version: string, target = hostRuntimeTarget()): void {
@@ -265,6 +270,9 @@ describe.runIf(posix)("runSelfUpdate", () => {
       ),
     ).rejects.toThrow(/install migration .* incomplete/u);
     expect(readlinkSync(join(context.prefix, "current"))).toBe("releases/1.0.0");
+    expect(readdirSync(join(context.prefix, "releases")).sort()).toEqual(["1.0.0"]);
+    expect(existsSync(join(context.prefix, "upgrade.lock"))).toBe(false);
+    expect(updateTempDirs(context.prefix)).toEqual([]);
   });
 
   it("installs the verified release beside the current one and moves current", async () => {
@@ -292,6 +300,9 @@ describe.runIf(posix)("runSelfUpdate", () => {
       { releaseRoot: join(context.prefix, "releases", "2.0.0"), fetchImpl: context.fetchImpl },
     );
     expect(again.outcome).toBe("current");
+    expect(readdirSync(join(context.prefix, "releases")).sort()).toEqual(["1.0.0", "2.0.0"]);
+    expect(existsSync(join(context.prefix, "upgrade.lock"))).toBe(false);
+    expect(updateTempDirs(context.prefix)).toEqual([]);
   });
 
   it("keeps the previous release and prunes older installer releases", async () => {
@@ -343,6 +354,29 @@ describe.runIf(posix)("runSelfUpdate", () => {
     expect(result.detail).toBe("upgraded");
   });
 
+  it("hands a running owner to the full upgrade path", async () => {
+    const context = fixture();
+    const calls: { from: string; prefix: string }[] = [];
+    const result = await runSelfUpdate(
+      { version: "2.0.0", json: false },
+      {
+        releaseRoot: join(context.prefix, "releases", "1.0.0"),
+        fetchImpl: context.fetchImpl,
+        probeOwner: async () => ({ pid: 1234 }),
+        upgrade: async (options) => {
+          calls.push({ from: options.from, prefix: options.prefix });
+          return { ok: true, detail: "upgraded" } as never;
+        },
+      },
+    );
+    expect(result.outcome).toBe("upgraded");
+    expect(calls).toEqual([
+      { from: expect.stringMatching(/poracode-2\.0\.0-/u), prefix: context.prefix },
+    ]);
+    expect(readlinkSync(join(context.prefix, "current"))).toBe("releases/1.0.0");
+    expect(result.detail).toBe("upgraded");
+  });
+
   it("tells a managed service user when the bundled Node changed", async () => {
     const context = fixture();
     writeFileSync(join(context.prefix, "service-registration.json"), "{}");
@@ -386,8 +420,37 @@ describe.runIf(posix)("runSelfUpdate", () => {
       ),
     ).rejects.toThrow(/Checksum mismatch/u);
     expect(readlinkSync(join(context.prefix, "current"))).toBe("releases/1.0.0");
+    expect(readdirSync(join(context.prefix, "releases")).sort()).toEqual(["1.0.0"]);
+    expect(updateTempDirs(context.prefix)).toEqual([]);
     const checkout = tempDir();
     mkdirSync(join(checkout, "lib"));
     expect(() => resolveInstallerPrefix({ releaseRoot: checkout })).toThrow(/one-line installer/u);
+  });
+
+  it("refuses a release whose checksums do not cover this target", async () => {
+    const context = fixture();
+    const requests: string[] = [];
+    const foreignSums = async (url: string) => {
+      requests.push(url);
+      if (url.endsWith("SHA256SUMS")) {
+        const other = standaloneArchiveFileName("2.0.0", "test-foreign");
+        return new Response(`${"a".repeat(64)}  ${other}\n`);
+      }
+      return context.fetchImpl(url);
+    };
+    await expect(
+      runSelfUpdate(
+        { version: "2.0.0", json: false },
+        {
+          releaseRoot: join(context.prefix, "releases", "1.0.0"),
+          fetchImpl: foreignSums,
+          probeOwner: async () => null,
+        },
+      ),
+    ).rejects.toThrow(/no self-contained archive/u);
+    expect(readlinkSync(join(context.prefix, "current"))).toBe("releases/1.0.0");
+    expect(readdirSync(join(context.prefix, "releases")).sort()).toEqual(["1.0.0"]);
+    expect(requests).toEqual([expect.stringMatching(/\/v2\.0\.0\/SHA256SUMS$/u)]);
+    expect(updateTempDirs(context.prefix)).toEqual([]);
   });
 });

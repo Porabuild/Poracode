@@ -144,38 +144,85 @@ describe("crew helpers", () => {
     expect(isThreadConfigCrewEqual(binding, { ...binding, roles: [builder] })).toBe(true);
   });
 
-  it("creates stable unique ids and matches role id or label", () => {
-    expect(nextCrewRoleId([], "Code Reviewer")).toBe("code-reviewer");
-    expect(nextCrewRoleId(["code-reviewer"], "Code Reviewer")).toBe("code-reviewer-2");
-    expect(nextCrewRoleId(["role"], "!!!")).toBe("role-2");
-    expect(crewRoleMatches(builder, " BUILDER ")).toBe(true);
-    expect(crewRoleMatches(builder, "builder")).toBe(true);
-    expect(crewRoleMatches(builder, "reviewer")).toBe(false);
+  describe("nextCrewRoleId", () => {
+    it("[], Code Reviewer", () => {
+      expect(nextCrewRoleId([], "Code Reviewer")).toBe("code-reviewer");
+    });
+
+    it('["code-reviewer"], Code Reviewer', () => {
+      expect(nextCrewRoleId(["code-reviewer"], "Code Reviewer")).toBe("code-reviewer-2");
+    });
+
+    it('["role"], !!!', () => {
+      expect(nextCrewRoleId(["role"], "!!!")).toBe("role-2");
+    });
   });
 
-  it("allows crews wherever the presentation has a reachable Crossagents path", () => {
-    expect(canLeadCrew({ mcpScope: { gui: "always" } }, "gui")).toBe(true);
-    expect(canLeadCrew({ mcpScope: { gui: "none" } }, "gui")).toBe(false);
-    expect(canLeadCrew({ mcpConfigSource: "agentSettings" }, "gui")).toBe(false);
-    expect(
-      canLeadCrew(
-        { mcpConfigSource: "agentSettings", crossagentMcpRouting: "provider-session" },
-        "gui",
-      ),
-    ).toBe(true);
-    expect(canLeadCrew({ mcpScope: { gui: "always" } }, "terminal")).toBe(false);
-    expect(canLeadCrew({ mcpScope: { terminal: "launch", gui: "always" } }, "terminal")).toBe(true);
-    expect(canLeadCrew({ mcpScope: { terminal: "none", gui: "launch" } }, "terminal")).toBe(false);
-    expect(
-      canLeadCrew(
-        {
-          mcpConfigSource: "agentSettings",
-          crossagentMcpRouting: "provider-session",
-          mcpScope: { terminal: "none", gui: "none" },
-        },
-        "terminal",
-      ),
-    ).toBe(false);
+  describe("crewRoleMatches", () => {
+    it('builder, " BUILDER "', () => {
+      expect(crewRoleMatches(builder, " BUILDER ")).toBe(true);
+    });
+
+    it("builder, builder", () => {
+      expect(crewRoleMatches(builder, "builder")).toBe(true);
+    });
+
+    it("builder, reviewer", () => {
+      expect(crewRoleMatches(builder, "reviewer")).toBe(false);
+    });
+  });
+
+  describe("canLeadCrew", () => {
+    // allows crews wherever the presentation has a reachable Crossagents path.
+    it("a GUI thread with always-on MCP", () => {
+      expect(canLeadCrew({ mcpScope: { gui: "always" } }, "gui")).toBe(true);
+    });
+
+    it("a GUI thread with MCP disabled", () => {
+      expect(canLeadCrew({ mcpScope: { gui: "none" } }, "gui")).toBe(false);
+    });
+
+    it("a GUI thread routed through agent settings alone", () => {
+      expect(canLeadCrew({ mcpConfigSource: "agentSettings" }, "gui")).toBe(false);
+    });
+
+    it("a GUI thread with provider-session routing", () => {
+      expect(
+        canLeadCrew(
+          { mcpConfigSource: "agentSettings", crossagentMcpRouting: "provider-session" },
+          "gui",
+        ),
+      ).toBe(true);
+    });
+
+    it("a terminal thread with only GUI MCP", () => {
+      expect(canLeadCrew({ mcpScope: { gui: "always" } }, "terminal")).toBe(false);
+    });
+
+    it("a terminal thread with launch MCP", () => {
+      expect(canLeadCrew({ mcpScope: { terminal: "launch", gui: "always" } }, "terminal")).toBe(
+        true,
+      );
+    });
+
+    it("a terminal thread with its MCP scope disabled", () => {
+      expect(canLeadCrew({ mcpScope: { terminal: "none", gui: "launch" } }, "terminal")).toBe(
+        false,
+      );
+    });
+
+    it("a terminal thread with provider-session routing", () => {
+      expect(
+        canLeadCrew(
+          {
+            mcpConfigSource: "agentSettings",
+            crossagentMcpRouting: "provider-session",
+            mcpScope: { terminal: "none", gui: "none" },
+          },
+          "terminal",
+        ),
+      ).toBe(false);
+    });
   });
 });
 

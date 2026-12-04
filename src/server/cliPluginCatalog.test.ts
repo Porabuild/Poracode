@@ -182,13 +182,16 @@ it("refuses a changed digest without a mutation or retry", async () => {
   expect(f.output).toEqual([]);
 });
 it.each([
-  { formatVersion: 2 },
-  { command: { action: "catalogs-list" } },
-  { inspection: { ...inspection, name: "other" } },
-  { secret: "never-print" },
+  { description: "future format version", data: { formatVersion: 2 } },
+  { description: "unexpected command action", data: { command: { action: "catalogs-list" } } },
+  {
+    description: "mismatched plugin name other",
+    data: { inspection: { ...inspection, name: "other" } },
+  },
+  { description: "private secret reply", data: { secret: "never-print" } },
 ])(
-  "refuses future/private/mismatched review replies without printing or installing: %j",
-  async (extra) => {
+  "refuses future/private/mismatched review replies without printing or installing: $description",
+  async ({ data: extra }) => {
     const f = fixture((_command, result) => ({ ...(result as object), ...extra }));
     await expect(
       runAdminCli(resolve("fixture-profile"), [

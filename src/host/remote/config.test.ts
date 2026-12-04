@@ -412,13 +412,31 @@ describe("remote access bind modes (Gate 6 item 4.1)", () => {
     expect(bind.warnings.join(" ")).toContain('Unknown PORACODE_REMOTE_BIND_MODE value "tialnet"');
   });
 
-  it("classifies concrete bind hosts into exposure modes", () => {
+  it('classifyBindHostExposure maps "127.0.0.1"', () => {
     expect(classifyBindHostExposure("127.0.0.1")).toBe("loopback");
+  });
+
+  it('classifyBindHostExposure maps "localhost"', () => {
     expect(classifyBindHostExposure("localhost")).toBe("loopback");
+  });
+
+  it('classifyBindHostExposure maps "::1"', () => {
     expect(classifyBindHostExposure("::1")).toBe("loopback");
+  });
+
+  it('classifyBindHostExposure maps "100.84.12.7"', () => {
     expect(classifyBindHostExposure("100.84.12.7")).toBe("tailnet");
+  });
+
+  it('classifyBindHostExposure maps "192.168.1.20"', () => {
     expect(classifyBindHostExposure("192.168.1.20")).toBe("lan");
+  });
+
+  it('classifyBindHostExposure maps "10.0.0.9"', () => {
     expect(classifyBindHostExposure("10.0.0.9")).toBe("lan");
+  });
+
+  it('classifyBindHostExposure maps "0.0.0.0"', () => {
     expect(classifyBindHostExposure("0.0.0.0")).toBe("lan");
   });
 

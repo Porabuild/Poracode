@@ -9,9 +9,7 @@ import {
 import { toolCallPayloadSchema } from "@/shared/contracts";
 import { isVisibleRuntimeItem } from "@/shared/runtimeItemVisibility";
 import { isAskUserQuestionToolName } from "@/shared/toolCallClassification";
-import { GOAL_TOOL_TITLES } from "./goals";
 import { readToolVideoSources } from "@/shared/chatVideo";
-import { readOpenCodeString } from "./readers";
 
 describe("OpenCode plugin tool classification", () => {
   it("normalizes native video file content into standard resource links", () => {
@@ -40,11 +38,6 @@ describe("OpenCode plugin tool classification", () => {
     ["websearch", "web_search"],
   ])("preserves the native %s row", (name, expected) => {
     expect(createOpenCodeToolItem("item", name!).itemType).toBe(expected);
-  });
-
-  it("treats whitespace-only strings as absent and falls through", () => {
-    expect(readOpenCodeString({ command: "   ", cmd: "ls" }, "command", "cmd")).toBe("ls");
-    expect(readOpenCodeString({ command: "   " }, "command", "cmd")).toBeUndefined();
   });
 
   it("populates diffSummary on file_change payloads", () => {
@@ -88,14 +81,25 @@ describe("OpenCode tool titles", () => {
   };
 
   it.each([
-    ...Object.entries(GOAL_TOOL_TITLES),
+    ["get_goal", "Get goal"],
+    ["create_goal", "Create goal"],
+    ["set_goal", "Set goal"],
+    ["update_goal", "Update goal"],
+    ["update_goal_plan", "Update goal plan"],
+    ["update_goal_status", "Update goal status"],
+    ["update_goal_objective", "Update goal objective"],
+    ["stop_goal", "Stop goal"],
+    ["replace_goal", "Replace goal"],
+    ["clear_goal", "Clear goal"],
+    ["list_all_goals", "List goals"],
+    ["get_goal_history", "Get goal history"],
     ["todowrite", "Update todo list"],
     ["generate_image", "Generate image"],
     ["image_generate", "Generate image"],
     ["experimental_image_generate", "Generate image"],
     ["generate_video", "Generate video"],
   ])("titles the identifier-named %s tool", (name, title) => {
-    expect(payloadOf(name!, { objective: "x" })).toMatchObject({
+    expect(payloadOf(name!, { objective: "x" })).toEqual({
       name: title,
       title,
       status: "success",

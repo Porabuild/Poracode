@@ -441,12 +441,19 @@ describe("bundled web client real HTTP serving", () => {
   });
 
   it("picks up a rebuilt client without an in-process cache", async () => {
-    writeFileSync(join(root, "service-worker.js"), 'const BUILD_VERSION = "v2";');
-    writeFileSync(join(root, "index.html"), "<!doctype html><title>Rebuilt</title>");
-    const worker = await get("/service-worker.js");
-    expect(await worker.text()).toContain('BUILD_VERSION = "v2"');
-    const document = await get("/");
-    expect(await document.text()).toContain("Rebuilt");
+    const previousWorker = readFileSync(join(root, "service-worker.js"));
+    const previousIndex = readFileSync(join(root, "index.html"));
+    try {
+      writeFileSync(join(root, "service-worker.js"), 'const BUILD_VERSION = "v2";');
+      writeFileSync(join(root, "index.html"), "<!doctype html><title>Rebuilt</title>");
+      const worker = await get("/service-worker.js");
+      expect(await worker.text()).toContain('BUILD_VERSION = "v2"');
+      const document = await get("/");
+      expect(await document.text()).toContain("Rebuilt");
+    } finally {
+      writeFileSync(join(root, "service-worker.js"), previousWorker);
+      writeFileSync(join(root, "index.html"), previousIndex);
+    }
   });
 
   it("gzips large compressible static assets while preserving Range and HEAD behavior", async () => {

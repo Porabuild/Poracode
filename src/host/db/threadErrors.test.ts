@@ -1,8 +1,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { dbGetThread, dbUpsertProject, dbUpsertThread } from "./projectsThreads";
 import { dbSyncChanges } from "./sync";
 import { dbReadCatalogThreadPhase1, dbReadCatalogThreadPhase2 } from "./catalogReads";
@@ -13,10 +17,15 @@ describe.skipIf(!sqliteAvailable)("thread failure explanations", () => {
   let path: string;
   const thread = { ...testThread(), status: "error" as const, attention: "error" as const };
   const message = "Weekly quota exhausted. Choose another model or wait for the reset.";
+  let template: ClosedDatabaseTemplate;
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
   beforeEach(() => {
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-thread-error-"));
-    path = join(directory, "state.sqlite");
+    path = template.copyInto(directory);
     initDatabase(path);
     dbUpsertProject(
       {

@@ -35,7 +35,7 @@ export default defineConfig({
           name: "perf-renderer",
           include: ["src/renderer/**/*.perf.test.{ts,tsx}"],
           environment: "jsdom",
-          setupFiles: ["./src/renderer/testSetup.ts"],
+          setupFiles: ["./tests/rendererSetup.ts"],
         },
       },
       {

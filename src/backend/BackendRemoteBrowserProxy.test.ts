@@ -5,6 +5,7 @@ import type { RemoteBrowserWatcherSink } from "@/host/remote/RemoteBrowserGatewa
 
 type PendingNativeCall = {
   operation: BackendNativeRequest["operation"];
+  payload: BackendNativeRequest["payload"];
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
 };
@@ -18,7 +19,7 @@ function createHarness() {
   const requestNative = vi.fn<(request: BackendNativeRequest) => Promise<unknown>>(
     (request) =>
       new Promise<unknown>((resolve, reject) => {
-        calls.push({ operation: request.operation, resolve, reject });
+        calls.push({ operation: request.operation, payload: request.payload, resolve, reject });
       }),
   );
   const reportError = vi.fn<(error: unknown, tags?: unknown) => void>(() => {});
@@ -146,6 +147,47 @@ describe("BackendRemoteBrowserProxy fire-and-forget native requests", () => {
         expect(calls).toHaveLength(3);
         expect(callAt(2).operation).toBe("browser-watch-start");
       }));
+
+    it("ignores a superseded watch-start failure while its replacement is in flight", () =>
+      withoutUnhandledRejections(async () => {
+        const { proxy, reportError, calls, callAt } = createHarness();
+        const first = createSink();
+        const second = createSink();
+        const third = createSink();
+
+        // start#1 goes on the wire, the only watcher leaves (ordered stop),
+        // and a new watcher issues start#2 before start#1 settles.
+        const unsubFirst = proxy.watch(first);
+        unsubFirst();
+        proxy.watch(second);
+        expect(calls.map((call) => call.operation)).toEqual([
+          "browser-watch-start",
+          "browser-watch-stop",
+          "browser-watch-start",
+        ]);
+
+        // The superseded start#1 fails while start#2 owns the in-flight slot:
+        // no report, no unavailable broadcast to the new watcher, and the
+        // in-flight flag must survive for start#2.
+        callAt(0).reject(new Error("Browser unavailable."));
+        callAt(1).resolve(null);
+        await flush();
+
+        expect(reportError).not.toHaveBeenCalled();
+        expect(second.onStatus).not.toHaveBeenCalled();
+
+        proxy.watch(third);
+        expect(calls).toHaveLength(3);
+
+        callAt(2).resolve(null);
+        await flush();
+
+        const active = { status: "active" as const, tabId: "tab-1" };
+        proxy.publish({ type: "status", status: active });
+        expect(second.onStatus).toHaveBeenCalledWith(active);
+        expect(third.onStatus).toHaveBeenCalledWith(active);
+        expect(first.onStatus).not.toHaveBeenCalled();
+      }));
   });
 
   describe("refresh", () => {
@@ -226,6 +268,30 @@ describe("BackendRemoteBrowserProxy fire-and-forget native requests", () => {
         expect(callAt(2).operation).toBe("browser-watch-start");
       }));
 
+    it("keeps the native watch until the last watcher leaves", () =>
+      withoutUnhandledRejections(async () => {
+        const { proxy, calls, callAt } = createHarness();
+        const first = createSink();
+        const second = createSink();
+        const unsubFirst = proxy.watch(first);
+        const unsubSecond = proxy.watch(second);
+        callAt(0).resolve(null);
+        await flush();
+
+        // One watcher remains subscribed: no watch-stop may be sent, and the
+        // remaining sink must still be served.
+        unsubFirst();
+        expect(calls).toHaveLength(1);
+
+        const active = { status: "active" as const, tabId: "tab-1" };
+        proxy.publish({ type: "status", status: active });
+        expect(second.onStatus).toHaveBeenCalledWith(active);
+        expect(first.onStatus).not.toHaveBeenCalled();
+
+        unsubSecond();
+        expect(callAt(1).operation).toBe("browser-watch-stop");
+      }));
+
     it("sends watch-stop on dispose and reports its failure", () =>
       withoutUnhandledRejections(async () => {
         const { proxy, reportError, calls, callAt } = createHarness();
@@ -284,16 +350,19 @@ describe("BackendRemoteBrowserProxy fire-and-forget native requests", () => {
 
         const state = proxy.state();
         expect(callAt(0).operation).toBe("browser-state");
+        expect(callAt(0).payload).toEqual({});
         callAt(0).reject(new Error("Browser unavailable."));
         await expect(state).rejects.toThrow("Browser unavailable.");
 
         const command = proxy.command({ kind: "reload", tabId: "tab-1" });
         expect(callAt(1).operation).toBe("browser-command");
+        expect(callAt(1).payload).toEqual({ kind: "reload", tabId: "tab-1" });
         callAt(1).reject(new Error("No browser tabs are open."));
         await expect(command).rejects.toThrow("No browser tabs are open.");
 
         const input = proxy.dispatchInput({ kind: "tap", x: 1, y: 2 });
         expect(callAt(2).operation).toBe("browser-input");
+        expect(callAt(2).payload).toEqual({ kind: "tap", x: 1, y: 2 });
         callAt(2).reject(new Error("Browser unavailable."));
         await expect(input).rejects.toThrow("Browser unavailable.");
 

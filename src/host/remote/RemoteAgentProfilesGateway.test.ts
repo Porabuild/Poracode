@@ -184,7 +184,11 @@ describe("RemoteAgentProfilesGateway", () => {
           config: { homeDir: "~/.codex-dup" },
         },
       }),
-    ).rejects.toMatchObject({ code: "profile_already_exists", status: 409 });
+    ).rejects.toMatchObject({
+      code: "profile_already_exists",
+      status: 409,
+      message: "Agent profile already exists: work",
+    });
 
     await expect(
       gateway.command({
@@ -195,7 +199,11 @@ describe("RemoteAgentProfilesGateway", () => {
           displayName: "Not a profile driver",
         },
       }),
-    ).rejects.toMatchObject({ code: "profile_unsupported_driver", status: 400 });
+    ).rejects.toMatchObject({
+      code: "profile_unsupported_driver",
+      status: 400,
+      message: "Driver does not support profiles: acp-generic",
+    });
 
     await expect(
       gateway.command({
@@ -209,14 +217,28 @@ describe("RemoteAgentProfilesGateway", () => {
           },
         },
       }),
-    ).rejects.toMatchObject({ code: "profile_invalid_environment", status: 400 });
+    ).rejects.toMatchObject({
+      code: "profile_invalid_environment",
+      status: 400,
+      message: "Supply plaintext environment values when creating a profile.",
+    });
 
     await expect(
       gateway.command({
         kind: "create",
-        payload: { driver: "codex", id: "blank-name", displayName: "   " },
+        payload: {
+          driver: "codex",
+          id: "blank-name",
+          displayName: "   ",
+          config: { homeDir: "~/.codex-blank" },
+        },
       }),
-    ).rejects.toMatchObject({ code: "profile_invalid_config", status: 400 });
+    ).rejects.toMatchObject({
+      name: "RemoteHttpError",
+      code: "profile_invalid_config",
+      status: 400,
+      message: "Agent profiles require a name.",
+    });
 
     await expect(
       gateway.command({

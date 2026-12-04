@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import { splitVisualizeReferences } from "./visualizeReferences";
 
@@ -12,13 +14,19 @@ describe("splitVisualizeReferences", () => {
   });
 
   it.each([
-    `\`${reference}\``,
-    `- \`\`\`text\n  ${reference}\n  \`\`\``,
-    `\\${reference}`,
-    reference.slice(0, -1),
-    reference.replace("poracode-surfaces.html", "https://example.com/visual.html"),
-    reference.replace("poracode-surfaces.html", "figure.svg"),
-  ])("keeps a literal or invalid reference as Markdown", (text) => {
+    { name: "an inline code reference", text: `\`${reference}\`` },
+    { name: "a fenced code reference", text: `- \`\`\`text\n  ${reference}\n  \`\`\`` },
+    { name: "an escaped reference", text: `\\${reference}` },
+    { name: "a reference missing its closing marker", text: reference.slice(0, -1) },
+    {
+      name: "a reference to an HTTPS URL",
+      text: reference.replace("poracode-surfaces.html", "https://example.com/visual.html"),
+    },
+    {
+      name: "a reference to an SVG file",
+      text: reference.replace("poracode-surfaces.html", "figure.svg"),
+    },
+  ])("keeps $name as Markdown", ({ text }) => {
     expect(splitVisualizeReferences(text)).toEqual([{ kind: "markdown", text }]);
   });
 });

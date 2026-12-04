@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it, beforeEach } from "vitest";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
@@ -207,6 +209,8 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     const updatedItems = store.getState().runtimeItemsByIdByThread["t1"];
     expect(updatedItems).toBe(beforeItems);
     expect(updatedItems?.["i1"]).not.toBe(beforeItem);
+    expect(updatedItems?.["i1"]).toMatchObject({ state: "updated", payload: { content: [] } });
+    expect(updatedItems?.["i2"]?.state).toBe("started");
 
     apply("t1", {
       type: "item.completed",
@@ -427,9 +431,10 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     });
     const state = store.getState();
     expect(state.runtimeItemIdsByThread["t1"]).toEqual(["reason-1"]);
-    expect(state.runtimeItemsByIdByThread["t1"]?.["reason-1"]?.streams.reasoning_text).toBe(
-      "thinking…",
-    );
+    expect(state.runtimeItemsByIdByThread["t1"]?.["reason-1"]).toMatchObject({
+      state: "completed",
+      streams: { reasoning_text: "thinking…" },
+    });
   });
 
   it("drops trailing reasoning when a turn is interrupted before the agent finishes it", () => {
@@ -1096,10 +1101,31 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
       requestType: "command_execution_approval",
       payload: { summary: "Run script.sh" },
     });
-    expect(store.getState().runtimeRequestsByThread["t1"]).toHaveLength(1);
+    apply("t1", {
+      type: "request.opened",
+      threadId: "t1",
+      requestId: "r2",
+      requestType: "tool_user_input",
+      payload: { summary: "Choose an option" },
+    });
+    const approval = {
+      requestId: "r1",
+      requestType: "command_execution_approval",
+      payload: { summary: "Run script.sh" },
+    };
+    expect(store.getState().runtimeRequestsByThread["t1"]).toMatchObject([
+      approval,
+      {
+        requestId: "r2",
+        requestType: "tool_user_input",
+        payload: { summary: "Choose an option" },
+      },
+    ]);
 
+    apply("t1", { type: "request.resolved", threadId: "t1", requestId: "r2", outcome: "accepted" });
+    expect(store.getState().runtimeRequestsByThread["t1"]).toMatchObject([approval]);
     apply("t1", { type: "request.resolved", threadId: "t1", requestId: "r1", outcome: "accepted" });
-    expect(store.getState().runtimeRequestsByThread["t1"]).toHaveLength(0);
+    expect(store.getState().runtimeRequestsByThread["t1"]).toEqual([]);
   });
 
   it("keeps warnings out of the transcript while preserving the final error", () => {
@@ -1424,7 +1450,9 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     applyBatch("t1", events);
 
     const state = store.getState();
-    expect(state.runtimeItemIdsByThread["t1"]).toHaveLength(250);
+    expect(state.runtimeItemIdsByThread["t1"]).toEqual(
+      Array.from({ length: 250 }, (_, index) => `child-${index}`),
+    );
     expect(state.runtimeItemsByIdByThread["t1"]?.["child-249"]).toMatchObject({
       state: "completed",
       parentItemId: "subagent-1",
@@ -1468,7 +1496,9 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     applyBatch("t1", events);
 
     const state = store.getState();
-    expect(state.runtimeItemIdsByThread["t1"]).toHaveLength(250);
+    expect(state.runtimeItemIdsByThread["t1"]).toEqual(
+      Array.from({ length: 250 }, (_, index) => `child-${index}`),
+    );
     expect(state.runtimeItemsByIdByThread["t1"]?.["child-0"]?.state).toBe("completed");
     expect(state.runtimeItemsByIdByThread["t1"]?.["child-249"]?.state).toBe("completed");
     expect(state.runtimeStructuralVersionByThread["t1"]).toBe(1);
@@ -1573,6 +1603,8 @@ describe("runtimeEventSlice.applyRuntimeEvent", () => {
     const after = store.getState();
     expect(after.runtimeItemIdsByThread["t1"]).toBe(itemIds);
     expect(after.runtimeStructuralVersionByThread["t1"]).toBe(structuralVersion);
+    expect(after.runtimeItemsByIdByThread["t1"]?.["child-1"]?.streams.assistant_text).toBe("one");
+    expect(after.runtimeItemsByIdByThread["t1"]?.["child-2"]?.streams.assistant_text).toBe("two");
   });
 });
 

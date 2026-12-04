@@ -50,9 +50,14 @@ describe("buildMuseArgs", () => {
     ]);
   });
 
-  it("omits an empty / whitespace prompt", () => {
-    expect(buildMuseArgs({} as any, "   ")).toEqual(["--trust-workspace"]);
-    expect(buildMuseArgs({} as any)).toEqual(["--trust-workspace"]);
+  describe("omits an empty / whitespace prompt", () => {
+    it('"   "', () => {
+      expect(buildMuseArgs({} as any, "   ")).toEqual(["--trust-workspace"]);
+    });
+
+    it("empty object", () => {
+      expect(buildMuseArgs({} as any)).toEqual(["--trust-workspace"]);
+    });
   });
 });
 

@@ -18,9 +18,14 @@ describe("isMicrophoneAccessDeniedError", () => {
     expect(isMicrophoneAccessDeniedError(new Error("boom"))).toBe(false);
   });
 
-  it("is false for non-error values", () => {
-    expect(isMicrophoneAccessDeniedError("denied")).toBe(false);
-    expect(isMicrophoneAccessDeniedError(null)).toBe(false);
+  describe("is false for non-error values", () => {
+    it("lowercase token (6 chars)", () => {
+      expect(isMicrophoneAccessDeniedError("denied")).toBe(false);
+    });
+
+    it("null", () => {
+      expect(isMicrophoneAccessDeniedError(null)).toBe(false);
+    });
   });
 });
 // @vitest-environment node

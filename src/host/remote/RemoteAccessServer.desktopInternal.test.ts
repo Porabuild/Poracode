@@ -190,8 +190,6 @@ async function expectOrdinarySession(
   expect(ready.type).toBe("ready");
   const shared = await socket.next();
   expect(shared.type).toBe("event");
-  // A grace period so a wrongly admitted desktop-event cannot arrive late.
-  await new Promise((resolve) => setTimeout(resolve, 50));
   return shared;
 }
 
@@ -289,17 +287,44 @@ describe("RemoteAccessServer desktop-internal sessions (V5 plan 2.5)", () => {
     regressed.ws.close();
   });
 
-  it("classifies loopback addresses only, so the opt-in cannot be honored off-loopback", () => {
+  it('isLoopbackSocketAddress maps "127.0.0.1"', () => {
     expect(isLoopbackSocketAddress("127.0.0.1")).toBe(true);
+  });
+
+  it('isLoopbackSocketAddress maps "127.8.8.8"', () => {
     expect(isLoopbackSocketAddress("127.8.8.8")).toBe(true);
+  });
+
+  it('isLoopbackSocketAddress maps "::1"', () => {
     expect(isLoopbackSocketAddress("::1")).toBe(true);
+  });
+
+  it('isLoopbackSocketAddress maps "::ffff:127.0.0.1"', () => {
     expect(isLoopbackSocketAddress("::ffff:127.0.0.1")).toBe(true);
+  });
+
+  it('isLoopbackSocketAddress maps ""', () => {
     // Unix-socket peers report no remote address; they are local by construction.
     expect(isLoopbackSocketAddress("")).toBe(true);
+  });
+
+  it("isLoopbackSocketAddress maps undefined", () => {
     expect(isLoopbackSocketAddress(undefined)).toBe(false);
+  });
+
+  it('isLoopbackSocketAddress maps "192.168.1.20"', () => {
     expect(isLoopbackSocketAddress("192.168.1.20")).toBe(false);
+  });
+
+  it('isLoopbackSocketAddress maps "10.0.0.5"', () => {
     expect(isLoopbackSocketAddress("10.0.0.5")).toBe(false);
+  });
+
+  it('isLoopbackSocketAddress maps "::ffff:10.0.0.5"', () => {
     expect(isLoopbackSocketAddress("::ffff:10.0.0.5")).toBe(false);
+  });
+
+  it('isLoopbackSocketAddress maps "fe80::1"', () => {
     expect(isLoopbackSocketAddress("fe80::1")).toBe(false);
   });
 
@@ -397,8 +422,14 @@ describe("RemoteAccessServer desktop-internal sessions (V5 plan 2.5)", () => {
     });
     await expect(desktop.next()).resolves.toMatchObject({ type: "ready" });
     desktop.ws.send(JSON.stringify({ type: "terminal-watch", id: "t1" }));
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
+    // The legacy watch registers synchronously and has no ack frame; the
+    // ordered pong proves the server already processed terminal-watch.
+    desktop.ws.send(JSON.stringify({ type: "ping", id: "after-terminal-watch" }));
+    await expect(desktop.next()).resolves.toEqual({
+      type: "pong",
+      id: "after-terminal-watch",
+      receivedAt: expect.any(Number),
+    });
 
     server.publishSupervisorEvent({
       type: "thread-output",

@@ -16,6 +16,111 @@ const fixture = JSON.parse(
   readFileSync(join(here, "fixtures/native-settings.json"), "utf8"),
 ) as Fixture;
 
+// The settings wire schemas tolerate agentSettings secrets, so the fixture
+// sdkApiKey passes through; remoteSettingsSchema strips it downstream and
+// hosts run settings through pickRemoteSettings before responding.
+const expectedSettingsResponse = {
+  settings: {
+    agentSettings: {
+      cursor: {
+        structuredRuntime: "acp",
+        sdkApiKey: "fixture-secret-never-surface",
+      },
+      grok: {
+        sdkApiKey: "fixture-grok-secret-never-surface",
+      },
+    },
+    hiddenModels: {},
+    disabledAgents: [],
+    providerOrder: [],
+    usage: {
+      autoRefresh: true,
+      refreshIntervalMinutes: 5,
+      providerRefreshIntervals: {},
+      showEstimatedCost: false,
+      showInSidebar: true,
+      sidebarHiddenProviders: [],
+      disabledProviders: [],
+      providerOrder: ["codex", "claude"],
+      collapsedProviders: ["claude"],
+      selectedRingGroups: {},
+    },
+    followUpBehavior: "steer",
+    enabledMcpServers: {
+      crossagents: true,
+    },
+    disabledBuiltInMcpServers: {},
+    titleGenProvider: "auto",
+    titleGenModel: "",
+    titleGenEffort: "",
+    titleGenFast: false,
+    commitGenProvider: "auto",
+    commitGenModel: "",
+    commitGenEffort: "",
+    commitGenFast: false,
+    conflictResolverProvider: "auto",
+    conflictResolverModel: "",
+    conflictResolverEffort: "",
+    conflictResolverFast: false,
+    conflictResolverPresentationMode: "gui",
+    wslTitleGenProvider: "auto",
+    wslTitleGenModel: "",
+    wslTitleGenEffort: "",
+    wslTitleGenFast: false,
+    wslCommitGenProvider: "auto",
+    wslCommitGenModel: "",
+    wslCommitGenEffort: "",
+    wslCommitGenFast: false,
+    wslConflictResolverProvider: "auto",
+    wslConflictResolverModel: "",
+    wslConflictResolverEffort: "",
+    wslConflictResolverFast: false,
+    wslConflictResolverPresentationMode: "gui",
+    commitGenSelection: {
+      model: "member-a",
+      effort: "",
+      fast: false,
+      thinking: false,
+      contextSize: "default",
+      selectionBinding: {
+        version: 1,
+        kind: "family-member",
+        owner: {
+          agentKind: "sample-agent",
+          presentationMode: "terminal",
+        },
+        model: "member-a",
+        inertValues: {
+          effort: "",
+          fast: false,
+        },
+      },
+    },
+    titleGenSelection: {
+      model: "",
+    },
+    worktreeStorageMode: "global",
+    worktreeBasePath: "",
+    wslWorktreeBasePath: "",
+    searchUseIgnoreFiles: false,
+    searchExclude: {
+      "**/node_modules": true,
+      "**/generated": true,
+    },
+    prAutomationDefault: "off",
+    prMergeMethod: "squash",
+  },
+};
+
+const {
+  usage: _usage,
+  searchUseIgnoreFiles: _searchUseIgnoreFiles,
+  searchExclude: _searchExclude,
+  ...olderHostSettings
+} = expectedSettingsResponse.settings;
+
+const expectedOlderHostSettingsResponse = { settings: olderHostSettings };
+
 function route(id: string): RemoteHttpRouteContract {
   const result = REMOTE_CONTRACT_REGISTRY.routes.find((candidate) => candidate.id === id);
   if (!result) throw new Error(`Missing authoritative route ${id}`);
@@ -64,8 +169,12 @@ describe("native settings fixture", () => {
     expect(responseSchema("profile-identity").parse(fixture.profileIdentityResponse)).toEqual(
       fixture.profileIdentityResponse,
     );
-    expect(responseSchema("settings-read").parse(fixture.settingsResponse)).toBeTruthy();
-    expect(responseSchema("settings-write").parse(fixture.settingsResponse)).toBeTruthy();
+    expect(responseSchema("settings-read").parse(fixture.settingsResponse)).toEqual(
+      expectedSettingsResponse,
+    );
+    expect(responseSchema("settings-write").parse(fixture.settingsResponse)).toEqual(
+      expectedSettingsResponse,
+    );
   });
 
   it("documents producer-side unknown stripping and settings secret redaction", () => {
@@ -103,6 +212,8 @@ describe("native settings fixture", () => {
     delete response.settings.searchUseIgnoreFiles;
     delete response.settings.searchExclude;
 
-    expect(responseSchema("settings-read").parse(response)).toBeTruthy();
+    expect(responseSchema("settings-read").parse(response)).toEqual(
+      expectedOlderHostSettingsResponse,
+    );
   });
 });

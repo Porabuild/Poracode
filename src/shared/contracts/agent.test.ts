@@ -123,8 +123,11 @@ describe("areAgentPresentationRuntimeFieldsEqual", () => {
     }).capabilities,
   };
 
-  it("treats absent and empty nested payloads as equal", () => {
+  it("areAgentPresentationRuntimeFieldsEqual treats two empty payloads as equal", () => {
     expect(areAgentPresentationRuntimeFieldsEqual({}, {})).toBe(true);
+  });
+
+  it("areAgentPresentationRuntimeFieldsEqual treats absent and empty nested maps as equal", () => {
     expect(
       areAgentPresentationRuntimeFieldsEqual(
         {},
@@ -133,25 +136,37 @@ describe("areAgentPresentationRuntimeFieldsEqual", () => {
     ).toBe(true);
   });
 
-  it("detects changes in each presentation/runtime field", () => {
+  it("areAgentPresentationRuntimeFieldsEqual detects a presentationAuthStates change", () => {
     expect(
       areAgentPresentationRuntimeFieldsEqual({}, { presentationAuthStates: { gui: "missing" } }),
     ).toBe(false);
+  });
+
+  it("areAgentPresentationRuntimeFieldsEqual detects a presentationAuthUsesProviderLogin change", () => {
     expect(
       areAgentPresentationRuntimeFieldsEqual(
         {},
         { presentationAuthUsesProviderLogin: { gui: false } },
       ),
     ).toBe(false);
+  });
+
+  it("areAgentPresentationRuntimeFieldsEqual detects an added runtime variant", () => {
     expect(areAgentPresentationRuntimeFieldsEqual({}, { runtimeVariants: { sdk: variant } })).toBe(
       false,
     );
+  });
+
+  it("areAgentPresentationRuntimeFieldsEqual detects a session prefix routed to a different runtime", () => {
     expect(
       areAgentPresentationRuntimeFieldsEqual(
         { sessionRuntimeRouting: { prefixes: { "sdk:": "sdk" } } },
         { sessionRuntimeRouting: { prefixes: { "sdk:": "acp" } } },
       ),
     ).toBe(false);
+  });
+
+  it("areAgentPresentationRuntimeFieldsEqual accepts equal runtime variants and auth states", () => {
     expect(
       areAgentPresentationRuntimeFieldsEqual(
         { runtimeVariants: { sdk: variant }, presentationAuthStates: { gui: "missing" } },

@@ -298,6 +298,16 @@ function makeProject(input: { id: string; name: string; location: Project["locat
   };
 }
 
+async function chooseCardInstall(card: HTMLElement, actionName: string): Promise<void> {
+  const solo = within(card).queryByRole("button", { name: actionName });
+  if (solo) {
+    fireEvent.click(solo);
+    return;
+  }
+  fireEvent.click(within(card).getByRole("button", { name: "Install" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: actionName }));
+}
+
 function withHostPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   const previous = bridge.platform;
   bridge.platform = platform;
@@ -990,12 +1000,12 @@ describe("AcpRegistrySettings", () => {
     selectMachine("local/wsl:Ubuntu");
 
     await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
-    fireEvent.click(
-      within(card as HTMLElement).getByRole("button", { name: "Install Antigravity" }),
+    // The heading paints before the mount's registry listing settles, so wait
+    // for the loaded Antigravity card instead of racing the pending state.
+    const card = (await screen.findByText(/First-class Antigravity integration/u)).closest(
+      '[data-slot="card"]',
     );
+    await chooseCardInstall(card as HTMLElement, "Install Antigravity");
     const input = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { project?: Project; onCommandComplete: (code: number) => void }
       | undefined;

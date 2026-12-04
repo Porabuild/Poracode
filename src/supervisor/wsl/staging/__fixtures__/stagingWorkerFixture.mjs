@@ -28,18 +28,37 @@ if (mode === "exit") {
   // mode that stays alive; only the split-utf8 write is special-cased.
   let readyEmitted = false;
   const reader = createInterface({ input: process.stdin });
+  let stalled = false;
   reader.on("line", (line) => {
+    if (stalled) return;
     let envelope;
     try {
       envelope = JSON.parse(line);
     } catch {
       return;
     }
+    const request = envelope.request;
+    if (
+      mode === "stall-exists" &&
+      request.op === "exists" &&
+      request.path === process.env.FIXTURE_STALL_PATH
+    ) {
+      // Simulate a blocked worker, including requests queued behind this one.
+      stalled = true;
+      writeFileSync(process.env.FIXTURE_ENTERED_FILE, "");
+      return;
+    }
+
     let result;
     if (mode === "split-utf8") {
-      result = { exists: true, entries: [{ name: "évidence", directory: false }] };
+      result = {
+        exists: true,
+        entries: [{ name: "évidence", directory: false }],
+      };
     } else if (mode === "delayed-ready") {
       result = { mode, requestBeforeReady: !readyEmitted };
+    } else if (request.op === "deploy") {
+      result = { filesWritten: request.files.length };
     } else {
       result = { mode };
     }

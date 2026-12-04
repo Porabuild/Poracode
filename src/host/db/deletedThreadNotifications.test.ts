@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type Experiment,
   type ExperimentCandidate,
@@ -9,6 +9,10 @@ import {
   type Project,
 } from "@/shared/contracts";
 import { closeDatabase, getSqlite, initDatabase } from "./connection";
+import {
+  createClosedDatabaseTemplate,
+  type ClosedDatabaseTemplate,
+} from "./migratedDatabase.testFixtures";
 import { onThreadsDeleted } from "./deletedThreadNotifications";
 import { dbApplyExperimentIntent, type DbExperimentIntentCommand } from "./experimentIntents";
 import { resetProjectLifecycleGuardForTests } from "./projectLifecycleGuard";
@@ -89,11 +93,18 @@ describe.skipIf(!sqliteAvailable)("deleted-thread notification seam (real sqlite
   let directory: string;
   let previousBinding: string | undefined;
 
+  let template: ClosedDatabaseTemplate;
+
+  beforeAll(() => {
+    template = createClosedDatabaseTemplate(nativeBindingEnv);
+    return () => template.cleanup();
+  });
+
   beforeEach(() => {
     previousBinding = process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
     directory = mkdtempSync(join(tmpdir(), "poracode-deleted-threads-"));
-    initDatabase(join(directory, "state.sqlite"));
+    initDatabase(template.copyInto(directory));
     resetRuntimePersistenceForTests();
   });
 

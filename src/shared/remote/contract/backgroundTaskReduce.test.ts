@@ -189,18 +189,30 @@ describe("background-task reduce", () => {
 });
 
 describe("follow-up queue reduce", () => {
-  it("ignores foreign or incomplete envelopes, clears null, replaces present", () => {
-    expect(
-      followUpQueueReduceAction({ sameThread: false, queueKeyPresent: true, queueIsNull: false }),
-    ).toBe("ignore");
-    expect(
-      followUpQueueReduceAction({ sameThread: true, queueKeyPresent: false, queueIsNull: false }),
-    ).toBe("ignore");
-    expect(
-      followUpQueueReduceAction({ sameThread: true, queueKeyPresent: true, queueIsNull: true }),
-    ).toBe("clear");
-    expect(
-      followUpQueueReduceAction({ sameThread: true, queueKeyPresent: true, queueIsNull: false }),
-    ).toBe("replace");
+  describe("followUpQueueReduceAction", () => {
+    // ignores foreign or incomplete envelopes, clears null, replaces present.
+    it("a foreign envelope", () => {
+      expect(
+        followUpQueueReduceAction({ sameThread: false, queueKeyPresent: true, queueIsNull: false }),
+      ).toBe("ignore");
+    });
+
+    it("a missing queue key", () => {
+      expect(
+        followUpQueueReduceAction({ sameThread: true, queueKeyPresent: false, queueIsNull: false }),
+      ).toBe("ignore");
+    });
+
+    it("a null queue", () => {
+      expect(
+        followUpQueueReduceAction({ sameThread: true, queueKeyPresent: true, queueIsNull: true }),
+      ).toBe("clear");
+    });
+
+    it("a present queue", () => {
+      expect(
+        followUpQueueReduceAction({ sameThread: true, queueKeyPresent: true, queueIsNull: false }),
+      ).toBe("replace");
+    });
   });
 });

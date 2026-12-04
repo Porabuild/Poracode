@@ -56,6 +56,9 @@ describe("additive review contract compatibility", () => {
     "https://git.example\\path",
     "https://git.ex\tample",
   ])("rejects credential-bearing or insecure public host reference %s", (host) => {
-    expect(forgeAccountRefSchema.safeParse({ ...account, host }).success).toBe(false);
+    const result = forgeAccountRefSchema.safeParse({ ...account, host });
+    expect(result.error?.issues.map((issue) => ({ code: issue.code, path: issue.path }))).toEqual([
+      { code: "custom", path: ["host"] },
+    ]);
   });
 });

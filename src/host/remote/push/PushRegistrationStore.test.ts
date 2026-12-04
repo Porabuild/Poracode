@@ -257,4 +257,39 @@ describe("PushRegistrationStore", () => {
     expect(store.list()).toHaveLength(1);
     expect(store.get("device-1234", routeA)?.deviceToken).toBe("routed-token");
   });
+
+  it("getExact returns only the identical routed identity, with no fallback", () => {
+    const store = new PushRegistrationStore(dir);
+    const sent = store.upsert({
+      deviceId: "device-1234",
+      platform: "ios",
+      deviceToken: "token-a",
+      routing: routeA,
+    });
+
+    expect(store.getExact(sent)).toMatchObject({ deviceToken: "token-a" });
+    // Same clientConnectionId storage key, different desktop: identity mismatch.
+    expect(
+      store.getExact({ ...sent, routing: { ...routeA, desktopId: "other-desktop" } }),
+    ).toBeUndefined();
+    // An unrouted snapshot must not fall through to the routed entry.
+    const { routing: _routing, ...unroutedSent } = sent;
+    expect(store.getExact(unroutedSent)).toBeUndefined();
+  });
+
+  it("starts empty on a malformed registrations file and rewrites it on upsert", () => {
+    const path = pushRegistrationsFilePath(dir);
+    writeFileSync(path, "{ truncated", { mode: 0o600 });
+    const store = new PushRegistrationStore(dir);
+
+    expect(store.list()).toEqual([]);
+    store.upsert({ deviceId: "device-1234", platform: "ios", deviceToken: "token" });
+
+    const persisted = JSON.parse(readFileSync(path, "utf8")) as {
+      formatVersion: number;
+      registrations: unknown[];
+    };
+    expect(persisted.formatVersion).toBe(PUSH_REGISTRATIONS_FILE_FORMAT_VERSION);
+    expect(persisted.registrations).toHaveLength(1);
+  });
 });

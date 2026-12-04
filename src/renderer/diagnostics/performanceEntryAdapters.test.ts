@@ -1,3 +1,5 @@
+// @vitest-environment node
+
 import { describe, expect, it } from "vitest";
 import {
   adaptEventTimingEntry,
@@ -167,22 +169,43 @@ describe("adaptLongAnimationFrameEntry", () => {
     expect(JSON.stringify(record)).not.toContain("someone");
   });
 
-  it("rejects malformed timing and tolerates missing attribution", () => {
-    expect(adaptLongAnimationFrameEntry({ startTime: 1 })).toBeNull();
-    expect(adaptLongAnimationFrameEntry({ startTime: 1, duration: -1 })).toBeNull();
-    expect(adaptLongAnimationFrameEntry({ startTime: 1, duration: 60, renderStart: 0 })).toEqual({
-      startMs: 1,
-      durationMs: 60,
-      blockingDurationMs: null,
-      renderMs: null,
-      scripts: [],
+  describe("rejects malformed timing and tolerates missing attribution", () => {
+    it("object with startTime", () => {
+      expect(adaptLongAnimationFrameEntry({ startTime: 1 })).toBeNull();
+    });
+
+    it("object with startTime, duration", () => {
+      expect(adaptLongAnimationFrameEntry({ startTime: 1, duration: -1 })).toBeNull();
+    });
+
+    it("object with startTime, duration, renderStart", () => {
+      expect(adaptLongAnimationFrameEntry({ startTime: 1, duration: 60, renderStart: 0 })).toEqual({
+        startMs: 1,
+        durationMs: 60,
+        blockingDurationMs: null,
+        renderMs: null,
+        scripts: [],
+      });
     });
   });
 
-  it("reduces any URL or path to its file name", () => {
-    expect(sourceFileName("https://host/a/b/chunk.js?x=1")).toBe("chunk.js");
-    expect(sourceFileName("C:\\Users\\u\\app\\main.js")).toBe("main.js");
-    expect(sourceFileName("")).toBeNull();
-    expect(sourceFileName(42)).toBeNull();
+  describe("sourceFileName", () => {
+    describe("reduces any URL or path to its file name", () => {
+      it('"https://host/a/b/chunk.js?x=1"', () => {
+        expect(sourceFileName("https://host/a/b/chunk.js?x=1")).toBe("chunk.js");
+      });
+
+      it('"C:\\\\Users\\\\u\\\\app\\\\main.js"', () => {
+        expect(sourceFileName("C:\\Users\\u\\app\\main.js")).toBe("main.js");
+      });
+
+      it('""', () => {
+        expect(sourceFileName("")).toBeNull();
+      });
+
+      it("42", () => {
+        expect(sourceFileName(42)).toBeNull();
+      });
+    });
   });
 });

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { AgentCapability, AgentStatus } from "@/shared/contracts";
 import type { NativeAgentRuntimeSlots } from "../../nativeAgentRuntimes";

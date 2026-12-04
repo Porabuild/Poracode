@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { setupI18n } from "@lingui/core";
 import { describe, expect, it } from "vitest";
 import { SUPPORTED_LOCALES } from "@/shared/locale";
@@ -100,12 +101,30 @@ describe("crew templates", () => {
     ).toMatchObject({ label: { message: "Sidekick" }, tone: "builder" });
   });
 
-  it("colors template roles like the role they resemble", () => {
-    expect(crewRoleTone({ id: "fixer" }, false)).toBe("builder");
-    expect(crewRoleTone({ id: "sidekick" }, false)).toBe("builder");
-    expect(crewRoleTone({ id: "investigator" }, false)).toBe("scout");
-    expect(crewRoleTone({ id: "tester" }, false)).toBe("reviewer");
-    expect(crewRoleTone({ id: "my-role" }, false)).toBe("custom");
-    expect(crewRoleTone({ id: "builder" }, true)).toBe("lead");
+  describe("crewRoleTone", () => {
+    // colors template roles like the role they resemble.
+    it("fixer", () => {
+      expect(crewRoleTone({ id: "fixer" }, false)).toBe("builder");
+    });
+
+    it("sidekick", () => {
+      expect(crewRoleTone({ id: "sidekick" }, false)).toBe("builder");
+    });
+
+    it("investigator", () => {
+      expect(crewRoleTone({ id: "investigator" }, false)).toBe("scout");
+    });
+
+    it("tester", () => {
+      expect(crewRoleTone({ id: "tester" }, false)).toBe("reviewer");
+    });
+
+    it("an unknown role", () => {
+      expect(crewRoleTone({ id: "my-role" }, false)).toBe("custom");
+    });
+
+    it("a builder lead", () => {
+      expect(crewRoleTone({ id: "builder" }, true)).toBe("lead");
+    });
   });
 });
