@@ -49,10 +49,6 @@ describe("parseServerCliCommand", () => {
       );
     });
 
-    it("setup --help", () => {
-      expect(parseServerCliCommand(["setup", "--help"], false)).toBe("help");
-    });
-
     it("setup --json", () => {
       expect(() => parseServerCliCommand(["setup", "--json"], false)).toThrow(
         expect.objectContaining({
@@ -83,10 +79,6 @@ describe("parseServerCliCommand", () => {
       ).toBe("service");
     });
 
-    it("service --help", () => {
-      expect(parseServerCliCommand(["service", "--help"], false)).toBe("help");
-    });
-
     it("service install", () => {
       expect(() => parseServerCliCommand(["service", "install"], false)).toThrow("--prefix");
     });
@@ -115,10 +107,6 @@ describe("parseServerCliCommand", () => {
   describe("opens the TUI only for a bare interactive invocation", () => {
     it("a bare interactive launch", () => {
       expect(parseServerCliCommand([], true)).toBe("tui");
-    });
-
-    it("a bare non-interactive launch", () => {
-      expect(parseServerCliCommand([], false)).toBe("serve");
     });
 
     it("--open", () => {

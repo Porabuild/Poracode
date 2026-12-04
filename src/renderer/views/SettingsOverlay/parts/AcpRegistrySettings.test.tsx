@@ -1099,9 +1099,11 @@ describe("AcpRegistrySettings", () => {
     selectMachine("local/wsl:Ubuntu");
 
     await screen.findByRole("heading", { name: "Agent Registry" });
-    const card = screen
-      .getByText(/First-class Antigravity integration/u)
-      .closest('[data-slot="card"]');
+    // The heading paints before the mount's registry listing settles, so wait
+    // for the loaded Antigravity card instead of racing the pending state.
+    const card = (await screen.findByText(/First-class Antigravity integration/u)).closest(
+      '[data-slot="card"]',
+    );
     await chooseCardInstall(card as HTMLElement, "Install Antigravity");
     const input = runAgentInstallCommandMock.mock.calls.at(-1)?.[0] as
       | { project?: Project; onCommandComplete: (code: number) => void }

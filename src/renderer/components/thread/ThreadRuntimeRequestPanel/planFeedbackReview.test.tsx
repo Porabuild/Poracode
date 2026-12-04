@@ -2,7 +2,7 @@ import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useComposerInputInbox } from "@/renderer/state/composerInputInbox";
 import { RemoteClientError } from "@/shared/remote/client";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearPlanReviewDraft } from "./planReviewDrafts";
 import { ThreadRuntimeRequestPanel } from "./ThreadRuntimeRequestPanel";
@@ -169,7 +169,10 @@ describe("plan feedback review", () => {
   it("selects a line by clicking its text", () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "Review plan" }));
-    fireEvent.click(screen.getByText("Wire it up"));
+    // The plan preview behind the dialog renders the same prose once markdown
+    // resolves, so click the copy inside the accessible review editor.
+    const planLines = screen.getByRole("group", { name: "Plan lines" });
+    fireEvent.click(within(planLines).getByText("Wire it up"));
     expect(screen.getByText("Line 3")).toBeDefined();
     expect(screen.getByLabelText("Comment on the selected lines")).toBeDefined();
   });

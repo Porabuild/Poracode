@@ -82,6 +82,10 @@ describe("remote contract registry", () => {
       expect(procedure.requestSchema).toBe(
         ipcProcedureMap[procedure.name as keyof typeof ipcProcedureMap].payloadSchema,
       );
+      expect(
+        procedure.resultSchema,
+        `procedure resultSchema must be the producer schema object for ${procedure.name}`,
+      ).toBe(ipcProcedureMap[procedure.name as keyof typeof ipcProcedureMap].resultSchema);
       expect(procedure.resultSchema).toBeDefined();
     }
   });

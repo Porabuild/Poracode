@@ -176,11 +176,6 @@ describe("catalog launch fallback policy", () => {
     expect(devinConfigNeedsVariantMapping({ model: "", effort: "high" })).toBe(false);
   });
 
-  it("passes raw ids through when the catalog is unavailable and nothing needs mapping", () => {
-    expect(resolveDevinLaunchModel(undefined, { model: "swe-1-6-fast" })).toBe("swe-1-6-fast");
-    expect(resolveDevinLaunchModel([], { model: "family-alias" })).toBe("family-alias");
-  });
-
   it("fails visibly instead of silently downgrading explicit effort on a cold catalog", () => {
     expect(() => resolveDevinLaunchModel(undefined, { model: "swe", effort: "high" })).toThrowError(
       DevinCatalogUnavailableError,

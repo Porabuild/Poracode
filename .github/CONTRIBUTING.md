@@ -23,14 +23,15 @@ node scripts/setup-bun.mjs --run run dev
 
 Handy scripts:
 
-| Script           | What it does                             |
-| ---------------- | ---------------------------------------- |
-| `bun run dev`    | Run the Electron app in dev mode         |
-| `bun run checks` | Check formatting, lint and types         |
-| `bun run fmt`    | Format with Bun                          |
-| `bun run test`   | Run the test suite (`vitest`)            |
-| `bun run verify` | Run fresh checks and the full test suite |
-| `bun run build`  | Build renderer + Electron bundles        |
+| Script             | What it does                             |
+| ------------------ | ---------------------------------------- |
+| `bun run dev`      | Run the Electron app in dev mode         |
+| `bun run checks`   | Check formatting, lint and types         |
+| `bun run fmt`      | Format with Bun                          |
+| `bun run test`     | Run tests affected by local changes      |
+| `bun run test:all` | Run the full test suite (`vitest`)       |
+| `bun run verify`   | Run fresh checks and the full test suite |
+| `bun run build`    | Build renderer + Electron bundles        |
 
 Checks and desktop renderer builds cache automatically; `verify` and CI run fresh. Use `bun run checks --force` or `bun run build --force` to rerun those tasks.
 

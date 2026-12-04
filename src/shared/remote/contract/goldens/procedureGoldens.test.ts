@@ -9,6 +9,9 @@ const PROCEDURE_NAMES = Object.keys(REMOTE_PROCEDURE_SPECS) as RemoteProcedureNa
 const OMITTED_NAMES = PROCEDURE_NAMES.filter(
   (name) => REMOTE_PROCEDURE_RESULT_FIXTURES[name] === undefined,
 );
+const OMITTED_SCHEMA_NAMES = PROCEDURE_NAMES.filter(
+  (name) => ipcProcedureMap[name].resultSchema === omittedResultSchema,
+);
 const JSON_NAMES = REMOTE_PROCEDURE_CONTRACTS.filter(
   (procedure) => procedure.resultKind === "json",
 ).map((procedure) => procedure.name as RemoteProcedureName);
@@ -168,10 +171,23 @@ describe("remote procedure result goldens", () => {
     }).toEqual({ allowlisted: 194, contracts: 194, uniqueContracts: 194 });
   });
 
-  it("counts 67 omitted and 127 json result procedures", () => {
-    expect({ omitted: OMITTED_NAMES.length, json: JSON_NAMES.length }).toEqual({
-      omitted: 67,
-      json: 127,
+  it("partitions 67 omitted and 127 json result procedures by fixture and producer schema", () => {
+    expect(
+      OMITTED_NAMES.filter((name) => ipcProcedureMap[name].resultSchema !== omittedResultSchema),
+      "fixture-omitted procedures missing the producer omitted schema",
+    ).toEqual([]);
+    expect(
+      OMITTED_SCHEMA_NAMES.filter((name) => REMOTE_PROCEDURE_RESULT_FIXTURES[name] !== undefined),
+      "producer-omitted procedures with a defined fixture",
+    ).toEqual([]);
+    expect({
+      omittedFixtures: OMITTED_NAMES.length,
+      jsonContracts: JSON_NAMES.length,
+      omittedSchemas: OMITTED_SCHEMA_NAMES.length,
+    }).toEqual({
+      omittedFixtures: 67,
+      jsonContracts: 127,
+      omittedSchemas: 67,
     });
   });
 
@@ -184,24 +200,15 @@ describe("remote procedure result goldens", () => {
     expect(resultSchemaFor(name).parse(fixture)).toEqual(fixture);
   });
 
-  it.each(PROCEDURE_NAMES)("registers the producer result schema for %s", (name) => {
-    expect(CONTRACTS_BY_NAME.get(name)?.resultSchema).toBe(resultSchemaFor(name));
-  });
-
-  it.each(OMITTED_NAMES)("uses the omitted result schema for %s", (name) => {
-    expect(ipcProcedureMap[name].resultSchema).toBe(omittedResultSchema);
-  });
-
-  it.each(JSON_NAMES)("parses a successful result envelope for %s", (name) => {
-    const fixture = REMOTE_PROCEDURE_RESULT_FIXTURES[name];
-    const envelope = remoteProcedureCallEnvelopeSchema(resultSchemaFor(name));
-    expect(envelope.parse({ result: fixture })).toEqual({ result: fixture });
-  });
-
-  it.each(JSON_NAMES)("rejects an envelope with a missing result for %s", (name) => {
-    const envelope = remoteProcedureCallEnvelopeSchema(resultSchemaFor(name));
-    expect(envelope.safeParse({}).success).toBe(false);
-  });
+  it.each(JSON_NAMES)(
+    "parses a successful result envelope and rejects a missing result for %s",
+    (name) => {
+      const fixture = REMOTE_PROCEDURE_RESULT_FIXTURES[name];
+      const envelope = remoteProcedureCallEnvelopeSchema(resultSchemaFor(name));
+      expect(envelope.parse({ result: fixture })).toEqual({ result: fixture });
+      expect(envelope.safeParse({}).success).toBe(false);
+    },
+  );
 
   it.each(INVALID_RESULT_CASES)("rejects an incompatible result shape for %s", (name, rejected) => {
     const schema = resultSchemaFor(name);

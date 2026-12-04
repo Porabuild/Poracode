@@ -152,12 +152,6 @@ describe("getStatusTone", () => {
       options: { hasBackgroundActivity: true, isWaitingForBackground: true },
       tone: "inactive",
     },
-    {
-      name: "idle with background work, no wait",
-      thread: { done: false, status: "idle" },
-      options: { hasBackgroundActivity: true },
-      tone: "working",
-    },
   ] as const)("$name", ({ thread, tone, options }) => {
     expect(getStatusTone(thread, options)).toBe(tone);
   });

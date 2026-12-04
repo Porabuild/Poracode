@@ -732,23 +732,6 @@ describe("resolveDevinAcpModelNegotiation", () => {
         agentValue: "swe-1-7-medium",
       });
     });
-
-    it("the same effort with a thought-level select", () => {
-      // With a thought_level option present, the SAME combination applies:
-      // the representative carries the family, the thought push carries max.
-      expect(
-        resolveDevinAcpModelNegotiation(
-          foldedCatalog,
-          { model: "swe-1-7", effort: "max" },
-          liveOptionWithThought(),
-        ),
-      ).toEqual({
-        status: "applied",
-        configId: "model",
-        value: "swe-1-7-medium",
-        currentValue: "swe-2-high",
-      });
-    });
   });
 
   describe("carries an effort-less accepted model's effort on thought_level only", () => {

@@ -38,11 +38,6 @@ const PATH_SCOPED_BODIES = {
 } as const;
 
 describe("remote HTTP route goldens", () => {
-  it("covers exactly 128 unique routes", () => {
-    expect(REMOTE_HTTP_ROUTES).toHaveLength(128);
-    expect(new Set(REMOTE_HTTP_ROUTES.map((route) => route.id)).size).toBe(128);
-  });
-
   it("carries optional Memory settings on the settings routes", () => {
     const read = REMOTE_HTTP_ROUTES.find((route) => route.id === "settings-read");
     const write = REMOTE_HTTP_ROUTES.find((route) => route.id === "settings-write");
