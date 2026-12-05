@@ -159,6 +159,154 @@ describe("discovery completion countdown", () => {
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
   });
 
+  it("sweeps the hidden pill's scanner only while a scan runs", () => {
+    useAgentStatusesStore.setState({ discoveryHidden: true, discoveryScanning: true });
+    render(<AgentDiscoveryOverlay />);
+    const scanner = () =>
+      document.querySelector("[data-agent-discovery-indicator] .agent-discovery-scanner");
+    expect(scanner()).toHaveAttribute("data-scanning");
+
+    finishDiscovery();
+    expect(scanner()).not.toHaveAttribute("data-scanning");
+    expect(screen.getByRole("button", { name: "Show agent discovery" })).toBeInTheDocument();
+  });
+
+  describe("background pill auto-hide", () => {
+    const pill = () => document.querySelector("[data-agent-discovery-indicator]");
+    const showButton = () => screen.getByRole("button", { name: "Show agent discovery" });
+    function showFinishedPill() {
+      useAgentStatusesStore.setState({
+        inFirstLaunchDiscovery: true,
+        discoveryHidden: true,
+        discoveryScanning: true,
+      });
+      render(<AgentDiscoveryOverlay />);
+      finishDiscovery();
+    }
+
+    it("auto-hides the background pill 5s after the scan finishes", () => {
+      showFinishedPill();
+      advance(4_999);
+      expect(pill()).not.toBeNull();
+      expect(pill()).not.toHaveAttribute("data-leaving");
+
+      advance(1);
+      expect(pill()).toHaveAttribute("data-leaving");
+
+      advance(200);
+      expect(pill()).toBeNull();
+      expect(useAgentStatusesStore.getState().inFirstLaunchDiscovery).toBe(false);
+    });
+
+    it("keeps the background pill while a scan is running", () => {
+      useAgentStatusesStore.setState({ discoveryHidden: true, discoveryScanning: true });
+      render(<AgentDiscoveryOverlay />);
+      advance(15_000);
+      expect(pill()).not.toBeNull();
+      expect(pill()).not.toHaveAttribute("data-leaving");
+    });
+
+    it("pauses auto-hide while the pill is hovered", () => {
+      showFinishedPill();
+      fireEvent.pointerEnter(pill()!);
+      advance(10_000);
+      expect(pill()).not.toBeNull();
+
+      fireEvent.pointerLeave(pill()!);
+      advance(5_200);
+      expect(pill()).toBeNull();
+    });
+
+    it("pauses auto-hide for keyboard focus only", () => {
+      showFinishedPill();
+      act(() => showButton().focus());
+      advance(5_200);
+      expect(pill()).toBeNull();
+
+      cleanup();
+      document.documentElement.setAttribute("data-keyboard-navigation", "");
+      try {
+        showFinishedPill();
+        act(() => showButton().focus());
+        advance(10_000);
+        expect(pill()).not.toBeNull();
+
+        act(() => showButton().blur());
+        advance(5_200);
+        expect(pill()).toBeNull();
+      } finally {
+        document.documentElement.removeAttribute("data-keyboard-navigation");
+      }
+    });
+
+    it("does not auto-hide when the user cancelled auto-hide", () => {
+      showFinishedPill();
+      act(() => {
+        useAgentStatusesStore.setState({ discoveryAutoHideCancelled: true });
+      });
+      advance(10_000);
+      expect(pill()).not.toBeNull();
+    });
+
+    it("restores the pill when the pointer arrives during the exit", () => {
+      showFinishedPill();
+      advance(5_000);
+      expect(pill()).toHaveAttribute("data-leaving");
+
+      fireEvent.pointerEnter(pill()!);
+      expect(pill()).not.toHaveAttribute("data-leaving");
+      advance(10_000);
+      expect(pill()).not.toBeNull();
+    });
+
+    it("holds for keyboard focus that began before keyboard navigation", () => {
+      showFinishedPill();
+      act(() => showButton().focus());
+      document.documentElement.setAttribute("data-keyboard-navigation", "");
+      try {
+        advance(5_000);
+        expect(pill()).not.toBeNull();
+        expect(pill()).not.toHaveAttribute("data-leaving");
+        advance(5_000);
+        expect(pill()).not.toBeNull();
+
+        act(() => showButton().blur());
+        advance(5_200);
+        expect(pill()).toBeNull();
+      } finally {
+        document.documentElement.removeAttribute("data-keyboard-navigation");
+      }
+    });
+
+    it("keeps discovery when a scan restarts before the dismissal fires", () => {
+      // The store change and the timer run outside act on purpose: the timer
+      // must fire before React re-renders, so the act warning is expected.
+      const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        showFinishedPill();
+        advance(5_000);
+        expect(pill()).toHaveAttribute("data-leaving");
+
+        useAgentStatusesStore.setState({ discoveryScanning: true });
+        vi.advanceTimersByTime(200);
+        expect(useAgentStatusesStore.getState().inFirstLaunchDiscovery).toBe(true);
+      } finally {
+        consoleError.mockRestore();
+      }
+    });
+
+    it("keeps discovery after Show reopens the screen mid-countdown", () => {
+      showFinishedPill();
+      advance(3_000);
+      fireEvent.click(showButton());
+      expect(screen.getByRole("region")).toBeInTheDocument();
+
+      advance(5_200);
+      expect(screen.getByRole("region")).toBeInTheDocument();
+      expect(useAgentStatusesStore.getState().inFirstLaunchDiscovery).toBe(true);
+    });
+  });
+
   it("cleans up on unmount", () => {
     const view = render(<AgentDiscoveryOverlay />);
     finishDiscovery();
