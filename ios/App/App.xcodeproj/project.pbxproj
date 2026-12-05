@@ -477,6 +477,12 @@
 		DC1000000000000000000003 /* RichChatMessageActions.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = DD1000000000000000000003 /* RichChatMessageActions.xcstrings */; };
 		A100000000000000000000B7 /* RichChatImageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000B7 /* RichChatImageView.swift */; };
 		C281FC1007A749BFA901C700 /* RichChatZoomableImageView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C281FC1007A749BFA901C701 /* RichChatZoomableImageView.swift */; };
+		F10B0A0E00000000000000A2 /* RichChatLightboxPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B2 /* RichChatLightboxPage.swift */; };
+		F10B0A0E00000000000000A1 /* RichChatLightboxNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B1 /* RichChatLightboxNavigation.swift */; };
+		F10B0A0E00000000000000A4 /* RichChatLightboxThumbnailStrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B4 /* RichChatLightboxThumbnailStrip.swift */; };
+		F10B0A0E00000000000000A5 /* RichChatLightboxDismiss.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B5 /* RichChatLightboxDismiss.swift */; };
+		F10B0A0E00000000000000A7 /* RichChatLightboxChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B7 /* RichChatLightboxChrome.swift */; };
+		F10B0A0E00000000000000A8 /* RichChatLightboxDismissPan.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B8 /* RichChatLightboxDismissPan.swift */; };
 		A100000000000000000000B8 /* RichChatRequestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000B8 /* RichChatRequestView.swift */; };
 		A100000000000000000000B9 /* RichChatGoalSteerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000B9 /* RichChatGoalSteerView.swift */; };
 		A100000000000000000000BA /* RichChatCheckpointView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000BA /* RichChatCheckpointView.swift */; };
@@ -512,6 +518,11 @@
 		DA1000000000000000000003 /* ArchivedThreads.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = DB1000000000000000000003 /* ArchivedThreads.xcstrings */; };
 		DA1000000000000000000004 /* ArchivedThreadsParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1000000000000000000004 /* ArchivedThreadsParityTests.swift */; };
 		DC1000000000000000000004 /* RichChatMessageActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD1000000000000000000004 /* RichChatMessageActionsTests.swift */; };
+		DC2F00000000000000000001 /* RichChatZoomableImageViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD2F00000000000000000001 /* RichChatZoomableImageViewTests.swift */; };
+		F10B0A0E00000000000000A3 /* RichChatLightboxNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B3 /* RichChatLightboxNavigationTests.swift */; };
+		F10B0A0E00000000000000A6 /* RichChatLightboxDismissTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B6 /* RichChatLightboxDismissTests.swift */; };
+		F10B0A0E00000000000000A9 /* RichChatLightboxDismissPanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000B9 /* RichChatLightboxDismissPanTests.swift */; };
+		F10B0A0E00000000000000AA /* RichChatLightboxChromeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10B0A0E00000000000000BA /* RichChatLightboxChromeTests.swift */; };
 		A100000000000000000000BC /* RichChatControlPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B100000000000000000000BC /* RichChatControlPanel.swift */; };
 		9BDD354658EB7B916A19DF97 /* RichChatComposerCapabilitiesMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AA9585603C6571E5E500894 /* RichChatComposerCapabilitiesMenu.swift */; };
 		2433C5714AD7370BC2E72940 /* RichChatComposerSelectors.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C231C02A4B8766307041E9F /* RichChatComposerSelectors.swift */; };
@@ -1487,6 +1498,12 @@
 		DD1000000000000000000003 /* RichChatMessageActions.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = RichChatMessageActions.xcstrings; sourceTree = "<group>"; };
 		B100000000000000000000B7 /* RichChatImageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatImageView.swift; sourceTree = "<group>"; };
 		C281FC1007A749BFA901C701 /* RichChatZoomableImageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatZoomableImageView.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B2 /* RichChatLightboxPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxPage.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B1 /* RichChatLightboxNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxNavigation.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B4 /* RichChatLightboxThumbnailStrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxThumbnailStrip.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B5 /* RichChatLightboxDismiss.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxDismiss.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B7 /* RichChatLightboxChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxChrome.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B8 /* RichChatLightboxDismissPan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxDismissPan.swift; sourceTree = "<group>"; };
 		B100000000000000000000B8 /* RichChatRequestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatRequestView.swift; sourceTree = "<group>"; };
 		B100000000000000000000B9 /* RichChatGoalSteerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatGoalSteerView.swift; sourceTree = "<group>"; };
 		B100000000000000000000BA /* RichChatCheckpointView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatCheckpointView.swift; sourceTree = "<group>"; };
@@ -1522,6 +1539,11 @@
 		DB1000000000000000000003 /* ArchivedThreads.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = ArchivedThreads.xcstrings; sourceTree = "<group>"; };
 		DB1000000000000000000004 /* ArchivedThreadsParityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArchivedThreadsParityTests.swift; sourceTree = "<group>"; };
 		DD1000000000000000000004 /* RichChatMessageActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatMessageActionsTests.swift; sourceTree = "<group>"; };
+		DD2F00000000000000000001 /* RichChatZoomableImageViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatZoomableImageViewTests.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B3 /* RichChatLightboxNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxNavigationTests.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B6 /* RichChatLightboxDismissTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxDismissTests.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000B9 /* RichChatLightboxDismissPanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxDismissPanTests.swift; sourceTree = "<group>"; };
+		F10B0A0E00000000000000BA /* RichChatLightboxChromeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatLightboxChromeTests.swift; sourceTree = "<group>"; };
 		B100000000000000000000BC /* RichChatControlPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatControlPanel.swift; sourceTree = "<group>"; };
 		9AA9585603C6571E5E500894 /* RichChatComposerCapabilitiesMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatComposerCapabilitiesMenu.swift; sourceTree = "<group>"; };
 		8C231C02A4B8766307041E9F /* RichChatComposerSelectors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RichChatComposerSelectors.swift; sourceTree = "<group>"; };
@@ -2786,6 +2808,12 @@
 				DJ1000000000000000000001 /* RichChatComposerSkills.swift */,
 				B100000000000000000000B7 /* RichChatImageView.swift */,
 				C281FC1007A749BFA901C701 /* RichChatZoomableImageView.swift */,
+				F10B0A0E00000000000000B2 /* RichChatLightboxPage.swift */,
+				F10B0A0E00000000000000B1 /* RichChatLightboxNavigation.swift */,
+				F10B0A0E00000000000000B4 /* RichChatLightboxThumbnailStrip.swift */,
+				F10B0A0E00000000000000B5 /* RichChatLightboxDismiss.swift */,
+				F10B0A0E00000000000000B7 /* RichChatLightboxChrome.swift */,
+				F10B0A0E00000000000000B8 /* RichChatLightboxDismissPan.swift */,
 				F0A200000000000000000003 /* RichChatMcpAppView.swift */,
 				HV2100000000000000000002 /* RichChatHtmlVisualView.swift */,
 				B100000000000000000000B8 /* RichChatRequestView.swift */,
@@ -3353,6 +3381,11 @@
 				B84A8F478B421A36EE7EDAE1 /* ModelSelectionBindingTests.swift */,
 				DB1000000000000000000004 /* ArchivedThreadsParityTests.swift */,
 				DD1000000000000000000004 /* RichChatMessageActionsTests.swift */,
+				DD2F00000000000000000001 /* RichChatZoomableImageViewTests.swift */,
+				F10B0A0E00000000000000B3 /* RichChatLightboxNavigationTests.swift */,
+				F10B0A0E00000000000000B6 /* RichChatLightboxDismissTests.swift */,
+				F10B0A0E00000000000000B9 /* RichChatLightboxDismissPanTests.swift */,
+				F10B0A0E00000000000000BA /* RichChatLightboxChromeTests.swift */,
 				DF1000000000000000000002 /* ThreadWorktreeMoveTests.swift */,
 				RS2000000000000000000003 /* RichChatResumePlanTests.swift */,
 				RS2000000000000000000005 /* RichChatResumeRecoveryTests.swift */,
@@ -4405,6 +4438,12 @@
 				DI1000000000000000000001 /* RichChatComposerSkills.swift in Sources */,
 				A100000000000000000000B7 /* RichChatImageView.swift in Sources */,
 				C281FC1007A749BFA901C700 /* RichChatZoomableImageView.swift in Sources */,
+				F10B0A0E00000000000000A2 /* RichChatLightboxPage.swift in Sources */,
+				F10B0A0E00000000000000A1 /* RichChatLightboxNavigation.swift in Sources */,
+				F10B0A0E00000000000000A4 /* RichChatLightboxThumbnailStrip.swift in Sources */,
+				F10B0A0E00000000000000A5 /* RichChatLightboxDismiss.swift in Sources */,
+				F10B0A0E00000000000000A7 /* RichChatLightboxChrome.swift in Sources */,
+				F10B0A0E00000000000000A8 /* RichChatLightboxDismissPan.swift in Sources */,
 				A100000000000000000000B8 /* RichChatRequestView.swift in Sources */,
 				A100000000000000000000B9 /* RichChatGoalSteerView.swift in Sources */,
 				A100000000000000000000BA /* RichChatCheckpointView.swift in Sources */,
@@ -4749,6 +4788,11 @@
 				D67BE006ACEC6B5064F298B6 /* ModelSelectionBindingTests.swift in Sources */,
 				DA1000000000000000000004 /* ArchivedThreadsParityTests.swift in Sources */,
 				DC1000000000000000000004 /* RichChatMessageActionsTests.swift in Sources */,
+				DC2F00000000000000000001 /* RichChatZoomableImageViewTests.swift in Sources */,
+				F10B0A0E00000000000000A3 /* RichChatLightboxNavigationTests.swift in Sources */,
+				F10B0A0E00000000000000A6 /* RichChatLightboxDismissTests.swift in Sources */,
+				F10B0A0E00000000000000A9 /* RichChatLightboxDismissPanTests.swift in Sources */,
+				F10B0A0E00000000000000AA /* RichChatLightboxChromeTests.swift in Sources */,
 				DE1000000000000000000002 /* ThreadWorktreeMoveTests.swift in Sources */,
 				RS1000000000000000000003 /* RichChatResumePlanTests.swift in Sources */,
 				RS1000000000000000000005 /* RichChatResumeRecoveryTests.swift in Sources */,

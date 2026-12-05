@@ -57,7 +57,7 @@ import type {
 import { RevertCheckpointRefusedError, type BackendHostCore } from "./BackendHostCore";
 import { BackendDurableServices } from "./BackendDurableServices";
 import { BackendRemoteBrowserProxy } from "./BackendRemoteBrowserProxy";
-import { generateBackendImageCardVariant } from "./BackendImagePreview";
+import { generateImageCardVariant } from "@/host/remote/server/imageCardVariantGenerator";
 import { generateImagePreview } from "@/host/remote/server/imagePreviewGenerator";
 import { joinRuntimeShutdown } from "./joinRuntimeShutdown";
 import { createBackendSettingsAccess, type BackendSettingsAccess } from "./BackendSettingsService";
@@ -483,7 +483,7 @@ export class BackendDesktopServices {
             options.emitNativeEvent({ type: "user-notification", notification }),
           notifyEventInterestsChanged: ignoreRemoteEventInterests,
           imagePreviewGenerator: generateImagePreview,
-          imageCardVariantGenerator: generateBackendImageCardVariant,
+          imageCardVariantGenerator: generateImageCardVariant,
           reportError: options.reportError,
           scheduleService: this.durable.scheduleService,
           deviceWorkspace: this.durable.deviceWorkspace,

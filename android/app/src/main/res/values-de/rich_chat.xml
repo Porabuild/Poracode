@@ -32,6 +32,9 @@
     <string name="rich_chat_activity">Aktivität</string>
     <string name="rich_chat_image_description">Bild aus der Unterhaltung</string>
     <string name="rich_chat_image_unavailable">Dieses Bild konnte nicht sicher angezeigt werden.</string>
+    <string name="rich_chat_image_position">Bild %1$d von %2$d</string>
+    <string name="rich_chat_image_counter">%1$d / %2$d</string>
+    <string name="rich_chat_image_full_resolution_unavailable">Volle Auflösung nicht verfügbar</string>
     <string name="rich_chat_add_attachment">Anhang hinzufügen</string>
     <string name="rich_chat_remove_attachment">Anhang %1$s entfernen</string>
     <string name="rich_chat_attachment_invalid">Wähle eine nicht leere Datei mit höchstens 20 MiB.</string>

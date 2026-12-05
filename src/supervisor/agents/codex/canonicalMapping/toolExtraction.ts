@@ -14,6 +14,10 @@ import { extractLeadingPath } from "@/shared/extractLeadingPath";
 import { isPoracodeAttachmentPath } from "@/shared/inlineImagePayload";
 import { toWslUncPath } from "@/shared/wsl";
 import { inferFileChangeKindFromSource } from "../../fileChangeKind";
+import {
+  encodeTranscriptImage,
+  TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES,
+} from "../../../runtime/transcriptImageEncoding";
 import { canonicalTypeFor } from "../canonicalMappingState";
 import {
   isCodexCollabAgentToolCall,
@@ -225,8 +229,10 @@ const IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
 };
 
-// Keep base64 previews below the ordinary canonical envelope budget. Large
-// source images are decoded asynchronously before their tool row completes.
+// The synchronous path inlines only files that fit the ordinary canonical
+// envelope budget. Larger sources take the asynchronous preview below, which
+// keeps their original bytes (or pixels) whenever they fit the per-event
+// transcript image budget and only then downscales.
 const MAX_INLINE_IMAGE_BYTES = 512 * 1024;
 const MAX_PREVIEW_SOURCE_BYTES = 20 * 1024 * 1024;
 const MAX_CONCURRENT_IMAGE_PREVIEWS = 2;
@@ -269,8 +275,11 @@ export function readCodexImageViewDataUrl(
 export async function readCodexImageViewPreview(
   imagePath: string,
   wslDistro?: string,
+  maxBytes: number = TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES,
 ): Promise<string | undefined> {
   if (!IMAGE_MIME_BY_EXTENSION[extname(imagePath).toLowerCase()]) return undefined;
+  // No room left in the completion event: skip reading the file at all.
+  if (maxBytes <= 0) return undefined;
   // Previews are optional; a burst must neither retain unbounded source buffers
   // nor delay successful tool completions behind an image-processing queue.
   if (activeImagePreviews >= MAX_CONCURRENT_IMAGE_PREVIEWS) return undefined;
@@ -284,17 +293,7 @@ export async function readCodexImageViewPreview(
     if (!info.isFile() || info.size <= 0 || info.size > MAX_PREVIEW_SOURCE_BYTES) return undefined;
     const bytes = await readFile(hostPath);
     if (bytes.length > MAX_PREVIEW_SOURCE_BYTES) return undefined;
-    const { default: sharp } = await import("sharp");
-    for (const width of [1600, 800]) {
-      const preview = await sharp(bytes, { limitInputPixels: 64 * 1024 * 1024 })
-        .rotate()
-        .resize({ width, height: width, fit: "inside", withoutEnlargement: true })
-        .webp({ quality: 80 })
-        .toBuffer();
-      if (preview.length <= MAX_INLINE_IMAGE_BYTES) {
-        return `data:image/webp;base64,${preview.toString("base64")}`;
-      }
-    }
+    return await encodeTranscriptImage(bytes, maxBytes);
   } catch {
     // An unavailable preview must not fail an otherwise successful tool call.
   } finally {

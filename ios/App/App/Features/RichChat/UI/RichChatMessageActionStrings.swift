@@ -25,6 +25,10 @@ enum RichChatMessageActionStrings {
   static let imagePreview = localized("rich.image.preview", "Image Preview")
   static let previousImage = localized("rich.image.previous", "Previous image")
   static let nextImage = localized("rich.image.next", "Next image")
+  static let fullResolutionUnavailable = localized(
+    "rich.image.fullResolutionUnavailable",
+    "Full resolution unavailable"
+  )
   private static let imagePositionFormat = localized("rich.image.position", "Image %1$lld of %2$lld")
 
   static func imagePosition(_ position: Int, of count: Int) -> String {

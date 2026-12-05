@@ -16,6 +16,8 @@ import { ComputerUseMcpIngress } from "@/host/computer-use";
 import { SshConnectionManager } from "@/host/ssh/SshConnectionManager";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
 import { callHostControl } from "@/backend/ownership/hostControlClient";
+import { generateImageCardVariant } from "@/host/remote/server/imageCardVariantGenerator";
+import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { createHeadlessRemoteHost } from "./createHeadlessRemoteHost";
 import { requestPairingFromRunningServer } from "./pairingControl";
 
@@ -39,6 +41,30 @@ const drivers = vi.hoisted(() => {
   return {
     createComputerUseDriver: vi.fn<() => unknown>(() => fakeDriver),
     isComputerUseBackendAvailable: vi.fn<() => boolean>(() => true),
+  };
+});
+
+// Records the standalone host's card-variant installation while keeping the
+// real module state, so the test can reset it afterwards.
+const cardVariant = vi.hoisted(() => ({
+  setGenerator: vi.fn<(generator: unknown) => void>(),
+  setStoreDir: vi.fn<(dir: string | null) => void>(),
+}));
+
+vi.mock("@/host/remote/server/imageCardVariant", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/host/remote/server/imageCardVariant")>();
+  return {
+    ...actual,
+    setImageCardVariantGenerator: (
+      generator: Parameters<typeof actual.setImageCardVariantGenerator>[0],
+    ) => {
+      cardVariant.setGenerator(generator);
+      actual.setImageCardVariantGenerator(generator);
+    },
+    setImageCardVariantStoreDir: (dir: string | null) => {
+      cardVariant.setStoreDir(dir);
+      return actual.setImageCardVariantStoreDir(dir);
+    },
   };
 });
 
@@ -187,6 +213,58 @@ describe("standalone host service composition (V5 1.1)", () => {
     } finally {
       await disposeQuietly(host);
     }
+  });
+
+  it("installs the downscaled card-variant generator and its derived store like the desktop", async () => {
+    cardVariant.setGenerator.mockClear();
+    cardVariant.setStoreDir.mockClear();
+    let host: Awaited<ReturnType<typeof makeHost>> | undefined;
+    try {
+      host = await makeHost();
+      // Installed during composition, before the listener starts.
+      expect(cardVariant.setGenerator).toHaveBeenCalledExactlyOnceWith(generateImageCardVariant);
+      expect(cardVariant.setStoreDir).toHaveBeenCalledExactlyOnceWith(
+        join(
+          resolvePoracodePaths(resolveHostRootPaths(host.profileNamespace).dataRoot).cacheDir,
+          "image-card-variants-v1",
+        ),
+      );
+    } finally {
+      await disposeQuietly(host);
+      // Module-level state: leave no generator or store behind for other tests.
+      const variants = await import("@/host/remote/server/imageCardVariant");
+      variants.setImageCardVariantGenerator(null);
+      await variants.setImageCardVariantStoreDir(null);
+    }
+  });
+
+  it("removes the card-variant generator and its store when the host is disposed", async () => {
+    const host = await makeHost();
+    cardVariant.setGenerator.mockClear();
+    cardVariant.setStoreDir.mockClear();
+    await host.dispose();
+    expect(cardVariant.setGenerator).toHaveBeenCalledExactlyOnceWith(null);
+    expect(cardVariant.setStoreDir).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it("removes the card-variant install after a startup that failed once it was installed", async () => {
+    // The only existing post-install failure injection is a staged candidate
+    // that is never admitted: `start()` rejects and the caller then disposes.
+    let host: Awaited<ReturnType<typeof makeHost>> | undefined;
+    try {
+      host = await makeHost({ staging: true, stagingDeadlineMs: 50 });
+      cardVariant.setGenerator.mockClear();
+      cardVariant.setStoreDir.mockClear();
+      await new Promise<void>((resolve) => setTimeout(resolve, 100));
+      await expect(host.start()).rejects.toThrow(/admission/u);
+      // The failed start leaves the install for the caller's disposal to remove.
+      expect(cardVariant.setGenerator).not.toHaveBeenCalled();
+      expect(cardVariant.setStoreDir).not.toHaveBeenCalled();
+    } finally {
+      await disposeQuietly(host);
+    }
+    expect(cardVariant.setGenerator).toHaveBeenLastCalledWith(null);
+    expect(cardVariant.setStoreDir).toHaveBeenLastCalledWith(null);
   });
 
   it("forwards committed settings to locked-use revocation without a renderer", async () => {

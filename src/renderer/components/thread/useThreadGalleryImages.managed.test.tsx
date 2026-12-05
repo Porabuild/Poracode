@@ -164,6 +164,16 @@ beforeEach(() => {
 });
 afterEach(teardownManagedImageFixture);
 
+type ActivationClient = ReturnType<typeof createImageActivation>["client"];
+
+/** Paths fetched so far; downscaled card previews carry a `variant` query, originals do not. */
+function fetchedPaths(client: ActivationClient, kind: "original" | "card"): string[] {
+  return vi
+    .mocked(client.fetchTicketedImageBytes)
+    .mock.calls.map(([path]) => path)
+    .filter((path) => path.includes("variant=") === (kind === "card"));
+}
+
 it("keeps layout and hidden dock consumers passive until the gallery is visible", async () => {
   const activation = createImageActivation();
   publishImageActivation(activation);
@@ -189,7 +199,49 @@ it("keeps layout and hidden dock consumers passive until the gallery is visible"
   await waitFor(() => expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(1));
 });
 
+function seedLargePendingRef(): void {
+  // Above the card threshold, so its card and its original are separate coordinates.
+  const largeRef = { ...hostRef, bytes: 300_000 };
+  useAppStore.setState((state) => ({
+    runtimeItemsByIdByThread: {
+      [threadId]: {
+        ...state.runtimeItemsByIdByThread[threadId],
+        "ref-only": {
+          ...state.runtimeItemsByIdByThread[threadId]!["ref-only"]!,
+          payload: { images: [remoteImageRef(largeRef)] },
+        },
+      },
+    },
+  }));
+}
+
 it("requests a pending full-resolution gallery image only when selected in the lightbox", async () => {
+  const activation = createImageActivation();
+  publishImageActivation(activation);
+  installManagedImageRuntime();
+  seedThread();
+  seedLargePendingRef();
+  const collection = renderHook(() =>
+    useThreadGalleryCollection(threadId, { requestPending: false }),
+  );
+  mountLightbox();
+  expect(activation.client.fetchTicketedImageBytes).not.toHaveBeenCalled();
+  act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
+  expect(screen.getByText("1 / 2")).toBeInTheDocument();
+  // The pending neighbor slide prefetches its card only; the original waits until it is selected.
+  await waitFor(() => expect(fetchedPaths(activation.client, "card")).toHaveLength(1));
+  expect(fetchedPaths(activation.client, "original")).toEqual([]);
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  await waitFor(() => expect(collection.result.current.images).toHaveLength(2));
+  await waitFor(() => expect(fetchedPaths(activation.client, "original")).toHaveLength(1));
+  expect(fetchedPaths(activation.client, "card")).toHaveLength(1);
+  expect(screen.getByRole("img")).toHaveAttribute(
+    "src",
+    expect.stringMatching(/^blob:managed-image-\d+$/),
+  );
+});
+
+it("prefetches a tiny pending neighbor as its own card without fetching it again when selected", async () => {
   const activation = createImageActivation();
   publishImageActivation(activation);
   installManagedImageRuntime();
@@ -198,10 +250,11 @@ it("requests a pending full-resolution gallery image only when selected in the l
     useThreadGalleryCollection(threadId, { requestPending: false }),
   );
   mountLightbox();
-  expect(activation.client.fetchTicketedImageBytes).not.toHaveBeenCalled();
   act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
   expect(screen.getByText("1 / 2")).toBeInTheDocument();
-  expect(activation.client.fetchTicketedImageBytes).not.toHaveBeenCalled();
+  // A ref this small has no separate card: its card is the one and only coordinate.
+  await waitFor(() => expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(1));
+  expect(fetchedPaths(activation.client, "card")).toEqual([]);
   fireEvent.keyDown(window, { key: "ArrowRight" });
   await waitFor(() => expect(collection.result.current.images).toHaveLength(2));
   expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(1);
@@ -267,7 +320,11 @@ it.each(["managed", "browser", "attached Electron"] as const)(
     mountLightbox();
     act(() => openThreadGallery(collection.result.current.images, inline, 0, threadId));
     expect(screen.getByText("1 / 66")).toBeInTheDocument();
-    expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(64);
+    // Opening prefetches the pending neighbor (ref-64). A ref this small has no separate card,
+    // so its prefetch is its original; the seeded cards stay at 64.
+    expect(fetchedPaths(activation.client, "card")).toHaveLength(64);
+    expect(fetchedPaths(activation.client, "original")).toHaveLength(1);
+    expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(65);
     for (let index = 0; index < 65; index++) {
       fireEvent.keyDown(window, { key: "ArrowRight" });
       expect(screen.getByText(`${index + 2} / 66`)).toBeInTheDocument();
@@ -275,14 +332,26 @@ it.each(["managed", "browser", "attached Electron"] as const)(
         expect(screen.getByRole("img")).toHaveAttribute("src", `blob:managed-image-${65 + index}`),
       );
     }
+    // The last image has nothing after it: ArrowRight stops instead of wrapping to the first.
     fireEvent.keyDown(window, { key: "ArrowRight" });
+    expect(screen.getByText("66 / 66")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
+    // Each of the 65 pending originals was fetched once on the way (ref-64 already at open).
+    expect(fetchedPaths(activation.client, "original")).toHaveLength(65);
+    fireEvent.click(screen.getByRole("button", { name: "Open image 1 of 66" }));
     expect(screen.getByRole("img")).toHaveAttribute("src", inline);
+    // The full cache evicted ref-64 meanwhile, so it reloads as the first image's neighbor.
+    expect(fetchedPaths(activation.client, "original")).toHaveLength(66);
     fireEvent.keyDown(window, { key: "ArrowRight" });
     await waitFor(() =>
       expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-130"),
     );
     expect(screen.getByText("2 / 66")).toBeInTheDocument();
-    expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(130);
+    // Selecting ref-64 reuses its reloaded original; its neighbor ref-63, also evicted, reloads
+    // too. Totals: 64 seeded cards + 65 originals walked + ref-64 and ref-63 reloaded.
+    expect(fetchedPaths(activation.client, "card")).toHaveLength(64);
+    expect(fetchedPaths(activation.client, "original")).toHaveLength(67);
+    expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(131);
     expect(document.querySelector("[data-images-bubble]")).toHaveTextContent("66");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -429,7 +498,19 @@ it("retains pending browser attachments and project-relative markdown in lightbo
   act(() => openThreadGallery(gallery, undefined, 1, threadId));
   expect(screen.getByText("2 / 4")).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Loading…");
-  expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(1);
+  // The selected image requests its card preview first, then the original. Its neighbors
+  // prefetch their cards only; their originals are never requested.
+  const requested = vi
+    .mocked(activation.client.fetchTicketedImageBytes)
+    .mock.calls.map(([path]) => path);
+  const selectedPaths = requested.filter((path) =>
+    path.includes(encodeURIComponent("/tmp/local.png")),
+  );
+  expect(selectedPaths).toHaveLength(2);
+  expect(selectedPaths.some((path) => path.includes("variant=card"))).toBe(true);
+  const neighborPaths = requested.filter((path) => !selectedPaths.includes(path));
+  expect(neighborPaths.length).toBeGreaterThan(0);
+  expect(neighborPaths.every((path) => path.includes("variant=card"))).toBe(true);
   await act(async () => held.resolve(imageBytes));
   expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-1");
   expect(screen.getByText("2 / 4")).toBeInTheDocument();
@@ -535,7 +616,9 @@ it("rebuilds a fully-ready lightbox and click-time cache on reset with the same 
   expect(activation.client.fetchTicketedImageBytes).toHaveBeenCalledTimes(2);
   expect(getThreadGalleryImages(threadId)).toBe(result.current);
   expect(screen.getByRole("img")).toHaveAttribute("src", "blob:managed-image-2");
-  fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+  // The last image has nothing after it: navigation stops instead of wrapping to the first.
+  expect(screen.getByRole("button", { name: "Next image" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
   expect(screen.getByRole("img")).toHaveAttribute("src", inline);
 });
 

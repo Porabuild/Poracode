@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
-import { generateBackendImageCardVariant } from "./BackendImagePreview";
-import { generateImagePreview } from "@/host/remote/server/imagePreviewGenerator";
+import { generateImageCardVariant } from "./imageCardVariantGenerator";
+import { generateImagePreview } from "./imagePreviewGenerator";
 
-describe("generateBackendImageCardVariant", () => {
+describe("generateImageCardVariant", () => {
   it("downscales to a webp variant bounded at 960px", async () => {
     const data = Buffer.from(
       '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><rect width="1920" height="1080" fill="blue"/></svg>',
     );
-    const variant = await generateBackendImageCardVariant({ data, mime: "image/png" });
+    const variant = await generateImageCardVariant({ data, mime: "image/png" });
     expect(variant?.mime).toBe("image/webp");
     expect(variant!.data.length).toBeGreaterThan(0);
     // RIFF....WEBP signature.
@@ -24,7 +24,7 @@ describe("generateBackendImageCardVariant", () => {
       .jpeg()
       .withMetadata({ orientation: 6 })
       .toBuffer();
-    const variant = await generateBackendImageCardVariant({ data, mime: "image/jpeg" });
+    const variant = await generateImageCardVariant({ data, mime: "image/jpeg" });
     expect(await sharp(variant!.data).metadata()).toMatchObject({ width: 960, height: 576 });
   });
 
@@ -38,7 +38,7 @@ describe("generateBackendImageCardVariant", () => {
       .webp({ delay: [100, 100], loop: 0 })
       .toBuffer();
     expect((await sharp(data).metadata()).pages).toBe(2);
-    expect(await generateBackendImageCardVariant({ data, mime: "image/webp" })).toBeNull();
+    expect(await generateImageCardVariant({ data, mime: "image/webp" })).toBeNull();
   });
 
   it("leaves APNG sources unchanged even though decoder metadata reports one page", async () => {
@@ -47,7 +47,7 @@ describe("generateBackendImageCardVariant", () => {
       "base64",
     );
     expect((await sharp(data).metadata()).pages ?? 1).toBe(1);
-    expect(await generateBackendImageCardVariant({ data, mime: "image/png" })).toBeNull();
+    expect(await generateImageCardVariant({ data, mime: "image/png" })).toBeNull();
   });
 });
 
