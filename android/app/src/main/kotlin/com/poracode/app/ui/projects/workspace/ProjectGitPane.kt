@@ -1,5 +1,6 @@
 package com.poracode.app.ui.projects.workspace
 
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -131,7 +132,8 @@ internal fun ProjectGitPane(
  * in place of the counts.
  */
 @Composable
-private fun GitAheadBehindLine(status: GitStatusResult) {
+@VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+internal fun GitAheadBehindLine(status: GitStatusResult) {
     val counts = stringResource(R.string.workspace_ahead_behind, status.ahead, status.behind)
     val problem = status.remoteFetchProblem?.takeIf { status.showsFetchProblem }
     if (problem == null) {
@@ -156,6 +158,7 @@ private fun GitAheadBehindLine(status: GitStatusResult) {
         ) {
             Text(
                 if (hasCounts) counts else spoken,
+                modifier = Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
