@@ -719,7 +719,10 @@ describe("image preview toolbar", () => {
       expect(screen.getByRole("status")).toHaveTextContent("Loading…");
       await waitFor(() => expect(originals()).toHaveLength(1));
       expect(originals()[0]).toContain(encodeURIComponent(attachments[1]!.path));
-      expect(fetchBytes.mock.calls.every((call) => !call[0].includes("variant=card"))).toBe(true);
+      // The selected attachment may fetch its card preview first, and the neighbor slide
+      // prefetches its card; only the open attachment's original is ever requested.
+      const neighborPath = encodeURIComponent(attachments[0]!.path);
+      expect(originals().every((path) => !path.includes(neighborPath))).toBe(true);
       await act(async () => {
         for (const resolve of pending.splice(0)) resolve({ bytes: png, contentType: "image/png" });
       });
@@ -728,8 +731,9 @@ describe("image preview toolbar", () => {
         "blob:original",
       );
       expect(screen.queryByRole("status")).toBeNull();
+      expect(originals()).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
-      expect(screen.getByRole("status")).toHaveTextContent("Loading…");
+      // The neighbor's prefetched card paints at once; only now is its original requested.
       await waitFor(() => expect(originals()).toHaveLength(2));
       expect(originals()[1]).toContain(encodeURIComponent(attachments[0]!.path));
     } finally {
@@ -849,10 +853,10 @@ describe("image preview toolbar", () => {
         .closest(".poracode-image-lightbox__footer"),
     ).not.toBeNull();
     fireEvent.keyDown(copy, { key: "ArrowRight" });
-    expect(document.querySelector(".poracode-image-lightbox__image")).toHaveAttribute(
-      "alt",
-      "Generated landscape",
-    );
+    expect(
+      screen.getByRole("img", { name: "Generated landscape" }).closest("[data-slide]"),
+    ).toHaveAttribute("data-slide", "current");
+    expect(screen.queryByRole("img", { name: "sample.png" })).toBeNull();
     fireEvent.keyDown(copy, { key: "Escape" });
     expect(onClose).toHaveBeenCalledOnce();
   });
@@ -956,7 +960,7 @@ describe("progressive image preview", () => {
       />,
     );
     await act(async () => decoded.reject(new Error("invalid image")));
-    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:thumbnail");
   });
 
   it("preserves the current thumbnail when the live thread refreshes before decoding", () => {
@@ -970,7 +974,7 @@ describe("progressive image preview", () => {
       ),
     );
     act(() => updateImageLightboxFromThread("thread", [{ src: "blob:original", alt: "shot.png" }]));
-    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:thumbnail");
   });
 
   it.each([true, false])(
@@ -1075,9 +1079,9 @@ describe("progressive image preview", () => {
     );
     expect(listeners.size).toBe(1);
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    const before = screen.getByRole("img").style.transform;
+    const before = screen.getByRole("img", { hidden: true }).style.transform;
     await act(async () => decoded.resolve());
-    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:old-original");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:old-original");
     act(() => {
       snapshot = "";
       for (const listener of listeners) listener();
@@ -1089,8 +1093,8 @@ describe("progressive image preview", () => {
       snapshot = "blob:new-original";
       for (const listener of listeners) listener();
     });
-    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:new-original");
-    expect(screen.getByRole("img").style.transform).toBe(before);
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:new-original");
+    expect(screen.getByRole("img", { hidden: true }).style.transform).toBe(before);
     expect(screen.queryByRole("status")).toBeNull();
   });
 
@@ -1160,13 +1164,13 @@ describe("progressive image preview", () => {
         { src: "blob:shared-original", resource: resourceA, alt: "A" },
       ]),
     );
-    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail-b");
-    expect(screen.getByRole("img")).toHaveAttribute("alt", "B");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:thumbnail-b");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("alt", "B");
     expect(screen.getByText("1 / 2")).toBeInTheDocument();
     expect(screen.getByText("150%")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Next image" }));
-    expect(screen.getByRole("img")).toHaveAttribute("src", "blob:thumbnail-a");
-    expect(screen.getByRole("img")).toHaveAttribute("alt", "A");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("src", "blob:thumbnail-a");
+    expect(screen.getByRole("img", { hidden: true })).toHaveAttribute("alt", "A");
     expect(screen.getByText("100%")).toBeInTheDocument();
   });
 
@@ -1458,7 +1462,10 @@ describe("lightbox thumbnail strip", () => {
     ).toHaveAttribute("src", "data:image/png;base64,TWO");
     expect(screen.getByRole("status")).toHaveTextContent("Loading…");
     expect(screen.queryByRole("img", { name: "one.png" })).toBeNull();
-    expect(requested.some((path) => path.includes("item-2"))).toBe(false);
+    // The neighbor's card may be prefetched; its original never is.
+    expect(requested.some((path) => path.includes("item-2") && !path.includes("variant="))).toBe(
+      false,
+    );
     cache.dispose();
   });
 
@@ -1475,12 +1482,15 @@ describe("lightbox thumbnail strip", () => {
       />,
     );
     const stage = document.body.querySelector<HTMLElement>(".poracode-image-lightbox__stage")!;
+    const track = document.body.querySelector<HTMLElement>(".poracode-image-lightbox__track")!;
     stage.setPointerCapture = () => undefined;
     stage.releasePointerCapture = () => undefined;
     stage.hasPointerCapture = () => true;
+    Object.defineProperty(stage, "clientWidth", { value: 400, configurable: true });
 
     expect(screen.getByText("1 / 2")).toBeInTheDocument();
 
+    // A quarter of the stage width commits; the index moves once the track has settled.
     fireEvent.pointerDown(stage, {
       pointerId: 1,
       pointerType: "touch",
@@ -1495,10 +1505,12 @@ describe("lightbox thumbnail strip", () => {
     });
     fireEvent.pointerUp(stage, { pointerId: 1, pointerType: "touch", clientX: 140, clientY: 205 });
     fireEvent.click(stage);
+    expect(screen.getByText("1 / 2")).toBeInTheDocument();
+    fireEvent.transitionEnd(track, { propertyName: "transform" });
     expect(screen.getByText("2 / 2")).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
 
-    // A mid-swipe image replacement clears any in-progress swipe offset.
+    // A mid-swipe image replacement ends the in-progress drag and returns the track to rest.
     fireEvent.pointerDown(stage, {
       pointerId: 2,
       pointerType: "touch",
@@ -1511,7 +1523,10 @@ describe("lightbox thumbnail strip", () => {
       clientX: 180,
       clientY: 200,
     });
-    expect(screen.getByRole("img", { name: "two.png" }).style.transform).toContain("-60px");
+    // Nothing follows the second image, so the track rubber-bands behind the finger.
+    const dragged = Number(/translate3d\((-?[\d.]+)px/.exec(track.style.transform)?.[1]);
+    expect(dragged).toBeLessThan(0);
+    expect(dragged).toBeGreaterThan(-60);
     rerender(
       <ImageLightboxView
         images={[
@@ -1522,10 +1537,17 @@ describe("lightbox thumbnail strip", () => {
         onClose={onClose}
       />,
     );
+    expect(track.style.transform).toBe("");
     expect(screen.getByRole("img", { name: "three.png" }).style.transform).toBe(
       "translate3d(0px, 0px, 0px) scale(1)",
     );
 
+    // The image is as wide as the stage, so at 1.5x it has 100px to pan each way and
+    // rests mid-image: a zoomed drag pans there instead of paging.
+    Object.defineProperty(screen.getByRole("img", { name: "three.png" }), "clientWidth", {
+      value: 400,
+      configurable: true,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     fireEvent.pointerDown(stage, {
       pointerId: 3,
@@ -1540,6 +1562,7 @@ describe("lightbox thumbnail strip", () => {
       clientY: 200,
     });
     fireEvent.pointerUp(stage, { pointerId: 3, pointerType: "touch", clientX: 260, clientY: 200 });
+    expect(track.style.transform).toBe("");
     expect(screen.getByText("2 / 2")).toBeInTheDocument();
 
     // A fresh tap on the stage still dismisses the lightbox.

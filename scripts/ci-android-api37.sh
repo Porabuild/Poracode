@@ -118,7 +118,7 @@ adb reverse tcp:49161 tcp:49161
 # Keep this lane on the mock-capable API 37 classes. The real-host family and
 # capable-history runners own the one-time pairing URLs their classes require;
 # discovering those classes here would fail before exercising either contract.
-mock_classes="com.poracode.app.Android37MultihostInstrumentedTest,com.poracode.app.Android37WireLabFamilyInstrumentedTest,com.poracode.app.Android37WireLabJourneyInstrumentedTest,com.poracode.app.Android37WireLabSmokeInstrumentedTest,com.poracode.app.BackgroundTaskDetailsInstrumentedTest"
+mock_classes="com.poracode.app.Android37ImageLightboxInstrumentedTest,com.poracode.app.Android37MultihostInstrumentedTest,com.poracode.app.Android37WireLabFamilyInstrumentedTest,com.poracode.app.Android37WireLabJourneyInstrumentedTest,com.poracode.app.Android37WireLabSmokeInstrumentedTest,com.poracode.app.BackgroundTaskDetailsInstrumentedTest"
 test_status=0
 ./gradlew connectedDebugAndroidTest \
   -Pandroid.testInstrumentationRunnerArguments.capability="$capability" \

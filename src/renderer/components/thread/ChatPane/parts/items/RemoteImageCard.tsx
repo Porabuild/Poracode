@@ -8,6 +8,7 @@ import {
   useRemoteImageRefUrl,
 } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
 import { ImageCard } from "./ImageCard";
+import { galleryImageResource } from "./threadGalleryImageReadiness";
 import type { ImageViewSource } from "./imageViewSource";
 import { useImageViewportPriority } from "@/renderer/components/common/useImageViewportPriority";
 
@@ -62,6 +63,9 @@ export const RemoteImageCard = memo(function RemoteImageCard(props: {
       source={source}
       viewportRef={viewportRef}
       {...(resolveFullSrc ? { resolveFullSrc } : {})}
+      {...(variant && ref && readiness
+        ? { fullResource: galleryImageResource(readiness, ref) }
+        : {})}
       {...(warmFull ? { onPreviewIntent: warmFull } : {})}
       {...(props.className !== undefined ? { className: props.className } : {})}
       {...(props.imageClassName !== undefined ? { imageClassName: props.imageClassName } : {})}

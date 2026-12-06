@@ -4,11 +4,17 @@ import { open, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep, toNamespacedPath } from "node:path";
 import { toWslUncPath } from "@/shared/wsl";
 import { readTailLines } from "../../base/sessionImport";
+import {
+  encodeTranscriptImages,
+  TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES,
+} from "../../../runtime/transcriptImageEncoding";
 import { museJsonRecord, museRecord, museString } from "./subagentDiscovery";
 
 const MAX_LOG_TAIL_BYTES = 32 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-const MAX_INLINE_IMAGE_BYTES = 512 * 1024;
+const MAX_IMAGES_PER_RESULT = 4;
+/** Parts examined per result, so a result full of invalid images stays bounded. */
+const MAX_CANDIDATE_PARTS = 16;
 const MAX_STDOUT_BYTES = 16 * 1024;
 
 /** Recover rich output that MSP 1.4.23 retains but omits from its tool snapshots. */
@@ -183,7 +189,7 @@ function within(root: string, path: string): boolean {
 }
 
 async function museToolImages(content: unknown[]): Promise<string[]> {
-  const images: string[] = [];
+  const sources: Buffer[] = [];
   for (const part of content) {
     const image = museRecord(part);
     const data = museString(image["base64_data"]);
@@ -194,24 +200,15 @@ async function museToolImages(content: unknown[]): Promise<string[]> {
       data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4
     )
       continue;
-    try {
-      const { default: sharp } = await import("sharp");
-      const bytes = Buffer.from(data, "base64");
-      for (const width of [1600, 800]) {
-        const preview = await sharp(bytes, { limitInputPixels: 64 * 1024 * 1024 })
-          .rotate()
-          .resize({ width, height: width, fit: "inside", withoutEnlargement: true })
-          .webp({ quality: 80 })
-          .toBuffer();
-        if (preview.length <= MAX_INLINE_IMAGE_BYTES) {
-          images.push(`data:image/webp;base64,${preview.toString("base64")}`);
-          break;
-        }
-      }
-    } catch {
-      // Never promote a path/URL or non-image bytes into the display channel.
-    }
-    if (images.length === 4) break;
+    sources.push(Buffer.from(data, "base64"));
+    if (sources.length === MAX_CANDIDATE_PARTS) break;
   }
-  return images;
+  // The result is emitted as `{ images }` alone, so images may use the whole
+  // event budget; unreadable parts are skipped without taking an image slot,
+  // and never promote a path/URL or non-image bytes into the display channel.
+  return await encodeTranscriptImages(
+    sources,
+    MAX_IMAGES_PER_RESULT,
+    TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES,
+  );
 }

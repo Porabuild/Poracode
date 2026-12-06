@@ -5003,27 +5003,80 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     }
     XCTAssertEqual(position.label, "Image 2 of 2")
     assertNativeDuoToolbarRail(next)
+    XCTAssertFalse(next.isEnabled, "Paging stops at the last image instead of wrapping.")
+    XCTAssertTrue(previous.isEnabled)
     utilityProof("transcript-gallery-original")
-    next.tap()
+    previous.tap()
     try await poll { position.label == "Image 1 of 2" && copy.isEnabled }
+    XCTAssertFalse(previous.isEnabled, "Paging stops at the first image instead of wrapping.")
+    XCTAssertTrue(next.isEnabled)
     utilityProof("transcript-gallery-next")
     try await assertNativeDuoDisplayTransitions("transcript-gallery-selected", content: position, availableAction: nil) { pose in
       XCTAssertEqual(position.label, "Image 1 of 2", pose)
       XCTAssertTrue(previous.isHittable && next.isHittable, pose)
     }
-    previous.tap()
+    // The thumbnail strip selects pages too: image 1 of 2 is selected, so tapping tile 2 and then tile 1
+    // pages forward and back, and the selection follows the tapped tile.
+    let strip = app.scrollViews["native-e2e.transcript-image.strip"].firstMatch
+    let firstThumb = app.buttons["native-e2e.transcript-image.thumb.0"].firstMatch
+    let secondThumb = app.buttons["native-e2e.transcript-image.thumb.1"].firstMatch
+    XCTAssertTrue(strip.waitForExistence(timeout: 5), "A gallery of two images shows the thumbnail strip.")
+    XCTAssertTrue(firstThumb.waitForExistence(timeout: 5) && secondThumb.waitForExistence(timeout: 5))
+    XCTAssertTrue(firstThumb.isSelected && !secondThumb.isSelected)
+    XCTAssertEqual(firstThumb.label, "Image 1 of 2")
+    XCTAssertEqual(secondThumb.label, "Image 2 of 2")
+    XCTAssertTrue(secondThumb.isHittable && firstThumb.isHittable)
+    secondThumb.tap()
+    try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
+    XCTAssertTrue(secondThumb.isSelected && !firstThumb.isSelected)
+    firstThumb.tap()
+    try await poll { position.label == "Image 1 of 2" && copy.isEnabled }
+    XCTAssertTrue(firstThumb.isSelected && !secondThumb.isSelected)
+    next.tap()
     try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
 
     let canvas = app.scrollViews["native-e2e.transcript-image.canvas"].firstMatch
     XCTAssertTrue(canvas.waitForExistence(timeout: 5) && canvas.isHittable)
-    canvas.swipeLeft()
+    canvas.swipeRight()
     try await poll { position.label == "Image 1 of 2" && copy.isEnabled }
     utilityProof("transcript-gallery-swiped")
+    canvas.swipeRight()
+    XCTAssertEqual(position.label, "Image 1 of 2", "Swiping past the first image must rubber-band, not wrap.")
+    canvas.swipeLeft()
+    try await poll { position.label == "Image 2 of 2" && copy.isEnabled }
+    canvas.swipeLeft()
+    XCTAssertEqual(position.label, "Image 2 of 2", "Swiping past the last image must rubber-band, not wrap.")
     canvas.doubleTap()
     canvas.swipeRight()
-    XCTAssertEqual(position.label, "Image 1 of 2", "Panning a zoomed image must keep the same image.")
+    XCTAssertEqual(position.label, "Image 2 of 2", "Panning a zoomed image must keep the same image.")
     utilityProof("transcript-gallery-zoomed")
+    for _ in 0..<4 where position.label == "Image 2 of 2" { canvas.swipeRight() }
+    try await poll { position.label == "Image 1 of 2" }
     app.buttons["Close Image Preview"].firstMatch.tap()
+    try await poll { caption.isHittable && image.isHittable }
+
+    // Swipe down closes the preview: reopen it, a short slow drag springs back, a fast swipe closes.
+    if isPad {
+      XCTAssertTrue(caption.isHittable)
+      caption.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+        .withOffset(CGVector(dx: 0, dy: 65)).tap()
+    } else {
+      image.tap()
+    }
+    XCTAssertTrue(strip.waitForExistence(timeout: 8), "The reopened preview shows the thumbnail strip.")
+    let reopenedCanvas = app.scrollViews["native-e2e.transcript-image.canvas"].firstMatch
+    XCTAssertTrue(reopenedCanvas.waitForExistence(timeout: 5) && reopenedCanvas.isHittable)
+    try await poll { copy.isEnabled }
+    let openedPosition = position.label
+    let restMinY = reopenedCanvas.frame.minY
+    let dragStart = reopenedCanvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+    let shortDrag = dragStart.withOffset(CGVector(dx: 0, dy: reopenedCanvas.frame.height * 0.05))
+    dragStart.press(forDuration: 0.05, thenDragTo: shortDrag, withVelocity: .slow, thenHoldForDuration: 0.3)
+    try await poll { abs(reopenedCanvas.frame.minY - restMinY) < 1 }
+    XCTAssertTrue(strip.exists && reopenedCanvas.exists, "A short, slow drag springs back and keeps the preview open.")
+    XCTAssertEqual(position.label, openedPosition, "A vertical drag never pages.")
+    reopenedCanvas.swipeDown()
+    try await poll { !strip.exists && !reopenedCanvas.exists && !position.exists }
     try await poll { caption.isHittable && image.isHittable }
   }
 

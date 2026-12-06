@@ -191,9 +191,12 @@ final class RichChatMessageActionsTests: XCTestCase {
   func testNativeImagesExposePreviewZoomCopyAndSystemShare() throws {
     let source = try Self.source("App/Features/RichChat/UI/RichChatImageView.swift")
     let zoom = try Self.source("App/Features/RichChat/UI/RichChatZoomableImageView.swift")
+    let page = try Self.source("App/Features/RichChat/UI/RichChatLightboxPage.swift")
 
     XCTAssertTrue(source.contains(".fullScreenCover(item: $preview)"))
-    XCTAssertTrue(source.contains("RichChatZoomableImageView"))
+    XCTAssertTrue(source.contains("RichChatLightboxPage("))
+    XCTAssertTrue(source.contains(".tabViewStyle(.page(indexDisplayMode: .never))"))
+    XCTAssertTrue(page.contains("RichChatZoomableImageView"))
     XCTAssertTrue(zoom.contains("maximumZoomScale = 5"))
     XCTAssertTrue(source.contains("UIPasteboard.general.image = image"))
     XCTAssertTrue(source.contains("UIActivityViewController(activityItems: [image]"))
@@ -321,7 +324,7 @@ final class RichChatMessageActionsTests: XCTestCase {
       JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
     )
     let strings = try XCTUnwrap(root["strings"] as? [String: Any])
-    XCTAssertEqual(strings.count, 31)
+    XCTAssertEqual(strings.count, 32)
     XCTAssertNotNil(strings["rich.fork.defaultName"])
 
     for (key, raw) in strings {

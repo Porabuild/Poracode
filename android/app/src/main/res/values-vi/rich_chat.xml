@@ -33,6 +33,9 @@
     <string name="rich_chat_activity">Hoạt động</string>
     <string name="rich_chat_image_description">Hình ảnh trong cuộc trò chuyện</string>
     <string name="rich_chat_image_unavailable">Không thể hiển thị hình ảnh này một cách an toàn.</string>
+    <string name="rich_chat_image_position">Hình ảnh %1$d/%2$d</string>
+    <string name="rich_chat_image_counter">%1$d / %2$d</string>
+    <string name="rich_chat_image_full_resolution_unavailable">Không có độ phân giải đầy đủ</string>
 
     <string name="rich_chat_add_attachment">Thêm tệp đính kèm</string>
     <string name="rich_chat_remove_attachment">Xóa tệp đính kèm %1$s</string>

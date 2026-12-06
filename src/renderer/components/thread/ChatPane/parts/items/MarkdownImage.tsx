@@ -8,6 +8,7 @@ import {
 } from "@/renderer/state/remoteServers/useRemoteImageReadiness";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { ImageCard } from "./ImageCard";
+import { galleryImageResource } from "./threadGalleryImageReadiness";
 import { imageViewSourceFromMarkdownImage } from "./imageViewSource";
 import { useImageViewportPriority } from "@/renderer/components/common/useImageViewportPriority";
 
@@ -47,6 +48,7 @@ export function MarkdownImage({ alt, className, src, width, height }: MarkdownIm
     <ImageCard
       viewportRef={viewportRef}
       {...(resolveFullSrc ? { resolveFullSrc } : {})}
+      {...(path && readiness ? { fullResource: galleryImageResource(readiness, path) } : {})}
       {...(warmFull ? { onPreviewIntent: warmFull } : {})}
       source={imageViewSourceFromMarkdownImage({
         src: displaySrc,

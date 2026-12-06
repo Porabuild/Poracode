@@ -33,6 +33,9 @@
     <string name="rich_chat_activity">Aktywność</string>
     <string name="rich_chat_image_description">Obraz z rozmowy</string>
     <string name="rich_chat_image_unavailable">Nie udało się bezpiecznie wyświetlić tego obrazu.</string>
+    <string name="rich_chat_image_position">Obraz %1$d z %2$d</string>
+    <string name="rich_chat_image_counter">%1$d / %2$d</string>
+    <string name="rich_chat_image_full_resolution_unavailable">Pełna rozdzielczość niedostępna</string>
 
     <string name="rich_chat_add_attachment">Dodaj załącznik</string>
     <string name="rich_chat_remove_attachment">Usuń załącznik %1$s</string>

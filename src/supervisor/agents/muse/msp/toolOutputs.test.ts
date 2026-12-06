@@ -4,6 +4,8 @@ import { join, toNamespacedPath } from "node:path";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeEvent } from "@/shared/contracts";
+import { createGradientPng } from "../../../runtime/transcriptImage.testFixtures";
+import { TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES } from "../../../runtime/transcriptImageEncoding";
 import { MuseMspToolOutputs } from "./toolOutputs";
 
 let root: string;
@@ -198,7 +200,8 @@ describe("Muse tool outputs", () => {
     const { images: image } = (events[0] as Extract<RuntimeEvent, { type: "item.updated" }>)
       .payload as { images: string[] };
     const metadata = await sharp(Buffer.from(image[0]!.split(",")[1]!, "base64")).metadata();
-    expect(metadata).toMatchObject({ format: "webp", width: 40, height: 25 });
+    expect(image[0]).toBe(`data:image/png;base64,${png}`);
+    expect(metadata).toMatchObject({ format: "png", width: 40, height: 25 });
     void media.observe("session-1", "tool-1", tool());
     expect(events).toHaveLength(1);
   });
@@ -262,8 +265,81 @@ describe("Muse tool outputs", () => {
     void media.observe("session-1", "tool-1", tool());
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(events[0]).toMatchObject({
-      payload: { images: [expect.stringMatching(/^data:image\/webp;base64,/), expect.any(String)] },
+      payload: { images: [`data:image/png;base64,${png}`, `data:image/png;base64,${png}`] },
     });
+  });
+
+  it("keeps an image over 512 KiB at its original size when it fits the event budget", async () => {
+    const source = await createGradientPng(2400, 1500);
+    expect(source.length).toBeGreaterThan(512 * 1024);
+    expect(source.length).toBeLessThanOrEqual(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES);
+    const entry = frame();
+    entry.payload.event.content = [
+      {
+        kind: "image",
+        media_type: "image/png",
+        path: "mcp-image",
+        base64_data: source.toString("base64"),
+      },
+    ];
+    await writeFile(path, `${JSON.stringify(entry)}\n`);
+    void media.observe("session-1", "tool-1", tool());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    const { images } = (events[0] as Extract<RuntimeEvent, { type: "item.updated" }>).payload as {
+      images: string[];
+    };
+    expect(images).toEqual([`data:image/png;base64,${source.toString("base64")}`]);
+  });
+
+  it("shares the event image budget among the images of one result", async () => {
+    const source = await createGradientPng(3000, 2000);
+    const base64 = source.toString("base64");
+    expect(source.length).toBeGreaterThan(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES / 4);
+    const entry = frame();
+    entry.payload.event.content = Array.from({ length: 5 }, () => ({
+      kind: "image",
+      media_type: "image/png",
+      path: "mcp-image",
+      base64_data: base64,
+    }));
+    await writeFile(path, `${JSON.stringify(entry)}\n`);
+    void media.observe("session-1", "tool-1", tool());
+    await vi.waitFor(() => expect(events).toHaveLength(1), { timeout: 10_000 });
+    const { images } = (events[0] as Extract<RuntimeEvent, { type: "item.updated" }>).payload as {
+      images: string[];
+    };
+    // At most four images, all at full pixel size, within one event's budget:
+    // the early ones shrink by bytes and leave their unused share to the rest.
+    expect(images).toHaveLength(4);
+    let total = 0;
+    for (const image of images) {
+      const bytes = Buffer.from(image.split(",")[1]!, "base64");
+      total += bytes.length;
+      expect(await sharp(bytes).metadata()).toMatchObject({ width: 3000, height: 2000 });
+    }
+    expect(total).toBeLessThanOrEqual(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES);
+    expect(images[0]).toMatch(/^data:image\/webp;base64,/);
+  }, 30_000);
+
+  it("keeps a valid image that follows four unreadable parts", async () => {
+    const entry = frame();
+    const unreadable = {
+      kind: "image",
+      media_type: "image/png",
+      path: "mcp-image",
+      base64_data: "not-image-data",
+    };
+    entry.payload.event.content = [
+      unreadable,
+      unreadable,
+      unreadable,
+      unreadable,
+      ...entry.payload.event.content,
+    ];
+    await writeFile(path, `${JSON.stringify(entry)}\n`);
+    void media.observe("session-1", "tool-1", tool());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(events[0]).toMatchObject({ payload: { images: [`data:image/png;base64,${png}`] } });
   });
 
   it("publishes no late media after disposal", async () => {

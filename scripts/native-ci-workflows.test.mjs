@@ -542,6 +542,7 @@ if (process.argv[2] === 'assembleDebug') {
           classFilter,
           "-Pandroid.testInstrumentationRunnerArguments.class=" +
             [
+              "com.poracode.app.Android37ImageLightboxInstrumentedTest",
               "com.poracode.app.Android37MultihostInstrumentedTest",
               "com.poracode.app.Android37WireLabFamilyInstrumentedTest",
               "com.poracode.app.Android37WireLabJourneyInstrumentedTest",

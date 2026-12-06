@@ -7,7 +7,7 @@ import { isAnimatedPng } from "@/shared/imageDimensions";
  * re-encoded as WebP. The caller keeps full bytes whenever this returns
  * null or a non-smaller result.
  */
-export async function generateBackendImageCardVariant({
+export async function generateImageCardVariant({
   data,
 }: {
   readonly data: Buffer;

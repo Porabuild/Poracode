@@ -315,7 +315,8 @@ describe("environment image consumers through rebuilds (C1 F6/R3)", () => {
     expect(screen.getByTestId("transcript-url").textContent).toBe("blob:repair");
     expect(screen.getByTestId("gallery-count").textContent).toBe("2");
     // The open lightbox received the resolved image: navigating reaches it.
-    fireEvent.click(screen.getByRole("button", { name: "Next image" }));
+    // It lands before the open image and the lightbox no longer wraps.
+    fireEvent.click(screen.getByRole("button", { name: "Previous image" }));
     expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe("host.png");
   });
 });
