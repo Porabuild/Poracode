@@ -891,6 +891,58 @@ describe("App", () => {
     usePanelStore.getState().setGitOverlayOpen(false);
   });
 
+  it("opens a new draft in a detached window's project and follows its workspace", () => {
+    const currentWorkspace = {
+      id: "workspace-current",
+      name: "Current",
+      createdAt: "2026-12-06T00:00:00.000Z",
+      icon: "briefcase" as const,
+    };
+    const projectWorkspace = {
+      id: "workspace-project",
+      name: "Project workspace",
+      createdAt: "2026-12-06T00:00:00.000Z",
+      icon: "rocket" as const,
+    };
+    const project = {
+      id: "project-in-project-workspace",
+      name: "Repo",
+      location: { kind: "posix" as const, path: "/repo" },
+      workspaceId: projectWorkspace.id,
+      createdAt: "2026-12-06T00:00:00.000Z",
+    };
+    const thread: Thread = {
+      id: "thread-in-detached-window",
+      projectId: project.id,
+      title: "Detached thread",
+      agentKind: "codex",
+      config: { model: "gpt-5" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: false,
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: "2026-12-06T00:00:00.000Z",
+      updatedAt: "2026-12-06T00:00:00.000Z",
+    };
+    sharedSettingsState.current.workspaces = [currentWorkspace, projectWorkspace];
+    useWorkspaceStore.setState({ activeWorkspaceId: currentWorkspace.id });
+    useAppStore.setState({
+      projects: [project],
+      threads: [thread],
+      view: { kind: "thread", panes: [thread.id] },
+    });
+
+    threadOpenRequestedListeners.at(-1)?.({
+      threadId: thread.id,
+      navigation: { kind: "project-draft" },
+    });
+
+    expect(useWorkspaceStore.getState().activeWorkspaceId).toBe(projectWorkspace.id);
+    expect(useAppStore.getState().view).toEqual({ kind: "draft", projectId: project.id });
+  });
+
   it("switches workspaces when a notification requests a thread in another workspace", async () => {
     vi.useFakeTimers();
     mockAnimationFrameWithFakeTimers();

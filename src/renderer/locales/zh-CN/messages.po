@@ -2292,7 +2292,7 @@ msgid "Archive thread"
 msgstr "归档线程"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Archive Thread"
 msgstr "存档线程"
 
@@ -2922,7 +2922,7 @@ msgstr "将其移回此面板，或跳转到正在运行它的窗口。"
 msgid "Bring saved passwords and cookies over from an installed browser."
 msgstr "从已安装的浏览器导入已保存的密码和 Cookie。"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Bring Uncommitted Changes"
 msgstr "带上未提交的更改"
 
@@ -3885,7 +3885,7 @@ msgstr "Claude 配置文件配置目录"
 msgid "Claude profile name"
 msgstr "Claude 配置文件名称"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
 msgstr "干净的工作树"
 
@@ -5006,7 +5006,7 @@ msgstr "从上次中断的地方继续。"
 msgid "Continue in another provider"
 msgstr "继续使用另一个提供商"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Continue in..."
 msgstr "在其他工具中继续..."
 
@@ -6305,7 +6305,7 @@ msgid "Delete thread"
 msgstr "删除线程"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "删除线程"
 
@@ -8554,7 +8554,7 @@ msgid "Fork from here"
 msgstr "从此处分支"
 
 #: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Fork thread"
 msgstr "分支对话"
 
@@ -8789,8 +8789,8 @@ msgstr "获取扩展"
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -8833,8 +8833,8 @@ msgstr "GitHub"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "GitHub Actions"
 msgstr "GitHub Actions"
@@ -9027,7 +9027,7 @@ msgstr "分组"
 msgid "Group name"
 msgstr "分组名称"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Group open threads"
 msgstr "对打开的线程进行分组"
 
@@ -9240,8 +9240,8 @@ msgid "Hide browser"
 msgstr "隐藏浏览器"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Hide canonical runtime item inspector"
-msgstr "隐藏规范运行时项目检查器"
+#~ msgid "Hide canonical runtime item inspector"
+#~ msgstr "隐藏规范运行时项目检查器"
 
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
@@ -9276,7 +9276,7 @@ msgstr "隐藏面板"
 msgid "Hide password"
 msgstr "隐藏密码"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Hide runtime debug panel"
 msgstr "隐藏运行时调试面板"
 
@@ -9866,8 +9866,8 @@ msgid "Inspect"
 msgstr "检查"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Inspect canonical runtime items"
-msgstr "检查规范运行时项目"
+#~ msgid "Inspect canonical runtime items"
+#~ msgstr "检查规范运行时项目"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
@@ -11216,11 +11216,11 @@ msgid "Mark as viewed"
 msgstr "标为已查看"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Mark done"
-msgstr "标记完成"
+#~ msgid "Mark done"
+#~ msgstr "标记完成"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "标记完成"
 
@@ -11978,7 +11978,7 @@ msgstr "移动"
 msgid "Move an existing device-local SSH connection onto this environment by its connection id. Keys are never uploaded."
 msgstr "通过连接 ID 将现有的设备本地 SSH 连接迁移到此环境。密钥绝不会上传。"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move back to main window"
 msgstr "移回主窗口"
 
@@ -12004,6 +12004,7 @@ msgid "Move device to window"
 msgstr "将设备移至独立窗口"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 msgid "Move pane"
 msgstr "移动窗格"
 
@@ -12022,7 +12023,7 @@ msgstr "移动会话 {0}"
 msgid "Move to another machine"
 msgstr "移动到另一台设备"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to another machine…"
 msgstr "移动到另一台设备…"
 
@@ -12034,7 +12035,7 @@ msgstr "移至干净的工作树"
 msgid "Move to Workspace"
 msgstr "移动到工作区"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to Worktree"
 msgstr "移至工作树"
 
@@ -12365,6 +12366,8 @@ msgid "New thread from this to-do"
 msgstr "基于此待办事项的新线程"
 
 #. placeholder {0}: project.name
+#. placeholder {0}: props.projectName
+#: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
 msgstr "在 {0} 中新建线程"
@@ -12374,7 +12377,7 @@ msgid "New thread in worktree"
 msgstr "在 worktree 中新建线程"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "New Thread in Worktree"
 msgstr "工作树中的新线程"
 
@@ -12808,7 +12811,7 @@ msgstr "未检测到 Ollama 模型。拉取模型后刷新。"
 msgid "No online paired hosts to sync with."
 msgstr "没有可同步的在线配对主机。"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "没有安装其他代理"
 
@@ -13536,7 +13539,7 @@ msgid "Open experiment"
 msgstr "打开实验"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ExperimentGroupHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open experiment board"
 msgstr "打开实验面板"
 
@@ -13610,10 +13613,10 @@ msgid "Open in editor"
 msgstr "在编辑器中打开"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Open in new window"
-msgstr "在新窗口中打开"
+#~ msgid "Open in new window"
+#~ msgstr "在新窗口中打开"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "在新窗口中打开"
 
@@ -14409,7 +14412,7 @@ msgstr "固定一个 OpenAI 兼容的端点和模型。本地配置运行独立�
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
@@ -15959,7 +15962,7 @@ msgstr "从下载记录中移除"
 msgid "Remove from favorites"
 msgstr "从收藏夹中删除"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "从组中删除"
 
@@ -16110,7 +16113,7 @@ msgstr "正在移除…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
@@ -16755,8 +16758,8 @@ msgstr "查看候选 {0}（{label}）的更改"
 msgid "Review changes"
 msgstr "查看更改"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Review Changes"
 msgstr "审查变更"
@@ -16939,8 +16942,8 @@ msgstr "此会话中的规则"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Run"
 msgstr "运行"
 
@@ -18331,7 +18334,7 @@ msgstr "显示或隐藏终端面板"
 msgid "Show preview"
 msgstr "显示预览"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Show runtime debug panel"
 msgstr "显示运行时调试面板"
 
@@ -19147,8 +19150,8 @@ msgstr "停止"
 
 #. placeholder {0}: action.name
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Stop {0}"
 msgstr "停止 {0}"
 
@@ -19494,8 +19497,8 @@ msgid "Switching threads updates this panel to the focused thread's project and 
 msgstr "切换线程时，此面板会更新为当前焦点线程的项目和工作树。"
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "同步"
@@ -21140,6 +21143,7 @@ msgid "Thread"
 msgstr "线程"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Thread actions"
 msgstr "线程操作"
 
@@ -21178,12 +21182,13 @@ msgstr "线程目标停靠栏"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Thread info"
 msgstr "线程信息"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Thread is already unloaded."
 msgstr "线程已经卸载。"
 
@@ -22074,7 +22079,7 @@ msgstr "在以下时间后卸载空闲线程"
 msgid "Unload idle threads after (minutes)"
 msgstr "在以下分钟数后卸载空闲线程"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unload Thread"
 msgstr "卸载线程"
 
@@ -22083,11 +22088,11 @@ msgid "Unlock panel from the open thread"
 msgstr "解除面板与打开线程的锁定"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Unmark done"
-msgstr "取消标记完成"
+#~ msgid "Unmark done"
+#~ msgstr "取消标记完成"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "取消标记完成"
 
@@ -22109,7 +22114,7 @@ msgstr "未分阶段："
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Unpin"
 msgstr "取消固定"
@@ -22972,7 +22977,7 @@ msgstr "请等待源对话结束后再创建分支。"
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "请等待线程启动完成，然后再将其移至工作树。"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Wait for the thread to finish starting."
 msgstr "等待线程完成启动。"
 

@@ -71,9 +71,21 @@ function CopyValueButton({ value }: { value: string }) {
   );
 }
 
-export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
+export type ThreadWorkspaceInfoRow = {
+  label: string;
+  value: string;
+  mono: boolean;
+  stacked: boolean;
+  copyable: boolean;
+};
+
+/**
+ * Thread/workspace metadata shared by the Thread info dock and the header
+ * Info preview. Reads only thread, project, and cached git state; it never
+ * mounts a dock or opens the panel.
+ */
+export function useThreadWorkspaceInfo(threadId: string) {
   const { t } = useLingui();
-  const [collapsed, setCollapsed] = useState(true);
   const selectedThread = useThread(threadId);
   const project = useProject(selectedThread?.projectId);
   const projectId = selectedThread?.projectId;
@@ -90,25 +102,37 @@ export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
           ? state.statuses[projectId]?.branch
           : undefined,
     ) ?? worktreeBranch;
-  if (!selectedThread || !projectId) return null;
   const rows = [
     { label: t`Workspace`, value: projectName, mono: false, stacked: false, copyable: false },
     { label: t`Branch`, value: branch, mono: true, stacked: false, copyable: true },
     { label: t`Session ID`, value: sessionId, mono: true, stacked: false, copyable: true },
     { label: t`Path`, value: projectPath, mono: true, stacked: true, copyable: true },
     { label: t`Worktree`, value: worktreePath, mono: true, stacked: true, copyable: true },
-  ].filter(
-    (
-      row,
-    ): row is {
-      label: string;
-      value: string;
-      mono: boolean;
-      stacked: boolean;
-      copyable: boolean;
-    } => Boolean(row.value),
-  );
-  const collapsedSummary = branch || projectName;
+  ].filter((row): row is ThreadWorkspaceInfoRow => Boolean(row.value));
+  return {
+    thread: selectedThread,
+    projectId,
+    projectName,
+    projectPath,
+    worktreePath,
+    branch,
+    sessionId,
+    rows,
+    collapsedSummary: branch || projectName,
+  };
+}
+
+export function ThreadWorkspaceDock({ threadId }: { threadId: string }) {
+  const { t } = useLingui();
+  const [collapsed, setCollapsed] = useState(true);
+  const {
+    thread: selectedThread,
+    projectId,
+    branch,
+    rows,
+    collapsedSummary,
+  } = useThreadWorkspaceInfo(threadId);
+  if (!selectedThread || !projectId) return null;
   return (
     <ThreadDockSection placement="right" collapsed={collapsed} ariaLabel={t`Thread info`}>
       <ThreadDockHeader

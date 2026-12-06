@@ -2292,7 +2292,7 @@ msgid "Archive thread"
 msgstr "Lưu trữ luồng"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Archive Thread"
 msgstr "Lưu trữ luồng"
 
@@ -2922,7 +2922,7 @@ msgstr "Đưa trở lại bảng điều khiển này, hoặc chuyển đến c�
 msgid "Bring saved passwords and cookies over from an installed browser."
 msgstr "Chuyển mật khẩu và cookie đã lưu từ một trình duyệt đã cài đặt."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Bring Uncommitted Changes"
 msgstr "Mang theo các thay đổi chưa được cam kết"
 
@@ -3885,7 +3885,7 @@ msgstr "Thư mục cấu hình hồ sơ Claude"
 msgid "Claude profile name"
 msgstr "Tên hồ sơ Claude"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
 msgstr "Cây làm việc sạch"
 
@@ -5006,7 +5006,7 @@ msgstr "Hãy tiếp tục từ chỗ bạn đã dừng lại."
 msgid "Continue in another provider"
 msgstr "Tiếp tục ở nhà cung cấp khác"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Continue in..."
 msgstr "Tiếp tục trong..."
 
@@ -6305,7 +6305,7 @@ msgid "Delete thread"
 msgstr "Xóa chủ đề"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Xóa chủ đề"
 
@@ -8554,7 +8554,7 @@ msgid "Fork from here"
 msgstr "Tạo nhánh từ đây"
 
 #: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Fork thread"
 msgstr "Tạo nhánh trò chuyện"
 
@@ -8789,8 +8789,8 @@ msgstr "Tải tiện ích"
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -8833,8 +8833,8 @@ msgstr "GitHub"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "GitHub Actions"
 msgstr "GitHub Actions"
@@ -9027,7 +9027,7 @@ msgstr "Nhóm"
 msgid "Group name"
 msgstr "Tên nhóm"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Group open threads"
 msgstr "Nhóm chủ đề mở"
 
@@ -9240,8 +9240,8 @@ msgid "Hide browser"
 msgstr "Ẩn trình duyệt"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Hide canonical runtime item inspector"
-msgstr "Ẩn trình kiểm tra mục thời gian chạy chuẩn"
+#~ msgid "Hide canonical runtime item inspector"
+#~ msgstr "Ẩn trình kiểm tra mục thời gian chạy chuẩn"
 
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
@@ -9276,7 +9276,7 @@ msgstr "Ẩn bảng điều khiển"
 msgid "Hide password"
 msgstr "Ẩn mật khẩu"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Hide runtime debug panel"
 msgstr "Ẩn bảng gỡ lỗi thời gian chạy"
 
@@ -9866,8 +9866,8 @@ msgid "Inspect"
 msgstr "Kiểm tra"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Inspect canonical runtime items"
-msgstr "Kiểm tra các mục thời gian chạy chuẩn"
+#~ msgid "Inspect canonical runtime items"
+#~ msgstr "Kiểm tra các mục thời gian chạy chuẩn"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
@@ -11216,11 +11216,11 @@ msgid "Mark as viewed"
 msgstr "Đánh dấu đã xem"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Mark done"
-msgstr "Đánh dấu là xong"
+#~ msgid "Mark done"
+#~ msgstr "Đánh dấu là xong"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Đánh dấu xong"
 
@@ -11979,7 +11979,7 @@ msgstr "Di chuyển"
 msgid "Move an existing device-local SSH connection onto this environment by its connection id. Keys are never uploaded."
 msgstr "Di chuyển kết nối SSH cục bộ trên thiết bị hiện có sang môi trường này bằng ID kết nối. Khóa không bao giờ được tải lên."
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move back to main window"
 msgstr "Chuyển về cửa sổ chính"
 
@@ -12005,6 +12005,7 @@ msgid "Move device to window"
 msgstr "Chuyển thiết bị sang cửa sổ riêng"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 msgid "Move pane"
 msgstr "Di chuyển ngăn"
 
@@ -12023,7 +12024,7 @@ msgstr "Di chuyển luồng {0}"
 msgid "Move to another machine"
 msgstr "Chuyển sang máy khác"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to another machine…"
 msgstr "Chuyển sang máy khác…"
 
@@ -12035,7 +12036,7 @@ msgstr "Chuyển sang cây làm việc sạch"
 msgid "Move to Workspace"
 msgstr "Chuyển tới không gian làm việc"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to Worktree"
 msgstr "Chuyển sang cây làm việc"
 
@@ -12366,6 +12367,8 @@ msgid "New thread from this to-do"
 msgstr "Luồng mới từ việc cần làm này"
 
 #. placeholder {0}: project.name
+#. placeholder {0}: props.projectName
+#: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
 msgstr "Luồng mới trong {0}"
@@ -12375,7 +12378,7 @@ msgid "New thread in worktree"
 msgstr "Luồng mới trong worktree"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "New Thread in Worktree"
 msgstr "Luồng mới trong Worktree"
 
@@ -12809,7 +12812,7 @@ msgstr "Không phát hiện mô hình Ollama nào. Tải một mô hình rồi l
 msgid "No online paired hosts to sync with."
 msgstr "Không có máy chủ ghép đôi nào đang trực tuyến để đồng bộ."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "Không có tác nhân nào khác được cài đặt"
 
@@ -13537,7 +13540,7 @@ msgid "Open experiment"
 msgstr "Mở thử nghiệm"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ExperimentGroupHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open experiment board"
 msgstr "Mở bảng thử nghiệm"
 
@@ -13611,10 +13614,10 @@ msgid "Open in editor"
 msgstr "Mở trong trình chỉnh sửa"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Open in new window"
-msgstr "Mở trong cửa sổ mới"
+#~ msgid "Open in new window"
+#~ msgstr "Mở trong cửa sổ mới"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "Mở trong cửa sổ mới"
 
@@ -14410,7 +14413,7 @@ msgstr "Ghim endpoint và mô hình tương thích OpenAI. Hồ sơ cục bộ c
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
@@ -15960,7 +15963,7 @@ msgstr "Xóa khỏi lịch sử tải xuống"
 msgid "Remove from favorites"
 msgstr "Xóa khỏi mục yêu thích"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "Xóa khỏi nhóm"
 
@@ -16111,7 +16114,7 @@ msgstr "Đang gỡ bỏ…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
@@ -16756,8 +16759,8 @@ msgstr "Xem lại các thay đổi của ứng viên {0} ({label})"
 msgid "Review changes"
 msgstr "Xem xét thay đổi"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Review Changes"
 msgstr "Xem lại các thay đổi"
@@ -16940,8 +16943,8 @@ msgstr "Quy tắc trong phiên này"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Run"
 msgstr "Chạy"
 
@@ -18332,7 +18335,7 @@ msgstr "Hiện hoặc ẩn bảng terminal"
 msgid "Show preview"
 msgstr "Hiển thị bản xem trước"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Show runtime debug panel"
 msgstr "Hiển thị bảng gỡ lỗi thời gian chạy"
 
@@ -19148,8 +19151,8 @@ msgstr "Dừng lại"
 
 #. placeholder {0}: action.name
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Stop {0}"
 msgstr "Dừng {0}"
 
@@ -19495,8 +19498,8 @@ msgid "Switching threads updates this panel to the focused thread's project and 
 msgstr "Khi chuyển luồng, bảng này cập nhật sang dự án và cây làm việc của luồng đang được chọn."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Đồng bộ hóa"
@@ -21141,6 +21144,7 @@ msgid "Thread"
 msgstr "luồng"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Thread actions"
 msgstr "Hành động luồng"
 
@@ -21179,12 +21183,13 @@ msgstr "Dock mục tiêu luồng"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Thread info"
 msgstr "Thông tin luồng"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Thread is already unloaded."
 msgstr "Luồng đã được dỡ bỏ."
 
@@ -22075,7 +22080,7 @@ msgstr "Dỡ bỏ các luồng nhàn rỗi sau"
 msgid "Unload idle threads after (minutes)"
 msgstr "Gỡ bỏ các chủ đề không hoạt động sau (phút)"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unload Thread"
 msgstr "Dỡ bỏ chủ đề"
 
@@ -22084,11 +22089,11 @@ msgid "Unlock panel from the open thread"
 msgstr "Bỏ ghim bảng khỏi luồng đang mở"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Unmark done"
-msgstr "Bỏ đánh dấu xong"
+#~ msgid "Unmark done"
+#~ msgstr "Bỏ đánh dấu xong"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Bỏ đánh dấu xong"
 
@@ -22110,7 +22115,7 @@ msgstr "Không phân giai đoạn:"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Unpin"
 msgstr "Bỏ ghim"
@@ -22973,7 +22978,7 @@ msgstr "Đợi cuộc trò chuyện nguồn kết thúc trước khi tạo nhán
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "Đợi luồng khởi động xong trước khi chuyển nó sang cây làm việc."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Wait for the thread to finish starting."
 msgstr "Chờ cho luồng khởi động xong."
 

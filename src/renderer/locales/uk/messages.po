@@ -2292,7 +2292,7 @@ msgid "Archive thread"
 msgstr "Архівувати тред"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Archive Thread"
 msgstr "Архівувати тред"
 
@@ -2922,7 +2922,7 @@ msgstr "Поверніть його на цю панель або перейді
 msgid "Bring saved passwords and cookies over from an installed browser."
 msgstr "Перенесіть збережені паролі та файли cookie зі встановленого браузера."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Bring Uncommitted Changes"
 msgstr "Перенести незакомічені зміни"
 
@@ -3885,7 +3885,7 @@ msgstr "Каталог конфігурації профілю Claude"
 msgid "Claude profile name"
 msgstr "Ім'я профілю Claude"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
 msgstr "Чистий worktree"
 
@@ -5006,7 +5006,7 @@ msgstr "Продовж з місця зупинки."
 msgid "Continue in another provider"
 msgstr "Продовжити в іншому провайдері"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Continue in..."
 msgstr "Продовжити в..."
 
@@ -6305,7 +6305,7 @@ msgid "Delete thread"
 msgstr "Видалити тред"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Видалити тред"
 
@@ -8554,7 +8554,7 @@ msgid "Fork from here"
 msgstr "Відгалузити звідси"
 
 #: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Fork thread"
 msgstr "Відгалузити розмову"
 
@@ -8789,8 +8789,8 @@ msgstr "Отримати розширення"
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -8833,8 +8833,8 @@ msgstr "GitHub"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "GitHub Actions"
 msgstr "GitHub Actions"
@@ -9027,7 +9027,7 @@ msgstr "Група"
 msgid "Group name"
 msgstr "Назва групи"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Group open threads"
 msgstr "Групувати відкриті треди"
 
@@ -9240,8 +9240,8 @@ msgid "Hide browser"
 msgstr "Сховати браузер"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Hide canonical runtime item inspector"
-msgstr "Сховати інспектор елементів канонічного середовища виконання"
+#~ msgid "Hide canonical runtime item inspector"
+#~ msgstr "Сховати інспектор елементів канонічного середовища виконання"
 
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
@@ -9276,7 +9276,7 @@ msgstr "Сховати панель"
 msgid "Hide password"
 msgstr "Приховати пароль"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Hide runtime debug panel"
 msgstr "Сховати панель налагодження середовища виконання"
 
@@ -9866,8 +9866,8 @@ msgid "Inspect"
 msgstr "Дослідити"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Inspect canonical runtime items"
-msgstr "Перевірити канонічні елементи середовища виконання"
+#~ msgid "Inspect canonical runtime items"
+#~ msgstr "Перевірити канонічні елементи середовища виконання"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
@@ -11216,11 +11216,11 @@ msgid "Mark as viewed"
 msgstr "Позначити як переглянуте"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Mark done"
-msgstr "Позначити виконаним"
+#~ msgid "Mark done"
+#~ msgstr "Позначити виконаним"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Позначити виконаним"
 
@@ -11979,7 +11979,7 @@ msgstr "Перемістити"
 msgid "Move an existing device-local SSH connection onto this environment by its connection id. Keys are never uploaded."
 msgstr "Перенесіть наявне локальне SSH-з'єднання на це середовище за ідентифікатором з'єднання. Ключі ніколи не завантажуються."
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move back to main window"
 msgstr "Повернути в головне вікно"
 
@@ -12005,6 +12005,7 @@ msgid "Move device to window"
 msgstr "Перемістити пристрій в окреме вікно"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 msgid "Move pane"
 msgstr "Перемістити панель"
 
@@ -12023,7 +12024,7 @@ msgstr "Перемістити тред {0}"
 msgid "Move to another machine"
 msgstr "Перенести на інший комп’ютер"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to another machine…"
 msgstr "Перенести на інший комп’ютер…"
 
@@ -12035,7 +12036,7 @@ msgstr "Перемістити в чистий worktree"
 msgid "Move to Workspace"
 msgstr "Перемістити до робочої області"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to Worktree"
 msgstr "Перемістити в worktree"
 
@@ -12366,6 +12367,8 @@ msgid "New thread from this to-do"
 msgstr "Новий тред із цієї задачі"
 
 #. placeholder {0}: project.name
+#. placeholder {0}: props.projectName
+#: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
 msgstr "Новий потік у {0}"
@@ -12375,7 +12378,7 @@ msgid "New thread in worktree"
 msgstr "Новий потік у worktree"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "New Thread in Worktree"
 msgstr "Новий тред у worktree"
 
@@ -12809,7 +12812,7 @@ msgstr "Моделей Ollama не виявлено. Завантажте мод
 msgid "No online paired hosts to sync with."
 msgstr "Немає підключених хостів онлайн для синхронізації."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "Інших встановлених агентів немає"
 
@@ -13537,7 +13540,7 @@ msgid "Open experiment"
 msgstr "Відкрити експеримент"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ExperimentGroupHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open experiment board"
 msgstr "Відкрити дошку експерименту"
 
@@ -13611,10 +13614,10 @@ msgid "Open in editor"
 msgstr "Відкрити в редакторі"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Open in new window"
-msgstr "Відкрити в новому вікні"
+#~ msgid "Open in new window"
+#~ msgstr "Відкрити в новому вікні"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "Відкрити в новому вікні"
 
@@ -14410,7 +14413,7 @@ msgstr "Закріпіть сумісні з OpenAI endpoint і модель. Л
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
@@ -15960,7 +15963,7 @@ msgstr "Видалити з історії завантажень"
 msgid "Remove from favorites"
 msgstr "Видалити з обраного"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "Видалити з групи"
 
@@ -16111,7 +16114,7 @@ msgstr "Видалення…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
@@ -16756,8 +16759,8 @@ msgstr "Переглянути зміни кандидата {0} ({label})"
 msgid "Review changes"
 msgstr "Переглянути зміни"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Review Changes"
 msgstr "Переглянути зміни"
@@ -16940,8 +16943,8 @@ msgstr "Правила цієї сесії"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Run"
 msgstr "Запустити"
 
@@ -18332,7 +18335,7 @@ msgstr "Показати або приховати панель термінал
 msgid "Show preview"
 msgstr "Показати попередній перегляд"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Show runtime debug panel"
 msgstr "Показати панель налагодження середовища виконання"
 
@@ -19148,8 +19151,8 @@ msgstr "Зупинити"
 
 #. placeholder {0}: action.name
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Stop {0}"
 msgstr "Зупинити {0}"
 
@@ -19495,8 +19498,8 @@ msgid "Switching threads updates this panel to the focused thread's project and 
 msgstr "Під час перемикання тредів панель оновлюється на проєкт і worktree активного треда."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Синхронізувати"
@@ -21141,6 +21144,7 @@ msgid "Thread"
 msgstr "Тред"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Thread actions"
 msgstr "Действия потока"
 
@@ -21179,12 +21183,13 @@ msgstr "Панель мети треда"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Thread info"
 msgstr "Інформація про потік"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Thread is already unloaded."
 msgstr "Тред уже вивантажено."
 
@@ -22075,7 +22080,7 @@ msgstr "Вивантажувати неактивні треди через"
 msgid "Unload idle threads after (minutes)"
 msgstr "Вивантажувати неактивні треди через (хвилин)"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unload Thread"
 msgstr "Вивантажити тред"
 
@@ -22084,11 +22089,11 @@ msgid "Unlock panel from the open thread"
 msgstr "Відкріпити панель від відкритого треда"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Unmark done"
-msgstr "Зняти позначку «готово»"
+#~ msgid "Unmark done"
+#~ msgstr "Зняти позначку «готово»"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Зняти позначку «готово»"
 
@@ -22110,7 +22115,7 @@ msgstr "Без фази:"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Unpin"
 msgstr "Відкріпити"
@@ -22973,7 +22978,7 @@ msgstr "Перш ніж створювати відгалуження, доче�
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "Дочекайтеся завершення запуску треда, перш ніж переміщувати його в worktree."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Wait for the thread to finish starting."
 msgstr "Зачекайте, поки тред завершить запуск."
 

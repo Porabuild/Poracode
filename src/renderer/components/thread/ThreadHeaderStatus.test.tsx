@@ -122,4 +122,72 @@ describe("ThreadHeaderStatusButton", () => {
     ).toBeInTheDocument();
     expect(getByText("Resuming session…")).toBeInTheDocument();
   });
+
+  it("exposes the live agent status as a scoped label in passive drag mode", () => {
+    useThreadHasBackgroundActivityMock.mockReturnValue(false);
+    const thread = makeThread("idle");
+
+    const { queryByRole, getByTestId } = render(
+      <ThreadHeaderStatusButton
+        threadId={thread.id}
+        fallbackThread={thread}
+        fallbackAgentKind="claude"
+        agentLabel="Claude"
+        passive
+        statusLabelId="pane-status-label"
+      />,
+    );
+
+    // Passive identity is not a nested control inside the drag activator.
+    expect(queryByRole("button")).toBeNull();
+    expect(getByTestId("provider-status")).toBeInTheDocument();
+
+    const label = document.getElementById("pane-status-label");
+    expect(label).not.toBeNull();
+    expect(label).toHaveAttribute("data-poracode-thread-status-label");
+    expect(label).toHaveClass("sr-only");
+    expect(label).toHaveTextContent("Claude: Idle");
+  });
+
+  it("keeps one live scoped label as the passive status changes", () => {
+    useThreadHasBackgroundActivityMock.mockReturnValue(false);
+    const thread = makeThread("idle");
+    const ui = (statusThread: Thread) => (
+      <ThreadHeaderStatusButton
+        threadId={statusThread.id}
+        fallbackThread={statusThread}
+        fallbackAgentKind="claude"
+        agentLabel="Claude"
+        passive
+        statusLabelId="pane-status-label"
+      />
+    );
+
+    const { rerender } = render(ui(thread));
+    const label = () => document.getElementById("pane-status-label");
+    expect(label()).toHaveTextContent("Claude: Idle");
+
+    rerender(ui({ ...thread, status: "finished" }));
+    expect(document.querySelectorAll("[data-poracode-thread-status-label]")).toHaveLength(1);
+    expect(label()).toHaveTextContent("Claude: Finished");
+  });
+
+  it("keeps the status button labelled without rendering a passive label", () => {
+    const thread = makeThread("idle");
+
+    const { getByRole } = render(
+      <ThreadHeaderStatusButton
+        threadId={thread.id}
+        fallbackThread={thread}
+        fallbackAgentKind="claude"
+        agentLabel="Claude"
+        statusLabelId="unused-status-label"
+      />,
+    );
+
+    expect(
+      getByRole("button", { name: "Claude: Working. Hover for status details." }),
+    ).toBeInTheDocument();
+    expect(document.getElementById("unused-status-label")).toBeNull();
+  });
 });

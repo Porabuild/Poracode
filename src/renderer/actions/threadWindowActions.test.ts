@@ -51,6 +51,7 @@ it.each<ThreadWindowNavigation>([
   { kind: "thread", threadId: "other-thread" },
   { kind: "file", path: "src/app.ts", lineNumber: 12 },
   { kind: "review" },
+  { kind: "project-draft" },
 ])("forwards $kind links only from a thread window", (navigation) => {
   expect(openInMainWindowFromThread(navigation)).toBe(false);
   expect(bridge.navigateFromThreadWindow).not.toHaveBeenCalled();

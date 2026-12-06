@@ -1,8 +1,9 @@
 import "@/renderer/testUtils/clientDraftDatabase";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@/renderer/components/providers/bootstrap";
 import type { Thread } from "@/shared/contracts";
+import { agentStatusSchema } from "@/shared/contracts";
 import { closeAllPanels } from "@/renderer/actions/panelActions";
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 import { AppProvider } from "@/renderer/components/ui/provider";
@@ -14,6 +15,7 @@ import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockS
 import { useThreadGoalDockStore } from "@/renderer/state/threadGoalDockStore";
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import { ThreadView } from "./ThreadView";
 import { ThreadToolRail } from "./ThreadToolRail";
 
@@ -55,6 +57,12 @@ vi.mock("../../bridge", () => ({
   isRemoteSession: () => false,
   isCompactClientSurface: () => false,
   isDevApp: () => false,
+  isMac: () => false,
+}));
+
+const transferAvailability = vi.hoisted(() => ({ available: false }));
+vi.mock("@/renderer/hooks/useThreadTransferAvailable", () => ({
+  useThreadTransferAvailable: () => transferAvailability.available,
 }));
 
 vi.mock("@/renderer/state/fileCheckpointActions", () => ({
@@ -80,6 +88,35 @@ function renderThreadView(props: Parameters<typeof ThreadView>[0]) {
       <ThreadView {...props} />
     </AppProvider>,
   );
+}
+
+const HANDOFF_AGENTS = [
+  agentStatusSchema.parse({
+    kind: "claude",
+    label: "Claude",
+    installed: true,
+    authState: "authenticated",
+    capabilities: {},
+  }),
+];
+
+function handoffThread(id: string): Thread {
+  return {
+    id,
+    projectId: "project-1",
+    title: "Handoff",
+    agentKind: "codex",
+    config: { model: "gpt-5.4" },
+    presentationMode: "gui",
+    status: "idle",
+    attention: "none",
+    canResumeWithConfig: true,
+    archived: false,
+    done: false,
+    starred: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 function hasAncestorWithClassFragment(element: HTMLElement | null, fragment: string): boolean {
@@ -119,6 +156,8 @@ describe("ThreadView", () => {
     });
     usePanelStore.setState({ rightPanelTab: "git" });
     useDevTerminalStore.getState().closePanel();
+    useThreadTransferStore.setState({ sourceThreadId: null });
+    transferAvailability.available = false;
     useAppStore.setState({
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
@@ -157,6 +196,80 @@ describe("ThreadView", () => {
       "min-h-0",
       "flex-col",
     );
+  });
+
+  it("opens a new draft in the exact project from the header breadcrumb", () => {
+    useAppStore.setState({ view: { kind: "home" } });
+    renderThreadView({
+      thread: {
+        id: "thread-project-breadcrumb",
+        projectId: "remote:desktop-1:project:p1",
+        title: "Breadcrumb",
+        agentKind: "codex",
+        config: { model: "gpt-5.4" },
+        status: "idle",
+        attention: "none",
+        canResumeWithConfig: false,
+        archived: false,
+        done: false,
+        starred: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      projectName: "Repo",
+      isWsl: true,
+    });
+
+    const projectButton = screen.getByRole("button", { name: "New thread in Repo" });
+    expect(projectButton.className).toContain("h-6");
+    expect(projectButton.className).toContain("poracode-thread-pane-project");
+    expect(within(projectButton).getByText("Repo")).toBeInTheDocument();
+    // The breadcrumb belongs beside the title, not in the right-side actions.
+    expect(projectButton.closest("[data-poracode-thread-header-controls]")).toBeNull();
+    expect(screen.getByText("WSL")).toBeInTheDocument();
+    fireEvent.click(projectButton);
+
+    expect(useAppStore.getState().view).toEqual({
+      kind: "draft",
+      projectId: "remote:desktop-1:project:p1",
+    });
+  });
+
+  it("keeps machine transfer on the main pane's contextual handoff", async () => {
+    transferAvailability.available = true;
+    renderThreadView({
+      thread: handoffThread("thread-main-handoff"),
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      dragHandleRef: vi.fn<(element: Element | null) => void>(),
+      installedAgents: HANDOFF_AGENTS,
+      onContinueInProvider: vi.fn<() => void>(),
+    });
+
+    const handoff = screen.getByRole("button", { name: "Hand off thread" });
+    expect(handoff.closest("[data-poracode-thread-drag-target]")).toBeNull();
+    fireEvent.click(handoff);
+    const menu = await screen.findByRole("menu", { name: "Hand off thread" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Move to another machine" }));
+    expect(useThreadTransferStore.getState().sourceThreadId).toBe("thread-main-handoff");
+  });
+
+  it("keeps machine transfer out of detached windows while provider handoff remains", async () => {
+    transferAvailability.available = true;
+    renderThreadView({
+      thread: handoffThread("thread-window-handoff"),
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      surface: "window",
+      installedAgents: HANDOFF_AGENTS,
+      onContinueInProvider: vi.fn<() => void>(),
+    });
+
+    expect(screen.queryByRole("button", { name: "Hand off thread" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue in another provider" }));
+    await screen.findByRole("dialog", { name: "Continue in another provider" });
   });
 
   it.each(["gui", "terminal"] as const)(
@@ -318,7 +431,9 @@ describe("ThreadView", () => {
     expect(header).toHaveAttribute("data-compact", "true");
     expect(header).not.toHaveClass("hidden");
     expect(header?.querySelector(".poracode-thread-pane-title")).not.toBeNull();
-    expect(screen.getByRole("button", { name: "Mark done" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Thread actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
     const toolsTrigger = screen.getByRole("button", { name: "Show thread tools" });
     expect(screen.queryByRole("menu")).toBeNull();
 
@@ -326,6 +441,7 @@ describe("ThreadView", () => {
 
     expect(await screen.findByRole("menu")).toBeInTheDocument();
     expect(toolsTrigger).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("menuitem", { name: "Thread info" })).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("menuitem", { name: "Terminal" }));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
@@ -453,6 +569,65 @@ describe("ThreadView", () => {
           rows: 40,
         },
       });
+    });
+  });
+
+  it("marks an automatic queued launch in the start request", async () => {
+    const onLaunchConsumed = vi.fn<() => void>();
+
+    renderThreadView({
+      thread: {
+        id: "thread-automatic-launch",
+        projectId: "project-1",
+        title: "Automatic queued Codex thread",
+        agentKind: "codex",
+        config: {
+          model: "gpt-5.4",
+        },
+        status: "launching",
+        attention: "none",
+        canResumeWithConfig: false,
+        archived: false,
+        done: false,
+        starred: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      agentStatus: {
+        kind: "codex",
+        label: "Codex",
+        installed: true,
+        authState: "authenticated",
+        capabilities: {
+          models: [{ id: "gpt-5.4", label: "5.4" }],
+          efforts: ["low"],
+          modelEfforts: {},
+          modes: ["agent"],
+          approvalPolicies: [{ id: "on-request", label: "On Request" }],
+          sandboxModes: [{ id: "read-only", label: "Read Only" }],
+          supportsResume: true,
+          supportsDirectInput: true,
+          liveInputMode: "server",
+          presentationMode: "terminal",
+          settingDefs: [],
+        },
+      },
+      projectLocation: {
+        kind: "windows",
+        path: "C:\\repo",
+      },
+      pendingLaunchPrompt: "hi",
+      pendingLaunchAutomaticPrompt: true,
+      onLaunchConsumed,
+    });
+
+    fireEvent.click(screen.getByText("report terminal size"));
+
+    await waitFor(() => {
+      expect(onLaunchConsumed).toHaveBeenCalledTimes(1);
+      expect(bridge.startThread).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "hi", automaticPrompt: true }),
+      );
     });
   });
 
@@ -1902,7 +2077,18 @@ describe("ThreadView", () => {
     expect(screen.getByText("Plan B pending step")).toBeInTheDocument();
   });
 
-  it("shows the runtime debug inspector toggle for GUI ACP threads in production builds", () => {
+  it("offers the runtime debug inspector from the Thread actions menu for GUI threads", async () => {
+    const now = new Date().toISOString();
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: now,
+        },
+      ],
+    });
     renderThreadView({
       thread: {
         id: "thread-gui-debug",
@@ -1951,14 +2137,18 @@ describe("ThreadView", () => {
       },
     });
 
-    const toggle = screen.getByRole("button", { name: "Show runtime debug panel" });
+    expect(screen.queryByRole("button", { name: "Show runtime debug panel" })).toBeNull();
 
-    expect(toggle).toBeInTheDocument();
-
-    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Show runtime debug panel" }));
 
     expect(screen.getByText("Runtime debug")).toBeInTheDocument();
     expect(screen.getByText("No runtime items yet for this thread.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Hide runtime debug panel" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps send disabled while a Codex thread is running", () => {
@@ -2073,6 +2263,16 @@ describe("ThreadView", () => {
   });
 
   it("opens header thread tools as a standard dropdown menu", async () => {
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
     renderThreadView({
       thread: {
         id: "thread-split-tool-menu",
@@ -2102,24 +2302,275 @@ describe("ThreadView", () => {
 
     const headerTrigger = screen.getByRole("button", { name: "Show thread tools" });
     const headerRail = headerTrigger.closest("[data-poracode-thread-tool-rail]");
-    const doneButton = screen.getByRole("button", { name: "Mark done" });
 
     expect(headerRail).toHaveAttribute("data-placement", "header");
-    expect(doneButton.nextElementSibling).toBe(headerRail);
+    expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Thread actions" })).toBeInTheDocument();
     expect(hasAncestorWithClassFragment(headerRail as HTMLElement, "@container")).toBe(true);
     expect(document.querySelector("[data-poracode-device-toggle]")).toBeNull();
     expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mark done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in new window" })).toBeNull();
 
     fireEvent.pointerEnter(headerRail as HTMLElement);
     expect(screen.queryByRole("menu")).toBeNull();
 
     fireEvent.click(headerTrigger);
-    expect(await screen.findByRole("menu")).toBeInTheDocument();
-    for (const label of ["Git", "Files", "Terminal", "Notes", "Devices", "Thread info"]) {
-      expect(screen.getByRole("menuitem", { name: label })).toBeInTheDocument();
-    }
+    const menu = await screen.findByRole("menu");
+    expect(menu).toBeInTheDocument();
+    const labels = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent);
+    expect(labels).toEqual(["Git", "Files", "Terminal", "Notes", "Devices", "Thread info"]);
 
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("opens the narrow tools menu on deliberate hover and survives pointer travel into it", async () => {
+    const thread: Thread = {
+      id: "thread-split-tools-hover",
+      projectId: "project-1",
+      title: "Hovered tools thread",
+      agentKind: "codex",
+      config: { model: "gpt-5.4" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      worktreePath: "C:\\repo\\worktree",
+      worktreeBranch: "feature",
+      sessionRef: { providerSessionId: "session-hover", discoveredAt: "2026-10-19" },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      threads: [thread],
+    });
+    renderThreadView({
+      thread,
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      paneCount: 2,
+    });
+    const launcher = screen.getByRole("button", { name: "Show thread tools" });
+
+    fireEvent.mouseEnter(launcher);
+    const menu = await screen.findByRole("menu");
+    expect(launcher).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.mouseLeave(launcher);
+    fireEvent.mouseEnter(menu);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 250)));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    const info = within(menu).getByRole("menuitem", { name: "Thread info" });
+    fireEvent.pointerEnter(info, { pointerType: "mouse" });
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Repo");
+    expect(tooltip).toHaveTextContent("feature");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
+
+    fireEvent.mouseLeave(menu);
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("renames a desktop thread inline from the Thread actions menu", async () => {
+    const now = new Date().toISOString();
+    const target: Thread = {
+      id: "thread-header-rename",
+      projectId: "project-1",
+      title: "Original title",
+      agentKind: "codex",
+      config: { model: "gpt-5.4" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: now,
+        },
+      ],
+      threads: [target],
+    });
+    renderThreadView({
+      thread: target,
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = screen.getByRole("textbox", { name: "Rename thread" });
+    fireEvent.change(input, { target: { value: "Renamed inline" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() =>
+      expect(useAppStore.getState().threads.find((thread) => thread.id === target.id)?.title).toBe(
+        "Renamed inline",
+      ),
+    );
+  });
+
+  it("offers Move back to main window in the detached header menu", async () => {
+    const now = new Date().toISOString();
+    const target: Thread = {
+      id: "thread-detached-menu",
+      projectId: "project-1",
+      title: "Detached thread",
+      agentKind: "codex",
+      config: { model: "gpt-5.4" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: now,
+        },
+      ],
+      threads: [target],
+    });
+    renderThreadView({
+      thread: target,
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+      surface: "window",
+    });
+
+    expect(screen.queryByRole("button", { name: "Move back to main window" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Thread info" })).toBeInTheDocument();
+    expect(document.querySelector("[data-poracode-thread-tool-rail]")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Move back to main window" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Open in New Window" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Continue in..." })).toBeNull();
+  });
+
+  it("dismisses an open header menu when the keep-alive slot switches thread", async () => {
+    const now = new Date().toISOString();
+    const first: Thread = {
+      id: "thread-header-swap-a",
+      projectId: "project-1",
+      title: "First thread",
+      agentKind: "codex",
+      config: { model: "gpt-5.4" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const second: Thread = { ...first, id: "thread-header-swap-b", title: "Second thread" };
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: now,
+        },
+      ],
+      threads: [first, second],
+      view: { kind: "thread", panes: [first.id] },
+    });
+    const props: Parameters<typeof ThreadView>[0] = {
+      thread: first,
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+    };
+    const { rerender } = renderThreadView(props);
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+
+    rerender(
+      <AppProvider>
+        <ThreadView {...props} thread={second} />
+      </AppProvider>,
+    );
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("dismisses an open header menu when the pane is hidden", async () => {
+    const now = new Date().toISOString();
+    const target: Thread = {
+      id: "thread-header-hidden",
+      projectId: "project-1",
+      title: "Hidden thread",
+      agentKind: "codex",
+      config: { model: "gpt-5.4" },
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: true,
+      archived: false,
+      done: false,
+      starred: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    useAppStore.setState({
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: now,
+        },
+      ],
+      threads: [target],
+    });
+    const props: Parameters<typeof ThreadView>[0] = {
+      thread: target,
+      agentStatus: undefined,
+      projectLocation: { kind: "windows", path: "C:\\repo" },
+    };
+    const { rerender } = renderThreadView(props);
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+
+    rerender(
+      <AppProvider>
+        <ThreadView {...props} hidden />
+      </AppProvider>,
+    );
+
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
 
@@ -2197,9 +2648,7 @@ describe("ThreadView", () => {
       paneCount: 2,
     });
     fireEvent.click(screen.getByRole("button", { name: "Show thread tools" }));
-    const item = await screen.findByRole("menuitem", { name: "Thread info" });
-    expect(item.querySelector("[data-tool-active]")).toBeNull();
-    fireEvent.click(item);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Thread info" }));
     expect(usePanelStore.getState()).toMatchObject({
       threadDocksPanelOpen: true,
       threadDocksFocus: null,
@@ -2229,6 +2678,14 @@ describe("ThreadView", () => {
       closeAllPanels();
       useDevTerminalStore.getState().closePanel();
       useAppStore.setState({
+        projects: [
+          {
+            id: "project-1",
+            name: "Repo",
+            location: { kind: "windows", path: "C:\\repo" },
+            createdAt: "2026-10-19",
+          },
+        ],
         threads: [thread],
         view: { kind: "thread", panes: [thread.id] },
         focusedPaneId: thread.id,
@@ -2254,7 +2711,7 @@ describe("ThreadView", () => {
       useDevTerminalStore.getState().closePanel();
     });
 
-    it("hides Thread info while it holds the right panel", () => {
+    it("keeps the tools menu available while Thread info holds the panel", async () => {
       const launcher = renderLauncher();
       act(() =>
         usePanelStore.setState({
@@ -2264,10 +2721,29 @@ describe("ThreadView", () => {
           threadDocksReturnThreadId: null,
         }),
       );
-      expect(launcher).toHaveAttribute("aria-expanded", "true");
+      expect(launcher).not.toHaveAttribute("aria-expanded", "true");
+
       fireEvent.click(launcher);
+      const menu = await screen.findByRole("menu");
+      const item = within(menu).getByRole("menuitem", { name: /^Thread info/ });
+      expect(item.querySelector("[data-tool-active]")).not.toBeNull();
+
+      fireEvent.click(item);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
       expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
-      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("previews Thread info from the tools menu without opening the panel", async () => {
+      const launcher = renderLauncher();
+      fireEvent.click(launcher);
+      const menu = await screen.findByRole("menu");
+      const item = within(menu).getByRole("menuitem", { name: "Thread info" });
+
+      fireEvent.pointerEnter(item, { pointerType: "mouse" });
+      const tooltip = await screen.findByRole("tooltip");
+      expect(tooltip).toHaveTextContent("Repo");
+      expect(screen.getByRole("menu")).toBeInTheDocument();
+      expect(usePanelStore.getState().threadDocksPanelOpen).toBe(false);
     });
 
     it("hides Notes, which is panel-wide, from any pane's launcher", () => {
@@ -2354,6 +2830,7 @@ describe("ThreadView", () => {
     const { rerender } = renderThreadView(props);
 
     expect(screen.queryByRole("button", { name: "Show thread tools" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Thread info" })).toHaveLength(1);
     expect(screen.getByText("Creating worktree…")).toBeInTheDocument();
 
     rerender(
@@ -2372,6 +2849,7 @@ describe("ThreadView", () => {
     );
 
     expect(screen.getByRole("button", { name: "Show thread tools" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Thread info" })).toBeNull();
     expect(screen.queryByText("Creating worktree…")).toBeNull();
   });
 
