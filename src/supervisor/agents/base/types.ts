@@ -81,6 +81,17 @@ export interface AgentEnvContext {
    */
   baseDir?: string;
   mcpServers?: readonly ResolvedMcpServer[];
+  /**
+   * Internal automatic-discovery hint: supplied only by the supervisor's
+   * non-interactive startup sweep, never by explicit refreshes, scoped/selected
+   * probes, login, or launch. Providers may use it to keep boot discovery cheap
+   * (for example, reusing a previously accepted capability inventory) while
+   * still resolving the binary, version, and metadata-only credential evidence.
+   */
+  startupDiscovery?: {
+    /** Last accepted native status for the same adapter, when the cache held one. */
+    previousStatus?: AgentStatus;
+  };
 }
 
 export interface AgentLaunchOptions {

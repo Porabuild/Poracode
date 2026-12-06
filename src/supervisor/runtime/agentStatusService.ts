@@ -169,6 +169,20 @@ const WSL_AGENT_DETECTION_TIMEOUT_MS = 60_000;
 const WSL_LXSS_REGISTRY_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss";
 
 /**
+ * The automatic startup sweep is the only discovery run that happens without a
+ * user action, so it is the only one allowed to hand providers the internal
+ * startup hint. Keep this to a native macOS dev session: those are the runs
+ * where an interactive-capable probe can surface during unattended boot.
+ * Explicit refreshes, scoped/selected probes, login, and launch never get it.
+ */
+function startupDiscoveryHintsEnabled(): boolean {
+  return (
+    process.platform === "darwin" &&
+    (process.env.PORACODE_IS_DEV === "1" || Boolean(process.env.VITE_DEV_SERVER_URL))
+  );
+}
+
+/**
  * Agent settings effective for a local env's machine, or undefined when no
  * value exists — detection contexts historically omit `agentSettings` rather
  * than passing an empty object.
@@ -403,7 +417,7 @@ export class AgentStatusService {
     this.assertCacheWritable();
     const wslDistros = [...new Set(payload.wslDistros)];
     const accepted = this.readAcceptedStatuses(wslDistros);
-    this.detectStartupAgentStatusesBackground(wslDistros);
+    this.detectStartupAgentStatusesBackground(wslDistros, accepted.windows);
     return accepted;
   }
 
@@ -670,6 +684,7 @@ export class AgentStatusService {
     disabled: ReadonlySet<string>,
     agentSettings: Record<string, boolean | string> | undefined,
     signal?: AbortSignal,
+    startupDiscovery?: AgentEnvContext["startupDiscovery"],
   ): Promise<AgentStatus> {
     signal?.throwIfAborted();
     if (env.kind === "wsl") {
@@ -703,6 +718,7 @@ export class AgentStatusService {
     const ctx: AgentEnvContext = {
       envKind: nativeEnvKind,
       ...(agentSettings ? { agentSettings } : {}),
+      ...(startupDiscovery ? { startupDiscovery } : {}),
     };
     try {
       const detected = await runAbortableDetection(
@@ -840,7 +856,10 @@ export class AgentStatusService {
     return pending;
   }
 
-  private detectStartupAgentStatusesBackground(wslDistros: readonly string[]): void {
+  private detectStartupAgentStatusesBackground(
+    wslDistros: readonly string[],
+    acceptedWindows: readonly AgentStatus[],
+  ): void {
     const newWslDistros = wslDistros.filter(
       (distro) => !this.startupDetectionWslDistros.has(distro),
     );
@@ -852,7 +871,10 @@ export class AgentStatusService {
       this.startupDetectionWslDistros.add(distro);
     }
     const detectionWslDistros = [...this.startupDetectionWslDistros];
-    void this.queueFullDetection(detectionWslDistros)
+    const previousStatuses = startupDiscoveryHintsEnabled()
+      ? new Map(acceptedWindows.map((status) => [status.kind, status] as const))
+      : undefined;
+    void this.queueFullDetection(detectionWslDistros, previousStatuses)
       .then((statuses) => this.options.onStartupDetectionComplete?.(statuses))
       .catch((error) => {
         if (error instanceof AgentDiscoveryCancelledError) return;
@@ -868,18 +890,38 @@ export class AgentStatusService {
     };
   }
 
-  private queueFullDetection(wslDistros: readonly string[]): Promise<DetectionResults> {
+  private queueFullDetection(
+    wslDistros: readonly string[],
+    previousStatuses?: ReadonlyMap<string, AgentStatus>,
+  ): Promise<DetectionResults> {
     const adapters = [...this.options.adapters.values()];
     const envs = this.resolveScopedEnvs(undefined, wslDistros);
+    const targets = adapters.flatMap((adapter) =>
+      envs.map((env) => this.statusTarget(adapter, env)),
+    );
+    // The passive macOS dev startup sweep is optional background work, so it
+    // must not take a native target from an explicit scoped job that started
+    // first: that job's live observation would be discarded and replaced with
+    // this sweep's older startup view. WSL reservations and explicit full
+    // refreshes keep their existing precedence.
+    const scopedTickets = previousStatuses
+      ? [...this.scopedDetectionJobs].map((job) => job.ticket)
+      : [];
     const ticket = this.publication.begin(
-      adapters.flatMap((adapter) => envs.map((env) => this.statusTarget(adapter, env))),
+      previousStatuses
+        ? targets.filter(
+            (target) =>
+              target.envKind === "wsl" ||
+              !scopedTickets.some((scoped) => this.publication.owns(scoped, target)),
+          )
+        : targets,
     );
     const job = { ticket };
     const controller = new AbortController();
     this.fullDetectionJobs.set(ticket, controller);
     return this.runDetectionTask(() =>
       runAbortableDetection(
-        () => this.runDetection(wslDistros, adapters, job, controller.signal),
+        () => this.runDetection(wslDistros, adapters, job, controller.signal, previousStatuses),
         controller.signal,
       ),
     ).finally(() => {
@@ -960,6 +1002,7 @@ export class AgentStatusService {
     adapters: readonly AgentAdapter[],
     job: { ticket: AgentStatusPublicationTicket },
     signal: AbortSignal,
+    previousStatuses?: ReadonlyMap<string, AgentStatus>,
   ): Promise<DetectionResults> {
     signal.throwIfAborted();
     if (!this.publication.isActive(job.ticket)) {
@@ -993,12 +1036,14 @@ export class AgentStatusService {
         const env = { kind: "native" } as const;
         const target = this.statusTarget(adapter, env);
         if (!this.publication.owns(job.ticket, target)) return;
+        const previousStatus = previousStatuses?.get(adapter.kind);
         const status = await this.probeScopedStatus(
           adapter,
           env,
           disabled,
           machineAgentSettingsFor(settings, env, adapter.kind),
           signal,
+          previousStatuses ? (previousStatus ? { previousStatus } : {}) : undefined,
         );
         // Stream per adapter so the first-launch discovery screen can reveal
         // tiles in real time. The terminal `windows-agent-statuses` event

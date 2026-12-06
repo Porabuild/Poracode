@@ -36,7 +36,12 @@ import { resolveInstallNodePath, warnIfPluginManifestMissing } from "../plugin/i
 import { resolveGeminiEmptyResponseError, resolveGeminiPromptErrorReason } from "./acpErrors";
 import { createGeminiAcpSessionTransform, normalizeGeminiPermissionRequest } from "./acpTransform";
 import { buildGeminiArgs } from "./argv";
-import { defaultGeminiCapabilities, geminiDetectionSpec } from "./detection";
+import {
+  createGeminiStartupCapabilitiesProbe,
+  defaultGeminiCapabilities,
+  geminiDetectionSpec,
+  isCompatibleGeminiStartupStatus,
+} from "./detection";
 import {
   createGeminiThreadSettingsFile,
   ensureGeminiLaunchSettingsFile,
@@ -192,12 +197,63 @@ export function createGeminiAdapter(options: GeminiAdapterOptions = {}): AgentAd
     async detectInstall(ctx) {
       const location = detectProbeLocation(ctx);
       const env = await profileEnv(location);
-      const status = await detectAgentInstall(
-        ctx,
-        env ? { ...detectionSpec, probeEnv: env } : detectionSpec,
-      );
-      capabilities = status.capabilities;
-      return { ...status, kind, label };
+      const baseSpec = env ? { ...detectionSpec, probeEnv: env } : detectionSpec;
+      // The automatic startup sweep only needs the install/version/auth
+      // verdict. Its full ACP probe starts an interactive-capable
+      // `gemini --acp`; keep profiles and every explicit path on the ordinary
+      // probe, and use the cheap one only for the built-in native adapter.
+      const startupDiscovery =
+        ctx?.startupDiscovery && options.profileId === undefined && location.kind !== "wsl"
+          ? ctx.startupDiscovery
+          : undefined;
+      const previousStatus =
+        startupDiscovery?.previousStatus?.kind === kind
+          ? startupDiscovery.previousStatus
+          : undefined;
+      const spec = startupDiscovery
+        ? {
+            ...baseSpec,
+            capabilitiesProbe: createGeminiStartupCapabilitiesProbe(previousStatus),
+          }
+        : baseSpec;
+      const status = await detectAgentInstall(ctx, spec);
+      // A transient version-probe failure still leaves the same executable, so
+      // keep the last-known version (and let the next healthy startup reuse the
+      // inventory).
+      const compatiblePrevious = startupDiscovery
+        ? isCompatibleGeminiStartupStatus(previousStatus, status)
+          ? previousStatus
+          : undefined
+        : undefined;
+      const cachedIdentity = compatiblePrevious?.providerMetadata;
+      const freshIdentity = status.providerMetadata;
+      const freshOAuthLikeEvidence =
+        freshIdentity !== undefined &&
+        (freshIdentity.authenticatedAs !== undefined ||
+          freshIdentity.authMethod === "Google account");
+      const cachedIdentityAbsent =
+        cachedIdentity?.authenticatedAs === undefined && cachedIdentity?.authMethod === undefined;
+      const sameCredentialIdentity =
+        (cachedIdentity?.authenticatedAs ?? "") === (freshIdentity?.authenticatedAs ?? "") &&
+        (cachedIdentity?.authMethod ?? "") === (freshIdentity?.authMethod ?? "");
+      const uncertainOAuthEvidence =
+        freshOAuthLikeEvidence && (cachedIdentityAbsent || sameCredentialIdentity);
+      const finalStatus = compatiblePrevious
+        ? {
+            ...status,
+            ...(status.version === undefined && compatiblePrevious.version !== undefined
+              ? { version: compatiblePrevious.version }
+              : {}),
+            ...((compatiblePrevious.authState === "missing" ||
+              compatiblePrevious.authState === "unknown") &&
+            status.authState === "authenticated" &&
+            uncertainOAuthEvidence
+              ? { authState: "unknown" as const }
+              : {}),
+          }
+        : status;
+      capabilities = finalStatus.capabilities;
+      return { ...finalStatus, kind, label };
     },
 
     async buildLaunchArgv(location, config, prompt, _sessionRef, launchOptions) {
