@@ -1,6 +1,8 @@
 import { Activity } from "react";
 import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { PaneVisibility } from "@/renderer/paneVisibility";
+import { readStreamRevealProgress } from "./streamRevealProgress";
 import { useSmoothStreamedText } from "./useSmoothStreamedText";
 
 function mediaQueryList(query: string, matches: boolean): MediaQueryList {
@@ -327,5 +329,189 @@ describe("useSmoothStreamedText", () => {
     }
     expect(screen.getByTestId("streamed-row")).toBe(row);
     expect(row.textContent).toBe(latest);
+  });
+
+  it("does not schedule rAF while document is hidden and catches up fully on return", () => {
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+
+    const { result, rerender } = renderHook(
+      ({ text, streaming }) => useSmoothStreamedText(text, streaming),
+      { initialProps: { text: "Start ", streaming: true } },
+    );
+
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    const target = `Start ${"hidden chunk ".repeat(25)}`;
+    rerender({ text: target, streaming: true });
+    expect(frames.size).toBe(0);
+    expect(result.current).toBe("Start ");
+
+    clock += 5_000;
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(result.current).toBe(target);
+    expect(frames.size).toBe(0);
+  });
+
+  it("catches up mid-chunk when document returns from hidden and continues smoothly", () => {
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+
+    const { result, rerender } = renderHook(
+      ({ text, streaming }) => useSmoothStreamedText(text, streaming),
+      { initialProps: { text: "Start ", streaming: true } },
+    );
+
+    visibility = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    const firstChunk = `Start ${"first ".repeat(20)}`;
+    rerender({ text: firstChunk, streaming: true });
+    expect(frames.size).toBe(0);
+
+    clock += 2_000;
+    const secondChunk = `${firstChunk}${"second ".repeat(200)}`;
+    rerender({ text: secondChunk, streaming: true });
+    expect(frames.size).toBe(0);
+
+    clock += 20;
+    visibility = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+
+    expect(result.current.length).toBeGreaterThan(firstChunk.length);
+    expect(result.current.length).toBeLessThan(secondChunk.length);
+    expect(frames.size).toBe(1);
+
+    for (let frame = 0; frame < 120 && frames.size > 0; frame += 1) {
+      clock += 16;
+      flushFrame(clock);
+    }
+    expect(result.current).toBe(secondChunk);
+    expect(frames.size).toBe(0);
+  });
+
+  it("does not schedule rAF while PaneVisibility is false and catches up when visible", () => {
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+
+    function Row({ text }: { text: string }) {
+      return <p data-testid="pane-row">{useSmoothStreamedText(text, true)}</p>;
+    }
+    const renderPane = (visible: boolean, text: string) => (
+      <PaneVisibility value={visible}>
+        <Row text={text} />
+      </PaneVisibility>
+    );
+
+    const view = render(renderPane(true, "Start "));
+    view.rerender(renderPane(false, "Start "));
+
+    const target = `Start ${"pane hidden ".repeat(25)}`;
+    view.rerender(renderPane(false, target));
+    expect(frames.size).toBe(0);
+    expect(screen.getByTestId("pane-row").textContent).toBe("Start ");
+
+    clock += 5_000;
+    view.rerender(renderPane(true, target));
+    expect(screen.getByTestId("pane-row").textContent).toBe(target);
+    expect(frames.size).toBe(0);
+  });
+
+  it("catches up across stalled rAF frames without clamping to 50ms", () => {
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+
+    const { result, rerender } = renderHook(
+      ({ text, streaming }) => useSmoothStreamedText(text, streaming),
+      { initialProps: { text: "Start ", streaming: true } },
+    );
+
+    const target = `Start ${"stalled ".repeat(30)}`;
+    rerender({ text: target, streaming: true });
+    expect(frames.size).toBe(1);
+
+    clock += 4_000;
+    flushFrame(clock);
+
+    expect(result.current).toBe(target);
+    expect(frames.size).toBe(0);
+  });
+
+  it("catches up immediately when Activity returns to visible after elapsed wall-clock time", () => {
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+
+    function Row({ text }: { text: string }) {
+      return <p data-testid="activity-catchup-row">{useSmoothStreamedText(text, true)}</p>;
+    }
+    const content = (visible: boolean, text: string) => (
+      <Activity mode={visible ? "visible" : "hidden"}>
+        <Row text={text} />
+      </Activity>
+    );
+
+    const view = render(content(true, "Start "));
+    const target = `Start ${"activity text ".repeat(25)}`;
+    view.rerender(content(true, target));
+    flushFrame(clock);
+    const row = screen.getByTestId("activity-catchup-row");
+    expect(row.textContent!.length).toBeLessThan(target.length);
+
+    view.rerender(content(false, target));
+    expect(frames.size).toBe(0);
+
+    clock += 5_000;
+    const latest = `${target}Arrived while hidden.`;
+    view.rerender(content(true, latest));
+    expect(row.textContent).toBe(latest);
+    expect(frames.size).toBe(0);
+  });
+
+  it("preserves a simultaneous chunk when a keyed stream hides in the same render as PaneVisibility=false", () => {
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const progressKey = "keyed-hide-simultaneous";
+
+    function KeyedRow({ text }: { text: string }) {
+      return (
+        <p data-testid="keyed-pane-row">
+          {useSmoothStreamedText(text, true, 0, text, { progressKey })}
+        </p>
+      );
+    }
+    const renderPane = (visible: boolean, text: string) => (
+      <PaneVisibility value={visible}>
+        <KeyedRow text={text} />
+      </PaneVisibility>
+    );
+
+    const view = render(renderPane(true, "Start "));
+    const target = `Start ${"simultaneous chunk ".repeat(25)}`;
+    view.rerender(renderPane(false, target));
+    expect(frames.size).toBe(0);
+    expect(screen.getByTestId("keyed-pane-row").textContent).toBe("Start ");
+    expect(readStreamRevealProgress(progressKey, target.length, clock)?.targetLength).toBe(
+      target.length,
+    );
+
+    clock += 5_000;
+    view.rerender(renderPane(true, target));
+    expect(screen.getByTestId("keyed-pane-row").textContent).toBe(target);
+    expect(frames.size).toBe(0);
   });
 });

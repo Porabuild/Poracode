@@ -1,5 +1,6 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { streamRevealSegmentKey } from "@/renderer/hooks/streamRevealProgress";
 import { SmoothItemMarkdown } from "./ItemMarkdown";
 
 // Observe actual wrapper/hook display updates without lazy Markdown transforms.
@@ -109,6 +110,29 @@ describe("rich chat reveal cadence", () => {
     normal.rerender(<SmoothItemMarkdown text={"**A**" + " body".repeat(50)} isStreaming />);
     expect(frames.size).toBe(1);
     normal.unmount();
+    expect(frames.size).toBe(0);
+  });
+
+  it("treats a segmented key as painted once the unsuffixed stream key revealed", () => {
+    const view = render(
+      <SmoothItemMarkdown
+        text={"streamed body ".repeat(20)}
+        isStreaming
+        initialRevealKey="scope-stream"
+      />,
+    );
+    for (let tick = 0; tick < 10; tick += 1) frame(1_000 + tick * 16);
+    expect(view.getByTestId("markdown").textContent!.length).toBeGreaterThan(0);
+    view.unmount();
+
+    const segmented = render(
+      <SmoothItemMarkdown
+        text="already painted segment"
+        isStreaming
+        initialRevealKey={streamRevealSegmentKey("scope-stream", 0)}
+      />,
+    );
+    expect(segmented.getByTestId("markdown").textContent).toBe("already painted segment");
     expect(frames.size).toBe(0);
   });
 });

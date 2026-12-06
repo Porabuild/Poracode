@@ -6,6 +6,7 @@ import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { usePanelContentDeferred } from "@/renderer/components/layout/panelMotion";
 import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useScrollFade } from "@/renderer/hooks/useScrollFade";
+import { SuppressInitialStreamReveal } from "@/renderer/hooks/streamRevealProgress";
 import type { ChatTimelineEntry } from "../../chatPaneSelectors";
 import { ChatScrollControls, type ChatScrollControlsHandle } from "../../ChatScrollControls";
 import { ChatTurnElapsedFooter, type TurnTiming } from "../../ChatTurnElapsed";
@@ -138,59 +139,63 @@ function MountedSubAgentMessageList({
       inert={!initialScrollSettled}
     >
       <TranscriptSkeleton settled={initialScrollSettled} />
-      <MessageList
-        threadId={threadId}
-        entries={entries}
-        isTurnActive={stickToBottom}
-        markTailAsLive={stickToBottom}
-        canRevertCheckpoints={false}
-        measureInlineImageRows
-        drawDistance={100}
-        setScrollContainer={setScrollContainer}
-        scrollContentRef={contentRef}
-        onContentHeightChange={() => scrollControlsRef.current?.onContentHeightChange()}
-        onVirtualizerLayoutChange={() => scrollControlsRef.current?.beginVirtualizerLayoutChange()}
-        onLiveVirtualizerLayoutChange={() =>
-          scrollControlsRef.current?.beginLiveVirtualizerLayoutChange()
-        }
-        registerVirtualScrollToBottom={(handler) => {
-          virtualScrollToBottomRef.current = handler;
-        }}
-        scrollClassName={`h-full min-h-0 overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable] transition-opacity duration-150 motion-reduce:transition-none ${
-          initialScrollSettled ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
-        scrollStyle={scrollFadeStyle}
-        contentClassName="poracode-subagent-list-content min-h-full px-3 pt-3"
-        header={
-          workflow ? (
-            <WorkflowOverlayHeader workflow={workflow} progress={workflowProgress} />
-          ) : null
-        }
-        footer={
-          crossagentStatus || turn ? (
-            <>
-              {crossagentStatus ? <CrossagentStatusFooter status={crossagentStatus} /> : null}
-              {turn ? <ChatTurnElapsedFooter turn={turn} /> : null}
-            </>
-          ) : null
-        }
-        emptyContent={
-          workflow ? (
-            <WorkflowEmptyState progress={workflowProgress} />
-          ) : (
-            <p className="text-sm text-foreground-muted">
-              <Trans>Working…</Trans>
-            </p>
-          )
-        }
-        onPointerDownCapture={() => scrollControlsRef.current?.markUserScrollIntent()}
-        onKeyDownCapture={() => scrollControlsRef.current?.markUserScrollIntent()}
-        onWheelCapture={(event) => {
-          if (event.deltaY >= 0) return;
-          scrollControlsRef.current?.markUserScrollIntent();
-          scrollControlsRef.current?.disableStickToBottom();
-        }}
-      />
+      <SuppressInitialStreamReveal value={!initialScrollSettled}>
+        <MessageList
+          threadId={threadId}
+          entries={entries}
+          isTurnActive={stickToBottom}
+          markTailAsLive={stickToBottom}
+          canRevertCheckpoints={false}
+          measureInlineImageRows
+          drawDistance={100}
+          setScrollContainer={setScrollContainer}
+          scrollContentRef={contentRef}
+          onContentHeightChange={() => scrollControlsRef.current?.onContentHeightChange()}
+          onVirtualizerLayoutChange={() =>
+            scrollControlsRef.current?.beginVirtualizerLayoutChange()
+          }
+          onLiveVirtualizerLayoutChange={() =>
+            scrollControlsRef.current?.beginLiveVirtualizerLayoutChange()
+          }
+          registerVirtualScrollToBottom={(handler) => {
+            virtualScrollToBottomRef.current = handler;
+          }}
+          scrollClassName={`h-full min-h-0 overflow-y-auto [overflow-anchor:none] [scrollbar-gutter:stable] transition-opacity duration-150 motion-reduce:transition-none ${
+            initialScrollSettled ? "opacity-100" : "pointer-events-none opacity-0"
+          }`}
+          scrollStyle={scrollFadeStyle}
+          contentClassName="poracode-subagent-list-content min-h-full px-3 pt-3"
+          header={
+            workflow ? (
+              <WorkflowOverlayHeader workflow={workflow} progress={workflowProgress} />
+            ) : null
+          }
+          footer={
+            crossagentStatus || turn ? (
+              <>
+                {crossagentStatus ? <CrossagentStatusFooter status={crossagentStatus} /> : null}
+                {turn ? <ChatTurnElapsedFooter turn={turn} /> : null}
+              </>
+            ) : null
+          }
+          emptyContent={
+            workflow ? (
+              <WorkflowEmptyState progress={workflowProgress} />
+            ) : (
+              <p className="text-sm text-foreground-muted">
+                <Trans>Working…</Trans>
+              </p>
+            )
+          }
+          onPointerDownCapture={() => scrollControlsRef.current?.markUserScrollIntent()}
+          onKeyDownCapture={() => scrollControlsRef.current?.markUserScrollIntent()}
+          onWheelCapture={(event) => {
+            if (event.deltaY >= 0) return;
+            scrollControlsRef.current?.markUserScrollIntent();
+            scrollControlsRef.current?.disableStickToBottom();
+          }}
+        />
+      </SuppressInitialStreamReveal>
       <ChatScrollControls
         ref={scrollControlsRef}
         scrollRef={scrollRef}
