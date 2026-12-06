@@ -60,6 +60,17 @@ const futureKeys = new Set<string>();
 let previous: Partial<GitCacheState> = {};
 let migrationFailed = false;
 
+// `remoteFetchProblem` describes the most recent fetch attempt only; persisting
+// it would show a stale warning after a restart, before any new fetch has run.
+function persistable(field: Field, value: unknown): unknown {
+  if ((field !== "statuses" && field !== "worktreeStatuses") || typeof value !== "object") {
+    return value;
+  }
+  if (value === null || !("remoteFetchProblem" in value)) return value;
+  const { remoteFetchProblem: _transient, ...rest } = value as GitStatusResult;
+  return rest;
+}
+
 function storageKey(field: Field, key: string): string {
   return `${PREFIX}${field}:${key}`;
 }
@@ -234,8 +245,9 @@ export function persistGitCache(state: GitCacheState): void {
       const name = storageKey(field, key);
       if (futureKeys.has(name)) continue;
       if (previous[field]?.[key] === value) continue;
-      const raw = JSON.stringify({ v: 3, ts: now, value });
-      changed.set(name, { field, key, value, ts: now });
+      const stored = persistable(field, value);
+      const raw = JSON.stringify({ v: 3, ts: now, value: stored });
+      changed.set(name, { field, key, value: stored, ts: now });
       writes.set(name, raw);
     }
   }

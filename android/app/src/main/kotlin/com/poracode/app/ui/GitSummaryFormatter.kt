@@ -17,6 +17,8 @@ object GitSummaryFormatter {
         val notRepo: String,
         val pullRequest: String,
         val stateDescription: String,
+        /** `Couldn't fetch from %1$s. Ahead and behind counts may be out of date.` */
+        val fetchProblem: String = "",
     )
 
     /** Compact one-line summary; empty when there is nothing to show. */
@@ -49,6 +51,16 @@ object GitSummaryFormatter {
         val prSuffix = summary.pr?.let { " " + templates.pullRequest.format(it.number) }.orEmpty()
         @Suppress("UnnecessaryVariable")
         val suffix = prSuffix
-        return templates.stateDescription.format(summary.branch, summary.ahead, summary.behind) + suffix
+        val fetch = fetchProblemDescription(summary, templates)
+            .let { if (it.isEmpty()) "" else " $it" }
+        return templates.stateDescription.format(summary.branch, summary.ahead, summary.behind) + fetch + suffix
+    }
+
+    /** Warning sentence for a failed fetch; empty when none or when no count is shown. */
+    fun fetchProblemDescription(summary: RemoteGitSummary?, templates: GitSummaryTemplates): String {
+        val problem = summary?.remoteFetchProblem ?: return ""
+        if (summary.ahead == 0 && summary.behind == 0) return ""
+        if (templates.fetchProblem.isEmpty()) return ""
+        return templates.fetchProblem.format(problem.remote)
     }
 }

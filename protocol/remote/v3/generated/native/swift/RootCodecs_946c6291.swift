@@ -421,7 +421,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EGetGitStatusU2EResult: RemoteRootCodec<ProceduregetGitStatusResult_c1d4a9f752> = .init(id: "procedure.getGitStatus.result", schema: RemoteSchemas.schema_c1d4a9f752e166b1)
+  static let procedureU2EGetGitStatusU2EResult: RemoteRootCodec<ProceduregetGitStatusResult_36928746a0> = .init(id: "procedure.getGitStatus.result", schema: RemoteSchemas.schema_36928746a04d7d2a)
 }
 
 public extension RemoteRootCodecs {

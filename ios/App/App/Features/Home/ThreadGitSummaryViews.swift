@@ -52,6 +52,8 @@ enum GitSummaryStrings {
 struct ThreadGitSummaryPresentation: Sendable, Equatable {
   var branch: String?
   var divergence: String?
+  /// Localized "couldn't fetch" sentence; set only while an ahead/behind count is shown.
+  var fetchProblemLabel: String?
   var changes: String?
   var insertions: Int?
   var deletions: Int?
@@ -69,6 +71,9 @@ struct ThreadGitSummaryPresentation: Sendable, Equatable {
     }
     if summary.isDiverged {
       divergence = GitSummaryStrings.divergence(ahead: summary.ahead, behind: summary.behind)
+      fetchProblemLabel = ProjectGitRemoteFetchProblem.visible(
+        summary.remoteFetchProblem, ahead: summary.ahead, behind: summary.behind
+      )?.accessibilityLabel
     }
     if summary.hasLocalChanges {
       insertions = summary.totalInsertions
@@ -118,6 +123,11 @@ struct ThreadGitSummaryBadge: View {
         }
         if !compact, let divergence = presentation.divergence {
           Text(divergence)
+          if let fetchProblemLabel = presentation.fetchProblemLabel {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(.orange)
+              .accessibilityLabel(fetchProblemLabel)
+          }
         }
         if let pullRequest = presentation.pullRequestLabel,
           let state = presentation.pullRequestState {

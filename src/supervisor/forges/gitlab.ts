@@ -44,9 +44,11 @@ import {
   unsupported,
   type ApiObject,
   type ForgeReviewAdapter,
+  type RemoteBranchHead,
 } from "./types";
 
 const LIST_STATES = { open: "opened", all: "all", closed: "closed", merged: "merged" } as const;
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu;
 const DRAFT_PREFIX = /^(?:draft:|wip:|\[draft\]|\(draft\))\s*/i;
 /** Newest comments whose award emoji `details()` reads; each one costs a request. */
 const COMMENT_REACTION_LIMIT = 20;
@@ -79,6 +81,28 @@ export class GitLabReview implements ForgeReviewAdapter {
   private path(number?: number): string {
     return `${this.project}/merge_requests${number ? `/${number}` : ""}`;
   }
+  /**
+   * Tip of `branch`. `undefined` unless GitLab gave a definite answer: only a
+   * 404 for the branch, after the project itself was readable, means it is gone.
+   */
+  async remoteBranchHead(branch: string): Promise<RemoteBranchHead | undefined> {
+    try {
+      await this.api.json(this.project);
+    } catch {
+      return undefined;
+    }
+    try {
+      const result = await this.api.json(
+        `${this.project}/repository/branches/${encodeURIComponent(branch)}`,
+      );
+      const sha = str(object(result.commit).id);
+      return COMMIT_SHA.test(sha) ? { exists: true, sha } : undefined;
+    } catch (error) {
+      return error instanceof ForgeHttpError && error.status === 404
+        ? { exists: false }
+        : undefined;
+    }
+  }
 
   private pr(r: ApiObject): PrData {
     const draft = r.draft === true || r.work_in_progress === true;
@@ -100,6 +124,9 @@ export class GitLabReview implements ForgeReviewAdapter {
             r.source_project_id === r.target_project_id,
         },
       },
+      ...(typeof r.source_project_id === "number" && typeof r.target_project_id === "number"
+        ? { isCrossRepository: r.source_project_id !== r.target_project_id }
+        : {}),
       number: requiredNumber(r.iid),
       title: str(r.title),
       url: str(r.web_url),

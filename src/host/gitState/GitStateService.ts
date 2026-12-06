@@ -1,4 +1,14 @@
-import type { PrDetails, Project, GithubPollingProblem } from "@/shared/contracts";
+import type {
+  GhPollPullRequestsPayload,
+  GhPollPullRequestsResult,
+  GitReconcileTrackingRefPayload,
+  GitStatusResult,
+  GithubPollingProblem,
+  PrData,
+  PrDetails,
+  Project,
+  ProjectLocation,
+} from "@/shared/contracts";
 import type { GitStateServiceOptions } from "./gitStateExecutor";
 export type { GitStateExecutor, GitStateServiceOptions } from "./gitStateExecutor";
 import {
@@ -17,9 +27,59 @@ import {
 import type { SupervisorEvent } from "@/shared/ipc";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import { projectLocationKey } from "@/shared/projectIdentity";
+import { PriorityConcurrencyLimiter, type LimiterLane } from "./PriorityConcurrencyLimiter";
 
 const DEFAULT_POLL_INTERVAL_MS = 30_000;
 const DEFAULT_REMOTE_FETCH_INTERVAL_MS = 3 * 60_000;
+/** Bound on remembered reconcile inputs so a long-lived host cannot grow the map forever. */
+const MAX_RECONCILE_ATTEMPTS = 256;
+/** How long a reconcile attempt that may succeed later (a missing object, an error) waits. */
+export const TRACKING_REF_RECONCILE_RETRY_MS = 5 * 60_000;
+/**
+ * How long a refusal that the same inputs will repeat waits. Not forever: the
+ * refusal can rest on repository state (a remote's URL, a ref) that the inputs
+ * do not capture.
+ */
+export const TRACKING_REF_RECONCILE_TERMINAL_RETRY_MS = 30 * 60_000;
+/** Refusals that the same inputs will repeat: retried only after the long delay. */
+const TERMINAL_RECONCILE_REASONS: ReadonlySet<string> = new Set([
+  "cross-repository",
+  "upstream-mismatch",
+  "repository-mismatch",
+  "not-merged",
+  "up-to-date",
+  "not-fast-forward",
+  "local-not-in-merged-head",
+  "no-tracking-ref",
+  "remote-branch-missing",
+]);
+/**
+ * Refusals that depend on the remote's current state. In branch-head mode the
+ * inputs do not capture the remote, so they are retried after the short delay.
+ */
+const BRANCH_HEAD_TRANSIENT_REASONS: ReadonlySet<string> = new Set([
+  "up-to-date",
+  "remote-branch-missing",
+]);
+/** Most `gitReconcileTrackingRef` calls in flight at once across all projects. */
+export const MAX_CONCURRENT_RECONCILES = 2;
+/** Most `git fetch` processes running at once across all projects. */
+export const MAX_CONCURRENT_REMOTE_FETCHES = 2;
+/** Most `ghPollPullRequests` calls in flight at once across all projects. */
+export const MAX_CONCURRENT_PR_POLLS = 4;
+/** Minimum spacing between the fetches that follow an agent turn's end. */
+export const TURN_REMOTE_FETCH_MIN_INTERVAL_MS = 30_000;
+
+/** Host-side hooks that observe the service without changing what it publishes. */
+export interface GitStateServiceHooks {
+  /**
+   * Called when a background `git fetch` rejects, at most once per distinct
+   * error message per project until a fetch for that project succeeds.
+   */
+  readonly onRemoteFetchError?:
+    | ((input: { projectId: string; error: unknown }) => void)
+    | undefined;
+}
 
 /**
  * One PR reading folded into its snapshot entry. `existing` is spread first so a
@@ -57,12 +117,19 @@ export class GitStateService {
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly interestsByOwner = new Map<string, readonly GitStateInterest[]>();
   private readonly lastRemoteFetchAt = new Map<string, number>();
+  private readonly lastRemoteFetchError = new Map<string, string>();
+  /** Reconcile input key → epoch ms before which it is not retried. */
+  private readonly reconcileAttempts = new Map<string, number>();
+  private readonly reconcileLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_RECONCILES);
+  private readonly fetchLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_REMOTE_FETCHES);
+  private readonly prPollLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_PR_POLLS);
+  private readonly remoteFetchInFlight = new Map<string, Promise<void>>();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
   private disposed = false;
   private disposal: Promise<void> | null = null;
 
-  constructor(private readonly options: GitStateServiceOptions) {}
+  constructor(private readonly options: GitStateServiceOptions & GitStateServiceHooks) {}
 
   start(): void {
     if (this.started || this.disposed) return;
@@ -77,6 +144,13 @@ export class GitStateService {
     this.pollTimer = null;
     this.interestsByOwner.clear();
     this.lastRemoteFetchAt.clear();
+    this.remoteFetchInFlight.clear();
+    this.lastRemoteFetchError.clear();
+    this.reconcileAttempts.clear();
+    // Queued work wakes up, sees the disposal and gives up without a call.
+    this.reconcileLimiter.close();
+    this.fetchLimiter.close();
+    this.prPollLimiter.close();
     this.disposal = Promise.allSettled([...this.pendingWork]).then(() => undefined);
     return this.disposal;
   }
@@ -129,7 +203,11 @@ export class GitStateService {
 
   async refreshProject(
     projectId: string,
-    options: { readonly afterMutation?: boolean | undefined } = {},
+    options: {
+      readonly afterMutation?: boolean | undefined;
+      /** Bypass the supervisor's GitHub backoff for the PR poll; defaults to `afterMutation`. */
+      readonly prPollRetry?: boolean | undefined;
+    } = {},
   ): Promise<void> {
     const project = this.requireProject(projectId);
     await this.dedupe(
@@ -177,7 +255,45 @@ export class GitStateService {
         });
 
         if (result.status?.branch && result.ghAvailable !== false) {
-          await this.refreshPullRequestForBranch(projectId, result.status.branch, options);
+          const { data: pr, fresh } = await this.pollPullRequestForBranch(
+            projectId,
+            result.status.branch,
+            options,
+          );
+          if (fresh) {
+            await this.reconcileTrackingRef({
+              projectId,
+              location: project.location,
+              resolveLocation: () => this.options.getProject(projectId)?.location,
+              priority: options.prPollRetry ?? options.afterMutation,
+              status: result.status,
+              pr,
+              currentStatus: () => this.snapshot.targets[targetKey]?.status,
+              publishStatus: (next) => {
+                const existingProject = this.snapshot.projects[projectKey];
+                const existingTarget = this.snapshot.targets[targetKey];
+                const nextRefreshedAt = this.timestamp();
+                this.publish({
+                  projects: {
+                    [projectKey]: {
+                      ...existingProject,
+                      ref: projectRef,
+                      status: next,
+                      refreshedAt: nextRefreshedAt,
+                    },
+                  },
+                  targets: {
+                    [targetKey]: {
+                      ...existingTarget,
+                      ref: targetRef,
+                      status: next,
+                      refreshedAt: nextRefreshedAt,
+                    },
+                  },
+                });
+              },
+            });
+          }
         }
       },
       options.afterMutation,
@@ -215,6 +331,8 @@ export class GitStateService {
     readonly branch?: string | undefined;
     readonly includePrDetails?: boolean | undefined;
     readonly afterMutation?: boolean | undefined;
+    /** Bypass the supervisor's GitHub backoff for the PR poll; defaults to `afterMutation`. */
+    readonly prPollRetry?: boolean | undefined;
   }): Promise<void> {
     if (!input.worktreePath) {
       await this.refreshProject(input.projectId, input);
@@ -255,10 +373,40 @@ export class GitStateService {
           },
         });
         if (branch) {
-          await this.refreshPullRequestForBranch(input.projectId, branch, {
+          const { data: pr, fresh } = await this.pollPullRequestForBranch(input.projectId, branch, {
             includeDetails: input.includePrDetails,
             afterMutation: input.afterMutation,
+            prPollRetry: input.prPollRetry,
           });
+          // An explicit `input.branch` can name a branch other than the checkout.
+          // A cached reading (blocked poll) is not forge evidence to reconcile against.
+          if (fresh && branch === status.branch) {
+            await this.reconcileTrackingRef({
+              projectId: input.projectId,
+              location: projectLocation,
+              resolveLocation: () => {
+                const current = this.options.getProject(input.projectId);
+                return current
+                  ? buildWorktreeLocation(current.location, input.worktreePath!)
+                  : undefined;
+              },
+              priority: input.prPollRetry ?? input.afterMutation,
+              status,
+              pr,
+              currentStatus: () => this.snapshot.targets[targetKey]?.status,
+              publishStatus: (next) =>
+                this.publish({
+                  targets: {
+                    [targetKey]: {
+                      ...this.snapshot.targets[targetKey],
+                      ref: targetRef,
+                      status: next,
+                      refreshedAt: this.timestamp(),
+                    },
+                  },
+                }),
+            });
+          }
         }
       },
       input.afterMutation,
@@ -273,6 +421,23 @@ export class GitStateService {
       readonly afterMutation?: boolean | undefined;
     } = {},
   ): Promise<PullRequestState["data"] | null> {
+    return (await this.pollPullRequestForBranch(projectId, branch, options)).data;
+  }
+
+  /**
+   * One branch's PR read. `fresh` is false when the data is only what the
+   * snapshot already held (the poll was blocked, or the service shut down), so
+   * callers that act on forge facts can tell a new reading from a cached one.
+   */
+  private async pollPullRequestForBranch(
+    projectId: string,
+    branch: string,
+    options: {
+      readonly includeDetails?: boolean | undefined;
+      readonly afterMutation?: boolean | undefined;
+      readonly prPollRetry?: boolean | undefined;
+    },
+  ): Promise<{ data: PullRequestState["data"] | null; fresh: boolean }> {
     const project = this.requireProject(projectId);
     const projectRef = { hostId: this.options.hostId, projectId };
     const branchKey = pullRequestBranchKey(projectRef, branch);
@@ -281,17 +446,23 @@ export class GitStateService {
       async () => {
         const initialBranchKey = this.snapshot.pullRequestKeyByBranch[branchKey];
         const initialPullRequests = this.snapshot.pullRequests;
-        const result = await this.options.executor.ghPollPullRequests({
-          projectLocation: project.location,
-          branch,
-          ...(options.afterMutation ? { retry: true } : {}),
-        });
-        if (this.disposed) return null;
+        const result = await this.pollPullRequests(
+          {
+            projectLocation: project.location,
+            branch,
+          },
+          options.prPollRetry ?? options.afterMutation,
+        );
+        if (!result || this.disposed) return { data: null, fresh: false };
         this.publishPollingProblem(projectId, result.status === "blocked" ? result.problem : null);
-        if (result.status === "blocked")
-          return initialBranchKey
-            ? (this.snapshot.pullRequests[initialBranchKey]?.data ?? null)
-            : null;
+        if (result.status === "blocked") {
+          return {
+            data: initialBranchKey
+              ? (this.snapshot.pullRequests[initialBranchKey]?.data ?? null)
+              : null,
+            fresh: false,
+          };
+        }
         const data = result.prs[branch] ?? null;
         const readKey = data ? pullRequestKey({ ...projectRef, prNumber: data.number }) : null;
         // Another reader moved the branch alias during this fetch. Aliasing it to
@@ -303,7 +474,11 @@ export class GitStateService {
         };
         if (aliasMovedElsewhere()) {
           const currentKey = this.snapshot.pullRequestKeyByBranch[branchKey];
-          return currentKey ? (this.snapshot.pullRequests[currentKey]?.data ?? null) : null;
+          // Snapshot data another reader published, not what this poll read.
+          return {
+            data: currentKey ? (this.snapshot.pullRequests[currentKey]?.data ?? null) : null,
+            fresh: false,
+          };
         }
         const current = initialBranchKey ? this.snapshot.pullRequests[initialBranchKey] : undefined;
         if (
@@ -311,14 +486,15 @@ export class GitStateService {
           ((!data && current.data.state === "merged") ||
             (data && current.data.number > data.number))
         ) {
-          return current.data;
+          // The snapshot's PR outranks this reading, so reconcile must not act on it.
+          return { data: current.data, fresh: false };
         }
         if (!data) {
           this.publish({
             pullRequestKeyByBranch: { [branchKey]: null },
             targets: this.targetsForBranch(projectId, branch, null),
           });
-          return null;
+          return { data: null, fresh: true };
         }
 
         const ref = { ...projectRef, prNumber: data.number };
@@ -333,10 +509,14 @@ export class GitStateService {
               .then((detailsResult) => detailsResult.details)
               .catch(() => undefined)
           : undefined;
-        if (this.disposed) return null;
+        if (this.disposed) return { data: null, fresh: false };
         if (aliasMovedElsewhere()) {
           const currentKey = this.snapshot.pullRequestKeyByBranch[branchKey];
-          return currentKey ? (this.snapshot.pullRequests[currentKey]?.data ?? null) : null;
+          // Snapshot data another reader published, not what this poll read.
+          return {
+            data: currentKey ? (this.snapshot.pullRequests[currentKey]?.data ?? null) : null,
+            fresh: false,
+          };
         }
         const latest = this.snapshot.pullRequests[key];
         // A reading of this same PR published during the fetch is kept, but the
@@ -362,7 +542,7 @@ export class GitStateService {
           pullRequestKeyByBranch: { [branchKey]: key },
           targets: this.targetsForBranch(projectId, branch, key),
         });
-        return keepLatest ? latest.data : data;
+        return keepLatest ? { data: latest.data, fresh: false } : { data, fresh: true };
       },
       options.afterMutation,
     );
@@ -505,7 +685,10 @@ export class GitStateService {
 
   async refreshProjectPullRequests(
     projectId: string,
-    options: { readonly afterMutation?: boolean | undefined } = {},
+    options: {
+      readonly afterMutation?: boolean | undefined;
+      readonly prPollRetry?: boolean | undefined;
+    } = {},
   ): Promise<void> {
     const project = this.requireProject(projectId);
     const projectRef = { hostId: this.options.hostId, projectId };
@@ -514,12 +697,14 @@ export class GitStateService {
       `pr-list:${projectKey}`,
       async () => {
         const initialBranchKeys = this.snapshot.pullRequestKeyByBranch;
-        const result = await this.options.executor.ghPollPullRequests({
-          projectLocation: project.location,
-          state: "open",
-          ...(options.afterMutation ? { retry: true } : {}),
-        });
-        if (this.disposed) return;
+        const result = await this.pollPullRequests(
+          {
+            projectLocation: project.location,
+            state: "open",
+          },
+          options.prPollRetry ?? options.afterMutation,
+        );
+        if (!result || this.disposed) return;
         this.publishPollingProblem(projectId, result.status === "blocked" ? result.problem : null);
         if (result.status === "blocked") return;
         const refreshedAt = this.timestamp();
@@ -562,9 +747,128 @@ export class GitStateService {
             },
           },
         });
+        await this.reconcileProjectTargets(
+          projectId,
+          project,
+          result.prs,
+          options.prPollRetry ?? options.afterMutation,
+        );
       },
       options.afterMutation,
     );
+  }
+
+  /**
+   * Repairs stale tracking refs for every known target of a project from one
+   * fresh project-wide PR poll, so clients that only hold project-level
+   * interests still get the repair. Sequential so a project with many
+   * worktrees never starts a burst of git processes; the reconcile memo keeps
+   * repeated polls cheap.
+   */
+  private async reconcileProjectTargets(
+    projectId: string,
+    project: Project,
+    prs: Readonly<Record<string, PrData>>,
+    priority: boolean | undefined,
+  ): Promise<void> {
+    const hostId = this.options.hostId;
+    const projectKey = gitProjectKey({ hostId, projectId });
+    const rootTargetKey = gitTargetKey({ hostId, projectId });
+    const candidates = Object.entries(this.snapshot.targets).filter(
+      ([, target]) => target.ref.projectId === projectId && target.ref.hostId === hostId,
+    );
+    for (const [targetKey, target] of candidates) {
+      if (this.disposed) return;
+      const targetStatus = target.status;
+      if (!targetStatus?.branch || !targetStatus.tracking || targetStatus.ahead <= 0) continue;
+      const worktreePath = target.ref.worktreePath;
+      const location = worktreePath
+        ? buildWorktreeLocation(project.location, worktreePath)
+        : project.location;
+      const isRoot = targetKey === rootTargetKey;
+      const polled = prs[targetStatus.branch] ?? null;
+      // Another reader may have published a newer reading while this poll ran;
+      // the poll is only evidence while the snapshot still agrees with it.
+      const published = this.publishedPullRequest(projectId, targetStatus.branch);
+      const agrees = polled
+        ? published?.number === polled.number &&
+          published.state === polled.state &&
+          published.headSha === polled.headSha
+        : published === null;
+      if (!agrees) continue;
+      await this.reconcileTrackingRef({
+        projectId,
+        location,
+        resolveLocation: () => {
+          const current = this.options.getProject(projectId);
+          if (!current) return undefined;
+          return worktreePath
+            ? buildWorktreeLocation(current.location, worktreePath)
+            : current.location;
+        },
+        priority,
+        status: targetStatus,
+        pr: polled,
+        currentStatus: () => this.snapshot.targets[targetKey]?.status,
+        publishStatus: (next) => {
+          const refreshedAt = this.timestamp();
+          const existingTarget = this.snapshot.targets[targetKey];
+          this.publish({
+            ...(isRoot
+              ? {
+                  projects: {
+                    [projectKey]: {
+                      ...this.snapshot.projects[projectKey],
+                      ref: { hostId, projectId },
+                      status: next,
+                      refreshedAt,
+                    },
+                  },
+                }
+              : {}),
+            targets: {
+              [targetKey]: {
+                ...existingTarget,
+                ref: target.ref,
+                status: next,
+                refreshedAt,
+              },
+            },
+          });
+        },
+      });
+    }
+  }
+
+  private publishedPullRequest(projectId: string, branch: string): PrData | null {
+    const branchKey = pullRequestBranchKey({ hostId: this.options.hostId, projectId }, branch);
+    const key = this.snapshot.pullRequestKeyByBranch[branchKey];
+    return (key ? this.snapshot.pullRequests[key]?.data : undefined) ?? null;
+  }
+
+  /**
+   * Converge the host's view of a thread's checkout after its agent turn ends:
+   * the agent may have fetched, committed, pushed, or opened a pull request.
+   * Runs for the host regardless of which clients are attached, so reconnecting
+   * and remote clients read fresh state instead of waiting for their next poll.
+   */
+  async refreshAfterTurn(target: {
+    readonly projectId: string;
+    readonly worktreePath?: string | undefined;
+  }): Promise<void> {
+    if (this.disposed || !this.options.getProject(target.projectId)) return;
+    await this.track(async () => {
+      await this.fetchRemoteForProject(target.projectId, TURN_REMOTE_FETCH_MIN_INTERVAL_MS);
+      if (this.disposed) return;
+      await this.refreshTarget({
+        projectId: target.projectId,
+        ...(target.worktreePath ? { worktreePath: target.worktreePath } : {}),
+        afterMutation: true,
+        // A background convergence must respect the supervisor's rate-limit and
+        // auth backoff and join an in-flight poll instead of forcing a new one.
+        prPollRetry: false,
+      });
+    });
   }
 
   async refreshInterests(
@@ -576,10 +880,16 @@ export class GitStateService {
       explicitInterests ??
       [...this.interestsByOwner.values()].flatMap((ownerInterests) => ownerInterests);
     await this.track(async () => {
-      if (options.fetchRemote) {
-        await this.refreshRemoteRefs(interests);
-      }
+      const fetches = options.fetchRemote
+        ? this.startRemoteFetches(interests)
+        : new Map<string, Promise<void>>();
       if (this.disposed) return;
+      // A project's tasks wait only for that project's own fetch, so one slow
+      // or stalled remote never delays another project's refresh.
+      const afterFetch = (projectId: string, run: () => Promise<void>): Promise<void> => {
+        const fetch = fetches.get(projectId);
+        return fetch ? fetch.then(() => (this.disposed ? undefined : run())) : run();
+      };
       const tasks = new Map<string, Promise<void>>();
       const rootProjects = new Set(
         interests
@@ -597,27 +907,37 @@ export class GitStateService {
           ) {
             const projectKey = `worktrees:${interest.projectId}`;
             if (!tasks.has(projectKey))
-              tasks.set(projectKey, this.refreshWorktrees(interest.projectId));
+              tasks.set(
+                projectKey,
+                afterFetch(interest.projectId, () => this.refreshWorktrees(interest.projectId)),
+              );
           }
           const key = JSON.stringify(interest);
-          tasks.set(key, this.refreshTarget(interest));
+          tasks.set(
+            key,
+            afterFetch(interest.projectId, () => this.refreshTarget(interest)),
+          );
           continue;
         }
         if (interest.kind === "project-pull-requests") {
           tasks.set(
             `list:${interest.projectId}`,
-            this.refreshProjectPullRequests(interest.projectId),
+            afterFetch(interest.projectId, () =>
+              this.refreshProjectPullRequests(interest.projectId),
+            ),
           );
           continue;
         }
         const key = `pr:${interest.projectId}:${interest.prNumber}:${interest.branch ?? ""}`;
-        const task = interest.includeReviewBundle
-          ? this.refreshPullRequestReviewBundle(interest)
-          : interest.branch
-            ? this.refreshPullRequestForBranch(interest.projectId, interest.branch).then(
-                () => undefined,
-              )
-            : Promise.resolve();
+        const task = afterFetch(interest.projectId, () =>
+          interest.includeReviewBundle
+            ? this.refreshPullRequestReviewBundle(interest)
+            : interest.branch
+              ? this.refreshPullRequestForBranch(interest.projectId, interest.branch).then(
+                  () => undefined,
+                )
+              : Promise.resolve(),
+        );
         tasks.set(key, task);
       }
       await Promise.allSettled(tasks.values());
@@ -637,30 +957,261 @@ export class GitStateService {
     this.pollTimer.unref?.();
   }
 
-  private async refreshRemoteRefs(interests: readonly GitStateInterest[]): Promise<void> {
+  /**
+   * One `ghPollPullRequests` under the host-wide limit. A poll that carries the
+   * retry flag is work a user is waiting on and is admitted before background
+   * polls. Resolves to undefined once the service is disposed.
+   */
+  private pollPullRequests(
+    payload: Omit<GhPollPullRequestsPayload, "retry">,
+    retry: boolean | undefined,
+  ): Promise<GhPollPullRequestsResult | undefined> {
+    const lane: LimiterLane = retry ? "priority" : "background";
+    return this.prPollLimiter.run(lane, () =>
+      this.options.executor.ghPollPullRequests({ ...payload, ...(retry ? { retry: true } : {}) }),
+    );
+  }
+
+  /**
+   * Starts the throttled remote fetch of every project that has a target
+   * interest and returns each project's fetch so its refresh tasks can wait for
+   * only that one. The fetches never reject.
+   */
+  private startRemoteFetches(interests: readonly GitStateInterest[]): Map<string, Promise<void>> {
     const projectIds = new Set(
       interests
         .filter((interest) => interest.kind === "target")
         .map((interest) => interest.projectId),
     );
-    const now = (this.options.now?.() ?? new Date()).getTime();
     const interval = this.options.remoteFetchIntervalMs ?? DEFAULT_REMOTE_FETCH_INTERVAL_MS;
-    await Promise.allSettled(
-      [...projectIds].map(async (projectId) => {
-        if (this.disposed) return;
-        const lastFetchedAt = this.lastRemoteFetchAt.get(projectId) ?? 0;
-        if (now - lastFetchedAt < interval) return;
-        this.lastRemoteFetchAt.set(projectId, now);
+    return new Map(
+      [...projectIds].map((projectId) => [
+        projectId,
+        this.fetchRemoteForProject(projectId, interval),
+      ]),
+    );
+  }
+
+  /**
+   * Throttled `git fetch origin --prune` for one project. The attempt is stamped
+   * before it runs so a failing remote is not retried more often than a healthy
+   * one. A caller arriving while a fetch is running joins it instead of reading
+   * the checkout before the fetch's refs land. Failures are reported through
+   * `onRemoteFetchError` and never thrown.
+   */
+  private async fetchRemoteForProject(projectId: string, minIntervalMs: number): Promise<void> {
+    if (this.disposed) return;
+    const inFlight = this.remoteFetchInFlight.get(projectId);
+    if (inFlight) return inFlight;
+    const now = (this.options.now?.() ?? new Date()).getTime();
+    const lastFetchedAt = this.lastRemoteFetchAt.get(projectId) ?? 0;
+    if (now - lastFetchedAt < minIntervalMs) return;
+    this.lastRemoteFetchAt.set(projectId, now);
+    const fetching: Promise<void> = (async () => {
+      try {
         const project = this.requireProject(projectId);
-        await this.dedupe(`remote-fetch:${projectId}`, () =>
-          this.options.executor.gitFetch({
+        const ran = await this.fetchLimiter.run("background", async () => {
+          await this.options.executor.gitFetch({
             projectLocation: project.location,
             remote: "origin",
             prune: true,
-          }),
-        );
-      }),
-    );
+          });
+          return true;
+        });
+        // Undefined: the service shut down while the fetch waited for a slot.
+        if (!ran || this.disposed) return;
+        this.lastRemoteFetchError.delete(projectId);
+      } catch (error) {
+        if (this.disposed) return;
+        this.reportRemoteFetchError(projectId, error);
+      }
+    })().finally(() => {
+      if (this.remoteFetchInFlight.get(projectId) === fetching) {
+        this.remoteFetchInFlight.delete(projectId);
+      }
+    });
+    this.remoteFetchInFlight.set(projectId, fetching);
+    return fetching;
+  }
+
+  private reportRemoteFetchError(projectId: string, error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.lastRemoteFetchError.get(projectId) === message) return;
+    this.lastRemoteFetchError.set(projectId, message);
+    try {
+      this.options.onRemoteFetchError?.({ projectId, error });
+    } catch {
+      // Diagnostics must never break a refresh.
+    }
+  }
+
+  /**
+   * Repairs a stale local remote-tracking ref (the ahead count of a branch whose
+   * pull request already contains its commits) from what the forge reported,
+   * without waiting for a successful fetch. Best effort: it never throws. An
+   * identical input waits {@link TRACKING_REF_RECONCILE_TERMINAL_RETRY_MS} after
+   * a refusal the same inputs will repeat, and
+   * {@link TRACKING_REF_RECONCILE_RETRY_MS} after a transient one (a commit not
+   * fetched yet, an error).
+   */
+  private async reconcileTrackingRef(input: {
+    readonly projectId: string;
+    readonly location: ProjectLocation;
+    readonly status: GitStatusResult;
+    readonly pr: PrData | null;
+    /** The status the snapshot publishes for this checkout right now. */
+    readonly currentStatus: () => GitStatusResult | undefined;
+    readonly publishStatus: (status: GitStatusResult) => void;
+    /** The checkout location recomputed from the current project, for the admission recheck. */
+    readonly resolveLocation: () => ProjectLocation | undefined;
+    /** Work a user is waiting on is admitted before background reconciles. */
+    readonly priority?: boolean | undefined;
+  }): Promise<void> {
+    try {
+      const { pr, status, location } = input;
+      if (this.disposed || !status.branch || !status.tracking || status.ahead <= 0) return;
+      let key: string;
+      let payload: GitReconcileTrackingRefPayload;
+      // A pull request that cannot identify its repository or head is no evidence
+      // for pull-request mode; the supervisor's identity check guards the
+      // branch-head fallback against writing from the wrong repository.
+      const source = pr?.source;
+      if (pr && source && pr.headSha && pr.isCrossRepository === false) {
+        const remote = source.remote;
+        if (status.tracking !== `${remote}/${status.branch}`) return;
+        key = [
+          "pull-request",
+          input.projectId,
+          projectLocationKey(location),
+          status.branch,
+          pr.number,
+          pr.state,
+          pr.headSha,
+          status.headSha ?? "",
+          status.tracking,
+          status.ahead,
+          source.host,
+          source.repository,
+        ].join("|");
+        payload = {
+          mode: "pull-request",
+          projectLocation: location,
+          branch: status.branch,
+          remote,
+          repository: { host: source.host, repository: source.repository },
+          pr: { state: pr.state, headSha: pr.headSha, isCrossRepository: false },
+        };
+      } else {
+        // No usable pull request: the forge's own branch tip is the only evidence,
+        // and only worth asking for when this host's fetch could not refresh the ref.
+        if (!this.lastRemoteFetchError.has(input.projectId)) return;
+        if (status.tracking !== `origin/${status.branch}`) return;
+        key = [
+          "branch-head",
+          input.projectId,
+          projectLocationKey(location),
+          status.branch,
+          status.headSha ?? "",
+          status.tracking,
+          status.ahead,
+        ].join("|");
+        payload = {
+          mode: "branch-head",
+          projectLocation: location,
+          branch: status.branch,
+          remote: "origin",
+        };
+      }
+      const now = (this.options.now?.() ?? new Date()).getTime();
+      const retryAfter = this.reconcileAttempts.get(key);
+      if (retryAfter !== undefined && now < retryAfter) return;
+      if (retryAfter === undefined && this.reconcileAttempts.size >= MAX_RECONCILE_ATTEMPTS) {
+        this.reconcileAttempts.clear();
+      }
+      // Reserved before the call so a concurrent refresh does not duplicate it.
+      this.reconcileAttempts.set(key, now + TRACKING_REF_RECONCILE_RETRY_MS);
+      const outcome = await this.reconcileLimiter
+        .run(input.priority ? "priority" : "background", async () => {
+          // The evidence may have changed while this waited for a slot.
+          if (!this.reconcileEvidenceHolds(input, payload)) return "stale" as const;
+          return this.options.executor.gitReconcileTrackingRef(payload);
+        })
+        .catch(() => undefined);
+      if (outcome === "stale") {
+        // Not attempted, so a later poll with fresh evidence may retry.
+        this.reconcileAttempts.delete(key);
+        return;
+      }
+      const result = outcome;
+      if (!result) return;
+      if (result.changed) this.reconcileAttempts.delete(key);
+      else if (
+        TERMINAL_RECONCILE_REASONS.has(result.reason) &&
+        !(payload.mode === "branch-head" && BRANCH_HEAD_TRANSIENT_REASONS.has(result.reason))
+      ) {
+        this.reconcileAttempts.set(key, now + TRACKING_REF_RECONCILE_TERMINAL_RETRY_MS);
+      }
+      if (this.disposed || !result.changed) return;
+      const next = await this.options.executor
+        .getGitStatus({ projectLocation: location })
+        .catch(() => undefined);
+      if (next && !this.disposed) input.publishStatus(next);
+    } catch {
+      // Reconciliation is an optimization over the next fetch; it must not fail a refresh.
+    }
+  }
+
+  /**
+   * Whether what a reconcile payload was built from still holds: the published
+   * status of the checkout, the published pull request of its branch, and for
+   * branch-head mode the failed fetch and the absence of a usable pull request.
+   */
+  private reconcileEvidenceHolds(
+    input: {
+      readonly projectId: string;
+      readonly status: GitStatusResult;
+      readonly pr: PrData | null;
+      readonly currentStatus: () => GitStatusResult | undefined;
+      readonly resolveLocation: () => ProjectLocation | undefined;
+    },
+    payload: GitReconcileTrackingRefPayload,
+  ): boolean {
+    if (this.disposed) return false;
+    const { status, projectId } = input;
+    // The project may have been removed or moved while this waited for a slot.
+    const resolved = input.resolveLocation();
+    if (!resolved || projectLocationKey(resolved) !== projectLocationKey(payload.projectLocation)) {
+      return false;
+    }
+    const current = input.currentStatus();
+    if (
+      !current ||
+      current.branch !== status.branch ||
+      current.tracking !== status.tracking ||
+      current.ahead !== status.ahead ||
+      current.headSha !== status.headSha
+    ) {
+      return false;
+    }
+    const published = this.publishedPullRequest(projectId, payload.branch);
+    if (payload.mode === "pull-request") {
+      return (
+        published !== null &&
+        published.number === input.pr?.number &&
+        published.state === payload.pr.state &&
+        published.headSha === payload.pr.headSha &&
+        published.isCrossRepository === false &&
+        published.source?.host === payload.repository.host &&
+        published.source.repository === payload.repository.repository &&
+        published.source.remote === payload.remote
+      );
+    }
+    const usable =
+      published !== null &&
+      published.isCrossRepository === false &&
+      Boolean(published.headSha) &&
+      Boolean(published.source);
+    return !usable && this.lastRemoteFetchError.has(projectId);
   }
 
   private async refreshInterestedProject(

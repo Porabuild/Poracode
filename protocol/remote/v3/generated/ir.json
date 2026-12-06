@@ -15849,6 +15849,28 @@
             "mergeMessage": {
               "type": "string"
             },
+            "remoteFetchProblem": {
+              "additionalProperties": true,
+              "properties": {
+                "failedAt": {
+                  "type": "string"
+                },
+                "message": {
+                  "maxLength": 1000,
+                  "type": "string"
+                },
+                "remote": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "remote",
+                "message",
+                "failedAt"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
             "remoteInfo": {
               "anyOf": [
                 {
@@ -25497,6 +25519,28 @@
                     "mergeMessage": {
                       "type": "string"
                     },
+                    "remoteFetchProblem": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "failedAt": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "maxLength": 1000,
+                          "type": "string"
+                        },
+                        "remote": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "remote",
+                        "message",
+                        "failedAt"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "strip"
+                    },
                     "remoteInfo": {
                       "anyOf": [
                         {
@@ -27950,6 +27994,28 @@
                   },
                   "mergeMessage": {
                     "type": "string"
+                  },
+                  "remoteFetchProblem": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "failedAt": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "maxLength": 1000,
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "remote",
+                      "message",
+                      "failedAt"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
                   },
                   "remoteInfo": {
                     "anyOf": [
@@ -78596,6 +78662,28 @@
                 "mergeMessage": {
                   "type": "string"
                 },
+                "remoteFetchProblem": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "failedAt": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "maxLength": 1000,
+                      "type": "string"
+                    },
+                    "remote": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "remote",
+                    "message",
+                    "failedAt"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
                 "remoteInfo": {
                   "anyOf": [
                     {
@@ -79866,6 +79954,28 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "remoteFetchProblem": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "failedAt": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "maxLength": 1000,
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "remote",
+                      "message",
+                      "failedAt"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
                   },
                   "totalDeletions": {
                     "maximum": 9007199254740991,
@@ -89677,6 +89787,28 @@
                       }
                     ]
                   },
+                  "remoteFetchProblem": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "failedAt": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "maxLength": 1000,
+                        "type": "string"
+                      },
+                      "remote": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "remote",
+                      "message",
+                      "failedAt"
+                    ],
+                    "type": "object",
+                    "x-poracode-unknownFields": "strip"
+                  },
                   "totalDeletions": {
                     "maximum": 9007199254740991,
                     "minimum": 0,
@@ -99290,7 +99422,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:91ac816d4092eeef8c85db3fa10ab5a0746f7366f1737b119f00e963240829cf",
+  "sourceHash": "sha256:15ec51bbd674c1c914c412f21e4fb3fb49e74771191316c5adcbc595dd03748c",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [

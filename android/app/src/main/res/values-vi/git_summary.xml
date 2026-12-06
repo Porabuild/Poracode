@@ -5,6 +5,7 @@
     <string name="git_summary_not_repo">Không phải kho</string>
     <string name="git_summary_pull_request">Pull request #%1$d</string>
     <string name="git_summary_state_description">Nhánh %1$s, vượt %2$d commit và kém %3$d commit so với remote.</string>
+    <string name="git_summary_fetch_problem">Không thể tải về từ %1$s. Số commit dẫn trước và tụt sau có thể đã cũ.</string>
     <plurals name="git_summary_project_active_threads">
         <item quantity="other">%1$d luồng có thay đổi</item>
     </plurals>

@@ -205,6 +205,7 @@ struct HomeThreadListView<Footer: View>: View {
     let git = ThreadGitSummaryPresentation(summary: gitSummary(item))
     if let changes = git.changes { values.append(changes) }
     if let divergence = git.divergence { values.append(divergence) }
+    if let fetchProblem = git.fetchProblemLabel { values.append(fetchProblem) }
     if let pullRequest = git.pullRequestLabel, let state = git.pullRequestState {
       values.append("\(pullRequest), \(GitSummaryStrings.state(state))")
     }

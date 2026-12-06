@@ -848,3 +848,230 @@ it.each([
     expect((await f.adapter.details(7)).pr?.source).toEqual(expectedSource);
   },
 );
+
+describe("isCrossRepository", () => {
+  const detailKey = {
+    gitlab: "GET projects/team%2Fsubgroup%2Fapp/merge_requests/7",
+    gitea: "GET repos/team/app/pulls/7",
+    forgejo: "GET repos/team/app/pulls/7",
+    bitbucket: "GET repositories/team/app/pullrequests/7",
+    "azure-devops": "GET team/_apis/git/repositories/app/pullRequests/7",
+    gitcafe: "GET repos/team/app/pulls/7",
+  } as const;
+  async function crossRepository(
+    forge: keyof typeof detailKey,
+    override: Record<string, unknown>,
+    remove: string[] = [],
+  ) {
+    const f = fixture(forge);
+    const payload = { ...(f.routes[detailKey[forge]] as Record<string, unknown>), ...override };
+    for (const key of remove) delete payload[key];
+    f.routes[detailKey[forge]] = payload;
+    const result = await f.adapter.details(7);
+    expect(result.pr?.source?.remote).toBe("origin");
+    return result.pr?.isCrossRepository;
+  }
+
+  it("compares GitLab source and target project ids", async () => {
+    expect(await crossRepository("gitlab", { source_project_id: 3, target_project_id: 1 })).toBe(
+      true,
+    );
+    expect(await crossRepository("gitlab", { source_project_id: 1, target_project_id: 1 })).toBe(
+      false,
+    );
+    expect(await crossRepository("gitlab", {}, ["source_project_id"])).toBeUndefined();
+    expect(
+      await crossRepository("gitlab", { source_project_id: "1", target_project_id: "1" }),
+    ).toBeUndefined();
+  });
+
+  it.each(["gitea", "forgejo"] as const)(
+    "compares %s head and base repositories",
+    async (forge) => {
+      const pair = (headRepo: object | undefined, baseRepo: object | undefined) => ({
+        head: { ref: "feature", sha: head, ...(headRepo ? { repo: headRepo } : {}) },
+        base: { ref: "main", ...(baseRepo ? { repo: baseRepo } : {}) },
+      });
+      expect(
+        await crossRepository(
+          forge,
+          pair({ id: 2, full_name: "a/app" }, { id: 1, full_name: "a/app" }),
+        ),
+      ).toBe(true);
+      expect(
+        await crossRepository(
+          forge,
+          pair({ id: 1, full_name: "x/app" }, { id: 1, full_name: "y/app" }),
+        ),
+      ).toBe(false);
+      expect(
+        await crossRepository(forge, pair({ full_name: "Team/App" }, { full_name: "team/app" })),
+      ).toBe(false);
+      expect(
+        await crossRepository(forge, pair({ full_name: "fork/app" }, { full_name: "team/app" })),
+      ).toBe(true);
+      expect(
+        await crossRepository(forge, pair({ full_name: "team/app" }, undefined)),
+      ).toBeUndefined();
+      expect(await crossRepository(forge, pair(undefined, undefined))).toBeUndefined();
+    },
+  );
+
+  it("compares Bitbucket source and destination repositories", async () => {
+    const pair = (sourceRepo: object | undefined, destinationRepo: object | undefined) => ({
+      source: {
+        branch: { name: "feature" },
+        commit: { hash: head },
+        ...(sourceRepo ? { repository: sourceRepo } : {}),
+      },
+      destination: {
+        branch: { name: "main" },
+        ...(destinationRepo ? { repository: destinationRepo } : {}),
+      },
+    });
+    expect(
+      await crossRepository(
+        "bitbucket",
+        pair({ uuid: "{a}", full_name: "x/app" }, { uuid: "{b}", full_name: "x/app" }),
+      ),
+    ).toBe(true);
+    expect(
+      await crossRepository(
+        "bitbucket",
+        pair({ uuid: "{a}", full_name: "x/app" }, { uuid: "{a}", full_name: "y/app" }),
+      ),
+    ).toBe(false);
+    expect(
+      await crossRepository(
+        "bitbucket",
+        pair({ full_name: "Team/App" }, { full_name: "team/app" }),
+      ),
+    ).toBe(false);
+    expect(
+      await crossRepository(
+        "bitbucket",
+        pair({ full_name: "fork/app" }, { full_name: "team/app" }),
+      ),
+    ).toBe(true);
+    expect(
+      await crossRepository("bitbucket", pair({ full_name: "team/app" }, undefined)),
+    ).toBeUndefined();
+  });
+
+  it("leaves Azure DevOps undefined so tracking-ref repair never runs for it", async () => {
+    // headSha comes from lastMergeSourceCommit, which can name a commit that is no
+    // longer on the branch after a force-push. Until Azure has a verified
+    // branch-head lookup, no PR may opt in to fast-forwarding a local tracking ref.
+    expect(
+      await crossRepository("azure-devops", { forkSource: { repository: { id: "fork" } } }),
+    ).toBeUndefined();
+    expect(await crossRepository("azure-devops", {}, ["forkSource"])).toBeUndefined();
+    expect(await crossRepository("azure-devops", { forkSource: null })).toBeUndefined();
+  });
+
+  it("reads the GitCafe isCrossFork flag", async () => {
+    expect(await crossRepository("gitcafe", { isCrossFork: true })).toBe(true);
+    expect(await crossRepository("gitcafe", { isCrossFork: false })).toBe(false);
+    expect(await crossRepository("gitcafe", {}, ["isCrossFork"])).toBeUndefined();
+    expect(await crossRepository("gitcafe", { isCrossFork: "yes" })).toBeUndefined();
+  });
+
+  it.each(["gitlab", "gitea", "bitbucket", "azure-devops", "gitcafe"] as const)(
+    "attaches the source repository to %s list results",
+    async (forge) => {
+      const f = fixture(forge);
+      const [first] = await f.adapter.list("open");
+      expect(first?.pr.source).toMatchObject({
+        forge,
+        remote: "origin",
+        repository: f.source.repository,
+      });
+    },
+  );
+});
+
+describe.each(["gitlab", "gitea"] as const)("%s remoteBranchHead", (forge) => {
+  const sha = "d".repeat(40);
+  const repoPath = forge === "gitlab" ? "projects/team%2Fsubgroup%2Fapp" : "repos/team/app";
+  const branchPath = (name: string) =>
+    `${repoPath}${forge === "gitlab" ? "/repository" : ""}/branches/${name}`;
+  type Reply = { status: number; body?: unknown };
+  function adapter(replies: Record<string, Reply>) {
+    const s = source(forge);
+    if (forge === "gitlab") s.repository = "team/subgroup/app";
+    const paths: string[] = [];
+    const api = new ForgeApi("https://forge.example/api", {}, async (request) => {
+      const path = new URL(request.url).pathname.replace(/^\/api\//, "");
+      paths.push(path);
+      const reply = replies[`${request.method} ${path}`];
+      if (!reply) throw new Error(`Unexpected request: ${request.method} ${path}`);
+      return { status: reply.status, headers: {}, body: JSON.stringify(reply.body ?? {}) };
+    });
+    const review = forge === "gitlab" ? new GitLabReview(s, api) : new GiteaReview(s, api);
+    return { review, paths };
+  }
+  const repoOk: Record<string, Reply> = { [`GET ${repoPath}`]: { status: 200, body: { id: 1 } } };
+
+  it("returns the branch tip", async () => {
+    const { review } = adapter({
+      ...repoOk,
+      [`GET ${branchPath("feature")}`]: { status: 200, body: { commit: { id: sha } } },
+    });
+    expect(await review.remoteBranchHead!("feature")).toEqual({ exists: true, sha });
+  });
+  it("accepts a 64-hex object id", async () => {
+    const long = "e".repeat(64);
+    const { review } = adapter({
+      ...repoOk,
+      [`GET ${branchPath("feature")}`]: { status: 200, body: { commit: { id: long } } },
+    });
+    expect(await review.remoteBranchHead!("feature")).toEqual({ exists: true, sha: long });
+  });
+  it("reports a missing branch only after the repository was readable", async () => {
+    const { review, paths } = adapter({
+      ...repoOk,
+      [`GET ${branchPath("gone")}`]: { status: 404 },
+    });
+    expect(await review.remoteBranchHead!("gone")).toEqual({ exists: false });
+    expect(paths).toEqual([repoPath, branchPath("gone")]);
+  });
+  it("says nothing when the repository cannot be read", async () => {
+    for (const status of [404, 401, 500]) {
+      const { review, paths } = adapter({ [`GET ${repoPath}`]: { status } });
+      expect(await review.remoteBranchHead!("feature")).toBeUndefined();
+      expect(paths).toEqual([repoPath]);
+    }
+  });
+  it("says nothing for a server error or other failure on the branch", async () => {
+    for (const status of [500, 403, 429]) {
+      const { review } = adapter({
+        ...repoOk,
+        [`GET ${branchPath("feature")}`]: { status },
+      });
+      expect(await review.remoteBranchHead!("feature")).toBeUndefined();
+    }
+  });
+  it("says nothing for an invalid or missing sha", async () => {
+    for (const body of [
+      { commit: { id: "nope" } },
+      { commit: { id: "a".repeat(39) } },
+      { commit: {} },
+      {},
+    ]) {
+      const { review } = adapter({
+        ...repoOk,
+        [`GET ${branchPath("feature")}`]: { status: 200, body },
+      });
+      expect(await review.remoteBranchHead!("feature")).toBeUndefined();
+    }
+  });
+  it("URL-encodes a branch name containing slashes", async () => {
+    const encoded = "feature%2Fa%20b";
+    const { review, paths } = adapter({
+      ...repoOk,
+      [`GET ${branchPath(encoded)}`]: { status: 200, body: { commit: { id: sha } } },
+    });
+    expect(await review.remoteBranchHead!("feature/a b")).toEqual({ exists: true, sha });
+    expect(paths[1]).toBe(branchPath(encoded));
+  });
+});

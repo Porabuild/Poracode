@@ -55,7 +55,8 @@ import { GiteaReview } from "./gitea";
 import { GitHubReview } from "./github";
 import { GitLabReview } from "./gitlab";
 import { ForgeRuntime } from "./runtime";
-import { unsupported, type ForgeReviewAdapter } from "./types";
+import { unsupported, type ForgeReviewAdapter, type RemoteBranchHead } from "./types";
+import { sameRepositoryIdentity } from "../git/trackingRefReconcile";
 import { ForgeViewedFilesStore } from "./viewedFiles";
 import { projectLocationKey } from "@/shared/projectIdentity";
 import {
@@ -417,6 +418,36 @@ export class ForgeReviewService {
     const prs = await adapter.list("all", input.branch);
     const pr = prs.toSorted((a, b) => b.pr.number - a.pr.number)[0];
     return { checks: pr ? await adapter.checks(pr.pr.number) : [] };
+  }
+  /** Forge identity of the checkout; `undefined` when no adapter resolves. */
+  async repositoryIdentity(
+    location: ProjectLocation,
+  ): Promise<{ host: string; repository: string } | undefined> {
+    try {
+      const adapter = await this.adapter(location);
+      if (!adapter) return undefined;
+      return { host: adapter.source.host, repository: adapter.source.repository };
+    } catch {
+      return undefined;
+    }
+  }
+  /**
+   * Tip of `branch` on the project's forge; `undefined` when it cannot be resolved
+   * or when the forge's repository is not the `expected` one.
+   */
+  async remoteBranchHead(
+    location: ProjectLocation,
+    branch: string,
+    expected?: { host: string; repository: string },
+  ): Promise<RemoteBranchHead | undefined> {
+    try {
+      const adapter = await this.adapter(location);
+      if (!adapter) return undefined;
+      if (expected && !sameRepositoryIdentity(adapter.source, expected)) return undefined;
+      return await adapter.remoteBranchHead?.(branch);
+    } catch {
+      return undefined;
+    }
   }
   async getPrReviewThreads(input: ForgeGetPrDetailsPayload) {
     const threads = await (await this.required(input)).threads(input.prNumber);

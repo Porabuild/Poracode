@@ -125,6 +125,42 @@ describe("Git startup cache", () => {
     expect(restarted.loadGitCache().prData?.["/unknown-owner/old-worktree"]).toEqual(pr);
   });
 
+  it("never persists a transient remote fetch problem and still loads statuses without one", async () => {
+    const cache = await import("./gitStorePersistence");
+    cache.loadGitCache();
+    const failed = {
+      ...status,
+      ahead: 1,
+      remoteFetchProblem: { remote: "origin", message: "offline", failedAt: "2026-11-13" },
+    };
+    cache.persistGitCache({
+      ...state(),
+      statuses: { project: failed },
+      worktreeStatuses: { [worktree.path]: failed },
+    });
+
+    for (const field of ["statuses:project", `worktreeStatuses:${worktree.path}`]) {
+      const raw = localStorage.getItem(`${prefix}${field}`)!;
+      expect(raw).not.toContain("remoteFetchProblem");
+      expect(JSON.parse(raw).value).toEqual({ ...status, ahead: 1 });
+    }
+
+    vi.resetModules();
+    const restarted = await import("./gitStorePersistence");
+    const loaded = restarted.loadGitCache();
+    expect(loaded.statuses?.project).toEqual({ ...status, ahead: 1 });
+    expect(loaded.worktreeStatuses?.[worktree.path]).toEqual({ ...status, ahead: 1 });
+  });
+
+  it("loads an old cached status that predates the field", async () => {
+    localStorage.setItem(
+      `${prefix}statuses:project`,
+      JSON.stringify({ v: 3, ts: Date.now(), value: status }),
+    );
+    const cache = await import("./gitStorePersistence");
+    expect(cache.loadGitCache().statuses?.project).toEqual(status);
+  });
+
   it("writes only the changed record and restores current branch and PR data after restart", async () => {
     const cache = await import("./gitStorePersistence");
     cache.loadGitCache();

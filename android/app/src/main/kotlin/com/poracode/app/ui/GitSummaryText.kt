@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.RemoteGitPrSummary
 import com.poracode.app.model.RemoteGitSummary
+import com.poracode.app.model.showsFetchProblemBadge
 import com.poracode.app.ui.theme.PoracodeIcons
 import com.poracode.app.ui.theme.PoracodeTheme
 
@@ -43,13 +44,15 @@ object GitSummaryText {
         val notRepo = stringResource(R.string.git_summary_not_repo)
         val pullRequest = stringResource(R.string.git_summary_pull_request)
         val stateDescription = stringResource(R.string.git_summary_state_description)
-        return remember(aheadBehind, additionsDeletions, notRepo, pullRequest, stateDescription) {
+        val fetchProblem = stringResource(R.string.git_summary_fetch_problem)
+        return remember(aheadBehind, additionsDeletions, notRepo, pullRequest, stateDescription, fetchProblem) {
             GitSummaryFormatter.GitSummaryTemplates(
                 aheadBehind = aheadBehind,
                 additionsDeletions = additionsDeletions,
                 notRepo = notRepo,
                 pullRequest = pullRequest,
                 stateDescription = stateDescription,
+                fetchProblem = fetchProblem,
             )
         }
     }
@@ -142,6 +145,7 @@ object GitSummaryText {
                     color = colors.muted,
                     maxLines = 1,
                 )
+                if (summary.showsFetchProblemBadge) GitFetchProblemIcon(Modifier.size(10.dp))
             }
             summary.pr?.let { pr ->
                 Text(

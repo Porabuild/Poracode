@@ -69,6 +69,36 @@ describe("syncRemoteGitSummaries", () => {
     });
   });
 
+  it("keeps the host's fetch problem from the summary and clears it when the host does", () => {
+    const problem = {
+      remote: "origin",
+      message: "fatal: unreachable",
+      failedAt: "2026-12-06T10:00:00.000Z",
+    };
+    useGitStore.getState().setWorktreeStatus(thread.worktreePath!, status({ ahead: 1 }));
+    const summary = {
+      isRepo: true,
+      branch: "feature/test",
+      totalInsertions: 0,
+      totalDeletions: 0,
+      ahead: 1,
+      behind: 0,
+      pr: null,
+    };
+
+    syncRemoteGitSummaries("desktop-1", {
+      "thread-1": { ...summary, remoteFetchProblem: problem },
+    });
+    expect(
+      useGitStore.getState().worktreeStatuses[thread.worktreePath!]?.remoteFetchProblem,
+    ).toEqual(problem);
+
+    syncRemoteGitSummaries("desktop-1", { "thread-1": summary });
+    expect(
+      useGitStore.getState().worktreeStatuses[thread.worktreePath!]?.remoteFetchProblem,
+    ).toBeUndefined();
+  });
+
   it("creates an immediately displayable status from the first host summary", () => {
     syncRemoteGitSummaries("desktop-1", {
       "thread-1": {

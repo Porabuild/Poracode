@@ -132,6 +132,11 @@ export const NON_ROUTER_PROJECT_PROCEDURES = {
   threadTransferImportGit:
     "local-shell: the owning host's transfer service imports the Git package on its own supervisor; clients use the thread-transfer routes",
 
+  // The host's git-state service repairs a stale remote-tracking ref on its own
+  // supervisor from PR state it already holds; clients never call this directly.
+  gitReconcileTrackingRef:
+    "local-shell: the owning host's git-state service repairs the checkout's remote-tracking ref on its own supervisor; clients read the result through git state",
+
   // R1: host-custody thread/project deletion — the renderer's real deletes ride
   // the thread-command / project-command registry routes, which own
   // notifications and housekeeping; the raw DB row deletes stay preload-only.

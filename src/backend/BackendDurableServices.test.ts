@@ -7,6 +7,7 @@ import { readSharedSettingsFile, writeSharedSettingsFile } from "@/host/sharedSe
 import { RoutingOverridePersistence } from "@/supervisor/crossagentMcp/RoutingOverridePersistence";
 import type { ConfirmCrossagentRoutingOverridePayload } from "@/shared/ipc/procedures/mcp";
 import { defaultSharedSettings } from "@/shared/settings";
+import { attachErrorDetails } from "@/shared/messages";
 import { getMemoryModelCaller } from "@/host/memory/runtime";
 import { defaultMemorySettings } from "@/shared/memory";
 import type { SettingsMutationResult } from "@/shared/settingsTransactions";
@@ -25,6 +26,7 @@ import {
 } from "@/host/db";
 import { SupervisorClient, SupervisorUnavailableError } from "@/host/supervisor/SupervisorClient";
 import type { GitStateServiceOptions } from "@/host/gitState";
+import type { GitStateServiceHooks } from "@/host/gitState/GitStateService";
 import { gitProjectKey } from "@/shared/gitState";
 import {
   agentStatusesResponseSchema,
@@ -43,8 +45,14 @@ const mocks = vi.hoisted(() => ({
   threadsDeletedListeners: [] as Array<(threadIds: readonly string[]) => void>,
   liveThreadIds: [] as string[],
   retireWatchThread: null as ((watch: PrWatch, threadId: string) => Promise<boolean>) | null,
-  gitStateOptions: null as GitStateServiceOptions | null,
+  gitStateOptions: null as (GitStateServiceOptions & GitStateServiceHooks) | null,
+  refreshAfterTurn: null as unknown as ReturnType<
+    typeof vi.fn<(target: { projectId: string; worktreePath?: string }) => Promise<void>>
+  >,
 }));
+mocks.refreshAfterTurn = vi.fn<
+  (target: { projectId: string; worktreePath?: string }) => Promise<void>
+>(async () => {});
 
 // Real SupervisorClient restarts run against fake children (see the project
 // watch re-apply tests); nothing else in this file forks.
@@ -136,7 +144,7 @@ vi.mock("@/host/gitState", async (importOriginal) => {
     HostGitSummariesController: actual.HostGitSummariesController,
     createGitStateExecutor: () => ({}),
     GitStateService: class {
-      constructor(options: GitStateServiceOptions) {
+      constructor(options: GitStateServiceOptions & GitStateServiceHooks) {
         mocks.gitStateOptions = options;
       }
       start = () => {};
@@ -145,6 +153,8 @@ vi.mock("@/host/gitState", async (importOriginal) => {
       applyObservedPullRequest = () => {};
       refreshTarget = async () => {};
       refreshProjectPullRequests = async () => {};
+      refreshAfterTurn = (target: { projectId: string; worktreePath?: string }) =>
+        mocks.refreshAfterTurn(target);
       getSnapshot = () => ({
         revision: 0,
         projects: {},
@@ -534,6 +544,118 @@ describe("BackendDurableServices forge activity", () => {
     } finally {
       vi.useRealTimers();
       vi.mocked(dbGetThread).mockReturnValue(null);
+    }
+  });
+});
+
+describe("BackendDurableServices post-turn git refresh", () => {
+  it("refreshes the host's git state once a thread's turn has ended and stayed quiet", async () => {
+    vi.useFakeTimers();
+    mocks.refreshAfterTurn.mockClear();
+    try {
+      const durable = createDurable();
+      vi.mocked(dbGetThread).mockReturnValue({
+        id: "fixture-thread",
+        projectId: "fixture-project",
+        worktreePath: "/fixture/wt",
+      } as unknown as Thread);
+      const state = (status: "working" | "idle") =>
+        ({
+          type: "thread-state",
+          threadId: "fixture-thread",
+          status,
+          attention: "none",
+          canResumeWithConfig: false,
+        }) as const;
+
+      durable.observeSupervisorEvent(state("working"));
+      durable.observeSupervisorEvent(state("idle"));
+      vi.advanceTimersByTime(4_999);
+      expect(mocks.refreshAfterTurn).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+
+      expect(mocks.refreshAfterTurn).toHaveBeenCalledExactlyOnceWith({
+        projectId: "fixture-project",
+        worktreePath: "/fixture/wt",
+      });
+      await durable.dispose();
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(dbGetThread).mockReturnValue(null);
+    }
+  });
+
+  it("drops a pending post-turn refresh when the services are disposed", async () => {
+    vi.useFakeTimers();
+    mocks.refreshAfterTurn.mockClear();
+    try {
+      const durable = createDurable();
+      vi.mocked(dbGetThread).mockReturnValue({
+        id: "fixture-thread",
+        projectId: "fixture-project",
+      } as unknown as Thread);
+      for (const status of ["working", "idle"] as const) {
+        durable.observeSupervisorEvent({
+          type: "thread-state",
+          threadId: "fixture-thread",
+          status,
+          attention: "none",
+          canResumeWithConfig: false,
+        });
+      }
+
+      await durable.dispose();
+      vi.advanceTimersByTime(10_000);
+
+      expect(mocks.refreshAfterTurn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      vi.mocked(dbGetThread).mockReturnValue(null);
+    }
+  });
+
+  it("logs a background fetch failure without URLs, credentials, or tokens", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      createDurable();
+      mocks.gitStateOptions?.onRemoteFetchError?.({
+        projectId: "fixture-project",
+        error: new Error(
+          "unable to access https://example.com/repo.git?token=SECRET123 and https://user:pw@example.com/x",
+        ),
+      });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = warn.mock.calls[0]!.join(" ");
+      expect(logged).toContain("fixture-project");
+      expect(logged).toContain("unable to access <url> and <url>");
+      expect(logged).not.toContain("SECRET123");
+      expect(logged).not.toContain("user:pw");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("logs only the summary of a background fetch failure that carries a details block", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      createDurable();
+      mocks.gitStateOptions?.onRemoteFetchError?.({
+        projectId: "fixture-project",
+        error: attachErrorDetails(
+          "Git fetch failed",
+          "fatal: unable to access 'https://user:ghp_secret@github.com/o/r.git/'",
+        ),
+      });
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = warn.mock.calls[0]!.join(" ");
+      expect(logged).toContain("Git fetch failed");
+      expect(logged).not.toContain("\0");
+      expect(logged).not.toContain("fatal:");
+      expect(logged).not.toContain("ghp_secret");
+    } finally {
+      warn.mockRestore();
     }
   });
 });

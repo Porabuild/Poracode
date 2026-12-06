@@ -6,21 +6,6 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 @Serializable
-data class ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73(
-    @SerialName("maxExclusiveMajor") val maxExclusiveMajor: RemoteField<Long> = RemoteField.Missing,
-    @SerialName("minVersion") val minVersion: RemoteField<String> = RemoteField.Missing,
-    @SerialName("name") val name: String,
-) {
-    companion object {
-        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
-            RemoteFieldDescriptor("maxExclusiveMajor", "Long", false, false, null, 9007199254740991.0, null, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("minVersion", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
-            RemoteFieldDescriptor("name", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
-        ), listOf())
-    }
-}
-
-@Serializable
 data class ProceduregetLatestAgentVersionRequest_6b8e8b4962(
     @SerialName("agentKind") val agentKind: String,
     @SerialName("npmPackage") val npmPackage: RemoteField<ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73> = RemoteField.Missing,

@@ -137,6 +137,36 @@ describe("buildRemoteGitSummaries", () => {
     });
   });
 
+  it("carries remoteFetchProblem into the thread summary and omits the key without one", () => {
+    const hostId = "host-1";
+    const problem = {
+      remote: "origin",
+      message: "fatal: unable to access",
+      failedAt: "2026-12-06T10:00:00.000Z",
+    };
+    const snapshot: GitStateSnapshot = {
+      ...emptyGitStateSnapshot(),
+      targets: {
+        [gitTargetKey({ hostId, projectId: "p-1" })]: {
+          ref: { hostId, projectId: "p-1" },
+          status: makeStatus({ remoteFetchProblem: problem }),
+          refreshedAt: "2026-01-01T00:00:00.000Z",
+        },
+        [gitTargetKey({ hostId, projectId: "p-2" })]: {
+          ref: { hostId, projectId: "p-2" },
+          status: makeStatus(),
+          refreshedAt: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    };
+    const result = buildRemoteGitSummaries(hostId, snapshot, [
+      makeThread({ id: "t-1", projectId: "p-1" }),
+      makeThread({ id: "t-2", projectId: "p-2" }),
+    ]);
+    expect(result["t-1"]?.remoteFetchProblem).toEqual(problem);
+    expect(result["t-2"]).not.toHaveProperty("remoteFetchProblem");
+  });
+
   it("falls back to pullRequestKeyByBranch when target.pullRequestKey is omitted", () => {
     const hostId = "host-1";
     const pr = makePr({ number: 99, state: "merged" });
@@ -259,6 +289,52 @@ describe("HostGitSummariesController", () => {
     vi.advanceTimersByTime(250);
     expect(published).toHaveLength(3);
     expect(Object.keys(published[2]!)).toEqual(["t-1"]);
+
+    controller.dispose();
+  });
+
+  it("re-broadcasts when only the remote fetch problem appears or clears", () => {
+    const hostId = "host-1";
+    const withStatus = (problem?: GitStatusResult["remoteFetchProblem"]): GitStateSnapshot => ({
+      ...emptyGitStateSnapshot(),
+      targets: {
+        [gitTargetKey({ hostId, projectId: "p-1" })]: {
+          ref: { hostId, projectId: "p-1" },
+          status: makeStatus(problem ? { remoteFetchProblem: problem } : {}),
+          refreshedAt: "2026-01-01T00:00:00.000Z",
+        },
+      },
+    });
+    let snapshot = withStatus();
+    const published: RemoteGitSummaries[] = [];
+    const controller = new HostGitSummariesController({
+      hostId,
+      getSnapshot: () => snapshot,
+      getThreads: () => [makeThread({ id: "t-1", projectId: "p-1" })],
+      onPublish: (summaries) => published.push(summaries),
+      debounceMs: 250,
+    });
+    controller.notifyChanged();
+    vi.advanceTimersByTime(250);
+    expect(published).toHaveLength(1);
+    expect(published[0]!["t-1"]).not.toHaveProperty("remoteFetchProblem");
+
+    const problem = {
+      remote: "origin",
+      message: "fatal: unable to access",
+      failedAt: "2026-12-06T10:00:00.000Z",
+    };
+    snapshot = withStatus(problem);
+    controller.notifyChanged();
+    vi.advanceTimersByTime(250);
+    expect(published).toHaveLength(2);
+    expect(published[1]!["t-1"]?.remoteFetchProblem).toEqual(problem);
+
+    snapshot = withStatus();
+    controller.notifyChanged();
+    vi.advanceTimersByTime(250);
+    expect(published).toHaveLength(3);
+    expect(published[2]!["t-1"]).not.toHaveProperty("remoteFetchProblem");
 
     controller.dispose();
   });

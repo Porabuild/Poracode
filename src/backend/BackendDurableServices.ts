@@ -5,6 +5,7 @@ import {
 } from "@/host/remote/experimentOwnership";
 import { msg } from "@/shared/messages";
 import { joinRuntimeShutdown } from "./joinRuntimeShutdown";
+import { formatGitErrorForLog } from "@/shared/gitErrorRedaction";
 import { DeviceWorkspaceService } from "@/host/devices/DeviceWorkspaceService";
 import { DeviceHubRuntime } from "@/host/devices/DeviceHubRuntime";
 import {
@@ -47,6 +48,7 @@ import {
   ProjectWatchLeases,
 } from "@/host/gitState";
 import { ForgeActivityService } from "@/host/forgeActivity";
+import { ThreadTurnGitRefreshService } from "@/host/gitState/ThreadTurnGitRefreshService";
 import {
   buildPrWatchExecutionDeps,
   createDevicePrWatchService,
@@ -180,6 +182,7 @@ export class BackendDurableServices {
   readonly gitStateService: GitStateService;
   readonly gitSummaries: HostGitSummariesController;
   readonly forgeActivityService: ForgeActivityService;
+  private readonly threadTurnGitRefresh: ThreadTurnGitRefreshService;
   /** Per-owner leases on the supervisor's shared project watcher. Lives with
    * the durable host so remote-server replacement and supervisor resets keep
    * every client's watch interest. */
@@ -309,6 +312,14 @@ export class BackendDurableServices {
       executor: createGitStateExecutor((name, payload) => supervisor.call(name, payload)),
       getProject: dbGetProject,
       getProjects: dbGetProjects,
+      onRemoteFetchError: ({ projectId, error }) => {
+        // Reported once per distinct message; the logged text is redacted and
+        // capped because git output can embed credentials.
+        console.warn(
+          `[git-state] background fetch failed for project ${projectId}:`,
+          formatGitErrorForLog(error),
+        );
+      },
       onPatch: (patch) => {
         // Deliver the authoritative patch first: the host-side projections are
         // derived work and must never withhold a patch from remote clients or
@@ -365,6 +376,16 @@ export class BackendDurableServices {
       gitState: this.gitStateService,
       publish: (event) => options.onForgeActivity?.(event),
       ...(options.reportError ? { reportError: options.reportError } : {}),
+    });
+    this.threadTurnGitRefresh = new ThreadTurnGitRefreshService({
+      getThread: dbGetThread,
+      refreshAfterTurn: (target) => this.gitStateService.refreshAfterTurn(target),
+      onError: ({ threadId, error }) => {
+        console.warn(
+          `[git-state] post-turn refresh failed for thread ${threadId}:`,
+          formatGitErrorForLog(error),
+        );
+      },
     });
     this.projectWatchLeases = new ProjectWatchLeases({
       call: (name, payload, callOptions) => supervisor.call(name, payload, callOptions),
@@ -885,6 +906,7 @@ export class BackendDurableServices {
     this.prWatchService.observeSupervisorEvent(event);
     this.prMergeLifecycle.observeSupervisorEvent(event);
     this.forgeActivityService.observeSupervisorEvent(event);
+    this.threadTurnGitRefresh.observeSupervisorEvent(event);
     this.gitStateService.observeSupervisorEvent(event);
     return false;
   }
@@ -939,6 +961,7 @@ export class BackendDurableServices {
         () => this.prWatchService.dispose(),
         () => this.prMergeLifecycle.dispose(),
         () => Promise.resolve(this.forgeActivityService.dispose()),
+        () => Promise.resolve(this.threadTurnGitRefresh.dispose()),
         () => {
           this.gitSummaries.dispose();
           return this.gitStateService.dispose();

@@ -5,6 +5,7 @@
     <string name="git_summary_not_repo">No es un repositorio</string>
     <string name="git_summary_pull_request">Pull request #%1$d</string>
     <string name="git_summary_state_description">Rama %1$s, %2$d commits por delante y %3$d commits por detrás del remoto.</string>
+    <string name="git_summary_fetch_problem">No se pudo obtener de %1$s. Los recuentos de por delante y por detrás pueden estar desactualizados.</string>
     <plurals name="git_summary_project_active_threads">
         <item quantity="one">%1$d hilo con cambios</item>
         <item quantity="other">%1$d hilos con cambios</item>

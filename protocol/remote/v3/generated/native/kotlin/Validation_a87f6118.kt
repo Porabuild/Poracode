@@ -69,6 +69,10 @@ internal val schema_1399799a226dcc71: RemoteSchema by lazy {
     RemoteSchema(type = "array", items = schema_00b1d6328e3a57b5, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_13af3c9394e74de4: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("statuses"), properties = mapOf("statuses" to schema_414bf0b58d080154), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_13c8eaff6d71d8fe: RemoteSchema by lazy {
     RemoteSchema(unionKind = "anyOf", options = listOf(schema_8e43cad70cd70de7, schema_b7c373d0981a5441), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }

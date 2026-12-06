@@ -3790,6 +3790,89 @@
         }
       }
     },
+    "workspace.git.remoteFetchProblem.accessibility": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abruf von %1$@ fehlgeschlagen. Die Anzahl voraus und zurück ist möglicherweise veraltet."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't fetch from %1$@. Ahead and behind counts may be out of date."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo obtener de %1$@. Es posible que los recuentos de adelanto y retraso estén desactualizados."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de récupérer depuis %1$@. Les nombres de commits en avance et en retard peuvent être obsolètes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ からフェッチできませんでした。先行数と遅延数が最新でない可能性があります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@에서 가져오지 못했습니다. 앞섬/뒤처짐 개수가 최신이 아닐 수 있습니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nie udało się pobrać z %1$@. Liczby commitów przed i za mogą być nieaktualne."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível buscar de %1$@. As contagens de adiantado e atrasado podem estar desatualizadas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось выполнить fetch из %1$@. Количество коммитов впереди и позади может быть неактуальным."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ üzerinden getirme başarısız oldu. Önde ve geride sayıları güncel olmayabilir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не вдалося виконати fetch з %1$@. Кількість комітів попереду й позаду може бути неактуальною."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Không thể tải về từ %1$@. Số lượng commit đi trước và tụt sau có thể đã lỗi thời."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从 %1$@ 获取。领先和落后的数量可能已过期。"
+          }
+        }
+      }
+    },
     "workspace.git.select": {
       "extractionState": "manual",
       "localizations": {

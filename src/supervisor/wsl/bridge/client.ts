@@ -407,6 +407,8 @@ export interface WslGitExecInput {
   env?: Record<string, string>;
   loginEnv?: boolean;
   timeoutMs?: number;
+  /** Written to the process's stdin, then closed. At most 1 MiB. */
+  input?: string;
 }
 
 export interface WslGitExecResult {

@@ -26,6 +26,7 @@ import {
   gitPullPayloadSchema,
   gitPruneWorktreesPayloadSchema,
   gitPushPayloadSchema,
+  gitReconcileTrackingRefPayloadSchema,
   gitRemoveWorktreePayloadSchema,
   gitRevertAllPayloadSchema,
   gitRevertPayloadSchema,
@@ -61,6 +62,7 @@ import {
   gitMergeToSourceResultSchema,
   gitProjectSnapshotResultSchema,
   gitPullFromSourceResultSchema,
+  gitReconcileTrackingRefResultSchema,
   gitStatusResultSchema,
   gitSwitchBranchResultSchema,
   gitSyncResultSchema,
@@ -126,6 +128,8 @@ import type {
   GitPullPayload,
   GitPruneWorktreesPayload,
   GitPushPayload,
+  GitReconcileTrackingRefPayload,
+  GitReconcileTrackingRefResult,
   GitRemoveWorktreePayload,
   GitRevertAllPayload,
   GitRevertPayload,
@@ -315,6 +319,16 @@ export const gitProcedures = {
     "supervisor",
     gitFetchPayloadSchema,
     omittedResultSchema,
+  ),
+  gitReconcileTrackingRef: definePayloadProcedure<
+    GitReconcileTrackingRefPayload,
+    GitReconcileTrackingRefResult,
+    "supervisor"
+  >(
+    "gitReconcileTrackingRef",
+    "supervisor",
+    gitReconcileTrackingRefPayloadSchema,
+    gitReconcileTrackingRefResultSchema,
   ),
   gitListWorktrees: definePayloadProcedure<
     GitListWorktreesPayload,

@@ -67,6 +67,7 @@ export class GitCafeReview implements ForgeReviewAdapter {
           autoFix: this.source.capabilities.autoFix && r.isCrossFork === false,
         },
       },
+      ...(typeof r.isCrossFork === "boolean" ? { isCrossRepository: r.isCrossFork } : {}),
       number: requiredNumber(r.number),
       title: str(r.title),
       url: `${this.source.host}/${encodePath(this.source.repository)}/pull/${num(r.number)}`,

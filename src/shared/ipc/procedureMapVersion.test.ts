@@ -152,10 +152,14 @@ import { REMOTE_PROCEDURE_SPECS, isRemoteProcedure } from "../remote/procedures"
 // Native OS emoji picker adds one additive main-local name (`showEmojiPanel`,
 // outside the remote allowlist); older peers reject the unknown name before any
 // effect and the menu only offers it on supported native shells, so hop 19 stays.
-const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:530cea365c2e281841fe8fd1f75e3f860c0906b33c40d8f7b4809e54c105a306`;
+// Stale remote-tracking ref repair adds one supervisor-only name
+// (`gitReconcileTrackingRef`, outside the remote allowlist) that only the owning
+// host's git-state service calls. Older supervisors reject the unknown name before
+// any effect and the caller treats that as "no repair", so hop 19 stays compatible.
+const HOP_PIN = `${IPC_PROCEDURE_MAP_VERSION}:84f948f99b5e14674dbf4d2d95aaade77b1bfdee16038daa4f1e8b42184ee818`;
 
 const preWorkspaceTerminalMap = (line: string) =>
-  !/^(controlWorkspaceTerminal|appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel):/u.test(
+  !/^(controlWorkspaceTerminal|appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel|gitReconcileTrackingRef):/u.test(
     line,
   );
 
@@ -165,7 +169,7 @@ describe("IPC procedure map versioning", () => {
       .split("\n")
       .filter(
         (line) =>
-          !/^(appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel):/u.test(
+          !/^(appThreadRequests|gitWorktreeSourceBranchBatch|resolveMcpSessionIdentity|showEmojiPanel|gitReconcileTrackingRef):/u.test(
             line,
           ),
       )

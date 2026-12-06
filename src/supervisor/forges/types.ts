@@ -22,6 +22,9 @@ import type {
   PullRequestSummary,
 } from "@/shared/contracts";
 
+/** Tip of a branch on the forge's repository, as the forge reports it. */
+export type RemoteBranchHead = { exists: false } | { exists: true; sha: string };
+
 /** Bound to one repository and one credential. Failed actions never change either. */
 export interface ForgeReviewAdapter {
   source: ForgeRepository;
@@ -49,6 +52,8 @@ export interface ForgeReviewAdapter {
     remove: ForgeReviewerRef[],
   ): Promise<void>;
   commitDiff?(number: number, commit: string): Promise<string>;
+  /** `undefined` when the forge cannot answer; never guesses that a branch is gone. */
+  remoteBranchHead?(branch: string): Promise<RemoteBranchHead | undefined>;
   /** `subjectId` is a comment id; absent reacts to the review description. */
   react?(
     number: number,

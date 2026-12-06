@@ -5,6 +5,7 @@
     <string name="git_summary_not_repo">非仓库</string>
     <string name="git_summary_pull_request">拉取请求 #%1$d</string>
     <string name="git_summary_state_description">分支 %1$s，领先远程 %2$d 个提交，落后 %3$d 个提交。</string>
+    <string name="git_summary_fetch_problem">无法从 %1$s 获取。领先和落后的提交数可能已过期。</string>
     <plurals name="git_summary_project_active_threads">
         <item quantity="other">%1$d 个有更改的线程</item>
     </plurals>

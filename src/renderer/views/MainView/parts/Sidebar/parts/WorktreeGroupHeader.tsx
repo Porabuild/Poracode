@@ -112,7 +112,11 @@ export function WorktreeGroupHeader({
   const gitBadges = (
     <>
       {!compactLayout ? (
-        <SyncBadge projectId={props.projectId} worktreePath={props.worktreePath} />
+        <SyncBadge
+          projectId={props.projectId}
+          worktreePath={props.worktreePath}
+          showFetchProblemWhenSynced
+        />
       ) : null}
       <GitBadge
         projectId={props.projectId}

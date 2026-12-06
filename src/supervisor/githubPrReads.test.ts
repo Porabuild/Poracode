@@ -215,4 +215,93 @@ describe("GitHubService", () => {
       expect(rejection.cause).toBe(failure);
     });
   });
+
+  describe("remoteBranchHead", () => {
+    const SHA = "0123456789abcdef0123456789abcdef01234567";
+    const refArgs = (branch: string) => [
+      "api",
+      "graphql",
+      "-F",
+      "owner={owner}",
+      "-F",
+      "name={repo}",
+      "-f",
+      `qualifiedName=refs/heads/${branch}`,
+      "-f",
+      "query=query($owner: String!, $name: String!, $qualifiedName: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $qualifiedName) { target { oid } } } }",
+    ];
+    const data = (repository: unknown) => JSON.stringify({ data: { repository } });
+
+    it("returns the branch tip from the exact ref lookup", async () => {
+      const runner = new ScriptedCommandRunner([
+        { args: refArgs("feature/x"), stdout: data({ ref: { target: { oid: SHA } } }) },
+      ]);
+
+      await expect(
+        new GitHubService(runner).remoteBranchHead(location, "feature/x"),
+      ).resolves.toEqual({ exists: true, sha: SHA });
+    });
+
+    it("queries the exact qualified ref name through GraphQL", async () => {
+      const calls: string[][] = [];
+      const runner: GitHubCommandRunner = {
+        run: (_location, args) => {
+          calls.push(args);
+          return Promise.resolve(data({ ref: { target: { oid: SHA } } }));
+        },
+      };
+
+      await new GitHubService(runner).remoteBranchHead(location, "feature/x");
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toContain("graphql");
+      expect(calls[0]).toContain("qualifiedName=refs/heads/feature/x");
+    });
+
+    it("reports a deleted branch when the repository resolves and the ref is null", async () => {
+      const runner = new ScriptedCommandRunner([
+        { args: refArgs("feature/x"), stdout: data({ ref: null }) },
+      ]);
+
+      await expect(
+        new GitHubService(runner).remoteBranchHead(location, "feature/x"),
+      ).resolves.toEqual({ exists: false });
+    });
+
+    it.each<[string, (args: string[]) => ScriptedCall]>([
+      ["a null repository", (args) => ({ args, stdout: data(null) })],
+      ["a missing repository", (args) => ({ args, stdout: JSON.stringify({ data: {} }) })],
+      [
+        "an errors array",
+        (args) => ({
+          args,
+          stdout: JSON.stringify({
+            errors: [{ message: "Could not resolve to a Repository" }],
+            data: { repository: { ref: null } },
+          }),
+        }),
+      ],
+      [
+        "a malformed object id",
+        (args) => ({ args, stdout: data({ ref: { target: { oid: "--oops" } } }) }),
+      ],
+      ["a ref without a target", (args) => ({ args, stdout: data({ ref: {} }) })],
+      ["unparseable output", (args) => ({ args, stdout: "not json" })],
+      ["an HTTP 404 failure", (args) => ({ args, error: new Error("gh: Not Found (HTTP 404)") })],
+      ["a server error", (args) => ({ args, error: new Error("gh: Server Error (HTTP 500)") })],
+      [
+        "a missing credential",
+        (args) => ({
+          args,
+          error: new Error("gh: To get started with GitHub CLI, run: gh auth login"),
+        }),
+      ],
+    ])("answers nothing after %s", async (_name, outcome) => {
+      const runner = new ScriptedCommandRunner([outcome(refArgs("feature/x"))]);
+
+      await expect(
+        new GitHubService(runner).remoteBranchHead(location, "feature/x"),
+      ).resolves.toBeUndefined();
+    });
+  });
 });

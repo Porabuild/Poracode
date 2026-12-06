@@ -39,6 +39,13 @@ export const gitStatusResultSchema = z.object({
   mergeInProgress: z.boolean().optional(),
   mergeMessage: z.string().optional(),
   conflictFiles: z.array(gitFileChangeSchema).optional(),
+  remoteFetchProblem: z
+    .object({
+      remote: z.string(),
+      message: z.string().max(1000),
+      failedAt: z.string(),
+    })
+    .optional(),
 });
 
 export const gitDiffResultSchema = z.object({
@@ -153,6 +160,33 @@ export const gitGetWorktreeSourceBranchResultSchema = z.object({
 export const gitWorktreeSourceBranchBatchResultSchema = z.object({
   results: z.record(z.string(), gitGetWorktreeSourceBranchResultSchema),
 });
+
+export const gitReconcileTrackingRefResultSchema = z.discriminatedUnion("changed", [
+  z.object({
+    changed: z.literal(true),
+    action: z.enum(["fast-forwarded", "pruned"]),
+    trackingRef: z.string(),
+    from: z.string().nullable(),
+    to: z.string().nullable(),
+  }),
+  z.object({
+    changed: z.literal(false),
+    reason: z.enum([
+      "cross-repository",
+      "upstream-mismatch",
+      "repository-mismatch",
+      "not-merged",
+      "remote-branch-missing",
+      "up-to-date",
+      "head-unknown",
+      "commit-missing",
+      "not-fast-forward",
+      "local-not-in-merged-head",
+      "no-tracking-ref",
+      "error",
+    ]),
+  }),
+]);
 
 export const gitGetWorktreeOwnerResultSchema = z.object({
   ownerToken: z.string().nullable(),

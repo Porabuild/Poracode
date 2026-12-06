@@ -143,7 +143,38 @@ data class GitStatusResult(
     val mergeInProgress: Boolean? = null,
     val mergeMessage: String? = null,
     val conflictFiles: List<GitFileChange>? = null,
+    /** Set by newer hosts while the last `git fetch` failed; absent on old hosts. */
+    val remoteFetchProblem: GitRemoteFetchProblem? = null,
 )
+
+/**
+ * Detail-surface rule: surface the failed fetch whenever the repo has a remote,
+ * even at 0 ahead / 0 behind (the remote may have advanced since the last good
+ * fetch). Per-thread badges use [showsFetchProblemBadge] instead.
+ */
+val GitStatusResult.showsFetchProblem: Boolean
+    get() = remoteFetchProblem != null && hasRemote
+
+/**
+ * The last `git fetch` of a repository failed, so ahead/behind counts may be
+ * stale. [message] is already redacted by the host (at most 1000 characters).
+ */
+@Serializable
+data class GitRemoteFetchProblem(
+    val remote: String,
+    val message: String = "",
+    val failedAt: String = "",
+) {
+    /** [message] trimmed and cut to [limit] characters for secondary display. */
+    fun displayMessage(limit: Int = DISPLAY_MESSAGE_LIMIT): String {
+        val trimmed = message.trim()
+        return if (trimmed.length <= limit) trimmed else trimmed.take(limit).trimEnd() + "…"
+    }
+
+    companion object {
+        const val DISPLAY_MESSAGE_LIMIT = 200
+    }
+}
 
 @Serializable
 data class GitDiffResult(

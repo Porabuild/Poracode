@@ -244,6 +244,9 @@ export function areGitStatusesEqual(a: GitStatusResult | undefined, b: GitStatus
     a.totalInsertions === b.totalInsertions &&
     a.totalDeletions === b.totalDeletions &&
     a.mergeInProgress === b.mergeInProgress &&
+    a.remoteFetchProblem?.remote === b.remoteFetchProblem?.remote &&
+    a.remoteFetchProblem?.message === b.remoteFetchProblem?.message &&
+    a.remoteFetchProblem?.failedAt === b.remoteFetchProblem?.failedAt &&
     areStatusFilesEqual(a.conflictFiles, b.conflictFiles) &&
     areStatusFilesEqual(a.staged, b.staged) &&
     areStatusFilesEqual(a.unstaged, b.unstaged)

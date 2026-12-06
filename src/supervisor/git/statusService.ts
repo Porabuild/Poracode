@@ -5,6 +5,7 @@ import {
   type GitDiffResult,
   type GitFileChange,
   type GitFileContentResult,
+  type GitRemoteInfo,
   type GitStatusDetail,
   type GitStatusResult,
   type ProjectLocation,
@@ -97,6 +98,14 @@ export class GitStatusService {
   setWslClient(client: WslBridgeClient | undefined): void {
     this.wslClient = client;
     this.invalidateStatus();
+  }
+
+  /** Resolves SSH host aliases (for example `github.com-work`) to the canonical host. */
+  resolveRemoteInfo(
+    location: ProjectLocation,
+    info: GitRemoteInfo | null,
+  ): Promise<GitRemoteInfo | null> {
+    return resolveGitRemoteInfo(location, info, this.remoteIdentityRuntime);
   }
 
   invalidateStatus(location?: ProjectLocation): void {

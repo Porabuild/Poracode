@@ -34,7 +34,9 @@ export default {
       commands.push(
         `cross-env npm_lifecycle_event=lint bun lint --type-aware --fix --deny-warnings ${batch}`,
       );
-      commands.push(`cross-env npm_lifecycle_event=fmt bun fmt ${batch}`);
+      commands.push(
+        `cross-env npm_lifecycle_event=fmt bun fmt --no-error-on-unmatched-pattern ${batch}`,
+      );
     }
     for (let i = 0; i < tuiFiles.length; i += batchSize) {
       const batch = tuiFiles
@@ -42,10 +44,13 @@ export default {
         .map((f) => `"${f}"`)
         .join(" ");
       commands.push(`cross-env npm_lifecycle_event=lint bun lint --fix --deny-warnings ${batch}`);
-      commands.push(`cross-env npm_lifecycle_event=fmt bun fmt ${batch}`);
+      commands.push(
+        `cross-env npm_lifecycle_event=fmt bun fmt --no-error-on-unmatched-pattern ${batch}`,
+      );
     }
     return commands;
   },
+  // A batch can hold only format-ignored files (generated protocol JSON), which fmt rejects.
   "*.{json,jsonc,css,md,html,yml,toml}": (filenames) => {
     const files = lintable(filenames);
     const commands = [];
@@ -54,7 +59,9 @@ export default {
         .slice(i, i + batchSize)
         .map((f) => `"${f}"`)
         .join(" ");
-      commands.push(`cross-env npm_lifecycle_event=fmt bun fmt ${batch}`);
+      commands.push(
+        `cross-env npm_lifecycle_event=fmt bun fmt --no-error-on-unmatched-pattern ${batch}`,
+      );
     }
     return commands;
   },

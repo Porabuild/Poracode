@@ -320,8 +320,8 @@ val RemoteRootCodecs.procedureU2EGetGitFileContentU2EResult: RemoteRootCodec<Pro
 val RemoteRootCodecs.procedureU2EGetGitStatusU2ERequest: RemoteRootCodec<ProceduregetGitStatusRequest_c4d99dd3e3>
     get() = RemoteRootCodec("procedure.getGitStatus.request", serializer<ProceduregetGitStatusRequest_c4d99dd3e3>(), schema_c4d99dd3e3a1ba03)
 
-val RemoteRootCodecs.procedureU2EGetGitStatusU2EResult: RemoteRootCodec<ProceduregetGitStatusResult_c1d4a9f752>
-    get() = RemoteRootCodec("procedure.getGitStatus.result", serializer<ProceduregetGitStatusResult_c1d4a9f752>(), schema_c1d4a9f752e166b1)
+val RemoteRootCodecs.procedureU2EGetGitStatusU2EResult: RemoteRootCodec<ProceduregetGitStatusResult_36928746a0>
+    get() = RemoteRootCodec("procedure.getGitStatus.result", serializer<ProceduregetGitStatusResult_36928746a0>(), schema_36928746a04d7d2a)
 
 val RemoteRootCodecs.procedureU2EGetLatestAgentVersionU2ERequest: RemoteRootCodec<ProceduregetLatestAgentVersionRequest_6b8e8b4962>
     get() = RemoteRootCodec("procedure.getLatestAgentVersion.request", serializer<ProceduregetLatestAgentVersionRequest_6b8e8b4962>(), schema_6b8e8b49620792bb)

@@ -3,7 +3,7 @@ import Foundation
 /// Read-only per-thread Git/PR summary published by the host.
 ///
 /// Port of `remoteThreadGitSummarySchema` (`src/shared/remote/protocol.ts`).
-/// Every field is required on the wire; `pr` is nullable but never omitted.
+/// Every field is required on the wire except `remoteFetchProblem`; `pr` is nullable but never omitted.
 struct GitThreadSummary: Sendable, Equatable {
   struct PullRequest: Sendable, Equatable {
     enum State: String, Sendable, Equatable, CaseIterable {
@@ -28,6 +28,8 @@ struct GitThreadSummary: Sendable, Equatable {
   var ahead: Int
   var behind: Int
   var pullRequest: PullRequest?
+  /// Present only when the summary is derived from a host git status whose last fetch failed.
+  var remoteFetchProblem: ProjectGitRemoteFetchProblem?
 
   var hasLocalChanges: Bool { totalInsertions > 0 || totalDeletions > 0 }
   var isDiverged: Bool { ahead > 0 || behind > 0 }
@@ -40,6 +42,7 @@ struct GitThreadSummary: Sendable, Equatable {
     ahead = status.ahead
     behind = status.behind
     pullRequest = nil
+    remoteFetchProblem = status.remoteFetchProblem
   }
 
   init(wire value: JSONValue) throws {
@@ -59,6 +62,18 @@ struct GitThreadSummary: Sendable, Equatable {
       throw GitStateDecoding.invalid("RemoteThreadGitSummary.pr")
     }
     self.pullRequest = pr.isNull ? nil : try Self.pullRequest(pr)
+    self.remoteFetchProblem = try Self.fetchProblem(object["remoteFetchProblem"])
+  }
+
+  /// Optional on the wire: absent on old hosts and after a successful fetch.
+  private static func fetchProblem(_ value: JSONValue?) throws -> ProjectGitRemoteFetchProblem? {
+    guard let value, !value.isNull else { return nil }
+    guard let object = value.objectValue,
+      let remote = object["remote"]?.stringValue,
+      let message = object["message"]?.stringValue,
+      let failedAt = object["failedAt"]?.stringValue
+    else { throw GitStateDecoding.invalid("RemoteThreadGitSummary.remoteFetchProblem") }
+    return ProjectGitRemoteFetchProblem(remote: remote, message: message, failedAt: failedAt)
   }
 
   /// Decodes a full `Record<threadId, summary>` replacement.

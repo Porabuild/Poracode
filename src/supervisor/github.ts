@@ -51,6 +51,7 @@ import { parseGitRemoteFetchLine } from "@/shared/forgeRemote";
 // public surface stays identical for github.test.ts and bridge consumers.
 export { aggregateChecksStatus, mapGitHubApiRepo, parseGhAuthAccounts } from "./githubMappers";
 import { buildAgentCommand, primeProjectShellEnv } from "./agents/base";
+import type { RemoteBranchHead } from "./forges/types";
 import { getLocationIdentity, resolveClonedProjectPath } from "./git/exec";
 import type { WslBridgeClient, WslProcessExecResult } from "./wsl/bridge/client";
 
@@ -1544,6 +1545,45 @@ export class GitHubService {
       return { comments: threads.flatMap((thread) => thread.comments), threads };
     } catch (err) {
       throw classifyError(err, "api pull request review threads");
+    }
+  }
+
+  /**
+   * Tip of `branch` in the review repository. `undefined` unless GitHub gave a
+   * definite answer: only a resolved repository whose `ref` is null means the
+   * branch is gone. Errors, a missing repository and a malformed id say nothing.
+   */
+  async remoteBranchHead(
+    location: ProjectLocation,
+    branch: string,
+  ): Promise<RemoteBranchHead | undefined> {
+    try {
+      const stdout = await this.runGh(location, [
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "name={repo}",
+        "-f",
+        `qualifiedName=refs/heads/${branch}`,
+        "-f",
+        "query=query($owner: String!, $name: String!, $qualifiedName: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: $qualifiedName) { target { oid } } } }",
+      ]);
+      const body = JSON.parse(stdout) as {
+        errors?: unknown;
+        data?: { repository?: { ref?: { target?: { oid?: unknown } } | null } | null };
+      };
+      if (Array.isArray(body.errors) && body.errors.length > 0) return undefined;
+      const repository = body.data?.repository;
+      if (!repository || typeof repository !== "object") return undefined;
+      if (repository.ref === null) return { exists: false };
+      const oid = repository.ref?.target?.oid;
+      return typeof oid === "string" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu.test(oid)
+        ? { exists: true, sha: oid }
+        : undefined;
+    } catch {
+      return undefined;
     }
   }
 

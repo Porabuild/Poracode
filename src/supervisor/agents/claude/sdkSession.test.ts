@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   CanUseTool,
   PermissionMode,
@@ -1021,6 +1021,12 @@ describe("ClaudeSdkSession", () => {
   });
 
   it("lets the WSL and Windows shell env the spawn layers under win over the artifact default", async () => {
+    // The Windows path layers the host process env too; an agent shell that
+    // exports the variable must not decide this test.
+    vi.stubEnv("CLAUDE_CODE_ARTIFACT", undefined);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
     const launch = async (location: ProjectLocation) => {
       mockSdk.query.mockReturnValue(createFakeQuery().runtime);
       const session = await ClaudeSdkSession.create({

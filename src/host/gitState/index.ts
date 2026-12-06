@@ -20,6 +20,7 @@ export function createGitStateExecutor(call: GitStateSupervisorCaller): GitState
   return {
     ghPollPullRequests: (payload) => call("ghPollPullRequests", payload),
     gitFetch: (payload) => call("gitFetch", payload),
+    gitReconcileTrackingRef: (payload) => call("gitReconcileTrackingRef", payload),
     gitProjectSnapshot: (payload) => call("gitProjectSnapshot", payload),
     gitListWorktrees: (payload) => call("gitListWorktrees", payload),
     getGitStatus: (payload) => call("getGitStatus", payload),

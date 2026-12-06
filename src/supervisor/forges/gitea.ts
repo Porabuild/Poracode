@@ -18,7 +18,7 @@ import type {
   PrReviewThread,
   PullRequestSummary,
 } from "@/shared/contracts";
-import { ForgeApi } from "./api";
+import { ForgeApi, ForgeHttpError } from "./api";
 import {
   author,
   draftComment,
@@ -50,9 +50,21 @@ import {
   str,
   type ApiObject,
   type ForgeReviewAdapter,
+  type RemoteBranchHead,
 } from "./types";
 
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu;
 const REVIEWER_CANDIDATES = 50;
+/** Whether the head lives in another repository; absent unless the payload says so. */
+function crossRepository(r: ApiObject): { isCrossRepository?: boolean } {
+  const head = object(object(r.head).repo);
+  const base = object(object(r.base).repo);
+  if (typeof head.id === "number" && typeof base.id === "number")
+    return { isCrossRepository: head.id !== base.id };
+  if (typeof head.full_name === "string" && typeof base.full_name === "string")
+    return { isCrossRepository: head.full_name.toLowerCase() !== base.full_name.toLowerCase() };
+  return {};
+}
 /**
  * The host has no reaction summary on comments, so each comment costs one read.
  * Only the newest comments get reactions; older ones leave the field absent.
@@ -101,6 +113,26 @@ export class GiteaReview implements ForgeReviewAdapter {
   private path(number?: number) {
     return `${this.repo}/pulls${number ? `/${number}` : ""}`;
   }
+  /**
+   * Tip of `branch`. `undefined` unless the host gave a definite answer: only a
+   * 404 for the branch, after the repository itself was readable, means it is gone.
+   */
+  async remoteBranchHead(branch: string): Promise<RemoteBranchHead | undefined> {
+    try {
+      await this.api.json(this.repo);
+    } catch {
+      return undefined;
+    }
+    try {
+      const result = await this.api.json(`${this.repo}/branches/${encodeURIComponent(branch)}`);
+      const sha = str(object(result.commit).id);
+      return COMMIT_SHA.test(sha) ? { exists: true, sha } : undefined;
+    } catch (error) {
+      return error instanceof ForgeHttpError && error.status === 404
+        ? { exists: false }
+        : undefined;
+    }
+  }
   private pr(r: ApiObject): PrData {
     const draft = isDraft(r);
     return {
@@ -114,6 +146,7 @@ export class GiteaReview implements ForgeReviewAdapter {
               this.source.repository.toLowerCase(),
         },
       },
+      ...crossRepository(r),
       number: requiredNumber(r.number),
       title: str(r.title),
       url: str(r.html_url),

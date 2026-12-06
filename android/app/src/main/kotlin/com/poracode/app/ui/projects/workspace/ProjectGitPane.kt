@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,7 +33,9 @@ import androidx.compose.ui.unit.dp
 import com.poracode.app.R
 import com.poracode.app.model.GitFileChange
 import com.poracode.app.model.GitStatusResult
+import com.poracode.app.model.showsFetchProblem
 import com.poracode.app.session.projects.ProjectOperationFailure
+import com.poracode.app.ui.GitFetchProblemIcon
 import com.poracode.app.ui.components.EmptyStateView
 import com.poracode.app.ui.components.ErrorStateView
 import com.poracode.app.ui.components.LoadingStateView
@@ -121,6 +124,54 @@ internal fun ProjectGitPane(
     }
 }
 
+/**
+ * Ahead/behind count; while the host's last fetch failed on a repo with a
+ * remote, adds a warning mark and the redacted message. With 0/0 counts the
+ * remote may still have advanced, so the mark carries the explanatory sentence
+ * in place of the counts.
+ */
+@Composable
+private fun GitAheadBehindLine(status: GitStatusResult) {
+    val counts = stringResource(R.string.workspace_ahead_behind, status.ahead, status.behind)
+    val problem = status.remoteFetchProblem?.takeIf { status.showsFetchProblem }
+    if (problem == null) {
+        Text(
+            counts,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val spoken = stringResource(R.string.git_summary_fetch_problem, problem.remote)
+    val hasCounts = status.ahead != 0L || status.behind != 0L
+    Column(
+        Modifier.semantics(mergeDescendants = true) {
+            contentDescription = if (hasCounts) "$counts. $spoken" else spoken
+        },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (hasCounts) counts else spoken,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            GitFetchProblemIcon(Modifier.size(14.dp))
+        }
+        val message = problem.displayMessage()
+        if (message.isNotEmpty()) {
+            Text(
+                message,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun GitChangeList(
     status: GitStatusResult,
@@ -158,11 +209,7 @@ private fun GitChangeList(
                         stringResource(R.string.workspace_branch, status.branch),
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    Text(
-                        stringResource(R.string.workspace_ahead_behind, status.ahead, status.behind),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    GitAheadBehindLine(status)
                     Text(
                         stringResource(
                             R.string.workspace_change_totals,

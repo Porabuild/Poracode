@@ -23,6 +23,17 @@ export interface GitFileChange {
 export const gitStatusDetailSchema = z.enum(["summary", "full"]);
 export type GitStatusDetail = z.infer<typeof gitStatusDetailSchema>;
 
+/**
+ * The most recent `git fetch` of the checkout's repository failed, so ahead,
+ * behind and tracking may describe an outdated view of the remote. Cleared by
+ * the next successful fetch. `message` is redacted (no URLs or credentials).
+ */
+export interface GitRemoteFetchProblem {
+  remote: string;
+  message: string;
+  failedAt: string;
+}
+
 export interface GitStatusResult {
   detail?: GitStatusDetail;
   isRepo: boolean;
@@ -41,6 +52,7 @@ export interface GitStatusResult {
   mergeInProgress?: boolean;
   mergeMessage?: string;
   conflictFiles?: GitFileChange[];
+  remoteFetchProblem?: GitRemoteFetchProblem;
 }
 
 export interface GitDiffResult {
@@ -387,6 +399,75 @@ export const gitFetchPayloadSchema = z.object({
   prune: z.boolean().default(false),
 });
 export type GitFetchPayload = z.infer<typeof gitFetchPayloadSchema>;
+
+/** Object ids are 40 (SHA-1) or 64 (SHA-256) hex characters. */
+const gitObjectIdSchema = z.string().regex(/^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$/u);
+
+const reconcileTargetFields = {
+  /** Checkout (worktree or project root) where `branch` lives. */
+  projectLocation: projectLocationSchema,
+  /** Local branch name; equals the remote branch name. */
+  branch: z.string().min(1).max(255),
+  /** Remote name of the forge repository, for example `origin`. */
+  remote: z.string().min(1).max(255),
+};
+
+/**
+ * Repairs a stale local remote-tracking ref from what the forge reports. It only
+ * does what a successful `git fetch --prune` would do, and only when provably safe.
+ * - `pull-request`: from the branch's same-repository pull request.
+ * - `branch-head`: from the forge's current tip of the branch, used when there is
+ *   no usable pull request and the host's own fetch failed; it never deletes refs.
+ */
+export const gitReconcileTrackingRefPayloadSchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("pull-request"),
+    ...reconcileTargetFields,
+    /**
+     * Forge identity of the pull request's repository (`ForgeRepository.host` and
+     * `.repository`). The remote's URL must resolve to it, or nothing changes.
+     */
+    repository: z.object({
+      host: z.string().min(1).max(512),
+      repository: z.string().min(1).max(512),
+    }),
+    pr: z.object({
+      state: z.enum(["open", "draft", "merged", "closed"]),
+      headSha: gitObjectIdSchema,
+      isCrossRepository: z.boolean(),
+    }),
+  }),
+  z.object({
+    mode: z.literal("branch-head"),
+    ...reconcileTargetFields,
+  }),
+]);
+export type GitReconcileTrackingRefPayload = z.infer<typeof gitReconcileTrackingRefPayloadSchema>;
+
+export type GitReconcileTrackingRefResult =
+  | {
+      changed: true;
+      action: "fast-forwarded" | "pruned";
+      trackingRef: string;
+      from: string | null;
+      to: string | null;
+    }
+  | {
+      changed: false;
+      reason:
+        | "cross-repository"
+        | "upstream-mismatch"
+        | "repository-mismatch"
+        | "not-merged"
+        | "remote-branch-missing"
+        | "up-to-date"
+        | "head-unknown"
+        | "commit-missing"
+        | "not-fast-forward"
+        | "local-not-in-merged-head"
+        | "no-tracking-ref"
+        | "error";
+    };
 
 export const gitListWorktreesPayloadSchema = z.object({
   projectLocation: projectLocationSchema,

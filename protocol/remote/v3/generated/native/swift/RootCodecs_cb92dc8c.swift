@@ -137,7 +137,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EShellU2DSnapshotU2EResponse: RemoteRootCodec<RouteshellU2DSnapshotResponse_96101e963c> = .init(id: "route.shell-snapshot.response", schema: RemoteSchemas.schema_96101e963c06d97c)
+  static let routeU2EShellU2DSnapshotU2EResponse: RemoteRootCodec<RouteshellU2DSnapshotResponse_e85cb1697b> = .init(id: "route.shell-snapshot.response", schema: RemoteSchemas.schema_e85cb1697b8d9d3b)
 }
 
 public extension RemoteRootCodecs {
@@ -333,7 +333,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DListU2EResponse: RemoteRootCodec<RoutethreadU2DListResponse_d7fc035995> = .init(id: "route.thread-list.response", schema: RemoteSchemas.schema_d7fc0359957350fd)
+  static let routeU2EThreadU2DListU2EResponse: RemoteRootCodec<RoutethreadU2DListResponse_a52dd9c793> = .init(id: "route.thread-list.response", schema: RemoteSchemas.schema_a52dd9c793a30385)
 }
 
 public extension RemoteRootCodecs {
