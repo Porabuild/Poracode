@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "오류"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12519,6 +12519,7 @@ msgstr "데이터 없음"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "아직 데이터가 없습니다"
 
@@ -13032,7 +13033,7 @@ msgstr "불러오지 않음"
 msgid "Not reported by service"
 msgstr "서비스에서 제공하지 않음"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "실행되지 않음"
 
@@ -13044,12 +13045,12 @@ msgstr "{names}이(가) 오프라인이라 저장되지 않았습니다. 다시 
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "아직 {unlinkedNames}와(과) 공유되지 않습니다. 프로젝트 이름만 일치합니다."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "로그인되지 않음"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "지원되지 않음"
 
@@ -15323,8 +15324,8 @@ msgstr "v{0} 업데이트 대기 중"
 msgid "Quit"
 msgstr "종료"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "할당량 도달"
 
@@ -15352,7 +15353,7 @@ msgstr "소진됨"
 msgid "Ran out · resets in {resets}"
 msgstr "소진 ·{resets}에서 재설정"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "속도 제한"
 
@@ -16802,7 +16803,7 @@ msgstr "오른쪽"
 msgid "Right panel"
 msgstr "오른쪽 패널"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "마우스 오른쪽 버튼을 클릭해 링 전환"
 

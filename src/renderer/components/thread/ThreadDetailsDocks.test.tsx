@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentStatus, Thread, UsageSnapshot } from "@/shared/contracts";
 import { AppProvider } from "@/renderer/components/ui/provider";
@@ -439,6 +439,40 @@ describe("Thread details", () => {
     expect(screen.queryByText(/12\.34/)).not.toBeInTheDocument();
     act(() => useProviderUsageStore.setState({ snapshots: {} }));
     expect(screen.queryByLabelText("Agent usage")).not.toBeInTheDocument();
+  });
+
+  it("shows the detailed usage card when hovering the collapsed summary", async () => {
+    useProviderUsageStore.getState().setSnapshots([
+      {
+        ...snapshot("codex", 12.34),
+        plan: "ChatGPT Pro 20x",
+        windows: [
+          { id: "session", label: "Session", usedPercent: 48 },
+          { id: "weekly", label: "Weekly", usedPercent: 61 },
+        ],
+      },
+    ]);
+    render(
+      <AppProvider>
+        <ThreadAgentUsageDock threadId="t1" />
+      </AppProvider>,
+    );
+    const header = screen.getByRole("button", { name: "Usage" });
+    expect(header.querySelector("[title]")).toBeNull();
+
+    fireEvent.pointerMove(document.body, { pointerType: "mouse" });
+    fireEvent.pointerEnter(header.querySelector('[data-slot="tooltip-trigger"]')!, {
+      pointerType: "mouse",
+    });
+
+    const tooltip = await screen.findByRole("tooltip");
+    for (const text of ["Codex", "ChatGPT Pro 20x", "Session", "48%", "Weekly", "61%"]) {
+      expect(tooltip).toHaveTextContent(text);
+    }
+
+    fireEvent.click(header.querySelector('[data-slot="tooltip-trigger"]')!);
+    expect(header).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
   });
 
   it("shows reset countdowns and pace estimates alongside account usage bars", () => {

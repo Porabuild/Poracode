@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "lỗi"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12519,6 +12519,7 @@ msgstr "Không có dữ liệu"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "Chưa có dữ liệu"
 
@@ -13032,7 +13033,7 @@ msgstr "Chưa tải"
 msgid "Not reported by service"
 msgstr "Dịch vụ không cung cấp"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Chưa chạy"
 
@@ -13044,12 +13045,12 @@ msgstr "Chưa lưu trên {names} vì thiết bị đang ngoại tuyến. Hãy á
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Chưa dùng chung với {unlinkedNames}: chỉ có tên dự án trùng khớp."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Chưa đăng nhập"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Không được hỗ trợ"
 
@@ -15323,8 +15324,8 @@ msgstr "Đang chờ cập nhật lên v{0}"
 msgid "Quit"
 msgstr "Thoát"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Đã đạt hạn ngạch"
 
@@ -15352,7 +15353,7 @@ msgstr "Đã hết"
 msgid "Ran out · resets in {resets}"
 msgstr "Đã hết · đặt lại sau {resets}"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Bị giới hạn tốc độ"
 
@@ -16802,7 +16803,7 @@ msgstr "Phải"
 msgid "Right panel"
 msgstr "Bảng bên phải"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Nhấp chuột phải để đổi vòng"
 

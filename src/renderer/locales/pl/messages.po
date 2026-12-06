@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "błąd"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12519,6 +12519,7 @@ msgstr "Brak danych"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "Brak danych"
 
@@ -13032,7 +13033,7 @@ msgstr "Nie wczytano"
 msgid "Not reported by service"
 msgstr "Usługa nie podała informacji"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Nie działa"
 
@@ -13044,12 +13045,12 @@ msgstr "Nie zapisano na {names} — urządzenie jest offline. Zastosuj ponownie,
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Jeszcze nie udostępniono dla {unlinkedNames}: zgadza się tylko nazwa projektu."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Niezalogowany"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Nieobsługiwane"
 
@@ -15323,8 +15324,8 @@ msgstr "Oczekiwanie na aktualizację do v{0}"
 msgid "Quit"
 msgstr "Zakończ"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Limit osiągnięty"
 
@@ -15352,7 +15353,7 @@ msgstr "Skończyło się"
 msgid "Ran out · resets in {resets}"
 msgstr "Skończyło się · resetuje się za {resets}"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Ograniczono liczbę żądań"
 
@@ -16802,7 +16803,7 @@ msgstr "Prawo"
 msgid "Right panel"
 msgstr "Prawy panel"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Kliknij prawym przyciskiem, aby przełączyć pierścień"
 

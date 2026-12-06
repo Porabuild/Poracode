@@ -7528,8 +7528,8 @@ msgid "error"
 msgstr "エラー"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12517,6 +12517,7 @@ msgstr "データがありません"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "まだデータがありません"
 
@@ -13030,7 +13031,7 @@ msgstr "未読み込み"
 msgid "Not reported by service"
 msgstr "サービスからの報告なし"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "実行されていません"
 
@@ -13042,12 +13043,12 @@ msgstr "{names} はオフラインのため保存されていません。接続�
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "{unlinkedNames} とはまだ共有されていません。一致しているのはプロジェクト名だけです。"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "サインインしていません"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "サポートされていません"
 
@@ -15321,8 +15322,8 @@ msgstr "v{0}への更新待ち"
 msgid "Quit"
 msgstr "終了"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "クォータに達しました"
 
@@ -15350,7 +15351,7 @@ msgstr "使い切りました"
 msgid "Ran out · resets in {resets}"
 msgstr "使い切りました · {resets}後にリセット"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "レート制限あり"
 
@@ -16800,7 +16801,7 @@ msgstr "右"
 msgid "Right panel"
 msgstr "右パネル"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "右クリックでリングを切り替え"
 
