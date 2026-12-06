@@ -13,6 +13,8 @@ import { ContinueInProviderDialog } from "./ContinueInProviderDialog";
 
 type DialogProps = Parameters<typeof ContinueInProviderDialog>[0];
 
+const layout = vi.hoisted(() => ({ compact: false }));
+
 const { bridge } = vi.hoisted(() => ({
   bridge: {
     platform: "win32" as const,
@@ -22,6 +24,11 @@ const { bridge } = vi.hoisted(() => ({
       .fn<() => Promise<{ entries: unknown[]; totalIndexed: number }>>()
       .mockResolvedValue({ entries: [], totalIndexed: 0 }),
   },
+}));
+
+vi.mock("@/renderer/adaptiveLayout", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/adaptiveLayout")>()),
+  useCompactLayout: () => layout.compact,
 }));
 
 vi.mock("../../bridge", () => ({
@@ -80,6 +87,7 @@ function renderDialog(overrides: {
   thread?: Partial<Thread>;
   installedAgents?: AgentStatus[];
   lastDraftConfig?: DialogProps["lastDraftConfig"];
+  pickFiles?: DialogProps["pickFiles"];
 }) {
   const onContinue = vi.fn<DialogProps["onContinue"]>();
   render(
@@ -95,6 +103,7 @@ function renderDialog(overrides: {
           ]
         }
         {...(overrides.lastDraftConfig ? { lastDraftConfig: overrides.lastDraftConfig } : {})}
+        {...(overrides.pickFiles ? { pickFiles: overrides.pickFiles } : {})}
         onClose={() => {}}
         onContinue={onContinue}
       />
@@ -131,6 +140,7 @@ function popularModelUsage(count: number) {
 describe("ContinueInProviderDialog handoff flow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    layout.compact = false;
     bridge.extractContext.mockResolvedValue({
       summary: "extracted",
       sourceProvider: "claude",
@@ -418,6 +428,99 @@ describe("ContinueInProviderDialog handoff flow", () => {
     expect(useAppStore.getState().runtimeItemIdsByThread[thread.id]).toBe(originalHistory);
   });
 
+  it("hands off an empty composer as an empty prompt with no segments", async () => {
+    const onContinue = renderDialog({
+      installedAgents: [agent("claude", "Claude", "gui"), agent("codex", "Codex", "gui")],
+    });
+
+    await pressSwitch();
+
+    // The action layer sends the default prompt marked automatic, so the
+    // dialog must not substitute one that would show up as a chat message.
+    expect(onContinue).toHaveBeenCalledOnce();
+    expect(onContinue.mock.calls[0]?.[3]).toBe("");
+    expect(onContinue.mock.calls[0]?.[4]).toBeUndefined();
+  });
+
+  it("hands off an attachment with no typed text as its segments", async () => {
+    const pickFiles = vi.fn<() => Promise<string[] | null>>().mockResolvedValue(["/tmp/spec.pdf"]);
+    const onContinue = renderDialog({
+      installedAgents: [agent("claude", "Claude", "gui"), agent("codex", "Codex", "gui")],
+      pickFiles,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add attachment or capability" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /File/ }));
+    await waitFor(() => expect(pickFiles).toHaveBeenCalledOnce());
+    await screen.findByText("spec.pdf");
+    await pressSwitch();
+
+    // The text is empty, but the attachment must still reach the action layer,
+    // which then treats the handoff as the user's own rather than automatic.
+    expect(onContinue).toHaveBeenCalledOnce();
+    expect(onContinue.mock.calls[0]?.[3]).toBe("");
+    expect(onContinue.mock.calls[0]?.[4]).toEqual([
+      { kind: "attachment", path: "/tmp/spec.pdf", mimeType: "application/pdf" },
+    ]);
+  });
+
+  it("puts the Chat | CLI toggle in a right-aligned row above the composer", async () => {
+    renderDialog({});
+
+    const tabs = await screen.findByRole("tablist", { name: "Thread mode" });
+    const row = tabs.closest(".justify-end");
+    expect(row).toHaveClass("flex", "items-center", "justify-end");
+    const editor = screen.getByRole("textbox");
+    expect(tabs.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("shows the new-thread caption left-aligned below the composer", async () => {
+    // A chat source continuing in a terminal target cannot switch in place.
+    renderDialog({});
+
+    const caption = await screen.findByText(/Switching starts a new thread with the same title/);
+    expect(caption).toHaveClass("text-xs", "text-muted");
+    expect(caption).not.toHaveClass("text-center");
+    const editor = screen.getByRole("textbox");
+    expect(editor.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("fills the compact body with the composer and shares the footer row equally", async () => {
+    layout.compact = true;
+    renderDialog({});
+
+    const editor = await screen.findByRole("textbox");
+    const composer = document.querySelector("[data-poracode-composer]");
+    expect(composer?.hasAttribute("data-fill-height")).toBe(true);
+    expect(composer).toHaveClass("flex-1", "min-h-0");
+    expect(document.querySelector(".modal__body")).toHaveClass("flex", "min-h-0", "flex-1");
+    expect(composer?.parentElement).toHaveClass("min-h-0", "flex-1");
+    for (const name of ["Cancel", "Fork", "Switch"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass("flex-1");
+    }
+    // The toggle stays above the composer and the caption below it.
+    // (Phone layouts show the Chat | CLI tabs as one current-mode toggle.)
+    const toggle = document.querySelector(".poracode-presentation-toggle");
+    expect(toggle).not.toBeNull();
+    expect(toggle!.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const caption = screen.getByText(/Switching starts a new thread with the same title/);
+    expect(editor.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps the desktop dialog at its natural height with content-sized footer buttons", async () => {
+    renderDialog({});
+
+    await screen.findByRole("textbox");
+    const composer = document.querySelector("[data-poracode-composer]");
+    expect(composer).not.toBeNull();
+    expect(composer?.hasAttribute("data-fill-height")).toBe(false);
+    expect(composer?.hasAttribute("class")).toBe(false);
+    expect(document.querySelector(".modal__body")).not.toHaveClass("flex-1");
+    for (const name of ["Cancel", "Fork", "Switch"]) {
+      expect(screen.getByRole("button", { name })).not.toHaveClass("flex-1");
+    }
+  });
+
   it("starts without context when nothing is stored and no session exists", async () => {
     const onContinue = renderDialog({});
 
@@ -556,7 +659,7 @@ describe("ContinueInProviderDialog handoff flow", () => {
         "codex",
         expect.anything(),
         "gui",
-        "Continue where the previous provider left off.",
+        "",
         undefined,
         intent,
         { strategy: "thread-transcript" },

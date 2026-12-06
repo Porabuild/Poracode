@@ -578,6 +578,10 @@ msgstr "đã lưu {count}"
 msgid "{count} waiting"
 msgstr "{count} đang chờ"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "{crewName} stays, with {targetLabel} as lead."
+msgstr "{crewName} vẫn được giữ lại, với {targetLabel} làm mô hình chính."
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{current, plural, one {# day} other {# days}} in a row · your best is {longest}"
 msgstr "{current, plural, other {# ngày}} liên tiếp · kỷ lục của bạn là {longest}"
@@ -630,6 +634,10 @@ msgstr "{hidden, plural, other {Hiện thêm #}}"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
 msgstr "{hiddenByWorkspaceCount, plural, other {# lịch biểu thuộc về dự án ở không gian làm việc khác.}}"
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
+msgstr "{hiddenRoleCount, plural, other {# khác}}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{hook} hook failed"
@@ -824,12 +832,12 @@ msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that con
 msgstr "{sourceAgentLabel} chưa được thiết lập trên {targetLabel}. Hãy chọn tác tử sẽ tiếp tục ở đó."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} comes along."
-msgstr "{sourceCrewName} sẽ đi cùng."
+#~ msgid "{sourceCrewName} comes along."
+#~ msgstr "{sourceCrewName} sẽ đi cùng."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-msgstr "{sourceCrewName} sẽ ở lại: {targetProviderLabel} không thể dẫn dắt một nhóm."
+#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
+#~ msgstr "{sourceCrewName} sẽ ở lại: {targetProviderLabel} không thể dẫn dắt một nhóm."
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
@@ -2685,6 +2693,10 @@ msgstr "Quay lại plugin"
 msgid "Back to Thread Info"
 msgstr "Quay lại thông tin luồng"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Backend"
+msgstr "Backend"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Background"
 msgstr "Nền"
@@ -3023,6 +3035,10 @@ msgstr "Người xây dựng"
 msgid "Building diff…"
 msgstr "Đang dựng diff…"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."
+msgstr "Xây dựng trọn vẹn giao diện frontend, từ thành phần và trạng thái đến kiểu dáng và thiết kế, xác minh bằng ảnh chụp trong ứng dụng, báo cáo bằng chứng."
+
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
@@ -3154,6 +3170,7 @@ msgstr "Không thể dùng lựa chọn mô hình này trong giao diện này"
 #: src/renderer/components/common/ConfirmationPopover.tsx
 #: src/renderer/components/common/ConfirmDialog.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
@@ -4985,7 +5002,7 @@ msgstr "Hãy tiếp tục từ chỗ bạn đã dừng lại."
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Continue in another provider"
 msgstr "Tiếp tục ở nhà cung cấp khác"
 
@@ -5004,6 +5021,10 @@ msgstr "Tiếp tục từ chỗ bạn đã dừng"
 #: src/renderer/actions/threadTransferActions.ts
 msgid "Continue where you left off."
 msgstr "Tiếp tục từ chỗ bạn đã dừng."
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Continue with"
+#~ msgstr "Tiếp tục với"
 
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
@@ -5262,6 +5283,7 @@ msgstr "Không thể sao chép vào bộ nhớ tạm."
 msgid "Could not create the project folder."
 msgstr "Không thể tạo thư mục dự án."
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Could not extract context."
 msgstr "Không thể trích xuất ngữ cảnh."
@@ -5642,11 +5664,13 @@ msgstr "Số dư tín dụng"
 
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mobileComposer/ComposerCompactSummary.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
+#: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
@@ -7922,6 +7946,7 @@ msgid "Extra large"
 msgstr "Rất lớn"
 
 #. placeholder {0}: sourceAgent?.label ?? thread.agentKind
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Extracting context from {0}..."
 msgstr "Đang trích xuất ngữ cảnh từ {0}..."
@@ -9047,9 +9072,25 @@ msgstr "Tác nhân viết hướng dẫn"
 msgid "Half open"
 msgstr "Mở một nửa"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off"
+msgstr "Chuyển giao"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off the lead?"
+msgstr "Chuyển giao vai trò trưởng nhóm?"
+
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
+msgid "Hand off thread"
+msgstr "Chuyển giao luồng"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#~ msgid "Hand off to {targetLabel}?"
+#~ msgstr "Chuyển giao cho {targetLabel}?"
+
 #: src/renderer/components/crew/CrewMemberRow.tsx
-msgid "Hand off to another lead…"
-msgstr "Chuyển giao cho trưởng nhóm khác…"
+#~ msgid "Hand off to another lead…"
+#~ msgstr "Chuyển giao cho trưởng nhóm khác…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9523,6 +9564,10 @@ msgstr "Xem trước hình ảnh"
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Images"
 msgstr "Ảnh"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."
+msgstr "Triển khai trọn vẹn thay đổi máy chủ, API, dữ liệu và hạ tầng, xác minh bằng bản dựng và kiểm thử hẹp nhất; báo tệp đã đổi và kết quả."
 
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Implements the fix the lead settles, adds a regression test, and confirms the reproduction now passes with the narrowest check."
@@ -11972,7 +12017,9 @@ msgstr "Di chuyển bảng điều khiển"
 msgid "Move thread {0}"
 msgstr "Di chuyển luồng {0}"
 
+#: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Move to another machine"
 msgstr "Chuyển sang máy khác"
 
@@ -13031,6 +13078,10 @@ msgstr "Không phải là kho lưu trữ git"
 msgid "Not a Git repository"
 msgstr "Không phải kho lưu trữ Git"
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
+#~ msgstr "Không khả dụng trên {targetLabel}: {crewRoleNames}. Chúng vẫn nằm trong Crew nhưng không thể chạy ở đó."
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "Chưa được phát hiện trên máy này."
@@ -13068,6 +13119,14 @@ msgstr "Chưa chạy"
 msgid "Not saved on {names} — it's offline. Apply again once it's back."
 msgstr "Chưa lưu trên {names} vì thiết bị đang ngoại tuyến. Hãy áp dụng lại khi thiết bị kết nối lại."
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {crewRoleNames}."
+msgstr "Chưa được thiết lập trên {targetLabel}: {crewRoleNames}."
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {missingNames}. Pick the agent that continues there."
+msgstr "Chưa được thiết lập trên {targetLabel}: {missingNames}. Hãy chọn tác tử sẽ tiếp tục ở đó."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Chưa dùng chung với {unlinkedNames}: chỉ có tên dự án trùng khớp."
@@ -13085,6 +13144,10 @@ msgstr "Không được hỗ trợ"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Chưa đồng bộ"
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Note for {targetProviderLabel} (optional)"
+#~ msgstr "Ghi chú cho {targetProviderLabel} (không bắt buộc)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -18970,6 +19033,7 @@ msgstr "Bắt đầu nhập bằng giọng nói"
 msgid "Start with a schedule"
 msgstr "Bắt đầu bằng một lịch"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Start Without Context"
 msgstr "Bắt đầu không có bối cảnh"
@@ -21517,6 +21581,10 @@ msgstr "Nhập để tìm kiếm tệp"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.tsx
 msgid "Type your answer…"
 msgstr "Nhập câu trả lời…"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "UI"
+msgstr "Giao diện"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label

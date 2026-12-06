@@ -47,7 +47,7 @@ struct CrewsSettingsView: View {
 
   private var newLead: CrewMemberSelection? { catalog.leads.first.flatMap(catalog.defaultLeadSelection) }
   private var canCreate: Bool {
-    canWrite && controller.state == .loaded && crews.count < 24
+    canWrite && controller.state == .loaded && crews.count < CrewLimits.maxSavedCrews
       && newLead.flatMap(catalog.defaultHelper) != nil
   }
 
@@ -126,7 +126,7 @@ struct CrewsSettingsView: View {
     } footer: {
       VStack(alignment: .leading, spacing: 4) {
         Text(CrewStrings.description)
-        if crews.count >= 24 { Text(CrewStrings.limit) }
+        if crews.count >= CrewLimits.maxSavedCrews { Text(CrewStrings.limit) }
         else if controller.state == .loaded && catalog.helpers.isEmpty { Text(CrewStrings.noHelpers) }
       }
     }
@@ -187,7 +187,7 @@ struct CrewsSettingsView: View {
   }
 
   private func duplicate(_ source: SavedCrew) {
-    guard canWrite, controller.state == .loaded, crews.count < 24,
+    guard canWrite, controller.state == .loaded, crews.count < CrewLimits.maxSavedCrews,
       let lease = readableLease else { return }
     var base = source.name
     while CrewStrings.copyName(base).utf16.count > 40 && !base.isEmpty { base.removeLast() }

@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Tooltip } from "@heroui/react";
-import { ArrowRightLeft, Bug, CircleCheck, PictureInPicture2, X } from "lucide-react";
+import { Bug, CircleCheck, PictureInPicture2, X } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import type {
   AgentStatus,
@@ -34,10 +34,13 @@ import type { CheckpointRevertActions } from "./ChatPane/parts/MessageList";
 import { ContinueInProviderDialog, type ContinueIntent } from "./ContinueInProviderDialog";
 import type { PendingLaunchProviderSwitch } from "@/renderer/state/slices/launchSlice";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
+import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
+import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { GuiThreadContent } from "./ThreadContent";
 import { TerminalThreadContent } from "./TerminalThreadContent";
 import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
+import { ThreadHandoffMenuButton } from "./ThreadHandoffMenuButton";
 import { ThreadToolRail } from "./ThreadToolRail";
 import { PaneDragHandle } from "./PaneDragAndDrop";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
@@ -95,6 +98,7 @@ function areThreadViewPropsEqual(prev: ThreadViewProps, next: ThreadViewProps): 
     prev.pendingLaunchUserMessageItemId === next.pendingLaunchUserMessageItemId &&
     prev.pendingLaunchProviderSwitch === next.pendingLaunchProviderSwitch &&
     prev.pendingLaunchMentionHandoff === next.pendingLaunchMentionHandoff &&
+    prev.pendingLaunchAutomaticPrompt === next.pendingLaunchAutomaticPrompt &&
     prev.isWsl === next.isWsl &&
     prev.showCloseButton === next.showCloseButton &&
     prev.chatOnly === next.chatOnly &&
@@ -127,6 +131,7 @@ export type ThreadViewProps = {
   pendingLaunchUserMessageItemId?: string;
   pendingLaunchProviderSwitch?: PendingLaunchProviderSwitch;
   pendingLaunchMentionHandoff?: true;
+  pendingLaunchAutomaticPrompt?: true;
   isWsl?: boolean;
   showCloseButton?: boolean;
   /** Embedded chat clients supply their own selector header and omit workspace tools. */
@@ -190,6 +195,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     pendingLaunchUserMessageItemId,
     pendingLaunchProviderSwitch,
     pendingLaunchMentionHandoff,
+    pendingLaunchAutomaticPrompt,
     isWsl,
     showCloseButton,
     paneAlign = "center",
@@ -217,6 +223,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
   const terminalPaneRef = useRef<TerminalPaneHandle>(null);
   const [terminalSize, setTerminalSize] = useState<TerminalSize | null>(null);
   const [continueDialogOpen, setContinueDialogOpen] = useState(false);
+  const canMoveToMachine = useThreadTransferAvailable(thread);
   const [runtimeDebugOpen, setRuntimeDebugOpen] = useState(false);
   const launchRequestRef = useRef<string | null>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
@@ -322,6 +329,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
           : {}),
         ...(pendingLaunchProviderSwitch ? { providerSwitch: pendingLaunchProviderSwitch } : {}),
         ...(pendingLaunchMentionHandoff ? { mentionHandoff: true as const } : {}),
+        ...(pendingLaunchAutomaticPrompt ? { automaticPrompt: true } : {}),
         initialSize: launchTerminalSize,
       });
     })()
@@ -347,6 +355,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     pendingLaunchUserMessageItemId,
     pendingLaunchProviderSwitch,
     pendingLaunchMentionHandoff,
+    pendingLaunchAutomaticPrompt,
     projectLocation,
     launchTerminalSize,
     thread,
@@ -464,26 +473,16 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
                   {isWsl ? <TuxIcon className="h-3 w-auto shrink-0 px-1 text-muted/60" /> : null}
                   {/* No `sessionRef` gate — see "continue-in" in ThreadContextMenu:
                     no session is exactly when the transcript fallback matters. */}
-                  {onContinueInProvider &&
-                  installedAgents &&
-                  installedAgents.filter((a) => a.kind !== thread.agentKind).length > 0 ? (
-                    <Tooltip delay={0}>
-                      <Tooltip.Trigger>
-                        <ThreadActionIconButton
-                          aria-label={t`Continue in another provider`}
-                          className="text-muted/60 hover:text-foreground"
-                          onPress={() => {
-                            setContinueDialogOpen(true);
-                          }}
-                        >
-                          <ArrowRightLeft className="size-3.5" />
-                        </ThreadActionIconButton>
-                      </Tooltip.Trigger>
-                      <Tooltip.Content>
-                        <Trans>Continue in another provider</Trans>
-                      </Tooltip.Content>
-                    </Tooltip>
-                  ) : null}
+                  <ThreadHandoffMenuButton
+                    canContinueInProvider={
+                      !!onContinueInProvider &&
+                      !!installedAgents &&
+                      installedAgents.filter((a) => a.kind !== thread.agentKind).length > 0
+                    }
+                    canMoveToMachine={canMoveToMachine}
+                    onContinueInProvider={() => setContinueDialogOpen(true)}
+                    onMoveToMachine={() => useThreadTransferStore.getState().request(thread.id)}
+                  />
                   {import.meta.env.DEV && !usesTerminalPresentation ? (
                     <Tooltip delay={0}>
                       <Tooltip.Trigger>

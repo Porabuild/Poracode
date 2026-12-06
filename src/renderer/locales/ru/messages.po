@@ -578,6 +578,10 @@ msgstr "сохранено: {count}"
 msgid "{count} waiting"
 msgstr "ожидает: {count}"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "{crewName} stays, with {targetLabel} as lead."
+msgstr "{crewName} остаётся, лидером будет {targetLabel}."
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{current, plural, one {# day} other {# days}} in a row · your best is {longest}"
 msgstr "{current, plural, one {# день} few {# дня} many {# дней} other {# дня}} подряд · ваш рекорд: {longest}"
@@ -630,6 +634,10 @@ msgstr "{hidden, plural, other {Показать ещё #}}"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
 msgstr "{hiddenByWorkspaceCount, plural, one {# расписание относится к проекту из другой рабочей области.} few {# расписания относятся к проектам из других рабочих областей.} many {# расписаний относятся к проектам из других рабочих областей.} other {# расписания относятся к проектам из других рабочих областей.}}"
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
+msgstr "{hiddenRoleCount, plural, one {ещё #} few {ещё #} many {ещё #} other {ещё #}}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{hook} hook failed"
@@ -824,12 +832,12 @@ msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that con
 msgstr "{sourceAgentLabel} не настроен на {targetLabel}. Выберите агента, который продолжит работу там."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} comes along."
-msgstr "{sourceCrewName} перейдёт вместе с вами."
+#~ msgid "{sourceCrewName} comes along."
+#~ msgstr "{sourceCrewName} перейдёт вместе с вами."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-msgstr "{sourceCrewName} останется здесь: {targetProviderLabel} не может возглавить команду."
+#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
+#~ msgstr "{sourceCrewName} останется здесь: {targetProviderLabel} не может возглавить команду."
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
@@ -2685,6 +2693,10 @@ msgstr "Назад к плагинам"
 msgid "Back to Thread Info"
 msgstr "Назад к информации о треде"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Backend"
+msgstr "Бэкенд"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Background"
 msgstr "Фон"
@@ -3023,6 +3035,10 @@ msgstr "Разработчик"
 msgid "Building diff…"
 msgstr "Построение diff…"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."
+msgstr "Собирает фронтенд-интерфейс целиком, от компонентов и состояния до стилей и дизайна, проверяет скриншотами в приложении и прикладывает доказательства."
+
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
@@ -3154,6 +3170,7 @@ msgstr "Этот выбор модели нельзя использовать �
 #: src/renderer/components/common/ConfirmationPopover.tsx
 #: src/renderer/components/common/ConfirmDialog.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
@@ -4985,7 +5002,7 @@ msgstr "Продолжи с места остановки."
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Continue in another provider"
 msgstr "Продолжить в другом провайдере"
 
@@ -5004,6 +5021,10 @@ msgstr "Продолжи с того места, где остановился"
 #: src/renderer/actions/threadTransferActions.ts
 msgid "Continue where you left off."
 msgstr "Продолжи с того места, где остановился."
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Continue with"
+#~ msgstr "Продолжить с помощью"
 
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
@@ -5262,6 +5283,7 @@ msgstr "Не удалось скопировать в буфер обмена."
 msgid "Could not create the project folder."
 msgstr "Не удалось создать папку проекта."
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Could not extract context."
 msgstr "Не удалось извлечь контекст."
@@ -5642,11 +5664,13 @@ msgstr "Кредиты"
 
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mobileComposer/ComposerCompactSummary.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
+#: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
@@ -7922,6 +7946,7 @@ msgid "Extra large"
 msgstr "Очень большой"
 
 #. placeholder {0}: sourceAgent?.label ?? thread.agentKind
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Extracting context from {0}..."
 msgstr "Извлечение контекста из {0}..."
@@ -9047,9 +9072,25 @@ msgstr "Автор руководства"
 msgid "Half open"
 msgstr "Полуоткрыто"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off"
+msgstr "Передать"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off the lead?"
+msgstr "Передать роль лидера?"
+
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
+msgid "Hand off thread"
+msgstr "Передать тред"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#~ msgid "Hand off to {targetLabel}?"
+#~ msgstr "Передать в {targetLabel}?"
+
 #: src/renderer/components/crew/CrewMemberRow.tsx
-msgid "Hand off to another lead…"
-msgstr "Передать другому лидеру…"
+#~ msgid "Hand off to another lead…"
+#~ msgstr "Передать другому лидеру…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9523,6 +9564,10 @@ msgstr "Предпросмотр изображения"
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Images"
 msgstr "Изображения"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."
+msgstr "Реализует изменения сервера, API, данных и инфраструктуры целиком, проверяет их минимальной сборкой и тестами; сообщает изменённые файлы и итоги."
 
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Implements the fix the lead settles, adds a regression test, and confirms the reproduction now passes with the narrowest check."
@@ -11972,7 +12017,9 @@ msgstr "Переместить панель"
 msgid "Move thread {0}"
 msgstr "Переместить тред {0}"
 
+#: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Move to another machine"
 msgstr "Перенести на другой компьютер"
 
@@ -13031,6 +13078,10 @@ msgstr "Не репозиторий git"
 msgid "Not a Git repository"
 msgstr "Не репозиторий Git"
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
+#~ msgstr "Недоступно в {targetLabel}: {crewRoleNames}. Они остаются в Crew, но не могут там работать."
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "На этом компьютере ещё не обнаружено."
@@ -13068,6 +13119,14 @@ msgstr "Не запущено"
 msgid "Not saved on {names} — it's offline. Apply again once it's back."
 msgstr "Не сохранено на {names}: устройство не в сети. Примените снова, когда оно подключится."
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {crewRoleNames}."
+msgstr "Не настроено на {targetLabel}: {crewRoleNames}."
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {missingNames}. Pick the agent that continues there."
+msgstr "Не настроено на {targetLabel}: {missingNames}. Выберите агента, который продолжит работу там."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Пока не общие с {unlinkedNames}: совпадает только название проекта."
@@ -13085,6 +13144,10 @@ msgstr "Не поддерживается"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Не синхронизируется"
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Note for {targetProviderLabel} (optional)"
+#~ msgstr "Заметка для {targetProviderLabel} (необязательно)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -18970,6 +19033,7 @@ msgstr "Начать голосовой ввод"
 msgid "Start with a schedule"
 msgstr "Начать с расписания"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Start Without Context"
 msgstr "Запустить без контекста"
@@ -21517,6 +21581,10 @@ msgstr "Введите запрос для поиска файлов"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.tsx
 msgid "Type your answer…"
 msgstr "Введите ответ…"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "UI"
+msgstr "Интерфейс"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label

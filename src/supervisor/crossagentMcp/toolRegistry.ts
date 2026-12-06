@@ -244,7 +244,7 @@ const RAW_TOOLS: ToolSpec[] = [
         tasks: {
           type: "array",
           minItems: 1,
-          maxItems: 16,
+          maxItems: MAX_CONCURRENT_CHILDREN_PER_PARENT,
           items: {
             type: "object",
             required: ["id", "prompt", "write_scope"],
@@ -252,7 +252,11 @@ const RAW_TOOLS: ToolSpec[] = [
               ...NESTED_SUBAGENT_TASK_PROPERTIES,
               retry_on: { type: "string", enum: ["startup"] },
               id: { type: "string" },
-              depends_on: { type: "array", items: { type: "string" } },
+              depends_on: {
+                type: "array",
+                maxItems: MAX_CONCURRENT_CHILDREN_PER_PARENT,
+                items: { type: "string" },
+              },
               write_scope: {
                 type: "array",
                 items: { type: "string" },

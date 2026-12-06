@@ -4,6 +4,7 @@ import {
   type ExperimentCandidateRowUpdate,
   type ExperimentCandidateThreadCreation,
 } from "@/shared/contracts";
+import { pinThreadConfigCrew } from "@/shared/crew";
 import {
   dbAssertNoRunningCheckpointRevert,
   ThreadCheckpointRevertActiveError,
@@ -172,7 +173,7 @@ function creationProjectionMatches(
     row.title === spec.title &&
     row.agent_kind === spec.agentKind &&
     row.agent_instance_id === (spec.agentInstanceId ?? null) &&
-    row.config === JSON.stringify(spec.config) &&
+    row.config === JSON.stringify(pinThreadConfigCrew(spec.config)) &&
     row.presentation_mode === (spec.presentationMode ?? "terminal") &&
     row.worktree_branch === spec.worktreeBranch &&
     row.group_id === record.id &&
@@ -212,7 +213,7 @@ function insertCandidateThread(
       title: spec.title,
       agentKind: spec.agentKind,
       agentInstanceId: spec.agentInstanceId ?? null,
-      config: JSON.stringify(spec.config),
+      config: JSON.stringify(pinThreadConfigCrew(spec.config)),
       threadStatusSource: presentationMode === "terminal" ? null : "server",
       worktreeBranch: spec.worktreeBranch,
       groupId: record.id,

@@ -62,7 +62,7 @@ struct CrewEditorSections: View {
         guard let helper = catalog.defaultHelper(for: lead) else { return }
         binding = CrewTemplates.addingRole(to: binding, selection: helper).0
       } label: { Label(CrewStrings.addRole, systemImage: "plus") }
-      .disabled(binding.roles.count >= 6 || catalog.defaultHelper(for: lead) == nil)
+      .disabled(binding.roles.count >= CrewLimits.maxRoles || catalog.defaultHelper(for: lead) == nil)
       .accessibilityIdentifier("native-e2e.crew.add-role")
     } footer: { Text(CrewStrings.instructionNote) }
   }
@@ -108,7 +108,7 @@ struct CrewRoleEditor: View {
         }
         Toggle(CrewStrings.noEdits, isOn: $role.noEdits).poracodeSwitchStyle()
           .accessibilityIdentifier("native-e2e.crew.role-no-edits")
-        Stepper(value: Binding(get: { role.parallelCount }, set: { role.parallel = $0 == 1 ? nil : $0 }), in: 1...4) {
+        Stepper(value: Binding(get: { role.parallelCount }, set: { role.parallel = $0 == 1 ? nil : $0 }), in: 1...CrewLimits.maxParallel) {
           HStack { Text(CrewStrings.parallel); Spacer(); Text(role.parallelCount.formatted()).foregroundStyle(.secondary) }
         }
         .accessibilityIdentifier("native-e2e.crew.role-parallel")

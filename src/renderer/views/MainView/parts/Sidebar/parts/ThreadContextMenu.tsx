@@ -25,8 +25,7 @@ import type { Project, Thread } from "@/shared/contracts";
 import { canForkThread } from "@/shared/threadFork";
 import { useThreadForkStore } from "@/renderer/state/threadForkStore";
 import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
-import { transferCandidateMembers } from "@/renderer/actions/threadTransferActions";
-import { useProjectGroup } from "@/renderer/state/projectGroups/useProjectGroups";
+import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { canChangeThreadGroup, dissolveGroupMembership } from "@/shared/threadGroups";
 import { isHomeProject } from "@/shared/homeScope";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -201,13 +200,7 @@ function OpenThreadContextMenuSurface(props: {
   });
   const hasOtherInstalledAgents =
     installedAgents.filter((a) => a.kind !== thread.agentKind).length > 0;
-  // The move entry tracks the thread's logical project: it appears once another
-  // machine's member joins the group and leaves when the last one does. The
-  // group subscription keeps it current while the menu is open.
-  const projectGroup = useProjectGroup(thread.projectId);
-  const hasTransferTargets =
-    thread.presentationMode === "gui" &&
-    transferCandidateMembers(thread, projectGroup?.members ?? []).length > 0;
+  const hasTransferTargets = useThreadTransferAvailable(thread);
   const worktreeGitItems = useWorktreeGitItems(
     thread.projectId,
     thread.worktreePath ?? "",

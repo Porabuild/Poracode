@@ -51,6 +51,41 @@ describe("runtime history projection", () => {
     });
   });
 
+  test("hides a prompt the app sent for the user but keeps the turn it starts", () => {
+    const user = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+      ({
+        id,
+        type: "user_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text }], ...extra },
+        streams: {},
+      }) satisfies PersistedRuntimeItem;
+    const assistant = (id: string, text: string) =>
+      ({
+        id,
+        type: "assistant_message",
+        state: "completed",
+        payload: { content: [{ kind: "text", text }] },
+        streams: { assistant_text: text },
+      }) satisfies PersistedRuntimeItem;
+    const result = historyMessages(thread, [
+      user("user-1", "Fix the test"),
+      assistant("assistant-1", "Done."),
+      user("auto-1", "Continue where the previous provider left off.", { automatic: true }),
+      assistant("assistant-2", "Picking up."),
+      // A message from before the field existed is a typed prompt.
+      user("user-2", "Thanks"),
+    ]);
+    // History is newest first: the automatic prompt is absent, its reply is still its own
+    // assistant message, and the earlier reply is not merged into it.
+    expect(result.map((message) => `${message.type}:${message.id}`)).toEqual([
+      "user:msg_user-2",
+      "assistant:msg_assistant-2",
+      "assistant:msg_assistant-1",
+      "user:msg_user-1",
+    ]);
+  });
+
   test("fetches backward until a split run reaches its user-message boundary", async () => {
     const requests: Array<number | undefined> = [];
     const pages = [

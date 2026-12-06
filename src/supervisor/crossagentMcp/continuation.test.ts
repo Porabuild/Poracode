@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { AgentCapability, SessionRef, ToolCallPayload } from "@/shared/contracts";
+import { MAX_CONCURRENT_CHILDREN_PER_PARENT } from "./SubagentRunManager";
 import { dispatchTool } from "./toolRegistry";
 import { FakeHandle, flush, makeHarness, PARENT } from "./testHarness";
 
@@ -129,12 +130,15 @@ it("keeps capacity enforced for completed follow-ups", async () => {
   await h.manager.waitForSettlement(PARENT, h.runId);
   h.manager.spawnMany(
     PARENT,
-    Array.from({ length: 16 }, () => ({ agent: "codex", prompt: "Task" })),
+    Array.from({ length: MAX_CONCURRENT_CHILDREN_PER_PARENT }, () => ({
+      agent: "codex",
+      prompt: "Task",
+    })),
   );
   await expect(h.manager.steer(h.runId, "Follow up", PARENT)).rejects.toThrow(
     "Too many concurrent",
   );
-  expect(h.manager.getCapacity(PARENT).running).toBe(16);
+  expect(h.manager.getCapacity(PARENT).running).toBe(MAX_CONCURRENT_CHILDREN_PER_PARENT);
   h.manager.cancelAllForThread(PARENT);
   await flush();
 });

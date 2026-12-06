@@ -1,5 +1,17 @@
 import Foundation
 
+/// Mirrors `MAX_CREW_ROLES`, `MAX_CREW_ROLE_PARALLEL` and `MAX_SAVED_CREWS` in
+/// `src/shared/crew.ts`. The v2 pair is the legacy binding envelope: a binding
+/// that fits it is pinned to the older version so older hosts keep reading it.
+/// A role label length (`CrewWire.text(label, maximum: 24)`) is not a count.
+enum CrewLimits {
+  static let maxRoles = 64
+  static let maxParallel = 32
+  static let maxSavedCrews = 500
+  static let v2MaxRoles = 6
+  static let v2MaxParallel = 4
+}
+
 enum CrewPolicy: String, CaseIterable, Sendable {
   case crewOnly = "crew-only"
   case crewFirst = "crew-first"
@@ -104,7 +116,7 @@ struct CrewRole: Equatable, Identifiable, Sendable {
     id.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil
       && CrewWire.text(label, maximum: 24)
       && (brief.map { CrewWire.text($0, maximum: 160, allowsEmpty: true) } ?? true)
-      && selection.isValid && (1...4).contains(parallelCount)
+      && selection.isValid && (1...CrewLimits.maxParallel).contains(parallelCount)
       && (fallbacks?.count ?? 0) <= 3 && (fallbacks?.allSatisfy(\.isValid) ?? true)
   }
 

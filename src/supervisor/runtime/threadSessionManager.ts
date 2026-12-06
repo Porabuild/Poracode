@@ -721,6 +721,7 @@ export class ThreadSessionManager {
       {
         ...(pending.questionAnswer ? { questionAnswer: pending.questionAnswer } : {}),
         ...(pending.config.model.trim() ? { model: pending.config.model } : {}),
+        ...(pending.automatic ? { automatic: true } : {}),
       },
     );
     const turn: QueuedStructuredTurn = { ...pending, userMessageItemId };
@@ -1636,6 +1637,7 @@ export class ThreadSessionManager {
         ...(payload.userMessageItemId ? { userMessageItemId: payload.userMessageItemId } : {}),
         ...(payload.modelSwitchItemId ? { modelSwitchItemId: payload.modelSwitchItemId } : {}),
         ...(payload.questionAnswer ? { questionAnswer: payload.questionAnswer } : {}),
+        ...(payload.automaticPrompt ? { automatic: true } : {}),
         ...(inlineInstructions ? { inlineInstructions } : {}),
         ...(turnContext ? { turnContext } : {}),
       };

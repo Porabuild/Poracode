@@ -1,9 +1,16 @@
 import Foundation
 
 /// Saved settings are unversioned in the shared contract; runtime bindings are
-/// explicitly v1. Unknown future runtime bindings remain opaque and inert.
+/// versioned. Version 1 is the legacy envelope, version 3 lifts the role and
+/// parallel limits, and writers pin the lowest version that fits. Version 2
+/// pins runtime variants, which native clients do not model, so it (like any
+/// unknown future version) remains opaque and inert.
 struct ThreadCrewBinding: Equatable, Sendable {
-  static let version = 1
+  static let legacyVersion = 1
+  static let extendedLimitsVersion = 3
+  static func accepts(version: Int?) -> Bool {
+    version == legacyVersion || version == extendedLimitsVersion
+  }
   var crewID: String?
   var name: String?
   var policy: CrewPolicy
@@ -14,10 +21,10 @@ struct ThreadCrewBinding: Equatable, Sendable {
   }
 
   init?(wire: JSONValue?) {
-    guard let raw = wire?.objectValue, raw["version"]?.numberInt == Self.version,
+    guard let raw = wire?.objectValue, Self.accepts(version: raw["version"]?.numberInt),
       Set(raw.keys).isSubset(of: ["version", "crewId", "name", "policy", "roles"]),
       let policy = raw["policy"]?.stringValue.flatMap(CrewPolicy.init(rawValue:)),
-      let values = raw["roles"]?.arrayValue, (1...6).contains(values.count), values.allSatisfy(CrewRole.isClosedRuntimeValue),
+      let values = raw["roles"]?.arrayValue, (1...CrewLimits.maxRoles).contains(values.count), values.allSatisfy(CrewRole.isClosedRuntimeValue),
       CrewWire.optionalText(raw, "crewId", maximum: 64),
       CrewWire.optionalText(raw, "name", maximum: 40) else { return nil }
     let parsed = values.compactMap(CrewRole.init(wire:))
@@ -30,12 +37,19 @@ struct ThreadCrewBinding: Equatable, Sendable {
   var isValid: Bool {
     (crewID.map { CrewWire.text($0, maximum: 64) } ?? true)
       && (name.map { CrewWire.text($0, maximum: 40) } ?? true)
-      && (1...6).contains(roles.count) && roles.allSatisfy(\.isValid)
+      && (1...CrewLimits.maxRoles).contains(roles.count) && roles.allSatisfy(\.isValid)
+  }
+
+  /// The lowest version that holds this binding: 3 only once it exceeds the
+  /// legacy role or parallel limits, otherwise 1.
+  var pinnedVersion: Int {
+    roles.count > CrewLimits.v2MaxRoles || roles.contains { $0.parallelCount > CrewLimits.v2MaxParallel }
+      ? Self.extendedLimitsVersion : Self.legacyVersion
   }
 
   var wire: JSONValue {
     var raw: [String: JSONValue] = [:]
-    raw["version"] = .number(Double(Self.version))
+    raw["version"] = .number(Double(pinnedVersion))
     raw["crewId"] = crewID.map(JSONValue.string); raw["name"] = name.map(JSONValue.string)
     raw["policy"] = .string(policy.rawValue); raw["roles"] = .array(roles.map(\.runtimeWire))
     return .object(raw)
@@ -62,7 +76,7 @@ struct SavedCrew: Equatable, Identifiable, Sendable {
       let name = raw["name"]?.stringValue, let leadValue = raw["lead"],
       let lead = CrewMemberSelection(wire: leadValue),
       let policy = raw["policy"]?.stringValue.flatMap(CrewPolicy.init(rawValue:)),
-      let values = raw["roles"]?.arrayValue, (1...6).contains(values.count),
+      let values = raw["roles"]?.arrayValue, (1...CrewLimits.maxRoles).contains(values.count),
       raw["favorite"] == nil || raw["favorite"]?.boolValue != nil else { return nil }
     let roles = values.compactMap(CrewRole.init(wire:))
     guard roles.count == values.count else { return nil }
@@ -79,7 +93,7 @@ struct SavedCrew: Equatable, Identifiable, Sendable {
 
   var isValid: Bool {
     CrewWire.text(id, maximum: 64) && CrewWire.text(name, maximum: 40) && lead.isValid
-      && (1...6).contains(roles.count) && roles.allSatisfy(\.isValid)
+      && (1...CrewLimits.maxRoles).contains(roles.count) && roles.allSatisfy(\.isValid)
   }
 
   var binding: ThreadCrewBinding {

@@ -1,7 +1,7 @@
 // GENERATED FILE. Do not edit by hand.
 import Foundation
 public extension RemoteRootCodecs {
-  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_2bb45353d6> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_2bb45353d60a13f8)
+  static let routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_3e652fea54> = .init(id: "route.thread-transfer-command.response", schema: RemoteSchemas.schema_3e652fea54e9a51e)
 }
 
 public extension RemoteRootCodecs {

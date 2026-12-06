@@ -13,6 +13,10 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
+  static let schema_40b52c74bb0822a4 = RemoteSchema(unionKind: "oneOf", options: [RemoteSchemas.schema_5e7507653797bae5, RemoteSchemas.schema_aafcd63530265fa8, RemoteSchemas.schema_c133c6f7b7129d49], unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
   static let schema_40deb443901075c6 = RemoteSchema(type: "array", items: RemoteSchemas.schema_381c05761db90d0c, unknownPolicy: .strip)
 }
 
@@ -42,6 +46,10 @@ public extension RemoteSchemas {
 
 public extension RemoteSchemas {
   static let schema_414bf0b58d080154 = RemoteSchema(type: "object", additionalSchema: RemoteSchemas.schema_36928746a04d7d2a, propertyNames: RemoteSchemas.schema_bf0b727f7b1c6d07, unknownPolicy: .strip)
+}
+
+public extension RemoteSchemas {
+  static let schema_4152b08014df9eaa = RemoteSchema(type: "array", maxItems: 500, items: RemoteSchemas.schema_33d6d7af10051b35, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {
@@ -137,7 +145,7 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_4399754fbe808899 = RemoteSchema(type: "object", required: Set(["kind", "record", "threads"]), properties: ["kind": RemoteSchemas.schema_1f4518886240126e, "record": RemoteSchemas.schema_1be5ac91cc4357cb, "threads": RemoteSchemas.schema_ed7e9f879ea1674e], additionalAllowed: true, unknownPolicy: .strip)
+  static let schema_43ca818bb2c5adde = RemoteSchema(type: "integer", minimum: 1.0, maximum: 32.0, unknownPolicy: .strip)
 }
 
 public extension RemoteSchemas {

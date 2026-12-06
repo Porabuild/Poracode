@@ -3,7 +3,11 @@ import type { AgentCapability, ThreadConfig } from "@/shared/contracts";
 import type { ComposerControl } from "@/renderer/components/thread/ThreadComposer";
 import type { ProviderModelCrewSection } from "@/renderer/components/common/ProviderModelMenu/ProviderModelMenu";
 import { buildModelPickerControls } from "@/renderer/components/thread/buildModelPickerControls";
-import { CREW_BINDING_VERSION, type CrewMemberSelection, type CrewRole } from "@/shared/crew";
+import {
+  LEGACY_CREW_BINDING_VERSION,
+  type CrewMemberSelection,
+  type CrewRole,
+} from "@/shared/crew";
 import type { CrewHelperOptions } from "./crewHelperOptions";
 import type { CrewRosterModel } from "./crewComposerModel";
 import { applyCrewComposerControls } from "./applyCrewComposerControls";
@@ -31,7 +35,7 @@ const role: CrewRole = {
 
 const roster: CrewRosterModel = {
   binding: {
-    version: CREW_BINDING_VERSION,
+    version: LEGACY_CREW_BINDING_VERSION,
     policy: "crew-first",
     roles: [role],
   },

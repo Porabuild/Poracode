@@ -61,8 +61,20 @@ export interface ThreadTransferPreview {
    * when it is among them.
    */
   readonly agents: readonly AgentStatus[];
+  /**
+   * Every agent status the target reports, chat-capable or not, so crew helper
+   * availability is judged on providers that are not chat agents (one-shot
+   * helpers). Undefined when the target's roster cannot be read.
+   */
+  readonly rosterAgents: readonly AgentStatus[] | undefined;
   /** The thread's own agent is ready on the target. */
   readonly sourceAgentReady: boolean;
+  /**
+   * The target host keeps a moved thread's crew (its `threadTransfer`
+   * capability advertises `carriesCrew`). An older host strips the crew at
+   * commit, so the move dialog neither offers nor sends one for it.
+   */
+  readonly targetCarriesCrew: boolean;
 }
 
 export type ThreadTransferProgress =
@@ -186,7 +198,7 @@ export async function loadThreadTransferPreview(
   const described = await withCurrentHost(source, (client) =>
     client.threadTransfer({ kind: "describe", threadId: source.hostId }),
   );
-  const [plan, agents] = await Promise.all([
+  const [plan, rosterAgents] = await Promise.all([
     withCurrentHost(destination, (client) =>
       client.threadTransfer({
         kind: "plan",
@@ -194,33 +206,36 @@ export async function loadThreadTransferPreview(
         repoIdentities: described.source.git?.repoIdentities ?? [],
       }),
     ),
-    readyChatAgents(destination, thread),
+    readTargetAgents(destination),
   ]);
+  const agents = rosterAgents && readyChatAgents(rosterAgents, thread);
   return {
     source: described.source,
     project: plan.projects.find((project) => project.projectId === projectId),
     agents: agents ?? [],
+    rosterAgents,
     // An unreadable roster never blocks a move; the target reports a missing agent at launch.
     sourceAgentReady:
       agents === undefined || agents.some((agent) => agent.kind === thread.agentKind),
+    targetCarriesCrew: targetEnvironment.capabilities?.threadTransfer?.carriesCrew === true,
   };
+}
+
+/** Every agent status the target reports, or undefined when its roster cannot be read. */
+async function readTargetAgents(destination: EntityHost): Promise<AgentStatus[] | undefined> {
+  const statuses = await withCurrentHost(destination, (client) =>
+    client.agentStatuses({ omitSlashCommands: true }),
+  ).catch(() => undefined);
+  return statuses?.windows;
 }
 
 /**
  * The target's chat agents that are installed, GUI-capable, signed in, and
  * offer at least one GUI model, as full statuses for the target composer. The
- * thread's own agent sorts first. Undefined when the target's roster cannot be
- * read.
+ * thread's own agent sorts first.
  */
-async function readyChatAgents(
-  destination: EntityHost,
-  thread: Thread,
-): Promise<AgentStatus[] | undefined> {
-  const statuses = await withCurrentHost(destination, (client) =>
-    client.agentStatuses({ omitSlashCommands: true }),
-  ).catch(() => undefined);
-  if (!statuses) return undefined;
-  const agents = statuses.windows.filter((status) => {
+function readyChatAgents(statuses: readonly AgentStatus[], thread: Thread): AgentStatus[] {
+  const agents = statuses.filter((status) => {
     if (!status.installed || !supportsPresentation(status, "gui")) return false;
     if (authStateForPresentation(status, "gui") === "missing") return false;
     return Boolean(
@@ -461,12 +476,17 @@ async function transferThread(input: MoveThreadToHostInput): Promise<ThreadTrans
   const moved = destination.adoptThreadRow(committed.thread);
   if (!input.withoutNavigation) openThread(moved.id, { reopenRuntime: false });
   // Work stopped for the move resumes on the target without waiting for the user.
+  // A prompt the user typed stays a visible message; the default resume is the
+  // app's own, sent on their behalf and not shown as a chat bubble.
+  const typedPrompt = input.continuePrompt?.trim();
   const prompt =
-    input.continuePrompt?.trim() ||
-    (interrupted ? i18n._(msg`Continue where you left off.`) : undefined);
+    typedPrompt || (interrupted ? i18n._(msg`Continue where you left off.`) : undefined);
   let continueFailed = false;
   if (prompt) {
-    await submitThreadInput(moved.id, prompt).catch(() => {
+    const submitted = typedPrompt
+      ? submitThreadInput(moved.id, prompt)
+      : submitThreadInput(moved.id, prompt, undefined, { automaticPrompt: true });
+    await submitted.catch(() => {
       continueFailed = true;
     });
   } else if (!input.withoutNavigation) {

@@ -99,6 +99,12 @@ export async function performInitialThreadLaunch(input: {
   questionAnswer?: QuestionAnswerItemPayload;
   providerSwitch?: PendingLaunchProviderSwitch;
   mentionHandoff?: true;
+  /**
+   * The app sends this prompt on the user's behalf because they typed nothing.
+   * A queued launch carries it explicitly, so a target that paints no row
+   * (a CLI provider) still marks the prompt automatic.
+   */
+  automaticPrompt?: boolean;
   /** Per-turn context for the initial prompt (never painted or persisted). */
   clientContext?: TurnClientContext;
   initialSize: TerminalSize;
@@ -143,6 +149,7 @@ async function performInitialThreadLaunchPending(
 ): Promise<void> {
   const { thread, projectLocation, prompt, segments, userMessageItemId, initialSize } = input;
   const clientContext = input.clientContext;
+  const automaticPrompt = input.automaticPrompt === true;
   const providerSwitch = input.providerSwitch;
   // A switched thread starts a brand-new session under the new provider; the
   // previous provider's ref must not reach either the optimistic state or launch.
@@ -199,7 +206,12 @@ async function performInitialThreadLaunchPending(
       : undefined);
   const paintedInitialInput =
     userMessageItemId === undefined && !providerSwitch && !retainedReplay?.replay?.userMessageItemId
-      ? appendOptimisticInitialInput(thread, prompt, segments)
+      ? appendOptimisticInitialInput(
+          thread,
+          prompt,
+          segments,
+          automaticPrompt ? { automatic: true } : undefined,
+        )
       : undefined;
   const optimisticUserMessageItemId =
     userMessageItemId ??
@@ -254,6 +266,7 @@ async function performInitialThreadLaunchPending(
     ...(previousTurnModel ? { previousTurnModel } : {}),
     ...(modelSwitchItemId ? { modelSwitchItemId } : {}),
     ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
+    ...(automaticPrompt ? { automaticPrompt: true } : {}),
     ...(providerSwitch ? { providerSwitch } : {}),
     ...(input.mentionHandoff ? { mentionHandoff: true as const } : {}),
     ...(clientContext ? { clientContext } : {}),
@@ -301,6 +314,7 @@ async function performInitialThreadLaunchPending(
           ...(optimisticUserMessageItemId
             ? { userMessageItemId: optimisticUserMessageItemId }
             : {}),
+          ...(automaticPrompt ? { automaticPrompt: true } : {}),
           ...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {}),
           ...(thread.worktreeBranch ? { worktreeBranch: thread.worktreeBranch } : {}),
           ...(pendingRootLaunch.isNewWorktree ? { isNewWorktree: true } : {}),

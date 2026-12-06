@@ -386,4 +386,32 @@ describe("settings authority admission and publication", () => {
     ]);
     expect(await readdir(root)).toEqual([]);
   });
+
+  // The defaults match the 16 MiB settings-write route cap so a write that replaces
+  // a crew library at the raised crew limits is not refused as too large.
+  it("admits a 5 MiB transaction and refuses one above 16 MiB with the default limits", async () => {
+    const authority = await open();
+    const snapshot = authority.snapshot();
+    const mib = 1024 * 1024;
+    await expectCommitted(
+      authority.mutate(
+        request(snapshot, "crossagentRoutingGuide", "a".repeat(5 * mib)),
+        () => true,
+      ),
+      {
+        sequence: 1,
+        authorityId: snapshot.authorityId,
+        subject: { kind: "field", field: "crossagentRoutingGuide" },
+        value: "a".repeat(5 * mib),
+      },
+    );
+    const next = authority.snapshot();
+    await expect(
+      authority.mutate(
+        request(next, "crossagentRoutingGuide", "a".repeat(16 * mib + 1)),
+        () => true,
+      ),
+    ).resolves.toMatchObject({ status: "overloaded", reason: "request-too-large" });
+    expect(authority.readSettings().crossagentRoutingGuide).toHaveLength(5 * mib);
+  });
 });

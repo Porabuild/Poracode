@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_KEYBINDINGS } from "@/shared/keybindings";
-import { CREW_BINDING_VERSION, type CrewMemberSelection } from "@/shared/crew";
+import { LEGACY_CREW_BINDING_VERSION, type CrewMemberSelection } from "@/shared/crew";
 import type { AgentCapability, ThreadConfig } from "@/shared/contracts";
 import type { CrewHelperOptions } from "@/renderer/components/crew/crewHelperOptions";
 import type { CrewRosterModel } from "@/renderer/components/crew/crewComposerModel";
@@ -301,7 +301,7 @@ function crewModel(
 ): CrewRosterModel {
   return {
     binding: {
-      version: CREW_BINDING_VERSION,
+      version: LEGACY_CREW_BINDING_VERSION,
       policy: "crew-first",
       roles: [
         {

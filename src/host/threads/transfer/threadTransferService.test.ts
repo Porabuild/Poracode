@@ -31,6 +31,15 @@ const HEAD = "a".repeat(40);
 const BASIS = "b".repeat(40);
 const BUNDLE_BYTES = Buffer.from("fake git bundle bytes");
 const TRANSFER_ID = "transfer-0001";
+// A saved-crew binding bound to the source thread; it must survive a move that
+// keeps the provider and stay behind when the move starts the target from scratch.
+const SOURCE_CREW = {
+  version: 2 as const,
+  crewId: "saved-crew",
+  name: "Review crew",
+  policy: "crew-first" as const,
+  roles: [{ id: "reviewer", label: "Reviewer", selection: { agentKind: "codex", model: "gpt-5" } }],
+};
 const dirs: string[] = [];
 let databaseTemplate: ClosedDatabaseTemplate | undefined;
 
@@ -53,11 +62,19 @@ function openHost(prefix: string): string {
 }
 
 type Calls = Array<{ name: string; payload: unknown }>;
+/** The target host's agent statuses; undefined makes the roster unreadable. */
+interface Roster {
+  windows: unknown[] | undefined;
+}
 
 /** Supervisor Git steps answered from fixtures; the real ones have their own tests. */
 function fakeSupervisor(
   calls: Calls,
-  target: { worktreePath: string; onImport?: (() => void) | undefined },
+  target: {
+    worktreePath: string;
+    onImport?: (() => void) | undefined;
+    roster?: Roster | undefined;
+  },
 ) {
   const answer = async (name: SupervisorProcedureName, payload: unknown): Promise<unknown> => {
     calls.push({ name, payload });
@@ -106,6 +123,9 @@ function fakeSupervisor(
       }
       case "gitRemoveWorktree":
         return undefined;
+      case "getAgentStatuses":
+        if (!target.roster?.windows) throw new Error("roster unavailable");
+        return { windows: target.roster.windows, wsl: [] };
       default:
         throw new Error(`unexpected supervisor call ${name}`);
     }
@@ -113,13 +133,13 @@ function fakeSupervisor(
   return answer as unknown as ThreadTransferServiceOptions["callSupervisor"];
 }
 
-function service(dir: string, label: string, calls: Calls, onImport?: () => void) {
+function service(dir: string, label: string, calls: Calls, onImport?: () => void, roster?: Roster) {
   const published: string[][] = [];
   const prepared: string[] = [];
   const instance = new ThreadTransferService({
     paths: resolvePoracodePaths(dir),
     identity: () => ({ hostId: `${label}-id`, hostLabel: label, appVersion: "1.0.0" }),
-    callSupervisor: fakeSupervisor(calls, { worktreePath: join(dir, "wt"), onImport }),
+    callSupervisor: fakeSupervisor(calls, { worktreePath: join(dir, "wt"), onImport, roster }),
     prepareWorktree: async (_projectId, path) => {
       prepared.push(path);
     },
@@ -145,7 +165,11 @@ async function seedSource(dir: string, status: Thread["status"] = "idle"): Promi
       attention: "none",
       presentationMode: "gui",
       starred: true,
-      config: { model: "gpt-5", executionEnvironment: { kind: "wsl", distro: "Ubuntu" } },
+      config: {
+        model: "gpt-5",
+        executionEnvironment: { kind: "wsl", distro: "Ubuntu" },
+        crew: SOURCE_CREW,
+      },
       worktreePath: join(dir, "worktrees", "feature"),
       worktreeBranch: "feature",
     },
@@ -341,7 +365,8 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
         },
       },
     });
-    // Another provider starts from its own defaults; host-bound settings never cross.
+    // Another provider starts from its own defaults; host-bound settings never
+    // cross, and a selection that dropped the source's crew leaves it behind.
     expect(committed.thread.config).toEqual({ model: "sonnet" });
     expect(target.published).toEqual([["moved-1"]]);
     expect(target.prepared).toEqual([join(targetDir, "wt")]);
@@ -376,15 +401,102 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
       projectId: "project-b",
       byteLength: reexported.byteLength,
       sha256: reexported.sha256,
-      agent: { kind: "codex", config: { model: "gpt-5-mini" } },
+      agent: { kind: "codex", config: { model: "gpt-5-mini", crew: SOURCE_CREW } },
     });
     if (recommitted.kind !== "commit") throw new Error("expected a commit");
     expect(recommitted.thread.agentKind).toBe("codex");
-    expect(recommitted.thread.config).toEqual({ model: "gpt-5-mini" });
+    // The crew binding rides in the chosen config and is kept on the target.
+    expect(recommitted.thread.config).toEqual({ model: "gpt-5-mini", crew: SOURCE_CREW });
     const lineage = (
       recommitted.thread.forkedFrom as { transfer?: { fromAgentKind?: string } } | undefined
     )?.transfer;
     expect(lineage?.fromAgentKind).toBeUndefined();
+  });
+
+  it("keeps the carried crew only when the target lead can lead one", async () => {
+    const sourceDir = openHost("poracode-transfer-crew-source-");
+    await seedSource(sourceDir);
+    const { instance: source } = service(sourceDir, "Laptop", []);
+    const staged = new Map<string, { exported: ThreadTransferResultOf<"export">; bytes: Buffer }>();
+    for (const transferId of ["crew-cannot-lead", "crew-can-lead", "crew-roster-gap"]) {
+      const exported = await source.run({
+        kind: "export",
+        transferId,
+        threadId: "thread-1",
+        haves: [BASIS],
+      });
+      if (exported.kind !== "export") throw new Error("expected an export");
+      staged.set(transferId, { exported, bytes: await readAll(source, exported) });
+      await source.run({ kind: "release", transferId });
+    }
+    closeDatabase();
+
+    const targetDir = openHost("poracode-transfer-crew-target-");
+    dbUpsertProject(
+      {
+        id: "project-b",
+        name: "Widgets",
+        location: { kind: "posix", path: join(targetDir, "repo") },
+        createdAt: "2026-11-01T10:00:00Z",
+      },
+      0,
+    );
+    const roster: Roster = { windows: undefined };
+    const { instance: target } = service(targetDir, "Server", [], undefined, roster);
+    const agentStatus = (kind: string, capabilities: Record<string, unknown>) => ({
+      kind,
+      label: kind,
+      installed: true,
+      authState: "authenticated",
+      capabilities,
+    });
+    async function commit(
+      transferId: string,
+      threadId: string,
+      agent?: { kind: string; config: { model: string; crew: typeof SOURCE_CREW } },
+    ) {
+      const { exported, bytes } = staged.get(transferId)!;
+      await uploadAll(target, bytes, exported);
+      const committed = await target.run({
+        kind: "commit",
+        transferId,
+        threadId,
+        projectId: "project-b",
+        byteLength: exported.byteLength,
+        sha256: exported.sha256,
+        ...(agent ? { agent } : {}),
+      });
+      if (committed.kind !== "commit") throw new Error("expected a commit");
+      return committed.thread;
+    }
+
+    // An older client sends no agent: the source's own config, crew included,
+    // meets a target whose provider cannot lead a crew, so the crew stays behind.
+    roster.windows = [agentStatus("codex", { mcpScope: { gui: "none" } })];
+    expect((await commit("crew-cannot-lead", "moved-a")).config).toEqual({ model: "gpt-5" });
+
+    // The same provider where the target can lead a crew keeps it.
+    roster.windows = [agentStatus("codex", { mcpScope: { gui: "launch" } })];
+    expect(
+      (
+        await commit("crew-can-lead", "moved-b", {
+          kind: "codex",
+          config: { model: "gpt-5", crew: SOURCE_CREW },
+        })
+      ).config,
+    ).toEqual({ model: "gpt-5", crew: SOURCE_CREW });
+
+    // An agent the roster does not list cannot be judged, and a move never
+    // waits on it: the crew is kept.
+    roster.windows = [agentStatus("claude", { mcpScope: { gui: "none" } })];
+    expect(
+      (
+        await commit("crew-roster-gap", "moved-c", {
+          kind: "codex",
+          config: { model: "gpt-5", crew: SOURCE_CREW },
+        })
+      ).config,
+    ).toEqual({ model: "gpt-5", crew: SOURCE_CREW });
   });
 
   it("refuses a busy thread before staging anything", async () => {
@@ -485,11 +597,13 @@ describe.skipIf(!sqliteAvailable)("thread transfer service", () => {
       }),
     ).rejects.toMatchObject({ code: "thread_already_exists", status: 409 });
     // The worktree and the branch the import created are removed again.
+    // The carried crew is judged against the target roster before the thread is saved.
     expect(calls.map((call) => call.name)).toEqual([
       "threadTransferImportGit",
+      "getAgentStatuses",
       "gitRemoveWorktree",
     ]);
-    expect(calls[1]!.payload).toMatchObject({
+    expect(calls[2]!.payload).toMatchObject({
       path: join(targetDir, "wt"),
       force: true,
       deleteBranch: true,

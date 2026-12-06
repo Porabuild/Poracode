@@ -41,6 +41,8 @@ interface StartRemoteThreadCommon {
   readonly segments?: readonly PromptSegment[] | undefined;
   readonly presentationMode?: ThreadPresentationMode | undefined;
   readonly userMessageItemId?: StartThreadPayload["userMessageItemId"] | undefined;
+  /** The prompt was sent on the user's behalf; an older host ignores it. */
+  readonly automaticPrompt?: StartThreadPayload["automaticPrompt"] | undefined;
   readonly previousTurnModel?: StartThreadPayload["previousTurnModel"] | undefined;
   readonly modelSwitchItemId?: StartThreadPayload["modelSwitchItemId"] | undefined;
   readonly providerSwitch?: StartThreadPayload["providerSwitch"] | undefined;

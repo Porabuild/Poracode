@@ -107,4 +107,38 @@ describe("thread transfer contract", () => {
       threadTransferCommandSchema.safeParse({ kind: "release", transferId: "../../etc" }).success,
     ).toBe(false);
   });
+
+  it("keeps the crew binding while still dropping host-bound and evidence settings", () => {
+    const crew = {
+      version: 2 as const,
+      crewId: "saved-crew",
+      name: "Review crew",
+      policy: "crew-first" as const,
+      roles: [
+        {
+          id: "reviewer",
+          label: "Reviewer",
+          selection: { agentKind: "codex", model: "gpt-5" },
+        },
+      ],
+    };
+    expect(
+      transferableThreadConfig({
+        model: "gpt-5",
+        crew,
+        executionEnvironment: { kind: "wsl", distro: "Ubuntu" },
+        importedFrom: { path: "/x.jsonl", importedAt: "t" },
+        selectionBinding: { version: 1 } as never,
+      }),
+    ).toEqual({ model: "gpt-5", crew });
+    // An explicit "no crew" and a pre-upgrade config without the key are unchanged.
+    expect(transferableThreadConfig({ model: "gpt-5", crew: null })).toEqual({
+      model: "gpt-5",
+      crew: null,
+    });
+    expect(transferableThreadConfig({ model: "gpt-5", effort: "high" })).toEqual({
+      model: "gpt-5",
+      effort: "high",
+    });
+  });
 });

@@ -1,7 +1,7 @@
 import { makeHarness, makeTestAttemptEnvironment, PARENT, flush } from "./testHarness";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentAdapter } from "@/supervisor/agents/base";
-import { SubagentRunManager } from "./SubagentRunManager";
+import { MAX_CONCURRENT_CHILDREN_PER_PARENT, SubagentRunManager } from "./SubagentRunManager";
 import type { SubagentRunHost } from "./types";
 import { dispatchTool, type SubagentToolContext } from "./toolRegistry";
 import { jsonResult } from "./toolResult";
@@ -456,7 +456,10 @@ describe("workflow MCP integration", () => {
     const ctx = context(h);
     const runs = h.manager.spawnMany(
       PARENT,
-      Array.from({ length: 16 }, () => ({ agent: "codex", prompt: "go" })),
+      Array.from({ length: MAX_CONCURRENT_CHILDREN_PER_PARENT }, () => ({
+        agent: "codex",
+        prompt: "go",
+      })),
     );
     await flush();
     let release!: () => void;
@@ -480,11 +483,11 @@ describe("workflow MCP integration", () => {
       ).isError,
     ).not.toBe(true);
     await flush();
-    expect(h.handles).toHaveLength(16);
+    expect(h.handles).toHaveLength(MAX_CONCURRENT_CHILDREN_PER_PARENT);
     release();
     await Promise.all(cancellations);
     await flush();
-    expect(h.handles).toHaveLength(17);
+    expect(h.handles).toHaveLength(MAX_CONCURRENT_CHILDREN_PER_PARENT + 1);
     h.manager.cancelAllForThread(PARENT);
   });
 
@@ -577,5 +580,80 @@ describe("workflow MCP integration", () => {
     expect((await dispatchTool("run_workflow", args, context(h))).isError).toBe(true);
     await flush();
     expect(h.handles).toHaveLength(0);
+  });
+
+  describe("array limits", () => {
+    const readTask = (id: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      prompt: "go",
+      write_scope: [],
+      ...extra,
+    });
+
+    it("accepts a final task that depends on 65 predecessors", async () => {
+      const h = makeHarness();
+      const predecessors = Array.from({ length: 65 }, (_, i) => `p${i}`);
+      const response = await dispatchTool(
+        "run_workflow",
+        {
+          background: true,
+          tasks: [
+            ...predecessors.map((id) => readTask(id)),
+            readTask("final", { depends_on: predecessors }),
+          ],
+        },
+        context(h),
+      );
+      expect(response.isError).not.toBe(true);
+      expect((JSON.parse(response.content[0]!.text) as WorkflowSnapshot).tasks).toHaveLength(66);
+      h.manager.cancelAllForThread(PARENT);
+    });
+
+    it("rejects a depends_on beyond the per-parent child limit", async () => {
+      const h = makeHarness();
+      const response = await dispatchTool(
+        "run_workflow",
+        {
+          background: true,
+          tasks: [
+            readTask("only", {
+              depends_on: Array.from(
+                { length: MAX_CONCURRENT_CHILDREN_PER_PARENT + 1 },
+                (_, i) => `d${i}`,
+              ),
+            }),
+          ],
+        },
+        context(h),
+      );
+      expect(response.isError).toBe(true);
+      expect(response.content[0]!.text).toContain(
+        `depends_on must be an array of at most ${MAX_CONCURRENT_CHILDREN_PER_PARENT} nonblank strings`,
+      );
+      await flush();
+      expect(h.handles).toHaveLength(0);
+    });
+
+    it("keeps write_scope capped at 64 entries", async () => {
+      const h = makeHarness();
+      const response = await dispatchTool(
+        "run_workflow",
+        {
+          background: true,
+          tasks: [
+            readTask("only", {
+              write_scope: Array.from({ length: 65 }, (_, i) => `src/file${i}.ts`),
+            }),
+          ],
+        },
+        context(h),
+      );
+      expect(response.isError).toBe(true);
+      expect(response.content[0]!.text).toContain(
+        "write_scope must be an array of at most 64 nonblank strings",
+      );
+      await flush();
+      expect(h.handles).toHaveLength(0);
+    });
   });
 });

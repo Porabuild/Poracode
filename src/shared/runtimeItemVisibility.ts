@@ -72,11 +72,31 @@ export function isMessageReplyFormFallback(item: CheckpointRuntimeItem, text: st
   return !item.parentItemId && isMessageReplyFormFallbackText(form, text);
 }
 
+/**
+ * A `user_message` the app sent on the user's behalf because the user typed
+ * nothing (see `MessageItemPayload.automatic`). It still reaches the agent but
+ * is not a chat bubble, a prompt-history entry, the sticky prompt, or a prompt
+ * in a handoff transcript. A message without the field (every one persisted
+ * before it existed) is a typed prompt.
+ */
+export function isAutomaticUserMessage(item: { type: string; payload?: unknown }): boolean {
+  if (item.type !== "user_message") return false;
+  const payload = item.payload;
+  return (
+    typeof payload === "object" &&
+    payload !== null &&
+    (payload as { automatic?: unknown }).automatic === true
+  );
+}
+
 export function isVisibleRuntimeItem(item: CheckpointRuntimeItem): boolean {
   // Plans and goals are rendered exclusively in composer docks — never inline
   // in chat. Empty completed reasoning items are already dropped at the data
   // layer.
   if (item.type === "plan" || item.type === "goal") return false;
+  // The app's own prompt on the user's behalf (a provider handoff with no
+  // note, the resume after a machine move) is not something the user wrote.
+  if (isAutomaticUserMessage(item)) return false;
   // Open agent requests (approvals/questions) are persisted only so remote
   // clients can recover the pending prompt from a snapshot; they render as the
   // blocking request form, never as a chat row.

@@ -6,6 +6,7 @@ import {
   type WorkflowTask,
 } from "./SubagentWorkflowManager";
 import type { RunLifecycleEvent } from "./RunLifecycle";
+import { MAX_CONCURRENT_CHILDREN_PER_PARENT } from "./SubagentRunManager";
 import type { SpawnAgentRequest, SubagentWaitResult } from "./types";
 
 const report: CompactResult = {
@@ -126,6 +127,16 @@ function harness(capacity = 2) {
 }
 
 describe("SubagentWorkflowManager", () => {
+  it("accepts a workflow of exactly the per-parent child limit", async () => {
+    const h = harness(MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    const tasks = Array.from({ length: MAX_CONCURRENT_CHILDREN_PER_PARENT }, (_, i) =>
+      task(`t${i}`),
+    );
+    expect(() => h.manager.start("parent", tasks)).not.toThrow();
+    await flush();
+    expect(h.host.spawn).toHaveBeenCalledTimes(MAX_CONCURRENT_CHILDREN_PER_PARENT);
+  });
+
   it("starts ready role tasks one at a time when their parallel limit is one", async () => {
     const h = harness(2);
     const { workflowId } = h.manager.start("parent", [roleTask("a"), roleTask("b"), roleTask("c")]);
@@ -233,7 +244,10 @@ describe("SubagentWorkflowManager", () => {
 
   it.each([
     ["empty", []],
-    ["oversized", Array.from({ length: 17 }, (_, i) => task(`t${i}`))],
+    [
+      "oversized",
+      Array.from({ length: MAX_CONCURRENT_CHILDREN_PER_PARENT + 1 }, (_, i) => task(`t${i}`)),
+    ],
     ["duplicate", [task("a"), task("a")]],
     ["invalid id", [task("a\ninstructions")]],
     ["missing", [task("a", ["missing"])]],

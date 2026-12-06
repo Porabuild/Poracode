@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentStatusSchema, type Project, type Thread } from "@/shared/contracts";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import type { RemoteServerRecord } from "@/renderer/state/remoteServers/types";
 import { setConfirmThreadDelete } from "@/renderer/state/threadDeletePreference";
 import { useWorktreeDeleteStore } from "@/renderer/state/worktreeDeleteStore";
@@ -16,6 +17,14 @@ const deleteThread = vi.hoisted(() =>
 vi.mock("@/renderer/actions/threadActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/actions/threadActions")>()),
   deleteThread,
+}));
+
+const transferCandidates = vi.hoisted(() =>
+  vi.fn<(thread: Thread, members: readonly Project[]) => Project[]>(() => []),
+);
+vi.mock("@/renderer/actions/threadTransferActions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/actions/threadTransferActions")>()),
+  transferCandidateMembers: transferCandidates,
 }));
 
 vi.mock("@/renderer/components/mobileComposer/MobileCircleButton", () => ({
@@ -63,6 +72,9 @@ describe("CompactThreadHeader", () => {
   beforeEach(() => {
     deleteThread.mockClear();
     useContinueInProviderStore.setState({ requestedThreadId: null });
+    useThreadTransferStore.setState({ sourceThreadId: null });
+    transferCandidates.mockReset();
+    transferCandidates.mockReturnValue([]);
     useRemoteServersStore.setState({
       servers: [{ desktopId: "desktop-1", label: "Poracode on MacBook 16" }],
       runtime: { "desktop-1": { status: "online", projects: [], threads: [] } },
@@ -176,5 +188,36 @@ describe("CompactThreadHeader", () => {
     expect(useContinueInProviderStore.getState().requestedThreadId).toBe(pairedThread.id);
     expect(queryByRole("dialog", { name: "Thread actions" })).not.toBeInTheDocument();
     useContinueInProviderStore.getState().clear(pairedThread.id);
+  });
+
+  it("offers Move to another machine only to a chat thread whose project reaches another host", () => {
+    transferCandidates.mockReturnValue([project]);
+    const { getByRole, queryByRole, unmount } = render(
+      <CompactThreadHeader thread={thread} project={project} />,
+    );
+    fireEvent.click(getByRole("button", { name: "Thread actions" }));
+    // A terminal-presentation thread cannot move, even with another machine available.
+    expect(queryByRole("button", { name: "Move to another machine" })).not.toBeInTheDocument();
+    unmount();
+
+    transferCandidates.mockReturnValue([]);
+    const chat = { ...thread, presentationMode: "gui" as const };
+    const alone = render(<CompactThreadHeader thread={chat} project={project} />);
+    fireEvent.click(alone.getByRole("button", { name: "Thread actions" }));
+    expect(
+      alone.queryByRole("button", { name: "Move to another machine" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("requests the machine move from the thread actions sheet and closes it", () => {
+    transferCandidates.mockReturnValue([project]);
+    const chat = { ...thread, presentationMode: "gui" as const };
+    const { getByRole, queryByRole } = render(
+      <CompactThreadHeader thread={chat} project={project} />,
+    );
+    fireEvent.click(getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(getByRole("button", { name: "Move to another machine" }));
+    expect(useThreadTransferStore.getState().sourceThreadId).toBe(chat.id);
+    expect(queryByRole("dialog", { name: "Thread actions" })).not.toBeInTheDocument();
   });
 });

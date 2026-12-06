@@ -77,6 +77,7 @@ export class StructuredTurnQueue {
         {
           ...(turn.questionAnswer ? { questionAnswer: turn.questionAnswer } : {}),
           ...(turn.config.model.trim() ? { model: turn.config.model } : {}),
+          ...(turn.automatic ? { automatic: true } : {}),
         },
       );
     }
@@ -154,6 +155,8 @@ export class StructuredTurnQueue {
       questionAnswer?: QuestionAnswerItemPayload;
       /** Thread-config model this message was submitted with (see the payload field). */
       model?: string;
+      /** The app sent this prompt on the user's behalf (see the payload field). */
+      automatic?: boolean;
     },
   ): string {
     const itemId = requestedItemId ?? `user-${randomUUID()}`;
@@ -167,6 +170,7 @@ export class StructuredTurnQueue {
           content: buildPromptContentBlocks(prompt, segments),
           ...(options?.questionAnswer ? { questionAnswer: options.questionAnswer } : {}),
           ...(options?.model?.trim() ? { model: options.model } : {}),
+          ...(options?.automatic ? { automatic: true } : {}),
         },
       },
       { type: "item.completed", threadId, itemId },

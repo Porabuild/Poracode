@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { PORACODE_REMOTE_PROTOCOL_VERSION } from "../../protocol";
 import { buildRemoteProtocolManifest, buildRemoteV3IrDocument } from "../generate";
 import { buildRemoteV3AuthorityInput, sourceHashOf } from "../hashes";
 import { compareUnicodeCodePoints } from "../unicodeOrder";
@@ -127,7 +128,7 @@ describe("remote v3 native binding generator", () => {
       ) as Pick<NativeBindingOutput["manifest"], "outputHash">;
       expect(first.manifest).toMatchObject({
         formatVersion: 5,
-        protocolVersion: 15,
+        protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
         bindingFormatVersion: 2,
         generatorVersion: 8,
         outputHash,
@@ -214,8 +215,14 @@ describe("remote v3 native binding generator", () => {
         // The conditional project MCP command adds three structural types.
         // The optional git `remoteFetchProblem` on statuses and thread git summaries
         // adds one structural type, moves the source hash and re-chunks both shards.
-        sourceHash: "sha256:15ec51bbd674c1c914c412f21e4fb3fb49e74771191316c5adcbc595dd03748c",
-        manifestHash: "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
+        // Optional `automatic` on message items and `automaticPrompt` on thread start/input
+        // move the source hash and re-chunk Swift and Kotlin (two and one fewer shards).
+        // The optional `threadTransfer.carriesCrew` capability flag adds one structural type and moves the source hash.
+        // Protocol 16 raises the crew maxima (roles 6->64, role parallel 4->32, saved crews
+        // 24->500), which the generated validators compile in; both hashes move and the
+        // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
+        sourceHash: "sha256:c4ce06f1aeec4cc1c1fb6a4f2815fd9e620c14ed26e761ad1beb0438c5058522",
+        manifestHash: "sha256:345aa53bbe389e9c52bc41b947f1acd51b2f645131332d0fb3ca342a317c4652",
         counts: {
           routes: 131,
           procedures: 195,
@@ -225,12 +232,12 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 12,
           schemaRoots: 630,
-          structuralTypes: 1657,
+          structuralTypes: 1658,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 182,
-          kotlinFiles: 154,
+          swiftFiles: 183,
+          kotlinFiles: 153,
           stateMachines: 5,
         },
       });

@@ -18,12 +18,12 @@ import { assertSettingsCredentialPersistence } from "./settingsCredentials";
 import { SettingsAdmission } from "./SettingsAdmission";
 import { assertSettingsDocumentWriteAdmission } from "./settingsDocumentWriteAdmission";
 import {
-  SETTINGS_DOCUMENT_VERSION,
   SETTINGS_DOCUMENT_VERSION_KEY,
   assertKnownSettingsValue,
   decodeSettingsDocument,
   parseSettingsDocument,
   preserveUnknownSettingsValues,
+  settingsDocumentVersionFor,
   type SettingsDocument,
 } from "./settingsDocument";
 import {
@@ -217,7 +217,7 @@ export class SettingsAuthority {
       );
       const revisions = affectedSettingsRevisions(next.settings, subjects, this.document.settings);
       this.assertWritable();
-      next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = SETTINGS_DOCUMENT_VERSION;
+      next.raw[SETTINGS_DOCUMENT_VERSION_KEY] = settingsDocumentVersionFor(next.settings);
       await persistSettingsDocument(this.settingsPath, `${JSON.stringify(next.raw, null, 2)}\n`, {
         assertActive: () => this.assertWritable(),
         ...(this.options.platform ? { platform: this.options.platform } : {}),

@@ -42,7 +42,6 @@ export interface CrewRosterModel {
   onLeadChange: (lead: CrewMemberSelection) => void;
   onSaveToCrew: (savedCrew: SavedCrew, binding: ThreadCrewBinding) => void;
   onSaveAsNewCrew: (savedCrew: SavedCrew, binding: ThreadCrewBinding) => void;
-  onHandOff?: () => void;
   /**
    * Replaces the roster gear's direct Settings navigation. Surfaces that sit
    * behind a modal supply this to dismiss themselves first; absence opens
@@ -210,7 +209,10 @@ export function updateRole(
 
 export function removeRole(binding: ThreadCrewBinding, roleId: string): ThreadCrewBinding {
   if (binding.roles.length <= 1) return binding;
-  return { ...binding, roles: binding.roles.filter((role) => role.id !== roleId) };
+  return pinCrewRuntimeVersion({
+    ...binding,
+    roles: binding.roles.filter((role) => role.id !== roleId),
+  });
 }
 
 export function setPolicy(

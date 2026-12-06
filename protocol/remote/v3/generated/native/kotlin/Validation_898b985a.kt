@@ -21,10 +21,6 @@ internal val schema_0200f968d21b338b: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("ready")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
-internal val schema_020811f55529485e: RemoteSchema by lazy {
-    RemoteSchema(type = "object", required = setOf("id", "label", "selection"), properties = mapOf("brief" to schema_ba7dfbe6c754d186, "fallbacks" to schema_1a1739a8f993b2cd, "id" to schema_020cad6f356d7c67, "label" to schema_6350bebbf3d13115, "noEdits" to schema_d2dd3595e1b5e5dc, "parallel" to schema_6fb5e1ff4ba2dc63, "selection" to schema_f6d58afb72e70c14), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
-}
-
 internal val schema_020cad6f356d7c67: RemoteSchema by lazy {
     RemoteSchema(type = "string", pattern = "^[a-z0-9][a-z0-9-]{0,31}\$", unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -91,6 +87,10 @@ internal val schema_046f6b1ae10fa4ef: RemoteSchema by lazy {
 
 internal val schema_0488c0e7c6c7a315: RemoteSchema by lazy {
     RemoteSchema(type = "string", literals = listOf(JsonPrimitive("active"), JsonPrimitive("failed"), JsonPrimitive("configured")), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_04b1ec2c5a5f9f9b: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("appVersion", "auth", "desktopId", "endpoints", "label", "protocolVersion"), properties = mapOf("appVersion" to schema_36fea325bf1aca70, "auth" to schema_2a8bc62fab6ac143, "capabilities" to schema_3dff078547f2451f, "desktopId" to schema_36fea325bf1aca70, "endpoints" to schema_17c2b8a25332cd3a, "hostMode" to schema_d1d1696e7dc33885, "label" to schema_36fea325bf1aca70, "platform" to schema_7583b8d37fafbf18, "protocolVersion" to schema_8c3cf8c33db4318b, "toolPresentation" to schema_b5b89821dbf7fe4a), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_04de8f3da1a2ece8: RemoteSchema by lazy {

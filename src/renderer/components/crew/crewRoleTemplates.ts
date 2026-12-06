@@ -53,6 +53,18 @@ export const CREW_ROLE_TEMPLATE_DESCRIPTORS: readonly CrewRoleTemplateDescriptor
     tone: "builder",
   },
   {
+    id: "backend",
+    label: msg`Backend`,
+    brief: msg`Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results.`,
+    tone: "builder",
+  },
+  {
+    id: "ui",
+    label: msg`UI`,
+    brief: msg`Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence.`,
+    tone: "builder",
+  },
+  {
     id: "reviewer",
     label: msg`Reviewer`,
     brief: msg`Reads the full diff and the code it touches, runs targeted checks, and reports bugs, regressions and missing tests by file and line.`,

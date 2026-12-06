@@ -1,5 +1,6 @@
 package com.poracode.app.ui.richchat
 
+import com.poracode.app.ui.crews.SavedCrewRole
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -41,7 +42,7 @@ internal fun decodeReadOnlyCrew(value: JsonElement?): ReadOnlyCrew? {
             effort = selection.string("effort"),
             fast = selection.boolean("fast") == true,
             noEdits = role.boolean("noEdits") == true,
-            parallel = role.int("parallel")?.coerceIn(1, 4) ?: 1,
+            parallel = role.int("parallel")?.coerceIn(1, SavedCrewRole.MAX_PARALLEL) ?: 1,
         )
     }
     return ReadOnlyCrew(

@@ -187,6 +187,26 @@ final class RichChatPresentationTests: XCTestCase {
     XCTAssertTrue(RichTimeline.isVisible(item))
   }
 
+  func testAutomaticUserMessageIsHiddenWhileOlderAndTypedPromptsStayVisible() {
+    let content = RichJSON.array([
+      .object(["kind": .string("text"), "text": .string("Continue where you left off.")]),
+    ])
+    func userMessage(_ extra: [String: RichJSON]) -> RichRuntimeItem {
+      var payload: [String: RichJSON] = ["content": content]
+      payload.merge(extra) { _, new in new }
+      return RichRuntimeItem(id: "user", type: RichItemType.userMessage, state: .completed,
+        payload: .object(payload), streams: [:], parentItemID: nil)
+    }
+    XCTAssertFalse(RichTimeline.isVisible(userMessage(["automatic": .bool(true)])),
+      "A prompt the app sent for the user reaches the agent but is not a chat bubble")
+    XCTAssertTrue(RichTimeline.isVisible(userMessage([:])), "Rows from before the field existed stay visible")
+    XCTAssertTrue(RichTimeline.isVisible(userMessage(["automatic": .bool(false)])))
+    let assistant = RichRuntimeItem(id: "assistant", type: RichItemType.assistantMessage, state: .completed,
+      payload: .object(["automatic": .bool(true), "content": content]),
+      streams: ["assistant_text": "Done."], parentItemID: nil)
+    XCTAssertTrue(RichTimeline.isVisible(assistant), "Only user messages carry the mark")
+  }
+
   func testVideoGalleryMatchesTypedFilesAndSuccessfulToolResources() throws {
     let file = RichRuntimeItem(id: "file", type: RichItemType.assistantMessage, state: .completed,
       payload: .object(["content": .array([

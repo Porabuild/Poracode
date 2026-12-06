@@ -94,11 +94,8 @@ import { composerMcpConfig } from "../composer/carryOverMcpConfig";
 import { useAttachments } from "../composer/useAttachments";
 import { flattenSegments } from "../composer/serializeMentions";
 import { PresentationModeTabs } from "./PresentationModeTabs";
-import {
-  capabilitiesForPresentation,
-  filterHiddenModels,
-  hasSelectableReasoning,
-} from "@/shared/agentSelection";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { capabilitiesForPresentation, hasSelectableReasoning } from "@/shared/agentSelection";
 import { crossagentRankingPreferences } from "@/shared/crossagentRanking";
 import {
   continuesInPlace,
@@ -106,7 +103,8 @@ import {
   resolveInitialPresentationMode,
   supportsPresentation,
 } from "@/shared/continueProviderRanking";
-import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
+import { supportsUsableFastMode } from "./threadDraftViewHelpers";
+import { resolveHandoffExtractSelection } from "./handoffExtraction";
 import { useAppStore } from "@/renderer/state/appStore";
 import { hostRunsOnThisMachine } from "@/renderer/state/hostLocality";
 import { useHostSetting } from "@/renderer/state/pairedHostSettings";
@@ -117,10 +115,7 @@ import {
   buildTranscriptContext,
   handoffTranscriptBudget,
 } from "@/renderer/actions/handoffTranscript";
-import {
-  defaultHandoffPrompt,
-  type ProviderHandoffContext,
-} from "@/renderer/actions/providerHandoff";
+import type { ProviderHandoffContext } from "@/renderer/actions/providerHandoff";
 import {
   resolveProviderHandoffStrategy,
   targetGuaranteesReadThreadTool,
@@ -157,8 +152,6 @@ export function ContinueInProviderDialog(props: {
   lastDraftConfig?: ProjectDraftConfig;
   /** Thread-owner-aware file picker; remote panes pass one that uploads to the host. */
   pickFiles?: (() => Promise<string[] | null>) | undefined;
-  /** Thread-owner-aware clipboard saver; remote panes upload pasted images to the host. */
-
   onClose: () => void;
   onContinue: (
     targetAgentKind: string,
@@ -172,6 +165,7 @@ export function ContinueInProviderDialog(props: {
 }) {
   const { thread, installedAgents, onClose, onContinue } = props;
   const { t } = useLingui();
+  const compactLayout = useCompactLayout();
 
   const lastPresentationModeByAgent = useSharedSettings((s) => s.lastPresentationModeByAgent);
   const setLastPresentationMode = useSharedSettings((s) => s.setLastPresentationMode);
@@ -318,14 +312,6 @@ export function ContinueInProviderDialog(props: {
     setLastPresentationMode,
   });
   useAgentSlashCommandCatalog(thread.remoteServerId, selectedAgent?.kind, props.isOpen);
-  const sourceRuntimeStatus = sourceAgent
-    ? agentWithCapabilities(
-        sourceAgent,
-        sourcePresentationMode,
-        thread.config.runtimeVariant,
-        thread.sessionRef,
-      )
-    : undefined;
 
   const sourceCrew = threadCrewBinding(thread.config);
   // The crew edited in this dialog: `undefined` leaves the source thread's crew
@@ -493,11 +479,9 @@ export function ContinueInProviderDialog(props: {
         },
       }
     : undefined;
-  // A thread that already ran with a crew keeps one: a plain pick only
-  // retargets its lead, as it did before crews could be picked here, so a
-  // roster edit or a swap to another crew can never drop it silently. A crew
-  // added to a plain thread is a selection like in the draft composer, so a
-  // plain pick leaves it. Crew picks bypass this handler: `handleCrewChoice`
+  // The thread's crew starts selected. Picking a plain model means continuing
+  // without a crew, and picking another crew switches to it. Roster lead edits
+  // keep the crew, and crew picks bypass this handler: `handleCrewChoice`
   // changes the lead directly.
   const crewAwareControls = targetControls.map((control) =>
     control.kind === "provider-model"
@@ -505,7 +489,7 @@ export function ContinueInProviderDialog(props: {
           ...control,
           machineKey: crewMachineKey,
           onChange: (next: Parameters<typeof control.onChange>[0]) => {
-            if (targetCrew && !sourceCrew) commitTargetCrew(undefined);
+            if (targetCrew) commitTargetCrew(undefined);
             control.onChange(next);
           },
         }
@@ -811,23 +795,6 @@ export function ContinueInProviderDialog(props: {
   );
   const supportsTargetGuiMode = otherAgents.some((agent) => supportsPresentation(agent, "gui"));
 
-  // --- Extraction config (source provider) ---
-  const hiddenModelIds =
-    allHiddenModels[modelVisibilityKey(thread.agentKind, sourcePresentationMode)];
-  const filteredSourceCaps = sourceRuntimeStatus
-    ? filterHiddenModels(sourceRuntimeStatus.capabilities, hiddenModelIds)
-    : undefined;
-  const models = filteredSourceCaps?.models ?? [];
-  const extractModel = thread.config.model || models[0]?.id || "";
-  const extractEffort = thread.config.effort ?? "";
-  const extractionEfforts =
-    filteredSourceCaps?.modelEfforts?.[extractModel] ?? filteredSourceCaps?.efforts ?? [];
-  const effectiveExtractEffort = extractionEfforts.includes(extractEffort)
-    ? extractEffort
-    : filteredSourceCaps?.defaultEffort &&
-        extractionEfforts.includes(filteredSourceCaps.defaultEffort)
-      ? filteredSourceCaps.defaultEffort
-      : (extractionEfforts[0] ?? "");
   /**
    * Whether this handoff hands over a thread to read or a written context
    * file — the chat→chat / everything-else split described on
@@ -862,8 +829,12 @@ export function ContinueInProviderDialog(props: {
     );
     const allSegments = [...attachments.toSegments(), ...composerSegments];
     const flatPrompt = flattenSegments(allSegments);
+    // An empty composer stays empty here: the action layer sends the default
+    // handoff prompt marked automatic, so it never shows as a chat message.
+    // Attachments with no text still travel, so the action layer treats the
+    // handoff as the user's own and sends them.
     if (!flatPrompt.trim()) {
-      return { prompt: defaultHandoffPrompt(handoffStrategy()) };
+      return allSegments.length > 0 ? { prompt: "", segments: allSegments } : { prompt: "" };
     }
     return {
       prompt: flatPrompt,
@@ -942,7 +913,12 @@ export function ContinueInProviderDialog(props: {
         sessionRef: thread.sessionRef,
         projectLocation: props.projectLocation,
         ...(thread.worktreePath ? { worktreePath: thread.worktreePath } : {}),
-        selection: { model: extractModel, effort: effectiveExtractEffort },
+        selection: resolveHandoffExtractSelection({
+          thread,
+          sourceAgent,
+          sourcePresentationMode,
+          hiddenModelsByAgent: allHiddenModels,
+        }),
       });
       onContinue(
         selectedKind,
@@ -988,10 +964,6 @@ export function ContinueInProviderDialog(props: {
 
   const canSubmit = Boolean(selectedKind && targetConfig.model) && !attachments.isUploading;
   const targetProviderFallback = t`the target provider`;
-  // Named for the catalog entries the carry-over captions already ship with
-  // (the placeholder name is part of the Lingui message id).
-  const sourceCrewName = targetCrew?.name ?? t`Crew`;
-  const targetProviderLabel = selectedAgent?.label ?? targetProviderFallback;
   const switchOpensNewThread = !continuesInPlace(sourcePresentationMode, targetPresentationMode);
 
   return (
@@ -1007,35 +979,24 @@ export function ContinueInProviderDialog(props: {
               </Modal.Heading>
             </Modal.Header>
 
-            <Modal.Body className="px-5 pb-5 pt-2">
+            <Modal.Body
+              className={`px-5 pb-5 pt-2${compactLayout ? " flex min-h-0 flex-1 flex-col" : ""}`}
+            >
               {phase === "select" && (
-                <div className="flex flex-col gap-4">
-                  <div className="flex flex-col gap-1.5">
+                <div className={`flex flex-col gap-1.5${compactLayout ? " min-h-0 flex-1" : ""}`}>
+                  <div className="flex items-center justify-end">
                     <PresentationModeTabs
                       presentationMode={targetPresentationMode}
                       supportsTerminal={supportsTargetTerminalMode}
                       supportsGui={supportsTargetGuiMode}
+                      compact={compactLayout}
                       onChange={handlePresentationModeChange}
                     />
-                    {switchOpensNewThread && (
-                      <p className="text-center text-xs text-muted">
-                        <Trans>
-                          Switching starts a new thread with the same title, because the chat can
-                          only continue in place between two chat providers.
-                        </Trans>
-                      </p>
-                    )}
-                    {targetCrew && !targetCanLeadCrew ? (
-                      <p className="text-center text-xs text-muted">
-                        {t`${sourceCrewName} stays behind: ${targetProviderLabel} can't lead a crew.`}
-                      </p>
-                    ) : launchCrew && !crewTouched ? (
-                      <p className="text-center text-xs text-muted">
-                        {t`${sourceCrewName} comes along.`}
-                      </p>
-                    ) : null}
                   </div>
-                  <div ref={composerContainerRef} className="relative flex flex-col gap-1.5">
+                  <div
+                    ref={composerContainerRef}
+                    className={`relative flex flex-col gap-1.5${compactLayout ? " min-h-0 flex-1" : ""}`}
+                  >
                     {commandPanelPosition && mentionPortalRoot
                       ? createPortal(
                           <div
@@ -1071,6 +1032,7 @@ export function ContinueInProviderDialog(props: {
                     <ThreadComposer
                       autoFocus // eslint-disable-line jsx-a11y/no-autofocus -- desktop app, expected UX
                       compact
+                      {...(compactLayout ? { fillHeight: true } : {})}
                       variant="draft"
                       hideSubmitButton
                       controls={dialogControls}
@@ -1195,6 +1157,14 @@ export function ContinueInProviderDialog(props: {
                       }
                     />
                   </div>
+                  {switchOpensNewThread && (
+                    <p className="text-xs text-muted">
+                      <Trans>
+                        Switching starts a new thread with the same title, because the chat can only
+                        continue in place between two chat providers.
+                      </Trans>
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1224,11 +1194,16 @@ export function ContinueInProviderDialog(props: {
             <Modal.Footer>
               {phase === "select" && (
                 <>
-                  <Button slot="close" variant="ghost" className="text-muted">
+                  <Button
+                    slot="close"
+                    variant="ghost"
+                    className={compactLayout ? "flex-1 text-muted" : "text-muted"}
+                  >
                     <Trans>Cancel</Trans>
                   </Button>
                   <Button
                     variant="secondary"
+                    {...(compactLayout ? { className: "flex-1" } : {})}
                     isDisabled={!canSubmit}
                     onPress={() => {
                       void handleAction("fork");
@@ -1238,6 +1213,7 @@ export function ContinueInProviderDialog(props: {
                   </Button>
                   <Button
                     variant="tertiary"
+                    {...(compactLayout ? { className: "flex-1" } : {})}
                     isDisabled={!canSubmit}
                     onPress={() => {
                       void handleAction("switch");

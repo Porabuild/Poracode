@@ -1,4 +1,5 @@
 import { MAX_WAIT_TIMEOUT_MS } from "./waitTiming";
+import { MAX_CONCURRENT_CHILDREN_PER_PARENT } from "./SubagentRunManager";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { compactResultCanContinue, type CompactResult } from "./compactResult";
@@ -81,7 +82,9 @@ function scopesOverlap(left: readonly string[], right: readonly string[]): boole
 }
 
 function validateGraph(tasks: readonly WorkflowTask[]): void {
-  if (!tasks.length || tasks.length > 16) throw new Error("A workflow requires 1–16 tasks");
+  if (!tasks.length || tasks.length > MAX_CONCURRENT_CHILDREN_PER_PARENT) {
+    throw new Error(`A workflow requires 1–${MAX_CONCURRENT_CHILDREN_PER_PARENT} tasks`);
+  }
   const byId = new Map(tasks.map((task) => [task.id, task]));
   if (byId.size !== tasks.length || tasks.some((task) => !/^[a-zA-Z0-9_-]{1,64}$/.test(task.id))) {
     throw new Error(

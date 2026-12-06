@@ -201,7 +201,7 @@ export function descriptor(ctx: RemoteServerContext): RemoteEnvironmentDescripto
       memoryCatalog: { versions: [REMOTE_MEMORY_CATALOG_VERSION] },
       // Every composition serves the transfer routes over its own database,
       // attachment root and supervisor, so the capability is unconditional.
-      threadTransfer: { versions: [THREAD_TRANSFER_VERSION] },
+      threadTransfer: { versions: [THREAD_TRANSFER_VERSION], carriesCrew: true },
       // Managed-root bounded project-command results: the existing project
       // command route honors the exact per-request bounded declaration.
       projectCommandResults: {

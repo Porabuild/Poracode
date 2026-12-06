@@ -82,6 +82,22 @@ describe("crew templates", () => {
     expect(crewRoleTone({ id: "designer" }, false)).toBe("builder");
   });
 
+  it("offers Backend and UI after Designer as implementing roles", () => {
+    const ids = CREW_ROLE_TEMPLATE_DESCRIPTORS.map((role) => role.id);
+    expect(ids.indexOf("backend")).toBe(ids.indexOf("designer") + 1);
+    expect(ids.indexOf("ui")).toBe(ids.indexOf("designer") + 2);
+    expect(CREW_ROLE_TEMPLATE_DESCRIPTORS.find((role) => role.id === "backend")).toMatchObject({
+      label: { message: "Backend" },
+      tone: "builder",
+    });
+    expect(CREW_ROLE_TEMPLATE_DESCRIPTORS.find((role) => role.id === "ui")).toMatchObject({
+      label: { message: "UI" },
+      tone: "builder",
+    });
+    expect(crewRoleTone({ id: "backend" }, false)).toBe("builder");
+    expect(crewRoleTone({ id: "ui" }, false)).toBe("builder");
+  });
+
   it("gives every ready role a brief and pairs the read-only review board with a sidekick", () => {
     expect(CREW_ROLE_TEMPLATE_DESCRIPTORS.every((role) => role.brief)).toBe(true);
     expect(CREW_TEMPLATE_DESCRIPTORS.find((template) => template.id === "review")?.roles).toEqual([

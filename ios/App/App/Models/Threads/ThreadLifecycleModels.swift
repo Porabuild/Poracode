@@ -364,6 +364,9 @@ struct ThreadStartExistingRequest: Encodable, Hashable, Sendable {
   var clientContext: TurnClientContext? = nil
   // The existing wire codec accepts this optional field. Old relaunches omit it.
   var providerSwitch: ThreadProviderSwitch? = nil
+  /// The prompt is the app's own default sent on the user's behalf; the host paints it hidden.
+  /// Omitted unless true, so an older host sees the request it always did.
+  var automaticPrompt: Bool? = nil
 
   private enum CodingKeys: String, CodingKey {
     case threadID = "threadId"
@@ -383,6 +386,7 @@ struct ThreadStartExistingRequest: Encodable, Hashable, Sendable {
     case disabledBuiltInMCPTools = "disabledBuiltInMcpTools"
     case clientContext
     case providerSwitch
+    case automaticPrompt
   }
 }
 
@@ -406,6 +410,8 @@ struct ThreadRelaunchRequest: Encodable, Hashable, Sendable {
   var worktreeBranch: String?
   var worktreePath: String?
   var clientContext: TurnClientContext? = nil
+  /// See ``ThreadStartExistingRequest/automaticPrompt``.
+  var automaticPrompt: Bool? = nil
 
   private enum CodingKeys: String, CodingKey {
     case projectID = "projectId"
@@ -427,6 +433,7 @@ struct ThreadRelaunchRequest: Encodable, Hashable, Sendable {
     case worktreeBranch
     case worktreePath
     case clientContext
+    case automaticPrompt
   }
 }
 

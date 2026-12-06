@@ -121,7 +121,7 @@ import {
   type SavedCrew,
   type ThreadCrewBinding,
 } from "@/shared/crew";
-import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
+import { useLeadHandoffConfirm } from "@/renderer/components/crew/LeadHandoffConfirm";
 import { ThreadContextIndicator } from "./ThreadContextIndicator";
 import { getApprovalDenyOption } from "./ThreadRuntimeRequestPanel/helpers";
 import { hasReportedContextUsage, resolveThreadContextUsageSummary } from "./threadContextUsage";
@@ -645,6 +645,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
   const crewMachineKey = machineKeyForLocation(projectLocation);
   const { crews: savedCrews, upsertCrew } = useCrewLibrary(crewMachineKey);
   const helperOptions = useCrewHelperOptions(crewMachineKey);
+  const leadHandoff = useLeadHandoffConfirm(thread);
   const binding = threadCrewBinding(thread.config);
   const lead = leadSelectionOf(thread.agentKind, thread.config);
   const canLeadCurrentCrew = Boolean(
@@ -723,19 +724,17 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
           ...(activeSavedCrew ? { savedCrew: activeSavedCrew } : {}),
           helperOptions,
           roleTemplates,
-          leadProviders: [
-            {
-              kind: thread.agentKind,
-              label: effectiveAgentStatus.label,
-              ...(effectiveAgentStatus.icon ? { icon: effectiveAgentStatus.icon } : {}),
-              capabilities: withModelVisible(
-                filterHiddenModels(effectiveAgentStatus.capabilities, hiddenModelIds),
-                effectiveAgentStatus.capabilities,
-                lead.model,
-              ),
-              presentationMode: "gui" as const,
-            },
-          ],
+          leadProviders: leadHandoff.buildLeadProviders({
+            kind: thread.agentKind,
+            label: effectiveAgentStatus.label,
+            ...(effectiveAgentStatus.icon ? { icon: effectiveAgentStatus.icon } : {}),
+            capabilities: withModelVisible(
+              filterHiddenModels(effectiveAgentStatus.capabilities, hiddenModelIds),
+              effectiveAgentStatus.capabilities,
+              lead.model,
+            ),
+            presentationMode: "gui" as const,
+          }),
           ...(defaultHelper ? { defaultHelper } : {}),
           summary: crewSummary(
             helperOptions.modelLabelOf(lead),
@@ -751,7 +750,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
           onEditInSettings: () => openCrewsSettings(binding.crewId, crewMachineKey),
           onLeadChange: (next: CrewMemberSelection) => {
             if (next.agentKind !== lead.agentKind) {
-              useContinueInProviderStore.getState().request(thread.id);
+              leadHandoff.requestLeadHandoff(next, binding);
               return;
             }
             if (next.model !== lead.model) {
@@ -783,7 +782,6 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
             upsertCrew(saved);
             changeThreadConfig(thread.id, { ...thread.config, crew: next });
           },
-          onHandOff: () => useContinueInProviderStore.getState().request(thread.id),
         }
       : undefined;
   const controls =
@@ -1810,6 +1808,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
           ) : null}
         </div>
       ) : null}
+      {leadHandoff.confirmDialog}
     </>
   );
 }

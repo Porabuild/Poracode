@@ -112,11 +112,14 @@ export interface OptimisticInitialInput {
  * with a different model), so the chat shows what was sent instead of a
  * bare working row. The supervisor reuses the returned ids for its own
  * canonical rows, and the store's per-id dedupe drops the duplicates.
+ * `automatic` marks the row as a prompt the app sent for the user (see
+ * `MessageItemPayload.automatic`), which no client shows as a chat bubble.
  */
 export function appendOptimisticInitialInput(
   thread: Thread,
   prompt: string,
   segments?: PromptSegment[],
+  options?: { automatic?: boolean },
 ): OptimisticInitialInput | undefined {
   const itemId = allocateInitialUserMessageItemId(thread, prompt, segments);
   if (!itemId) return undefined;
@@ -135,6 +138,7 @@ export function appendOptimisticInitialInput(
     payload: {
       content: buildPromptContentBlocks(prompt, segments),
       ...(thread.config.model?.trim() ? { model: thread.config.model } : {}),
+      ...(options?.automatic ? { automatic: true } : {}),
     },
   });
   store.applyRuntimeEvent(thread.id, {
@@ -150,8 +154,9 @@ export function appendOptimisticInitialUserMessage(
   thread: Thread,
   prompt: string,
   segments?: PromptSegment[],
+  options?: { automatic?: boolean },
 ): string | undefined {
-  return appendOptimisticInitialInput(thread, prompt, segments)?.userMessageItemId;
+  return appendOptimisticInitialInput(thread, prompt, segments, options)?.userMessageItemId;
 }
 
 /**

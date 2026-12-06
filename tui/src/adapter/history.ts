@@ -126,6 +126,9 @@ export function historyMessages(
       segmentTurn = undefined;
       segmentUser = undefined;
       const payload = messageItemPayloadSchema.safeParse(item.payload);
+      // A prompt the app sent on the user's behalf still starts a new turn above, but
+      // it is not shown as something the user typed.
+      if (payload.success && payload.data.automatic) continue;
       const blocks = payload.success ? payload.data.content : [];
       const user: SessionMessageUser = {
         id: messageId(item.id),

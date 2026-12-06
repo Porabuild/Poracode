@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/react/shallow";
 import type { MessageItemPayload } from "@/shared/contracts";
+import { isAutomaticUserMessage } from "@/shared/runtimeItemVisibility";
 import {
   floatingGlassBubbleClass,
   floatingGlassSurfaceClass,
@@ -64,16 +65,16 @@ export function StickyPrompt({
     const itemsById = state.runtimeItemsByIdByThread[threadId];
     const promptIndex = findStickyPromptIndex(firstVisibleIndex, (index) => {
       const entry = entries[index];
-      return entry?.kind === "item" && itemsById?.[entry.id]?.type === "user_message";
+      const item = entry?.kind === "item" ? itemsById?.[entry.id] : undefined;
+      return item?.type === "user_message" && !isAutomaticUserMessage(item);
     });
     return promptIndex === null ? null : (entries[promptIndex]?.id ?? null);
   });
   const firstVisibleIsPrompt = useAppStore((state) => {
     const entry = firstVisibleIndex === null ? undefined : entries[firstVisibleIndex];
-    return (
-      entry?.kind === "item" &&
-      state.runtimeItemsByIdByThread[threadId]?.[entry.id]?.type === "user_message"
-    );
+    const item =
+      entry?.kind === "item" ? state.runtimeItemsByIdByThread[threadId]?.[entry.id] : undefined;
+    return item?.type === "user_message" && !isAutomaticUserMessage(item);
   });
   const needsIndexedPrompt =
     isEnabled &&

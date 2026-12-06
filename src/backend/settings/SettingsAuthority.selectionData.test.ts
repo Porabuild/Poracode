@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { settingsSubjectId } from "@/shared/settingsTransactions";
 import { SettingsAuthority } from "./SettingsAuthority";
-import { SETTINGS_DOCUMENT_VERSION, SETTINGS_DOCUMENT_VERSION_KEY } from "./settingsDocument";
+import { SETTINGS_DOCUMENT_BASE_VERSION, SETTINGS_DOCUMENT_VERSION_KEY } from "./settingsDocument";
 
 const subject = { kind: "field", field: "themeMode" } as const;
 const futureSelection = {
@@ -74,7 +74,7 @@ describe("authoritative persisted settings selection refusal", () => {
       status: "committed",
     });
     expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
-      [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
+      [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_BASE_VERSION,
       titleGenSelection: selection,
     });
   });

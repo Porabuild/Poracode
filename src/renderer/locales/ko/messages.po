@@ -578,6 +578,10 @@ msgstr "{count}개 저장됨"
 msgid "{count} waiting"
 msgstr "{count}개 대기"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "{crewName} stays, with {targetLabel} as lead."
+msgstr "{crewName}은(는) 그대로 유지되며, {targetLabel}이(가) 주 모델이 됩니다."
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{current, plural, one {# day} other {# days}} in a row · your best is {longest}"
 msgstr "{current, plural, other {#일}} 연속 · 최고 기록 {longest}일"
@@ -630,6 +634,10 @@ msgstr "{hidden, plural, other {#개 더 보기}}"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
 msgstr "{hiddenByWorkspaceCount, plural, other {일정 #개가 다른 작업 영역의 프로젝트에 속해 있습니다.}}"
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
+msgstr "{hiddenRoleCount, plural, other {외 #개}}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{hook} hook failed"
@@ -824,12 +832,12 @@ msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that con
 msgstr "{targetLabel}에 {sourceAgentLabel}이(가) 설정되어 있지 않습니다. 그곳에서 이어서 작업할 에이전트를 선택하세요."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} comes along."
-msgstr "{sourceCrewName}이(가) 함께 이동합니다."
+#~ msgid "{sourceCrewName} comes along."
+#~ msgstr "{sourceCrewName}이(가) 함께 이동합니다."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-msgstr "{sourceCrewName}은(는) 유지되지 않습니다: {targetProviderLabel}은(는) 크루를 이끌 수 없습니다."
+#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
+#~ msgstr "{sourceCrewName}은(는) 유지되지 않습니다: {targetProviderLabel}은(는) 크루를 이끌 수 없습니다."
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
@@ -2685,6 +2693,10 @@ msgstr "플러그인으로 돌아가기"
 msgid "Back to Thread Info"
 msgstr "스레드 정보로 돌아가기"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Backend"
+msgstr "백엔드"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Background"
 msgstr "배경"
@@ -3023,6 +3035,10 @@ msgstr "빌더"
 msgid "Building diff…"
 msgstr "diff 생성 중…"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."
+msgstr "컴포넌트와 상태부터 스타일링과 디자인까지 프런트엔드 UI를 끝까지 구축하고, 실행 중인 앱에서 스크린샷으로 검증하며 근거를 보고합니다."
+
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
@@ -3154,6 +3170,7 @@ msgstr "이 화면에서는 이 모델 설정을 사용할 수 없습니다"
 #: src/renderer/components/common/ConfirmationPopover.tsx
 #: src/renderer/components/common/ConfirmDialog.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
@@ -4985,7 +5002,7 @@ msgstr "중단된 지점부터 계속 진행해 주세요."
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Continue in another provider"
 msgstr "다른 제공업체에서 계속"
 
@@ -5004,6 +5021,10 @@ msgstr "중단한 곳에서 계속하세요"
 #: src/renderer/actions/threadTransferActions.ts
 msgid "Continue where you left off."
 msgstr "중단한 곳에서 계속하세요."
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Continue with"
+#~ msgstr "다음으로 계속"
 
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
@@ -5262,6 +5283,7 @@ msgstr "클립보드에 복사할 수 없습니다."
 msgid "Could not create the project folder."
 msgstr "프로젝트 폴더를 만들 수 없습니다."
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Could not extract context."
 msgstr "컨텍스트를 추출할 수 없습니다."
@@ -5642,11 +5664,13 @@ msgstr "크레딧"
 
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mobileComposer/ComposerCompactSummary.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
+#: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
@@ -7922,6 +7946,7 @@ msgid "Extra large"
 msgstr "아주 크게"
 
 #. placeholder {0}: sourceAgent?.label ?? thread.agentKind
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Extracting context from {0}..."
 msgstr "{0}에서 컨텍스트를 추출하는 중..."
@@ -9047,9 +9072,25 @@ msgstr "가이드 작성 에이전트"
 msgid "Half open"
 msgstr "반쯤 열림"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off"
+msgstr "넘기기"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off the lead?"
+msgstr "리드를 넘기시겠습니까?"
+
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
+msgid "Hand off thread"
+msgstr "스레드 넘기기"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#~ msgid "Hand off to {targetLabel}?"
+#~ msgstr "{targetLabel}(으)로 넘기시겠습니까?"
+
 #: src/renderer/components/crew/CrewMemberRow.tsx
-msgid "Hand off to another lead…"
-msgstr "다른 리드에게 넘기기…"
+#~ msgid "Hand off to another lead…"
+#~ msgstr "다른 리드에게 넘기기…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9523,6 +9564,10 @@ msgstr "이미지 미리보기"
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Images"
 msgstr "이미지"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."
+msgstr "서버, API, 데이터, 인프라 변경을 끝까지 구현하고 최소한의 빌드와 테스트로 검증합니다. 변경된 파일과 결과를 보고합니다."
 
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Implements the fix the lead settles, adds a regression test, and confirms the reproduction now passes with the narrowest check."
@@ -11972,7 +12017,9 @@ msgstr "패널 이동"
 msgid "Move thread {0}"
 msgstr "스레드 {0} 이동"
 
+#: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Move to another machine"
 msgstr "다른 기기로 이동"
 
@@ -13031,6 +13078,10 @@ msgstr "Git 저장소가 아닙니다."
 msgid "Not a Git repository"
 msgstr "Git 저장소가 아님"
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
+#~ msgstr "{targetLabel}에서 사용할 수 없음: {crewRoleNames}. Crew에는 남아 있지만 그곳에서는 실행할 수 없습니다."
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "이 기기에서 아직 감지되지 않았습니다."
@@ -13068,6 +13119,14 @@ msgstr "실행되지 않음"
 msgid "Not saved on {names} — it's offline. Apply again once it's back."
 msgstr "{names}이(가) 오프라인이라 저장되지 않았습니다. 다시 연결되면 다시 적용하세요."
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {crewRoleNames}."
+msgstr "{targetLabel}에 설정되어 있지 않음: {crewRoleNames}."
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {missingNames}. Pick the agent that continues there."
+msgstr "{targetLabel}에 설정되어 있지 않음: {missingNames}. 그곳에서 이어서 작업할 에이전트를 선택하세요."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "아직 {unlinkedNames}와(과) 공유되지 않습니다. 프로젝트 이름만 일치합니다."
@@ -13085,6 +13144,10 @@ msgstr "지원되지 않음"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "동기화되지 않음"
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Note for {targetProviderLabel} (optional)"
+#~ msgstr "{targetProviderLabel}에 전달할 메모(선택)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -18970,6 +19033,7 @@ msgstr "음성 입력 시작"
 msgid "Start with a schedule"
 msgstr "일정으로 시작하기"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Start Without Context"
 msgstr "맥락 없이 시작하기"
@@ -21517,6 +21581,10 @@ msgstr "입력하여 파일 검색"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.tsx
 msgid "Type your answer…"
 msgstr "답변 입력…"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "UI"
+msgstr "UI"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
