@@ -15,12 +15,15 @@ import {
 } from "@dnd-kit/react";
 import { isSortable } from "@dnd-kit/react/sortable";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
+import { canOpenThreadWindow, openThreadWindow } from "@/renderer/actions/threadWindowActions";
 import type { PaneLayout, PaneLayoutAxis, PaneLayoutInsertTarget } from "@/shared/paneLayout";
 import { findPanePath } from "@/shared/paneLayout";
 import { paneInsertZoneId } from "./components/layout/paneInsertZone";
+import { readDragWindowScreenBounds, resolveThreadTearOff } from "./dndThreadTearOff";
 import type { PanelDockTarget, PanelDockZone, RightPanelTab } from "./state/panelStore";
 import { useFileEditorStore } from "./state/fileEditorStore";
-import { useThread } from "./state/useThread";
+import { useAppStore } from "./state/appStore";
+import { getThreadMap, useThread } from "./state/useThread";
 
 export type DragSourceData =
   | { type: "project"; projectId: string }
@@ -35,7 +38,12 @@ export type DragSourceData =
       sortDisabled?: boolean;
     }
   | { type: "worktree-group"; worktreePath: string; projectId: string; threadIds: string[] }
-  | { type: "pane"; paneId: string }
+  | {
+      type: "pane";
+      paneId: string;
+      /** Hidden, chat-only and standalone-window panes can still reorder but never detach. */
+      tearOffDisabled?: boolean;
+    }
   | { type: "new-thread"; projectId: string }
   | {
       type: "sidebar-panel";
@@ -638,7 +646,23 @@ function DesktopAppDndProvider(props: AppDndProviderProps) {
         const src = event.operation.source;
         const data = src?.data as DragSourceData | undefined;
 
-        if (!event.canceled && data) {
+        // A release outside the window is physical intent to detach, so it is
+        // resolved before the pane/sidebar indicators. Those can still hold the
+        // last target from inside the window when the pointer leaves it.
+        const tearOff = resolveThreadTearOff({
+          source: data,
+          canceled: event.canceled,
+          activatorEvent: event.operation.activatorEvent,
+          endEvent: event.nativeEvent,
+          capability: canOpenThreadWindow(),
+          bounds: readDragWindowScreenBounds(),
+        });
+        if (tearOff) {
+          const thread = tearOff.detach
+            ? getThreadMap(useAppStore.getState().threads).get(tearOff.threadId)
+            : undefined;
+          if (thread) openThreadWindow(thread);
+        } else if (!event.canceled && data) {
           if (data.type === "panel-tab") {
             if (panelDockIndicatorRef.current) {
               props.onPanelDockDrop(data, panelDockIndicatorRef.current);

@@ -2292,7 +2292,7 @@ msgid "Archive thread"
 msgstr "Konuyu arşivle"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Archive Thread"
 msgstr "İleti Dizisini Arşivle"
 
@@ -2922,7 +2922,7 @@ msgstr "Bu panele geri getirin veya çalıştığı pencereye geçin."
 msgid "Bring saved passwords and cookies over from an installed browser."
 msgstr "Kayıtlı parolaları ve çerezleri yüklü bir tarayıcıdan aktarın."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Bring Uncommitted Changes"
 msgstr "Kaydedilmemiş değişiklikleri getir"
 
@@ -3885,7 +3885,7 @@ msgstr "Claude profili yapılandırma dizini"
 msgid "Claude profile name"
 msgstr "Claude profil adı"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
 msgstr "Temiz çalışma ağacı"
 
@@ -5006,7 +5006,7 @@ msgstr "Kaldığın yerden devam et."
 msgid "Continue in another provider"
 msgstr "Başka bir sağlayıcıda devam et"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Continue in..."
 msgstr "Şurada devam et..."
 
@@ -6305,7 +6305,7 @@ msgid "Delete thread"
 msgstr "Konuyu sil"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Konuyu Sil"
 
@@ -8554,7 +8554,7 @@ msgid "Fork from here"
 msgstr "Buradan dallandır"
 
 #: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Fork thread"
 msgstr "Konuşmayı dallandır"
 
@@ -8789,8 +8789,8 @@ msgstr "Uzantıyı edinin"
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -8833,8 +8833,8 @@ msgstr "GitHub"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "GitHub Actions"
 msgstr "GitHub Actions"
@@ -9027,7 +9027,7 @@ msgstr "Grup"
 msgid "Group name"
 msgstr "Grup adı"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Group open threads"
 msgstr "Açık konuları gruplandır"
 
@@ -9240,8 +9240,8 @@ msgid "Hide browser"
 msgstr "Tarayıcıyı gizle"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Hide canonical runtime item inspector"
-msgstr "Kanonik çalışma zamanı öğe denetçisini gizle"
+#~ msgid "Hide canonical runtime item inspector"
+#~ msgstr "Kanonik çalışma zamanı öğe denetçisini gizle"
 
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
@@ -9276,7 +9276,7 @@ msgstr "Paneli gizle"
 msgid "Hide password"
 msgstr "Parolayı gizle"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Hide runtime debug panel"
 msgstr "Çalışma zamanı hata ayıklama panelini gizle"
 
@@ -9866,8 +9866,8 @@ msgid "Inspect"
 msgstr "İncele"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Inspect canonical runtime items"
-msgstr "Kanonik çalışma zamanı öğelerini incele"
+#~ msgid "Inspect canonical runtime items"
+#~ msgstr "Kanonik çalışma zamanı öğelerini incele"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
@@ -11216,11 +11216,11 @@ msgid "Mark as viewed"
 msgstr "Görüldü olarak işaretle"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Mark done"
-msgstr "Tamamlandı olarak işaretle"
+#~ msgid "Mark done"
+#~ msgstr "Tamamlandı olarak işaretle"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Tamamlandı Olarak İşaretle"
 
@@ -11979,7 +11979,7 @@ msgstr "Taşı"
 msgid "Move an existing device-local SSH connection onto this environment by its connection id. Keys are never uploaded."
 msgstr "Mevcut cihaza yerel SSH bağlantısını bağlantı kimliğiyle bu ortama taşıyın. Anahtarlar hiçbir zaman yüklenmez."
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move back to main window"
 msgstr "Ana pencereye geri taşı"
 
@@ -12005,6 +12005,7 @@ msgid "Move device to window"
 msgstr "Cihazı ayrı pencereye taşı"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 msgid "Move pane"
 msgstr "Bölmeyi taşı"
 
@@ -12023,7 +12024,7 @@ msgstr "{0} konuşmasını taşı"
 msgid "Move to another machine"
 msgstr "Başka bir makineye taşı"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to another machine…"
 msgstr "Başka bir makineye taşı…"
 
@@ -12035,7 +12036,7 @@ msgstr "Temiz çalışma ağacına taşı"
 msgid "Move to Workspace"
 msgstr "Çalışma alanına taşı"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to Worktree"
 msgstr "Çalışma ağacına taşı"
 
@@ -12366,6 +12367,8 @@ msgid "New thread from this to-do"
 msgstr "Bu yapılacaklardan yeni konu"
 
 #. placeholder {0}: project.name
+#. placeholder {0}: props.projectName
+#: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
 msgstr "{0} içinde yeni iş parçacığı"
@@ -12375,7 +12378,7 @@ msgid "New thread in worktree"
 msgstr "Worktree'de yeni iş parçacığı"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "New Thread in Worktree"
 msgstr "Worktree'de Yeni Konu"
 
@@ -12809,7 +12812,7 @@ msgstr "Ollama modeli algılanmadı. Bir model indirin ve ardından yenileyin."
 msgid "No online paired hosts to sync with."
 msgstr "Senkronize edilecek çevrimiçi eşleştirilmiş ana bilgisayar yok."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "Başka aracı yüklü değil"
 
@@ -13537,7 +13540,7 @@ msgid "Open experiment"
 msgstr "Deneyi aç"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ExperimentGroupHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open experiment board"
 msgstr "Deney panosunu aç"
 
@@ -13611,10 +13614,10 @@ msgid "Open in editor"
 msgstr "Düzenleyicide aç"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Open in new window"
-msgstr "Yeni pencerede aç"
+#~ msgid "Open in new window"
+#~ msgstr "Yeni pencerede aç"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "Yeni pencerede aç"
 
@@ -14410,7 +14413,7 @@ msgstr "OpenAI uyumlu bir endpoint ve model sabitleyin. Yerel profiller yalıtı
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
@@ -15960,7 +15963,7 @@ msgstr "İndirme geçmişinden kaldır"
 msgid "Remove from favorites"
 msgstr "Favorilerden kaldır"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "Gruptan kaldır"
 
@@ -16111,7 +16114,7 @@ msgstr "Kaldırılıyor…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
@@ -16756,8 +16759,8 @@ msgstr "Aday {0} ({label}) değişikliklerini incele"
 msgid "Review changes"
 msgstr "Değişiklikleri incele"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Review Changes"
 msgstr "Değişiklikleri İncele"
@@ -16940,8 +16943,8 @@ msgstr "Bu oturumdaki kurallar"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Run"
 msgstr "Çalıştır"
 
@@ -18332,7 +18335,7 @@ msgstr "Terminal panelini gösterin veya gizleyin"
 msgid "Show preview"
 msgstr "Önizlemeyi göster"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Show runtime debug panel"
 msgstr "Çalışma zamanı hata ayıklama panelini göster"
 
@@ -19148,8 +19151,8 @@ msgstr "Durdur"
 
 #. placeholder {0}: action.name
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Stop {0}"
 msgstr "{0} öğesini durdur"
 
@@ -19495,8 +19498,8 @@ msgid "Switching threads updates this panel to the focused thread's project and 
 msgstr "Konu değiştirmek bu paneli odaktaki konunun projesine ve çalışma ağacına günceller."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Senkronizasyon"
@@ -21141,6 +21144,7 @@ msgid "Thread"
 msgstr "Konu"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Thread actions"
 msgstr "İş parçacığı işlemleri"
 
@@ -21179,12 +21183,13 @@ msgstr "Konu hedefi yuvası"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Thread info"
 msgstr "İş parçacığı bilgisi"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Thread is already unloaded."
 msgstr "Konu zaten kaldırıldı."
 
@@ -22075,7 +22080,7 @@ msgstr "Boşta kalan konuları şu süreden sonra kaldır"
 msgid "Unload idle threads after (minutes)"
 msgstr "Boşta kalan konuları şu süreden sonra kaldır (dakika)"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unload Thread"
 msgstr "Konuyu Kaldır"
 
@@ -22084,11 +22089,11 @@ msgid "Unlock panel from the open thread"
 msgstr "Panelin açık konuya sabitlemesini kaldır"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Unmark done"
-msgstr "Tamamlandı işaretini kaldır"
+#~ msgid "Unmark done"
+#~ msgstr "Tamamlandı işaretini kaldır"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Bitti işaretini kaldır"
 
@@ -22110,7 +22115,7 @@ msgstr "Aşamasız:"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Unpin"
 msgstr "Sabitlemeyi kaldır"
@@ -22973,7 +22978,7 @@ msgstr "Dallandırmadan önce kaynak konuşmanın bitmesini bekleyin."
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "Çalışma ağacına taşımadan önce konunun başlamasının bitmesini bekleyin."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Wait for the thread to finish starting."
 msgstr "Konunun başlatılmasının bitmesini bekleyin."
 

@@ -21,6 +21,8 @@ export const threadWindowNavigationSchema = z.discriminatedUnion("kind", [
     lineNumber: z.number().int().positive().optional(),
   }),
   z.object({ kind: z.literal("review") }),
+  /** Opens a new draft in the source thread's project; the main window resolves it. */
+  z.object({ kind: z.literal("project-draft") }),
 ]);
 export type ThreadWindowNavigation = z.infer<typeof threadWindowNavigationSchema>;
 export interface ThreadWindowsChanged {

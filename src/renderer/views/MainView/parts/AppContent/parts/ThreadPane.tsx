@@ -8,12 +8,16 @@ import type {
 } from "@/shared/contracts";
 import { resolveProjectLocation } from "@/shared/worktree";
 import { toggleMarkThreadDone } from "@/renderer/actions/threadActions";
-import { openInMainWindowFromThread } from "@/renderer/actions/threadWindowActions";
+import {
+  canOpenThreadWindow,
+  openInMainWindowFromThread,
+} from "@/renderer/actions/threadWindowActions";
 import type { ProviderHandoffContext } from "@/renderer/actions/providerHandoff";
 import { useAppStore } from "@/renderer/state/appStore";
 import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { resolveHostFileAccess } from "@/renderer/state/hostFileAccess";
 import { useProject, useThread } from "@/renderer/state/useThread";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import type { ContinueIntent } from "@/renderer/components/thread/ContinueInProviderDialog";
 import { ThreadView } from "@/renderer/components/thread/ThreadView";
 import { useIsDraggingPane, usePaneDropIndicatorState } from "@/renderer/dnd";
@@ -60,6 +64,7 @@ export function ThreadPane(props: {
   });
   const hostAgentStatuses = useHostAgentStatuses(thread?.remoteServerId, project?.location);
   const agentStatus = hostAgentStatuses.find((status) => status.kind === thread?.agentKind);
+  const compactLayout = useCompactLayout();
   const {
     prompt: pendingLaunchPrompt,
     segments: pendingLaunchSegments,
@@ -70,11 +75,26 @@ export function ThreadPane(props: {
   } = useThreadPendingLaunch(props.threadId);
   const { applyRuntimeEvent, updateThreadRuntime, consumeThreadLaunch } = getAppActions();
 
+  // Multi-pane headers keep their reorder target everywhere. A lone pane gets
+  // one only where dragging it outside can physically detach it: main desktop
+  // (not compact, not a detached window/side chat, not a kept-alive hidden
+  // pane). Without the target the header stays a native window drag region.
+  const singlePaneDrag =
+    props.paneCount === 1 &&
+    !compactLayout &&
+    props.surface !== "window" &&
+    props.chatOnly !== true &&
+    props.hidden !== true &&
+    canOpenThreadWindow();
+  const handleRendered =
+    (props.paneCount > 1 || singlePaneDrag) && !(experiment && !thread?.worktreePath);
+
   const { paneElementRef, dragHandleRef } = usePaneDragAndDrop({
     paneId: props.threadId,
     // The unavailable-worktree placeholder below renders no pane header, so it
-    // has no drag handle to attach.
-    handleRendered: props.paneCount > 1 && !(experiment && !thread?.worktreePath),
+    // has no drag target to attach.
+    handleRendered,
+    tearOffDisabled: props.hidden === true || props.chatOnly === true || props.surface === "window",
   });
 
   const isDragging = useIsDraggingPane(props.threadId);
@@ -118,7 +138,7 @@ export function ThreadPane(props: {
       dropIndicator={dropIndicator}
       paneCount={props.paneCount}
       headerNeedsTrafficLightPad={props.headerNeedsTrafficLightPad}
-      {...(props.paneCount > 1 ? { dragHandleRef } : {})}
+      {...(handleRendered ? { dragHandleRef } : {})}
       droppableRef={paneElementRef}
       onClose={props.onClose}
       {...(!experiment

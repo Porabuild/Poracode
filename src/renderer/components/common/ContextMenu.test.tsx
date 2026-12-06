@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { ContextMenu, ContextMenuSurface } from "./ContextMenu";
@@ -217,6 +217,39 @@ describe("ContextMenu", () => {
       await vi.waitFor(() => {
         expect(screen.queryByRole("menuitem", { name: "A item" })).not.toBeInTheDocument();
       });
+    });
+
+    it("keeps a replacement surface opened by the same outside press", async () => {
+      function SwapHarness() {
+        const [surface, setSurface] = useState<"a" | "b" | null>("a");
+        return (
+          <>
+            <button type="button" onMouseDown={() => setSurface("b")}>
+              open-b
+            </button>
+            {surface ? (
+              <ContextMenuSurface
+                key={surface}
+                position={{ x: 0, y: 0 }}
+                items={[{ id: surface, label: surface === "a" ? "A item" : "B item" }]}
+                onAction={vi.fn<(key: string) => void>()}
+                onClose={() => setSurface((current) => (current === surface ? null : current))}
+              />
+            ) : null}
+          </>
+        );
+      }
+
+      render(<SwapHarness />);
+      expect(await screen.findByRole("menuitem", { name: "A item" })).toBeInTheDocument();
+
+      fireEvent.mouseDown(screen.getByRole("button", { name: "open-b" }));
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      expect(screen.queryByRole("menuitem", { name: "A item" })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: "B item" })).toBeInTheDocument();
     });
 
     it("dismisses a stacked surface when a new right-click menu opens", async () => {

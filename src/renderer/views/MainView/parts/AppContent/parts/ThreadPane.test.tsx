@@ -22,37 +22,52 @@ import {
 } from "./paneDragTestUtils";
 import { ThreadPane } from "./ThreadPane";
 
-const { bridge, captureFileCheckpoint, runtimeActions, layoutState } = vi.hoisted(() => ({
-  bridge: {
-    startThread: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    interruptThread: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    setPendingSteer: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    clearPendingSteer: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    writeTerminal: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    searchProjectFiles: vi
-      .fn<() => Promise<{ entries: unknown[]; totalIndexed: number }>>()
-      .mockResolvedValue({ entries: [], totalIndexed: 0 }),
-    dbGetThreadRuntimeItems: vi.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
-    dbGetThreadRuntimeItemsPage: vi
-      .fn<() => Promise<{ items: unknown[]; hasMoreBefore: boolean }>>()
-      .mockResolvedValue({ items: [], hasMoreBefore: false }),
-    dbGetLatestThreadGoalItem: vi.fn<() => Promise<unknown | null>>().mockResolvedValue(null),
-    listFileCheckpoints: vi
-      .fn<() => Promise<{ checkpoints: unknown[]; turns: unknown[] }>>()
-      .mockResolvedValue({ checkpoints: [], turns: [] }),
-    dbGetThreadCompletedTurns: vi.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
-    dbGetThreadContextUsage: vi.fn<() => Promise<unknown | null>>().mockResolvedValue(null),
-    getProviderUsage: vi.fn<() => Promise<null>>().mockResolvedValue(null),
-    setRendererEventInterests: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-  },
-  captureFileCheckpoint: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-  runtimeActions: {
-    changeThreadConfig: vi.fn<() => void>(),
-    resolveThreadServerRequest: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-    submitThreadInput: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
-  },
-  layoutState: { compact: false },
-}));
+const { bridge, captureFileCheckpoint, runtimeActions, layoutState, windowActions } = vi.hoisted(
+  () => ({
+    bridge: {
+      startThread: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      interruptThread: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      setPendingSteer: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      clearPendingSteer: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      writeTerminal: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      searchProjectFiles: vi
+        .fn<() => Promise<{ entries: unknown[]; totalIndexed: number }>>()
+        .mockResolvedValue({ entries: [], totalIndexed: 0 }),
+      dbGetThreadRuntimeItems: vi.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
+      dbGetThreadRuntimeItemsPage: vi
+        .fn<() => Promise<{ items: unknown[]; hasMoreBefore: boolean }>>()
+        .mockResolvedValue({ items: [], hasMoreBefore: false }),
+      dbGetLatestThreadGoalItem: vi.fn<() => Promise<unknown | null>>().mockResolvedValue(null),
+      listFileCheckpoints: vi
+        .fn<() => Promise<{ checkpoints: unknown[]; turns: unknown[] }>>()
+        .mockResolvedValue({ checkpoints: [], turns: [] }),
+      dbGetThreadCompletedTurns: vi.fn<() => Promise<unknown[]>>().mockResolvedValue([]),
+      dbGetThreadContextUsage: vi.fn<() => Promise<unknown | null>>().mockResolvedValue(null),
+      getProviderUsage: vi.fn<() => Promise<null>>().mockResolvedValue(null),
+      setRendererEventInterests: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    },
+    captureFileCheckpoint: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    runtimeActions: {
+      changeThreadConfig: vi.fn<() => void>(),
+      resolveThreadServerRequest: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      submitThreadInput: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    },
+    layoutState: { compact: false },
+    windowActions: {
+      capability: false,
+      openThreadWindow: vi.fn<(thread: Thread) => void>(),
+    },
+  }),
+);
+
+vi.mock("@/renderer/actions/threadWindowActions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/renderer/actions/threadWindowActions")>();
+  return {
+    ...actual,
+    canOpenThreadWindow: () => windowActions.capability,
+    openThreadWindow: windowActions.openThreadWindow,
+  };
+});
 
 vi.mock("@/renderer/actions/threadRuntimeActions", () => ({
   changeThreadConfig: runtimeActions.changeThreadConfig,
@@ -117,6 +132,31 @@ function getPaneElement(container: HTMLElement): HTMLElement {
   return pane as HTMLElement;
 }
 
+function getDragTarget(container: HTMLElement): HTMLElement {
+  const target = container.querySelector("[data-poracode-thread-drag-target]");
+  expect(target).not.toBeNull();
+  return target as HTMLElement;
+}
+
+const POINTER = { button: 0, isPrimary: true, pointerType: "mouse", pointerId: 1 } as const;
+
+function startPaneDrag(element: Element) {
+  fireEvent.pointerDown(element, {
+    ...POINTER,
+    clientX: 10,
+    clientY: 10,
+    screenX: 10,
+    screenY: 10,
+  });
+  fireEvent.pointerMove(document, {
+    ...POINTER,
+    clientX: 30,
+    clientY: 30,
+    screenX: 30,
+    screenY: 30,
+  });
+}
+
 function makeUi(paneCount: number, snapshotRef?: { current: () => string | null }) {
   return (
     <AppProvider>
@@ -146,6 +186,7 @@ describe("ThreadPane drag registration accessibility", () => {
     vi.clearAllMocks();
     localStorage.clear();
     layoutState.compact = false;
+    windowActions.capability = false;
     useSharedSettings.setState({
       agentSettings: {},
       collapseTerminalComposer: false,
@@ -172,13 +213,52 @@ describe("ThreadPane drag registration accessibility", () => {
     }
   });
 
+  it("uses the provider icon and title as the single-pane drag target when detach is available", async () => {
+    windowActions.capability = true;
+    const { container } = render(makeUi(1));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+    const pane = getPaneElement(container);
+    expect(queryDndActivatorArtifacts(pane)).toEqual([target]);
+    expectNoDisabledDraggableAncestor(pane);
+    expect(target).toHaveAttribute("role", "button");
+    expect(target).toHaveClass("poracode-content-over-drag-region");
+    // The old separate grip is gone from thread panes; both identity pieces
+    // start the drag.
+    expect(container.querySelector("[data-poracode-thread-drag-handle]")).toBeNull();
+    expect(target.querySelector("[data-poracode-thread-status]")).not.toBeNull();
+    expect(target.querySelector(".poracode-thread-pane-title")).not.toBeNull();
+    // Outside the identity target, the single-pane header remains the macOS
+    // native window drag region instead of turning the title strip into a dnd
+    // surface.
+    const header = pane.querySelector("[data-poracode-thread-header]")!;
+    expect(header.querySelector(".poracode-content-over-drag-region--drag")).not.toBeNull();
+  });
+
+  it("hides the single-pane drag target in compact layout even when detach is available", async () => {
+    windowActions.capability = true;
+    layoutState.compact = true;
+    const { container } = render(makeUi(1));
+    await settleDndAttributes();
+    expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
+    expect(container.querySelector("[data-poracode-thread-drag-handle]")).toBeNull();
+    expect(queryDndActivatorArtifacts(getPaneElement(container))).toEqual([]);
+  });
+
   it("exposes a single-pane thread without drag-button semantics", async () => {
     const { container } = render(makeUi(1));
     await settleDndAttributes();
     const pane = getPaneElement(container);
     expect(queryDndActivatorArtifacts(pane)).toEqual([]);
     expectNoDisabledDraggableAncestor(pane);
+    expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
     expect(container.querySelector("[data-poracode-thread-drag-handle]")).toBeNull();
+    // Without a drag target the status icon stays an ordinary focusable button.
+    expect(screen.getByRole("button", { name: /Hover for status details/ })).toBeInTheDocument();
     expect(pane.hasAttribute("role")).toBe(false);
     expect(pane.hasAttribute("aria-disabled")).toBe(false);
   });
@@ -190,44 +270,226 @@ describe("ThreadPane drag registration accessibility", () => {
     const pane = getPaneElement(container);
     expect(queryDndActivatorArtifacts(pane)).toEqual([]);
     expectNoDisabledDraggableAncestor(pane);
-    expect(container.querySelector("[data-poracode-thread-drag-handle]")).toBeNull();
+    expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
   });
 
-  it("activates multi-pane dragging on the dedicated header handle", async () => {
+  it("activates multi-pane dragging on the icon + title target", async () => {
     const { container } = render(makeUi(2));
-    await waitFor(() => {
-      expect(container.querySelector("[data-poracode-thread-drag-handle]")).not.toBeNull();
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
     });
     await settleDndAttributes();
     const pane = getPaneElement(container);
-    const handle = pane.querySelector("[data-poracode-thread-drag-handle]")!;
-    expect(handle).toHaveAttribute("role", "button");
-    expect(handle).toHaveAttribute("aria-roledescription", "draggable");
-    expect(handle).toHaveAttribute("aria-disabled", "false");
-    expect(handle).toHaveAttribute("tabindex", "0");
-    expect(handle.getAttribute("aria-describedby")).toMatch(/^dnd-kit-description/);
+    expect(target).toHaveAttribute("role", "button");
+    expect(target).toHaveAttribute("aria-roledescription", "draggable");
+    expect(target).toHaveAttribute("aria-disabled", "false");
+    expect(target).toHaveAttribute("tabindex", "0");
+    // The accessible name is the stable identity plus the live status label;
+    // dnd-kit's keyboard instructions keep their own aria-describedby.
+    const labelledBy = target.getAttribute("aria-labelledby");
+    expect(labelledBy).toBeTruthy();
+    const labelText = labelledBy!
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "")
+      .join(" ");
+    expect(labelText).toContain("Move pane: Pane accessibility");
+    expect(labelText).toContain("codex: Idle");
+    expect(
+      screen.getByRole("button", { name: "Move pane: Pane accessibility · codex: Idle" }),
+    ).toBe(target);
+    expect(target.getAttribute("aria-describedby")).toMatch(/^dnd-kit-description/);
+    expect(target.querySelector("[data-poracode-thread-status]")).not.toBeNull();
+    expect(target.querySelectorAll("[data-poracode-thread-status]")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Hover for status details/ })).toBeNull();
+    expect(pane.querySelectorAll("[data-poracode-thread-status-label]")).toHaveLength(1);
+    const statusLabelId = labelledBy!.split(" ").pop()!;
+    const statusLabel = document.getElementById(statusLabelId);
+    expect(statusLabel).toHaveClass("sr-only");
+    expect(statusLabel).toHaveTextContent("codex: Idle");
+    expect(target.querySelectorAll('button, [tabindex="0"]')).toHaveLength(0);
+    const titleTrigger = target.querySelector(".poracode-thread-pane-title");
+    expect(titleTrigger).not.toBeNull();
+    expect(titleTrigger!.querySelector("span")).toHaveClass("truncate");
+    // The hit region is exactly the rendered icon + title. It must not grow to
+    // fill the header; the actions claim the remaining space so the blank area
+    // stays outside dnd (and keeps native window dragging).
+    expect(target).toHaveClass("min-w-0");
+    expect(target).toHaveClass("max-w-full");
+    expect(target).not.toHaveClass("flex-1");
+    expect(titleTrigger).toHaveClass("min-w-0");
+    expect(titleTrigger).not.toHaveClass("flex-1");
+    const project = pane.querySelector<HTMLElement>(".poracode-thread-pane-project");
+    expect(project).not.toBeNull();
+    expect(project).toHaveClass("h-6");
+    expect(project).toHaveClass("@max-[400px]:w-6");
+    // The project breadcrumb is a real button beside the drag target: never
+    // inside it, and not grouped with the right-side actions.
+    expect(target.contains(project)).toBe(false);
+    expect(target.nextElementSibling?.contains(project)).toBe(true);
+    expect(project!.closest("[data-poracode-thread-header-controls]")).toBeNull();
+    const controls = pane.querySelector<HTMLElement>("[data-poracode-thread-header-controls]");
+    expect(controls).not.toBeNull();
+    expect(controls).toHaveClass("ml-auto");
+    expect(target.nextElementSibling?.nextElementSibling).toBe(controls);
+    expect(controls?.contains(project)).toBe(false);
+    expect(controls!.querySelector("[data-poracode-thread-close]")).not.toBeNull();
+    // The activator is one named control wrapping passive identity pieces —
+    // never a nested button, and never an ancestor of the header controls.
+    expect(target.querySelectorAll("button")).toHaveLength(0);
+    expect(target.querySelector("[data-poracode-thread-close]")).toBeNull();
+    expect(target.querySelector('[aria-label="Thread actions"]')).toBeNull();
+    expect(target.querySelector(".poracode-thread-pane-project")).toBeNull();
     // The pane itself must never become the activator, and nothing else inside
     // the pane may pick up activator branding (composer included).
     expect(pane.hasAttribute("role")).toBe(false);
     expect(pane.hasAttribute("aria-disabled")).toBe(false);
     expect(pane.hasAttribute("aria-roledescription")).toBe(false);
-    expect(queryDndActivatorArtifacts(pane)).toEqual([handle]);
+    expect(queryDndActivatorArtifacts(pane)).toEqual([target]);
+    // Multi-pane headers stay no-drag; only single-pane headers are window
+    // drag regions outside their identity target.
+    const header = pane.querySelector("[data-poracode-thread-header]")!;
+    expect(header.querySelector(".poracode-content-over-drag-region--drag")).toBeNull();
   });
 
-  it("starts and cancels a keyboard pane drag from the handle", async () => {
+  it("starts and cancels a keyboard pane drag from the target", async () => {
     const { container } = render(makeUi(2));
-    const handle = await waitFor(() => {
-      const element = container.querySelector("[data-poracode-thread-drag-handle]");
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
       expect(element).not.toBeNull();
-      return element!;
+      return element as HTMLElement;
     });
     await settleDndAttributes();
-    fireEvent.keyDown(handle, { key: " ", code: "Space" });
+    fireEvent.keyDown(target, { key: " ", code: "Space" });
     await settleDndAttributes();
     expect(document.documentElement.dataset.poracodeDragActive).toBe("true");
     fireEvent.keyDown(document, { key: "Escape", code: "Escape" });
     await settleDndAttributes();
     expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+  });
+
+  it("reveals the same status details on activator keyboard focus and closes on Escape", async () => {
+    const { container } = render(makeUi(2));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+
+    target.focus();
+    expect(document.activeElement).toBe(target);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip).toHaveTextContent("Status:");
+    expect(tooltip).toHaveTextContent("Support:");
+
+    // The passive identity adds no nested tab stop or button inside the
+    // activator; focus stays on the one drag control.
+    expect(target.querySelectorAll('button, [tabindex="0"]')).toHaveLength(0);
+
+    fireEvent.keyDown(target, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    expect(document.activeElement).toBe(target);
+    expect(container.querySelectorAll("[data-poracode-thread-status-label]")).toHaveLength(1);
+  });
+
+  it("starts a mouse pane drag from the provider icon", async () => {
+    const { container } = render(makeUi(2));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+    const icon = target.querySelector("[data-poracode-thread-status]");
+    expect(icon).not.toBeNull();
+    startPaneDrag(icon as Element);
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBe("true");
+    // Pointer drags bind Escape to the press target (and body), not document.
+    fireEvent.keyDown(icon as Element, { key: "Escape", code: "Escape" });
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+  });
+
+  it("starts a mouse pane drag from the title", async () => {
+    const { container } = render(makeUi(2));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+    const title = target.querySelector(".poracode-thread-pane-title");
+    expect(title).not.toBeNull();
+    startPaneDrag(title as Element);
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBe("true");
+    fireEvent.keyDown(title as Element, { key: "Escape", code: "Escape" });
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+  });
+
+  it("does not start a pane drag from the header space after the title", async () => {
+    windowActions.capability = true;
+    const { container } = render(makeUi(1));
+    const target = await waitFor(() => {
+      const element = container.querySelector("[data-poracode-thread-drag-target]");
+      expect(element).not.toBeNull();
+      return element as HTMLElement;
+    });
+    await settleDndAttributes();
+    // The free space belongs to the header row (a native window drag region),
+    // not to the content-sized activator.
+    const headerRow = target.parentElement;
+    expect(headerRow).not.toBeNull();
+    fireEvent.pointerDown(headerRow as Element, {
+      ...POINTER,
+      clientX: 10,
+      clientY: 10,
+      screenX: 10,
+      screenY: 10,
+    });
+    fireEvent.pointerMove(document, {
+      ...POINTER,
+      clientX: 30,
+      clientY: 30,
+      screenX: 30,
+      screenY: 30,
+    });
+    await settleDndAttributes();
+    expect(document.documentElement.dataset.poracodeDragActive).toBeUndefined();
+  });
+
+  it("withdraws drag semantics while renaming so the input stays selectable", async () => {
+    windowActions.capability = true;
+    const { container } = render(makeUi(1));
+    await waitFor(() => {
+      expect(container.querySelector("[data-poracode-thread-drag-target]")).not.toBeNull();
+    });
+    await settleDndAttributes();
+
+    fireEvent.click(screen.getByRole("button", { name: "Thread actions" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = screen.getByRole<HTMLInputElement>("textbox", { name: "Rename thread" });
+    await settleDndAttributes();
+
+    const pane = getPaneElement(container);
+    expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
+    expect(input.closest("[data-poracode-thread-drag-target]")).toBeNull();
+    expect(input.closest('[role="button"][aria-roledescription="draggable"]')).toBeNull();
+    expect(queryDndActivatorArtifacts(pane)).toEqual([]);
+    // Renaming also drops the native window drag region so the field can take
+    // pointer selection.
+    const header = pane.querySelector("[data-poracode-thread-header]")!;
+    expect(header.querySelector(".poracode-content-over-drag-region--drag")).toBeNull();
+
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    input.setSelectionRange(0, 4);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(4);
   });
 
   it("keeps the pane registered as a live drop target while single", async () => {
@@ -243,26 +505,33 @@ describe("ThreadPane drag registration accessibility", () => {
     const { container, rerender } = render(ui(1));
     await settleDndAttributes();
     const paneBefore = getPaneElement(container);
-    const titleBefore = paneBefore.querySelector(".poracode-thread-pane-title");
     const terminalBefore = screen.getByText("terminal pane");
+    expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
 
     rerender(ui(2));
     await waitFor(() => {
-      expect(container.querySelector("[data-poracode-thread-drag-handle]")).not.toBeNull();
+      expect(container.querySelector("[data-poracode-thread-drag-target]")).not.toBeNull();
     });
     await settleDndAttributes();
     // No pane or content remount on split: composer, transcript, and scroll
-    // state live in these nodes.
+    // state live in these nodes. The identity subtree remounts by design
+    // (see below), so it is not part of this identity check.
     expect(getPaneElement(container)).toBe(paneBefore);
-    expect(paneBefore.querySelector(".poracode-thread-pane-title")).toBe(titleBefore);
     expect(screen.getByText("terminal pane")).toBe(terminalBefore);
+    expect(getDragTarget(container).querySelector(".poracode-thread-pane-title")).not.toBeNull();
     expect(snapshotRef.current()).toBe("attached");
+    const dragTargetBefore = getDragTarget(container);
 
     rerender(ui(1));
     await settleDndAttributes();
     expect(getPaneElement(container)).toBe(paneBefore);
-    expect(paneBefore.querySelector(".poracode-thread-pane-title")).toBe(titleBefore);
     expect(screen.getByText("terminal pane")).toBe(terminalBefore);
+    expect(screen.getByText("Pane accessibility")).toBeInTheDocument();
+    // dnd-kit cannot remove activator branding, so the identity wrapper is
+    // keyed by drag availability: the branded node must be replaced, not reused
+    // with stale role/tabindex attributes.
+    expect(dragTargetBefore.isConnected).toBe(false);
+    expect(container.querySelector("[data-poracode-thread-drag-target]")).toBeNull();
     expect(queryDndActivatorArtifacts(getPaneElement(container))).toEqual([]);
     expectNoDisabledDraggableAncestor(getPaneElement(container));
     await waitFor(() => expect(snapshotRef.current()).toBe("attached"));
