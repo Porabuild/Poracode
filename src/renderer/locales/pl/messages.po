@@ -13054,6 +13054,7 @@ msgstr "Nie zgłoszono żadnych okien"
 msgid "No workflow runs found."
 msgstr "Nie znaleziono uruchomień przepływów pracy."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "No wrap"
 msgstr "Bez zawijania"
@@ -17460,6 +17461,10 @@ msgstr "Przewiń w dół"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Przewiń do promptu: {preview}"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
+msgid "Scrollable code block"
+msgstr "Przewijany blok kodu"
 
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -23463,6 +23468,7 @@ msgstr "Drzewo robocze: {worktreeLabel}"
 msgid "Worktrees"
 msgstr "Drzewa robocze"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx

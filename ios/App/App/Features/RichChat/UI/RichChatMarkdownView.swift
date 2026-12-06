@@ -173,6 +173,7 @@ struct RichChatMarkdownCodeBlock: View {
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.richChatFindHighlight) private var find
+  @State private var wrapsLines = true
 
   var body: some View {
     let text = RichChatSyntaxHighlighter.attributed(
@@ -191,6 +192,25 @@ struct RichChatMarkdownCodeBlock: View {
           }
           Spacer(minLength: 4)
           Button {
+            UISelectionFeedbackGenerator().selectionChanged()
+            wrapsLines.toggle()
+          } label: {
+            Image(systemName: "arrow.turn.down.right")
+              .font(.callout)
+              .frame(width: 28, height: 28)
+              .background(
+                wrapsLines ? Color.primary.opacity(0.10) : Color.clear,
+                in: Circle()
+              )
+              .frame(width: 44, height: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.borderless)
+          .tint(wrapsLines ? Color.primary : Color.poracodeSecondaryLabel)
+          .accessibilityLabel(RichChatMessageActionStrings.wrapLines)
+          .accessibilityAddTraits(wrapsLines ? .isSelected : [])
+          .accessibilityIdentifier("native-e2e.transcript-code.wrap")
+          Button {
             UIPasteboard.general.string = source
             UINotificationFeedbackGenerator().notificationOccurred(.success)
           } label: {
@@ -206,14 +226,35 @@ struct RichChatMarkdownCodeBlock: View {
         }
         .padding(.leading, 8)
       }
-      find.text(text, part: findPart)
-        .font(.system(size: 11.5, design: .monospaced))
-        .lineSpacing(1)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+      codeContent(text)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(Color.secondary.opacity(0.10), in: PoracodeShapes.content)
+  }
+
+  @ViewBuilder
+  private func codeContent(_ text: AttributedString) -> some View {
+    if wrapsLines {
+      formattedCode(text)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      ScrollView(.horizontal) {
+        formattedCode(text)
+          .fixedSize(horizontal: true, vertical: false)
+      }
+      .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityIdentifier("native-e2e.transcript-code.scroll")
+    }
+  }
+
+  private func formattedCode(_ text: AttributedString) -> some View {
+    find.text(text, part: findPart)
+      .font(.system(size: 11.5, design: .monospaced))
+      .lineSpacing(1)
+      .padding(.horizontal, 8)
+      .padding(.vertical, 5)
+      .accessibilityIdentifier("native-e2e.transcript-code.text")
   }
 }
 

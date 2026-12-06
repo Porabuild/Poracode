@@ -4335,6 +4335,143 @@ final class NativeFamilyJourneyUITests: XCTestCase {
     utilityProof("follow-ups-steered")
   }
 
+  func testTranscriptCodeWrapTogglesEachBlockLocally() async throws {
+    try XCTSkipUnless(peerMode == .mock, "This journey checks local transcript wrap state.")
+    XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+    _ = try await control(path: "/v1/reset", method: "POST")
+    _ = try await control(path: "/v1/checkpoints/transcript-code-wrap-ready", method: "POST")
+    try await pairUntilHome()
+    let thread = navigationHostThread(label: "Navigation Host A")
+    revealNavigationThread(thread)
+    XCTAssertTrue(thread.waitForExistence(timeout: 10)); thread.tap()
+    XCTAssertTrue(app.staticTexts["Wrap only the selected code block."].waitForExistence(timeout: 10))
+
+    let wraps = app.buttons.matching(identifier: "native-e2e.transcript-code.wrap")
+    try await poll { wraps.count == 2 }
+    let firstWrap = wraps.element(boundBy: 0)
+    let secondWrap = wraps.element(boundBy: 1)
+    XCTAssertTrue(firstWrap.waitForExistence(timeout: 8))
+    XCTAssertEqual(firstWrap.label, "Wrap lines")
+    XCTAssertTrue(firstWrap.isSelected)
+    XCTAssertTrue(secondWrap.isSelected)
+
+    let texts = app.descendants(matching: .any).matching(identifier: "native-e2e.transcript-code.text")
+    try await poll { texts.count == 2 }
+    let longText = app.descendants(matching: .any).matching(
+      NSPredicate(
+        format: "identifier == %@ AND label CONTAINS %@",
+        "native-e2e.transcript-code.text", "wrapProbe"
+      )
+    ).firstMatch
+    XCTAssertTrue(longText.waitForExistence(timeout: 8))
+    let wrappedFrame = longText.frame
+    XCTAssertGreaterThan(wrappedFrame.height, 20, "The long code line wraps while enabled")
+
+    firstWrap.tap()
+    try await poll { !firstWrap.isSelected && secondWrap.isSelected }
+    let scroll = app.scrollViews["native-e2e.transcript-code.scroll"].firstMatch
+    XCTAssertTrue(scroll.waitForExistence(timeout: 8))
+    XCTAssertTrue(
+      scroll.descendants(matching: .any).matching(identifier: "native-e2e.transcript-code.text")
+        .firstMatch.exists,
+      "The code text is the horizontal scroll content"
+    )
+    try await poll { longText.frame.height < wrappedFrame.height - 5 }
+    XCTAssertGreaterThan(longText.frame.width, wrappedFrame.width + 40,
+      "Unwrapped code keeps the long line at its natural width")
+    let firstCopy = app.buttons.matching(identifier: "native-e2e.transcript-code.copy").element(boundBy: 0)
+    XCTAssertTrue(firstCopy.exists && firstCopy.isHittable)
+    XCTAssertGreaterThanOrEqual(
+      scroll.frame.minY, max(firstWrap.frame.maxY, firstCopy.frame.maxY) - 1,
+      "Only the code text scrolls; the toolbar stays fixed above it"
+    )
+    utilityProof("transcript-code-unwrapped")
+
+    let toolbarFrames = [firstWrap.frame, firstCopy.frame, secondWrap.frame]
+    let textOrigin = longText.frame.minX
+    scroll.swipeLeft()
+    try await poll { longText.frame.minX < textOrigin - 15 }
+    XCTAssertEqual(firstWrap.frame.minX, toolbarFrames[0].minX, accuracy: 1)
+    XCTAssertEqual(firstWrap.frame.minY, toolbarFrames[0].minY, accuracy: 1)
+    XCTAssertEqual(firstCopy.frame.minX, toolbarFrames[1].minX, accuracy: 1)
+    XCTAssertEqual(firstCopy.frame.minY, toolbarFrames[1].minY, accuracy: 1)
+    XCTAssertEqual(secondWrap.frame.minX, toolbarFrames[2].minX, accuracy: 1)
+    XCTAssertEqual(secondWrap.frame.minY, toolbarFrames[2].minY, accuracy: 1)
+    XCTAssertTrue(firstCopy.isHittable, "The fixed toolbar stays usable while the code scrolls")
+    utilityProof("transcript-code-scrolled")
+
+    try await assertNativeDuoDisplayTransitions("transcript-code-wrap", content: firstWrap,
+      availableAction: nil
+    ) { pose in
+      XCTAssertFalse(firstWrap.isSelected, pose)
+      XCTAssertTrue(secondWrap.isSelected, pose)
+      XCTAssertTrue(self.app.scrollViews["native-e2e.transcript-code.scroll"].firstMatch.exists, pose)
+    }
+
+    firstWrap.tap()
+    try await poll {
+      firstWrap.isSelected && !scroll.exists
+        && abs(longText.frame.height - wrappedFrame.height) < 1
+        && abs(longText.frame.minX - wrappedFrame.minX) < 1
+    }
+    utilityProof("transcript-code-rewrapped")
+
+    secondWrap.tap()
+    try await poll { !secondWrap.isSelected && firstWrap.isSelected }
+    XCTAssertEqual(
+      app.scrollViews.matching(identifier: "native-e2e.transcript-code.scroll").count, 1,
+      "Toggling the second fence must not change the first fence"
+    )
+    secondWrap.tap()
+    try await poll {
+      secondWrap.isSelected
+        && self.app.scrollViews.matching(identifier: "native-e2e.transcript-code.scroll").count == 0
+    }
+
+    let sends = try await journalCount(hostID: "primary", operationID: "route:thread-send")
+    XCTAssertEqual(sends, 0)
+  }
+
+  func testTranscriptCodeWrapSurvivesStreamingSettlement() async throws {
+    try XCTSkipUnless(peerMode == .mock, "This journey checks local transcript wrap state.")
+    XCUIDevice.shared.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+    _ = try await control(path: "/v1/reset", method: "POST")
+    _ = try await control(path: "/v1/checkpoints/transcript-code-wrap-live-ready", method: "POST")
+    try await pairUntilHome()
+    let thread = navigationHostThread(label: "Navigation Host A")
+    revealNavigationThread(thread)
+    XCTAssertTrue(thread.waitForExistence(timeout: 10)); thread.tap()
+    XCTAssertTrue(app.staticTexts["Streaming wrap settlement."].waitForExistence(timeout: 10))
+
+    let wraps = app.buttons.matching(identifier: "native-e2e.transcript-code.wrap")
+    try await poll { wraps.count == 2 }
+    let firstWrap = wraps.element(boundBy: 0)
+    XCTAssertTrue(firstWrap.waitForExistence(timeout: 8))
+    XCTAssertTrue(firstWrap.isSelected)
+    firstWrap.tap()
+    try await poll { !firstWrap.isSelected }
+    let scroll = app.scrollViews["native-e2e.transcript-code.scroll"].firstMatch
+    XCTAssertTrue(scroll.waitForExistence(timeout: 8))
+    let longText = app.descendants(matching: .any).matching(
+      NSPredicate(
+        format: "identifier == %@ AND label CONTAINS %@",
+        "native-e2e.transcript-code.text", "wrapProbe"
+      )
+    ).firstMatch
+    XCTAssertTrue(longText.waitForExistence(timeout: 8))
+    let unwrappedFrame = longText.frame
+
+    _ = try await control(path: "/v1/frames/runtime-wrap-code-completed", method: "POST")
+    XCTAssertTrue(app.staticTexts["Settlement applied."].waitForExistence(timeout: 10))
+    try await poll { !firstWrap.isSelected && scroll.exists }
+    XCTAssertEqual(longText.frame.width, unwrappedFrame.width, accuracy: 1)
+    utilityProof("transcript-code-settled-unwrapped")
+
+    firstWrap.tap()
+    try await poll { firstWrap.isSelected && !scroll.exists }
+    utilityProof("transcript-code-settled-rewrapped")
+  }
+
   func testTranscriptCodeCopiesTheSelectedBlockAcrossDisplays() async throws {
     let env = ProcessInfo.processInfo.environment
     try XCTSkipUnless(peerMode == .mock && env["NATIVE_E2E_TRANSCRIPT_CODE_PROBE"] != nil,

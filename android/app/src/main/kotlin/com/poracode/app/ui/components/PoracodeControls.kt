@@ -42,6 +42,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -103,7 +106,7 @@ fun PoracodeCircleButton(
             .size(size)
             .scale(rememberPressScale(interaction))
             .poracodeFloatingSurface(pressed = pressed)
-            .pressable(interaction, enabled, contentDescription, onClick, onLongClick),
+            .pressable(interaction, enabled, contentDescription, onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -128,6 +131,8 @@ fun PoracodeIconButton(
     enabled: Boolean = true,
     tint: Color = Color.Unspecified,
     iconSize: Dp = 18.dp,
+    role: Role = Role.Button,
+    toggleableState: ToggleableState? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -137,7 +142,10 @@ fun PoracodeIconButton(
             .scale(rememberPressScale(interaction))
             .clip(RoundedCornerShape(8.dp))
             .background(if (pressed) PoracodeTheme.colors.rowActive else Color.Transparent)
-            .pressable(interaction, enabled, contentDescription, onClick),
+            .semantics {
+                if (toggleableState != null) this.toggleableState = toggleableState
+            }
+            .pressable(interaction, enabled, contentDescription, onClick, role = role),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -375,12 +383,13 @@ private fun Modifier.pressable(
     enabled: Boolean,
     label: String?,
     onClick: () -> Unit,
+    role: Role = Role.Button,
     onLongClick: (() -> Unit)? = null,
 ): Modifier = combinedClickable(
     interactionSource = interaction,
     indication = null,
     enabled = enabled,
-    role = Role.Button,
+    role = role,
     onClickLabel = label,
     onClick = onClick,
     onLongClick = onLongClick,

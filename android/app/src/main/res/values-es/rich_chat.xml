@@ -257,6 +257,7 @@
     <string name="rich_chat_background_task_close">Cerrar detalles de la tarea</string>
     <string name="rich_chat_background_task_report_missing">La tarea terminó sin un informe de finalización.</string>
     <string name="rich_chat_copy_code">Copiar código</string>
+    <string name="rich_chat_wrap_lines">Ajustar líneas</string>
     <string name="rich_chat_copy_message">Copiar mensaje</string>
     <string name="rich_chat_add_to_composer">Agregar al composer</string>
     <string name="rich_chat_file">Archivo</string>

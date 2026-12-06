@@ -165,6 +165,7 @@ const ICONS = {
   VisibilityOff: ["eye-off"],
   WarningAmber: ["triangle-alert"],
   Wifi: ["wifi"],
+  WrapText: ["text-wrap"],
   Wrench: ["wrench"],
   Zap: ["zap"],
 };

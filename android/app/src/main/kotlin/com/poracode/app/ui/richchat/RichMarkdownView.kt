@@ -17,13 +17,19 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -168,6 +174,11 @@ private fun MarkdownList(items: List<String>, ordered: Boolean) {
 
 @Composable
 internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: Boolean = true) {
+    // Transcript fences start wrapped and keep their own toggle state while
+    // mounted. Settling a reply that contains an inline visual remounts fences
+    // under RichAssistantMarkdown, which resets this local state. Embedded code
+    // without transcript actions keeps its prior horizontal scrolling.
+    var linesWrapped by rememberSaveable(showsCopyAction) { mutableStateOf(showsCopyAction) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -193,6 +204,17 @@ internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: B
                 }
                 if (canCopy) {
                     val context = LocalContext.current
+                    val wrapLabel = stringResource(R.string.rich_chat_wrap_lines)
+                    PoracodeIconButton(
+                        icon = PoracodeIcons.WrapText,
+                        contentDescription = wrapLabel,
+                        onClick = { linesWrapped = !linesWrapped },
+                        iconSize = 16.dp,
+                        tint = if (linesWrapped) PoracodeTheme.colors.foreground else PoracodeTheme.colors.muted,
+                        role = Role.Switch,
+                        toggleableState = if (linesWrapped) ToggleableState.On else ToggleableState.Off,
+                        modifier = Modifier.size(48.dp),
+                    )
                     val label = stringResource(R.string.rich_chat_copy_code)
                     PoracodeIconButton(
                         icon = PoracodeIcons.ContentCopy,
@@ -209,15 +231,22 @@ internal fun MarkdownCodeBlock(block: RichMarkdownBlock.Code, showsCopyAction: B
         val highlighted = remember(block.source, block.language, isDark) {
             RichMarkdownCodeHighlighter.highlight(block.source, block.language, isDark)
         }
+        val scrollState = rememberScrollState()
         Text(
             text = highlighted,
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
             fontSize = 12.sp,
             lineHeight = 17.sp,
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = if (linesWrapped) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            } else {
+                Modifier
+                    .horizontalScroll(scrollState)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            },
         )
     }
 }
