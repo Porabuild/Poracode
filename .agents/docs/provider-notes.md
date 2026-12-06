@@ -115,6 +115,24 @@ from a later response, and rejects at turn end, Stop, restart or close, because
 Claude Code drops hook context when a tool result ends the turn. The attachment
 stays off the SDK stream and out of the session import.
 
+The GUI session hands Poracode's MCP servers to the CLI at spawn, so even the
+first request after a `--resume` respawn lists them. POSIX and Windows launches
+pass a private `--mcp-config` file (staged by `stageLaunchFiles`: owner-only
+mode or ACL) through `extraArgs`, deleted once `initializationResult()`
+settles; WSL keeps the inline `mcpServers` option, since the file's host path
+would need translating. A restarted query (rollback, context resize) spawns
+with the set the last turn resolved, not the launch snapshot. When ToolSearch is
+usable, `CLAUDE_CODE_MCP_STARTUP_WAIT_MS=0` keeps the first turn from waiting
+for them to connect (an explicit user value wins); CLIs before 2.1.274 ignore it
+and wait for the servers on the first turn instead. `setMcpServers` cannot
+remove or replace a spawned server until a same-name entry takes it over; an
+identical entry takes it over without reconnecting. The first change therefore
+sends the spawned servers together with the desired set, then the desired set
+alone to drop the rest. Never call `toggleMcpServer` for Poracode's servers: the
+CLI persists it to `disabledMcpServers` in the user's `~/.claude.json` project
+entry, which switches the server off for every Claude session in that directory
+and outlives the session.
+
 ## Grok Build
 
 Grok Build exposes terminal, ACP, and SDK lanes under one provider. Its SDK

@@ -98,7 +98,8 @@ import {
   spawnClaudeInWsl,
   spawnClaudeNative,
 } from "./sdkSpawn";
-import { canDeferClaudeMcpConnections, ClaudeSdkMcpServers } from "./sdkMcp";
+import { canConnectClaudeMcpInBackground, ClaudeSdkMcpServers } from "./sdkMcp";
+import { writeClaudeMcpConfigFile, type ClaudeMcpConfigFile } from "./sdkMcpConfigFile";
 import { claudeSdkNativeChromeArgs } from "./nativeChrome";
 import { mapClaudeElicitationRequest, normalizeClaudeElicitationResponse } from "./sdkElicitation";
 import { claudeSdkCliParityDefaults } from "./sdkCliParity";
@@ -176,6 +177,8 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private bypassPlanPermissions = false;
   private appliedSandboxDisabled = false;
   private readonly mcpServers: ClaudeSdkMcpServers;
+  /** Spawn-time MCP config files, kept until the CLI that reads each has initialized. */
+  private readonly mcpConfigFiles = new Map<Query, ClaudeMcpConfigFile>();
   private appliedEffort: string | undefined;
   private appliedUltracode = false;
   private appliedFast = false;
@@ -865,8 +868,29 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       runtime?.close();
       await runtime?.return();
     } finally {
-      await Promise.all(children.map((child) => this.terminateSpawnedProcess(child)));
+      await Promise.all([
+        runtime ? this.releaseMcpConfigFile(runtime) : undefined,
+        ...children.map((child) => this.terminateSpawnedProcess(child)),
+      ]);
     }
+  }
+
+  /**
+   * The CLI reads `--mcp-config` before it answers `initialize`, so the file is
+   * spent then. The entry stays until the query retires, which retries a failed removal.
+   */
+  private holdMcpConfigFile(runtime: Query, file: ClaudeMcpConfigFile): void {
+    this.mcpConfigFiles.set(runtime, file);
+    const release = () => void file.dispose();
+    void Promise.resolve()
+      .then(() => runtime.initializationResult())
+      .then(release, release);
+  }
+
+  /** A failed removal keeps the entry, so session disposal tries again. */
+  private async releaseMcpConfigFile(runtime: Query): Promise<void> {
+    const file = this.mcpConfigFiles.get(runtime);
+    if (file && (await file.dispose())) this.mcpConfigFiles.delete(runtime);
   }
 
   async interruptTurn(): Promise<void> {
@@ -1151,6 +1175,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         if (firstDisposal) this.closeSessionResources();
         // Query creation can still be resolving the executable or spawning its child.
         await this.queryReady?.catch(() => undefined);
+        await Promise.all([...this.mcpConfigFiles.keys()].map((q) => this.releaseMcpConfigFile(q)));
         let closeFailure: { error: unknown } | undefined;
         try {
           this.queryRuntime?.close();
@@ -1317,7 +1342,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
             ? getProjectShellEnv(launchLocation.path)
             : undefined,
       );
-      const env =
+      const env: Record<string, string | undefined> =
         launchLocation.kind === "wsl"
           ? {
               ...parityDefaults,
@@ -1373,10 +1398,15 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
           void _exhaustive;
         }
       }
-      const mcpServers = buildClaudeMcpServers(this.input.mcpServers ?? []);
-      const deferMcp =
-        Object.keys(mcpServers).length > 0 &&
-        (await canDeferClaudeMcpConnections(this.input.projectLocation, model, env, (options) =>
+      // A restart spawns with the set the last turn resolved, so its first turn
+      // does not hold the prompt to re-send servers added since launch.
+      const mcpServers = this.mcpServers.spawnSet(
+        buildClaudeMcpServers(this.input.mcpServers ?? []),
+      );
+      const hasMcp = Object.keys(mcpServers).length > 0;
+      const backgroundMcp =
+        hasMcp &&
+        (await canConnectClaudeMcpInBackground(this.input.projectLocation, model, env, (options) =>
           sdk.resolveSettings(options),
         ));
       let spawnClaudeCodeProcess: ((spawnOptions: SpawnOptions) => SpawnedProcess) | undefined;
@@ -1419,6 +1449,19 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         }
       }
       const launchEffort = claudeEffortAndUltracode(this.currentConfig).effort;
+      const nativeChromeArgs = claudeSdkNativeChromeArgs(
+        this.input.projectLocation,
+        this.input.agentSettings,
+      );
+      const contextEnv = claudeContextWindowEnv(contextSize);
+      // Servers go to the CLI at spawn, so its first request already lists them
+      // (a resumed turn included). A private file keeps bearer headers and env
+      // values out of argv; WSL keeps the inline option, as the file's host path
+      // would need translating for the distro.
+      const mcpConfigFile =
+        hasMcp && this.input.projectLocation.kind !== "wsl"
+          ? await writeClaudeMcpConfigFile(this.input.projectLocation, mcpServers)
+          : undefined;
       const options: ClaudeQueryOptions = {
         cwd: projectCwd(this.input.projectLocation),
         model,
@@ -1434,27 +1477,41 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         includePartialMessages: true,
         extraArgs: {
           "replay-user-messages": null,
-          ...claudeSdkNativeChromeArgs(this.input.projectLocation, this.input.agentSettings),
+          ...nativeChromeArgs,
+          ...(mcpConfigFile ? { "mcp-config": mcpConfigFile.path } : {}),
         },
         forwardSubagentText: true,
         canUseTool: this.canUseTool,
         onElicitation: this.onElicitation,
         ...(this.contextSteer ? { hooks: this.contextSteer.hooks } : {}),
-        env: { ...env, ...claudeContextWindowEnv(contextSize) },
+        env: {
+          ...env,
+          ...contextEnv,
+          // Connect in the background instead of holding the first request; the
+          // model finds the tools through ToolSearch. An explicit value wins.
+          ...(backgroundMcp && env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS === undefined
+            ? { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0" }
+            : {}),
+        },
         ...(launchEffort
           ? { effort: launchEffort as NonNullable<ClaudeQueryOptions["effort"]> }
           : {}),
         ...(claudeExecutablePath ? { pathToClaudeCodeExecutable: claudeExecutablePath } : {}),
-        ...(!deferMcp && Object.keys(mcpServers).length > 0
-          ? ({ mcpServers } as Partial<ClaudeQueryOptions>)
-          : {}),
+        ...(hasMcp && !mcpConfigFile ? ({ mcpServers } as Partial<ClaudeQueryOptions>) : {}),
         spawnClaudeCodeProcess,
       };
 
-      if (this.disposed) throw new Error("ClaudeSdkSession was disposed during query creation.");
-      this.queryRuntime = query({ prompt: this.promptQueue, options });
-      if (deferMcp) this.mcpServers.deferUntilReady(this.queryRuntime, mcpServers);
-      else this.mcpServers.initialize(this.queryRuntime, mcpServers);
+      let runtime: Query;
+      try {
+        if (this.disposed) throw new Error("ClaudeSdkSession was disposed during query creation.");
+        runtime = query({ prompt: this.promptQueue, options });
+      } catch (error) {
+        await mcpConfigFile?.dispose();
+        throw error;
+      }
+      this.queryRuntime = runtime;
+      if (mcpConfigFile) this.holdMcpConfigFile(runtime, mcpConfigFile);
+      this.mcpServers.initialize(runtime, mcpServers);
       this.appliedModel = model;
       this.appliedContextWindow = contextWindow;
       this.appliedContextSize = contextSize;
@@ -1687,14 +1744,6 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     this.beginResumedTurnIfNeeded(message);
 
     if (message.type === "system" && message.subtype === "init") {
-      // Connecting before init makes the CLI wait for every MCP before replying.
-      const runtime = this.queryRuntime;
-      if (runtime) {
-        void this.mcpServers.connectDeferred(
-          runtime,
-          () => !this.disposed && runtime === this.queryRuntime,
-        );
-      }
       // Bundled skills are reported both here and in the slash-command list;
       // this set is what splits them out as model-invoked (streaming) skills.
       this.captureSkillNames(message.skills);
