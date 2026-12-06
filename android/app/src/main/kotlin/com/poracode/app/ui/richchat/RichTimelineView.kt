@@ -10,7 +10,6 @@ import android.icu.util.MeasureUnit
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -25,21 +24,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,14 +46,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -302,73 +291,14 @@ private fun RichTimelineGroup(
         if (expanded) R.string.rich_chat_collapse_activity else R.string.rich_chat_expand_activity,
     )
     Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .minimumInteractiveComponentSize()
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(role = Role.Button, onClickLabel = toggleLabel) { expanded = !expanded }
-                .semantics(mergeDescendants = true) { contentDescription = description }
-                .heightIn(min = 32.dp)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            summary.forEachIndexed { index, segment ->
-                if (index > 0) {
-                    Text("·", style = PoracodeTextStyles.monoSummary, color = colors.muted.copy(alpha = 0.6f))
-                }
-                Icon(
-                    activityIcon(segment.iconKey),
-                    contentDescription = null,
-                    modifier = Modifier.size(13.dp),
-                    tint = colors.muted,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        pluralStringResource(
-                            activitySummaryPluralRes(segment.iconKey),
-                            segment.count,
-                            segment.count,
-                        ),
-                        style = PoracodeTextStyles.monoSummary,
-                        color = colors.muted,
-                    )
-                    if (segment.hasDiff) {
-                        if (segment.added > 0) {
-                            Text(
-                                "+${segment.added}",
-                                style = PoracodeTextStyles.monoSummary,
-                                color = colors.success,
-                            )
-                        }
-                        if (segment.removed > 0) {
-                            Text(
-                                "−${segment.removed}",
-                                style = PoracodeTextStyles.monoSummary,
-                                color = colors.danger,
-                            )
-                        }
-                    }
-                }
-            }
-            if (group.members.any { it.item.state != RichItemState.COMPLETED }) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(11.dp),
-                    strokeWidth = 1.5.dp,
-                    color = colors.muted,
-                    trackColor = Color.Transparent,
-                )
-            }
-            Icon(
-                if (expanded) PoracodeIcons.ExpandLess else PoracodeIcons.ExpandMore,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = colors.muted,
-            )
-        }
+        RichActivitySummaryHeader(
+            summary = summary,
+            hasRunningMembers = group.members.any { it.item.state != RichItemState.COMPLETED },
+            expanded = expanded,
+            description = description,
+            toggleLabel = toggleLabel,
+            onClick = { expanded = !expanded },
+        )
         AnimatedVisibility(expanded) {
             // One continuous guide line centred under the summary's first
             // icon (8 dp header padding + half the 13 dp icon), matching the

@@ -708,38 +708,13 @@ function ToolGroup(props: Props & { groupKey: string; members: readonly Member[]
           }
         >
           {(value) => (
-            <text wrapMode="none">
-              <For each={value().sections}>
-                {(section, index) => (
-                  <>
-                    <Show when={index() > 0}>
-                      <span style={{ fg: theme().text.muted }}> · </span>
-                    </Show>
-                    <span
-                      style={{
-                        fg:
-                          hover() || (!disclosure.expanded() && section.running)
-                            ? theme().text.base
-                            : theme().text.muted,
-                      }}
-                    >
-                      {section.glyph} {section.count} {section.label}
-                    </span>
-                    <For each={section.meta}>
-                      {(part) => (
-                        <span style={{ fg: toneColor(props.context, part.tone) }}>
-                          {" "}
-                          {part.text}
-                        </span>
-                      )}
-                    </For>
-                  </>
-                )}
-              </For>
-              <span style={{ fg: theme().text.muted }}>
-                {disclosure.expanded() ? " ▾" : hover() ? " ▸" : ""}
-              </span>
-            </text>
+            <SectionsTitle
+              context={props.context}
+              sections={value().sections}
+              hover={hover()}
+              expanded={disclosure.expanded()}
+              width={props.input.width - ROW}
+            />
           )}
         </Show>
       </Clickable>
@@ -800,6 +775,127 @@ function ToolGroup(props: Props & { groupKey: string; members: readonly Member[]
         </box>
       </Show>
     </box>
+  );
+}
+
+type GroupSection = Extract<
+  ReturnType<typeof groupHeader>,
+  { kind: "sections" }
+>["sections"][number];
+
+/** Cells a row reserves for its disclosure arrow, as RowLine does. */
+const GROUP_ARROW = 2;
+
+function wideSectionText(section: GroupSection) {
+  return `${section.glyph} ${section.count} ${section.label}${section.meta
+    .map((part) => ` ${part.text}`)
+    .join("")}`;
+}
+
+function wideSectionsWidth(sections: readonly GroupSection[]) {
+  return sections.reduce(
+    (width, section, index) => width + (index === 0 ? 0 : 3) + textWidth(wideSectionText(section)),
+    0,
+  );
+}
+
+function compactSectionText(section: GroupSection) {
+  return `${section.glyph} ${section.count}`;
+}
+
+/**
+ * Compact pairs wrapped between complete pairs. A separator belongs to the
+ * pair that follows it, so a wrapped line never starts or ends with `·`.
+ */
+function compactSectionLines(sections: readonly GroupSection[], width: number) {
+  const lines: GroupSection[][] = [];
+  let line: GroupSection[] = [];
+  let used = 0;
+  for (const section of sections) {
+    const pairWidth = textWidth(compactSectionText(section));
+    const nextWidth = line.length === 0 ? pairWidth : used + 3 + pairWidth;
+    if (line.length > 0 && nextWidth > width) {
+      lines.push(line);
+      line = [section];
+      used = pairWidth;
+      continue;
+    }
+    line.push(section);
+    used = nextWidth;
+  }
+  if (line.length > 0) lines.push(line);
+  return lines;
+}
+
+/**
+ * The mixed-group header. The full summary keeps each category noun, the
+ * separators, and the diff labels while it fits the row (indent and disclosure
+ * arrow included); otherwise it drops to glyph + count pairs that wrap, so a
+ * narrow pane never loses a trailing category.
+ */
+function SectionsTitle(props: {
+  context: Plugin.Context;
+  sections: readonly GroupSection[];
+  hover: boolean;
+  expanded: boolean;
+  width: number;
+}) {
+  const theme = () => props.context.theme;
+  const available = () => Math.max(0, props.width - GROUP_ARROW);
+  const arrow = () => (props.expanded ? "▾" : props.hover ? "▸" : "");
+  const color = (section: GroupSection) =>
+    props.hover || (!props.expanded && section.running) ? theme().text.base : theme().text.muted;
+  const lines = createMemo(() => compactSectionLines(props.sections, available()));
+  return (
+    <Show
+      when={wideSectionsWidth(props.sections) <= available()}
+      fallback={
+        <box flexDirection="column">
+          <For each={lines()}>
+            {(line, index) => (
+              <text wrapMode="none">
+                <For each={line}>
+                  {(section, pairIndex) => (
+                    <>
+                      <Show when={pairIndex() > 0}>
+                        <span style={{ fg: theme().text.muted }}> · </span>
+                      </Show>
+                      <span style={{ fg: color(section) }}>{compactSectionText(section)}</span>
+                    </>
+                  )}
+                </For>
+                <Show when={index() === lines().length - 1 ? arrow() : undefined}>
+                  {(indicator) => <span style={{ fg: theme().text.muted }}> {indicator()}</span>}
+                </Show>
+              </text>
+            )}
+          </For>
+        </box>
+      }
+    >
+      <text wrapMode="none">
+        <For each={props.sections}>
+          {(section, index) => (
+            <>
+              <Show when={index() > 0}>
+                <span style={{ fg: theme().text.muted }}> · </span>
+              </Show>
+              <span style={{ fg: color(section) }}>
+                {section.glyph} {section.count} {section.label}
+              </span>
+              <For each={section.meta}>
+                {(part) => (
+                  <span style={{ fg: toneColor(props.context, part.tone) }}> {part.text}</span>
+                )}
+              </For>
+            </>
+          )}
+        </For>
+        <Show when={arrow()}>
+          {(indicator) => <span style={{ fg: theme().text.muted }}> {indicator()}</span>}
+        </Show>
+      </text>
+    </Show>
   );
 }
 

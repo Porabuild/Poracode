@@ -1,13 +1,5 @@
 import { Disclosure } from "@heroui/react";
-import {
-  Fragment,
-  memo,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { msg } from "@lingui/core/macro";
 import { Plural, Trans, useLingui } from "@lingui/react/macro";
 import { AnimatedNumber } from "@/renderer/components/common/AnimatedNumber";
@@ -34,8 +26,6 @@ import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { ChatFilePath } from "./ChatFilePath";
 import {
   ChatRowMeta,
-  chatRowClass,
-  chatRowHoverClass,
   chatRowIndicatorClass,
   chatRowRailClass,
   chatRowShellClass,
@@ -47,7 +37,7 @@ import { iconForCommandIntent } from "./CommandExecution";
 import { formatDiffSummaryLabel, formatKindVerb } from "./FileChange";
 import { ToolCallRowOpenContext, useToolCallRowOpenSignal } from "./toolCallRowOpenContext";
 import { ToolCallSections, type ToolCallSection } from "./ToolCallSections";
-import { GroupSummarySection } from "./GroupSummarySection";
+import { ToolCallGroupSummary } from "./ToolCallGroupSummary";
 import { useToolCallWindowShift } from "./useToolCallWindowShift";
 import { ToolCallEnterRow, useRememberToolCallItems } from "./toolCallEntrance";
 import {
@@ -228,25 +218,15 @@ export const ToolCallGroup = memo(function ToolCallGroup({
         }}
       >
         <Disclosure.Heading>
-          <Disclosure.Trigger className={`group ${chatRowClass} gap-2 ${chatRowHoverClass}`}>
-            <div className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-[color:var(--muted)]">
-              {sameFileEditSummary ? (
+          <ToolCallGroupSummary
+            sections={sections}
+            showRunning={!isExpanded}
+            sameFileTitle={
+              sameFileEditSummary ? (
                 <SameFileEditGroupTitle summary={sameFileEditSummary} />
-              ) : (
-                sections.map((section, idx) => (
-                  <Fragment key={section.category}>
-                    {idx > 0 ? (
-                      <span aria-hidden="true" className="select-none opacity-40">
-                        ·
-                      </span>
-                    ) : null}
-                    <GroupSummarySection section={section} showRunning={!isExpanded} />
-                  </Fragment>
-                ))
-              )}
-            </div>
-            <Disclosure.Indicator className={chatRowIndicatorClass} />
-          </Disclosure.Trigger>
+              ) : undefined
+            }
+          />
         </Disclosure.Heading>
         <Disclosure.Content>
           <Disclosure.Body className={`ml-1.5 ${chatRowRailClass} pb-0 pl-2.5 pt-0`}>
