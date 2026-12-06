@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">La ejecución actual se detendrá. Se crearán un árbol de trabajo y una rama nuevos, y los cambios sin confirmar se moverán allí antes de reanudar el hilo.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">La ejecución actual se detendrá. Se crearán un árbol de trabajo limpio y una rama antes de reanudar el hilo.</string>
     <string name="thread_lifecycle_move_confirm">Mover</string>
+    <string name="thread_lifecycle_runtime_unsupported">Este host no admite seleccionar la ejecución de un hilo. Actualiza el host e inténtalo de nuevo.</string>
 </resources>

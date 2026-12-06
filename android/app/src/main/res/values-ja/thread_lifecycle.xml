@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">現在のランタイムを停止します。新しいワークツリーとブランチを作成し、未コミットの変更をそこへ移動してからスレッドを再開します。</string>
     <string name="thread_lifecycle_move_worktree_clean_message">現在のランタイムを停止します。クリーンなワークツリーとブランチを作成してからスレッドを再開します。</string>
     <string name="thread_lifecycle_move_confirm">移動</string>
+    <string name="thread_lifecycle_runtime_unsupported">このホストはスレッドのランタイムの選択に対応していません。ホストを更新してからもう一度お試しください。</string>
 </resources>
