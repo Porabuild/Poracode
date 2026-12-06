@@ -79,9 +79,35 @@ const BOOTSTRAP = String.raw`function (initial) {
   });
   var lastHeight = -1;
   var observer = typeof ResizeObserver === "function" ? new ResizeObserver(report) : null;
-  function report() {
+  // The host sizes the iframe to each report, so document scroll is only
+  // authoritative while it overflows; a viewport-sized body scroller would
+  // otherwise feed its own viewport back. Once the document fits, use the
+  // body's intrinsic content (bounded by the document) because fixed-height
+  // pages hide their full overflow from the root box. html-level overflow
+  // stays with the document branch, as before.
+  function measure() {
     var root = document.documentElement;
-    var height = Math.ceil(root.scrollHeight > root.clientHeight ? root.scrollHeight : root.getBoundingClientRect().height);
+    var rootRect = root.getBoundingClientRect();
+    var documentHeight = root.scrollHeight;
+    if (documentHeight > root.clientHeight) return Math.ceil(documentHeight);
+    var height = rootRect.height;
+    var body = document.body;
+    if (body) {
+      var rootOverflow = getComputedStyle(root).overflowY;
+      var bodyStyle = getComputedStyle(body);
+      // html overflow applies to the viewport; body overflow only propagates
+      // while html is visible, leaving the body itself painting its content.
+      if (rootOverflow === "visible" || bodyStyle.overflowY === "visible") {
+        var bodyRect = body.getBoundingClientRect();
+        var border = (parseFloat(bodyStyle.borderTopWidth) || 0) + (parseFloat(bodyStyle.borderBottomWidth) || 0);
+        var bodyHeight = bodyRect.top - rootRect.top + border + body.scrollHeight;
+        height = Math.min(Math.max(height, bodyHeight), documentHeight);
+      }
+    }
+    return Math.ceil(height);
+  }
+  function report() {
+    var height = measure();
     if (height === lastHeight) return;
     lastHeight = height;
     post({ jsonrpc: "2.0", method: "${SIZE_CHANGED_METHOD}", params: { height: height } });
