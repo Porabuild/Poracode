@@ -194,7 +194,7 @@ extension RichJSON {
       self = .bool(value)
     case .number(let value):
       guard value.isFinite else { return nil }
-      self = .number(Decimal(value))
+      self = .number(RichJSON.exactNumber(value))
     case .string(let value):
       self = .string(value)
     case .array(let values):

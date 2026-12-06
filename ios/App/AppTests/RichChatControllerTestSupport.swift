@@ -170,9 +170,30 @@ actor RichChatControllerGatewayFake: RichChatSessionGateway {
     targetEntryCount _: Int?
   ) async throws -> RemoteThreadSnapshot {
     calls.append("history")
+    historyCount += 1
     if let historyBarrier { await historyBarrier.suspend() }
     guard let historyResponse else { throw RichChatGatewayError.invalidResponse }
     return try historyResponse.get()
+  }
+
+  var historyChangesResult: (@Sendable () throws -> RemoteHistoryResumeOutcome)?
+  private(set) var historyChangesCount = 0
+  private(set) var historyCount = 0
+
+  func configureHistoryChanges(_ result: @escaping @Sendable () throws -> RemoteHistoryResumeOutcome) {
+    historyChangesResult = result
+  }
+
+  func loadRichHistoryChanges(
+    target _: RichChatThreadTarget,
+    cursor _: String,
+    afterSeq _: Int?,
+    targetEntryCount _: Int?
+  ) async throws -> RemoteHistoryResumeOutcome {
+    historyChangesCount += 1
+    calls.append("history-changes")
+    guard let historyChangesResult else { throw RichChatGatewayError.unavailable }
+    return try historyChangesResult()
   }
 
   func loadRichHistoryPage(

@@ -9,7 +9,7 @@ enum RichChatRemoteModelBridge {
       return .bool(value)
     case .number(let value):
       guard value.isFinite else { throw RichDomainDecodeError.invalidRuntimeItem }
-      return .number(Decimal(value))
+      return .number(RichJSON.exactNumber(value))
     case .string(let value):
       return .string(value)
     case .array(let values):
