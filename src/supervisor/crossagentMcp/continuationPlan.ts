@@ -15,7 +15,7 @@ export interface ContinuableRun {
   attemptIndex: number;
   sessionRef?: SessionRef;
   cancelRequested: boolean;
-  resuming?: { background: boolean; cancelled: boolean };
+  resuming?: { cancelled: boolean };
   continuedBy?: string;
 }
 

@@ -648,10 +648,20 @@ final class RichChatComposerParityTests: XCTestCase {
       "App/Features/RichChat/UI/RichChatComposerInlineControls.swift"
     )
     let thread = try Self.source("App/Features/RichChat/UI/Pages/RichChatThreadView.swift")
+    let threadResume = try Self.source("App/Features/RichChat/UI/Pages/RichChatThreadResume.swift")
     let resume = try Self.source("App/Features/RichChat/UI/RichChatComposerResume.swift")
 
     XCTAssertTrue(
-      inlineControls.contains("(isTurnActive || isSending) && !hasPrompt")
+      inlineControls.contains("(isTurnActive || isSending || canInterruptSettledWork) && !hasPrompt")
+    )
+    XCTAssertTrue(
+      inlineControls.contains("hasTrailingAction || canInterruptSettledWork"),
+      "The collapsed pill keeps the trailing slot for settled foreground work"
+    )
+    XCTAssertTrue(threadResume.contains("var canInterruptSettledWork"))
+    XCTAssertTrue(
+      thread.contains(
+        ".environment(\\.richChatCanInterruptSettledWork, canInterruptSettledWork)")
     )
     // Steer stays the default while a turn is active; the queue path is the
     // explicit long-press alternative on the send button.

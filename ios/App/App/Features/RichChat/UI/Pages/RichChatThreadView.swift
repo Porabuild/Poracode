@@ -273,6 +273,7 @@ struct RichChatThreadView: View {
       openSideChat: offersSideChat ? { openSideChat() } : nil, sideQuestion: sideQuestionHandler,
       crewContext: richCrewContext, isConnectingHost: session.phase == .connecting
     )
+    .environment(\.richChatCanInterruptSettledWork, canInterruptSettledWork)
   }
 
   private var transcriptSurface: some View {

@@ -694,7 +694,12 @@ describe("ThreadSessionManager host resource admission", () => {
     expect(handle.disposeCalls).toBe(0);
     expect(manager.sessions.has("control-a")).toBe(true);
 
-    // Stop, permission resolution and close are not admission-gated.
+    // Stop, permission resolution and close are not admission-gated. Stop is
+    // exercised on an active turn; a settled thread intentionally issues no
+    // provider interrupt (see StructuredInterruptWatchdog).
+    const session = manager.sessions.get("control-a")!;
+    session.status = "working";
+    session.attention = "working";
     await manager.interruptThread({ threadId: "control-a" });
     expect(handle.interruptCalls).toBe(1);
     await manager.resolveThreadServerRequest({

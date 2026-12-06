@@ -45,6 +45,8 @@ internal fun RichChatThreadComposerSection(
     workspaceFiles: List<ProjectFileEntry>,
     mentionThreads: List<RemoteThread>,
     isTurnActive: Boolean,
+    /** Live work outlived the foreground turn; the empty composer keeps Stop. */
+    canInterruptSettledWork: Boolean,
     queuedSegments: List<RichPromptSegment>,
     sessionActionIds: List<String>?,
     sessionActionsState: RichChatSessionActionsState,
@@ -94,6 +96,7 @@ internal fun RichChatThreadComposerSection(
             workspaceFiles = workspaceFiles,
             mentionThreads = mentionThreads,
             isTurnActive = isTurnActive,
+            canInterruptSettledWork = canInterruptSettledWork,
             queuedSegments = queuedSegments,
             sessionActionIds = sessionActionIds,
             sessionActionInventoryFailure = sessionActionsState.inventoryFailure,

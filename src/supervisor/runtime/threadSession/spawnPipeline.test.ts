@@ -348,7 +348,7 @@ describe("crew Crossagents launch policy", () => {
           },
           registerProviderSession: () => undefined,
           unregister: () => {},
-          cancelForeground: () => {},
+          interrupt: async () => {},
           cancelAll: () => {},
           resolveChildRequest: async () => false,
         },

@@ -139,6 +139,16 @@ internal fun RichChatThreadScreen(
         runtime, threadId, catalogThread, threadLifecycleController, projectLocation,
     )
     val isTurnActive = resume.isTurnActive(state, currentThreadForComposer)
+    val canInterruptSettledWork = RichChatRuntimeInfo.hasSettledForegroundWork(
+        status = currentThreadForComposer?.status,
+        // A workflow's launch tool may stay running after its manifest ended, and
+        // this client has no workflow-liveness tracker; only live subagents and
+        // crossagents are authoritative evidence here.
+        hasLiveDelegatedAgent = RichChatRuntimeInfo
+            .activeDelegatedAgents(state.transcript?.itemsInOrder.orEmpty())
+            .any { it.kind != RichDelegatedAgentKind.Workflow },
+        hasBackgroundTasks = !state.backgroundTasks.isNullOrEmpty(),
+    )
     val sending = "send" in state.activeOperations
     val refreshing = "history" in state.activeOperations
     val mutating = state.activeOperations.any { it != "history" && it != "older" }
@@ -353,6 +363,7 @@ internal fun RichChatThreadScreen(
                     workspaceFiles = workspaceFiles,
                     mentionThreads = mentionThreads,
                     isTurnActive = isTurnActive,
+                    canInterruptSettledWork = canInterruptSettledWork,
                     queuedSegments = queuedSegments,
                     sessionActionIds = if (state.selection != null) {
                         sessionActionsState.actionIds

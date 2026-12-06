@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+/// A thread page's authoritative live work that outlived the foreground turn.
+/// The composer keeps Stop in the empty trailing slot while it is true.
+private struct RichChatCanInterruptSettledWorkKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  var richChatCanInterruptSettledWork: Bool {
+    get { self[RichChatCanInterruptSettledWorkKey.self] }
+    set { self[RichChatCanInterruptSettledWorkKey.self] = newValue }
+  }
+}
+
 /// The empty composer's resume for a cut-off turn: its spoken label and action.
 struct RichChatComposerResumeAction {
   let label: String
@@ -21,10 +34,13 @@ struct RichChatComposerTrailingAction: View {
   let send: () -> Void
 
   @Environment(\.poracodeAccent) private var accent
+  /// Live work outlived the foreground turn: keep Stop in the empty slot, but
+  /// never treat a typed prompt as a steer for that work.
+  @Environment(\.richChatCanInterruptSettledWork) private var canInterruptSettledWork
 
   @ViewBuilder
   var body: some View {
-    if (isTurnActive || isSending) && !hasPrompt {
+    if (isTurnActive || isSending || canInterruptSettledWork) && !hasPrompt {
       Button(action: interrupt) {
         Image(systemName: "stop.fill")
           .font(.system(size: 11, weight: .semibold))
@@ -123,6 +139,7 @@ struct RichChatAdaptiveComposer<Summary: View, Leading: View, Configuration: Vie
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.poracodeComposerAvailableHeight) private var keyboardAvailableHeight
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.richChatCanInterruptSettledWork) private var canInterruptSettledWork
 
   var body: some View {
     PoracodeAdaptiveComposerSurface(
@@ -157,7 +174,7 @@ struct RichChatAdaptiveComposer<Summary: View, Leading: View, Configuration: Vie
           } else {
             summary().frame(maxWidth: .infinity)
           }
-          if hasTrailingAction { trailing().frame(width: 44, height: 44) }
+          if hasTrailingAction || canInterruptSettledWork { trailing().frame(width: 44, height: 44) }
         }
         .transition(.opacity)
       }

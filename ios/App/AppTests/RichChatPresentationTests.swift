@@ -1220,6 +1220,55 @@ final class RichChatPresentationTests: XCTestCase {
         "capabilities": .object(capabilities),
       ]))
   }
+  func testSettledForegroundKeepsStopOnlyForAuthoritativeLiveWork() {
+    let subagent = RichDelegatedAgentPresentation(
+      id: "agent", kind: .subagent, title: "Review the change", stepCount: 0
+    )
+    let workflow = RichDelegatedAgentPresentation(
+      id: "workflow", kind: .workflow, title: "Release", stepCount: 0
+    )
+    XCTAssertTrue(
+      RichChatPresentation.canInterruptSettledWork(
+        status: "idle", liveDelegatedAgents: [subagent], hasLiveWorkflow: false,
+        backgroundTaskCount: 0
+      )
+    )
+    XCTAssertTrue(
+      RichChatPresentation.canInterruptSettledWork(
+        status: "finished", liveDelegatedAgents: [], hasLiveWorkflow: true,
+        backgroundTaskCount: 0
+      )
+    )
+    XCTAssertTrue(
+      RichChatPresentation.canInterruptSettledWork(
+        status: "idle", liveDelegatedAgents: [], hasLiveWorkflow: false,
+        backgroundTaskCount: 1
+      )
+    )
+    XCTAssertFalse(
+      RichChatPresentation.canInterruptSettledWork(
+        status: "idle", liveDelegatedAgents: [], hasLiveWorkflow: false,
+        backgroundTaskCount: 0
+      )
+    )
+    // A workflow launch tool can remain marked running after its manifest
+    // ended, so only the session tracker can prove it live.
+    XCTAssertFalse(
+      RichChatPresentation.canInterruptSettledWork(
+        status: "idle", liveDelegatedAgents: [workflow], hasLiveWorkflow: false,
+        backgroundTaskCount: 0
+      )
+    )
+    for status in ["working", "inactive", "error", "launching", "needs_reply"] {
+      XCTAssertFalse(
+        RichChatPresentation.canInterruptSettledWork(
+          status: status, liveDelegatedAgents: [subagent], hasLiveWorkflow: true,
+          backgroundTaskCount: 1
+        ),
+        status
+      )
+    }
+  }
 }
 
 @MainActor

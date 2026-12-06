@@ -43,6 +43,7 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { initializeAdaptiveLayout, resetAdaptiveLayoutForTest } from "@/renderer/adaptiveLayout";
 import { useThreadTodoDockStore } from "@/renderer/state/threadTodoDockStore";
 import { useThreadBackgroundTasksDockStore } from "@/renderer/state/threadBackgroundTasksDockStore";
+import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import { useThreadComposerControlStore } from "@/renderer/state/threadComposerControlStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
@@ -365,6 +366,8 @@ describe("ThreadComposerSection", () => {
       projects: [],
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
+      runtimeBackgroundTasksByThread: {},
+      runtimeStructuralVersionByThread: {},
       runtimeRequestsByThread: {},
       runtimeHydrationStatus: {},
       pendingSteerByThreadId: {},
@@ -4349,6 +4352,152 @@ describe("ThreadComposerSection", () => {
     expect(screen.queryByLabelText("Thread goal dock")).not.toBeInTheDocument();
     expect(document.querySelector('[data-dock-bubble="plan"]')).toHaveTextContent("0/1");
     expect(document.querySelector('[data-dock-bubble="goal"]')).toBeInTheDocument();
+  });
+
+  describe("empty-composer Stop after the foreground settles", () => {
+    const liveItemId = "subagent-live";
+
+    function seedLiveDelegatedAgent(threadId: string) {
+      useAppStore.setState((state) => ({
+        runtimeItemIdsByThread: { ...state.runtimeItemIdsByThread, [threadId]: [liveItemId] },
+        runtimeItemsByIdByThread: {
+          ...state.runtimeItemsByIdByThread,
+          [threadId]: {
+            [liveItemId]: {
+              id: liveItemId,
+              type: "tool_call",
+              state: "started",
+              payload: {
+                name: "spawnAgent",
+                status: "running",
+                isSubAgent: true,
+                args: { description: "review the diff" },
+              },
+              streams: {},
+            },
+          },
+        },
+        runtimeStructuralVersionByThread: {
+          ...(state.runtimeStructuralVersionByThread ?? {}),
+          [threadId]: ((state.runtimeStructuralVersionByThread ?? {})[threadId] ?? 0) + 1,
+        },
+      }));
+    }
+
+    it("keeps Stop for a settled turn with a live delegated agent and releases it after success", async () => {
+      seedLiveDelegatedAgent(guiThread.id);
+      renderComposer();
+
+      fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
+      await waitFor(() => expect(bridgeMock.interruptThread).toHaveBeenCalledTimes(1));
+      expect(bridgeMock.interruptThread).toHaveBeenCalledWith({ threadId: guiThread.id });
+
+      // The row stays idle, so only releasing the successful request can make
+      // the still-live work stoppable again.
+      fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
+      await waitFor(() => expect(bridgeMock.interruptThread).toHaveBeenCalledTimes(2));
+    });
+
+    it("keeps normal sending for a typed prompt while delegated work is live", async () => {
+      seedLiveDelegatedAgent(guiThread.id);
+      const { onSubmitInput } = renderComposer();
+
+      typeComposerText(screen.getByRole("textbox"), "ship the fix");
+      expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+      const send = screen.getByRole("button", { name: "send" });
+      expect(send).not.toBeDisabled();
+      fireEvent.click(send);
+
+      await waitFor(() =>
+        expect(onSubmitInput).toHaveBeenCalledWith("ship the fix", [
+          { kind: "text", content: "ship the fix" },
+        ]),
+      );
+    });
+
+    it("keeps Stop for a settled turn with live provider background tasks", () => {
+      useAppStore.setState({
+        runtimeBackgroundTasksByThread: {
+          [guiThread.id]: [{ taskId: "server", kind: "command", description: "pnpm dev" }],
+        },
+      });
+      renderComposer();
+
+      fireEvent.click(screen.getByRole("button", { name: "Stop response" }));
+      expect(bridgeMock.interruptThread).toHaveBeenCalledWith({ threadId: guiThread.id });
+    });
+
+    it("still offers Stop after the user dismissed the live agent dock row", () => {
+      seedLiveDelegatedAgent(guiThread.id);
+      useThreadSubAgentDockStore.setState({
+        dismissedByThread: { [guiThread.id]: { [liveItemId]: true } },
+      });
+      try {
+        renderComposer();
+        expect(screen.getByRole("button", { name: "Stop response" })).toBeInTheDocument();
+      } finally {
+        useThreadSubAgentDockStore.setState({ dismissedByThread: {} });
+      }
+    });
+
+    it("does not offer Stop for a settled turn with no live work", () => {
+      renderComposer();
+      expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+    });
+
+    it("ignores completed workflow and agent rows left behind by a finished run", () => {
+      useAppStore.setState({
+        runtimeItemIdsByThread: { [guiThread.id]: ["workflow-done", "agent-done"] },
+        runtimeItemsByIdByThread: {
+          [guiThread.id]: {
+            "workflow-done": {
+              id: "workflow-done",
+              type: "tool_call",
+              state: "completed",
+              observedLive: true,
+              payload: { name: "Workflow", status: "running" },
+              streams: {},
+            },
+            "agent-done": {
+              id: "agent-done",
+              type: "tool_call",
+              state: "completed",
+              payload: { name: "spawnAgent", status: "running", isSubAgent: true },
+              streams: {},
+            },
+          },
+        },
+        runtimeStructuralVersionByThread: { [guiThread.id]: 1 },
+      });
+      renderComposer();
+      expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+    });
+
+    it("does not offer settled-foreground Stop for terminal, inactive, or error rows", () => {
+      seedLiveDelegatedAgent(guiThread.id);
+      seedLiveDelegatedAgent(terminalThread.id);
+      // Both rows must still carry their live evidence; replacing the maps on
+      // the second seed would leave the inactive/error guard untested.
+      expect(useAppStore.getState().runtimeItemIdsByThread[guiThread.id]).toEqual([liveItemId]);
+      expect(useAppStore.getState().runtimeItemIdsByThread[terminalThread.id]).toEqual([
+        liveItemId,
+      ]);
+      bridgeMock.isRemoteSession.mockReturnValue(true);
+      const { rerender } = renderComposer({
+        thread: { ...terminalThread, status: "idle", attention: "none" },
+        agentStatus: claudeTerminalStatus,
+      });
+      expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+
+      for (const status of ["inactive", "error"] as const) {
+        rerender(
+          composerElement({
+            thread: { ...guiThread, status, attention: status === "error" ? "error" : "none" },
+          }),
+        );
+        expect(screen.queryByRole("button", { name: "Stop response" })).toBeNull();
+      }
+    });
   });
 
   it.each(["different thread", "return to the same thread", "next turn"] as const)(

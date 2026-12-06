@@ -123,6 +123,47 @@ afterEach(() => {
 });
 
 describe("SubagentRunManager retirement notifications", () => {
+  it("reports a failed child retirement from Stop and retries that custody on the next Stop", async () => {
+    const h = setup();
+    const stopped = h.manager.spawn(PARENT, request);
+    const other = h.manager.spawn("other-parent", request);
+    await flush();
+    h.handles[0]!.dispose.mockRejectedValueOnce(new Error("dispose refused"));
+
+    await expect(h.manager.interruptForThread(PARENT)).rejects.toThrow("dispose refused");
+
+    expect(h.manager.getStatus(stopped.runId).status).toBe("cancelled");
+    expect(h.manager.getStatus(other.runId).status).toBe("running");
+    expect(h.owner.usage().total).toBe(2);
+
+    // The retained custody is retried, not skipped, and a clean retry confirms.
+    await expect(h.manager.interruptForThread(PARENT)).resolves.toBeUndefined();
+    expect(h.manager.getStatus(stopped.runId).status).toBe("cancelled");
+    expect(h.manager.getStatus(other.runId).status).toBe("running");
+    expect(h.owner.usage().total).toBe(1);
+    expect(h.handles[0]!.interruptTurn).toHaveBeenCalledOnce();
+    expect(h.handles[0]!.dispose).toHaveBeenCalledTimes(2);
+
+    h.manager.cancelAllForThread(PARENT);
+    h.manager.cancelAllForThread("other-parent");
+  });
+
+  it("keeps a naturally completed receipt completed across parent interrupt", async () => {
+    const h = setup();
+    const completed = h.manager.spawn(PARENT, request);
+    await flush();
+    h.handles[0]!.complete();
+    await h.manager.waitForSettlement(PARENT, completed.runId);
+    const running = h.manager.spawn(PARENT, request);
+    await flush();
+
+    await h.manager.interruptForThread(PARENT);
+
+    expect(h.manager.getStatus(completed.runId).status).toBe("completed");
+    expect(h.manager.getStatus(running.runId).status).toBe("cancelled");
+    h.manager.cancelAllForThread(PARENT);
+  });
+
   it.each(["dispose", "close", "one-shot"] as const)(
     "wakes a queued workflow exactly once on late %s proof",
     async (proof) => {

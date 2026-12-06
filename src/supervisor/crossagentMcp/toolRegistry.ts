@@ -788,6 +788,20 @@ export async function dispatchTool(
   args: Record<string, unknown>,
   ctx: SubagentToolContext,
 ): Promise<McpToolResult> {
+  const fencesDelegation =
+    name === "spawn_agent" ||
+    name === "spawn_agents" ||
+    name === "run_agent" ||
+    name === "steer_agent" ||
+    (name === "run_workflow" && (args.action === undefined || args.action === "start"));
+  const fence = fencesDelegation ? new AbortController() : undefined;
+  const unsubscribe = fence
+    ? ctx.runManager.subscribe?.(ctx.parentThreadId, (event) => {
+        if (event === "interrupted" || event === "closed") {
+          fence.abort(new Error("The parent thread stopped before this delegation started."));
+        }
+      })
+    : undefined;
   try {
     switch (name) {
       case "list_agents": {
@@ -851,9 +865,9 @@ export async function dispatchTool(
       case "remove_routing_preference":
         return await removeRoutingPreference(args, ctx);
       case "spawn_agent":
-        return await spawnAgent(args, ctx);
+        return await spawnAgent(args, ctx, fence?.signal);
       case "run_workflow":
-        return await dispatchWorkflow(args, ctx);
+        return await dispatchWorkflow(args, ctx, fence?.signal);
       // Hidden compatibility aliases for provider sessions initialized against
       // the earlier, wider tool catalog.
       case "spawn_agents": {
@@ -866,7 +880,7 @@ export async function dispatchTool(
           (ctx.getCrew?.() || args.role !== undefined || hasTaskRole) &&
           Array.isArray(args.tasks)
         ) {
-          const result = await spawnAgent({ ...args, background: true }, ctx);
+          const result = await spawnAgent({ ...args, background: true }, ctx, fence?.signal);
           if (result.isError) return result;
           const payload = JSON.parse(result.content[0]?.text ?? "{}") as {
             runs?: Array<{ run_id?: string }>;
@@ -931,7 +945,7 @@ export async function dispatchTool(
         );
       }
       case "run_agent": {
-        return await spawnAgent(args, ctx);
+        return await spawnAgent(args, ctx, fence?.signal);
       }
       case "get_status": {
         const runId = typeof args.run_id === "string" ? args.run_id : "";
@@ -956,11 +970,13 @@ export async function dispatchTool(
         return jsonResult({ ok: true });
       }
       case "steer_agent":
-        return await steerAgent(args, ctx);
+        return await steerAgent(args, ctx, fence?.signal);
       default:
         return errorResult(`Unknown tool: ${name}`);
     }
   } catch (error) {
     return errorResult(error instanceof Error ? error.message : String(error));
+  } finally {
+    unsubscribe?.();
   }
 }

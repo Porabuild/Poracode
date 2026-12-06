@@ -93,6 +93,18 @@ internal object RichChatRuntimeInfo {
         errors
     }
 
+    /**
+     * A settled foreground row can still own live work: running delegated
+     * agents and provider-reported background tasks. The empty composer keeps
+     * Stop for that work while a typed prompt stays a normal send.
+     */
+    fun hasSettledForegroundWork(
+        status: String?,
+        hasLiveDelegatedAgent: Boolean,
+        hasBackgroundTasks: Boolean,
+    ): Boolean = (status == "idle" || status == "finished") &&
+        (hasLiveDelegatedAgent || hasBackgroundTasks)
+
     fun activeDelegatedAgents(items: List<RichRuntimeItem>): List<RichDelegatedAgentPresentation> {
         val childCounts = items.mapNotNull { item -> item.parentItemId?.let { it to item.id } }
             .groupingBy { it.first }

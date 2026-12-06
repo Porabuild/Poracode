@@ -91,6 +91,8 @@ fun RichChatComposer(
     workspaceFiles: List<ProjectFileEntry> = emptyList(),
     mentionThreads: List<RemoteThread> = emptyList(),
     isTurnActive: Boolean = false,
+    /** Live work outlived the foreground turn: keep Stop in the empty slot. */
+    canInterruptSettledWork: Boolean = false,
     queuedSegments: List<RichPromptSegment> = emptyList(),
     /** Live session-action inventory; null (or empty ids) renders no entry. */
     sessionActionIds: List<String>? = null,
@@ -292,7 +294,7 @@ fun RichChatComposer(
                 }
             }
             val primaryAction: @Composable () -> Unit = {
-                if (sending || (isTurnActive && !hasSendableContent)) {
+                if (sending || ((isTurnActive || canInterruptSettledWork) && !hasSendableContent)) {
                     ComposerCircleAction(
                         icon = PoracodeIcons.Stop,
                         label = stringResource(R.string.rich_chat_stop_generation),
