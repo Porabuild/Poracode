@@ -584,15 +584,28 @@ export class GitService {
   }
 
   async fetch(location: ProjectLocation, remote: string, prune: boolean): Promise<void> {
-    return this.withStatusInvalidation(location, async () => {
-      try {
-        await this.worktreeService.fetch(location, remote, prune);
-      } catch (error) {
-        await this.fetchProblems.recordFailure(location, remote, error);
-        throw error;
-      }
-      await this.fetchProblems.clear(location, remote);
-    });
+    let refused = false;
+    try {
+      return await this.withStatusInvalidation(location, async () => {
+        try {
+          await this.worktreeService.fetch(location, remote, prune);
+        } catch (error) {
+          refused = isGitProcessAdmissionError(error);
+          await this.fetchProblems.recordFailure(location, remote, error);
+          throw error;
+        }
+        await this.fetchProblems.clear(location, remote);
+      });
+    } finally {
+      // A fetch moves refs and fetch warnings shared by every worktree of the
+      // repository, but the call above drops only this location's in-flight
+      // status. Without this a worktree status read made after the fetch could
+      // join a computation that began before it. A refused fetch never ran git,
+      // so nothing moved. A refs-moving fetch is throttled (at most two at once
+      // host-wide, one per project per 30 s), so dropping every coalescing entry
+      // costs at most one duplicate computation per in-flight status read.
+      if (!refused) this.statusService.invalidateStatus();
+    }
   }
 
   /**

@@ -37,6 +37,9 @@ const PROJECT_COUNT = 20;
 const QUIET_MS = 50;
 const GH_POLL_MS = 50;
 const MAX_REFRESH_CONCURRENCY = 2;
+// Bound on concurrent status reads: 2 turn refreshes + 2 post-fetch reads. Git processes are
+// further capped by the supervisor's admission control.
+const MAX_STATUS_READ_CONCURRENCY = 2;
 const MAX_FETCH_CONCURRENCY = 2;
 const MAX_PR_POLL_CONCURRENCY = 4;
 const MAX_RECONCILE_CONCURRENCY = 2;
@@ -428,11 +431,14 @@ describe("post-turn git refresh under load (real git)", () => {
       expect(meters.calls("ghPollPullRequests")).toBe(WORKTREE_COUNT);
       expect(meters.calls("gitFetch")).toBe(1);
       expect(meters.max("gitFetch")).toBe(1);
-      expect(meters.max("getGitStatus")).toBeLessThanOrEqual(MAX_REFRESH_CONCURRENCY);
+      expect(meters.max("getGitStatus")).toBeLessThanOrEqual(
+        MAX_REFRESH_CONCURRENCY + MAX_STATUS_READ_CONCURRENCY,
+      );
       expect(meters.max("gitGetWorktreeSourceBranch")).toBeLessThanOrEqual(MAX_REFRESH_CONCURRENCY);
       expect(meters.calls("gitReconcileTrackingRef")).toBe(0);
-      expect(statusPaths).toHaveLength(WORKTREE_COUNT);
-      expect([...statusPaths].sort()).toEqual([...worktreePaths].sort());
+      // Every worktree once, plus one project-root read after the single shared fetch.
+      expect(statusPaths).toHaveLength(WORKTREE_COUNT + 1);
+      expect([...statusPaths].sort()).toEqual([...worktreePaths, mainRepo].sort());
       // Worktree targets never fall back to project-wide reads.
       expect(meters.calls("gitProjectSnapshot")).toBe(0);
       expect(meters.calls("gitListWorktrees")).toBe(0);
@@ -479,7 +485,8 @@ describe("post-turn git refresh under load (real git)", () => {
 
       expect(meters.calls("refreshAfterTurn")).toBe(1);
       expect(meters.max("refreshAfterTurn")).toBe(1);
-      expect(meters.calls("getGitStatus")).toBe(1);
+      // The worktree and, after the fetch, the project root.
+      expect(meters.calls("getGitStatus")).toBe(2);
       expect(meters.calls("gitFetch")).toBe(1);
       expect(harness.refreshTargets).toEqual([
         { projectId: "p1", worktreePath: worktreePaths[0]! },

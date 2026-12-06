@@ -16,10 +16,17 @@ import {
 } from "@/shared/gitState";
 import { buildWorktreeLocation } from "@/shared/worktree";
 import {
+  GIT_REPOSITORY_BUSY_CODE,
+  GitProcessAdmissionRefusalError,
+} from "@/shared/gitProcessAdmission";
+import {
   GitStateService,
   MAX_CONCURRENT_PR_POLLS,
   MAX_CONCURRENT_RECONCILES,
   MAX_CONCURRENT_REMOTE_FETCHES,
+  MAX_CONCURRENT_STATUS_READS,
+  POST_FETCH_SIBLING_READ_COOLDOWN_MS,
+  REMOTE_FETCH_REFUSAL_RETRY_MS,
   TRACKING_REF_RECONCILE_RETRY_MS,
   TRACKING_REF_RECONCILE_TERMINAL_RETRY_MS,
   TURN_REMOTE_FETCH_MIN_INTERVAL_MS,
@@ -976,8 +983,9 @@ describe("GitStateService", () => {
     ];
     service.start();
     service.setInterests("remote-session", interests);
+    // The worktree target plus the project root re-read after the fetch.
     await vi.waitFor(() => {
-      expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+      expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
     });
 
     service.setInterests(
@@ -985,13 +993,13 @@ describe("GitStateService", () => {
       interests.map((interest) => ({ ...interest })),
     );
     await vi.advanceTimersByTimeAsync(0);
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(1);
 
     service.clearInterests("remote-session");
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(5000);
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
     await service.dispose();
   });
 
@@ -1126,8 +1134,11 @@ describe("GitStateService refreshAfterTurn", () => {
       worktreePath,
       afterMutation: true,
       prPollRetry: false,
+      // The fetch ran, so a status read begun after it may be reused.
+      reuseStatusReadAfter: expect.any(Number),
     });
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+    // The thread's worktree plus the project root, which the fetch also made stale.
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
     expect(vi.mocked(fakeExecutor.gitFetch).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(fakeExecutor.getGitStatus).mock.invocationCallOrder[0]!,
     );
@@ -1172,6 +1183,7 @@ describe("GitStateService refreshAfterTurn", () => {
       projectId: project.id,
       afterMutation: true,
       prPollRetry: false,
+      reuseStatusReadAfter: expect.any(Number),
     });
     expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
     expect(fakeExecutor.gitProjectSnapshot).toHaveBeenCalledTimes(1);
@@ -1184,14 +1196,15 @@ describe("GitStateService refreshAfterTurn", () => {
     clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS - 1;
     await service.refreshAfterTurn({ projectId: project.id, worktreePath });
 
+    // Worktree + root after the first fetch; only the worktree inside the throttle.
     expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(3);
 
     clock.ms += 1;
     await service.refreshAfterTurn({ projectId: project.id, worktreePath });
 
     expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(2);
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(3);
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(5);
   });
 
   it("joins an in-flight fetch so a concurrent turn refresh waits for its refs", async () => {
@@ -1211,6 +1224,8 @@ describe("GitStateService refreshAfterTurn", () => {
     fetchGate.resolve(undefined);
     await Promise.all([first, second]);
 
+    // One worktree read, which the second turn reuses (it began after the fetch
+    // settled), and a single root read both turns share.
     expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
     expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
   });
@@ -1227,8 +1242,10 @@ describe("GitStateService refreshAfterTurn", () => {
     clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS;
     await service.refreshAfterTurn({ projectId: project.id, worktreePath });
 
+    // Each turn reads its worktree and the root; the second failed fetch also
+    // fans out to the worktree, which tracks origin and shows no warning yet.
     expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(2);
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(5);
     expect(onRemoteFetchError).toHaveBeenCalledTimes(1);
     expect(onRemoteFetchError).toHaveBeenCalledWith({ projectId: project.id, error: failure });
 
@@ -1259,7 +1276,8 @@ describe("GitStateService refreshAfterTurn", () => {
 
     expect(onRemoteFetchError).toHaveBeenCalledTimes(1);
     expect(onRemoteFetchError).toHaveBeenCalledWith({ projectId: project.id, error: failure });
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+    // The interest's worktree plus the root, whose fetch warning just appeared.
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
   });
 
   it("does not let a throwing error hook break the refresh", async () => {
@@ -1273,7 +1291,7 @@ describe("GitStateService refreshAfterTurn", () => {
     await expect(
       service.refreshAfterTurn({ projectId: project.id, worktreePath }),
     ).resolves.toBeUndefined();
-    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(1);
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(2);
   });
 
   it("does nothing for an unknown project", async () => {
@@ -1296,6 +1314,734 @@ describe("GitStateService refreshAfterTurn", () => {
 
     expect(fakeExecutor.gitFetch).not.toHaveBeenCalled();
     expect(fakeExecutor.getGitStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("GitStateService status reads after a fetch", () => {
+  const worktreePath = "/repo/.poracode/worktrees/a";
+  const rootKey = gitTargetKey({ hostId: "host-1", projectId: project.id });
+  const worktreeKey = (path: string) =>
+    gitTargetKey({ hostId: "host-1", projectId: project.id, worktreePath: path });
+  const fetchProblem = {
+    remote: "origin",
+    message: "offline",
+    failedAt: "2026-07-28T12:00:00.000Z",
+  };
+  const siblingPath = (name: string) => `/repo/.poracode/worktrees/${name}`;
+  const pathOf = (input: { projectLocation: unknown }) =>
+    (input.projectLocation as { path: string }).path;
+
+  function createFetchService(
+    overrides: Partial<GitStateServiceOptions> & GitStateServiceHooks = {},
+  ) {
+    const fakeExecutor = executor();
+    const clock = { ms: Date.parse("2026-07-28T12:00:00.000Z") };
+    const current: { project: Project | null } = { project };
+    const service = new GitStateService({
+      hostId: "host-1",
+      executor: fakeExecutor,
+      getProject: (projectId) => (projectId === project.id ? current.project : null),
+      getProjects: () => (current.project ? [current.project] : []),
+      onPatch: vi.fn<NonNullable<GitStateServiceOptions["onPatch"]>>(),
+      now: () => new Date(clock.ms),
+      remoteFetchIntervalMs: 0,
+      ...overrides,
+    });
+    return { service, executor: fakeExecutor, clock, current };
+  }
+
+  function statusReadsAt(fakeExecutor: GitStateExecutor, path: string): number {
+    return vi
+      .mocked(fakeExecutor.getGitStatus)
+      .mock.calls.filter(([input]) => pathOf(input) === path).length;
+  }
+
+  /** Publishes one target per entry, each with the status the entry names. */
+  async function seedTargets(
+    service: GitStateService,
+    fakeExecutor: GitStateExecutor,
+    statuses: Readonly<Record<string, GitStatusResult>>,
+  ) {
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      return statuses[pathOf(input)] ?? status();
+    });
+    for (const path of Object.keys(statuses)) {
+      await service.refreshTarget({ projectId: project.id, worktreePath: path });
+    }
+    vi.mocked(fakeExecutor.getGitStatus).mockClear();
+  }
+
+  it("re-reads and publishes the project root once after a worktree thread's fetch", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) =>
+      pathOf(input) === "/repo" ? { ...status("main"), behind: 3 } : status(),
+    );
+
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+    expect(vi.mocked(fakeExecutor.gitFetch).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(fakeExecutor.getGitStatus).mock.invocationCallOrder[0]!,
+    );
+    const root = service.getSnapshot().targets[rootKey];
+    expect(root?.status?.behind).toBe(3);
+    expect(root?.ref).toEqual({ hostId: "host-1", projectId: project.id });
+    // No project entry existed, so none is invented.
+    expect(
+      service.getSnapshot().projects[gitProjectKey({ hostId: "host-1", projectId: project.id })],
+    ).toBeUndefined();
+  });
+
+  it("also updates an existing project entry's status with the root read", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    await service.refreshProject(project.id);
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue({ ...status("main"), behind: 2 });
+
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+
+    const projectEntry =
+      service.getSnapshot().projects[gitProjectKey({ hostId: "host-1", projectId: project.id })];
+    expect(projectEntry?.status?.behind).toBe(2);
+    expect(projectEntry?.branches).toBeDefined();
+  });
+
+  it("does not re-read the root for a second turn refresh inside the fetch throttle", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS - 1;
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+  });
+
+  it("does not read the turn's own worktree twice after the fetch", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+
+    expect(statusReadsAt(fakeExecutor, worktreePath)).toBe(1);
+  });
+
+  it("reads the root once more after the fetch for a root thread, even when its snapshot has no status", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    vi.mocked(fakeExecutor.gitProjectSnapshot).mockResolvedValue({
+      status: null,
+      branches: { current: "main", branches: [] },
+      worktrees: [],
+      ghAvailable: true,
+    });
+    vi.mocked(fakeExecutor.getGitStatus).mockResolvedValue({ ...status("main"), behind: 4 });
+
+    await service.refreshAfterTurn({ projectId: project.id });
+
+    expect(fakeExecutor.gitProjectSnapshot).toHaveBeenCalledTimes(1);
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+    expect(service.getSnapshot().targets[rootKey]?.status?.behind).toBe(4);
+  });
+
+  it("re-reads the root even when a read begun before the fetch settled publishes after it", async () => {
+    // The fixed clock makes every timestamp equal, so only read order can tell.
+    const { service, executor: fakeExecutor } = createFetchService();
+    const fetchGate = Promise.withResolvers<undefined>();
+    const snapshotGate =
+      Promise.withResolvers<Awaited<ReturnType<GitStateExecutor["gitProjectSnapshot"]>>>();
+    vi.mocked(fakeExecutor.gitFetch).mockReturnValue(fetchGate.promise);
+    vi.mocked(fakeExecutor.gitProjectSnapshot).mockReturnValue(snapshotGate.promise);
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) =>
+      pathOf(input) === "/repo" ? { ...status("main"), behind: 5 } : status(),
+    );
+
+    const staleRead = service.refreshProject(project.id);
+    const turn = service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1));
+    fetchGate.resolve(undefined);
+    snapshotGate.resolve({
+      status: { ...status("main"), behind: 1 },
+      branches: { current: "main", branches: [] },
+      worktrees: [],
+      ghAvailable: true,
+    });
+    await Promise.all([staleRead, turn]);
+
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+    expect(service.getSnapshot().targets[rootKey]?.status?.behind).toBe(5);
+  });
+
+  it("does not trust a fan-out read begun before a later fetch settled", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    const firstRead = Promise.withResolvers<GitStatusResult>();
+    let rootReads = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      if (pathOf(input) !== "/repo") return status();
+      rootReads += 1;
+      return rootReads === 1 ? firstRead.promise : { ...status("main"), behind: 7 };
+    });
+
+    const first = service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(rootReads).toBe(1));
+    clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS;
+    const second = service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(2));
+    // Let the second fetch settle and its fan-out join the first read.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rootReads).toBe(1);
+    firstRead.resolve({ ...status("main"), behind: 1 });
+    await Promise.all([first, second]);
+
+    expect(rootReads).toBe(2);
+    expect(service.getSnapshot().targets[rootKey]?.status?.behind).toBe(7);
+  });
+
+  it("keeps a newer refreshProject result over a slow root fan-out read", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    await service.refreshProject(project.id);
+    const slowRead = Promise.withResolvers<GitStatusResult>();
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) =>
+      pathOf(input) === "/repo" ? slowRead.promise : status(),
+    );
+
+    const turn = service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1));
+    vi.mocked(fakeExecutor.gitProjectSnapshot).mockResolvedValue({
+      status: { ...status("main"), behind: 9 },
+      branches: { current: "main", branches: [] },
+      worktrees: [],
+      ghAvailable: true,
+    });
+    await service.refreshProject(project.id);
+    slowRead.resolve({ ...status("main"), behind: 1 });
+    await turn;
+
+    expect(service.getSnapshot().targets[rootKey]?.status?.behind).toBe(9);
+    expect(
+      service.getSnapshot().projects[gitProjectKey({ hostId: "host-1", projectId: project.id })]
+        ?.status?.behind,
+    ).toBe(9);
+  });
+
+  it("keeps a newer refreshTarget result over a slow sibling fan-out read", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const sibling = siblingPath("sibling");
+    await seedTargets(service, fakeExecutor, { [sibling]: status() });
+    const slowRead = Promise.withResolvers<GitStatusResult>();
+    let siblingReads = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      if (pathOf(input) !== sibling) return status();
+      siblingReads += 1;
+      return siblingReads === 1 ? slowRead.promise : { ...status(), ahead: 4 };
+    });
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+
+    const turn = service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    await vi.waitFor(() => expect(siblingReads).toBe(1));
+    await service.refreshTarget({ projectId: project.id, worktreePath: sibling });
+    slowRead.resolve({ ...status(), remoteFetchProblem: fetchProblem });
+    await turn;
+
+    expect(service.getSnapshot().targets[worktreeKey(sibling)]?.status?.ahead).toBe(4);
+  });
+
+  it("still re-reads the root and rejects when the turn's own worktree read fails", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      if (pathOf(input) === worktreePath) throw new Error("worktree removed");
+      return { ...status("main"), behind: 2 };
+    });
+
+    await expect(service.refreshAfterTurn({ projectId: project.id, worktreePath })).rejects.toThrow(
+      "worktree removed",
+    );
+
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+    expect(service.getSnapshot().targets[rootKey]?.status?.behind).toBe(2);
+  });
+
+  it("does not delay one project's root re-read behind another project's stalled task", async () => {
+    const other: Project = {
+      ...project,
+      id: "project-2",
+      location: { kind: "posix", path: "/other" },
+    };
+    const fakeExecutor = executor();
+    const service = new GitStateService({
+      hostId: "host-1",
+      executor: fakeExecutor,
+      getProject: (id) => (id === project.id ? project : id === other.id ? other : null),
+      getProjects: () => [project, other],
+      onPatch: vi.fn<NonNullable<GitStateServiceOptions["onPatch"]>>(),
+      now: () => new Date("2026-07-28T12:00:00.000Z"),
+      remoteFetchIntervalMs: 0,
+    });
+    const stalled = Promise.withResolvers<GitStatusResult>();
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) =>
+      pathOf(input) === worktreePath ? stalled.promise : status(),
+    );
+
+    const refresh = service.refreshInterests(
+      [
+        { kind: "target", projectId: project.id, worktreePath },
+        { kind: "target", projectId: other.id, worktreePath: "/other/.poracode/worktrees/b" },
+      ],
+      { fetchRemote: true },
+    );
+    await vi.waitFor(() =>
+      expect(
+        service.getSnapshot().targets[gitTargetKey({ hostId: "host-1", projectId: other.id })]
+          ?.status,
+      ).toBeDefined(),
+    );
+
+    stalled.resolve(status());
+    await refresh;
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+  });
+
+  it("re-reads origin and untracked targets without a warning after a failed fetch, and no others", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const [origin, untracked, upstream, flagged] = [
+      "origin",
+      "untracked",
+      "upstream",
+      "flagged",
+    ].map(siblingPath) as [string, string, string, string];
+    await seedTargets(service, fakeExecutor, {
+      [origin]: status(),
+      // The supervisor's registry treats an empty tracking ref as `origin`.
+      [untracked]: { ...status(), tracking: "" },
+      [upstream]: { ...status(), tracking: "upstream/main" },
+      [flagged]: { ...status(), remoteFetchProblem: fetchProblem },
+    });
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => ({
+      ...status(),
+      remoteFetchProblem: fetchProblem,
+    }));
+
+    await service.refreshAfterTurn({ projectId: project.id });
+
+    expect(statusReadsAt(fakeExecutor, origin)).toBe(1);
+    expect(statusReadsAt(fakeExecutor, untracked)).toBe(1);
+    expect(statusReadsAt(fakeExecutor, upstream)).toBe(0);
+    expect(statusReadsAt(fakeExecutor, flagged)).toBe(0);
+    expect(service.getSnapshot().targets[worktreeKey(origin)]?.status?.remoteFetchProblem).toEqual(
+      fetchProblem,
+    );
+  });
+
+  it("clears an origin warning the host never recorded itself, and leaves other remotes' warnings", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const [flagged, clean, otherRemote] = ["flagged", "clean", "other"].map(siblingPath) as [
+      string,
+      string,
+      string,
+    ];
+    // A fetch run elsewhere (the supervisor registry) left this warning behind.
+    await seedTargets(service, fakeExecutor, {
+      [flagged]: { ...status(), remoteFetchProblem: fetchProblem },
+      [clean]: status(),
+      [otherRemote]: { ...status(), remoteFetchProblem: { ...fetchProblem, remote: "upstream" } },
+    });
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => status());
+
+    await service.refreshAfterTurn({ projectId: project.id });
+
+    expect(statusReadsAt(fakeExecutor, flagged)).toBe(1);
+    expect(statusReadsAt(fakeExecutor, clean)).toBe(0);
+    expect(statusReadsAt(fakeExecutor, otherRemote)).toBe(0);
+    expect(
+      service.getSnapshot().targets[worktreeKey(flagged)]?.status?.remoteFetchProblem,
+    ).toBeUndefined();
+  });
+
+  it("re-reads a known target outside the interests after a failed interest fetch", async () => {
+    const otherPath = siblingPath("other");
+    const { service, executor: fakeExecutor } = createFetchService();
+    await seedTargets(service, fakeExecutor, { [otherPath]: status() });
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+
+    await service.refreshInterests([{ kind: "target", projectId: project.id, worktreePath }], {
+      fetchRemote: true,
+    });
+
+    expect(statusReadsAt(fakeExecutor, otherPath)).toBe(1);
+    expect(statusReadsAt(fakeExecutor, worktreePath)).toBe(1);
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+  });
+
+  it("treats an admission refusal as a fetch that never ran and retries it after a short window", async () => {
+    const sibling = siblingPath("sibling");
+    const onRemoteFetchError = vi.fn<NonNullable<GitStateServiceHooks["onRemoteFetchError"]>>();
+    const {
+      service,
+      executor: fakeExecutor,
+      clock,
+    } = createFetchService({
+      onRemoteFetchError,
+      // The default three-minute interest interval, not the test's zero.
+      remoteFetchIntervalMs: undefined,
+    });
+    await seedTargets(service, fakeExecutor, { [sibling]: status() });
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(
+      new GitProcessAdmissionRefusalError("busy", { code: GIT_REPOSITORY_BUSY_CODE }),
+    );
+    const interests = [{ kind: "target" as const, projectId: project.id, worktreePath }];
+
+    await service.refreshInterests(interests, { fetchRemote: true });
+
+    // The interest's own target is read; no fan-out and no warning follow.
+    expect(statusReadsAt(fakeExecutor, worktreePath)).toBe(1);
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(0);
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(0);
+    expect(onRemoteFetchError).not.toHaveBeenCalled();
+
+    // Inside the refusal window nothing is attempted; after it the fetch retries
+    // although the three-minute interval has not elapsed.
+    await service.refreshInterests(interests, { fetchRemote: true });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+    clock.ms += REMOTE_FETCH_REFUSAL_RETRY_MS;
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    await service.refreshInterests(interests, { fetchRemote: true });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(2);
+    expect(onRemoteFetchError).toHaveBeenCalledTimes(1);
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(1);
+  });
+
+  it("attempts one refused fetch for a queue of 50 turns, and another once the window passed", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    const paths = Array.from({ length: 50 }, (_, i) => siblingPath(`q${i}`));
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValue(
+      new GitProcessAdmissionRefusalError("busy", { code: GIT_REPOSITORY_BUSY_CODE }),
+    );
+    const queue = [...paths];
+    const worker = async () => {
+      for (let path = queue.shift(); path; path = queue.shift()) {
+        await service.refreshAfterTurn({ projectId: project.id, worktreePath: path });
+      }
+    };
+
+    await Promise.all([worker(), worker()]);
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+
+    clock.ms += REMOTE_FETCH_REFUSAL_RETRY_MS;
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath: paths[0]! });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads a sibling whose warning never appears once per cooldown, not after every fetch", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    const sibling = siblingPath("registry-mismatch");
+    await seedTargets(service, fakeExecutor, { [sibling]: status() });
+    // The registry never reports a warning for it, so the predicate never settles.
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => status());
+    const failedTurn = async () => {
+      vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+      await service.refreshAfterTurn({ projectId: project.id });
+    };
+
+    await failedTurn();
+    clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS;
+    await failedTurn();
+    clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS;
+    await failedTurn();
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(3);
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(1);
+
+    clock.ms += POST_FETCH_SIBLING_READ_COOLDOWN_MS;
+    await failedTurn();
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(2);
+  });
+
+  it("clears a sibling's warning when origin is restored inside the cooldown", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    const sibling = siblingPath("flapping");
+    await seedTargets(service, fakeExecutor, { [sibling]: status() });
+    // The supervisor attaches the warning only while the last fetch failed.
+    let originBroken = false;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () =>
+      originBroken ? { ...status(), remoteFetchProblem: fetchProblem } : status(),
+    );
+    const siblingStatus = () =>
+      service.getSnapshot().targets[
+        gitTargetKey({ hostId: "host-1", projectId: project.id, worktreePath: sibling })
+      ]?.status;
+
+    // Origin breaks: the sibling gains the warning without a turn of its own.
+    originBroken = true;
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    await service.refreshAfterTurn({ projectId: project.id });
+    expect(siblingStatus()?.remoteFetchProblem).toBeDefined();
+
+    // Restored 45 s later, well inside the cooldown: the flip still reads it.
+    clock.ms += 45_000;
+    originBroken = false;
+    await service.refreshAfterTurn({ projectId: project.id });
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(2);
+    expect(siblingStatus()?.remoteFetchProblem).toBeUndefined();
+  });
+
+  it("reuses a status read begun after the fetch for a joined turn, and still polls its pull request", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const turnPath = siblingPath("joined");
+    await seedTargets(service, fakeExecutor, { [turnPath]: status() });
+    const fetchGate = Promise.withResolvers<undefined>();
+    vi.mocked(fakeExecutor.gitFetch).mockReturnValueOnce(fetchGate.promise);
+    vi.mocked(fakeExecutor.ghPollPullRequests).mockClear();
+    // The joined turn's own refresh starts after the fan-out's read has published.
+    const refreshTarget = service.refreshTarget.bind(service);
+    vi.spyOn(service, "refreshTarget").mockImplementation(async (input) => {
+      if (input.worktreePath === turnPath) await new Promise((resolve) => setTimeout(resolve, 20));
+      return refreshTarget(input);
+    });
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => ({
+      ...status(),
+      remoteFetchProblem: fetchProblem,
+    }));
+
+    const starter = service.refreshAfterTurn({ projectId: project.id });
+    await vi.waitFor(() => expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1));
+    const joined = service.refreshAfterTurn({ projectId: project.id, worktreePath: turnPath });
+    fetchGate.reject(new Error("offline"));
+    await Promise.all([starter, joined]);
+
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+    // Only the fan-out read it; the joined turn reused that status.
+    expect(statusReadsAt(fakeExecutor, turnPath)).toBe(1);
+    expect(fakeExecutor.ghPollPullRequests).toHaveBeenCalled();
+    expect(
+      service.getSnapshot().targets[worktreeKey(turnPath)]?.status?.remoteFetchProblem,
+    ).toEqual(fetchProblem);
+  });
+
+  it("does not let a delayed reconcile result overwrite a newer fan-out status", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const sibling = siblingPath("reconciled");
+    const sha = "a".repeat(40);
+    const staleStatus = { ...status("feat"), tracking: "origin/feat", ahead: 2, headSha: sha };
+    await seedTargets(service, fakeExecutor, { [sibling]: staleStatus });
+    vi.mocked(fakeExecutor.ghGetPrForBranch).mockResolvedValue(
+      pr({ headSha: sha, isCrossRepository: false, source: forgeFixture() }),
+    );
+    vi.mocked(fakeExecutor.gitReconcileTrackingRef).mockResolvedValue({
+      changed: true,
+      action: "fast-forwarded",
+      trackingRef: "refs/remotes/origin/feat",
+      from: "b".repeat(40),
+      to: sha,
+    });
+    const reconcileRead = Promise.withResolvers<GitStatusResult>();
+    let reads = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      if (pathOf(input) !== sibling) return status();
+      reads += 1;
+      if (reads === 1) return staleStatus;
+      // The reconcile's own re-read waits; the fan-out's later read is fast.
+      return reads === 2 ? reconcileRead.promise : { ...staleStatus, ahead: 0, behind: 3 };
+    });
+
+    const refresh = service.refreshTarget({ projectId: project.id, worktreePath: sibling });
+    await vi.waitFor(() => expect(reads).toBe(2));
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    await service.refreshAfterTurn({ projectId: project.id });
+    expect(service.getSnapshot().targets[worktreeKey(sibling)]?.status?.behind).toBe(3);
+    reconcileRead.resolve({ ...staleStatus, ahead: 1 });
+    await refresh;
+
+    expect(service.getSnapshot().targets[worktreeKey(sibling)]?.status?.behind).toBe(3);
+    expect(service.getSnapshot().targets[worktreeKey(sibling)]?.status?.ahead).toBe(0);
+  });
+
+  it("publishes no source info when its status read lost to a newer one", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const sibling = siblingPath("source-info");
+    await seedTargets(service, fakeExecutor, { [sibling]: status() });
+    const sourceGate = Promise.withResolvers<{
+      sourceBranch: string;
+      commitsAhead: number;
+      sourceAhead: number;
+    }>();
+    vi.mocked(fakeExecutor.gitGetWorktreeSourceBranch).mockImplementation(() => sourceGate.promise);
+    const before = service.getSnapshot().targets[worktreeKey(sibling)]?.sourceInfo;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => status());
+
+    const refresh = service.refreshTarget({ projectId: project.id, worktreePath: sibling });
+    await vi.waitFor(() => expect(fakeExecutor.gitGetWorktreeSourceBranch).toHaveBeenCalled());
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => ({
+      ...status(),
+      remoteFetchProblem: fetchProblem,
+    }));
+    await service.refreshAfterTurn({ projectId: project.id });
+    sourceGate.resolve({ sourceBranch: "elsewhere", commitsAhead: 9, sourceAhead: 9 });
+    await refresh;
+
+    const target = service.getSnapshot().targets[worktreeKey(sibling)];
+    expect(target?.status?.remoteFetchProblem).toEqual(fetchProblem);
+    expect(target?.sourceInfo).toEqual(before);
+  });
+
+  it("starts no queued fan-out read once the project was removed", async () => {
+    const { service, executor: fakeExecutor, current } = createFetchService();
+    const names = ["s1", "s2", "s3", "s4", "s5"].map(siblingPath);
+    await seedTargets(
+      service,
+      fakeExecutor,
+      Object.fromEntries(names.map((path) => [path, status()])),
+    );
+    const gate = Promise.withResolvers<GitStatusResult>();
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => gate.promise);
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+
+    const turn = service.refreshAfterTurn({ projectId: project.id });
+    await vi.waitFor(() =>
+      expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(MAX_CONCURRENT_STATUS_READS),
+    );
+    current.project = null;
+    gate.resolve({ ...status(), remoteFetchProblem: fetchProblem });
+    await turn.catch(() => undefined);
+
+    expect(fakeExecutor.getGitStatus).toHaveBeenCalledTimes(MAX_CONCURRENT_STATUS_READS);
+    expect(
+      names.filter(
+        (path) => service.getSnapshot().targets[worktreeKey(path)]?.status?.remoteFetchProblem,
+      ),
+    ).toEqual([]);
+  });
+
+  it("flags 50 known worktrees from one failed fetch with bounded reads", async () => {
+    const { service, executor: fakeExecutor } = createFetchService();
+    const paths = Array.from({ length: 50 }, (_, i) => siblingPath(`w${i}`));
+    await seedTargets(
+      service,
+      fakeExecutor,
+      Object.fromEntries(paths.map((path) => [path, status()])),
+    );
+    const fetchGate = Promise.withResolvers<undefined>();
+    vi.mocked(fakeExecutor.gitFetch).mockReturnValueOnce(fetchGate.promise);
+    let failed = false;
+    let active = 0;
+    let maxActive = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async () => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      active -= 1;
+      return failed ? { ...status(), remoteFetchProblem: fetchProblem } : status();
+    });
+
+    // Two turns end at a time, as the host's turn-refresh service schedules them.
+    const queue = [...paths];
+    const worker = async () => {
+      for (let path = queue.shift(); path; path = queue.shift()) {
+        await service.refreshAfterTurn({ projectId: project.id, worktreePath: path });
+      }
+    };
+    const workers = Promise.all([worker(), worker()]);
+    await vi.waitFor(() => expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    failed = true;
+    fetchGate.reject(new Error("offline"));
+    await workers;
+
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+    for (const path of paths) {
+      expect(service.getSnapshot().targets[worktreeKey(path)]?.status?.remoteFetchProblem).toEqual(
+        fetchProblem,
+      );
+    }
+    // The root is read once for the single outcome (the fan-out runs once).
+    expect(statusReadsAt(fakeExecutor, "/repo")).toBe(1);
+    expect(vi.mocked(fakeExecutor.getGitStatus).mock.calls.length).toBeLessThanOrEqual(2 * 50 + 1);
+    expect(maxActive).toBeLessThanOrEqual(2 + MAX_CONCURRENT_STATUS_READS);
+  });
+
+  it("retries a sibling whose post-fetch read rejected, without waiting out the cooldown", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    const sibling = siblingPath("flaky");
+    await seedTargets(service, fakeExecutor, { [sibling]: status() });
+    let siblingReads = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      if (pathOf(input) === sibling && (siblingReads += 1) === 1) throw new Error("git refused");
+      return status();
+    });
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    await service.refreshAfterTurn({ projectId: project.id });
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(1);
+
+    // Same result again, well inside the cooldown: the failed read did not use it up.
+    clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS;
+    vi.mocked(fakeExecutor.gitFetch).mockRejectedValueOnce(new Error("offline"));
+    await service.refreshAfterTurn({ projectId: project.id });
+    expect(statusReadsAt(fakeExecutor, sibling)).toBe(2);
+  });
+
+  it("does not publish source info looked up beside a reused status that a newer read replaced", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    const turnPath = siblingPath("reused");
+    await seedTargets(service, fakeExecutor, { [turnPath]: status() });
+    const before = service.getSnapshot().targets[worktreeKey(turnPath)]?.sourceInfo;
+    expect(before).toBeDefined();
+    const sourceGate = Promise.withResolvers<{
+      sourceBranch: string;
+      commitsAhead: number;
+      sourceAhead: number;
+    }>();
+    vi.mocked(fakeExecutor.gitGetWorktreeSourceBranch).mockClear();
+    vi.mocked(fakeExecutor.gitGetWorktreeSourceBranch).mockImplementation(() => sourceGate.promise);
+    const fetchGate = Promise.withResolvers<undefined>();
+    vi.mocked(fakeExecutor.gitFetch).mockReturnValueOnce(fetchGate.promise);
+    // The joined turn's own refresh starts after the fan-out's read has published.
+    const refreshTarget = service.refreshTarget.bind(service);
+    vi.spyOn(service, "refreshTarget").mockImplementation(async (input) => {
+      if (input.worktreePath === turnPath) await new Promise((resolve) => setTimeout(resolve, 20));
+      return refreshTarget(input);
+    });
+    let reads = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async (input) => {
+      if (pathOf(input) !== turnPath) return status();
+      reads += 1;
+      return reads === 1 ? { ...status(), remoteFetchProblem: fetchProblem } : status();
+    });
+
+    const starter = service.refreshAfterTurn({ projectId: project.id });
+    await vi.waitFor(() => expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1));
+    const joined = service.refreshAfterTurn({ projectId: project.id, worktreePath: turnPath });
+    fetchGate.reject(new Error("offline"));
+    await vi.waitFor(() => expect(fakeExecutor.gitGetWorktreeSourceBranch).toHaveBeenCalled());
+    // A later successful fetch clears the warning with a newer read while the lookup waits.
+    clock.ms += TURN_REMOTE_FETCH_MIN_INTERVAL_MS;
+    await service.refreshAfterTurn({ projectId: project.id });
+    expect(
+      service.getSnapshot().targets[worktreeKey(turnPath)]?.status?.remoteFetchProblem,
+    ).toBeUndefined();
+    sourceGate.resolve({ sourceBranch: "elsewhere", commitsAhead: 9, sourceAhead: 9 });
+    await Promise.all([starter, joined]);
+
+    expect(reads).toBe(2);
+    expect(service.getSnapshot().targets[worktreeKey(turnPath)]?.sourceInfo).toEqual(before);
+  });
+
+  it("blocks the next fetch for the refusal window counted from the refusal", async () => {
+    const { service, executor: fakeExecutor, clock } = createFetchService();
+    // The fetch waits (for a limiter slot, say) while the clock moves on, then is refused.
+    vi.mocked(fakeExecutor.gitFetch).mockImplementation(async () => {
+      clock.ms += 40_000;
+      throw new GitProcessAdmissionRefusalError("busy", { code: GIT_REPOSITORY_BUSY_CODE });
+    });
+
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+
+    // 40 s after the attempt began but only moments after the refusal.
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+    clock.ms += REMOTE_FETCH_REFUSAL_RETRY_MS - 1;
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(1);
+    clock.ms += 1;
+    await service.refreshAfterTurn({ projectId: project.id, worktreePath });
+    expect(fakeExecutor.gitFetch).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -1891,9 +2637,16 @@ describe("GitStateService branch-head reconcile", () => {
       from: "b".repeat(40),
       to: sha,
     });
-    vi.mocked(fakeExecutor.getGitStatus)
-      .mockResolvedValueOnce(staleStatus())
-      .mockResolvedValueOnce(staleStatus({ ahead: 0 }));
+    // The checkout reads stale, then repaired; the project root's post-fetch read is separate.
+    let checkoutReads = 0;
+    vi.mocked(fakeExecutor.getGitStatus).mockImplementation(async ({ projectLocation }) => {
+      if (
+        (projectLocation as { path: string }).path !== (worktreeLocation as { path: string }).path
+      )
+        return staleStatus({ ahead: 0 });
+      checkoutReads += 1;
+      return checkoutReads === 1 ? staleStatus() : staleStatus({ ahead: 0 });
+    });
 
     await refreshAfterTurn(service);
 

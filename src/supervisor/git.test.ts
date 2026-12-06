@@ -62,6 +62,7 @@ vi.mock("@/shared/processTree", () => ({
 }));
 
 import { computeDefaultWorktreePath, GitService } from "./git";
+import { GIT_ADMISSION_QUEUE_FULL_CODE, GitProcessAdmissionError } from "./git/gitProcessAdmission";
 import {
   gitAddWorktreePayloadSchema,
   gitDeleteBranchPayloadSchema,
@@ -1550,6 +1551,99 @@ describe("GitService WSL bridge exec", () => {
     } finally {
       service.setWslClient(undefined);
     }
+  });
+});
+
+describe("GitService.fetch status invalidation", () => {
+  const root = { kind: "windows" as const, path: "C:\\Users\\demo\\work\\repo" };
+  const worktree = { kind: "windows" as const, path: "C:\\Users\\demo\\work\\repo-wt" };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("does not let a worktree status read after a fetch join one begun before it", async () => {
+    let worktreeStatusRuns = 0;
+    let releaseFirst: (() => void) | undefined;
+    const porcelain = [
+      "# branch.oid abc123",
+      "# branch.head feature",
+      "# branch.upstream origin/feature",
+    ].join("\n");
+    execFileMock.mockImplementation((_cmd, rawArgs, opts, callback) => {
+      const args = gitSubcommandArgs(rawArgs);
+      const cwd = (opts as { cwd?: string }).cwd;
+      if (args[0] === "remote") return callback(null, { stdout: "origin\n", stderr: "" });
+      if (args[0] === "rev-parse") return callback(null, { stdout: "true\n", stderr: "" });
+      if (args[0] === "status" && cwd === worktree.path) {
+        worktreeStatusRuns += 1;
+        // The first computation stays in flight, as one begun before the fetch.
+        if (worktreeStatusRuns === 1) {
+          releaseFirst = () => callback(null, { stdout: porcelain, stderr: "" });
+          return;
+        }
+        return callback(null, { stdout: porcelain, stderr: "" });
+      }
+      return callback(null, { stdout: "", stderr: "" });
+    });
+    const service = new GitService();
+
+    const before = service.getStatus(worktree);
+    await vi.waitFor(() => expect(worktreeStatusRuns).toBe(1));
+    // A fetch moves refs shared by every worktree, though it runs at the root.
+    await service.fetch(root, "origin", true);
+    const after = service.getStatus(worktree);
+    await vi.waitFor(() => expect(worktreeStatusRuns).toBe(2));
+    releaseFirst?.();
+    await Promise.all([before, after]);
+
+    expect(worktreeStatusRuns).toBe(2);
+  });
+
+  it("keeps an unrelated in-flight status computation when the fetch was refused admission", async () => {
+    let worktreeStatusRuns = 0;
+    let releaseFirst: (() => void) | undefined;
+    const porcelain = [
+      "# branch.oid abc123",
+      "# branch.head feature",
+      "# branch.upstream origin/feature",
+    ].join("\n");
+    execFileMock.mockImplementation((_cmd, rawArgs, opts, callback) => {
+      const args = gitSubcommandArgs(rawArgs);
+      const cwd = (opts as { cwd?: string }).cwd;
+      if (args[0] === "remote") return callback(null, { stdout: "origin\n", stderr: "" });
+      if (args[0] === "rev-parse") return callback(null, { stdout: "true\n", stderr: "" });
+      if (args[0] === "status" && cwd === worktree.path) {
+        worktreeStatusRuns += 1;
+        if (worktreeStatusRuns === 1) {
+          releaseFirst = () => callback(null, { stdout: porcelain, stderr: "" });
+          return;
+        }
+        return callback(null, { stdout: porcelain, stderr: "" });
+      }
+      return callback(null, { stdout: "", stderr: "" });
+    });
+    const service = new GitService();
+    // Git never started: the admission scheduler refused the fetch.
+    const refusal = new GitProcessAdmissionError(
+      GIT_ADMISSION_QUEUE_FULL_CODE,
+      { gitClass: "long", units: 1, limit: 2, active: 2, queued: 64, retryAfterMs: 500 },
+      "Git long admission queue is full.",
+    );
+    vi.spyOn(
+      (service as unknown as { worktreeService: { fetch: () => Promise<void> } }).worktreeService,
+      "fetch",
+    ).mockRejectedValue(refusal);
+
+    const before = service.getStatus(worktree);
+    await vi.waitFor(() => expect(worktreeStatusRuns).toBe(1));
+    await expect(service.fetch(root, "origin", true)).rejects.toBe(refusal);
+    const after = service.getStatus(worktree);
+    releaseFirst?.();
+    await Promise.all([before, after]);
+
+    // Nothing moved, so the second request still joined the first computation.
+    expect(worktreeStatusRuns).toBe(1);
   });
 });
 
