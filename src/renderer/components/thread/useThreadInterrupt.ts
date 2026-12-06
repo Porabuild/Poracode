@@ -30,17 +30,30 @@ export function useThreadInterrupt(options: ThreadInterruptOptions) {
   }
   const isInterrupting = sameScope && state.owner !== null;
 
+  function releasePending(owner: object) {
+    setState((current) => (current.owner === owner ? { ...current, owner: null } : current));
+  }
+
   function handleInterrupt() {
     if (isInterrupting) return;
     const owner = {};
+    // A Stop taken from a settled foreground (live delegated or background
+    // work) leaves the thread status unchanged, so the scope reset never runs;
+    // it must release here or the next live task could not be stopped. A
+    // working turn keeps its pending Stop until the host reports the new
+    // status, matching the existing turn-scoped behavior.
+    const releaseOnSuccess = options.status === "idle" || options.status === "finished";
     setState({ threadId: options.threadId, status: options.status, owner });
     void options
       .interrupt()
-      .then(() => options.onSuccess())
+      .then(() => {
+        if (releaseOnSuccess) releasePending(owner);
+        options.onSuccess();
+      })
       .catch((error: unknown) => {
         // A previous thread or turn can settle after this pane is reused.
         // Its failure must not release a newer request, even for the same ID.
-        setState((current) => (current.owner === owner ? { ...current, owner: null } : current));
+        releasePending(owner);
         options.onError(error);
       });
   }

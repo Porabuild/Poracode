@@ -410,8 +410,10 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
     },
   );
 
-  it("preserves and immediately resumes a pending steer when force-stop recovery replaces the provider", async () => {
-    const structuredSession = createStructuredSession();
+  it("preserves and immediately resumes a pending steer when a steer force-stop replaces the provider", async () => {
+    const structuredSession = createStructuredSession({
+      startTurn: vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => undefined),
+    });
     const adapter = createAdapter(structuredSession);
     const { manager, events } = createManager(adapter);
     const session = createWorkingSession(adapter, structuredSession);
@@ -424,14 +426,6 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
         { header: "", question: "Which reference?", selected: [{ label: "Use this image" }] },
       ],
     };
-    session.pendingSteer = {
-      id: "steer-pending",
-      stagedAt: 123,
-      prompt: "redirect with this image\n\n@/tmp/reference.png",
-      questionAnswer,
-      config: { model: `${AGENT_KIND}/model` },
-      segments,
-    };
     manager.sessions.set(THREAD_ID, session);
 
     const startTurnReached = Promise.withResolvers<void>();
@@ -442,7 +436,13 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
     const replacementSession = createStructuredSession({ startTurn });
     vi.mocked(adapter.createStructuredSession).mockResolvedValue(replacementSession);
 
-    await manager.interruptThread({ threadId: THREAD_ID });
+    await manager.sendThreadInput({
+      threadId: THREAD_ID,
+      prompt: "redirect with this image\n\n@/tmp/reference.png",
+      segments,
+      questionAnswer,
+      config: { model: `${AGENT_KIND}/model` },
+    });
     await vi.advanceTimersByTimeAsync(STRUCTURED_INTERRUPT_FORCE_STOP_MS);
     await startTurnReached.promise;
 
@@ -484,7 +484,7 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
 
     expect(startTurn).toHaveBeenCalledTimes(1);
     expect(startTurn).toHaveBeenCalledWith(
-      "redirect with this image\n\n@/tmp/reference.png",
+      "redirect with this image\n\n@/tmp/reference.png ",
       { model: `${AGENT_KIND}/model` },
       segments,
       { userMessageItemId: optimisticItemId, questionAnswer },
@@ -496,6 +496,127 @@ describe("ThreadSessionManager structured stale-interrupt watchdog", () => {
       pending: null,
     });
     expect(manager.sessions.get(THREAD_ID)?.structuredSession).toBe(replacementSession);
+  });
+
+  it("explicit Stop retires a staged replacement instead of restarting it", async () => {
+    const requiresSessionCloseForInterrupt = vi.fn<(reason?: string) => boolean>(
+      (reason) => reason === "user-stop",
+    );
+    const structuredSession = createStructuredSession({ requiresSessionCloseForInterrupt });
+    const adapter = createAdapter(structuredSession);
+    const { manager, events } = createManager(adapter);
+    const session = createWorkingSession(adapter, structuredSession);
+    session.pendingSteer = {
+      id: "steer-pending",
+      stagedAt: 123,
+      prompt: "/goal keep going after stop",
+      config: { model: `${AGENT_KIND}/model` },
+    };
+    manager.sessions.set(THREAD_ID, session);
+
+    await manager.interruptThread({ threadId: THREAD_ID });
+
+    // The user Stop closes the provider immediately because it still owns live
+    // background work; the staged goal is retired with it.
+    expect(requiresSessionCloseForInterrupt).toHaveBeenCalledWith("user-stop");
+    expect(structuredSession.interruptTurn).not.toHaveBeenCalled();
+    expect(structuredSession.dispose).toHaveBeenCalledOnce();
+    expect(session.pendingSteer).toBeUndefined();
+    expect(events).toContainEqual({
+      type: "thread-pending-steer",
+      threadId: THREAD_ID,
+      pending: null,
+    });
+    expect(adapter.createStructuredSession).not.toHaveBeenCalled();
+    expect(session.status).toBe("idle");
+
+    // The next submit resumes the existing provider session.
+    const startTurn = vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(
+      async () => undefined,
+    );
+    const replacementSession = createStructuredSession({ startTurn });
+    vi.mocked(adapter.createStructuredSession).mockResolvedValue(replacementSession);
+    await manager.sendThreadInput({
+      threadId: THREAD_ID,
+      prompt: "continue after stop",
+      config: { model: `${AGENT_KIND}/model` },
+    });
+    expect(adapter.createStructuredSession).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionRef: { providerSessionId: "ses_existing" } }),
+    );
+    expect(startTurn).toHaveBeenCalledOnce();
+  });
+
+  it("does not retire a staged replacement for an internal steer interrupt", async () => {
+    const requiresSessionCloseForInterrupt = vi.fn<(reason?: string) => boolean>(
+      (reason) => reason === "user-stop",
+    );
+    const structuredSession = createStructuredSession({
+      startTurn: vi.fn<NonNullable<StructuredSessionHandle["startTurn"]>>(async () => undefined),
+      requiresSessionCloseForInterrupt,
+    });
+    const adapter = createAdapter(structuredSession);
+    const { manager } = createManager(adapter);
+    const session = createWorkingSession(adapter, structuredSession);
+    manager.sessions.set(THREAD_ID, session);
+
+    await manager.sendThreadInput({
+      threadId: THREAD_ID,
+      prompt: "redirect now",
+      config: { model: `${AGENT_KIND}/model` },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(requiresSessionCloseForInterrupt).toHaveBeenCalledWith("steer");
+    expect(structuredSession.interruptTurn).toHaveBeenCalledWith();
+    expect(structuredSession.dispose).not.toHaveBeenCalled();
+    expect(session.pendingSteer).toBeDefined();
+  });
+
+  it("does not arm an interrupt for a Stop on a settled session", async () => {
+    const structuredSession = createStructuredSession();
+    const adapter = createAdapter(structuredSession);
+    const { manager } = createManager(adapter);
+    const session = createWorkingSession(adapter, structuredSession);
+    session.status = "idle";
+    session.attention = "none";
+    manager.sessions.set(THREAD_ID, session);
+
+    await manager.interruptThread({ threadId: THREAD_ID });
+
+    expect(structuredSession.interruptTurn).not.toHaveBeenCalled();
+    expect(session.structuredTurnInterruptRequested).toBeUndefined();
+    expect(session.structuredInterruptWatchdog).toBeUndefined();
+
+    // A fresh turn on the same idle handle must still be stoppable.
+    session.status = "working";
+    session.attention = "working";
+    await manager.interruptThread({ threadId: THREAD_ID });
+
+    expect(structuredSession.interruptTurn).toHaveBeenCalledOnce();
+    expect(session.structuredTurnInterruptRequested).toBe(true);
+    expect(session.structuredInterruptWatchdog).toBeDefined();
+  });
+
+  it("reports an unconfirmed forced-stop warning on the runtime error channel", async () => {
+    const structuredSession = createStructuredSession({
+      requiresSessionCloseForInterrupt: () => true,
+      forcedStopWarning: async () => "stop not confirmed",
+    });
+    const adapter = createAdapter(structuredSession);
+    const { manager, events } = createManager(adapter);
+    const session = createWorkingSession(adapter, structuredSession);
+    manager.sessions.set(THREAD_ID, session);
+
+    await manager.interruptThread({ threadId: THREAD_ID });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "thread-runtime-event",
+        event: expect.objectContaining({ type: "error", message: "stop not confirmed" }),
+      }),
+    );
   });
 
   it("clears the watchdog when the manager is disposed", async () => {

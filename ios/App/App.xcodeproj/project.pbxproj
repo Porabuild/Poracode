@@ -202,6 +202,7 @@
 		PG2000000000000000000003 /* PoracodeButtonStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = PG1000000000000000000003 /* PoracodeButtonStyles.swift */; };
 		TR2000000000000000000001 /* ThreadRowComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = TR1000000000000000000001 /* ThreadRowComponents.swift */; };
 		AC2000000000000000000001 /* ActionComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC1000000000000000000001 /* ActionComponents.swift */; };
+		WR2000000000000000000001 /* PoracodeWrappingLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = WR1000000000000000000001 /* PoracodeWrappingLayout.swift */; };
 		678F5F3A2C224760B478AD99 /* PoracodeToolbarSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 707E48C06B8E4FC8ADF51C11 /* PoracodeToolbarSupport.swift */; };
 		CC5F00000000000000000002 /* PoracodeComposerControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC5F00000000000000000001 /* PoracodeComposerControls.swift */; };
 		A10000000000000000000BA1 /* BrandWordmark.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000BA1 /* BrandWordmark.swift */; };
@@ -1227,6 +1228,7 @@
 		PG1000000000000000000003 /* PoracodeButtonStyles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeButtonStyles.swift; sourceTree = "<group>"; };
 		TR1000000000000000000001 /* ThreadRowComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadRowComponents.swift; sourceTree = "<group>"; };
 		AC1000000000000000000001 /* ActionComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActionComponents.swift; sourceTree = "<group>"; };
+		WR1000000000000000000001 /* PoracodeWrappingLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeWrappingLayout.swift; sourceTree = "<group>"; };
 		707E48C06B8E4FC8ADF51C11 /* PoracodeToolbarSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeToolbarSupport.swift; sourceTree = "<group>"; };
 		CC5F00000000000000000001 /* PoracodeComposerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PoracodeComposerControls.swift; sourceTree = "<group>"; };
 		B10000000000000000000BA1 /* BrandWordmark.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrandWordmark.swift; sourceTree = "<group>"; };
@@ -3019,6 +3021,7 @@
 				PG1000000000000000000003 /* PoracodeButtonStyles.swift */,
 				TR1000000000000000000001 /* ThreadRowComponents.swift */,
 				AC1000000000000000000001 /* ActionComponents.swift */,
+				WR1000000000000000000001 /* PoracodeWrappingLayout.swift */,
 				707E48C06B8E4FC8ADF51C11 /* PoracodeToolbarSupport.swift */,
 				CC5F00000000000000000001 /* PoracodeComposerControls.swift */,
 				B10000000000000000000BA1 /* BrandWordmark.swift */,
@@ -4213,6 +4216,7 @@
 				PG2000000000000000000003 /* PoracodeButtonStyles.swift in Sources */,
 				TR2000000000000000000001 /* ThreadRowComponents.swift in Sources */,
 				AC2000000000000000000001 /* ActionComponents.swift in Sources */,
+				WR2000000000000000000001 /* PoracodeWrappingLayout.swift in Sources */,
 				678F5F3A2C224760B478AD99 /* PoracodeToolbarSupport.swift in Sources */,
 				CC5F00000000000000000002 /* PoracodeComposerControls.swift in Sources */,
 				A10000000000000000000BA1 /* BrandWordmark.swift in Sources */,

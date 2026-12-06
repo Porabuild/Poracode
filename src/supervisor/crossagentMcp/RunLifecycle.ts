@@ -1,4 +1,9 @@
-export type RunLifecycleEvent = "changed" | "closed";
+/**
+ * `interrupted` is an explicit parent Stop: live runs are cancelled and queued
+ * work is fenced, while the parent stays registered for future delegation.
+ * `closed` is terminal and drops every listener after delivery.
+ */
+export type RunLifecycleEvent = "changed" | "interrupted" | "closed";
 
 /** Internal notifications for queued work; never injects a parent model message. */
 export class RunLifecycle {

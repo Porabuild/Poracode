@@ -9,9 +9,10 @@ import type { RuntimeChatItem } from "./runtimeEventSlice";
 /**
  * Crossagent runs are owned by the supervisor process, not by the parent
  * session: a parent error, an idle session, and renderer item eviction do not
- * stop them. A parent interrupt cancels at least the foreground runs (a thread
- * interrupt or close cancels every run for the thread via `cancelAllForThread`),
- * any thread restart tears the runs down with it, and the supervisor process
+ * stop them. An explicit parent Stop cancels every live run for that thread
+ * (foreground, background and in-flight continuations) without evicting its
+ * receipts; close cancels and evicts every run via `cancelAllForThread`, any
+ * thread restart tears the runs down with it, and the supervisor process
  * exiting kills the rest. A run tile that streamed live in this renderer
  * session therefore may still be tracked by the same supervisor session, so
  * reconciliation must never paint it as failed — the authoritative settle tile

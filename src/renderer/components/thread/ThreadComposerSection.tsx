@@ -99,6 +99,7 @@ import { ThreadComposer, type ComposerControl } from "./ThreadComposer";
 import { isPlanModeControl } from "../providers/composerControlBuilders";
 import { ProviderSessionControls } from "../providers/providerSessionControls";
 import { useThreadInterrupt } from "./useThreadInterrupt";
+import { useThreadHasBackgroundActivity } from "@/renderer/hooks/uiSelectors";
 import { agentWithCapabilities, supportsUsableFastMode } from "./threadDraftViewHelpers";
 import { applyCrewComposerControls } from "@/renderer/components/crew/applyCrewComposerControls";
 import { useCrewLibrary } from "@/renderer/state/crewLibrary";
@@ -811,7 +812,23 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     !isSubmitting &&
     !authRequired &&
     !attachments.isUploading;
-  const canInterruptStructuredTurn = canShowRuntimeChrome && thread.status === "working";
+  // A settled foreground can still own live work: delegated agents stay in the
+  // transcript and providers report background tasks. Stop is the only composer
+  // affordance that ends that work, so keep it in the empty send slot; a typed
+  // prompt still gets the normal send. The activity tracker ignores lingering
+  // completed workflow rows and counts only proven-live work. Terminal threads
+  // own their chrome; inactive/error rows keep resume/retry semantics.
+  const hasLiveBackgroundActivity = useThreadHasBackgroundActivity(thread.id);
+  const hasLiveBackgroundTasks = useAppStore(
+    (state) => (state.runtimeBackgroundTasksByThread[thread.id]?.length ?? 0) > 0,
+  );
+  const hasSettledForegroundTurn = thread.status === "idle" || thread.status === "finished";
+  const canInterruptStructuredTurn =
+    canShowRuntimeChrome &&
+    (thread.status === "working" ||
+      (!usesTerminalPresentation &&
+        hasSettledForegroundTurn &&
+        (hasLiveBackgroundActivity || hasLiveBackgroundTasks)));
   // A turn cut off by an error or a restart is picked back up from an empty
   // composer, so nobody has to type "continue".
   const resumePlan = useAppStore((s) =>

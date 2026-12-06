@@ -2,6 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createOrchestrationHarness } from "./helpers/orchestrationHarness";
 type Harness = Awaited<ReturnType<typeof createOrchestrationHarness>>;
 
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Production process/orchestration execution, distinct from live provider or UI qualification. */
 describe.skipIf(process.platform === "win32")(
   "Crossagents execution through owned ACP subprocesses",
@@ -77,6 +86,107 @@ describe.skipIf(process.platform === "win32")(
         ),
       ).toBe(false);
       await drained();
+    });
+
+    it("parent interrupt terminates an actually running background child and keeps future delegation", async () => {
+      const stopped = await call("spawn_agent", {
+        provider,
+        background: true,
+        prompt: plan({ label: "parent-interrupt", holdMs: 60_000 }),
+      });
+      await until(() =>
+        trace().some((row) => row.event === "prompt" && row.label === "parent-interrupt"),
+      );
+      const pid = trace().find(
+        (row) => row.event === "prompt" && row.label === "parent-interrupt",
+      )!.pid;
+      expect(manager.getStatus(stopped.run_id, parent).status).toBe("running");
+      expect(admission.usage().total).toBe(1);
+      expect(isAlive(pid)).toBe(true);
+
+      await manager.interruptForThread(parent);
+
+      expect(manager.getStatus(stopped.run_id, parent).status).toBe("cancelled");
+      await drained();
+      // The child wrote no completion and its process is gone.
+      expect(isAlive(pid)).toBe(false);
+      expect(
+        trace().some(
+          (row) =>
+            row.event === "settled" && row.label === "parent-interrupt" && row.cancelled === false,
+        ),
+      ).toBe(false);
+      // Interrupt keeps receipts and the parent usable for later delegation.
+      expect(manager.listRuns(parent)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ run_id: stopped.run_id, status: "cancelled" }),
+        ]),
+      );
+      const next = await call("spawn_agent", {
+        provider,
+        prompt: plan({ label: "after-interrupt" }),
+      });
+      expect(next.status).toBe("completed");
+      await drained();
+    });
+
+    it("keeps an actually running background child alive without a parent interrupt", async () => {
+      const run = await call("spawn_agent", {
+        provider,
+        background: true,
+        prompt: plan({ label: "natural-completion", holdMs: 60_000 }),
+      });
+      await until(() =>
+        trace().some((row) => row.event === "prompt" && row.label === "natural-completion"),
+      );
+      const pid = trace().find(
+        (row) => row.event === "prompt" && row.label === "natural-completion",
+      )!.pid;
+      // No Stop: ordinary parent turn completion must not kill detached work.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(manager.getStatus(run.run_id, parent).status).toBe("running");
+      expect(admission.usage().total).toBe(1);
+      expect(isAlive(pid)).toBe(true);
+      await call("cancel", { run_id: run.run_id });
+      await drained();
+    });
+
+    it("parent interrupt fences a dependent background workflow stage and retires its child", async () => {
+      const workflow = await call("run_workflow", {
+        provider,
+        background: true,
+        tasks: [
+          {
+            id: "held",
+            prompt: plan({ label: "workflow-parent-interrupt", holdMs: 60_000 }),
+            write_scope: [],
+          },
+          {
+            id: "dependent",
+            prompt: plan({ label: "workflow-must-not-start" }),
+            depends_on: ["held"],
+            write_scope: [],
+          },
+        ],
+      });
+      await until(() =>
+        trace().some((row) => row.event === "prompt" && row.label === "workflow-parent-interrupt"),
+      );
+      const pid = trace().find(
+        (row) => row.event === "prompt" && row.label === "workflow-parent-interrupt",
+      )!.pid;
+
+      await manager.interruptForThread(parent);
+      await drained();
+
+      expect(isAlive(pid)).toBe(false);
+      expect(trace().some((row) => row.label === "workflow-must-not-start")).toBe(false);
+      const status = await call("run_workflow", {
+        action: "status",
+        workflow_id: workflow.workflow_id,
+      });
+      expect(status.status).toBe("cancelled");
+      expect(status.tasks.map((task) => task.status)).toEqual(["cancelled", "cancelled"]);
     });
 
     it("continues a completed worker in a fresh process with the same provider session identity", async () => {

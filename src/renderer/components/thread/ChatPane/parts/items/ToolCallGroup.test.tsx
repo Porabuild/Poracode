@@ -1,15 +1,21 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupI18n } from "@lingui/core";
+import { I18nProvider } from "@lingui/react";
+import { Disclosure } from "@heroui/react";
+import { Pencil, Terminal as TerminalIcon } from "lucide-react";
 import { AppProvider } from "@/renderer/components/ui/provider";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ToolCallGroup } from "./ToolCallGroup";
+import { ToolCallGroupSummary } from "./ToolCallGroupSummary";
 import { byTextContent } from "@/renderer/testUtils/text";
 import { acquireHistoryItemDetails } from "@/renderer/state/historyItemDetails";
 import { ChatPaneActionsContext } from "../../chatPaneActionsContext";
 import * as toolCallEntrance from "./toolCallEntrance";
 import * as groupSummary from "./GroupSummarySection";
 import * as toolCallCategorization from "./toolCallCategorization";
+import type { GroupSection } from "./toolCallCategorization";
 
 vi.mock("@/renderer/state/historyItemDetails", () => ({
   acquireHistoryItemDetails: vi.fn<typeof acquireHistoryItemDetails>(),
@@ -1236,6 +1242,283 @@ describe("ToolCallGroup", () => {
   });
 });
 
+describe("ToolCallGroup narrow summary fit", () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+
+  beforeEach(() => {
+    SummaryResizeObserver.reset();
+    globalThis.ResizeObserver = SummaryResizeObserver as unknown as typeof ResizeObserver;
+  });
+
+  afterEach(() => {
+    SummaryResizeObserver.reset();
+    globalThis.ResizeObserver = originalResizeObserver;
+  });
+
+  function narrowGroupItems(): RuntimeChatItem[] {
+    return [
+      makeReasoningItem("thought", "Planning."),
+      makeFileChangeItem("edit-1", { added: 7, removed: 2 }, "src/one.ts"),
+      { ...makeCommandItem("cmd", "pnpm test"), state: "started" },
+    ];
+  }
+
+  /**
+   * The component measures one strip at its natural width and compares that
+   * plus the trigger's real chrome (padding + gap + indicator) with the row.
+   */
+  function setSummaryGeometry(
+    container: HTMLElement,
+    geometry: { available: number; needed: number; indicator?: number },
+  ) {
+    setBoxWidth(summaryRow(container), geometry.available);
+    setBoxWidth(summaryStrip(container), geometry.needed);
+    setBoxWidth(summaryIndicator(container), geometry.indicator ?? 14);
+  }
+
+  function setTriggerChrome(container: HTMLElement) {
+    const trigger = summaryRow(container).querySelector<HTMLElement>("button");
+    if (!trigger) throw new Error("missing tool group summary trigger");
+    trigger.style.paddingLeft = "8px";
+    trigger.style.paddingRight = "8px";
+    trigger.style.columnGap = "8px";
+  }
+
+  it("drops nouns and diff text when the full category summary no longer fits", () => {
+    const threadId = "thread-narrow-1";
+    const items = narrowGroupItems();
+    seedThread(threadId, items);
+
+    const view = renderToolCallGroup(
+      threadId,
+      items.map((item) => item.id),
+      false,
+    );
+    setTriggerChrome(view.container);
+    const strip = summaryStrip(view.container);
+    expect(within(strip).getByText(byTextContent("1 edit"))).toBeInTheDocument();
+    expect(within(strip).getByText("+7")).toBeInTheDocument();
+    expect(within(strip).getAllByText("·")).toHaveLength(2);
+    expect(summaryCompactOrNull(view.container)).toBeNull();
+
+    // Full summary (420) + chrome (8 + 8 + 8 + 14 = 38) outgrows the row.
+    setSummaryGeometry(view.container, { available: 400, needed: 420 });
+    act(() => SummaryResizeObserver.notify());
+
+    const compactStrip = summaryCompact(view.container);
+    expect(within(compactStrip).queryByText(byTextContent("1 edit"))).not.toBeInTheDocument();
+    expect(within(compactStrip).queryByText(byTextContent("1 command"))).not.toBeInTheDocument();
+    expect(within(compactStrip).queryByText("+7")).not.toBeInTheDocument();
+    // The middle dots are generated content outside each pair after the first,
+    // so they stay out of the compact text and the disclosure's accessible name.
+    expect(within(compactStrip).queryAllByText("·")).toHaveLength(0);
+    expect(within(compactStrip).getAllByText("1")).toHaveLength(3);
+    expect(compactPairs(compactStrip)).toHaveLength(3);
+    const separators = compactSeparators(compactStrip);
+    expect(separators).toHaveLength(2);
+    expect(separators[0]?.className).toContain("before:content-['·']");
+    expect(separators[0]?.className).toContain("before:opacity-45");
+    expect(compactPairs(compactStrip)[0]).not.toHaveAttribute(
+      "data-tool-call-group-summary-compact-separator",
+    );
+    expect(compactStrip.querySelectorAll("svg:not(.poracode-pixel-loader)")).toHaveLength(3);
+    expect(compactStrip.className).toContain("flex-wrap");
+    expect(compactStrip.className).toContain("overflow-hidden");
+    // The noun shimmer is gone from the visible row with the noun; a visible
+    // loader keeps liveness, and the hidden wide strip keeps its animation.
+    expect(compactStrip.querySelector(".poracode-pixel-loader")).not.toBeNull();
+    expect(compactStrip.querySelector(".poracode-thinking-text")).toBeNull();
+    expect(summaryStrip(view.container).querySelector(".poracode-thinking-text")).toHaveAttribute(
+      "data-poracode-shimmer-text",
+      "command",
+    );
+
+    // The single live strip stays mounted as the measurement and the
+    // disclosure's complete accessible name.
+    const measure = summaryStrip(view.container);
+    expect(measure).toHaveTextContent("1 edit");
+    expect(measure).toHaveTextContent("+7");
+    expect(measure).toHaveTextContent("1 command");
+    expect(measure).toHaveTextContent("1 thought");
+    expect(measure.className).toContain("w-max");
+    expect(summaryWideWrapper(view.container).className).toContain("size-0");
+    expect(
+      screen.getByRole("button", { name: /1 edit.*1 command.*1 thought/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("counts trigger padding, gap, and the indicator in the fit boundary", () => {
+    const threadId = "thread-narrow-boundary";
+    const items = narrowGroupItems();
+    seedThread(threadId, items);
+    const view = renderToolCallGroup(
+      threadId,
+      items.map((item) => item.id),
+      false,
+    );
+    setTriggerChrome(view.container);
+
+    // 300 + 38 is one pixel past the 338 row: tight, but it fits.
+    setSummaryGeometry(view.container, { available: 338, needed: 300 });
+    act(() => SummaryResizeObserver.notify());
+    expect(summaryCompactOrNull(view.container)).toBeNull();
+
+    // Shrinking the row to 337 (still wider than the 300 strip) does not fit
+    // once the trigger's own chrome is counted.
+    setSummaryGeometry(view.container, { available: 337, needed: 300 });
+    act(() => SummaryResizeObserver.notify());
+    expect(summaryCompactOrNull(view.container)).not.toBeNull();
+
+    // Ignoring chrome would have left this in the wide treatment.
+    setSummaryGeometry(view.container, { available: 339, needed: 300 });
+    act(() => SummaryResizeObserver.notify());
+    expect(summaryCompactOrNull(view.container)).toBeNull();
+  });
+
+  it("restores the wide summary when the pane grows again", () => {
+    const threadId = "thread-narrow-2";
+    const items = narrowGroupItems();
+    seedThread(threadId, items);
+    const view = renderToolCallGroup(
+      threadId,
+      items.map((item) => item.id),
+      false,
+    );
+    setTriggerChrome(view.container);
+    setSummaryGeometry(view.container, { available: 400, needed: 420 });
+    act(() => SummaryResizeObserver.notify());
+    expect(summaryCompactOrNull(view.container)).not.toBeNull();
+
+    // Growing the row past the full copy's width restores the wide treatment.
+    setSummaryGeometry(view.container, { available: 640, needed: 420 });
+    act(() => SummaryResizeObserver.notify());
+
+    const restored = summaryStrip(view.container);
+    expect(summaryCompactOrNull(view.container)).toBeNull();
+    expect(within(restored).getByText(byTextContent("1 edit"))).toBeInTheDocument();
+    expect(within(restored).getByText("+7")).toBeInTheDocument();
+    expect(within(restored).getAllByText("·")).toHaveLength(2);
+    expect(summaryWideWrapper(view.container).className).toContain("overflow-hidden");
+    expect(summaryWideWrapper(view.container).className).toContain("whitespace-nowrap");
+  });
+
+  it("re-evaluates the fit when the summarized content changes", () => {
+    const threadId = "thread-narrow-3";
+    const items = [
+      makeReasoningItem("thought", "Planning."),
+      makeFileChangeItem("edit-1", { added: 7, removed: 2 }, "src/one.ts"),
+      makeCommandItem("cmd", "pnpm test"),
+      makeToolItem("view-1", "Read file one"),
+      makeFileChangeItem("edit-2", { added: 1, removed: 0 }, "src/two.ts"),
+    ];
+    seedThread(threadId, items);
+    const view = renderToolCallGroup(threadId, [items[3]!.id], false);
+    setTriggerChrome(view.container);
+    setSummaryGeometry(view.container, { available: 400, needed: 120 });
+    act(() => SummaryResizeObserver.notify());
+    expect(within(summaryStrip(view.container)).getByText(byTextContent("1 view"))).toBeVisible();
+
+    // A second category arrives. The one strip grows, so the fit flips without
+    // waiting for a row resize.
+    view.rerender(
+      <AppProvider>
+        <ToolCallGroup threadId={threadId} itemIds={[items[3]!.id, items[4]!.id]} isLive={false} />
+      </AppProvider>,
+    );
+    setBoxWidth(summaryStrip(view.container), 480);
+    act(() => SummaryResizeObserver.notify());
+
+    let compactStrip = summaryCompact(view.container);
+    expect(within(compactStrip).queryByText(byTextContent("1 edit"))).not.toBeInTheDocument();
+    expect(compactSeparators(compactStrip)).toHaveLength(1);
+    expect(compactStrip.querySelectorAll("svg:not(.poracode-pixel-loader)")).toHaveLength(2);
+    expect(summaryStrip(view.container)).toHaveTextContent("1 edit");
+
+    // More content while already compact updates the single strip without
+    // returning to the clipped wide treatment.
+    view.rerender(
+      <AppProvider>
+        <ToolCallGroup threadId={threadId} itemIds={items.map((item) => item.id)} isLive={false} />
+      </AppProvider>,
+    );
+    setBoxWidth(summaryStrip(view.container), 490);
+    act(() => SummaryResizeObserver.notify());
+    compactStrip = summaryCompact(view.container);
+    expect(summaryStrip(view.container)).toHaveTextContent("2 edits");
+    expect(compactStrip.className).toContain("flex-wrap");
+    expect(compactSeparators(compactStrip)).toHaveLength(3);
+  });
+
+  it("keeps the original shrinkable overflow wrapper for same-file headers", () => {
+    const threadId = "thread-narrow-same-file";
+    const items = [
+      makeFileChangeItem("file-1", { added: 4, removed: 2 }),
+      makeFileChangeItem("file-2", { added: 5, removed: 3 }),
+    ];
+    seedThread(threadId, items);
+    const view = renderToolCallGroup(
+      threadId,
+      items.map((item) => item.id),
+      false,
+    );
+    const heading = screen.getByRole("button", { name: /2 edits:/i });
+    const wrapper = heading.querySelector("div");
+    expect(wrapper).toHaveClass("flex", "min-w-0", "items-center", "gap-2", "overflow-hidden");
+    expect(wrapper).toHaveClass("whitespace-nowrap");
+    expect(within(heading).getByText("foo.ts")).toBeInTheDocument();
+    expect(summaryStripOrNull(view.container)).toBeNull();
+    expect(summaryCompactOrNull(view.container)).toBeNull();
+
+    // Same-file headers never switch treatments.
+    setTriggerChrome(view.container);
+    setBoxWidth(summaryRow(view.container), 100);
+    act(() => SummaryResizeObserver.notify());
+    expect(summaryCompactOrNull(view.container)).toBeNull();
+    expect(heading.querySelector("div")).toBe(wrapper);
+  });
+
+  it("formats compact counts as plain locale text instead of animated digits", () => {
+    const arabic = setupI18n({ locale: "ar-EG", messages: { "ar-EG": {} } });
+    const sections: GroupSection[] = [
+      {
+        category: "edited",
+        count: 2,
+        label: "edits",
+        Icon: Pencil,
+        diffSummary: { added: 1, removed: 1 },
+      },
+      {
+        category: "executed",
+        count: 1,
+        label: "command",
+        Icon: TerminalIcon,
+        hasRunning: true,
+      },
+    ];
+    const view = render(
+      <I18nProvider i18n={arabic}>
+        <Disclosure>
+          <Disclosure.Heading>
+            <ToolCallGroupSummary sections={sections} showRunning sameFileTitle={undefined} />
+          </Disclosure.Heading>
+        </Disclosure>
+      </I18nProvider>,
+    );
+    setTriggerChrome(view.container);
+    setSummaryGeometry(view.container, { available: 100, needed: 420 });
+    act(() => SummaryResizeObserver.notify());
+
+    const compactStrip = summaryCompact(view.container);
+    // Arabic-Indic digits, rendered as real text nodes that keep their width.
+    expect(compactStrip).toHaveTextContent("٢");
+    expect(compactStrip).toHaveTextContent("١");
+    expect(compactStrip.querySelector("number-flow")).toBeNull();
+    expect(compactStrip.querySelector("code")).toBeNull();
+    // The accessible name keeps the full English category labels.
+    expect(screen.getByRole("button", { name: /2 edits.*1 command/ })).toBeInTheDocument();
+  });
+});
+
 function renderToolCallGroup(
   threadId: string,
   itemIds: readonly string[],
@@ -1996,3 +2279,104 @@ describe("ToolCallGroup deferred file changes", () => {
     expect(editRowButtons()).toHaveLength(13);
   });
 });
+
+class SummaryResizeObserver {
+  static instances = new Set<SummaryResizeObserver>();
+  readonly targets = new Set<Element>();
+
+  constructor(readonly callback: ResizeObserverCallback) {
+    SummaryResizeObserver.instances.add(this);
+  }
+
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+
+  disconnect() {
+    this.targets.clear();
+    SummaryResizeObserver.instances.delete(this);
+  }
+
+  static notify() {
+    for (const instance of [...SummaryResizeObserver.instances]) {
+      const entries = [...instance.targets].map((target) => {
+        const rect = target.getBoundingClientRect();
+        return {
+          target,
+          contentRect: rect,
+          borderBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
+          contentBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
+          devicePixelContentBoxSize: [{ inlineSize: rect.width, blockSize: rect.height }],
+        } as ResizeObserverEntry;
+      });
+      instance.callback(entries, instance as unknown as ResizeObserver);
+    }
+  }
+
+  static reset() {
+    SummaryResizeObserver.instances.clear();
+  }
+}
+
+function summaryRow(container: HTMLElement): HTMLElement {
+  const row = container.querySelector<HTMLElement>("[data-tool-call-group-summary-row]");
+  if (!row) throw new Error("missing tool group summary row");
+  return row;
+}
+
+function summaryStrip(container: HTMLElement): HTMLElement {
+  const strip = summaryStripOrNull(container);
+  if (!strip) throw new Error("missing tool group summary strip");
+  return strip;
+}
+
+function summaryStripOrNull(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>("[data-tool-call-group-summary-strip]");
+}
+
+function summaryWideWrapper(container: HTMLElement): HTMLElement {
+  const wrapper = container.querySelector<HTMLElement>("[data-tool-call-group-summary-wide]");
+  if (!wrapper) throw new Error("missing tool group summary wide wrapper");
+  return wrapper;
+}
+
+function summaryIndicator(container: HTMLElement): HTMLElement {
+  const indicator = container.querySelector<HTMLElement>(
+    "[data-tool-call-group-summary-indicator]",
+  );
+  if (!indicator) throw new Error("missing tool group summary indicator");
+  return indicator;
+}
+
+function summaryCompact(container: HTMLElement): HTMLElement {
+  const compact = summaryCompactOrNull(container);
+  if (!compact) throw new Error("missing tool group summary compact strip");
+  return compact;
+}
+
+function summaryCompactOrNull(container: HTMLElement): HTMLElement | null {
+  return container.querySelector<HTMLElement>("[data-tool-call-group-summary-compact]");
+}
+
+function compactPairs(container: HTMLElement): HTMLElement[] {
+  return [
+    ...container.querySelectorAll<HTMLElement>("[data-tool-call-group-summary-compact-pair]"),
+  ];
+}
+
+function compactSeparators(container: HTMLElement): HTMLElement[] {
+  return [
+    ...container.querySelectorAll<HTMLElement>("[data-tool-call-group-summary-compact-separator]"),
+  ];
+}
+
+function setBoxWidth(element: HTMLElement, width: number) {
+  Object.defineProperty(element, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(0, 0, width, 20),
+  });
+}

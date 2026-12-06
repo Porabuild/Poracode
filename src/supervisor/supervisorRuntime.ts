@@ -611,7 +611,7 @@ export class SupervisorRuntime {
             registerOptions,
           ),
         unregister: (threadId) => this.crossagentMcpIngress.unregisterThread(threadId),
-        cancelForeground: (threadId) => this.subagentRunManager.cancelForegroundForThread(threadId),
+        interrupt: (threadId) => this.subagentRunManager.interruptForThread(threadId),
         cancelAll: (threadId) => this.subagentRunManager.cancelAllForThread(threadId),
         resolveChildRequest: (requestId, response, parentThreadId, requirePending) =>
           this.subagentRunManager.resolveChildServerRequest(

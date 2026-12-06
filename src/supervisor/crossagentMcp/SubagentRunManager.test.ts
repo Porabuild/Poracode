@@ -1553,7 +1553,7 @@ describe("SubagentRunManager", () => {
     expect(h.inputs).toHaveLength(1);
   });
 
-  it("keeps background runs alive across foreground cancellation", async () => {
+  it("cancels foreground and background runs on parent interrupt while retaining receipts", async () => {
     const h = makeHarness();
     const foreground = h.manager.spawn(PARENT, { agent: "codex", prompt: "foreground" });
     const background = h.manager.spawn(PARENT, {
@@ -1563,15 +1563,59 @@ describe("SubagentRunManager", () => {
     });
     await flush();
 
-    h.manager.cancelForegroundForThread(PARENT);
+    await h.manager.interruptForThread(PARENT);
     await flush();
+    expect(h.handles.map((handle) => handle.disposed)).toEqual([true, true]);
     expect(h.manager.getStatus(foreground.runId).status).toBe("cancelled");
-    expect(h.manager.getStatus(background.runId).status).toBe("running");
+    expect(h.manager.getStatus(background.runId).status).toBe("cancelled");
+    // Interrupt is not close: cancelled receipts stay listable.
     expect(h.manager.listRuns(PARENT)).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ run_id: background.runId, background: true, status: "running" }),
+        expect.objectContaining({
+          run_id: foreground.runId,
+          background: false,
+          status: "cancelled",
+        }),
+        expect.objectContaining({
+          run_id: background.runId,
+          background: true,
+          status: "cancelled",
+        }),
       ]),
     );
+
+    // Future delegation still works after the interrupt and completes normally.
+    const next = h.manager.spawn(PARENT, { agent: "codex", prompt: "next", background: true });
+    await flush();
+    expect(h.handles).toHaveLength(3);
+    expect(h.manager.getStatus(next.runId).status).toBe("running");
+    h.handles[2]!.completeTurn("completed");
+    await expect(h.manager.waitForSettlement(PARENT, next.runId)).resolves.toMatchObject({
+      status: "completed",
+    });
+  });
+
+  it("leaves completed runs and other parents' runs untouched by interrupt", async () => {
+    const h = makeHarness();
+    const completed = h.manager.spawn(PARENT, {
+      agent: "codex",
+      prompt: "background",
+      background: true,
+    });
+    const running = h.manager.spawn(PARENT, { agent: "codex", prompt: "foreground" });
+    await flush();
+    h.handles[0]!.completeTurn("completed");
+    await h.manager.waitForSettlement(PARENT, completed.runId);
+
+    await h.manager.interruptForThread("other-parent");
+    await flush();
+    expect(h.manager.getStatus(completed.runId).status).toBe("completed");
+    expect(h.manager.getStatus(running.runId).status).toBe("running");
+
+    await h.manager.interruptForThread(PARENT);
+    await flush();
+    expect(h.manager.getStatus(completed.runId).status).toBe("completed");
+    expect(h.manager.getStatus(running.runId).status).toBe("cancelled");
   });
 
   it("keeps a background result available for an explicit wait without injecting a message", async () => {

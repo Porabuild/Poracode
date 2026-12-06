@@ -122,6 +122,8 @@ describe("ThreadView", () => {
     useAppStore.setState({
       runtimeItemIdsByThread: {},
       runtimeItemsByIdByThread: {},
+      runtimeBackgroundTasksByThread: {},
+      runtimeStructuralVersionByThread: {},
       runtimeRequestsByThread: {},
       threadDraftContents: {},
       provisioningWorktreeThreadIds: {},

@@ -525,7 +525,7 @@ describe("per-turn client context across a session restart", () => {
         register: () => crossagents,
         registerProviderSession: () => crossagents,
         unregister: () => undefined,
-        cancelForeground: () => undefined,
+        interrupt: async () => undefined,
         cancelAll: () => undefined,
         resolveChildRequest: async () => false,
       },

@@ -6,8 +6,41 @@ import { buildClaudeMcpServers } from "../userMcp";
 
 type McpServers = ReturnType<typeof buildClaudeMcpServers>;
 
-/** Late registration needs native ToolSearch to discover tools on the first turn. */
-export async function canDeferClaudeMcpConnections(
+const STALE_WAIT_POLL_MS = 250;
+
+/**
+ * Waits for `promise` to settle, but gives up once `isCurrent` turns false, so
+ * a superseded update never holds the queue behind it.
+ */
+async function settledWhileCurrent(
+  promise: Promise<unknown> | undefined,
+  isCurrent: () => boolean,
+): Promise<void> {
+  if (!promise) return;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  try {
+    await Promise.race([
+      promise.then(
+        () => {},
+        () => {},
+      ),
+      new Promise<void>((resolve) => {
+        timer = setInterval(() => {
+          if (!isCurrent()) resolve();
+        }, STALE_WAIT_POLL_MS);
+      }),
+    ]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+/**
+ * Whether spawn-time MCP servers may connect after the first turn starts
+ * (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS=0`). The model then finds their tools
+ * through native ToolSearch, so it must be available and unrestricted.
+ */
+export async function canConnectClaudeMcpInBackground(
   location: ProjectLocation,
   model: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -49,105 +82,193 @@ export async function canDeferClaudeMcpConnections(
   }
 }
 
-/** Keep live MCP updates ordered and scoped to the SDK query that owns them. */
+/** Native MCP state of one SDK query: what its spawn delivered and what turns changed since. */
+interface McpQueryState {
+  /**
+   * Servers the CLI received at spawn (`--mcp-config` file or inline option)
+   * that no `setMcpServers` call has taken over yet; empty once one has.
+   */
+  spawned: McpServers;
+  /** The set last sent to `setMcpServers`; undefined while the native set may differ from it. */
+  dynamic: McpServers | undefined;
+  /** The desired set this query is known to run; undefined after a failed or partial update. */
+  applied: McpServers | undefined;
+  failedDynamic: string[];
+  pending: Promise<void>;
+  recovering: Promise<void> | undefined;
+}
+
+function createMcpQueryState(spawned: McpServers, applied: McpServers | undefined): McpQueryState {
+  return {
+    spawned,
+    dynamic: {},
+    applied,
+    failedDynamic: [],
+    pending: Promise.resolve(),
+    recovering: undefined,
+  };
+}
+
+/**
+ * Keep MCP servers ordered and scoped to the SDK query that owns them. A query
+ * spawns with its servers. `setMcpServers` cannot remove or replace a
+ * spawn-time server until a same-name entry takes it over, and an identical
+ * entry takes it over without reconnecting, so the first change sends every
+ * spawned server along with the desired set, then sends the desired set alone
+ * to drop the ones no longer wanted. Never use `toggleMcpServer`: the CLI
+ * persists it to `disabledMcpServers` in the user's `~/.claude.json` project
+ * entry, switching the server off for every Claude session in that directory.
+ */
 export class ClaudeSdkMcpServers {
-  private readonly applied = new WeakMap<Query, McpServers>();
-  private readonly pending = new WeakMap<Query, Promise<void>>();
-  private readonly failed = new WeakMap<Query, string[]>();
-  private readonly deferred = new WeakMap<Query, McpServers>();
-  private readonly backgroundConnections = new WeakMap<Query, Promise<void>>();
+  private readonly states = new WeakMap<Query, McpQueryState>();
+  private latest: McpServers | undefined;
 
   constructor(private readonly resolve: CreateStructuredSessionInput["resolveMcpServersForTurn"]) {}
 
   initialize(query: Query, servers: McpServers): void {
-    this.applied.set(query, servers);
+    this.states.set(query, createMcpQueryState(servers, servers));
   }
 
-  deferUntilReady(query: Query, servers: McpServers): void {
-    // Unchanged turns may proceed while the initial connection is pending.
-    this.initialize(query, servers);
-    if (Object.keys(servers).length > 0) this.deferred.set(query, servers);
-  }
-
-  connectDeferred(query: Query, isCurrent: () => boolean): Promise<void> {
-    const servers = this.deferred.get(query);
-    this.deferred.delete(query);
-    if (!servers || !isCurrent()) return Promise.resolve();
-    return this.connectInBackground(query, servers, isCurrent);
-  }
-
-  private connectInBackground(
-    query: Query,
-    servers: McpServers,
-    isCurrent: () => boolean,
-  ): Promise<void> {
-    const pending = this.backgroundConnections.get(query);
-    if (pending) return pending;
-    const connection = this.apply(query, servers, isCurrent)
-      .catch(() => {
-        // Optional startup connections must not fail an unrelated chat turn.
-        if (isCurrent()) this.failed.set(query, Object.keys(servers));
-      })
-      .finally(() => this.backgroundConnections.delete(query));
-    this.backgroundConnections.set(query, connection);
-    return connection;
+  /**
+   * The servers a query started now should spawn with: the last set a turn
+   * resolved, so a restart (rollback, context resize) does not fall back to the
+   * launch snapshot and re-send servers added since.
+   */
+  spawnSet(initial: McpServers): McpServers {
+    return this.latest ?? initial;
   }
 
   sync(query: Query, config: ThreadConfig, isCurrent: () => boolean): Promise<void> {
     const resolve = this.resolve;
-    if (!resolve) return Promise.resolve();
-    const update = (this.pending.get(query) ?? Promise.resolve())
+    if (!resolve) {
+      // Without a resolver the set never changes, but a spawned server that
+      // failed to connect still deserves a background redial.
+      const known = this.states.get(query);
+      if (known) this.recover(query, known, isCurrent);
+      return Promise.resolve();
+    }
+    const state = this.stateOf(query);
+    const update = state.pending
       .catch(() => {})
       .then(async () => {
         if (!isCurrent()) return;
-        const servers = buildClaudeMcpServers(await resolve(config, isCurrent));
+        const desired = buildClaudeMcpServers(await resolve(config, isCurrent));
         if (!isCurrent()) return;
-        if (isDeepStrictEqual(this.applied.get(query), servers)) {
-          if (this.failed.get(query)?.length) {
-            void this.connectInBackground(query, servers, isCurrent);
-          }
+        this.latest = desired;
+        if (isDeepStrictEqual(state.applied, desired)) {
+          // Never held up an unchanged turn: a failed server redials in the background.
+          this.recover(query, state, isCurrent);
           return;
         }
-        this.deferred.delete(query);
-        // A late initial connection must not restore servers disabled by a turn.
-        await this.backgroundConnections.get(query);
+        // A background redial must not restore servers this turn removes.
+        await settledWhileCurrent(state.recovering, isCurrent);
         if (!isCurrent()) return;
         // A failed control request can still partially change the native set.
         // Never treat the previous snapshot as authoritative after sending it.
-        this.applied.delete(query);
-        await this.apply(query, servers, isCurrent);
-        if (isCurrent()) this.applied.set(query, servers);
+        state.applied = undefined;
+        await this.apply(query, state, desired, isCurrent);
+        if (isCurrent()) state.applied = desired;
       });
-    this.pending.set(query, update);
+    state.pending = update;
     return update;
   }
 
-  private async apply(query: Query, servers: McpServers, isCurrent: () => boolean): Promise<void> {
-    if (!isCurrent()) return;
-    const result = await query.setMcpServers(servers);
-    const previouslyFailed = this.failed.get(query) ?? [];
-    const failed = new Set([
-      ...Object.keys(result.errors),
-      ...previouslyFailed.filter((name) => name in servers),
-    ]);
-    // The CLI retains an unchanged, failed connection without retrying it
-    // on setMcpServers. Redial failures still requested by this turn.
+  private stateOf(query: Query): McpQueryState {
+    let state = this.states.get(query);
+    if (!state) {
+      // Not initialized at spawn: nothing is known about the native set.
+      state = createMcpQueryState({}, undefined);
+      this.states.set(query, state);
+    }
+    return state;
+  }
+
+  private async apply(
+    query: Query,
+    state: McpQueryState,
+    desired: McpServers,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    // Failures carried over until a call confirms the server reconnected or left.
+    const failed = new Set(state.failedDynamic);
+    const failedNow = new Set<string>();
+    const send = async (servers: McpServers): Promise<void> => {
+      const native = state.dynamic && { ...state.spawned, ...state.dynamic };
+      state.dynamic = undefined;
+      const result = await query.setMcpServers(servers);
+      state.dynamic = servers;
+      for (const name of failed) if (!Object.hasOwn(servers, name)) failed.delete(name);
+      for (const [name, config] of Object.entries(servers)) {
+        if (Object.hasOwn(result.errors, name)) {
+          failed.add(name);
+          failedNow.add(name);
+        } else if (native && !isDeepStrictEqual(native[name], config)) {
+          // A new or changed entry connected afresh.
+          failed.delete(name);
+        }
+      }
+    };
     try {
-      for (const name of previouslyFailed) {
+      if (Object.keys(state.spawned).length > 0) {
         if (!isCurrent()) return;
-        if (!(name in servers) || Object.hasOwn(result.errors, name)) continue;
+        // Take every spawned server over; identical entries keep their connections.
+        await send({ ...state.spawned, ...desired });
+        state.spawned = {};
+      }
+      if (!isDeepStrictEqual(desired, state.dynamic)) {
+        if (!isCurrent()) return;
+        await send(desired);
+      }
+      // The CLI retains an unchanged, failed connection without retrying it
+      // on setMcpServers. Redial failures still requested by this turn.
+      for (const name of [...failed]) {
+        if (!Object.hasOwn(desired, name) || failedNow.has(name)) continue;
+        if (!isCurrent()) return;
         try {
           await query.reconnectMcpServer(name);
           failed.delete(name);
         } catch {
-          failed.add(name);
+          // Still failing; reported below.
         }
       }
     } finally {
-      this.failed.set(query, [...failed]);
+      state.failedDynamic = [...failed];
     }
-    if (failed.size > 0) {
-      throw new Error(`Could not connect MCP servers: ${[...failed].join(", ")}`);
+    const failing = [...failed].filter((name) => Object.hasOwn(desired, name));
+    if (failing.length > 0) {
+      throw new Error(`Could not connect MCP servers: ${failing.join(", ")}`);
+    }
+  }
+
+  /** Redial failed servers this query still runs; single-flight, never rejects. */
+  private recover(query: Query, state: McpQueryState, isCurrent: () => boolean): void {
+    if (state.recovering || !isCurrent()) return;
+    const recovering: Promise<void> = this.redialFailed(query, state, isCurrent).finally(() => {
+      if (state.recovering === recovering) state.recovering = undefined;
+    });
+    state.recovering = recovering;
+  }
+
+  private async redialFailed(
+    query: Query,
+    state: McpQueryState,
+    isCurrent: () => boolean,
+  ): Promise<void> {
+    try {
+      for (const { name, status } of await query.mcpServerStatus()) {
+        // Only servers this query was last told to run; user-configured and
+        // claude.ai servers belong to the user and are never redialed here.
+        if (status !== "failed" || !state.applied || !Object.hasOwn(state.applied, name)) continue;
+        if (!isCurrent()) return;
+        try {
+          await query.reconnectMcpServer(name);
+          state.failedDynamic = state.failedDynamic.filter((failed) => failed !== name);
+        } catch {
+          // Still failing; the next unchanged turn tries again.
+        }
+      }
+    } catch {
+      // Optional servers must not fail an unrelated chat turn.
     }
   }
 }

@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { authoritativeAssistantText } from "@/shared/assistantMessageText";
+import { toError } from "@/shared/errorMessage";
 import type {
   AgentCapability,
   AgentKind,
@@ -686,7 +687,7 @@ export class SubagentRunManager {
     const parentThreadId = record.parentThreadId;
     if (record.resuming)
       throw new SubagentSpawnError("This worker's follow-up is already starting");
-    record.resuming = { background, cancelled: false };
+    record.resuming = { cancelled: false };
     try {
       const previous = record.continuedBy ? this.runs.get(record.continuedBy) : undefined;
       if (previous?.status === "failed" && !previous.turnDispatched) {
@@ -874,6 +875,49 @@ export class SubagentRunManager {
   }
 
   /**
+   * Explicit parent Stop: cancel every live child of the parent — foreground,
+   * detached background, and any follow-up still joining disposal — without
+   * evicting run receipts or unregistering the parent. `interrupted` also
+   * fences queued workflow stages. Future delegation (including continuing a
+   * completed run) stays available; close owns eviction through
+   * {@link cancelAllForThread}.
+   *
+   * Stop joins teardown for every live or unretired run of this parent,
+   * including a custody retained from an earlier failed disposal, so a real
+   * cleanup failure reaches the caller and a later Stop retries that same
+   * custody. Other parents' runs and retirements are never touched.
+   */
+  async interruptForThread(parentThreadId: string): Promise<void> {
+    this.lifecycle.emit(parentThreadId, "interrupted");
+    for (const record of this.runs.values()) {
+      if (record.parentThreadId !== parentThreadId) continue;
+      // A continuation that is already joining disposal has no live attempt:
+      // stop it before it opens the next writer. Clearing `resuming` (in the
+      // continuation flow) leaves a later explicit continuation available.
+      if (record.resuming) record.resuming.cancelled = true;
+      if (record.status !== "running") continue;
+      record.cancelRequested = true;
+      this.settle(record, "cancelled");
+    }
+    // `settle` starts teardown without blocking, so collect every join now and
+    // await them together: parent Stop itself is not serialized behind any one
+    // child, but its result still reports a failed retirement.
+    const joins = [...this.runs.values()].flatMap((record) =>
+      record.parentThreadId === parentThreadId && this.attemptRunner.hasLiveResources(record)
+        ? [this.teardown(record)]
+        : [],
+    );
+    // Retirements retained from an earlier failed disposal may no longer be
+    // reachable through a current record; retry only this parent's custody.
+    joins.push(this.attemptRunner.retryRetirements(parentThreadId));
+    const outcomes = await Promise.allSettled(joins);
+    const failure = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
+    );
+    if (failure) throw toError(failure.reason);
+  }
+
+  /**
    * Cancel every live child of a parent and evict all of its run records.
    * Called on parent thread close.
    *
@@ -890,28 +934,6 @@ export class SubagentRunManager {
       record.cancelRequested = true;
       this.settle(record, "cancelled");
       this.runs.delete(record.runId);
-    }
-  }
-
-  /** Cancel turn-scoped runs while leaving explicitly detached background work alive. */
-  cancelForegroundForThread(parentThreadId: string): void {
-    for (const record of this.runs.values()) {
-      if (
-        record.parentThreadId === parentThreadId &&
-        record.resuming &&
-        !record.resuming.background
-      ) {
-        record.resuming.cancelled = true;
-      }
-      if (
-        record.parentThreadId !== parentThreadId ||
-        record.background ||
-        record.status !== "running"
-      ) {
-        continue;
-      }
-      record.cancelRequested = true;
-      this.settle(record, "cancelled");
     }
   }
 

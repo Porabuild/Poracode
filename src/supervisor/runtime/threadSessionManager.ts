@@ -318,6 +318,17 @@ export class ThreadSessionManager {
         // instead of reading the cleared handle as "retired".
         this.sessionRetirement.startForceStoppedDisposal(session, handle);
       },
+      reportForcedStopWarning: (session, message) => {
+        if (this.disposed) return;
+        // The thread already settled idle; surface the unconfirmed provider
+        // work on the error channel without pretending process cleanup failed.
+        this.enqueueRuntimeEvent(session.threadId, {
+          type: "error",
+          threadId: session.threadId,
+          message,
+        });
+        this.runtimeEventRouter.flushThread(session.threadId);
+      },
     });
     this.structuredTurnQueue = new StructuredTurnQueue({
       emit: options.emit,
@@ -692,6 +703,8 @@ export class ThreadSessionManager {
     // accepted user action and must survive the dead provider process. Paint
     // it before clearing the strip, then resume the session and send it with
     // the same item id so the replacement session cannot duplicate it.
+    // The Stop path clears the staged slot before requesting the interrupt, so
+    // an explicit Stop never restarts a replacement here.
     const pending = session.pendingSteer;
     if (!pending) return;
     // Note the steered turn's model before painting it, so a model-switch
@@ -1743,6 +1756,13 @@ export class ThreadSessionManager {
     // gate before looking up the session so a Stop racing startup or a queued
     // receipt cannot slip through.
     this.followUpQueue.pauseThread(payload.threadId);
+    // Stop reaches every live crossagent run even when the parent session is
+    // already gone or still starting, so cancel before the early returns below.
+    // Start it synchronously and await only after the parent path is underway:
+    // a slow child teardown must not delay the parent's own Stop, but its real
+    // failure still reaches the caller. Close keeps its own evicting
+    // `cancelAll` path.
+    const crossagentInterrupt = this.options.crossagentMcp?.interrupt(payload.threadId);
     const session = this.sessions.get(payload.threadId);
     if (!session) {
       if (this.startLocks.has(payload.threadId)) {
@@ -1759,6 +1779,7 @@ export class ThreadSessionManager {
           // Stop is the user deciding this turn is over: nothing to resume.
           interruptedTurn: null,
         });
+        await crossagentInterrupt;
         return;
       }
       // Interrupt is idempotent "ensure this thread is not running". With no
@@ -1774,6 +1795,7 @@ export class ThreadSessionManager {
         forceCloseActiveTurn: true,
         interruptedTurn: null,
       });
+      await crossagentInterrupt;
       return;
     }
     // A Stop can land after the turn already failed (a phone sent it late),
@@ -1781,12 +1803,24 @@ export class ThreadSessionManager {
     // offer to resume a turn the user chose to end; a session that has not
     // said either yet retires the host's kept marker too.
     session.turnStopRequested = true;
+    // Stop retires any staged replacement rather than letting it open the next
+    // turn after the interrupted one. The provider is told this is a user Stop
+    // so it can drop Stop-only queued work (for example a queued goal) too.
+    this.steerCoordinator.clearPendingSteerSlot(session);
     if (session.presentationMode === "gui" || session.interruptedTurn !== null) {
       session.interruptedTurn = null;
       this.outputPipeline.emitState(session);
     }
-    this.options.crossagentMcp?.cancelForeground(payload.threadId);
-    await this.structuredInterruptWatchdog.interruptStructuredTurn(session);
+    // Both run concurrently: provider interruption is not held behind child
+    // cleanup, and every rejection is observed before reporting the first.
+    const outcomes = await Promise.allSettled([
+      crossagentInterrupt,
+      this.structuredInterruptWatchdog.interruptStructuredTurn(session, "user-stop"),
+    ]);
+    const failure = outcomes.find(
+      (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
+    );
+    if (failure) throw toError(failure.reason);
   }
 
   async controlThreadGoal(payload: ControlThreadGoalPayload): Promise<void> {

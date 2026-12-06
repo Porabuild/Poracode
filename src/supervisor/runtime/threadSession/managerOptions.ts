@@ -79,9 +79,13 @@ export interface ThreadSessionManagerOptions {
    * Optional: Crossagents MCP hooks. When a thread launches with
    * `config.crossagentMcp === true`, the manager registers it with the ingress
    * and threads the resulting http config into the structured session / launch
-   * options. An interrupt cancels turn-scoped children while preserving explicit
-   * background runs; close cancels everything and unregisters the thread. All
-   * heavy lifting lives in the crossagentMcp module — these are thin hooks only.
+   * options. An explicit parent interrupt cancels every live child run —
+   * foreground, background, and in-flight continuations — and fences queued
+   * workflow stages while retaining run receipts and the parent registration.
+   * Its promise rejects when a child retirement cannot be confirmed, so the next
+   * Stop can retry the same custody. Close cancels everything, evicts receipts,
+   * and unregisters the thread. All heavy lifting lives in the crossagentMcp
+   * module — these are thin hooks only.
    */
   crossagentMcp?: {
     register(
@@ -95,7 +99,7 @@ export interface ThreadSessionManagerOptions {
       options?: RegisterCrossagentThreadOptions,
     ): CrossagentMcpHttpConfig | undefined;
     unregister(threadId: string): void;
-    cancelForeground(threadId: string): void;
+    interrupt(threadId: string): Promise<void>;
     cancelAll(threadId: string): void;
     /**
      * Try to route a server-request resolution to a subagent child run. Returns

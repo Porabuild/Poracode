@@ -5,6 +5,7 @@ import {
   type SubagentWorkflowHost,
   type WorkflowTask,
 } from "./SubagentWorkflowManager";
+import type { RunLifecycleEvent } from "./RunLifecycle";
 import type { SpawnAgentRequest, SubagentWaitResult } from "./types";
 
 const report: CompactResult = {
@@ -41,7 +42,8 @@ const roleTask = (id: string): WorkflowTask => ({
 });
 
 function harness(capacity = 2) {
-  const listeners = new Set<(event: "changed" | "closed") => void>();
+  const listeners = new Set<(event: RunLifecycleEvent) => void>();
+  const listenersByParent = new Map<string, Set<(event: RunLifecycleEvent) => void>>();
   const runs = new Map<
     string,
     {
@@ -80,16 +82,24 @@ function harness(capacity = 2) {
       capacity - [...runs.values()].filter((run) => run.result.status === "running").length,
     waitForSettlement: async (_parentId, runId) => runs.get(runId)!.promise,
     getStatus: (_parentId, runId) => runs.get(runId)!.result,
-    subscribe: (_parentId, listener) => {
+    subscribe: (parentId, listener) => {
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      const scoped = listenersByParent.get(parentId) ?? new Set();
+      scoped.add(listener);
+      listenersByParent.set(parentId, scoped);
+      return () => {
+        listeners.delete(listener);
+        scoped.delete(listener);
+        if (scoped.size === 0) listenersByParent.delete(parentId);
+      };
     },
     cancel: vi.fn<SubagentWorkflowHost["cancel"]>(async (_parentId, runId) =>
       settle(runId, { status: "cancelled", output: "" }),
     ),
   };
-  function emit(event: "changed" | "closed") {
-    for (const listener of [...listeners]) listener(event);
+  function emit(event: RunLifecycleEvent, parentId?: string) {
+    const targets = parentId ? (listenersByParent.get(parentId) ?? []) : listeners;
+    for (const listener of [...targets]) listener(event);
   }
   function settle(runId: string, result = completed) {
     const run = runs.get(runId)!;
@@ -352,6 +362,48 @@ describe("SubagentWorkflowManager", () => {
       expect(h.listeners.size).toBe(action === "close" ? 0 : 1);
     },
   );
+
+  it("parent interrupt cancels live and queued stages but keeps receipts and other parents", async () => {
+    const h = harness(1);
+    const interrupted = h.manager.start("parent", [
+      task("a"),
+      task("b", ["a"]),
+      task("independent"),
+    ]);
+    await flush();
+    expect(h.host.spawn).toHaveBeenCalledTimes(1);
+    expect(
+      h.manager.getStatus("parent", interrupted.workflowId).tasks.map((item) => item.status),
+    ).toEqual(["running", "queued", "queued"]);
+    const other = h.manager.start("other-parent", [task("other")]);
+    await flush();
+
+    h.emit("interrupted", "parent");
+    await flush();
+    expect(h.manager.getStatus("parent", interrupted.workflowId)).toMatchObject({
+      status: "cancelled",
+      tasks: [
+        { id: "a", status: "cancelled" },
+        { id: "b", status: "cancelled" },
+        { id: "independent", status: "cancelled" },
+      ],
+    });
+    // Queued stages never launch after the interrupt, but the cancelled
+    // workflow receipt and its parent subscription remain.
+    expect(h.host.spawn).toHaveBeenCalledTimes(2);
+    expect(h.host.spawn).toHaveBeenLastCalledWith("other-parent", expect.anything());
+    expect(h.manager.list("parent")).toHaveLength(1);
+    expect(h.listeners.size).toBe(2);
+    expect(h.manager.getStatus("other-parent", other.workflowId).status).toBe("running");
+
+    // Future delegation for the interrupted parent can start fresh work.
+    h.setCapacity(2);
+    const next = h.manager.start("parent", [task("next")]);
+    await flush();
+    expect(h.manager.getStatus("parent", next.workflowId).tasks[0]?.status).toBe("running");
+    await h.manager.cancel("parent", next.workflowId);
+    await h.manager.cancel("other-parent", other.workflowId);
+  });
 
   it("handles parent close during subscription or spawn", async () => {
     for (const phase of ["subscribe", "spawn"] as const) {

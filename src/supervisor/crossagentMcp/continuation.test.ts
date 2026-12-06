@@ -268,7 +268,7 @@ it("allows an explicit retry after a pre-dispatch resume failure but never repla
 });
 
 it.each([false, true])(
-  "honors parent Stop while a follow-up joins disposal (background=%s)",
+  "parent interrupt cancels a follow-up still joining disposal (background=%s)",
   async (background) => {
     const h = makeHarness({ resume: { sessionId: "same-session" } });
     const { runId } = h.manager.spawn(PARENT, {
@@ -282,12 +282,15 @@ it.each([false, true])(
     answer(h.handles[0]!, "Done");
     const pending = h.manager.steer(runId, "Follow up", PARENT, background);
     const outcome = pending.catch((error: unknown) => error);
-    h.manager.cancelForegroundForThread(PARENT);
+    const interrupt = h.manager.interruptForThread(PARENT);
     disposal.resolve();
     const result = await outcome;
+    await interrupt;
     await flush();
-    expect(h.handles).toHaveLength(background ? 2 : 1);
-    expect(result instanceof Error).toBe(!background);
+    expect(h.handles).toHaveLength(1);
+    expect(result).toMatchObject({
+      message: expect.stringContaining("closed before the follow-up"),
+    });
     expect(h.manager.getStatus(runId).status).toBe("completed");
     h.manager.cancelAllForThread(PARENT);
     await flush();

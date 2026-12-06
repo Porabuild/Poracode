@@ -588,7 +588,7 @@ describe("forwarded child request resolution", () => {
         register: () => undefined,
         registerProviderSession: () => undefined,
         unregister: () => {},
-        cancelForeground: () => {},
+        interrupt: async () => {},
         cancelAll: () => {},
         resolveChildRequest,
       },
@@ -699,7 +699,7 @@ describe("live built-in MCP resolution", () => {
           register,
           registerProviderSession: register,
           unregister,
-          cancelForeground: vi.fn<(threadId: string) => void>(),
+          interrupt: vi.fn<(threadId: string) => Promise<void>>(),
           cancelAll: vi.fn<(threadId: string) => void>(),
           resolveChildRequest: vi
             .fn<NonNullable<ThreadSessionManagerOptions["crossagentMcp"]>["resolveChildRequest"]>()
@@ -847,7 +847,7 @@ describe("GUI resume initial prompt admission", () => {
         register,
         registerProviderSession: register,
         unregister: vi.fn<CrossagentHooks["unregister"]>(),
-        cancelForeground: vi.fn<CrossagentHooks["cancelForeground"]>(),
+        interrupt: vi.fn<CrossagentHooks["interrupt"]>(),
         cancelAll: vi.fn<CrossagentHooks["cancelAll"]>(),
         resolveChildRequest: vi.fn<CrossagentHooks["resolveChildRequest"]>(async () => false),
       },

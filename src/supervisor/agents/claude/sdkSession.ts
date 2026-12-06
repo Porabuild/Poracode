@@ -47,6 +47,7 @@ import {
   type StructuredSessionUpdate,
   type ThreadHistory,
 } from "../base";
+import type { StructuredInterruptReason } from "../base/types";
 import { captureSupervisorException } from "../../diagnostics/sentry";
 import { resolveAgentBinaryPath } from "../binaryResolver";
 import { DeferredTurnCompletion } from "./deferredTurnCompletion";
@@ -56,6 +57,7 @@ import {
   hasLiveBackgroundWork,
 } from "./canonicalMapping/backgroundTasks";
 import { ClaudeBackgroundTaskControls } from "./backgroundTaskControls";
+import { ClaudeBackgroundStopDrain } from "./backgroundStopDrain";
 import {
   isExitPlanModeToolName,
   isSubAgentParentTool,
@@ -98,7 +100,8 @@ import {
   spawnClaudeInWsl,
   spawnClaudeNative,
 } from "./sdkSpawn";
-import { canDeferClaudeMcpConnections, ClaudeSdkMcpServers } from "./sdkMcp";
+import { canConnectClaudeMcpInBackground, ClaudeSdkMcpServers } from "./sdkMcp";
+import { writeClaudeMcpConfigFile, type ClaudeMcpConfigFile } from "./sdkMcpConfigFile";
 import { claudeSdkNativeChromeArgs } from "./nativeChrome";
 import { mapClaudeElicitationRequest, normalizeClaudeElicitationResponse } from "./sdkElicitation";
 import { claudeSdkCliParityDefaults } from "./sdkCliParity";
@@ -143,6 +146,13 @@ function parseClaudeRevertAnchor(anchor: ProviderRevertAnchor): ClaudeRevertAnch
  */
 const DEFERRED_FLUSH_RESUME_GRACE_MS = 5000;
 
+/**
+ * Grace for the owner CLI to exit through its own transport after `close()`.
+ * The force-termination below starts when this expires, so a hung `return()`
+ * can never strand disposal or skip joining the owned process.
+ */
+const CLI_SHUTDOWN_GRACE_MS = 2000;
+
 export class ClaudeSdkSession implements StructuredSessionHandle {
   launchOptions: AgentLaunchOptions = { suppressResumeConfigOverrides: true };
   /** Inline instructions mean "skill not native" here, and a slash command must stay last. */
@@ -176,6 +186,8 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private bypassPlanPermissions = false;
   private appliedSandboxDisabled = false;
   private readonly mcpServers: ClaudeSdkMcpServers;
+  /** Spawn-time MCP config files, kept until the CLI that reads each has initialized. */
+  private readonly mcpConfigFiles = new Map<Query, ClaudeMcpConfigFile>();
   private appliedEffort: string | undefined;
   private appliedUltracode = false;
   private appliedFast = false;
@@ -203,6 +215,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   // live-task registry drains; flush it if the stream stops first.
   private readonly deferredCompletion = new DeferredTurnCompletion();
   private readonly backgroundTaskControls: ClaudeBackgroundTaskControls;
+  private readonly backgroundStopDrain: ClaudeBackgroundStopDrain;
   // Grace timer between the last task_notification draining the registry and
   // the deferred completion actually flushing. The SDK usually wakes the model
   // right after that notification to consume the results; flushing idle in
@@ -238,6 +251,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     this.backgroundTaskControls = new ClaudeBackgroundTaskControls(this.mapperState, () =>
       this.disposed ? undefined : this.queryRuntime,
     );
+    this.backgroundStopDrain = new ClaudeBackgroundStopDrain(this.backgroundTaskControls);
     // Its hook costs a control round-trip per tool batch, so only a session
     // the runtime may steer pays for it.
     if (input.mayReceiveContextSteers) {
@@ -827,6 +841,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private reopenQuery(resumeSessionId: string | undefined, resumeSessionAt?: string): void {
     this.deferredCompletion.clear();
     this.clearDeferredFlushTimer();
+    this.backgroundStopDrain.cancel();
     this.stopGoalTracking();
     this.cancelPendingRequests();
     this.emitRuntimeEvents(
@@ -865,8 +880,44 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
       runtime?.close();
       await runtime?.return();
     } finally {
-      await Promise.all(children.map((child) => this.terminateSpawnedProcess(child)));
+      await Promise.all([
+        runtime ? this.releaseMcpConfigFile(runtime) : undefined,
+        ...children.map((child) => this.terminateSpawnedProcess(child)),
+      ]);
     }
+  }
+
+  /**
+   * The CLI reads `--mcp-config` before it answers `initialize`, so the file is
+   * spent then. The entry stays until the query retires, which retries a failed removal.
+   */
+  private holdMcpConfigFile(runtime: Query, file: ClaudeMcpConfigFile): void {
+    this.mcpConfigFiles.set(runtime, file);
+    const release = () => void file.dispose();
+    void Promise.resolve()
+      .then(() => runtime.initializationResult())
+      .then(release, release);
+  }
+
+  /** A failed removal keeps the entry, so session disposal tries again. */
+  private async releaseMcpConfigFile(runtime: Query): Promise<void> {
+    const file = this.mcpConfigFiles.get(runtime);
+    if (file && (await file.dispose())) this.mcpConfigFiles.delete(runtime);
+  }
+
+  /**
+   * A live (or still-starting) Claude query is a CLI process that can own
+   * background work (or a goal continuation) even when the thread is idle.
+   * Poracode intentionally does not keep a warm CLI process after an explicit
+   * Stop: retire the query and resume its saved session on the next submit.
+   * Steer interrupts reuse the process, so they never require this close.
+   */
+  requiresSessionCloseForInterrupt(reason: StructuredInterruptReason = "steer"): boolean {
+    return (
+      reason === "user-stop" &&
+      !this.disposed &&
+      (this.queryRuntime !== undefined || this.queryReady !== undefined)
+    );
   }
 
   async interruptTurn(): Promise<void> {
@@ -891,10 +942,17 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
 
   forceCompleteTurn(): void {
     this.cancelPendingRequests("User cancelled tool execution.");
+    // A process-tree kill covers native children, but WSL/detached task trees
+    // can outlive the CLI. The drain owns the foreground interrupt and keeps
+    // the stream alive (via dispose) until the native stop controls and their
+    // terminal evidence settle. An empty roster keeps a short receptive window
+    // for a task-start frame racing this Stop.
+    const runtime = this.queryRuntime;
+    void this.backgroundStopDrain.begin(
+      runtime !== undefined,
+      runtime ? () => interruptClaudeQuery(runtime, true) : undefined,
+    );
     this.backgroundTaskControls.reset();
-    if (this.steerDelivery.hasPending && this.queryRuntime) {
-      void interruptClaudeQuery(this.queryRuntime, true).catch(() => {});
-    }
     this.pendingSteers = [];
     this.steerDelivery.reset();
     this.contextSteer?.cancel("The Claude turn ended before the context reached it.");
@@ -1141,19 +1199,52 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     }
   }
 
+  /** Resolves when a forced stop leaves native work unconfirmed. */
+  forcedStopWarning(): Promise<string | undefined> {
+    return this.backgroundStopDrain.warningForStop();
+  }
+
   dispose(): Promise<void> {
-    this.backgroundTaskControls.reset();
-    if (this.disposal) return this.disposal;
+    if (this.disposal) {
+      this.backgroundTaskControls.reset();
+      return this.disposal;
+    }
     const firstDisposal = !this.disposed;
-    this.disposed = true;
+    const taskDrain = this.backgroundStopDrain.begin(false);
+    // A provider stream must stay live while terminal task confirmations drain;
+    // otherwise every other frame is dropped until disposal.
+    if (!this.backgroundStopDrain.active) this.disposed = true;
+    this.backgroundTaskControls.reset();
     const disposal = Promise.resolve()
       .then(async () => {
         if (firstDisposal) this.closeSessionResources();
         // Query creation can still be resolving the executable or spawning its child.
         await this.queryReady?.catch(() => undefined);
+        await Promise.all([...this.mcpConfigFiles.keys()].map((q) => this.releaseMcpConfigFile(q)));
+        await taskDrain;
+        this.disposed = true;
+        // Release the query input only after the native stop window closes.
+        this.promptQueue.close();
         let closeFailure: { error: unknown } | undefined;
         try {
-          this.queryRuntime?.close();
+          const runtime = this.queryRuntime;
+          runtime?.close();
+          // Let the owner CLI shut down through its own transport wait before
+          // the process-tree kill below force-terminates anything left. The
+          // grace is bounded: a hung return() must not strand cleanup.
+          if (typeof runtime?.return === "function") {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                runtime.return().catch(() => undefined),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, CLI_SHUTDOWN_GRACE_MS);
+                }),
+              ]);
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          }
         } catch (error) {
           closeFailure = { error };
         }
@@ -1188,7 +1279,6 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     this.flushDeferredCompletion();
     this.cancelPendingRequests();
     this.emitRuntimeEvents(closeClaudeOpenItems(this.mapperState, { closePlan: true }));
-    this.promptQueue.close();
   }
 
   private cancelPendingRequests(message = "Session closed."): void {
@@ -1317,7 +1407,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
             ? getProjectShellEnv(launchLocation.path)
             : undefined,
       );
-      const env =
+      const env: Record<string, string | undefined> =
         launchLocation.kind === "wsl"
           ? {
               ...parityDefaults,
@@ -1373,10 +1463,15 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
           void _exhaustive;
         }
       }
-      const mcpServers = buildClaudeMcpServers(this.input.mcpServers ?? []);
-      const deferMcp =
-        Object.keys(mcpServers).length > 0 &&
-        (await canDeferClaudeMcpConnections(this.input.projectLocation, model, env, (options) =>
+      // A restart spawns with the set the last turn resolved, so its first turn
+      // does not hold the prompt to re-send servers added since launch.
+      const mcpServers = this.mcpServers.spawnSet(
+        buildClaudeMcpServers(this.input.mcpServers ?? []),
+      );
+      const hasMcp = Object.keys(mcpServers).length > 0;
+      const backgroundMcp =
+        hasMcp &&
+        (await canConnectClaudeMcpInBackground(this.input.projectLocation, model, env, (options) =>
           sdk.resolveSettings(options),
         ));
       let spawnClaudeCodeProcess: ((spawnOptions: SpawnOptions) => SpawnedProcess) | undefined;
@@ -1419,6 +1514,19 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         }
       }
       const launchEffort = claudeEffortAndUltracode(this.currentConfig).effort;
+      const nativeChromeArgs = claudeSdkNativeChromeArgs(
+        this.input.projectLocation,
+        this.input.agentSettings,
+      );
+      const contextEnv = claudeContextWindowEnv(contextSize);
+      // Servers go to the CLI at spawn, so its first request already lists them
+      // (a resumed turn included). A private file keeps bearer headers and env
+      // values out of argv; WSL keeps the inline option, as the file's host path
+      // would need translating for the distro.
+      const mcpConfigFile =
+        hasMcp && this.input.projectLocation.kind !== "wsl"
+          ? await writeClaudeMcpConfigFile(this.input.projectLocation, mcpServers)
+          : undefined;
       const options: ClaudeQueryOptions = {
         cwd: projectCwd(this.input.projectLocation),
         model,
@@ -1434,27 +1542,41 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
         includePartialMessages: true,
         extraArgs: {
           "replay-user-messages": null,
-          ...claudeSdkNativeChromeArgs(this.input.projectLocation, this.input.agentSettings),
+          ...nativeChromeArgs,
+          ...(mcpConfigFile ? { "mcp-config": mcpConfigFile.path } : {}),
         },
         forwardSubagentText: true,
         canUseTool: this.canUseTool,
         onElicitation: this.onElicitation,
         ...(this.contextSteer ? { hooks: this.contextSteer.hooks } : {}),
-        env: { ...env, ...claudeContextWindowEnv(contextSize) },
+        env: {
+          ...env,
+          ...contextEnv,
+          // Connect in the background instead of holding the first request; the
+          // model finds the tools through ToolSearch. An explicit value wins.
+          ...(backgroundMcp && env.CLAUDE_CODE_MCP_STARTUP_WAIT_MS === undefined
+            ? { CLAUDE_CODE_MCP_STARTUP_WAIT_MS: "0" }
+            : {}),
+        },
         ...(launchEffort
           ? { effort: launchEffort as NonNullable<ClaudeQueryOptions["effort"]> }
           : {}),
         ...(claudeExecutablePath ? { pathToClaudeCodeExecutable: claudeExecutablePath } : {}),
-        ...(!deferMcp && Object.keys(mcpServers).length > 0
-          ? ({ mcpServers } as Partial<ClaudeQueryOptions>)
-          : {}),
+        ...(hasMcp && !mcpConfigFile ? ({ mcpServers } as Partial<ClaudeQueryOptions>) : {}),
         spawnClaudeCodeProcess,
       };
 
-      if (this.disposed) throw new Error("ClaudeSdkSession was disposed during query creation.");
-      this.queryRuntime = query({ prompt: this.promptQueue, options });
-      if (deferMcp) this.mcpServers.deferUntilReady(this.queryRuntime, mcpServers);
-      else this.mcpServers.initialize(this.queryRuntime, mcpServers);
+      let runtime: Query;
+      try {
+        if (this.disposed) throw new Error("ClaudeSdkSession was disposed during query creation.");
+        runtime = query({ prompt: this.promptQueue, options });
+      } catch (error) {
+        await mcpConfigFile?.dispose();
+        throw error;
+      }
+      this.queryRuntime = runtime;
+      if (mcpConfigFile) this.holdMcpConfigFile(runtime, mcpConfigFile);
+      this.mcpServers.initialize(runtime, mcpServers);
       this.appliedModel = model;
       this.appliedContextWindow = contextWindow;
       this.appliedContextSize = contextSize;
@@ -1652,6 +1774,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   }
 
   private handleSdkMessage(message: SDKMessage): void {
+    if (this.backgroundStopDrain.active) {
+      this.backgroundStopDrain.observe(message);
+      return;
+    }
     if (this.backgroundTaskControls.shouldIgnore(message)) return;
     // Locally queued input is not provider history: Stop can clear it before
     // the SDK consumes it. A main-thread echo/reply confirms it was admitted.
@@ -1687,14 +1813,6 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     this.beginResumedTurnIfNeeded(message);
 
     if (message.type === "system" && message.subtype === "init") {
-      // Connecting before init makes the CLI wait for every MCP before replying.
-      const runtime = this.queryRuntime;
-      if (runtime) {
-        void this.mcpServers.connectDeferred(
-          runtime,
-          () => !this.disposed && runtime === this.queryRuntime,
-        );
-      }
       // Bundled skills are reported both here and in the slash-command list;
       // this set is what splits them out as model-invoked (streaming) skills.
       this.captureSkillNames(message.skills);

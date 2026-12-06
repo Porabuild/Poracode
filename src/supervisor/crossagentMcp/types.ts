@@ -262,8 +262,8 @@ export interface SpawnAgentRequest extends SpawnAgentSelection {
   name?: string;
   /**
    * Run without blocking the parent agent. Background runs remain tied to the
-   * parent thread, survive interruption of its current turn, and are cancelled
-   * when that thread closes.
+   * parent thread, survive ordinary turn completion, and are cancelled by an
+   * explicit parent interrupt or when that thread closes.
    */
   background?: boolean;
   /** Ordered alternate selections tried after a failed attempt. */

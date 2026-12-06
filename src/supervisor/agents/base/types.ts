@@ -168,6 +168,9 @@ export interface ThreadHistory {
   messages: ReadonlyArray<ThreadHistoryEntry>;
 }
 
+/** Why a structured turn is being interrupted. */
+export type StructuredInterruptReason = "user-stop" | "steer";
+
 export interface StructuredSessionHandle {
   launchOptions: AgentLaunchOptions;
   /** Complete provider reference, including opaque resume-scope metadata, after open. */
@@ -272,8 +275,14 @@ export interface StructuredSessionHandle {
    * without concurrent turns omit this and keep the default force-stop path.
    */
   hasUnsettledInterruptedTurns?(): boolean;
-  /** True when the active work can only be stopped by closing this provider session. */
-  requiresSessionCloseForInterrupt?(): boolean;
+  /**
+   * True when the active work can only be stopped by closing this provider
+   * session. `reason` separates an explicit user Stop from an internal steer
+   * interrupt: a provider that must preserve other work for a steer returns
+   * false for `"steer"`. Providers that ignore the reason keep their previous
+   * behavior for both.
+   */
+  requiresSessionCloseForInterrupt?(reason?: StructuredInterruptReason): boolean;
   interruptTurn?(): Promise<void>;
   controlGoal?(control: ThreadGoalControl): Promise<void>;
   /** Negotiate live audio on this structured thread without launching another agent. */
@@ -287,6 +296,13 @@ export interface StructuredSessionHandle {
    * the turn cancelled without waiting for the provider transport.
    */
   forceCompleteTurn?(): void;
+  /**
+   * After a forced stop, resolve with a user-facing message when provider-owned
+   * work could not be confirmed stopped. Process cleanup still proceeds; this
+   * is diagnostic and must not be treated as a disposal failure. Resolves
+   * `undefined` when every known unit of work was confirmed.
+   */
+  forcedStopWarning?(): Promise<string | undefined>;
   resolveServerRequest?(requestId: ThreadServerRequestId, response: unknown): Promise<void>;
   /**
    * Swap the live session onto a new resolved MCP set (provider-level MCP
