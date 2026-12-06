@@ -238,6 +238,7 @@ function HeaderToolMenu(props: {
   } = props;
   const [open, setOpen] = useState(false);
   const [openedBy, setOpenedBy] = useState<"hover" | "explicit">("explicit");
+  const openedByRef = useRef<"hover" | "explicit">("explicit");
   const launcherRef = useRef<HTMLButtonElement>(null);
   const hoverOpeningRef = useRef(false);
   const lastPointerTypeRef = useRef<string | null>(null);
@@ -248,9 +249,13 @@ function HeaderToolMenu(props: {
     onInfoPressEndRef.current = onInfoPressEnd;
   });
   // The capture exists only for the current menu interaction; do not let a
-  // dismissed menu leak its pre-focus panel state into the next open.
+  // dismissed menu leak its pre-focus panel state into the next open. A closed
+  // menu also forgets which interaction opened it: the next open is classified
+  // from its own trigger, not from the previous hover.
   useEffect(() => {
-    if (!open) onInfoPressEndRef.current();
+    if (open) return;
+    hoverOpeningRef.current = false;
+    onInfoPressEndRef.current();
   }, [open]);
 
   const clearOpenTimer = () => {
@@ -291,12 +296,17 @@ function HeaderToolMenu(props: {
       if (document.documentElement.dataset.poracodeDragActive === "true") return;
       onInfoPressStart();
       hoverOpeningRef.current = true;
+      openedByRef.current = "hover";
       setOpenedBy("hover");
       setOpen(true);
     }, HOVER_OPEN_DELAY_MS);
   };
   const scheduleClose = () => {
+    // Leaving always cancels a pending hover-open, but only a menu that hover
+    // itself opened is dismissed on leave. An explicitly clicked or keyboard
+    // opened menu stays until Escape, a press, or an action closes it.
     clearOpenTimer();
+    if (openedByRef.current !== "hover") return;
     if (closeTimerRef.current !== null) return;
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
@@ -326,7 +336,10 @@ function HeaderToolMenu(props: {
     clearOpenTimer();
     clearCloseTimer();
     if (next) onInfoPressStart();
-    if (next && !hoverOpeningRef.current) setOpenedBy("explicit");
+    if (next && !hoverOpeningRef.current) {
+      openedByRef.current = "explicit";
+      setOpenedBy("explicit");
+    }
     hoverOpeningRef.current = false;
     setOpen(next && !blocked);
   };

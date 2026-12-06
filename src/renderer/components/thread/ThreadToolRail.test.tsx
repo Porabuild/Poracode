@@ -261,4 +261,49 @@ describe("ThreadToolRail header menu", () => {
     fireEvent.click(launcher);
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   });
+
+  it("keeps a clicked menu open after the pointer leaves", async () => {
+    renderRail();
+    const launcher = screen.getByRole("button", { name: "Show thread tools" });
+
+    fireEvent.click(launcher);
+    const menu = await screen.findByRole("menu");
+    fireEvent.pointerEnter(launcher, { pointerType: "mouse" });
+    fireEvent.mouseEnter(launcher);
+    fireEvent.pointerLeave(launcher, { pointerType: "mouse" });
+    fireEvent.mouseLeave(launcher);
+    fireEvent.mouseLeave(menu);
+
+    await settle(300);
+    expect(screen.getByRole("menu")).toBe(menu);
+
+    fireEvent.keyDown(menu, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  });
+
+  it("reopens explicitly after a hover-opened menu closes on leave", async () => {
+    renderRail();
+    const launcher = screen.getByRole("button", { name: "Show thread tools" });
+
+    fireEvent.pointerEnter(launcher, { pointerType: "mouse" });
+    fireEvent.mouseEnter(launcher);
+    await screen.findByRole("menu");
+    fireEvent.pointerLeave(launcher, { pointerType: "mouse" });
+    fireEvent.mouseLeave(launcher);
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+    launcher.focus();
+    fireEvent.keyDown(launcher, { key: "Enter", code: "Enter" });
+    const reopened = await screen.findByRole("menu");
+    await waitFor(() => expect(reopened.contains(document.activeElement)).toBe(true));
+
+    fireEvent.pointerEnter(launcher, { pointerType: "mouse" });
+    fireEvent.mouseEnter(launcher);
+    fireEvent.pointerLeave(launcher, { pointerType: "mouse" });
+    fireEvent.mouseLeave(launcher);
+    fireEvent.mouseLeave(reopened);
+
+    await settle(300);
+    expect(screen.getByRole("menu")).toBe(reopened);
+  });
 });

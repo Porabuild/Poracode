@@ -572,6 +572,65 @@ describe("ThreadView", () => {
     });
   });
 
+  it("marks an automatic queued launch in the start request", async () => {
+    const onLaunchConsumed = vi.fn<() => void>();
+
+    renderThreadView({
+      thread: {
+        id: "thread-automatic-launch",
+        projectId: "project-1",
+        title: "Automatic queued Codex thread",
+        agentKind: "codex",
+        config: {
+          model: "gpt-5.4",
+        },
+        status: "launching",
+        attention: "none",
+        canResumeWithConfig: false,
+        archived: false,
+        done: false,
+        starred: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      agentStatus: {
+        kind: "codex",
+        label: "Codex",
+        installed: true,
+        authState: "authenticated",
+        capabilities: {
+          models: [{ id: "gpt-5.4", label: "5.4" }],
+          efforts: ["low"],
+          modelEfforts: {},
+          modes: ["agent"],
+          approvalPolicies: [{ id: "on-request", label: "On Request" }],
+          sandboxModes: [{ id: "read-only", label: "Read Only" }],
+          supportsResume: true,
+          supportsDirectInput: true,
+          liveInputMode: "server",
+          presentationMode: "terminal",
+          settingDefs: [],
+        },
+      },
+      projectLocation: {
+        kind: "windows",
+        path: "C:\\repo",
+      },
+      pendingLaunchPrompt: "hi",
+      pendingLaunchAutomaticPrompt: true,
+      onLaunchConsumed,
+    });
+
+    fireEvent.click(screen.getByText("report terminal size"));
+
+    await waitFor(() => {
+      expect(onLaunchConsumed).toHaveBeenCalledTimes(1);
+      expect(bridge.startThread).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "hi", automaticPrompt: true }),
+      );
+    });
+  });
+
   it("renders a GUI launch prompt and marks working before awaiting the file checkpoint", async () => {
     let resolveCapture!: () => void;
     captureFileCheckpoint.mockReturnValueOnce(

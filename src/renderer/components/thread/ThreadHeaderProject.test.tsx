@@ -7,6 +7,7 @@ import { ThreadHeaderProject } from "./ThreadHeaderProject";
 const actions = vi.hoisted(() => ({
   openNewThread: vi.fn<(projectId?: string) => void>(),
   openInMainWindowFromThread: vi.fn<(navigation: { kind: "project-draft" }) => boolean>(),
+  switchWorkspaceForProject: vi.fn<(projectId: string) => void>(),
 }));
 
 vi.mock("@/renderer/actions/threadActions", async (importOriginal) => ({
@@ -16,6 +17,10 @@ vi.mock("@/renderer/actions/threadActions", async (importOriginal) => ({
 vi.mock("@/renderer/actions/threadWindowActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/renderer/actions/threadWindowActions")>()),
   openInMainWindowFromThread: actions.openInMainWindowFromThread,
+}));
+vi.mock("@/renderer/actions/workspaceActions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/actions/workspaceActions")>()),
+  switchWorkspaceForProject: actions.switchWorkspaceForProject,
 }));
 
 const PROJECT_ID = "remote:desktop-1:project:p1";
@@ -40,10 +45,11 @@ function projectButton() {
 beforeEach(() => {
   actions.openNewThread.mockReset();
   actions.openInMainWindowFromThread.mockReset().mockReturnValue(false);
+  actions.switchWorkspaceForProject.mockReset();
 });
 
 describe("ThreadHeaderProject", () => {
-  it("opens a draft for the exact scoped project in the main window", () => {
+  it("selects the scoped project's workspace before starting its draft", () => {
     renderProject({ projectName: PROJECT_NAME });
 
     fireEvent.click(screen.getByRole("button", { name: `New thread in ${PROJECT_NAME}` }));
@@ -51,7 +57,12 @@ describe("ThreadHeaderProject", () => {
     expect(actions.openInMainWindowFromThread).toHaveBeenCalledExactlyOnceWith({
       kind: "project-draft",
     });
+    expect(actions.switchWorkspaceForProject).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
     expect(actions.openNewThread).toHaveBeenCalledExactlyOnceWith(PROJECT_ID);
+    // The sidebar must already show the project's workspace when the draft opens.
+    expect(actions.switchWorkspaceForProject.mock.invocationCallOrder[0]).toBeLessThan(
+      actions.openNewThread.mock.invocationCallOrder[0]!,
+    );
   });
 
   it("forwards only the project-draft kind from a detached window", () => {
@@ -63,6 +74,7 @@ describe("ThreadHeaderProject", () => {
     expect(actions.openInMainWindowFromThread).toHaveBeenCalledExactlyOnceWith({
       kind: "project-draft",
     });
+    expect(actions.switchWorkspaceForProject).not.toHaveBeenCalled();
     expect(actions.openNewThread).not.toHaveBeenCalled();
   });
 
