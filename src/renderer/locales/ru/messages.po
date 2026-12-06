@@ -4154,7 +4154,7 @@ msgstr "Закрыть порт {0}?"
 msgid "Close PR"
 msgstr "Закрыть PR"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Close preview"
 msgstr "Закрыть предпросмотр"
@@ -8619,6 +8619,10 @@ msgstr "Полный доступ"
 msgid "Full configuration"
 msgstr "Полная конфигурация"
 
+#: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
+msgid "Full resolution unavailable"
+msgstr "Полное разрешение недоступно"
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 msgid "Fullscreen overlay"
 msgstr "Полноэкранное наложение"
@@ -9493,7 +9497,8 @@ msgstr "Неизвестное поле в plugin.json проигнориров�
 msgid "Image"
 msgstr "Изображение"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 msgid "Image preview"
 msgstr "Предпросмотр изображения"
 
@@ -10676,6 +10681,10 @@ msgstr "Загрузка файла…"
 msgid "Loading fonts…"
 msgstr "Загрузка шрифтов…"
 
+#: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
+msgid "Loading full resolution…"
+msgstr "Загрузка полного разрешения…"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Loading host settings…"
 msgstr "Загрузка настроек хоста…"
@@ -10787,7 +10796,7 @@ msgid "Loading:"
 msgstr "Загрузка:"
 
 #: src/renderer/app.tsx
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
@@ -12345,7 +12354,7 @@ msgstr "Следующий чат"
 msgid "Next chat in workspace"
 msgstr "Следующий чат в рабочей области"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 msgid "Next image"
 msgstr "Следующее изображение"
 
@@ -13491,7 +13500,7 @@ msgid "Open image {0} of {1}"
 msgstr "Открыть изображение {0} из {1}"
 
 #. placeholder {0}: itemIndex + 1
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 msgid "Open image {0} of {count}"
 msgstr "Открыть изображение {0} из {count}"
 
@@ -14773,7 +14782,7 @@ msgstr "Предыдущий чат"
 msgid "Previous chat in workspace"
 msgstr "Предыдущий чат в рабочей области"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 msgid "Previous image"
 msgstr "Предыдущее изображение"
 
@@ -16453,7 +16462,7 @@ msgstr "Только использование, сохранённое на э�
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/common/GithubPollingNotice.tsx
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
@@ -20710,7 +20719,7 @@ msgstr "Этот компьютер"
 msgid "This machine (local)"
 msgstr "Эта машина (локально)"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.tsx
 msgid "This media preview is unavailable."
@@ -22698,7 +22707,9 @@ msgstr "Версия"
 msgid "via {0}"
 msgstr "через {0}"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
+#: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/media/NativeMediaView.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
 msgid "Video preview"
@@ -23565,13 +23576,13 @@ msgstr "z.ai"
 msgid "Zoom"
 msgstr "Масштаб"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom in"
 msgstr "Увеличить"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom out"

@@ -32,6 +32,9 @@
     <string name="rich_chat_activity">Activité</string>
     <string name="rich_chat_image_description">Image de la conversation</string>
     <string name="rich_chat_image_unavailable">Cette image n’a pas pu être affichée de manière sûre.</string>
+    <string name="rich_chat_image_position">Image %1$d sur %2$d</string>
+    <string name="rich_chat_image_counter">%1$d / %2$d</string>
+    <string name="rich_chat_image_full_resolution_unavailable">Pleine résolution indisponible</string>
     <string name="rich_chat_add_attachment">Ajouter une pièce jointe</string>
     <string name="rich_chat_remove_attachment">Supprimer la pièce jointe %1$s</string>
     <string name="rich_chat_attachment_invalid">Choisissez un fichier non vide de 20 Mio maximum.</string>

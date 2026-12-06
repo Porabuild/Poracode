@@ -4154,7 +4154,7 @@ msgstr "포트 {0}을(를) 닫을까요?"
 msgid "Close PR"
 msgstr "PR 닫기"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/thread/ThreadAgentVisionDock.tsx
 msgid "Close preview"
 msgstr "미리보기 닫기"
@@ -8619,6 +8619,10 @@ msgstr "전체 액세스"
 msgid "Full configuration"
 msgstr "전체 구성"
 
+#: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
+msgid "Full resolution unavailable"
+msgstr "전체 해상도를 사용할 수 없음"
+
 #: src/renderer/views/SettingsOverlay/parts/BrowserSettings.tsx
 msgid "Fullscreen overlay"
 msgstr "전체화면 오버레이"
@@ -9493,7 +9497,8 @@ msgstr "plugin.json의 알 수 없는 필드를 무시했습니다."
 msgid "Image"
 msgstr "이미지"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 msgid "Image preview"
 msgstr "이미지 미리보기"
 
@@ -10676,6 +10681,10 @@ msgstr "파일 로드 중…"
 msgid "Loading fonts…"
 msgstr "글꼴 불러오는 중…"
 
+#: src/renderer/components/composer/ImageLightboxOriginalStatus.tsx
+msgid "Loading full resolution…"
+msgstr "전체 해상도 로드 중…"
+
 #: src/renderer/views/SettingsOverlay/parts/RemoteHostSettingsSection.tsx
 msgid "Loading host settings…"
 msgstr "호스트 설정을 불러오는 중…"
@@ -10787,7 +10796,7 @@ msgid "Loading:"
 msgstr "로드 중:"
 
 #: src/renderer/app.tsx
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/providers/settings/ModelProviderManager.tsx
@@ -12345,7 +12354,7 @@ msgstr "다음 채팅"
 msgid "Next chat in workspace"
 msgstr "작업 영역의 다음 채팅"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 msgid "Next image"
 msgstr "다음 이미지"
 
@@ -13491,7 +13500,7 @@ msgid "Open image {0} of {1}"
 msgstr "이미지 {0}/{1} 열기"
 
 #. placeholder {0}: itemIndex + 1
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
 msgid "Open image {0} of {count}"
 msgstr "이미지 {0}/{count} 열기"
 
@@ -14773,7 +14782,7 @@ msgstr "이전 채팅"
 msgid "Previous chat in workspace"
 msgstr "작업 영역의 이전 채팅"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 msgid "Previous image"
 msgstr "이전 이미지"
 
@@ -16453,7 +16462,7 @@ msgstr "이 호스트에 보관된 사용량만 포함합니다."
 #: src/renderer/commands/CommandPalette.tsx
 #: src/renderer/commands/EverythingSearchResults.tsx
 #: src/renderer/components/common/GithubPollingNotice.tsx
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/mcp/McpExternalImportModal.tsx
 #: src/renderer/components/mcp/RemoteMcpServersManager.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
@@ -20710,7 +20719,7 @@ msgstr "이 기기"
 msgid "This machine (local)"
 msgstr "이 머신(로컬)"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
 #: src/renderer/views/FileEditorOverlay/parts/FileEditorPane/parts/EditorMediaViews.tsx
 msgid "This media preview is unavailable."
@@ -22698,7 +22707,9 @@ msgstr "버전"
 msgid "via {0}"
 msgstr "{0}을(를) 통해"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxSlide.tsx
+#: src/renderer/components/composer/ImageLightboxThumbnailStrip.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/media/NativeMediaView.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/MarkdownVideo.tsx
 msgid "Video preview"
@@ -23565,13 +23576,13 @@ msgstr "z.ai"
 msgid "Zoom"
 msgstr "확대/축소"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom in"
 msgstr "확대"
 
-#: src/renderer/components/composer/ImageLightbox.tsx
+#: src/renderer/components/composer/ImageLightboxView.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/NativeVisual.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserMenu.tsx
 msgid "Zoom out"

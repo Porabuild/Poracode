@@ -7,8 +7,13 @@ import { describe, expect, it, vi } from "vitest";
 import { estimateRuntimeEventBytes } from "@/shared/runtimeEventSize";
 import type { RuntimeEvent } from "@/shared/contracts";
 import type { SupervisorEvent } from "@/shared/ipc";
-import { RuntimeEventBuffer } from "../../runtime/threadSession/runtimeEventBuffer";
+import {
+  RUNTIME_EVENT_MAX_SINGLE_EVENT_BYTES,
+  RuntimeEventBuffer,
+} from "../../runtime/threadSession/runtimeEventBuffer";
 import { RuntimeEventRouter } from "../../runtime/threadSession/runtimeEventRouter";
+import { createGradientPng } from "../../runtime/transcriptImage.testFixtures";
+import { TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES } from "../../runtime/transcriptImageEncoding";
 import { createCodexMapperState, mapCodexNotification } from "./canonicalMapping";
 import { readCodexImageViewPreview } from "./canonicalMapping/toolExtraction";
 import { setupCodexStructuredSession } from "./structuredSessionTestHarness";
@@ -69,9 +74,16 @@ describe("Codex image view admission", () => {
         );
         const previewEvent = harness.events.find((event) => event.type === "item.completed")!;
         const image = (previewEvent as { payload: { images: string[] } }).payload.images[0]!;
-        const metadata = await sharp(Buffer.from(image.split(",")[1]!, "base64")).metadata();
+        const previewBytes = Buffer.from(image.split(",")[1]!, "base64");
+        const metadata = await sharp(previewBytes).metadata();
+        // The original exceeds the event budget, so it is re-encoded at full
+        // pixel size rather than shrunk to the old 1600px bound.
         expect(metadata.format).toBe("webp");
-        expect(metadata.width).toBeLessThanOrEqual(1600);
+        expect(metadata.width).toBe(2048);
+        expect(previewBytes.length).toBeLessThanOrEqual(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES);
+        expect(estimateRuntimeEventBytes(previewEvent)).toBeLessThan(
+          RUNTIME_EVENT_MAX_SINGLE_EVENT_BYTES,
+        );
         const started = harness.events.find((event) => event.type === "item.started")!;
         expect(previewEvent).toMatchObject({ itemId: (started as { itemId: string }).itemId });
         expect(harness.events).toContainEqual(expect.objectContaining({ type: "item.completed" }));
@@ -174,20 +186,121 @@ describe("Codex image view admission", () => {
     }
   });
 
+  it("delivers an image over 512 KiB that fits the event budget as its original bytes", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "poracode-codex-original-image-"));
+    try {
+      const path = join(dir, "composite.png");
+      const width = 2400;
+      const height = 1500;
+      const source = await createGradientPng(width, height);
+      expect(source.length).toBeGreaterThan(512 * 1024);
+      expect(source.length).toBeLessThanOrEqual(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES);
+      await writeFile(path, source);
+
+      const image = await readCodexImageViewPreview(path);
+      expect(image).toMatch(/^data:image\/png;base64,/);
+      const delivered = Buffer.from(image!.split(",")[1]!, "base64");
+      expect(delivered.equals(source)).toBe(true);
+      expect(await sharp(delivered).metadata()).toMatchObject({ width, height });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a completion that already carries a lot of text inside the single-event bound", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "poracode-codex-shared-event-"));
+    try {
+      const path = join(dir, "generated.png");
+      // About 3 MB of incompressible pixels: within the plain image budget, so
+      // forwarding it as-is would push the completion past the event bound.
+      const source = await sharp(randomBytes(1000 * 1000 * 3), {
+        raw: { width: 1000, height: 1000, channels: 3 },
+      })
+        .png({ compressionLevel: 0 })
+        .toBuffer();
+      expect(source.length).toBeGreaterThan(2_900_000);
+      expect(source.length).toBeLessThanOrEqual(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES);
+      await writeFile(path, source);
+      // The mapper carries the text in both `args` and `result`.
+      const revisedPrompt = "p".repeat(2_500_000);
+      expect(
+        estimateRuntimeEventBytes({
+          type: "item.completed",
+          threadId: "local-thread",
+          itemId: "image",
+          payload: {
+            status: "success",
+            args: { revisedPrompt },
+            result: { revisedPrompt },
+            images: [`data:image/png;base64,${source.toString("base64")}`],
+          },
+        }),
+      ).toBeGreaterThan(RUNTIME_EVENT_MAX_SINGLE_EVENT_BYTES);
+
+      const harness = setupCodexStructuredSession();
+      const item = { id: "image", type: "imageGeneration", fileId: "file-generated" };
+      harness.notify("item/started", { threadId: "provider-thread", item });
+      harness.notify("item/completed", {
+        threadId: "provider-thread",
+        item: { ...item, savedPath: path, revisedPrompt, status: "completed" },
+      });
+      await vi.waitFor(
+        () =>
+          expect(
+            harness.events.some(
+              (event) =>
+                event.type === "item.completed" &&
+                (event.payload as { images?: unknown }).images !== undefined,
+            ),
+          ).toBe(true),
+        { timeout: 10_000 },
+      );
+      const completed = harness.events.find((event) => event.type === "item.completed")!;
+      const payload = completed.payload as {
+        images: string[];
+        result?: { revisedPrompt?: string };
+      };
+      expect(payload.result?.revisedPrompt).toHaveLength(revisedPrompt.length);
+      expect(payload.images[0]).toMatch(/^data:image\/webp;base64,/);
+      expect(estimateRuntimeEventBytes(completed)).toBeLessThanOrEqual(
+        RUNTIME_EVENT_MAX_SINGLE_EVENT_BYTES,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("skips reading the file when the completion leaves no room for an image", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "poracode-codex-no-room-"));
+    try {
+      const path = join(dir, "composite.png");
+      await writeFile(path, await createGradientPng(2400, 1500));
+      expect(await readCodexImageViewPreview(path, undefined, 0)).toBeUndefined();
+      expect(await readCodexImageViewPreview(path, undefined, 64 * 1024)).toMatch(
+        /^data:image\/webp;base64,/,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("snapshots reused image paths and admits unopened child previews in lifecycle order", async () => {
     const dir = await mkdtemp(join(tmpdir(), "poracode-codex-child-image-"));
     try {
       const path = join(dir, "display.png");
+      // Stored (uncompressed) and above the event budget, so the preview is a
+      // small WebP re-encode of a solid colour rather than the original bytes.
       const source = await sharp({
         create: {
-          width: 800,
-          height: 800,
+          width: 1200,
+          height: 1200,
           channels: 3,
           background: "red",
         },
       })
         .png({ compressionLevel: 0 })
         .toBuffer();
+      expect(source.length).toBeGreaterThan(TRANSCRIPT_IMAGE_EVENT_BUDGET_BYTES);
       await writeFile(path, source);
       const harness = setupCodexStructuredSession();
       const emit = (

@@ -29,6 +29,12 @@ import {
 } from "@/host/remote/portForward/forwardOriginIdentity";
 import { readOrCreateForwardOriginSecret } from "@/host/remote/portForward/forwardOriginSecret";
 import { createRemoteAuditLog } from "@/host/remote/server/auditLog";
+import {
+  setImageCardVariantGenerator,
+  setImageCardVariantStoreDir,
+} from "@/host/remote/server/imageCardVariant";
+import { generateImageCardVariant } from "@/host/remote/server/imageCardVariantGenerator";
+import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { createPortForwarding } from "@/host/remote/portForward/portForwarding";
 import {
   createPushGateway,
@@ -129,6 +135,7 @@ export async function composeHeadlessRemoteHost(
   // These are assigned after the core is constructed and before its supervisor
   // starts, so the event callback always sees the completed composition.
   let serverRef: RemoteAccessServer | null = null;
+  let cardVariantsInstalled = false;
   let durableServices: BackendDurableServices | null = null;
   // A lazy supervisor launch during composition waits until both ingress
   // owners exist instead of reading their still-empty extra env.
@@ -219,7 +226,18 @@ export async function composeHeadlessRemoteHost(
         relayHandle?.dispose();
         relayHandle = null;
       },
-      () => serverRef?.dispose(),
+      async () => {
+        await serverRef?.dispose();
+        // Dispose steps run concurrently, so the card-variant cleanup is chained
+        // here: once the server is down no route can ask for a variant. A failed
+        // server dispose skips it and the retry runs it. It also covers a
+        // startup that failed after the install but before the server existed.
+        if (!cardVariantsInstalled) return;
+        setImageCardVariantGenerator(null);
+        // Awaits the previous store's pending writes before releasing it.
+        await setImageCardVariantStoreDir(null);
+        cardVariantsInstalled = false;
+      },
       // The advertisement names this server's endpoint, so it stops with it.
       () => stopMdnsAdvertiser(),
       () => pushCoordinator?.dispose(),
@@ -654,6 +672,18 @@ export async function composeHeadlessRemoteHost(
       ...(options.forwardablePorts ? { forwardablePorts: options.forwardablePorts } : {}),
     });
     portForwardingRef = portForwarding;
+
+    // Same card-variant wiring as the desktop composition, so a standalone host
+    // serves downscaled transcript cards instead of full bytes. The on-disk
+    // store is a derived, disposable cache: a failure to open it is reported
+    // and startup continues without it.
+    setImageCardVariantGenerator(generateImageCardVariant);
+    cardVariantsInstalled = true;
+    await setImageCardVariantStoreDir(
+      join(resolvePoracodePaths(paths.baseDir).cacheDir, "image-card-variants-v1"),
+    ).catch((error: unknown) => {
+      options.reportError?.(error);
+    });
 
     const server: RemoteAccessServer = new RemoteAccessServer({
       deviceWorkspace: durableServices.deviceWorkspace,

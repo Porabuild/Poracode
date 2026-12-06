@@ -777,11 +777,11 @@ final class ModelFamilySelectionTests: XCTestCase {
       ]),
     ]
     XCTAssertEqual(
-      ModelFamilies.availableEffortOptions(caps, config: config(model: "orchestrator")),
+      ModelFamilies.efforts(caps, config: config(model: "orchestrator")),
       []
     )
     XCTAssertEqual(
-      ModelFamilies.availableEffortOptions(caps, config: config(model: "pro")),
+      ModelFamilies.efforts(caps, config: config(model: "pro")),
       ["Low", "High"]
     )
   }

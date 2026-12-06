@@ -6221,7 +6221,7 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.82);
+  background: rgba(0, 0, 0, calc(0.82 * var(--lightbox-dismiss-backdrop, 1)));
   cursor: var(--interactive-cursor);
   animation: poracode-lightbox-fade-in 150ms ease-out;
   overflow: hidden;
@@ -6271,6 +6271,29 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   inset: 3rem 3rem 8.25rem;
 }
 
+/* Pager track: holds the previous, current and next slides. It moves only while
+   a swipe drags or settles; at rest it carries no transform at all. */
+.poracode-image-lightbox__track {
+  position: absolute;
+  inset: 0;
+}
+
+/* Only while dragging or settling: a permanent will-change would keep the
+   layer rastered at one size for as long as the lightbox is open. */
+.poracode-image-lightbox__track--active {
+  will-change: transform;
+}
+
+/* One page, laid over the whole stage. The slide's own inline transform shifts
+   a neighbor by one stage width plus the pager gap. */
+.poracode-image-lightbox__slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .poracode-image-lightbox__image {
   max-width: 100%;
   max-height: 100%;
@@ -6281,6 +6304,11 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   transform-origin: center;
   transition: transform 120ms ease-out;
   user-select: none;
+}
+
+/* Only while a gesture is in flight: a permanent will-change keeps Chromium
+   rastering the layer at its scale-1 size and stretching it when zoomed. */
+.poracode-image-lightbox__image--interacting {
   will-change: transform;
 }
 
@@ -6336,8 +6364,14 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   z-index: 2;
 }
 
-.poracode-image-lightbox__nav:hover {
+.poracode-image-lightbox__nav:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.22);
+}
+
+/* At the first or last image there is nothing to page to. */
+.poracode-image-lightbox__nav:disabled {
+  opacity: 0.35;
+  cursor: default;
 }
 
 .poracode-image-lightbox__nav--prev {
@@ -6425,7 +6459,8 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
 }
 
 .poracode-image-lightbox__zoom,
-.poracode-image-lightbox__counter {
+.poracode-image-lightbox__counter,
+.poracode-image-lightbox__status {
   display: flex;
   align-items: center;
   padding: 0.3rem 0.75rem;
@@ -6439,6 +6474,12 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
 .poracode-image-lightbox__zoom {
   gap: 0.25rem;
   padding: 0.2rem 0.35rem;
+}
+
+.poracode-image-lightbox__status {
+  gap: 0.375rem;
+  min-height: 2rem;
+  padding-block: 0.2rem;
 }
 
 .poracode-image-lightbox__zoom-button {
@@ -6468,8 +6509,57 @@ html[data-keyboard-navigation] .poracode-thread-mention-chip:focus-visible {
   text-align: center;
 }
 
+/* Swipe down to close (touch and pen). useImageLightboxDismiss sets data-dismiss
+   on the dialog and the --lightbox-dismiss-* properties read here; at rest neither
+   exists and none of this applies. The dialog's own background-color transition is
+   the settle's clock (see its onTransitionEnd), so it runs as long as the move. */
+.poracode-image-lightbox[data-dismiss] {
+  transition: background-color var(--lightbox-dismiss-duration, 0ms)
+    var(--lightbox-dismiss-easing, linear);
+}
+
+.poracode-image-lightbox[data-dismiss] .poracode-image-lightbox__stage {
+  transform: translate3d(0, var(--lightbox-dismiss-y, 0px), 0)
+    scale(var(--lightbox-dismiss-scale, 1));
+  transition: transform var(--lightbox-dismiss-duration, 0ms) var(--lightbox-dismiss-easing, linear);
+  will-change: transform;
+}
+
+.poracode-image-lightbox[data-dismiss] .poracode-image-lightbox__close,
+.poracode-image-lightbox[data-dismiss] .poracode-image-lightbox__nav,
+.poracode-image-lightbox[data-dismiss] .poracode-image-lightbox__footer {
+  opacity: var(--lightbox-dismiss-chrome, 1);
+  transition: opacity var(--lightbox-dismiss-duration, 0ms) var(--lightbox-dismiss-easing, linear);
+}
+
+.poracode-image-lightbox[data-dismiss] .poracode-image-lightbox__nav:disabled {
+  opacity: calc(0.35 * var(--lightbox-dismiss-chrome, 1));
+}
+
+/* Faded chrome must not catch the drag's touches; a closing lightbox takes none. */
+.poracode-image-lightbox[data-dismiss="dragging"] .poracode-image-lightbox__close,
+.poracode-image-lightbox[data-dismiss="dragging"] .poracode-image-lightbox__nav,
+.poracode-image-lightbox[data-dismiss="dragging"] .poracode-image-lightbox__footer,
+.poracode-image-lightbox[data-dismiss="closing"] .poracode-image-lightbox__close,
+.poracode-image-lightbox[data-dismiss="closing"] .poracode-image-lightbox__nav,
+.poracode-image-lightbox[data-dismiss="closing"] .poracode-image-lightbox__footer,
+.poracode-image-lightbox[data-dismiss="closing"] .poracode-image-lightbox__stage {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .poracode-image-lightbox__image {
+    transition: none;
+  }
+
+  /* The track's settle transition is set inline; reduced motion settles instantly. */
+  .poracode-image-lightbox__track {
+    transition: none !important;
+  }
+}
+
 html[data-compact-layout] .poracode-image-lightbox {
-  background: rgba(0, 0, 0, 0.96);
+  background: rgba(0, 0, 0, calc(0.96 * var(--lightbox-dismiss-backdrop, 1)));
 }
 
 html[data-compact-layout] .poracode-image-lightbox__stage {

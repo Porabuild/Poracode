@@ -39,10 +39,29 @@ function source(overrides: Partial<ImageViewSource> = {}): ImageViewSource {
   };
 }
 
-function renderCard(s: ImageViewSource, resolveFullSrc?: () => Promise<string>) {
+type FullResource = NonNullable<lightbox.LightboxImage["resource"]>;
+
+function fullResourceFixture(): FullResource {
+  return {
+    key: "full-coordinate",
+    subscribe: vi.fn<(listener: () => void) => () => void>(() => () => {}),
+    getSnapshot: vi.fn<() => string>(() => ""),
+    request: vi.fn<() => void>(),
+  };
+}
+
+function renderCard(
+  s: ImageViewSource,
+  resolveFullSrc?: () => Promise<string>,
+  fullResource?: FullResource,
+) {
   const view = render(
     <AppProvider>
-      <ImageCard source={s} {...(resolveFullSrc ? { resolveFullSrc } : {})} />
+      <ImageCard
+        source={s}
+        {...(resolveFullSrc ? { resolveFullSrc } : {})}
+        {...(fullResource ? { fullResource } : {})}
+      />
     </AppProvider>,
   );
   const img = view.container.querySelector("img")!;
@@ -165,6 +184,285 @@ describe("ImageCard", () => {
       lightbox.closeImageLightbox();
       preview.mockRestore();
       upgrade.mockRestore();
+    }
+  });
+
+  it("opens the lightbox with the full resource and keeps it on the upgraded image", async () => {
+    const original = Promise.withResolvers<string>();
+    const preview = vi.spyOn(lightbox, "openImageLightbox");
+    const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+    const resource = fullResourceFixture();
+    try {
+      const { view } = renderCard(source({ src: "blob:card" }), () => original.promise, resource);
+      fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      expect(preview).toHaveBeenCalledExactlyOnceWith(
+        [
+          {
+            src: "blob:card",
+            previewSrc: "blob:card",
+            alt: "A screenshot",
+            mime: "image/png",
+            fileName: "shot.png",
+            width: 800,
+            height: 600,
+            resource,
+            readBytes: expect.any(Function),
+          },
+        ],
+        0,
+      );
+      expect(preview.mock.calls[0]![0][0]!.resource).toBe(resource);
+      await act(async () => original.resolve("blob:full"));
+      expect(upgrade).toHaveBeenCalledExactlyOnceWith(
+        "blob:card",
+        [
+          {
+            src: "blob:full",
+            previewSrc: "blob:card",
+            alt: "A screenshot",
+            mime: "image/png",
+            fileName: "shot.png",
+            width: 800,
+            height: 600,
+            resource,
+          },
+        ],
+        undefined,
+      );
+      expect(upgrade.mock.calls[0]![1][0]!.resource).toBe(resource);
+    } finally {
+      lightbox.closeImageLightbox();
+      preview.mockRestore();
+      upgrade.mockRestore();
+    }
+  });
+
+  it("keeps the resource when the live gallery already holds the same image", async () => {
+    const original = Promise.withResolvers<string>();
+    const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+    const resource = fullResourceFixture();
+    vi.mocked(getThreadGalleryImages).mockReturnValueOnce([
+      { src: "blob:other" },
+      { src: "blob:full", resource: fullResourceFixture() },
+    ]);
+    try {
+      const { view } = renderCard(source({ src: "blob:card" }), () => original.promise, resource);
+      fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      await act(async () => original.resolve("blob:full"));
+      expect(upgrade.mock.calls[0]![1][1]!.resource).toBe(resource);
+      expect(upgrade.mock.calls[0]![2]).toBe("thread");
+    } finally {
+      lightbox.closeImageLightbox();
+      upgrade.mockRestore();
+    }
+  });
+
+  it("accepts a gallery candidate with the same resource key as the upgraded image", async () => {
+    const original = Promise.withResolvers<string>();
+    const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+    const resource = fullResourceFixture();
+    const neighbor = { src: "blob:other" };
+    const candidate = { src: "blob:stale", alt: "Gallery entry", resource: fullResourceFixture() };
+    vi.mocked(getThreadGalleryImages).mockReturnValueOnce([neighbor, candidate]);
+    try {
+      const { view } = renderCard(source({ src: "blob:card" }), () => original.promise, resource);
+      fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      await act(async () => original.resolve("blob:full"));
+      expect(upgrade).toHaveBeenCalledExactlyOnceWith(
+        "blob:card",
+        [
+          neighbor,
+          {
+            src: "blob:full",
+            previewSrc: "blob:card",
+            alt: "A screenshot",
+            mime: "image/png",
+            fileName: "shot.png",
+            width: 800,
+            height: 600,
+            resource,
+          },
+        ],
+        "thread",
+      );
+    } finally {
+      lightbox.closeImageLightbox();
+      upgrade.mockRestore();
+    }
+  });
+
+  it("does not match unrelated resource-less gallery entries when no resource backs the card", async () => {
+    const original = Promise.withResolvers<string>();
+    const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+    vi.mocked(getThreadGalleryImages).mockReturnValueOnce([{ src: "blob:other" }]);
+    try {
+      const { view } = renderCard(source({ src: "blob:card" }), () => original.promise);
+      fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      await act(async () => original.resolve("blob:full"));
+      expect(upgrade).toHaveBeenCalledExactlyOnceWith(
+        "blob:card",
+        [expect.objectContaining({ src: "blob:full" })],
+        undefined,
+      );
+    } finally {
+      lightbox.closeImageLightbox();
+      upgrade.mockRestore();
+    }
+  });
+
+  it.each(["empty", "failure"])(
+    "reports the failure and keeps a resource-backed preview open after full-resolution %s",
+    async (outcome) => {
+      const resolveFull = vi.fn<() => Promise<string>>(() =>
+        outcome === "empty" ? Promise.resolve("") : Promise.reject(new Error("timed out")),
+      );
+      const preview = vi.spyOn(lightbox, "openImageLightbox");
+      const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+      const danger = vi.spyOn(toast, "danger").mockImplementation(() => "image-error");
+      const resource = fullResourceFixture();
+      try {
+        const { view } = renderCard(source({ src: "blob:card-jpeg" }), resolveFull, resource);
+        await act(async () => {
+          fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+        });
+        expect(preview).toHaveBeenCalledExactlyOnceWith(
+          [expect.objectContaining({ src: "blob:card-jpeg", resource })],
+          0,
+        );
+        // No live gallery holds the image, so the single-image dialog stays as opened.
+        expect(upgrade).not.toHaveBeenCalled();
+        expect(danger).toHaveBeenCalledOnce();
+      } finally {
+        preview.mockRestore();
+        upgrade.mockRestore();
+        lightbox.closeImageLightbox();
+        danger.mockRestore();
+      }
+    },
+  );
+
+  it.each(["empty", "failure"])(
+    "attaches the live gallery around the same image after full-resolution %s",
+    async (outcome) => {
+      const resolveFull = vi.fn<() => Promise<string>>(() =>
+        outcome === "empty" ? Promise.resolve("") : Promise.reject(new Error("timed out")),
+      );
+      const preview = vi.spyOn(lightbox, "openImageLightbox");
+      const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+      const danger = vi.spyOn(toast, "danger").mockImplementation(() => "image-error");
+      const resource = fullResourceFixture();
+      const neighbor = { src: "blob:other", alt: "Neighbor" };
+      const candidate = { src: "", alt: "Gallery entry", resource: fullResourceFixture() };
+      vi.mocked(getThreadGalleryImages).mockClear();
+      vi.mocked(getThreadGalleryImages).mockReturnValueOnce([neighbor, candidate]);
+      try {
+        const { view } = renderCard(source({ src: "blob:card" }), resolveFull, resource);
+        await act(async () => {
+          fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+        });
+        expect(getThreadGalleryImages).toHaveBeenCalledExactlyOnceWith("thread", {
+          lightbox: true,
+        });
+        expect(danger).toHaveBeenCalledOnce();
+        expect(upgrade).toHaveBeenCalledExactlyOnceWith(
+          "blob:card",
+          [
+            neighbor,
+            {
+              src: "blob:card",
+              previewSrc: "blob:card",
+              alt: "A screenshot",
+              mime: "image/png",
+              fileName: "shot.png",
+              width: 800,
+              height: 600,
+              resource,
+              readBytes: expect.any(Function),
+            },
+          ],
+          "thread",
+        );
+        const gallery = upgrade.mock.calls[0]![1];
+        expect(gallery).toHaveLength(2);
+        expect(gallery[0]).toBe(neighbor);
+        expect(gallery[1]!.resource).toBe(resource);
+        // Copy and save stay available while the original is pending.
+        expect(gallery[1]!.readBytes).toBe(preview.mock.calls[0]![0][0]!.readBytes);
+      } finally {
+        lightbox.closeImageLightbox();
+        preview.mockRestore();
+        upgrade.mockRestore();
+        danger.mockRestore();
+      }
+    },
+  );
+
+  it("skips the gallery attach when no gallery entry shares the resource key", async () => {
+    const resolveFull = vi.fn<() => Promise<string>>(() => Promise.reject(new Error("timed out")));
+    const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+    const danger = vi.spyOn(toast, "danger").mockImplementation(() => "image-error");
+    const unrelated = {
+      key: "other-coordinate",
+      subscribe: vi.fn<(listener: () => void) => () => void>(() => () => {}),
+      getSnapshot: vi.fn<() => string>(() => ""),
+      request: vi.fn<() => void>(),
+    };
+    vi.mocked(getThreadGalleryImages).mockReturnValueOnce([
+      { src: "blob:other" },
+      { src: "", resource: unrelated },
+    ]);
+    try {
+      const { view } = renderCard(source({ src: "blob:card" }), resolveFull, fullResourceFixture());
+      await act(async () => {
+        fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      });
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(danger).toHaveBeenCalledOnce();
+    } finally {
+      lightbox.closeImageLightbox();
+      upgrade.mockRestore();
+      danger.mockRestore();
+    }
+  });
+
+  it("neither attaches the gallery nor toasts when the lightbox changed before the failure", async () => {
+    const original = Promise.withResolvers<string>();
+    const upgrade = vi.spyOn(lightbox, "updateImageLightboxFromPreview");
+    const danger = vi.spyOn(toast, "danger").mockImplementation(() => "image-error");
+    try {
+      const { view } = renderCard(
+        source({ src: "blob:card" }),
+        () => original.promise,
+        fullResourceFixture(),
+      );
+      fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      lightbox.openImageLightbox([{ src: "blob:unrelated" }], 0);
+      await act(async () => original.reject(new Error("timed out")));
+      expect(upgrade).not.toHaveBeenCalled();
+      expect(danger).not.toHaveBeenCalled();
+    } finally {
+      lightbox.closeImageLightbox();
+      upgrade.mockRestore();
+      danger.mockRestore();
+    }
+  });
+
+  it("still reports a failed preview upgrade when no resource backs it", async () => {
+    const resolveFull = vi.fn<() => Promise<string>>(() => Promise.reject(new Error("offline")));
+    const preview = vi.spyOn(lightbox, "openImageLightbox");
+    const danger = vi.spyOn(toast, "danger").mockImplementation(() => "image-error");
+    try {
+      const { view } = renderCard(source({ src: "blob:card-jpeg" }), resolveFull);
+      await act(async () => {
+        fireEvent.click(view.getByRole("button", { name: "Open image preview" }));
+      });
+      expect(preview).toHaveBeenCalledOnce();
+      expect(preview.mock.calls[0]![0][0]).not.toHaveProperty("resource");
+      expect(danger).toHaveBeenCalledOnce();
+    } finally {
+      preview.mockRestore();
+      lightbox.closeImageLightbox();
+      danger.mockRestore();
     }
   });
 

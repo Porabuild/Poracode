@@ -87,6 +87,7 @@ import { isStaleCodexTurnCompletion, nextCodexInterruptTurnId } from "./turnInte
 import { readRecord, readTurnState } from "./canonicalMapping/readers";
 import { isPoracodeAttachmentPath } from "@/shared/inlineImagePayload";
 import { readCodexImageViewPreview } from "./canonicalMapping/toolExtraction";
+import { transcriptImageBudgetFor } from "../../runtime/transcriptImageEncoding";
 import { CodexAsyncQuestionAttention } from "./asyncQuestionAttention";
 
 export { deriveCodexStructuredState, parseCodexSocketMessage } from "./acpProtocol";
@@ -438,12 +439,19 @@ export class CodexStructuredSession implements StructuredSessionHandle {
         this.imageViewPaths?.delete(event.itemId);
         if (path && payload?.status === "success" && !payload.images) {
           // Keep completion with its preview so unopened child histories retain
-          // their routing until the image is admitted, too.
-          void readCodexImageViewPreview(path, this.wslDistro).then((image) => {
+          // their routing until the image is admitted, too. The preview shares
+          // one canonical event with the rest of the completion, so it only
+          // gets the bytes that event still has room for.
+          const completed = { ...event, payload };
+          void readCodexImageViewPreview(
+            path,
+            this.wslDistro,
+            transcriptImageBudgetFor(completed),
+          ).then((image) => {
             if (this.isDisposed) return;
             this.emitRuntimeEvents([
               {
-                ...event,
+                ...completed,
                 payload: { ...payload, ...(image ? { images: [image] } : {}) },
               },
             ]);

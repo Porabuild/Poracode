@@ -135,8 +135,8 @@ vi.mock("./BackendRemoteBrowserProxy", () => ({
   },
 }));
 
-vi.mock("./BackendImagePreview", () => ({
-  generateBackendImageCardVariant: vi.fn<() => null>(() => null),
+vi.mock("@/host/remote/server/imageCardVariantGenerator", () => ({
+  generateImageCardVariant: vi.fn<() => null>(() => null),
 }));
 vi.mock("@/host/remote/server/imagePreviewGenerator", () => ({
   generateImagePreview: vi.fn<() => null>(() => null),

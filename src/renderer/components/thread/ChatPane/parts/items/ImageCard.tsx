@@ -17,6 +17,7 @@ import {
   imageLightboxRevision,
   openImageLightbox,
   updateImageLightboxFromPreview,
+  type LightboxImage,
 } from "@/renderer/components/composer/ImageLightbox";
 import {
   getThreadGalleryImages,
@@ -66,6 +67,13 @@ interface ImageCardProps {
    * when unavailable; actions report the failure without using card bytes.
    */
   resolveFullSrc?: () => Promise<string>;
+  /**
+   * Cache coordinate of the full-resolution original. The lightbox opened from
+   * a card with this resource keeps upgrading through it, so a failed or slow
+   * `resolveFullSrc` does not leave the downscaled card as the final image. The
+   * failure is still reported.
+   */
+  fullResource?: NonNullable<LightboxImage["resource"]>;
 }
 
 const PREVIEW_INTENT_DWELL_MS = 150;
@@ -106,6 +114,7 @@ export const ImageCard = memo(function ImageCard({
   onPreviewOpen,
   viewportRef,
   resolveFullSrc,
+  fullResource,
   onPreviewIntent,
 }: ImageCardProps) {
   const isTile = layout === "tile";
@@ -171,6 +180,7 @@ export const ImageCard = memo(function ImageCard({
     const width = imageRef.current?.naturalWidth || reconciled?.width || source.width;
     const height = imageRef.current?.naturalHeight || reconciled?.height || source.height;
     const dimensions = width && height ? { width, height } : {};
+    const readBytes = async () => fetchImageBytes((await fullSource()).src);
     openImageLightbox(
       [
         {
@@ -180,19 +190,22 @@ export const ImageCard = memo(function ImageCard({
           mime: source.mime,
           fileName: source.fileName,
           ...dimensions,
-          readBytes: async () => fetchImageBytes((await fullSource()).src),
+          ...(fullResource ? { resource: fullResource } : {}),
+          readBytes,
         },
       ],
       0,
     );
     const revision = imageLightboxRevision();
+    // The lightbox the user is still looking at: nothing replaced it, and no
+    // newer open of this card took over.
+    const isCurrent = () =>
+      owner === previewRequest.current &&
+      request === owner.version &&
+      revision === imageLightboxRevision();
     void fullSource()
       .then((full) => {
-        if (
-          owner === previewRequest.current &&
-          request === owner.version &&
-          revision === imageLightboxRevision()
-        ) {
+        if (isCurrent()) {
           const image = {
             src: full.src,
             previewSrc: source.src,
@@ -200,11 +213,14 @@ export const ImageCard = memo(function ImageCard({
             mime: source.mime,
             fileName: source.fileName,
             ...dimensions,
+            ...(fullResource ? { resource: fullResource } : {}),
           };
           const gallery = threadId ? getThreadGalleryImages(threadId, { lightbox: true }) : [];
           const galleryIndex = gallery.findIndex(
             (candidate) =>
-              candidate.src === full.src || candidate.resource?.getSnapshot() === full.src,
+              candidate.src === full.src ||
+              candidate.resource?.getSnapshot() === full.src ||
+              (fullResource !== undefined && candidate.resource?.key === fullResource.key),
           );
           const inGallery = galleryIndex >= 0;
           updateImageLightboxFromPreview(
@@ -219,12 +235,36 @@ export const ImageCard = memo(function ImageCard({
         }
       })
       .catch((error) => {
-        if (
-          owner === previewRequest.current &&
-          request === owner.version &&
-          revision === imageLightboxRevision()
-        )
-          toast.danger(friendlyError(error));
+        if (!isCurrent()) return;
+        // The open lightbox keeps upgrading through its resource, so a slow
+        // original must not strand the card as a single-image dialog: attach the
+        // live gallery around the same image so prev/next still work.
+        if (fullResource && threadId) {
+          const gallery = getThreadGalleryImages(threadId, { lightbox: true });
+          const galleryIndex = gallery.findIndex(
+            (candidate) => candidate.resource?.key === fullResource.key,
+          );
+          if (galleryIndex >= 0) {
+            const image = {
+              src: source.src,
+              previewSrc: source.src,
+              alt: imageAlt,
+              mime: source.mime,
+              fileName: source.fileName,
+              ...dimensions,
+              resource: fullResource,
+              readBytes,
+            };
+            updateImageLightboxFromPreview(
+              source.src,
+              gallery.map((candidate, index) =>
+                index === galleryIndex ? { ...candidate, ...image } : candidate,
+              ),
+              threadId,
+            );
+          }
+        }
+        toast.danger(friendlyError(error));
       });
   };
   // Let the browser paint decoded images without waiting for React's load
