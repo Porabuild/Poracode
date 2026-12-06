@@ -26,6 +26,7 @@ import {
 } from "@/shared/gitState";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { buildWorktreeLocation } from "@/shared/worktree";
+import { isGitProcessAdmissionRefusal } from "@/shared/gitProcessAdmission";
 import { projectLocationKey } from "@/shared/projectIdentity";
 import { PriorityConcurrencyLimiter, type LimiterLane } from "./PriorityConcurrencyLimiter";
 
@@ -67,8 +68,18 @@ export const MAX_CONCURRENT_RECONCILES = 2;
 export const MAX_CONCURRENT_REMOTE_FETCHES = 2;
 /** Most `ghPollPullRequests` calls in flight at once across all projects. */
 export const MAX_CONCURRENT_PR_POLLS = 4;
+/** Status-only reads that follow a remote fetch, host-wide. */
+export const MAX_CONCURRENT_STATUS_READS = 2;
 /** Minimum spacing between the fetches that follow an agent turn's end. */
 export const TURN_REMOTE_FETCH_MIN_INTERVAL_MS = 30_000;
+/**
+ * A worktree target is fan-out-read for the same fetch result (failing or
+ * working) at most once per this window; a flip to the other result reads it
+ * again at once, so a warning set by one fetch is cleared by the next.
+ */
+export const POST_FETCH_SIBLING_READ_COOLDOWN_MS = 5 * 60_000;
+/** After git refuses to start a fetch (admission), the next attempt waits this long. */
+export const REMOTE_FETCH_REFUSAL_RETRY_MS = 30_000;
 
 /** Host-side hooks that observe the service without changing what it publishes. */
 export interface GitStateServiceHooks {
@@ -111,6 +122,17 @@ function mergePullRequestState(input: {
   };
 }
 
+/** What a settled remote fetch tells the refreshes that wait on it. */
+type RemoteFetchOutcome = {
+  /**
+   * The status-read stamp when the fetch settled. A status read stamped above it
+   * began after the fetch's refs landed; a lower one may predate them.
+   */
+  readonly completedStamp: number;
+  /** The fetch failed, so the fetch-problem warning is now true. */
+  readonly failed: boolean;
+};
+
 export class GitStateService {
   private snapshot: GitStateSnapshot = emptyGitStateSnapshot();
   private readonly inFlight = new Map<string, Promise<unknown>>();
@@ -123,7 +145,24 @@ export class GitStateService {
   private readonly reconcileLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_RECONCILES);
   private readonly fetchLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_REMOTE_FETCHES);
   private readonly prPollLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_PR_POLLS);
-  private readonly remoteFetchInFlight = new Map<string, Promise<void>>();
+  private readonly statusLimiter = new PriorityConcurrencyLimiter(MAX_CONCURRENT_STATUS_READS);
+  private readonly remoteFetchInFlight = new Map<string, Promise<RemoteFetchOutcome | undefined>>();
+  /**
+   * Orders status reads without the wall clock: a stamp is taken when a read
+   * starts and a publish is accepted only while no newer read has published.
+   * The per-target maps below are bounded by the known targets, like
+   * `snapshot.targets` (the snapshot has no removal path to prune them from).
+   */
+  private statusReadStamp = 0;
+  private readonly publishedStatusStamp = new Map<string, number>();
+  /** Worktree target key → its last post-fetch fan-out read: when, and for which fetch result. */
+  private readonly siblingReadAt = new Map<
+    string,
+    { readonly at: number; readonly failed: boolean }
+  >();
+  /** Project id → epoch ms before which a refused fetch is not attempted again. */
+  private readonly fetchRefusedUntil = new Map<string, number>();
+  private readonly fannedOutFetches = new WeakSet<RemoteFetchOutcome>();
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
   private disposed = false;
@@ -147,12 +186,27 @@ export class GitStateService {
     this.remoteFetchInFlight.clear();
     this.lastRemoteFetchError.clear();
     this.reconcileAttempts.clear();
+    this.publishedStatusStamp.clear();
+    this.siblingReadAt.clear();
+    this.fetchRefusedUntil.clear();
     // Queued work wakes up, sees the disposal and gives up without a call.
     this.reconcileLimiter.close();
     this.fetchLimiter.close();
     this.prPollLimiter.close();
+    this.statusLimiter.close();
     this.disposal = Promise.allSettled([...this.pendingWork]).then(() => undefined);
     return this.disposal;
+  }
+
+  private beginStatusRead(): number {
+    return ++this.statusReadStamp;
+  }
+
+  /** False when a read that started later already published this target's status. */
+  private acceptStatusRead(targetKey: string, stamp: number): boolean {
+    if ((this.publishedStatusStamp.get(targetKey) ?? 0) > stamp) return false;
+    this.publishedStatusStamp.set(targetKey, stamp);
+    return true;
   }
 
   getSnapshot(): GitStateSnapshot {
@@ -214,6 +268,7 @@ export class GitStateService {
       `project:${projectId}`,
       async () => {
         const observe = this.options.beginWorktreeObservation?.(projectId);
+        const stamp = this.beginStatusRead();
         const result = await this.options.executor.gitProjectSnapshot({
           projectLocation: project.location,
           includeGhCheck: true,
@@ -232,12 +287,15 @@ export class GitStateService {
         const projectKey = gitProjectKey(projectRef);
         const targetRef: GitTargetRef = projectRef;
         const targetKey = gitTargetKey(targetRef);
+        // A newer read (a post-fetch status read, a reconcile) may have published
+        // while the snapshot ran; its status stays.
+        const publishStatus = result.status ? this.acceptStatusRead(targetKey, stamp) : false;
         this.publish({
           projects: {
             [projectKey]: {
               ...this.snapshot.projects[projectKey],
               ref: projectRef,
-              ...(result.status ? { status: result.status } : {}),
+              ...(result.status && publishStatus ? { status: result.status } : {}),
               ...(result.branches ? { branches: result.branches } : {}),
               ...(worktrees ? { worktrees } : {}),
               ...(result.ghAvailable !== null ? { ghAvailable: result.ghAvailable } : {}),
@@ -248,7 +306,7 @@ export class GitStateService {
             [targetKey]: {
               ...this.snapshot.targets[targetKey],
               ref: targetRef,
-              ...(result.status ? { status: result.status } : {}),
+              ...(result.status && publishStatus ? { status: result.status } : {}),
               refreshedAt,
             },
           },
@@ -269,7 +327,8 @@ export class GitStateService {
               status: result.status,
               pr,
               currentStatus: () => this.snapshot.targets[targetKey]?.status,
-              publishStatus: (next) => {
+              publishStatus: (next, readStamp) => {
+                if (!this.acceptStatusRead(targetKey, readStamp)) return;
                 const existingProject = this.snapshot.projects[projectKey];
                 const existingTarget = this.snapshot.targets[targetKey];
                 const nextRefreshedAt = this.timestamp();
@@ -333,6 +392,13 @@ export class GitStateService {
     readonly afterMutation?: boolean | undefined;
     /** Bypass the supervisor's GitHub backoff for the PR poll; defaults to `afterMutation`. */
     readonly prPollRetry?: boolean | undefined;
+    /**
+     * Post-turn refreshes only: a published status of this worktree target
+     * stamped above this is reused instead of read again. A turn that joined an
+     * in-flight fetch ended before that fetch settled, so a read begun after the
+     * fetch already shows the turn's changes and the fetched refs.
+     */
+    readonly reuseStatusReadAfter?: number | undefined;
   }): Promise<void> {
     if (!input.worktreePath) {
       await this.refreshProject(input.projectId, input);
@@ -349,7 +415,14 @@ export class GitStateService {
       `target:${targetKey}`,
       async () => {
         const projectLocation = buildWorktreeLocation(project.location, input.worktreePath!);
-        const status = await this.options.executor.getGitStatus({ projectLocation });
+        const reusable =
+          input.reuseStatusReadAfter !== undefined &&
+          (this.publishedStatusStamp.get(targetKey) ?? 0) > input.reuseStatusReadAfter
+            ? this.snapshot.targets[targetKey]?.status
+            : undefined;
+        const reusedStamp = reusable ? this.publishedStatusStamp.get(targetKey) : undefined;
+        const stamp = reusable ? undefined : this.beginStatusRead();
+        const status = reusable ?? (await this.options.executor.getGitStatus({ projectLocation }));
         if (this.disposed) return;
         const branch = input.branch ?? status.branch;
         const sourceInfo = branch
@@ -361,13 +434,20 @@ export class GitStateService {
               .catch(() => undefined)
           : undefined;
         if (this.disposed) return;
+        // A newer read may have published while the source lookup ran; then
+        // neither its status nor the source info computed beside it is published.
+        const accepted = stamp === undefined || this.acceptStatusRead(targetKey, stamp);
+        // A reused status was not read here: a read that published during the
+        // lookup (a reconcile, a fan-out) may name another branch than `sourceInfo`.
+        const sourceCurrent =
+          stamp !== undefined || this.publishedStatusStamp.get(targetKey) === reusedStamp;
         this.publish({
           targets: {
             [targetKey]: {
               ...this.snapshot.targets[targetKey],
               ref: targetRef,
-              status,
-              ...(sourceInfo ? { sourceInfo } : {}),
+              ...(accepted && stamp !== undefined ? { status } : {}),
+              ...(accepted && sourceCurrent && sourceInfo ? { sourceInfo } : {}),
               refreshedAt: this.timestamp(),
             },
           },
@@ -394,7 +474,8 @@ export class GitStateService {
               status,
               pr,
               currentStatus: () => this.snapshot.targets[targetKey]?.status,
-              publishStatus: (next) =>
+              publishStatus: (next, readStamp) => {
+                if (!this.acceptStatusRead(targetKey, readStamp)) return;
                 this.publish({
                   targets: {
                     [targetKey]: {
@@ -404,7 +485,8 @@ export class GitStateService {
                       refreshedAt: this.timestamp(),
                     },
                   },
-                }),
+                });
+              },
             });
           }
         }
@@ -810,7 +892,8 @@ export class GitStateService {
         status: targetStatus,
         pr: polled,
         currentStatus: () => this.snapshot.targets[targetKey]?.status,
-        publishStatus: (next) => {
+        publishStatus: (next, readStamp) => {
+          if (!this.acceptStatusRead(targetKey, readStamp)) return;
           const refreshedAt = this.timestamp();
           const existingTarget = this.snapshot.targets[targetKey];
           this.publish({
@@ -858,17 +941,148 @@ export class GitStateService {
   }): Promise<void> {
     if (this.disposed || !this.options.getProject(target.projectId)) return;
     await this.track(async () => {
-      await this.fetchRemoteForProject(target.projectId, TURN_REMOTE_FETCH_MIN_INTERVAL_MS);
+      const outcome = await this.fetchRemoteForProject(
+        target.projectId,
+        TURN_REMOTE_FETCH_MIN_INTERVAL_MS,
+      );
       if (this.disposed) return;
-      await this.refreshTarget({
-        projectId: target.projectId,
-        ...(target.worktreePath ? { worktreePath: target.worktreePath } : {}),
-        afterMutation: true,
-        // A background convergence must respect the supervisor's rate-limit and
-        // auth backoff and join an in-flight poll instead of forcing a new one.
-        prPollRetry: false,
-      });
+      // The fan-out never waits on the turn's own refresh: a removed worktree
+      // makes that refresh throw, yet the project root and its siblings still
+      // need the fetch's result.
+      const [refresh] = await Promise.allSettled([
+        this.refreshTarget({
+          projectId: target.projectId,
+          ...(target.worktreePath ? { worktreePath: target.worktreePath } : {}),
+          afterMutation: true,
+          // A background convergence must respect the supervisor's rate-limit and
+          // auth backoff and join an in-flight poll instead of forcing a new one.
+          prPollRetry: false,
+          ...(outcome ? { reuseStatusReadAfter: outcome.completedStamp } : {}),
+        }),
+        outcome && !this.disposed
+          ? this.refreshStatusesAfterFetch(target.projectId, outcome)
+          : Promise.resolve(),
+      ]);
+      if (refresh.status === "rejected") throw refresh.reason;
     });
+  }
+
+  /**
+   * Brings the statuses a fetch made stale up to date with status-only reads,
+   * once per fetch outcome: the project root (read by the sidebar project
+   * header), and every known worktree target whose fetch warning disagrees with
+   * the outcome (a failed fetch warns the targets that track an origin ref; a
+   * successful one clears warnings, wherever the failure was recorded). Reads
+   * share one small host-wide limit so a project with many worktrees cannot
+   * flood the executor. Never throws.
+   */
+  private async refreshStatusesAfterFetch(
+    projectId: string,
+    outcome: RemoteFetchOutcome,
+  ): Promise<void> {
+    if (this.fannedOutFetches.has(outcome)) return;
+    this.fannedOutFetches.add(outcome);
+    const project = this.options.getProject(projectId);
+    if (this.disposed || !project) return;
+    const locationKey = projectLocationKey(project.location);
+    const hostId = this.options.hostId;
+    const refs: GitTargetRef[] = [{ hostId, projectId }];
+    for (const { ref } of Object.values(this.snapshot.targets)) {
+      if (ref.hostId === hostId && ref.projectId === projectId && ref.worktreePath) refs.push(ref);
+    }
+    const now = (this.options.now?.() ?? new Date()).getTime();
+    await Promise.allSettled(
+      refs
+        .filter((ref) => {
+          if (!this.needsStatusRead(ref, outcome)) return false;
+          // A warning that never settles (the registry disagrees with the
+          // predicate) must not repeat the read after every fetch with the same
+          // result; a flip (origin broken, then restored) always reads again.
+          const lastRead = ref.worktreePath ? this.siblingReadAt.get(gitTargetKey(ref)) : undefined;
+          return (
+            lastRead === undefined ||
+            lastRead.failed !== outcome.failed ||
+            now - lastRead.at >= POST_FETCH_SIBLING_READ_COOLDOWN_MS
+          );
+        })
+        .map((ref) => this.readStatusAfterFetch(projectId, locationKey, ref, outcome)),
+    );
+  }
+
+  /**
+   * Whether a target's published status may still predate the fetch's result.
+   * Ordered by read stamps, not clocks; worktree targets also compare the
+   * warning clients are shown with what the fetch implies.
+   */
+  private needsStatusRead(ref: GitTargetRef, outcome: RemoteFetchOutcome): boolean {
+    const targetKey = gitTargetKey(ref);
+    if ((this.publishedStatusStamp.get(targetKey) ?? 0) > outcome.completedStamp) return false;
+    if (!ref.worktreePath) return true;
+    const status = this.snapshot.targets[targetKey]?.status;
+    // A warning about another remote is not this fetch's to clear. The
+    // supervisor's registry treats an empty tracking ref as `origin`.
+    if (!outcome.failed) return status?.remoteFetchProblem?.remote === "origin";
+    return Boolean(
+      status?.isRepo &&
+      (!status.tracking || status.tracking.startsWith("origin/")) &&
+      !status.remoteFetchProblem,
+    );
+  }
+
+  /**
+   * One status-only read of a target after a fetch. A read that joined an
+   * earlier in-flight one (begun before the fetch settled) is repeated once.
+   */
+  private async readStatusAfterFetch(
+    projectId: string,
+    locationKey: string,
+    ref: GitTargetRef,
+    outcome: RemoteFetchOutcome,
+  ): Promise<void> {
+    const targetKey = gitTargetKey(ref);
+    const projectUnchanged = (): Project | undefined => {
+      const current = this.options.getProject(projectId);
+      return !this.disposed && current && projectLocationKey(current.location) === locationKey
+        ? current
+        : undefined;
+    };
+    const read = async (): Promise<void> => {
+      // Runs when the limiter grants a slot, possibly long after it was queued.
+      const project = projectUnchanged();
+      if (!project || !this.needsStatusRead(ref, outcome)) return;
+      const stamp = this.beginStatusRead();
+      const projectLocation = ref.worktreePath
+        ? buildWorktreeLocation(project.location, ref.worktreePath)
+        : project.location;
+      const status = await this.options.executor.getGitStatus({ projectLocation });
+      // Only a read that ran uses up the cooldown; a rejected one is retried.
+      if (ref.worktreePath) {
+        this.siblingReadAt.set(targetKey, {
+          at: (this.options.now?.() ?? new Date()).getTime(),
+          failed: outcome.failed,
+        });
+      }
+      if (!projectUnchanged() || !this.acceptStatusRead(targetKey, stamp)) return;
+      const refreshedAt = this.timestamp();
+      const projectKey = gitProjectKey({ hostId: this.options.hostId, projectId });
+      const existingProject = ref.worktreePath ? undefined : this.snapshot.projects[projectKey];
+      this.publish({
+        ...(existingProject
+          ? { projects: { [projectKey]: { ...existingProject, status, refreshedAt } } }
+          : {}),
+        targets: {
+          [targetKey]: { ...this.snapshot.targets[targetKey], ref, status, refreshedAt },
+        },
+      });
+    };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!projectUnchanged() || !this.needsStatusRead(ref, outcome)) return;
+      try {
+        await this.dedupe(`status:${targetKey}`, () => this.statusLimiter.run("background", read));
+      } catch {
+        return;
+      }
+    }
   }
 
   async refreshInterests(
@@ -882,7 +1096,7 @@ export class GitStateService {
     await this.track(async () => {
       const fetches = options.fetchRemote
         ? this.startRemoteFetches(interests)
-        : new Map<string, Promise<void>>();
+        : new Map<string, Promise<RemoteFetchOutcome | undefined>>();
       if (this.disposed) return;
       // A project's tasks wait only for that project's own fetch, so one slow
       // or stalled remote never delays another project's refresh.
@@ -940,6 +1154,18 @@ export class GitStateService {
         );
         tasks.set(key, task);
       }
+      // Each project's fan-out starts when its own fetch settles, never behind
+      // another project's stalled task.
+      for (const [projectId, fetch] of fetches) {
+        tasks.set(
+          `fan-out:${projectId}`,
+          fetch.then((outcome) =>
+            outcome && !this.disposed
+              ? this.refreshStatusesAfterFetch(projectId, outcome)
+              : undefined,
+          ),
+        );
+      }
       await Promise.allSettled(tasks.values());
     });
   }
@@ -977,7 +1203,9 @@ export class GitStateService {
    * interest and returns each project's fetch so its refresh tasks can wait for
    * only that one. The fetches never reject.
    */
-  private startRemoteFetches(interests: readonly GitStateInterest[]): Map<string, Promise<void>> {
+  private startRemoteFetches(
+    interests: readonly GitStateInterest[],
+  ): Map<string, Promise<RemoteFetchOutcome | undefined>> {
     const projectIds = new Set(
       interests
         .filter((interest) => interest.kind === "target")
@@ -997,17 +1225,23 @@ export class GitStateService {
    * before it runs so a failing remote is not retried more often than a healthy
    * one. A caller arriving while a fetch is running joins it instead of reading
    * the checkout before the fetch's refs land. Failures are reported through
-   * `onRemoteFetchError` and never thrown.
+   * `onRemoteFetchError` and never thrown. Resolves to what the fetch changed,
+   * or to undefined when it was throttled, never ran, or the service shut down.
    */
-  private async fetchRemoteForProject(projectId: string, minIntervalMs: number): Promise<void> {
-    if (this.disposed) return;
+  private async fetchRemoteForProject(
+    projectId: string,
+    minIntervalMs: number,
+  ): Promise<RemoteFetchOutcome | undefined> {
+    if (this.disposed) return undefined;
     const inFlight = this.remoteFetchInFlight.get(projectId);
     if (inFlight) return inFlight;
     const now = (this.options.now?.() ?? new Date()).getTime();
-    const lastFetchedAt = this.lastRemoteFetchAt.get(projectId) ?? 0;
-    if (now - lastFetchedAt < minIntervalMs) return;
+    if (now < (this.fetchRefusedUntil.get(projectId) ?? 0)) return undefined;
+    const previousFetchAt = this.lastRemoteFetchAt.get(projectId);
+    if (now - (previousFetchAt ?? 0) < minIntervalMs) return undefined;
     this.lastRemoteFetchAt.set(projectId, now);
-    const fetching: Promise<void> = (async () => {
+    this.fetchRefusedUntil.delete(projectId);
+    const fetching: Promise<RemoteFetchOutcome | undefined> = (async () => {
       try {
         const project = this.requireProject(projectId);
         const ran = await this.fetchLimiter.run("background", async () => {
@@ -1019,12 +1253,26 @@ export class GitStateService {
           return true;
         });
         // Undefined: the service shut down while the fetch waited for a slot.
-        if (!ran || this.disposed) return;
+        if (!ran || this.disposed) return undefined;
         this.lastRemoteFetchError.delete(projectId);
       } catch (error) {
-        if (this.disposed) return;
+        if (this.disposed) return undefined;
+        // An admission refusal means git never ran: it says nothing about the
+        // remote, so it neither flags the project nor fans out status reads
+        // while the host is already busy. The interval stamp is rolled back and
+        // a short refusal window stops a queue of turns from hammering a busy host.
+        if (isGitProcessAdmissionRefusal(error)) {
+          if (previousFetchAt === undefined) this.lastRemoteFetchAt.delete(projectId);
+          else this.lastRemoteFetchAt.set(projectId, previousFetchAt);
+          // From the refusal, not from before the fetch waited for its slot.
+          const refusedAt = (this.options.now?.() ?? new Date()).getTime();
+          this.fetchRefusedUntil.set(projectId, refusedAt + REMOTE_FETCH_REFUSAL_RETRY_MS);
+          return undefined;
+        }
         this.reportRemoteFetchError(projectId, error);
+        return { completedStamp: this.statusReadStamp, failed: true };
       }
+      return { completedStamp: this.statusReadStamp, failed: false };
     })().finally(() => {
       if (this.remoteFetchInFlight.get(projectId) === fetching) {
         this.remoteFetchInFlight.delete(projectId);
@@ -1061,7 +1309,7 @@ export class GitStateService {
     readonly pr: PrData | null;
     /** The status the snapshot publishes for this checkout right now. */
     readonly currentStatus: () => GitStatusResult | undefined;
-    readonly publishStatus: (status: GitStatusResult) => void;
+    readonly publishStatus: (status: GitStatusResult, stamp: number) => void;
     /** The checkout location recomputed from the current project, for the admission recheck. */
     readonly resolveLocation: () => ProjectLocation | undefined;
     /** Work a user is waiting on is admitted before background reconciles. */
@@ -1152,10 +1400,11 @@ export class GitStateService {
         this.reconcileAttempts.set(key, now + TRACKING_REF_RECONCILE_TERMINAL_RETRY_MS);
       }
       if (this.disposed || !result.changed) return;
+      const readStamp = this.beginStatusRead();
       const next = await this.options.executor
         .getGitStatus({ projectLocation: location })
         .catch(() => undefined);
-      if (next && !this.disposed) input.publishStatus(next);
+      if (next && !this.disposed) input.publishStatus(next, readStamp);
     } catch {
       // Reconciliation is an optimization over the next fetch; it must not fail a refresh.
     }

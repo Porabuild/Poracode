@@ -3,7 +3,7 @@ import { dbGetProject, dbGetProjects, dbGetThread, dbGetThreads, dbUpdateProject
 import { readSharedSettingsFile } from "@/host/sharedSettingsFile";
 import { ensureHomeProjectRow } from "@/host/schedules/homeProject";
 import type { RemoteAccessTailscaleStatus, StartTailscaleResult } from "@/shared/ipc";
-import { buildRemoteGitTargetInterests } from "@/shared/gitStateInterestPolicy";
+import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
 import type { SharedSettings } from "@/shared/settings";
 import { createRemoteAgentProfilesGateway } from "@/host/remote/RemoteAgentProfilesGateway";
 import { createRemoteMcpSettingsGateway } from "@/host/remote/RemoteMcpSettingsGateway";
@@ -63,7 +63,6 @@ export function createDesktopRemoteAccessController(
   };
   let remoteTailscaleLastError: string | null = null;
   let disposePromise: Promise<void> | null = null;
-  let gitStatePrewarmed = false;
   const retirements = new RemoteAccessRetirements();
   // Retiring HTTP callbacks and replacement listeners share one lazy cache.
   const pushStore = new PushRegistrationStore(options.paths.baseDir);
@@ -94,15 +93,7 @@ export function createDesktopRemoteAccessController(
     },
   });
 
-  const prewarmGitStateOnce = (): void => {
-    if (gitStatePrewarmed) return;
-    gitStatePrewarmed = true;
-    const interests = buildRemoteGitTargetInterests(dbGetThreads(), {
-      includeRecentFallback: true,
-    });
-    if (interests.length === 0) return;
-    void options.gitStateService.refreshInterests(interests, { fetchRemote: true });
-  };
+  const prewarmGitStateOnce = createGitStatePrewarm(options.gitStateService, dbGetThreads);
 
   /** Compat partial patch through the composition's settings authority. The
    * committed broadcast happens in the authority's `onCommitted` hook. */

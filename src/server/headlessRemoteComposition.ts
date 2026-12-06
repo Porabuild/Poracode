@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { saveUploadedAttachmentFile } from "@/host/attachments/attachmentStorage";
+import { createGitStatePrewarm } from "@/host/gitState/gitStatePrewarm";
 import {
   dbFindProjectByLocation,
   dbGetProject,
@@ -635,6 +636,7 @@ export async function composeHeadlessRemoteHost(
     const scheduleService = durableServices.scheduleService;
     const prWatchService = durableServices.prWatchService;
     const gitStateService = durableServices.gitStateService;
+    const prewarmGitState = createGitStatePrewarm(gitStateService, () => dbGetThreads());
     const projectWatchLeases = durableServices.projectWatchLeases;
 
     // In dev, advertise loopback by default so the iOS simulator's WebView can
@@ -906,6 +908,7 @@ export async function composeHeadlessRemoteHost(
       if (!holdAdmission) await control?.start();
       assertRunning();
       durableServices?.startBackgroundServices();
+      prewarmGitState();
       void environmentsRef?.start().catch((error: unknown) => {
         if (options.reportError) options.reportError(error);
         else console.error("[server] environment reconnect failed:", error);
