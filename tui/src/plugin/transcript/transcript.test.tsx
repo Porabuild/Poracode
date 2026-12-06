@@ -672,6 +672,68 @@ test("an expanded group's inline rows keep their diff stat at narrow widths", as
   expect(rail.some((line) => line.includes("+1 -1"))).toBe(true);
 }, 30000);
 
+test("a narrow group header drops category nouns and diff text but keeps pair separators", async () => {
+  const frame = await renderTranscript({
+    thread: thread("idle", "2026-11-08T10:02:10.000Z"),
+    items: turn,
+    waitFor: ["Worked for", "Done."],
+    width: 40,
+  });
+  expect(frame).toContain("✱ 2 · ◉ 1 · ✻ 1");
+  expect(frame).toContain("✱ 1 · ✎ 1 · $ 1");
+  expect(frame).not.toContain("searches");
+  expect(frame).not.toContain("1 view");
+  expect(frame).not.toContain("1 command");
+  expect(frame).not.toContain("1 thought");
+  expect(frame).not.toContain("+2 -1");
+  const headers = frame.split("\n").filter((line) => line.includes("✱ 2") || line.includes("✎ 1"));
+  expect(headers).toHaveLength(2);
+  for (const line of headers) {
+    expect(line).toContain(" · ");
+    expect(line.trim().startsWith("·")).toBe(false);
+    expect(line.trim().endsWith("·")).toBe(false);
+  }
+}, 30000);
+
+test("a compact group header wraps between pairs without orphan separators", async () => {
+  const frame = await renderTranscript({
+    thread: thread("idle", "2026-11-08T10:02:10.000Z"),
+    items: opening,
+    waitFor: ["◉ 1", "✻ 1"],
+    width: 20,
+  });
+  const lines = frame.split("\n");
+  const first = lines.findIndex((line) => line.includes("◉ 1 · ✱ 1"));
+  const second = lines.findIndex((line) => line.includes("✻ 1"));
+  expect(first).toBeGreaterThanOrEqual(0);
+  // The trailing category wraps instead of disappearing.
+  expect(second).toBeGreaterThan(first);
+  expect(lines[first]).not.toContain("✻");
+  // The separator stays with the pair on its line, never at a line edge.
+  for (const line of [lines[first]!, lines[second]!]) {
+    expect(line.trim().startsWith("·")).toBe(false);
+    expect(line.trim().endsWith("·")).toBe(false);
+  }
+  expect(frame).not.toContain("1 search");
+  expect(frame).not.toContain("1 thought");
+}, 30000);
+
+test("a compact group header still opens its rows and shows the disclosure arrow", async () => {
+  const frame = await renderTranscript({
+    thread: thread("idle", "2026-11-08T10:02:10.000Z"),
+    items: turn,
+    waitFor: ["Worked for", "Done."],
+    width: 40,
+    act: async (setup) => {
+      await click(setup, "✎ 1");
+    },
+  });
+  const header = frame.split("\n").find((line) => line.includes("✎ 1"));
+  expect(header).toBeDefined();
+  expect(header).toContain("▾");
+  expect(frame).toContain("│ ✎ Edit · app.ts · +2 -1");
+}, 30000);
+
 test("the sticky prompt header names the prompt once its rows scroll out of view", async () => {
   const prompt = "A prompt that scrolled far above the viewport.";
   const tall = [

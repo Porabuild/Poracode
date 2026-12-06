@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import XCTest
 
 @testable import App
@@ -291,6 +292,71 @@ final class RichChatMessageActionsTests: XCTestCase {
     XCTAssertEqual(summary.segments.first { $0.category == .edit }?.hasDiff, false)
   }
 
+  @MainActor
+  func testActivitySummaryPathHeaderShowsOnlyEditTotalsOnOneLine() {
+    let path = "src/renderer/components/thread/ChatPane/parts/items/ToolCallGroupSummary.tsx"
+    let diffEdit = editItem("edit-1", added: 10, removed: 2)
+
+    func pathView(_ members: [RichVisibleTimelineNode]) -> RichChatActivityGroupSummaryView {
+      RichChatActivityGroupSummaryView(
+        summary: RichChatActivityGroupSummary(members: members),
+        filePath: path
+      )
+    }
+
+    let mixed = pathView([
+      RichVisibleTimelineNode(item: diffEdit, children: []),
+      RichVisibleTimelineNode(item: item("view-1", "image_view"), children: []),
+      RichVisibleTimelineNode(item: item("search-1", "web_search"), children: []),
+    ])
+    let editOnly = pathView([RichVisibleTimelineNode(item: diffEdit, children: [])])
+    let withoutTotals = pathView([
+      RichVisibleTimelineNode(item: item("edit-1", "file_change"), children: [])
+    ])
+
+    let mixedWidth = idealWidth(of: mixed)
+    XCTAssertEqual(
+      mixedWidth, idealWidth(of: editOnly), accuracy: 0.5,
+      "A same-file header must show only its edit bucket"
+    )
+    XCTAssertGreaterThan(
+      mixedWidth, idealWidth(of: withoutTotals),
+      "A same-file header must keep the edit totals"
+    )
+
+    let host = UIHostingController(rootView: mixed)
+    let wide = host.sizeThatFits(in: CGSize(width: 700, height: 400))
+    let narrow = host.sizeThatFits(in: CGSize(width: 220, height: 400))
+    XCTAssertEqual(
+      narrow.height, wide.height, accuracy: 0.5,
+      "A long same-file path must middle-truncate instead of wrapping or dropping the row"
+    )
+  }
+
+  @MainActor
+  func testActivitySummaryWrapsCompactPairsInANarrowHeader() {
+    let summary = RichChatActivityGroupSummary(
+      members: [
+        RichVisibleTimelineNode(item: item("view-1", "image_view"), children: []),
+        RichVisibleTimelineNode(item: item("search-1", "web_search"), children: []),
+        RichVisibleTimelineNode(item: item("edit-1", "file_change"), children: []),
+        RichVisibleTimelineNode(item: item("command-1", "command_execution"), children: []),
+        RichVisibleTimelineNode(item: item("mcp-1", "mcp_tool_call"), children: []),
+        RichVisibleTimelineNode(item: item("tool-1", "tool_call"), children: []),
+        RichVisibleTimelineNode(item: item("thought-1", RichItemType.reasoning), children: []),
+      ]
+    )
+    let host = UIHostingController(rootView: RichChatActivityGroupSummaryView(summary: summary))
+    let wide = host.sizeThatFits(in: CGSize(width: 700, height: 400))
+    let narrow = host.sizeThatFits(in: CGSize(width: 80, height: 400))
+
+    XCTAssertGreaterThan(wide.height, 0)
+    XCTAssertGreaterThan(
+      narrow.height, wide.height,
+      "Compact pairs must wrap instead of dropping categories"
+    )
+  }
+
   func testNativeSyntaxHighlightingMatchesThePWAJavaScriptTokenClasses() {
     let tokens = RichChatSyntaxHighlighter.tokens(
       source: "const status = \"ready\"; console.log(status);",
@@ -364,6 +430,13 @@ final class RichChatMessageActionsTests: XCTestCase {
       streams: [:],
       parentItemID: parentItemID
     )
+  }
+
+  @MainActor
+  private func idealWidth(of view: RichChatActivityGroupSummaryView) -> CGFloat {
+    UIHostingController(rootView: view.fixedSize())
+      .sizeThatFits(in: CGSize(width: 10_000, height: 400))
+      .width
   }
 
   private func editItem(_ id: String, added: Int, removed: Int) -> RichRuntimeItem {

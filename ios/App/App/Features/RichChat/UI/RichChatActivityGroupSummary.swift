@@ -121,22 +121,47 @@ struct RichChatActivityGroupSummaryView: View {
   let summary: RichChatActivityGroupSummary
   var filePath: String? = nil
 
+  /// A compact pair plus the separator gap that precedes it. Twelve points
+  /// centre the middle dot with about five points on each side.
+  private static let compactSpacing: CGFloat = 12
+
+  /// A same-file edit group summarizes only its edit bucket; mixed groups keep
+  /// every category.
+  private var segments: [RichChatActivitySegment] {
+    filePath == nil ? summary.segments : summary.segments.filter { $0.category == .edit }
+  }
+
   var body: some View {
-    HStack(spacing: 5) {
-      let segments = filePath == nil ? summary.segments : summary.segments.filter { $0.category == .edit }
-      ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-        if index > 0 {
-          Text("·")
-            .foregroundStyle(.quaternary)
+    Group {
+      if filePath == nil {
+        ViewThatFits(in: .horizontal) {
+          labeledLayout
+            .fixedSize(horizontal: true, vertical: false)
+          compactLayout
         }
-        segmentView(segment)
+      } else {
+        // A same-file header keeps the compressible labeled layout so the path
+        // middle-truncates while the edit noun and totals stay visible.
+        labeledLayout
       }
     }
     .poracodeChatText(.metadata, weight: .medium)
     .foregroundStyle(.secondary)
   }
 
-  private func segmentView(_ segment: RichChatActivitySegment) -> some View {
+  private var labeledLayout: some View {
+    HStack(spacing: 5) {
+      ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+        if index > 0 {
+          Text("·")
+            .foregroundStyle(.quaternary)
+        }
+        labeledSegment(segment)
+      }
+    }
+  }
+
+  private func labeledSegment(_ segment: RichChatActivitySegment) -> some View {
     HStack(spacing: 4) {
       RichChatIcon(.init(category: segment.category))
       Text(RichChatStrings.activityCategoryCount(segment.category, segment.count))
@@ -161,4 +186,37 @@ struct RichChatActivityGroupSummaryView: View {
     }
   }
 
+  /// Compact fallback: icons with bare counts, without diff totals or category
+  /// nouns. Whole pairs flow onto extra rows; the separator belongs to the gap
+  /// before its pair and is clipped when that pair starts a row.
+  private var compactLayout: some View {
+    PoracodeWrappingLayout(spacing: Self.compactSpacing, rowSpacing: 2) {
+      ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
+        compactSegment(segment, showsSeparator: index > 0)
+      }
+    }
+    .clipped()
+  }
+
+  private func compactSegment(
+    _ segment: RichChatActivitySegment,
+    showsSeparator: Bool
+  ) -> some View {
+    HStack(spacing: 3) {
+      RichChatIcon(.init(category: segment.category))
+      Text(verbatim: segment.count.formatted())
+        .monospacedDigit()
+    }
+    .overlay(alignment: .leading) {
+      if showsSeparator {
+        Text("·")
+          .foregroundStyle(.quaternary)
+          .frame(width: Self.compactSpacing)
+          .offset(x: -Self.compactSpacing)
+          .accessibilityHidden(true)
+      }
+    }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(RichChatStrings.activityCategoryCount(segment.category, segment.count))
+  }
 }
