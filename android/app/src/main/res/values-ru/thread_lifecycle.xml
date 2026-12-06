@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">Текущая среда выполнения будет остановлена. Будут созданы новое рабочее дерево и ветка, а незакоммиченные изменения перенесены туда до возобновления ветки.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">Текущая среда выполнения будет остановлена. Перед возобновлением ветки будут созданы чистое рабочее дерево и новая ветка.</string>
     <string name="thread_lifecycle_move_confirm">Переместить</string>
+    <string name="thread_lifecycle_runtime_unsupported">Этот хост не поддерживает выбор среды выполнения ветки. Обновите хост и повторите попытку.</string>
 </resources>

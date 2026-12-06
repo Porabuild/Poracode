@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">Поточне середовище виконання буде зупинено. Буде створено нове робоче дерево й гілку, а незафіксовані зміни перенесено туди до відновлення гілки.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">Поточне середовище виконання буде зупинено. Перед відновленням гілки буде створено чисте робоче дерево й нову гілку.</string>
     <string name="thread_lifecycle_move_confirm">Перемістити</string>
+    <string name="thread_lifecycle_runtime_unsupported">Цей хост не підтримує вибір середовища виконання гілки. Оновіть хост і повторіть спробу.</string>
 </resources>

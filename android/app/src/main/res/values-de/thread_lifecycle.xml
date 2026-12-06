@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">Die aktuelle Laufzeit wird beendet. Ein neuer Worktree und Branch werden erstellt und nicht übertragene Änderungen dorthin verschoben, bevor der Thread fortgesetzt wird.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">Die aktuelle Laufzeit wird beendet. Ein sauberer Worktree und Branch werden erstellt, bevor der Thread fortgesetzt wird.</string>
     <string name="thread_lifecycle_move_confirm">Verschieben</string>
+    <string name="thread_lifecycle_runtime_unsupported">Dieser Host unterstützt die Auswahl einer Thread-Laufzeit nicht. Aktualisiere den Host und versuche es erneut.</string>
 </resources>

@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">Geçerli çalışma durdurulacak. Yeni bir çalışma ağacı ve dal oluşturulacak, kaydedilmemiş değişiklikler ileti dizisi sürdürülmeden önce buraya taşınacak.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">Geçerli çalışma durdurulacak. İleti dizisi sürdürülmeden önce temiz bir çalışma ağacı ve dal oluşturulacak.</string>
     <string name="thread_lifecycle_move_confirm">Taşı</string>
+    <string name="thread_lifecycle_runtime_unsupported">Bu sunucu ileti dizisi çalışmasının seçilmesini desteklemiyor. Sunucuyu güncelleyip yeniden deneyin.</string>
 </resources>

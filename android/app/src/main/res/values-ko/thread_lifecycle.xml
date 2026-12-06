@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">현재 런타임이 중지됩니다. 새 워크트리와 브랜치를 만들고 커밋되지 않은 변경 사항을 이동한 후 스레드를 다시 시작합니다.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">현재 런타임이 중지됩니다. 깨끗한 워크트리와 브랜치를 만든 후 스레드를 다시 시작합니다.</string>
     <string name="thread_lifecycle_move_confirm">이동</string>
+    <string name="thread_lifecycle_runtime_unsupported">이 호스트는 스레드 런타임 선택을 지원하지 않습니다. 호스트를 업데이트한 후 다시 시도하세요.</string>
 </resources>

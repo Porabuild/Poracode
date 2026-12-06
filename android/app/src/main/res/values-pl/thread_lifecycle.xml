@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">Bieżące środowisko zostanie zatrzymane. Zostanie utworzone nowe drzewo robocze i gałąź, a niezatwierdzone zmiany zostaną tam przeniesione przed wznowieniem wątku.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">Bieżące środowisko zostanie zatrzymane. Czyste drzewo robocze i gałąź zostaną utworzone przed wznowieniem wątku.</string>
     <string name="thread_lifecycle_move_confirm">Przenieś</string>
+    <string name="thread_lifecycle_runtime_unsupported">Ten host nie obsługuje wyboru środowiska wątku. Zaktualizuj hosta i spróbuj ponownie.</string>
 </resources>

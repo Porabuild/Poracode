@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">当前运行时将停止。系统会创建新的工作树和分支，并在恢复线程前将未提交的更改移到其中。</string>
     <string name="thread_lifecycle_move_worktree_clean_message">当前运行时将停止。系统会先创建干净的工作树和分支，再恢复线程。</string>
     <string name="thread_lifecycle_move_confirm">移动</string>
+    <string name="thread_lifecycle_runtime_unsupported">此主机不支持选择线程运行时。请更新主机后重试。</string>
 </resources>

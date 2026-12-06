@@ -39,4 +39,5 @@
     <string name="thread_lifecycle_move_worktree_changes_message">A execução atual será interrompida. Uma nova árvore de trabalho e ramificação serão criadas, e as alterações não confirmadas serão movidas para lá antes de a conversa continuar.</string>
     <string name="thread_lifecycle_move_worktree_clean_message">A execução atual será interrompida. Uma árvore de trabalho limpa e uma ramificação serão criadas antes de a conversa continuar.</string>
     <string name="thread_lifecycle_move_confirm">Mover</string>
+    <string name="thread_lifecycle_runtime_unsupported">Este host não permite selecionar a execução de uma conversa. Atualize o host e tente novamente.</string>
 </resources>

@@ -1,25 +1,10 @@
 package com.poracode.app.ui.home
 
 import com.poracode.app.ui.thread.ThreadLifecycleUiLogic
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,15 +13,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -53,16 +33,12 @@ import com.poracode.app.session.projects.ProjectSessionRuntime
 import com.poracode.app.session.richchat.RichChatSessionRuntime
 import com.poracode.app.session.threads.ThreadSessionRuntime
 import com.poracode.app.ui.components.rememberCameraCapture
-import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.richchat.AttachmentUiError
 import com.poracode.app.ui.richchat.RichChatMentionCatalog
 import com.poracode.app.ui.richchat.UploadedAttachment
 import com.poracode.app.ui.richchat.attachmentSaver
 import com.poracode.app.ui.richchat.promptSegmentsSaver
 import com.poracode.app.ui.richchat.uploadAttachmentForThread
-import com.poracode.app.ui.theme.PoracodeMetrics
-import com.poracode.app.ui.theme.PoracodeRadius
-import com.poracode.app.ui.theme.PoracodeTheme
 import java.util.UUID
 
 @Composable
@@ -256,193 +232,144 @@ internal fun HomeQuickComposeOverlay(
         }
     }
 
-    val backModifier = rememberPredictiveBackModifier(onBack = onDismiss)
-    val scrimInteraction = remember { MutableInteractionSource() }
-    Box(Modifier.fillMaxSize().then(backModifier)) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
-                .clickable(
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClick = onDismiss,
-                ),
-        )
-        val colors = PoracodeTheme.colors
-        val paneTitleText = stringResource(R.string.home_new_thread)
-        val sheetShape = if (centeredModal) RoundedCornerShape(PoracodeRadius.sheet)
-        else RoundedCornerShape(topStart = PoracodeRadius.sheet, topEnd = PoracodeRadius.sheet)
-        androidx.compose.material3.Surface(
-            modifier = Modifier
-                .align(if (centeredModal) Alignment.Center else Alignment.BottomCenter)
-                .statusBarsPadding()
-                .imePadding()
-                .navigationBarsPadding()
-                .then(if (centeredModal) Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 640.dp) else Modifier)
-                .fillMaxWidth(),
-            shape = sheetShape,
-            color = colors.surface,
-            shadowElevation = if (centeredModal) 8.dp else 12.dp,
-        ) {
-            Column(
-                modifier = Modifier
-                    .semantics { paneTitle = paneTitleText }
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(colors.hairline),
-                )
-                Column(
-                    modifier = Modifier.padding(
-                        horizontal = PoracodeMetrics.pageInline,
-                        vertical = 8.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (hasLaunchTarget) {
-                        val project = checkNotNull(project)
-                        HomeQuickComposeChipRow(
-                            project = project,
-                            projects = projects,
-                            agentOptions = homeQuickComposeAgentOptions(agents, normalizedMode),
-                            selectedAgentKind = selectedAgent?.kind,
-                            defaultAgentKind = defaults?.agentKind.orEmpty(),
-                            onProjectSelected = {
-                                projectId = it
-                                selectedAgentKind = ""
-                                configurationSelectionKey = null
-                                failed = false
-                            },
-                            onAgentSelected = {
-                                selectedAgentKind = it
-                                selectedRuntimeId = null
-                                configurationSelectionKey = null
-                                selectedSkill = null
-                                queuedMentionSegments = queuedMentionSegments.filterNot { it is RichPromptSegment.Skill }
-                            },
-                            onDismiss = onDismiss,
-                            runtimes = runtimeOptions,
-                            selectedRuntime = selectedRuntime,
-                            onRuntimeSelected = {
-                                selectedRuntimeId = it.id
-                                selectedPresentationWireValue = it.mode.wireValue
-                            },
-                        )
+    HomeQuickComposeSheetShell(centeredModal = centeredModal, onDismiss = onDismiss) {
+        if (hasLaunchTarget) {
+            val project = checkNotNull(project)
+            HomeQuickComposeChipRow(
+                project = project,
+                projects = projects,
+                agentOptions = homeQuickComposeAgentOptions(agents, normalizedMode),
+                selectedAgentKind = selectedAgent?.kind,
+                defaultAgentKind = defaults?.agentKind.orEmpty(),
+                onProjectSelected = {
+                    projectId = it
+                    selectedAgentKind = ""
+                    configurationSelectionKey = null
+                    failed = false
+                },
+                onAgentSelected = {
+                    selectedAgentKind = it
+                    selectedRuntimeId = null
+                    configurationSelectionKey = null
+                    selectedSkill = null
+                    queuedMentionSegments = queuedMentionSegments.filterNot { it is RichPromptSegment.Skill }
+                },
+                onDismiss = onDismiss,
+                runtimes = runtimeOptions,
+                selectedRuntime = selectedRuntime,
+                onRuntimeSelected = {
+                    selectedRuntimeId = it.id
+                    selectedPresentationWireValue = it.mode.wireValue
+                },
+            )
 
-                        val skillReference = RichChatSkillReference.atCaret(
-                            prompt, inputValue.selection.start, inputValue.selection.end,
-                        )
-                        val skillSuggestions = if (skillReference == null) emptyList() else slashCommands
-                            .mapNotNull { command ->
-                                command.skill?.takeIf { it.name.contains(skillReference.query, ignoreCase = true) }
-                                    ?.let { skill ->
-                                        RichChatSlashCommandOption(command.id, skill.name, command.label, command.description, command.argumentHint, skill)
-                                    }
-                            }.take(6)
-                        val modelSummary = selectedCatalog?.let { catalog ->
-                            buildList {
-                                catalog.modelLabel(configuration.model)
-                                    .takeIf { it.isNotBlank() }?.let(::add)
-                                catalog.displayEffort(configuration)?.let { effort ->
-                                    catalog.effortLabel(configuration.model, effort)
-                                        .takeIf { it.isNotBlank() }?.let(::add)
-                                }
-                            }.joinToString(" · ")
-                        }?.ifBlank { null }
-                            ?: configuration.model.ifBlank { "default" }
-                        HomeQuickComposeInputCard(
-                            inputValue = inputValue,
-                            onPromptEdit = {
-                                editorValue = it
-                                prompt = it.text
-                                failed = false
-                                selectedSkill = selectedSkill?.takeIf { skill ->
-                                    it.text.contains(skill.invocation)
-                                }
-                            },
-                            focusRequester = focusRequester,
-                            skillSuggestions = skillSuggestions,
-                            onSkillSelect = { option ->
-                                val reference = skillReference ?: return@HomeQuickComposeInputCard
-                                option.skill?.let { skill ->
-                                    if (queuedMentionSegments.none { it == skill }) queuedMentionSegments += skill
-                                }
-                                prompt = reference.removingToken(prompt)
-                                editorValue = TextFieldValue(prompt, TextRange(reference.start))
-                            },
-                            mentionSuggestions = mentionSuggestions,
-                            onMentionSelect = { option ->
-                                option.mcpConfigKey?.let {
-                                    configuration = RichChatMentionCatalog.enableMcp(it, configuration)
-                                }
-                                if (queuedMentionSegments.none { it == option.segment }) {
-                                    queuedMentionSegments = queuedMentionSegments + option.segment
-                                }
-                                prompt = RichChatMentionCatalog.consumeTrailingMention(prompt)
-                            },
-                            queuedMentionSegments = queuedMentionSegments,
-                            onRemoveMentionSegment = {
-                                queuedMentionSegments = queuedMentionSegments - it
-                            },
-                            attachments = attachments,
-                            onRemoveAttachment = { attachments -= it },
-                            selectedSkill = selectedSkill,
-                            modelSummary = modelSummary,
-                            providerLabel = selectedAgent?.let { homeQuickComposeAgentLabel(it, normalizedMode) }
-                                ?: defaults?.agentKind.orEmpty(),
-                            controlsEnabled = selectedCatalog != null && state.canSessionOperate,
-                            onOpenControls = { showingControls = true },
-                            canOperate = state.canSessionOperate,
-                            busy = busy,
-                            uploading = uploading,
-                            canStart = (prompt.isNotBlank() || queuedMentionSegments.isNotEmpty() ||
-                                attachments.isNotEmpty()) && !busy && !uploading &&
-                                state.canSessionOperate && !unresolvedGrokRuntime,
-                            onOpenAddMenu = { showingAddMenu = true },
-                            onStart = {
-                                launchHomeQuickCompose(
-                                    scope = scope,
-                                    runtime = runtime,
-                                    project = project,
-                                    threadId = threadId,
-                                    defaults = defaults,
-                                    selectedAgent = selectedAgent,
-                                    catalog = selectedCatalog,
-                                    configuration = configuration.copy(runtimeVariant = runtimeVariant),
-                                    prompt = prompt,
-                                    presentationMode = effectiveMode,
-                                    worktree = selectedWorktree,
-                                    skill = selectedSkill,
-                                    mentionSegments = queuedMentionSegments,
-                                    attachments = attachments,
-                                    onFailure = { failed = true },
-                                    onStarted = {
-                                        onDismiss()
-                                        onStarted(it)
-                                    },
-                                )
-                            },
-                        )
-                        HomeQuickComposeBranchRow(
-                            worktreeBranch = selectedWorktree?.branch,
-                            showCommands = slashCommands.isNotEmpty(),
-                            onPickWorktree = { showingWorktrees = true },
-                            onOpenCommands = { showingCommands = true },
-                        )
-                        HomeQuickComposeErrors(
-                            failed, attachmentError,
-                            if (ThreadLifecycleUiLogic.runtimeSelectionUnsupported(controllerState.failure))
-                                R.string.thread_lifecycle_runtime_unsupported else R.string.home_new_thread_failed,
-                        )
-                    } else {
-                        Box(Modifier.padding(18.dp)) { HomeQuickComposeUnavailable(onDismiss) }
+            val skillReference = RichChatSkillReference.atCaret(
+                prompt, inputValue.selection.start, inputValue.selection.end,
+            )
+            val skillSuggestions = if (skillReference == null) emptyList() else slashCommands
+                .mapNotNull { command ->
+                    command.skill?.takeIf { it.name.contains(skillReference.query, ignoreCase = true) }
+                        ?.let { skill ->
+                            RichChatSlashCommandOption(command.id, skill.name, command.label, command.description, command.argumentHint, skill)
+                        }
+                }.take(6)
+            val modelSummary = selectedCatalog?.let { catalog ->
+                buildList {
+                    catalog.modelLabel(configuration.model)
+                        .takeIf { it.isNotBlank() }?.let(::add)
+                    catalog.displayEffort(configuration)?.let { effort ->
+                        catalog.effortLabel(configuration.model, effort)
+                            .takeIf { it.isNotBlank() }?.let(::add)
                     }
-                }
-            }
+                }.joinToString(" · ")
+            }?.ifBlank { null }
+                ?: configuration.model.ifBlank { "default" }
+            HomeQuickComposeInputCard(
+                inputValue = inputValue,
+                onPromptEdit = {
+                    editorValue = it
+                    prompt = it.text
+                    failed = false
+                    selectedSkill = selectedSkill?.takeIf { skill ->
+                        it.text.contains(skill.invocation)
+                    }
+                },
+                focusRequester = focusRequester,
+                skillSuggestions = skillSuggestions,
+                onSkillSelect = { option ->
+                    val reference = skillReference ?: return@HomeQuickComposeInputCard
+                    option.skill?.let { skill ->
+                        if (queuedMentionSegments.none { it == skill }) queuedMentionSegments += skill
+                    }
+                    prompt = reference.removingToken(prompt)
+                    editorValue = TextFieldValue(prompt, TextRange(reference.start))
+                },
+                mentionSuggestions = mentionSuggestions,
+                onMentionSelect = { option ->
+                    option.mcpConfigKey?.let {
+                        configuration = RichChatMentionCatalog.enableMcp(it, configuration)
+                    }
+                    if (queuedMentionSegments.none { it == option.segment }) {
+                        queuedMentionSegments = queuedMentionSegments + option.segment
+                    }
+                    prompt = RichChatMentionCatalog.consumeTrailingMention(prompt)
+                },
+                queuedMentionSegments = queuedMentionSegments,
+                onRemoveMentionSegment = {
+                    queuedMentionSegments = queuedMentionSegments - it
+                },
+                attachments = attachments,
+                onRemoveAttachment = { attachments -= it },
+                selectedSkill = selectedSkill,
+                modelSummary = modelSummary,
+                providerLabel = selectedAgent?.let { homeQuickComposeAgentLabel(it, normalizedMode) }
+                    ?: defaults?.agentKind.orEmpty(),
+                controlsEnabled = selectedCatalog != null && state.canSessionOperate,
+                onOpenControls = { showingControls = true },
+                canOperate = state.canSessionOperate,
+                busy = busy,
+                uploading = uploading,
+                canStart = (prompt.isNotBlank() || queuedMentionSegments.isNotEmpty() ||
+                    attachments.isNotEmpty()) && !busy && !uploading &&
+                    state.canSessionOperate && !unresolvedGrokRuntime,
+                onOpenAddMenu = { showingAddMenu = true },
+                onStart = {
+                    launchHomeQuickCompose(
+                        scope = scope,
+                        runtime = runtime,
+                        project = project,
+                        threadId = threadId,
+                        defaults = defaults,
+                        selectedAgent = selectedAgent,
+                        catalog = selectedCatalog,
+                        configuration = configuration.copy(runtimeVariant = runtimeVariant),
+                        prompt = prompt,
+                        presentationMode = effectiveMode,
+                        worktree = selectedWorktree,
+                        skill = selectedSkill,
+                        mentionSegments = queuedMentionSegments,
+                        attachments = attachments,
+                        onFailure = { failed = true },
+                        onStarted = {
+                            onDismiss()
+                            onStarted(it)
+                        },
+                    )
+                },
+            )
+            HomeQuickComposeBranchRow(
+                worktreeBranch = selectedWorktree?.branch,
+                showCommands = slashCommands.isNotEmpty(),
+                onPickWorktree = { showingWorktrees = true },
+                onOpenCommands = { showingCommands = true },
+            )
+            HomeQuickComposeErrors(
+                failed, attachmentError,
+                if (ThreadLifecycleUiLogic.runtimeSelectionUnsupported(controllerState.failure))
+                    R.string.thread_lifecycle_runtime_unsupported else R.string.home_new_thread_failed,
+            )
+        } else {
+            Box(Modifier.padding(18.dp)) { HomeQuickComposeUnavailable(onDismiss) }
         }
     }
 

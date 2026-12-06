@@ -10,7 +10,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -34,15 +33,9 @@ import com.poracode.app.session.browsermirror.BrowserMirrorComposition
 import com.poracode.app.session.ports.PortForwardRuntime
 import com.poracode.app.session.projects.ProjectSessionRuntime
 import com.poracode.app.session.projects.ProjectWorkspaceController
-import com.poracode.app.session.richchat.RichChatLoadPhase
 import com.poracode.app.session.richchat.RichChatOperationResult
 import com.poracode.app.session.richchat.RichChatSessionRuntime
-import com.poracode.app.session.richchat.acknowledgeHistoryGap
-import com.poracode.app.session.richchat.readHistoryGapIfSupported
 import com.poracode.app.session.threads.ThreadLifecycleController
-import com.poracode.app.ui.components.EmptyStateView
-import com.poracode.app.ui.components.ErrorStateView
-import com.poracode.app.ui.components.LoadingStateView
 import com.poracode.app.ui.components.rememberPredictiveBackModifier
 import com.poracode.app.ui.home.HomeProjectUtility
 import com.poracode.app.ui.home.canMoveThreadToWorktree
@@ -442,67 +435,41 @@ internal fun RichChatThreadScreen(
                 )
             }
             RichChatForkOrigin(thread, onOpenThread)
-            // Mirrors iOS's merged status view: a checkpoint restore/rollback/load failure is
-            // otherwise only visible if the checkpoints sheet happens to be open.
-            RichChatStatusBanners(
-                state.failure ?: checkpointState.failure,
-                state.needsAuthoritativeRefresh,
-                canOperate,
-                onRefresh = { runtime.refreshSelectedThread() },
-                historyNotice = state.historyNotice,
-                onAcknowledgeNotice = { scope.launch { runtime.chat.acknowledgeHistoryGap() } },
-                onRetryNoticeCheck = {
-                    scope.launch {
-                        val lease = runtime.chat.selection.value
-                        if (lease != null) runtime.chat.readHistoryGapIfSupported(lease)
-                    }
-                },
+            RichChatThreadTranscriptArea(
+                state = state,
+                checkpointFailure = checkpointState.failure,
+                layout = layout,
+                runtime = runtime,
+                threadId = threadId,
+                agentStatus = agentStatus,
+                projectLocation = projectLocation,
+                canOperate = canOperate,
                 hostOffline = hostOffline,
                 onReconnect = onReconnect,
-            )
-            RichChatThreadConfirmDialogs(
-                runtime = runtime,
+                onOpenAgentSettings = onOpenAgentSettings,
+                onTruncateItem = { pendingTruncateItemId = it },
+                onRevertItem = { pendingRevertItemId = it },
+                requestFork = requestFork,
+                forkBoundaryItemId = forkBoundaryItemId,
+                fileDownloadSnackbarHost = fileDownloadSnackbarHost,
                 scope = scope,
-                pendingTruncateItemId = pendingTruncateItemId,
-                pendingRevertItemId = pendingRevertItemId,
-                showCloseDialog = showCloseDialog,
-                mutating = mutating,
-                transcriptItems = state.transcript?.itemsInOrder.orEmpty(),
-                selectionThreadId = state.selection?.threadId,
-                onBack = onBack,
-                onDismissTruncate = { pendingTruncateItemId = null },
-                onDismissRevert = { pendingRevertItemId = null },
-                onDismissClose = { showCloseDialog = false },
+                afterBanners = {
+                    RichChatThreadConfirmDialogs(
+                        runtime = runtime,
+                        scope = scope,
+                        pendingTruncateItemId = pendingTruncateItemId,
+                        pendingRevertItemId = pendingRevertItemId,
+                        showCloseDialog = showCloseDialog,
+                        mutating = mutating,
+                        transcriptItems = state.transcript?.itemsInOrder.orEmpty(),
+                        selectionThreadId = state.selection?.threadId,
+                        onBack = onBack,
+                        onDismissTruncate = { pendingTruncateItemId = null },
+                        onDismissRevert = { pendingRevertItemId = null },
+                        onDismissClose = { showCloseDialog = false },
+                    )
+                },
             )
-            when (state.loadPhase) {
-                RichChatLoadPhase.Idle, RichChatLoadPhase.Loading -> LoadingStateView(
-                    stringResource(R.string.rich_chat_loading_transcript),
-                )
-                RichChatLoadPhase.Failed -> ErrorStateView(
-                    message = richChatFailureText(state.failure)
-                        ?: stringResource(R.string.rich_chat_request_failed),
-                    onRetry = runtime::refreshSelectedThread,
-                    retryLabel = stringResource(R.string.rich_chat_retry),
-                )
-                RichChatLoadPhase.Empty -> EmptyStateView(
-                    title = stringResource(R.string.rich_chat_empty_title),
-                    message = stringResource(R.string.rich_chat_empty_message),
-                )
-                RichChatLoadPhase.Loaded -> RichChatLoadedTranscript(
-                    layout = layout,
-                    runtime = runtime,
-                    threadId = threadId,
-                    agentStatus = agentStatus,
-                    projectLocation = projectLocation,
-                    canOperate = canOperate,
-                    onOpenAgentSettings = onOpenAgentSettings,
-                    onTruncateItem = { pendingTruncateItemId = it },
-                    onRevertItem = { pendingRevertItemId = it },
-                    requestFork = requestFork,
-                    forkBoundaryItemId = forkBoundaryItemId,
-                    fileDownloadSnackbarHost = fileDownloadSnackbarHost,
-                )
-            }
         }
     }
 }

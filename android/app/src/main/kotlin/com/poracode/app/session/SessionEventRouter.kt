@@ -360,42 +360,7 @@ class SessionEventRouter(
         }.getOrNull()
 
     private fun upsertThreadItem(item: PersistedRuntimeItem) {
-        updateState { s ->
-            val items = s.threadItems.toMutableList()
-            val index = items.indexOfFirst { it.id == item.id }
-            if (index >= 0) {
-                val existing = items[index]
-                val mergedStreams = existing.streams.toMutableMap()
-                for ((k, v) in item.streams) {
-                    val prev = mergedStreams[k]
-                    mergedStreams[k] = if (prev == null || v.length >= prev.length) v else prev
-                }
-                val nextState = when {
-                    item.state == "completed" || existing.state == "completed" -> "completed"
-                    else -> item.state
-                }
-                items[index] = existing.copy(
-                    streams = mergedStreams,
-                    state = nextState,
-                    payload = RuntimeEventReducer.mergePayload(existing.payload, item.payload),
-                    type = if (existing.type == "unknown" || existing.type.isEmpty()) {
-                        item.type
-                    } else {
-                        existing.type
-                    },
-                )
-            } else {
-                items.add(item)
-            }
-            s.copy(
-                threadItems = items,
-                threadLoadState = if (s.threadLoadState == AppSession.LoadState.Empty) {
-                    AppSession.LoadState.Loaded
-                } else {
-                    s.threadLoadState
-                },
-            )
-        }
+        updateState { s -> s.withUpsertedThreadItem(item) }
     }
 
     private fun seedFromLatestSnapshotIfNeeded() {
