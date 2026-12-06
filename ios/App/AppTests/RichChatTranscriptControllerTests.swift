@@ -1706,3 +1706,142 @@ private final class RichChatObservationInvalidationCounter: @unchecked Sendable 
     lock.withLock { invalidations += 1 }
   }
 }
+
+/// A resumed read (`thread-history-changes`) replays buffered batches whose
+/// `usage.spent.occurredAt` is an epoch-millisecond integer. It arrives as a
+/// `Double`; a lossy `Decimal(Double)` conversion made the strict integer check
+/// reject it, so the whole read failed as a transport error and the transcript
+/// stuck on the "Something went wrong" banner (and a running turn).
+final class RichChatHistoryResumeNumberFidelityTests: XCTestCase {
+  func testBridgeKeepsEpochMillisecondIntegersExact() throws {
+    let base: Int64 = 1_796_578_600_000
+    for index in 0..<1_000 {
+      let value = base + Int64(index) * 7_919
+      let json = try RichChatRemoteModelBridge.json(.number(Double(value)))
+      XCTAssertEqual(json.exactInt64Value, value, "lossy conversion of \(value)")
+      XCTAssertEqual(RichJSON(jsonValue: .number(Double(value)))?.exactInt64Value, value)
+    }
+  }
+
+  func testBridgeKeepsFractionsAndLargeMagnitudesFinite() throws {
+    XCTAssertEqual(try RichChatRemoteModelBridge.json(.number(0.25)).decimalValue, Decimal(string: "0.25"))
+    XCTAssertEqual(try RichChatRemoteModelBridge.json(.number(-12)).exactInt64Value, -12)
+    XCTAssertNil(try RichChatRemoteModelBridge.json(.number(1.5)).exactInt64Value)
+    XCTAssertNotNil(try RichChatRemoteModelBridge.json(.number(1e300)).decimalValue)
+  }
+
+  func testHistoryChangesReplayWithUsageSpentDecodes() throws {
+    let threadID = "00000000-0000-4000-8000-000000000001"
+    let outcome = try GeneratedRemoteV3Contract.threadHistoryChangesResponse(
+      Data(Self.usageSpentReplay.utf8), expectedThreadID: threadID)
+    guard case .events(let resumed) = outcome else { return XCTFail("expected an events outcome") }
+    XCTAssertEqual(resumed.batches.map(\.seq), [303, 306])
+    XCTAssertTrue(resumed.batches[0].events.contains { if case .usageSpent = $0 { true } else { false } })
+    XCTAssertNoThrow(try RichChatRemoteModelBridge.completedTurns(resumed.completedTurns))
+  }
+
+  // Shape captured from a host while a turn finished with the thread closed;
+  // identifiers are synthetic.
+  private static let usageSpentReplay = #"""
+  {"snapshotSeq":318,"thread":{"id":"00000000-0000-4000-8000-000000000001","projectId":"00000000-0000-4000-8000-000000000002","title":"Reply with OK only","agentKind":"claude","additionalDirectories":[],"workspaceGrantRevision":0,"config":{"model":"claude-haiku-4-5-20251001","approvalPolicy":"default","crossagentMcp":true},"status":"idle","attention":"none","canResumeWithConfig":true,"sessionRef":{"providerSessionId":"00000000-0000-4000-8000-000000000003","discoveredAt":"2026-12-06T17:17:49.834Z"},"archived":false,"done":false,"starred":false,"presentationMode":"gui","createdAt":"2026-12-06T17:17:49.615Z","updatedAt":"2026-12-06T17:37:54.259Z","lastTurnStartedAt":"2026-12-06T17:37:54.259Z","lastTurnEndedAt":"2026-12-06T17:37:55.206Z","threadStatusSource":"server","sessionConfigOptions":null},"runtimeStateCurrent":true,"completedTurns":[{"startedAt":"2026-12-06T17:17:49.615Z","endedAt":"2026-12-06T17:17:54.531Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000004"},{"startedAt":"2026-12-06T17:26:27.821Z","endedAt":"2026-12-06T17:26:29.303Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000005"},{"startedAt":"2026-12-06T17:27:06.753Z","endedAt":"2026-12-06T17:27:08.211Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000006"},{"startedAt":"2026-12-06T17:27:46.093Z","endedAt":"2026-12-06T17:27:47.490Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000007"},{"startedAt":"2026-12-06T17:28:57.440Z","endedAt":"2026-12-06T17:28:58.790Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000008"},{"startedAt":"2026-12-06T17:30:02.614Z","endedAt":"2026-12-06T17:30:03.989Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000009"},{"startedAt":"2026-12-06T17:32:42.546Z","endedAt":"2026-12-06T17:32:43.816Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000010"},{"startedAt":"2026-12-06T17:33:46.562Z","endedAt":"2026-12-06T17:33:48.005Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000011"},{"startedAt":"2026-12-06T17:35:54.311Z","endedAt":"2026-12-06T17:35:55.654Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000012"},{"startedAt":"2026-12-06T17:37:01.953Z","endedAt":"2026-12-06T17:37:03.169Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000013"},{"startedAt":"2026-12-06T17:37:54.261Z","endedAt":"2026-12-06T17:37:55.213Z","anchorItemId":"asst-00000000-0000-4000-8000-000000000014"}],"completedTurnsNextCursor":null,"contextUsage":{"usedTokens":61348,"maxTokens":200000,"breakdown":[{"id":"system-prompt-0","label":"System prompt","tokens":8698},{"id":"system-tools-1","label":"System tools","tokens":11399},{"id":"mcp-server-instructions-2","label":"MCP server instructions","tokens":3624},{"id":"memory-files-5","label":"Memory files","tokens":9714},{"id":"skills-6","label":"Skills","tokens":2327},{"id":"messages-7","label":"Messages","tokens":25586}]},"backgroundTasks":[],"followUpQueue":null,"kind":"events","runtimeResumeCursor":"hr1.test-cursor","batches":[{"seq":303,"events":[{"type":"usage.spent","threadId":"00000000-0000-4000-8000-000000000001","usage":{"counterKind":"per-call","counter":61351,"scopeId":"00000000-0000-4000-8000-000000000003","epoch":0,"sampleId":"msg_test:req_test","occurredAt":1796578675191,"model":"claude-haiku-4-5-20251001","tokens":{"input":10,"output":4,"cacheRead":61155,"cacheWrite":182,"cacheWrite1h":0}}},{"type":"item.completed","threadId":"00000000-0000-4000-8000-000000000001","itemId":"reason-00000000-0000-4000-8000-000000000015"},{"type":"item.started","threadId":"00000000-0000-4000-8000-000000000001","itemId":"asst-00000000-0000-4000-8000-000000000014","itemType":"assistant_message"},{"type":"content.delta","threadId":"00000000-0000-4000-8000-000000000001","itemId":"asst-00000000-0000-4000-8000-000000000014","stream":"assistant_text","delta":"OK"},{"type":"usage.spent","threadId":"00000000-0000-4000-8000-000000000001","usage":{"counterKind":"per-call","counter":61351,"scopeId":"00000000-0000-4000-8000-000000000003","epoch":0,"sampleId":"msg_test:req_test","occurredAt":1796578675191,"model":"claude-haiku-4-5-20251001","tokens":{"input":10,"output":4,"cacheRead":61155,"cacheWrite":182,"cacheWrite1h":0}}},{"type":"item.completed","threadId":"00000000-0000-4000-8000-000000000001","itemId":"asst-00000000-0000-4000-8000-000000000014"},{"type":"turn.completed","threadId":"00000000-0000-4000-8000-000000000001","turnId":"turn-00000000-0000-4000-8000-000000000016","state":"completed"}]},{"seq":306,"events":[{"type":"context.updated","threadId":"00000000-0000-4000-8000-000000000001","usage":{"usedTokens":61348,"maxTokens":200000,"breakdown":[{"id":"system-prompt-0","label":"System prompt","tokens":8698},{"id":"system-tools-1","label":"System tools","tokens":11399},{"id":"mcp-server-instructions-2","label":"MCP server instructions","tokens":3624},{"id":"memory-files-5","label":"Memory files","tokens":9714},{"id":"skills-6","label":"Skills","tokens":2327},{"id":"messages-7","label":"Messages","tokens":25586}]}}]}]}
+  """#
+}
+
+/// A warm `thread-history-changes` read that cannot be applied must not strand
+/// the transcript on the request-failed banner: the resume cursor never moves,
+/// so every reopen and "Try Again" would repeat the same failing read. Any
+/// non-cancellation resume failure falls back to the full snapshot read once.
+@MainActor
+final class RichChatHistoryResumeFallbackTests: XCTestCase {
+  private func snapshot(itemID: String, sequence: Int, cursor: String) -> RemoteThreadSnapshot {
+    RemoteThreadSnapshot(
+      snapshotSeq: sequence,
+      thread: RichChatControllerTestValues.thread(),
+      runtimeItems: [
+        PersistedRuntimeItem(
+          id: itemID, type: "assistant_message", state: "completed",
+          payload: .object(["text": .string(itemID)]), streams: [:])
+      ],
+      completedTurns: [],
+      updatedAt: "2026-12-06T00:00:00.000Z",
+      runtimeResumeCursor: cursor
+    )
+  }
+
+  /// A controller whose first load installed a snapshot with a resume cursor,
+  /// so the next `loadHistory` takes the warm `history/changes` path.
+  private func warmController(
+    _ gateway: RichChatControllerGatewayFake
+  ) async -> RichChatTranscriptController {
+    await gateway.configureHistory(
+      .value(snapshot(itemID: "warm", sequence: 10, cursor: "hr1.warm")))
+    let controller = RichChatTranscriptController(gateway: gateway)
+    controller.activate(
+      access: RichChatControllerTestValues.access(),
+      threadID: RichChatControllerTestValues.target().threadID)
+    await controller.loadHistory()
+    XCTAssertEqual(controller.state.loadState, .loaded)
+    XCTAssertEqual(controller.state.runtimeResumeCursor, "hr1.warm")
+    return controller
+  }
+
+  func testUnappliableResumeFallsBackToSnapshotAndLoads() async throws {
+    let failures: [any Error] = [
+      RichChatGatewayError.transport,
+      RichDomainDecodeError.invalidRuntimeEvent,
+      RichChatGatewayError.http(statusCode: 500, code: nil, missingScope: nil),
+    ]
+    for failure in failures {
+      let gateway = RichChatControllerGatewayFake()
+      let controller = await warmController(gateway)
+      await gateway.configureHistoryChanges { throw failure }
+      await gateway.configureHistory(
+        .value(snapshot(itemID: "fresh", sequence: 20, cursor: "hr1.fresh")))
+
+      await controller.loadHistory()
+
+      XCTAssertEqual(controller.state.loadState, .loaded, "\(failure)")
+      XCTAssertEqual(controller.state.transcript?.itemsInOrder.map(\.id), ["fresh"], "\(failure)")
+      XCTAssertEqual(controller.state.runtimeResumeCursor, "hr1.fresh", "\(failure)")
+      let changes = await gateway.historyChangesCount
+      let snapshots = await gateway.historyCount
+      XCTAssertEqual(changes, 1, "\(failure)")
+      XCTAssertEqual(snapshots, 2, "one warm install plus exactly one fallback: \(failure)")
+    }
+  }
+
+  func testCancelledResumeDoesNotFallBack() async throws {
+    let gateway = RichChatControllerGatewayFake()
+    let controller = await warmController(gateway)
+    await gateway.configureHistoryChanges { throw CancellationError() }
+
+    await controller.loadHistory()
+
+    XCTAssertEqual(controller.state.loadState, .idle)
+    let snapshots = await gateway.historyCount
+    XCTAssertEqual(snapshots, 1, "a cancelled resume must not issue a snapshot read")
+  }
+
+  func testFailingSnapshotAfterResumeFailureEndsFailedAfterOneAttempt() async throws {
+    let gateway = RichChatControllerGatewayFake()
+    let controller = await warmController(gateway)
+    await gateway.configureHistoryChanges { throw RichChatGatewayError.transport }
+    await gateway.configureHistory(.failure(.transport))
+
+    await controller.loadHistory()
+
+    XCTAssertEqual(controller.state.loadState, .failed(.transport))
+    let changes = await gateway.historyChangesCount
+    let snapshots = await gateway.historyCount
+    XCTAssertEqual(changes, 1)
+    XCTAssertEqual(snapshots, 2, "one warm install plus exactly one failed fallback attempt")
+
+    // A later successful load clears the failed state.
+    await gateway.configureHistoryChanges { throw RichChatGatewayError.transport }
+    await gateway.configureHistory(
+      .value(snapshot(itemID: "recovered", sequence: 30, cursor: "hr1.recovered")))
+    await controller.loadHistory()
+    XCTAssertEqual(controller.state.loadState, .loaded)
+    XCTAssertEqual(controller.state.transcript?.itemsInOrder.map(\.id), ["recovered"])
+  }
+}

@@ -543,12 +543,14 @@ final class RichChatTranscriptController {
           case .snapshot(let snapshot):
             history = snapshot
           }
-        } catch RichChatGatewayError.unavailable {
-          history = try await gateway.loadRichHistory(
-            target: target,
-            targetEntryCount: targetEntryCount
-          )
-        } catch RichChatGatewayError.http(let statusCode, _, _) where statusCode == 404 {
+        } catch is CancellationError {
+          throw CancellationError()
+        } catch {
+          // Any other resume failure (unsupported route, 404, or a resume body
+          // the client cannot decode/apply) falls back to the full snapshot
+          // read exactly once; a snapshot failure takes the normal `.failed`
+          // path below. A body that cannot be applied would otherwise repeat
+          // on every reopen and retry because the resume cursor never moves.
           history = try await gateway.loadRichHistory(
             target: target,
             targetEntryCount: targetEntryCount

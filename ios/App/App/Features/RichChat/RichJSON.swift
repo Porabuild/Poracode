@@ -65,6 +65,18 @@ enum RichJSON: Sendable, Equatable, Codable {
     return value
   }
 
+  /// Lossless `Decimal` for a number that arrived as a `Double` (`JSONValue`).
+  /// `Decimal(Double)` is not exact for epoch-millisecond magnitudes
+  /// (`1796578675191` becomes `1796578675190.9998592`), which made the strict
+  /// integer checks (`exactInt64Value`) reject valid `usage.spent.occurredAt`
+  /// values replayed through `thread-history-changes`.
+  static func exactNumber(_ value: Double) -> Decimal {
+    if value == value.rounded(), abs(value) < 9_007_199_254_740_992 {
+      return Decimal(Int64(value))
+    }
+    return Decimal(string: "\(value)", locale: Locale(identifier: "en_US_POSIX")) ?? Decimal(value)
+  }
+
   var exactInt64Value: Int64? {
     guard case .number(var number) = self else { return nil }
     var rounded = Decimal()
