@@ -1,7 +1,12 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentCapability, AgentTerminalAuthMethod, AuthState } from "@/shared/contracts";
+import type {
+  AgentCapability,
+  AgentStatus,
+  AgentTerminalAuthMethod,
+  AuthState,
+} from "@/shared/contracts";
 import { compactAgentProviderMetadata } from "@/shared/contracts";
 import { readMacKeychainFingerprint } from "@/supervisor/runtime/macKeychain";
 import { windowsCredentialTargetExists } from "@/supervisor/runtime/windowsClaudeVault";
@@ -11,6 +16,8 @@ import {
   buildAgentCommand,
   quotePosixShellArg,
   type AuthProbe,
+  type CapabilitiesProbeResult,
+  type DetectProbeCtx,
   type DetectionSpec,
 } from "../base";
 import { buildContextSizeCapabilities } from "../contextWindowLabel";
@@ -423,6 +430,117 @@ const credentialAuthProbe: AuthProbe = async (ctx) => {
   return result.authState;
 };
 
+/** The terminal auth method Gemini's own TUI picker exposes to the Login UI. */
+function geminiTerminalAuthMethod(
+  probeEnv: Record<string, string> | undefined,
+): AgentTerminalAuthMethod {
+  return {
+    id: "gemini-terminal-login",
+    name: "Login",
+    type: "terminal",
+    ...(probeEnv ? { env: probeEnv } : {}),
+  };
+}
+
+/**
+ * Capabilities for the supervisor's automatic startup sweep. The regular probe
+ * starts `gemini --acp`; during unattended boot that spawn can reach an
+ * interactive-capable runtime before the user does anything. Keep startup to
+ * the binary/version and metadata-only credential evidence, and reuse the last
+ * accepted dynamic inventory only when the observation is compatible.
+ */
+export function isCompatibleGeminiStartupStatus(
+  previousStatus: AgentStatus | undefined,
+  current: { executablePath?: string | undefined; version?: string | undefined },
+): previousStatus is AgentStatus {
+  if (!previousStatus?.installed || previousStatus.version === undefined) return false;
+  if (current.executablePath === undefined) return false;
+  if (current.version === undefined) {
+    // A transient version-probe failure is only safe to bridge while the
+    // previously versioned row still resolves to that same executable. A
+    // legacy row with no recorded path cannot prove that.
+    return (
+      previousStatus.executablePath !== undefined &&
+      previousStatus.executablePath === current.executablePath
+    );
+  }
+  if (
+    previousStatus.executablePath !== undefined &&
+    previousStatus.executablePath !== current.executablePath
+  ) {
+    return false;
+  }
+  return previousStatus.version === current.version;
+}
+
+type GeminiAcpDynamicCapabilities = {
+  [
+    K in
+      | "models"
+      | "efforts"
+      | "defaultEffort"
+      | "modelEfforts"
+      | "modelDefaultEfforts"
+      | "thinkingModels"
+      | "fastModels"
+      | "subProviders"
+      | "modelSubProvider"
+      | "modes"
+      | "approvalPolicies"
+      | "slashCommands"
+      | "contextSizes"
+      | "modelContextSizes"
+  ]?: AgentCapability[K] | undefined;
+};
+
+/**
+ * Project only the fields Gemini's ACP probe derives, from either a live probe
+ * result or a cached row. A cached row may carry schema defaults from an older
+ * shape (for example `supportsResume: false`); projecting the dynamic subset
+ * keeps the current static defaults authoritative.
+ */
+function geminiAcpCapabilities(
+  source: GeminiAcpDynamicCapabilities,
+  authLogoutSupported: boolean | undefined,
+): CapabilitiesProbeResult {
+  return {
+    ...(source.models?.length ? { models: source.models } : {}),
+    ...(source.efforts?.length ? { efforts: source.efforts } : {}),
+    ...(source.defaultEffort ? { defaultEffort: source.defaultEffort } : {}),
+    ...(source.modelEfforts ? { modelEfforts: source.modelEfforts } : {}),
+    ...(source.modelDefaultEfforts ? { modelDefaultEfforts: source.modelDefaultEfforts } : {}),
+    ...(source.thinkingModels ? { thinkingModels: source.thinkingModels } : {}),
+    ...(source.fastModels ? { fastModels: source.fastModels } : {}),
+    ...(source.subProviders?.length ? { subProviders: source.subProviders } : {}),
+    ...(source.modelSubProvider ? { modelSubProvider: source.modelSubProvider } : {}),
+    ...(source.modes?.length ? { modes: source.modes } : {}),
+    ...(source.approvalPolicies?.length ? { approvalPolicies: source.approvalPolicies } : {}),
+    ...(source.slashCommands?.length ? { slashCommands: source.slashCommands } : {}),
+    ...(source.contextSizes?.length ? { contextSizes: source.contextSizes } : {}),
+    ...(source.modelContextSizes && Object.keys(source.modelContextSizes).length > 0
+      ? { modelContextSizes: source.modelContextSizes }
+      : {}),
+    ...(authLogoutSupported ? { authLogoutSupported: true } : {}),
+  };
+}
+
+export function createGeminiStartupCapabilitiesProbe(
+  previousStatus: AgentStatus | undefined,
+): NonNullable<DetectionSpec["capabilitiesProbe"]> {
+  return async (ctx: DetectProbeCtx): Promise<CapabilitiesProbeResult> => {
+    const authMethods = [geminiTerminalAuthMethod(ctx.probeEnv)];
+    const reusable = isCompatibleGeminiStartupStatus(previousStatus, ctx)
+      ? previousStatus
+      : undefined;
+    return reusable
+      ? {
+          ...geminiAcpCapabilities(reusable.capabilities, reusable.authLogoutSupported),
+          authMethods,
+        }
+      : { authMethods };
+  };
+}
+
 export const geminiDetectionSpec: DetectionSpec = {
   kind: "gemini",
   label: "Gemini",
@@ -476,12 +594,7 @@ export const geminiDetectionSpec: DetectionSpec = {
     // handles every flow correctly. Returned unconditionally so the settings
     // Login button stays present even when the ACP probe transiently fails
     // (e.g. right after the user force-closes an in-flight /auth session).
-    const terminalAuthMethod: AgentTerminalAuthMethod = {
-      id: "gemini-terminal-login",
-      name: "Login",
-      type: "terminal",
-      ...(ctx.probeEnv ? { env: ctx.probeEnv } : {}),
-    };
+    const terminalAuthMethod = geminiTerminalAuthMethod(ctx.probeEnv);
     if (!probeResult) {
       return { authMethods: [terminalAuthMethod] };
     }
@@ -508,28 +621,27 @@ export const geminiDetectionSpec: DetectionSpec = {
       ...(probeResult.modelContextSizes ?? {}),
     };
     return {
-      ...(probeResult.models?.length ? { models: probeResult.models } : {}),
-      ...(probeResult.efforts?.length ? { efforts: probeResult.efforts } : {}),
-      ...(probeResult.defaultEffort ? { defaultEffort: probeResult.defaultEffort } : {}),
-      ...(probeResult.modelEfforts ? { modelEfforts: probeResult.modelEfforts } : {}),
-      ...(probeResult.modelDefaultEfforts
-        ? { modelDefaultEfforts: probeResult.modelDefaultEfforts }
-        : {}),
-      ...(probeResult.thinkingModels ? { thinkingModels: probeResult.thinkingModels } : {}),
-      ...(probeResult.fastModels ? { fastModels: probeResult.fastModels } : {}),
-      ...(probeResult.subProviders?.length ? { subProviders: probeResult.subProviders } : {}),
-      ...(probeResult.modelSubProvider ? { modelSubProvider: probeResult.modelSubProvider } : {}),
-      ...(probeResult.modes?.length ? { modes: probeResult.modes } : {}),
-      ...(probeResult.approvalPolicies?.length
-        ? { approvalPolicies: probeResult.approvalPolicies }
-        : {}),
-      ...(probeResult.slashCommands?.length ? { slashCommands: probeResult.slashCommands } : {}),
-      ...(mergedContextSizes.length > 0 ? { contextSizes: mergedContextSizes } : {}),
-      ...(Object.keys(mergedModelContextSizes).length > 0
-        ? { modelContextSizes: mergedModelContextSizes }
-        : {}),
+      ...geminiAcpCapabilities(
+        {
+          models: probeResult.models,
+          efforts: probeResult.efforts,
+          defaultEffort: probeResult.defaultEffort,
+          modelEfforts: probeResult.modelEfforts,
+          modelDefaultEfforts: probeResult.modelDefaultEfforts,
+          thinkingModels: probeResult.thinkingModels,
+          fastModels: probeResult.fastModels,
+          subProviders: probeResult.subProviders,
+          modelSubProvider: probeResult.modelSubProvider,
+          modes: probeResult.modes,
+          approvalPolicies: probeResult.approvalPolicies,
+          slashCommands: probeResult.slashCommands,
+          contextSizes: mergedContextSizes.length > 0 ? mergedContextSizes : undefined,
+          modelContextSizes:
+            Object.keys(mergedModelContextSizes).length > 0 ? mergedModelContextSizes : undefined,
+        },
+        probeResult.authLogoutSupported,
+      ),
       authMethods: [terminalAuthMethod],
-      ...(probeResult.authLogoutSupported ? { authLogoutSupported: true } : {}),
       // Only let explicit ACP auth_required ("missing") override credential
       // evidence; unauthenticated `gemini --acp` sessions should not override
       // `statusProbe` with an optimistic `"authenticated"`. An API key Gemini

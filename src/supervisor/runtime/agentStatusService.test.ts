@@ -642,4 +642,133 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss\\{555}
       signal: expect.any(AbortSignal),
     });
   });
+
+  describe("startup discovery hint", () => {
+    const originalPlatform = process.platform;
+
+    function useStartupSignals(
+      platform: NodeJS.Platform,
+      signals: { isDev?: string; devServerUrl?: string },
+    ): void {
+      Object.defineProperty(process, "platform", { value: platform, configurable: true });
+      vi.stubEnv("PORACODE_IS_DEV", signals.isDev ?? "");
+      vi.stubEnv("VITE_DEV_SERVER_URL", signals.devServerUrl ?? "");
+    }
+
+    afterEach(() => {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+      vi.unstubAllEnvs();
+    });
+
+    it("supplies a cold hint only to the native target of a macOS dev startup sweep", async () => {
+      useStartupSignals("darwin", { isDev: "1" });
+      const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(makeStatus());
+      const { service } = makeMultiAdapterService([makeAdapter("codex", "Codex", detectInstall)]);
+
+      await service.getAgentStatuses({ wslDistros: ["Ubuntu"] });
+      await vi.waitFor(() => {
+        expect(detectInstall).toHaveBeenCalledTimes(2);
+      });
+
+      const native = detectInstall.mock.calls.find(([ctx]) => ctx?.envKind === "posix")?.[0];
+      const wsl = detectInstall.mock.calls.find(([ctx]) => ctx?.envKind === "wsl")?.[0];
+      expect(native?.startupDiscovery).toEqual({});
+      expect(wsl?.startupDiscovery).toBeUndefined();
+    });
+
+    it("supplies the previous accepted native status on a warm macOS dev startup", async () => {
+      useStartupSignals("darwin", { devServerUrl: "http://localhost:5173" });
+      const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(makeStatus());
+      const { service } = makeService(detectInstall, undefined, STATUS_CACHE_VERSION);
+
+      await service.getAgentStatuses({ wslDistros: [] });
+      await vi.waitFor(() => {
+        expect(detectInstall).toHaveBeenCalledTimes(1);
+      });
+
+      expect(detectInstall.mock.calls[0]?.[0]?.startupDiscovery).toEqual({
+        previousStatus: expect.objectContaining({
+          kind: "codex",
+          installed: true,
+          capabilities,
+        }),
+      });
+    });
+
+    it.each<[string, NodeJS.Platform, { isDev?: string; devServerUrl?: string }]>([
+      ["production", "darwin", {}],
+      ["non-macOS dev", "linux", { isDev: "1" }],
+      ["non-macOS dev server", "win32", { devServerUrl: "http://localhost:5173" }],
+    ])("does not supply the hint for %s startup", async (_label, platform, signals) => {
+      useStartupSignals(platform, signals);
+      const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(makeStatus());
+      const { service } = makeService(detectInstall);
+
+      await service.getAgentStatuses({ wslDistros: [] });
+      await vi.waitFor(() => {
+        expect(detectInstall).toHaveBeenCalledTimes(1);
+      });
+
+      expect(detectInstall.mock.calls[0]?.[0]?.startupDiscovery).toBeUndefined();
+    });
+
+    it("does not let a passive macOS dev sweep take a target from a scoped native refresh", async () => {
+      useStartupSignals("darwin", { isDev: "1" });
+      const scopedProbe = Promise.withResolvers<AgentStatus>();
+      const detectInstall = vi
+        .fn<AgentAdapter["detectInstall"]>()
+        .mockReturnValueOnce(scopedProbe.promise)
+        .mockResolvedValue(makeStatus());
+      const onStartupDetectionComplete =
+        vi.fn<NonNullable<AgentStatusServiceOptions["onStartupDetectionComplete"]>>();
+      const { service, statusCachePath } = makeService(detectInstall, onStartupDetectionComplete);
+
+      const scopedRefresh = service.refreshAgentStatuses({
+        wslDistros: [],
+        scope: { agentKinds: ["codex"], envs: [{ kind: "native" }] },
+      });
+      await vi.waitFor(() => expect(detectInstall).toHaveBeenCalledOnce());
+
+      // The first passive read arrives while the explicit scoped native probe
+      // is still running. It must leave that target with the scoped job.
+      await service.getAgentStatuses({ wslDistros: [] });
+
+      scopedProbe.resolve({
+        ...makeStatus(),
+        capabilities: {
+          ...capabilities,
+          models: [{ id: "live", label: "Live" }],
+        },
+      });
+      await scopedRefresh;
+      await vi.waitFor(() => expect(onStartupDetectionComplete).toHaveBeenCalledOnce());
+
+      expect(detectInstall).toHaveBeenCalledOnce();
+      const cached = JSON.parse(readFileSync(statusCachePath, "utf8")) as {
+        windows: AgentStatus[];
+      };
+      expect(cached.windows[0]?.capabilities.models.map((model) => model.id)).toEqual(["live"]);
+      expect(service.getCachedCapabilities("codex")?.models.map((model) => model.id)).toEqual([
+        "live",
+      ]);
+    });
+
+    it("never supplies the hint to explicit full, scoped, or selected probes", async () => {
+      useStartupSignals("darwin", { isDev: "1" });
+      const detectInstall = vi.fn<AgentAdapter["detectInstall"]>().mockResolvedValue(makeStatus());
+      const { service } = makeService(detectInstall);
+
+      await service.refreshAgentStatuses({ wslDistros: [] });
+      await service.refreshAgentStatuses({
+        wslDistros: [],
+        scope: { agentKinds: ["codex"] },
+      });
+      await service.probeSelectedAgent({ version: 1, agentKind: "codex" });
+
+      expect(detectInstall).toHaveBeenCalledTimes(3);
+      for (const [ctx] of detectInstall.mock.calls) {
+        expect(ctx?.startupDiscovery).toBeUndefined();
+      }
+    });
+  });
 });

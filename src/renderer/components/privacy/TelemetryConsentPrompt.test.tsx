@@ -7,6 +7,7 @@ const bridge = vi.hoisted(() => ({
   openExternal: vi.fn<(url: string) => Promise<void>>(),
   browser: false,
   remote: false,
+  isDev: false,
   telemetryHardDisabled: false,
 }));
 
@@ -15,6 +16,7 @@ vi.mock("@/renderer/bridge", () => ({
   isRemoteSession: () => bridge.remote,
   readBridge: () => ({
     openExternal: bridge.openExternal,
+    isDev: bridge.isDev,
     telemetryHardDisabled: bridge.telemetryHardDisabled,
   }),
 }));
@@ -47,6 +49,7 @@ describe("TelemetryConsentPrompt", () => {
     useWelcomeGateStore.setState({ welcomeSeen: true, backgroundWorkReleased: true });
     bridge.browser = false;
     bridge.remote = false;
+    bridge.isDev = false;
     bridge.telemetryHardDisabled = false;
     bridge.openExternal.mockClear();
     seedPrivacy({ productAnalytics: false, crashReports: false, consentDecided: false });
@@ -217,6 +220,30 @@ describe("TelemetryConsentPrompt", () => {
       useWelcomeGateStore.getState().markWelcomeSeen();
     });
     expect(screen.getByRole("dialog", { name: "Help improve Poracode?" })).toBeInTheDocument();
+  });
+
+  it("stays hidden in development without recording a decision, then prompts in production", () => {
+    seedPrivacy({
+      productAnalytics: false,
+      crashReports: true,
+      nativeCrashDumps: true,
+      consentDecided: false,
+    });
+    bridge.isDev = true;
+    const dev = render(<TelemetryConsentPrompt />);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(useSharedSettings.getState().privacy).toEqual({
+      productAnalytics: false,
+      crashReports: true,
+      nativeCrashDumps: true,
+      consentDecided: false,
+    });
+    dev.unmount();
+
+    bridge.isDev = false;
+    render(<TelemetryConsentPrompt />);
+    expect(screen.getByRole("dialog", { name: "Help improve Poracode?" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Crash reports" })).toBeChecked();
   });
 
   it("stays hidden once decided, in browser and remote sessions, and under the env hard-off", () => {
