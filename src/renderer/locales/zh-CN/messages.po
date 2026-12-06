@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "错误"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12527,6 +12527,7 @@ msgstr "暂无数据"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "还没有数据"
 
@@ -13040,7 +13041,7 @@ msgstr "未加载"
 msgid "Not reported by service"
 msgstr "服务未提供"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "未运行"
 
@@ -13052,12 +13053,12 @@ msgstr "{names} 处于离线状态，未保存。重新连接后请再次应用�
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "尚未与 {unlinkedNames} 共享：只有项目名称相同。"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "未登录"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "不支持"
 
@@ -15331,8 +15332,8 @@ msgstr "已排队等待更新到 v{0}"
 msgid "Quit"
 msgstr "退出"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "已达到配额"
 
@@ -15360,7 +15361,7 @@ msgstr "已用尽"
 msgid "Ran out · resets in {resets}"
 msgstr "耗尽 · 在{resets}中重置"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "已限速"
 
@@ -16810,7 +16811,7 @@ msgstr "右"
 msgid "Right panel"
 msgstr "右面板"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "右键点击以切换环"
 

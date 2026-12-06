@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Tooltip } from "@heroui/react";
 import { Check, Copy, FolderGit2, GitBranch } from "lucide-react";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { getProjectFsPath } from "@/shared/wsl";
@@ -13,6 +14,7 @@ import {
 import { ProviderUsageCircle } from "@/renderer/components/providers/ProviderUsageCircle";
 import { UsageWindowBars } from "@/renderer/components/providers/UsageWindowBars";
 import { UsageCostLine } from "@/renderer/components/providers/UsageCostLine";
+import { UsageTooltipBody } from "@/renderer/components/providers/UsageTooltipBody";
 import {
   UsageCreditsRow,
   summarizeUsageSnapshot,
@@ -265,24 +267,30 @@ export function ThreadAgentUsageDock({ usage }: { usage: ReturnType<typeof useTh
       >
         {collapsed ? (
           hasWindows ? (
-            <span
-              className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums"
-              title={windowSummaryText}
-            >
-              <ProviderUsageCircle
-                kind={reported.providerId}
-                windows={reported.windows}
-                size={THREAD_DOCK_SUMMARY_RING_SIZE}
-                showProviderIcon={false}
-                ringGroup={selectedRingGroup}
-              />
-              {ringPercentSummary ? (
-                <span style={{ color: usageToneColor(highestRingPercent) }}>
-                  {ringPercentSummary}
-                </span>
-              ) : null}
-              {windowSummaryText ? <span className="sr-only">{windowSummaryText}</span> : null}
-            </span>
+            <Tooltip delay={150}>
+              <Tooltip.Trigger
+                className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums"
+                tabIndex={-1}
+                role="none"
+              >
+                <ProviderUsageCircle
+                  kind={reported.providerId}
+                  windows={reported.windows}
+                  size={THREAD_DOCK_SUMMARY_RING_SIZE}
+                  showProviderIcon={false}
+                  ringGroup={selectedRingGroup}
+                />
+                {ringPercentSummary ? (
+                  <span style={{ color: usageToneColor(highestRingPercent) }}>
+                    {ringPercentSummary}
+                  </span>
+                ) : null}
+                {windowSummaryText ? <span className="sr-only">{windowSummaryText}</span> : null}
+              </Tooltip.Trigger>
+              <Tooltip.Content placement="top" offset={8} className="px-2 py-1.5 text-xs">
+                <UsageTooltipBody id={reported.providerId} label={label} snapshot={reported} />
+              </Tooltip.Content>
+            </Tooltip>
           ) : nonWindowSummary ? (
             <span className="ml-auto min-w-0 truncate text-right text-[11px] tabular-nums text-muted">
               {nonWindowSummary}

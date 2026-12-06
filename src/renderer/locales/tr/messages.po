@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "hata"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12528,6 +12528,7 @@ msgstr "Veri yok"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "Henüz veri yok"
 
@@ -13041,7 +13042,7 @@ msgstr "Yüklenmedi"
 msgid "Not reported by service"
 msgstr "Hizmet tarafından bildirilmedi"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Çalışmıyor"
 
@@ -13053,12 +13054,12 @@ msgstr "{names} çevrimdışı olduğu için kaydedilmedi. Yeniden bağlandığ�
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Henüz {unlinkedNames} ile paylaşılmıyor: yalnızca proje adı eşleşiyor."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Oturum açılmadı"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Desteklenmiyor"
 
@@ -15332,8 +15333,8 @@ msgstr "v{0} için sırada"
 msgid "Quit"
 msgstr "Çıkış"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Kotaya ulaşıldı"
 
@@ -15361,7 +15362,7 @@ msgstr "bitti"
 msgid "Ran out · resets in {resets}"
 msgstr "Bitti · {resets} içinde sıfırlanıyor"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Hız sınırlı"
 
@@ -16811,7 +16812,7 @@ msgstr "Sağ"
 msgid "Right panel"
 msgstr "Sağ panel"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Halkayı değiştirmek için sağ tıklayın"
 

@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "erreur"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12527,6 +12527,7 @@ msgstr "Aucune donnée"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "Aucune donnée pour l'instant"
 
@@ -13040,7 +13041,7 @@ msgstr "Non chargé"
 msgid "Not reported by service"
 msgstr "Non indiqué par le service"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Non démarré"
 
@@ -13052,12 +13053,12 @@ msgstr "Non enregistré sur {names} : l’appareil est hors ligne. Réappliquez 
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Pas encore partagé avec {unlinkedNames} : seul le nom du projet correspond."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Non connecté"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Non pris en charge"
 
@@ -15331,8 +15332,8 @@ msgstr "En attente pour v{0}"
 msgid "Quit"
 msgstr "Quitter"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Quota atteint"
 
@@ -15360,7 +15361,7 @@ msgstr "Épuisé"
 msgid "Ran out · resets in {resets}"
 msgstr "Épuisé · se réinitialise dans {resets}"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Débit limité"
 
@@ -16810,7 +16811,7 @@ msgstr "À droite"
 msgid "Right panel"
 msgstr "Panneau droit"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Clic droit pour changer d'anneau"
 

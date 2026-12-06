@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "error"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12528,6 +12528,7 @@ msgstr "No data"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "No data yet"
 
@@ -13041,7 +13042,7 @@ msgstr "Not loaded"
 msgid "Not reported by service"
 msgstr "Not reported by service"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Not running"
 
@@ -13053,12 +13054,12 @@ msgstr "Not saved on {names} — it's offline. Apply again once it's back."
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Not shared with {unlinkedNames} yet: only the project name matches."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Not signed in"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Not supported"
 
@@ -15332,8 +15333,8 @@ msgstr "Queued for v{0}"
 msgid "Quit"
 msgstr "Quit"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Quota reached"
 
@@ -15361,7 +15362,7 @@ msgstr "Ran out"
 msgid "Ran out · resets in {resets}"
 msgstr "Ran out · resets in {resets}"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Rate limited"
 
@@ -16811,7 +16812,7 @@ msgstr "Right"
 msgid "Right panel"
 msgstr "Right panel"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Right-click to switch ring"
 

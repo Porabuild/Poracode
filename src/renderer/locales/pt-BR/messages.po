@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "erro"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12528,6 +12528,7 @@ msgstr "Sem dados"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "Ainda não há dados"
 
@@ -13041,7 +13042,7 @@ msgstr "Não carregado"
 msgid "Not reported by service"
 msgstr "Não informado pelo serviço"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Não está em execução"
 
@@ -13053,12 +13054,12 @@ msgstr "Não salvo em {names}: está offline. Aplique novamente quando voltar."
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Ainda não compartilhado com {unlinkedNames}: só o nome do projeto coincide."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Não conectado"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Não compatível"
 
@@ -15332,8 +15333,8 @@ msgstr "Na fila para v{0}"
 msgid "Quit"
 msgstr "Sair"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Cota atingida"
 
@@ -15361,7 +15362,7 @@ msgstr "Acabou"
 msgid "Ran out · resets in {resets}"
 msgstr "Acabou · reinicia em {resets}"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Limite de taxa atingido"
 
@@ -16811,7 +16812,7 @@ msgstr "Direita"
 msgid "Right panel"
 msgstr "Painel direito"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Clique com o botão direito para trocar o anel"
 

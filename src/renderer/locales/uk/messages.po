@@ -7529,8 +7529,8 @@ msgid "error"
 msgstr "помилка"
 
 #. Notification status: agent error
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ErrorItem.tsx
 #: src/renderer/components/thread/ThreadErrorDock.tsx
 #: src/renderer/components/thread/ThreadHeaderStatus.tsx
@@ -12528,6 +12528,7 @@ msgstr "Немає даних"
 
 #: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "No data yet"
 msgstr "Даних поки немає"
 
@@ -13041,7 +13042,7 @@ msgstr "Не завантажено"
 msgid "Not reported by service"
 msgstr "Сервіс не повідомив"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not running"
 msgstr "Не запущено"
 
@@ -13053,12 +13054,12 @@ msgstr "Не збережено на {names}: пристрій не в мере�
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Ще не спільні з {unlinkedNames}: збігається лише назва проєкту."
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not signed in"
 msgstr "Вхід не виконано"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Not supported"
 msgstr "Не підтримується"
 
@@ -15332,8 +15333,8 @@ msgstr "У черзі на оновлення до v{0}"
 msgid "Quit"
 msgstr "Вийти"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
 #: src/renderer/components/providers/usageFormat.ts
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Quota reached"
 msgstr "Квоту вичерпано"
 
@@ -15361,7 +15362,7 @@ msgstr "Вичерпано"
 msgid "Ran out · resets in {resets}"
 msgstr "Вичерпано · скидання через {resets}"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Rate limited"
 msgstr "Перевищено ліміт запитів"
 
@@ -16811,7 +16812,7 @@ msgstr "Праворуч"
 msgid "Right panel"
 msgstr "Права панель"
 
-#: src/renderer/components/providers/ProviderUsageRail.tsx
+#: src/renderer/components/providers/UsageTooltipBody.tsx
 msgid "Right-click to switch ring"
 msgstr "Клацніть правою кнопкою, щоб перемкнути кільце"
 
