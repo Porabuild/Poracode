@@ -1,8 +1,16 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AgentStatus, Project, Thread } from "@/shared/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AgentCapability,
+  AgentStatus,
+  ExtractContextResult,
+  Experiment,
+  Project,
+  Thread,
+} from "@/shared/contracts";
 import type { SavedCrew, ThreadCrewBinding } from "@/shared/crew";
 import { useAppStore } from "@/renderer/state/appStore";
+import { useExperimentStore } from "@/renderer/state/experimentStore";
 import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -14,11 +22,19 @@ const bridge = {
   cancelCrossagentRun: vi
     .fn<(payload: { threadId: string; runId: string }) => Promise<void>>()
     .mockResolvedValue(undefined),
+  extractContext: vi.fn<(payload: Record<string, unknown>) => Promise<ExtractContextResult>>(),
+  cancelExtractContext: vi
+    .fn<(payload: { threadId: string }) => Promise<void>>()
+    .mockResolvedValue(undefined),
 };
 const changeThreadConfig = vi.hoisted(() =>
   vi.fn<(threadId: string, config: Record<string, unknown>) => void>(),
 );
 vi.mock("@/renderer/actions/threadRuntimeActions", () => ({ changeThreadConfig }));
+const switchThreadProviderInPlace = vi.hoisted(() =>
+  vi.fn<(input: Record<string, unknown>) => Promise<void>>(() => Promise.resolve()),
+);
+vi.mock("@/renderer/actions/providerSwitchActions", () => ({ switchThreadProviderInPlace }));
 let remoteSession = false;
 vi.mock("@/renderer/bridge", () => ({
   readBridge: () => bridge,
@@ -485,5 +501,371 @@ describe("Stop role runs", () => {
         crew: expect.objectContaining({ policy: "crew-first" }),
       }),
     );
+  });
+});
+
+describe("Lead handoff from the crew roster", () => {
+  function leadCapabilities(models: { id: string; label: string }[]): AgentCapability {
+    return {
+      models,
+      efforts: ["low", "high"],
+      modelEfforts: Object.fromEntries(models.map((model) => [model.id, ["low", "high"]])),
+      defaultEffort: "low",
+      modes: ["agent"],
+      approvalPolicies: [{ id: "on-request", label: "On request" }],
+      defaultApprovalPolicy: "on-request",
+      sandboxModes: [{ id: "workspace-write", label: "Workspace write" }],
+      defaultSandboxMode: "workspace-write",
+      supportsResume: true,
+      supportsDirectInput: true,
+      liveInputMode: "server",
+      presentationMode: "gui",
+      presentationModes: ["gui"],
+      mcpScope: { gui: "launch", terminal: "none" },
+      settingDefs: [],
+    } as unknown as AgentCapability;
+  }
+  const codexStatus = {
+    kind: "codex",
+    label: "Codex",
+    installed: true,
+    authState: "authenticated",
+    capabilities: leadCapabilities([
+      { id: "gpt-5.5", label: "GPT-5.5" },
+      { id: "gpt-5.4", label: "GPT-5.4" },
+    ]),
+  } as unknown as AgentStatus;
+  const claudeLeadStatus = {
+    kind: "claude",
+    label: "Claude",
+    installed: true,
+    authState: "authenticated",
+    capabilities: leadCapabilities([{ id: "opus-5.5", label: "Opus 5.5" }]),
+  } as unknown as AgentStatus;
+
+  const originalProjects = useAppStore.getState().projects;
+  const originalAgentStatuses = useAgentStatusesStore.getState().agentStatuses;
+
+  beforeEach(() => {
+    changeThreadConfig.mockClear();
+    switchThreadProviderInPlace.mockClear();
+    bridge.extractContext.mockReset();
+    bridge.cancelExtractContext.mockClear();
+    useAppStore.setState({
+      projects: [localProject],
+      threadMentionToolsAvailableByThreadId: {},
+      runtimeItemIdsByThread: {},
+      runtimeItemsByIdByThread: {},
+    } as never);
+    useAgentStatusesStore.setState({ agentStatuses: [codexStatus, claudeLeadStatus] });
+    useSharedSettings.setState({ crews: [savedCrew], hiddenModels: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useExperimentStore.setState({ experiments: {} });
+    useAppStore.setState({ projects: originalProjects });
+    useAgentStatusesStore.setState({ agentStatuses: originalAgentStatuses });
+  });
+
+  function leadDock(leadThread: Thread) {
+    return (
+      <CrewDockSection
+        threadId={leadThread.id}
+        thread={leadThread}
+        binding={binding}
+        runIds={[]}
+        renderRun={() => null}
+        showPlacementToggle={false}
+      />
+    );
+  }
+
+  function renderLeadDock(leadThread: Thread = thread) {
+    return renderWithI18n(leadDock(leadThread));
+  }
+
+  async function pickLeadModel(label: string) {
+    fireEvent.click(screen.getByRole("button", { name: "Model for Lead" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    fireEvent.click(within(listbox).getByText(label).closest('[role="option"]')!);
+  }
+
+  it("changes a same-provider lead model in place without asking", async () => {
+    renderLeadDock();
+    await pickLeadModel("GPT-5.4");
+    await vi.waitFor(() =>
+      expect(changeThreadConfig).toHaveBeenCalledWith(
+        "thread-1",
+        expect.objectContaining({ model: "gpt-5.4" }),
+      ),
+    );
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+  });
+
+  it("asks before handing the crew to another provider's lead, and Cancel does nothing", async () => {
+    renderLeadDock();
+    await pickLeadModel("Opus 5.5");
+    const dialog = await screen.findByRole("alertdialog");
+    const heading = within(dialog).getByText("Hand off the lead?");
+    expect(heading).toBeInTheDocument();
+    // The heading is plain text; the new lead is named only in the description row.
+    expect(heading.querySelector(".poracode-provider-icon")).toBeNull();
+    const description = within(dialog).getByText(
+      "Night shift stays, with Claude · Opus 5.5 as lead.",
+    );
+    expect(description).toBeInTheDocument();
+    // The target provider's icon leads the description and stays out of its accessible name.
+    expect(
+      description.parentElement?.querySelector(
+        ':scope > [aria-hidden="true"] .poracode-provider-icon',
+      ),
+    ).not.toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+    expect(changeThreadConfig).not.toHaveBeenCalled();
+  });
+
+  it("switches the thread in place with its crew kept and an empty prompt on Hand off", async () => {
+    renderLeadDock();
+    await pickLeadModel("Opus 5.5");
+    fireEvent.click(await screen.findByRole("button", { name: "Hand off" }));
+    expect(switchThreadProviderInPlace).toHaveBeenCalledTimes(1);
+    expect(switchThreadProviderInPlace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        thread,
+        targetAgentKind: "claude",
+        targetLabel: "Claude",
+        prompt: "",
+        segments: undefined,
+        handoffContext: { strategy: "context-file", extracted: null },
+        targetConfig: expect.objectContaining({ model: "opus-5.5", crew: binding }),
+      }),
+    );
+    expect(changeThreadConfig).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("lets the incoming lead read the thread when read_thread is available", async () => {
+    useAppStore.setState({ threadMentionToolsAvailableByThreadId: { "thread-1": true } } as never);
+    renderLeadDock();
+    await pickLeadModel("Opus 5.5");
+    fireEvent.click(await screen.findByRole("button", { name: "Hand off" }));
+    expect(switchThreadProviderInPlace).toHaveBeenCalledWith(
+      expect.objectContaining({ handoffContext: { strategy: "thread-transcript" } }),
+    );
+  });
+
+  it("drops the confirm when its pane starts showing another thread", async () => {
+    const view = renderLeadDock();
+    await pickLeadModel("Opus 5.5");
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+
+    view.rerender(leadDock({ ...thread, id: "thread-2" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+  });
+
+  describe("when the outgoing provider has to extract the history", () => {
+    const sessionThread = {
+      ...thread,
+      sessionRef: { providerSessionId: "session-1", discoveredAt: "2026-10-01T00:00:00.000Z" },
+    } as unknown as Thread;
+    const extracted: ExtractContextResult = {
+      summary: "Where the work stands",
+      sourceProvider: "codex",
+      sourceSessionId: "session-1",
+      extractedAt: "2026-10-01T00:00:00.000Z",
+    };
+
+    async function confirmHandoffToOpus() {
+      renderLeadDock(sessionThread);
+      await pickLeadModel("Opus 5.5");
+      fireEvent.click(await screen.findByRole("button", { name: "Hand off" }));
+    }
+
+    it("extracts inside the confirm, then switches in place with the extracted context", async () => {
+      let finishExtraction: (result: ExtractContextResult) => void = () => undefined;
+      bridge.extractContext.mockReturnValue(
+        new Promise<ExtractContextResult>((resolve) => {
+          finishExtraction = resolve;
+        }),
+      );
+      await confirmHandoffToOpus();
+
+      const dialog = await screen.findByRole("alertdialog");
+      expect(within(dialog).getByText("Extracting context from Codex...")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Hand off" })).toBeNull();
+      expect(bridge.extractContext).toHaveBeenCalledWith({
+        threadId: "thread-1",
+        agentKind: "codex",
+        sessionRef: sessionThread.sessionRef,
+        projectLocation: localProject.location,
+        selection: { model: "gpt-5.5", effort: "low" },
+      });
+      expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+
+      await act(async () => finishExtraction(extracted));
+      expect(switchThreadProviderInPlace).toHaveBeenCalledTimes(1);
+      expect(switchThreadProviderInPlace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          thread: sessionThread,
+          targetAgentKind: "claude",
+          targetLabel: "Claude",
+          prompt: "",
+          segments: undefined,
+          handoffContext: { strategy: "context-file", extracted },
+          targetConfig: expect.objectContaining({ model: "opus-5.5", crew: binding }),
+        }),
+      );
+      await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    });
+
+    it("offers Start Without Context when the extraction fails", async () => {
+      bridge.extractContext.mockRejectedValue(new Error("Provider session is gone"));
+      await confirmHandoffToOpus();
+
+      const dialog = await screen.findByRole("alertdialog");
+      expect(await within(dialog).findByText("Could not extract context.")).toBeInTheDocument();
+      expect(within(dialog).getByText("Provider session is gone")).toBeInTheDocument();
+      expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Start Without Context" }));
+      expect(switchThreadProviderInPlace).toHaveBeenCalledTimes(1);
+      expect(switchThreadProviderInPlace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          targetAgentKind: "claude",
+          prompt: "",
+          segments: undefined,
+          handoffContext: { strategy: "context-file", extracted: null },
+          targetConfig: expect.objectContaining({ model: "opus-5.5", crew: binding }),
+        }),
+      );
+      await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    });
+
+    it("lets Cancel after a failure close without switching", async () => {
+      bridge.extractContext.mockRejectedValue(new Error("Provider session is gone"));
+      await confirmHandoffToOpus();
+
+      const dialog = await screen.findByRole("alertdialog");
+      await within(dialog).findByText("Could not extract context.");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+      expect(bridge.cancelExtractContext).not.toHaveBeenCalled();
+    });
+
+    it("cancels the extraction and ignores its late result when Cancel is pressed mid-run", async () => {
+      let finishExtraction: (result: ExtractContextResult) => void = () => undefined;
+      bridge.extractContext.mockReturnValue(
+        new Promise<ExtractContextResult>((resolve) => {
+          finishExtraction = resolve;
+        }),
+      );
+      await confirmHandoffToOpus();
+
+      const dialog = await screen.findByRole("alertdialog");
+      await within(dialog).findByText("Extracting context from Codex...");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(bridge.cancelExtractContext).toHaveBeenCalledWith({ threadId: "thread-1" });
+      await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+
+      await act(async () => finishExtraction(extracted));
+      expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    function holdExtraction() {
+      let finishExtraction: (result: ExtractContextResult) => void = () => undefined;
+      bridge.extractContext.mockReturnValue(
+        new Promise<ExtractContextResult>((resolve) => {
+          finishExtraction = resolve;
+        }),
+      );
+      return (result: ExtractContextResult) => finishExtraction(result);
+    }
+
+    it("cancels the extraction and never switches when the pane unmounts mid-run", async () => {
+      const finishExtraction = holdExtraction();
+      const view = renderLeadDock(sessionThread);
+      await pickLeadModel("Opus 5.5");
+      fireEvent.click(await screen.findByRole("button", { name: "Hand off" }));
+      await screen.findByText("Extracting context from Codex...");
+
+      view.unmount();
+
+      expect(bridge.cancelExtractContext).toHaveBeenCalledWith({ threadId: "thread-1" });
+      await act(async () => finishExtraction(extracted));
+      expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+    });
+
+    it("cancels the extraction of the old thread when the pane starts showing another", async () => {
+      const finishExtraction = holdExtraction();
+      const view = renderLeadDock(sessionThread);
+      await pickLeadModel("Opus 5.5");
+      fireEvent.click(await screen.findByRole("button", { name: "Hand off" }));
+      await screen.findByText("Extracting context from Codex...");
+
+      view.rerender(leadDock({ ...sessionThread, id: "thread-2" }));
+
+      expect(bridge.cancelExtractContext).toHaveBeenCalledWith({ threadId: "thread-1" });
+      await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+      await act(async () => finishExtraction(extracted));
+      expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+
+    it("does not cancel anything when the pane unmounts with no extraction running", async () => {
+      const view = renderLeadDock(sessionThread);
+      await pickLeadModel("Opus 5.5");
+      await screen.findByRole("alertdialog");
+
+      view.unmount();
+
+      expect(bridge.cancelExtractContext).not.toHaveBeenCalled();
+      expect(bridge.extractContext).not.toHaveBeenCalled();
+    });
+  });
+
+  it("offers an experiment candidate only its own provider as lead", async () => {
+    // `switchThreadProviderInPlace` ignores experiment threads, so no other
+    // provider's lead may be offered or confirmed.
+    useExperimentStore.getState().upsertExperiment({
+      id: "experiment-1",
+      projectId: "project-1",
+      title: "Try two approaches",
+      prompt: "Implement the feature",
+      baseBranch: "main",
+      baseCommit: "a".repeat(40),
+      candidates: [
+        {
+          threadId: "thread-1",
+          agentKind: "codex",
+          worktreePath: "/repo/one",
+          worktreeBranch: "poracode/one",
+          worktreeOwnerToken: "experiment-1:thread-1",
+          worktreeState: "owned",
+        },
+      ],
+      status: "running",
+      createdAt: "2026-10-01T00:00:00.000Z",
+      updatedAt: "2026-10-01T00:00:00.000Z",
+    } as Experiment);
+    renderLeadDock();
+    fireEvent.click(screen.getByRole("button", { name: "Model for Lead" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(within(listbox).getByText("GPT-5.4")).toBeInTheDocument();
+    expect(within(listbox).queryByText("Opus 5.5")).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(switchThreadProviderInPlace).not.toHaveBeenCalled();
+  });
+
+  it("renders no hand-off button on the lead row", () => {
+    renderLeadDock();
+    expect(screen.queryByRole("button", { name: "Hand off to another lead…" })).toBeNull();
   });
 });

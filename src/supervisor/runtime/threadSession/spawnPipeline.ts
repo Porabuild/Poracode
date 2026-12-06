@@ -616,6 +616,7 @@ export class SpawnPipeline {
             {
               ...(payload.questionAnswer ? { questionAnswer: payload.questionAnswer } : {}),
               ...(runtimeConfig.model.trim() ? { model: runtimeConfig.model } : {}),
+              ...(payload.automaticPrompt ? { automatic: true } : {}),
             },
           )
         : undefined;
@@ -958,6 +959,7 @@ export class SpawnPipeline {
             {
               ...(payload.questionAnswer ? { questionAnswer: payload.questionAnswer } : {}),
               ...(runtimeConfig.model.trim() ? { model: runtimeConfig.model } : {}),
+              ...(payload.automaticPrompt ? { automatic: true } : {}),
             },
           );
           this.emitOptimisticWorkingState(payload.threadId, runtimeConfig, optimisticLaunchConfig);
@@ -1503,21 +1505,22 @@ export class SpawnPipeline {
           // path owns the first canonical paint and must emit it now. A form
           // reply's id may be client-only; ensure its first durable paint carries
           // the answer metadata, without starting another turn for an existing id.
+          // An automatic prompt's id is client-only too, and the provider's own
+          // later emit carries no `automatic` flag, so the first durable paint
+          // is made here (the flag survives because the first item.started wins).
+          const needsFirstPaint = Boolean(turn.questionAnswer || turn.automatic);
           const optimisticItemId =
-            (turn.questionAnswer ? undefined : turn.userMessageItemId) ??
+            (needsFirstPaint ? undefined : turn.userMessageItemId) ??
             ctx.emitOptimisticUserMessage(
               session.threadId,
               prompt,
               turn.displaySegments ?? turn.segments,
               turn.userMessageItemId,
               {
-                ...(turn.questionAnswer
-                  ? {
-                      questionAnswer: turn.questionAnswer,
-                      ...(turn.userMessageItemId ? { includeTurn: false } : {}),
-                    }
-                  : {}),
+                ...(turn.questionAnswer ? { questionAnswer: turn.questionAnswer } : {}),
+                ...(needsFirstPaint && turn.userMessageItemId ? { includeTurn: false } : {}),
                 ...(launchConfig.model.trim() ? { model: launchConfig.model } : {}),
+                ...(turn.automatic ? { automatic: true } : {}),
               },
             );
           const textOptions = structuredTurnTextOptions(replacement, turn);

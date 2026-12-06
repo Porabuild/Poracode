@@ -3,13 +3,23 @@ import { resolveComposerMcpScope, type AgentCapability } from "./contracts/agent
 import { normalizeProviderRuntimeSelection } from "./providerRuntimeSelection";
 import type { ThreadPresentationMode } from "./contracts/common";
 
-// V2 pins runtime variants. V1 bindings remain readable; older readers preserve V2 as inert.
-export const CREW_BINDING_VERSION = 2;
+// V2 pins runtime variants. V3 carries a crew above the V2 size limits
+// (`CREW_BINDING_V2_MAX_*`). V1 and V2 bindings remain readable; an older reader
+// keeps a binding newer than it understands verbatim and inert. A binding always
+// carries the lowest version its readers need (see `pinCrewRuntimeVersion`).
+export const CREW_BINDING_VERSION = 3;
+export const CREW_BINDING_RUNTIME_VERSION = 2;
 export const LEGACY_CREW_BINDING_VERSION = 1;
-export const MAX_CREW_ROLES = 6;
-export const MAX_CREW_ROLE_PARALLEL = 4;
+// The limits that version-1 and version-2 readers enforce. A binding beyond them
+// is written as version 3 so those readers keep it inert instead of rejecting it.
+export const CREW_BINDING_V2_MAX_ROLES = 6;
+export const CREW_BINDING_V2_MAX_PARALLEL = 4;
+// The pre-protocol-16 saved-crew list limit. Older settings readers reject a longer list.
+export const LEGACY_MAX_SAVED_CREWS = 24;
+export const MAX_CREW_ROLES = 64;
+export const MAX_CREW_ROLE_PARALLEL = 32;
 export const MAX_CREW_ROLE_FALLBACKS = 3;
-export const MAX_SAVED_CREWS = 24;
+export const MAX_SAVED_CREWS = 500;
 export const CREW_NAME_MAX_LENGTH = 40;
 export const CREW_ROLE_LABEL_MAX_LENGTH = 24;
 export const CREW_ROLE_BRIEF_MAX_LENGTH = 160;
@@ -43,7 +53,11 @@ export const crewRoleSchema = z.object(crewRoleShape).strict();
 
 export const threadCrewBindingSchema = z
   .object({
-    version: z.literal([LEGACY_CREW_BINDING_VERSION, CREW_BINDING_VERSION]),
+    version: z.literal([
+      LEGACY_CREW_BINDING_VERSION,
+      CREW_BINDING_RUNTIME_VERSION,
+      CREW_BINDING_VERSION,
+    ]),
     crewId: z.string().min(1).max(64).optional(),
     name: z.string().min(1).max(CREW_NAME_MAX_LENGTH).optional(),
     policy: crewPolicySchema,
@@ -128,15 +142,62 @@ export function threadCrewBinding(
   return roles.length > 0 ? pinCrewRuntimeVersion({ ...parsed.data, roles }) : undefined;
 }
 
+/** Whether a role list is larger than the V1 and V2 readers' role-count or parallel limits. */
+export function crewRolesExceedV2Limits(
+  roles: readonly { parallel?: number | undefined }[],
+): boolean {
+  return (
+    roles.length > CREW_BINDING_V2_MAX_ROLES ||
+    roles.some((role) => (role.parallel ?? 1) > CREW_BINDING_V2_MAX_PARALLEL)
+  );
+}
+
+/**
+ * Whether a saved-crew list is larger than the pre-protocol-16 settings readers
+ * accept: too many crews, or a crew beyond the V2 role limits.
+ */
+export function savedCrewsExceedLegacyLimits(crews: readonly SavedCrew[]): boolean {
+  return (
+    crews.length > LEGACY_MAX_SAVED_CREWS ||
+    crews.some((crew) => crewRolesExceedV2Limits(crew.roles))
+  );
+}
+
+/**
+ * Stamps the lowest binding version its readers need: 3 above the V2 size limits,
+ * 2 when a role or fallback pins a runtime variant, otherwise 1. Older readers keep
+ * a V3 binding verbatim and inert, so a crew that fits V1/V2 never becomes V3 and a
+ * binding trimmed back under the limits drops back to V2 or V1.
+ */
 export function pinCrewRuntimeVersion(binding: ThreadCrewBinding): ThreadCrewBinding {
   const pinsRuntime = binding.roles.some((role) =>
     [role.selection, ...(role.fallbacks ?? [])].some(
       (selection) => selection.runtimeVariant !== undefined,
     ),
   );
-  return pinsRuntime && binding.version !== CREW_BINDING_VERSION
-    ? { ...binding, version: CREW_BINDING_VERSION }
-    : binding;
+  let version = binding.version;
+  if (crewRolesExceedV2Limits(binding.roles)) version = CREW_BINDING_VERSION;
+  else if (binding.version === CREW_BINDING_VERSION)
+    version = pinsRuntime ? CREW_BINDING_RUNTIME_VERSION : LEGACY_CREW_BINDING_VERSION;
+  else if (pinsRuntime && binding.version !== CREW_BINDING_RUNTIME_VERSION)
+    version = CREW_BINDING_RUNTIME_VERSION;
+  return version === binding.version ? binding : { ...binding, version };
+}
+
+/**
+ * Stamps the lowest readable version on a thread config's crew binding at an
+ * authoritative write boundary, so a remote client cannot persist a 7-role crew
+ * as V1 for a reader that would reject it. An absent, null, unsupported (V4+)
+ * or invalid crew is left untouched, and the same object is returned when
+ * nothing changes.
+ */
+export function pinThreadConfigCrew<T extends { crew?: ThreadConfigCrew | undefined }>(
+  config: T,
+): T {
+  const parsed = threadCrewBindingSchema.safeParse(config.crew);
+  if (!parsed.success) return config;
+  const pinned = pinCrewRuntimeVersion(parsed.data);
+  return pinned.version === parsed.data.version ? config : { ...config, crew: pinned };
 }
 
 export function hasUnsupportedCrewBinding(

@@ -8,7 +8,11 @@ import {
   HostResourceAdmissionOwner,
   UNLIMITED_HOST_RESOURCE_ADMISSION_POLICY,
 } from "@/supervisor/runtime/hostResourceAdmission";
-import { SubagentRunManager, MAX_CONCURRENT_CHILDREN_PER_PARENT } from "./SubagentRunManager";
+import {
+  SubagentRunManager,
+  MAX_CONCURRENT_CHILDREN_PER_PARENT,
+  MAX_RETAINED_RUNS_PER_PARENT,
+} from "./SubagentRunManager";
 import {
   SubagentWorkflowManager,
   type SubagentWorkflowHost,
@@ -225,7 +229,7 @@ describe("SubagentRunManager retirement notifications", () => {
       const cancellation = h.manager.cancel(old.runId, PARENT).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(10);
       expect(String(await cancellation)).toContain("did not confirm");
-      for (let i = 0; i < 50; i++) {
+      for (let i = 0; i < MAX_RETAINED_RUNS_PER_PARENT; i++) {
         await vi.advanceTimersByTimeAsync(1);
         const run = h.manager.spawn(PARENT, request);
         await flush();
@@ -236,7 +240,7 @@ describe("SubagentRunManager retirement notifications", () => {
         } else h.handles.at(-1)!.complete();
         await flush();
       }
-      expect(h.manager.listRuns(PARENT)).toHaveLength(51);
+      expect(h.manager.listRuns(PARENT)).toHaveLength(MAX_RETAINED_RUNS_PER_PARENT + 1);
       const changed = vi.fn<() => void>();
       h.manager.subscribe(PARENT, changed);
       const prune = vi.spyOn(
@@ -247,7 +251,7 @@ describe("SubagentRunManager retirement notifications", () => {
       else if (proof === "close") h.handles[0]!.close();
       else h.oneShots[0]!.finish();
       await flush();
-      expect(h.manager.listRuns(PARENT)).toHaveLength(50);
+      expect(h.manager.listRuns(PARENT)).toHaveLength(MAX_RETAINED_RUNS_PER_PARENT);
       expect(h.manager.getStatus(old.runId).output).toContain("Unknown run_id");
       expect(changed).toHaveBeenCalledExactlyOnceWith("changed");
       expect(prune).toHaveBeenCalledExactlyOnceWith(PARENT);

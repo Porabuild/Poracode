@@ -1,7 +1,7 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import { Tooltip } from "@heroui/react";
-import { ArrowRightLeft, Bug, CircleCheck, PictureInPicture2, X } from "lucide-react";
-import { Trans, useLingui } from "@lingui/react/macro";
+import { X } from "lucide-react";
+import { useLingui } from "@lingui/react/macro";
 import type {
   AgentStatus,
   ProjectLocation,
@@ -15,7 +15,6 @@ import { DEFAULT_TERMINAL_SIZE as DEFAULT_HIDDEN_TERMINAL_SIZE } from "@/shared/
 import { localizeCatalogMessage } from "@/shared/messages";
 
 import { useAppStore } from "@/renderer/state/appStore";
-import { TuxIcon } from "@/renderer/components/common/TuxIcon";
 import { isRemoteCommandOutcomeUncertainError } from "@/renderer/actions/threadCommandOutcomeActions";
 import { performInitialThreadLaunch } from "@/renderer/actions/threadLaunchActions";
 import {
@@ -24,22 +23,25 @@ import {
   overlayHeaderStyle,
 } from "@/renderer/components/layout/sidebarChrome";
 import { hasMacWindowChrome } from "@/renderer/components/layout/windowChrome";
-import {
-  canOpenThreadWindow,
-  openThreadWindow,
-  returnThreadToMainWindow,
-} from "@/renderer/actions/threadWindowActions";
 import type { TerminalPaneHandle } from "./TerminalPane";
 import type { CheckpointRevertActions } from "./ChatPane/parts/MessageList";
 import { ContinueInProviderDialog, type ContinueIntent } from "./ContinueInProviderDialog";
 import type { PendingLaunchProviderSwitch } from "@/renderer/state/slices/launchSlice";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
+import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
+import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { GuiThreadContent } from "./ThreadContent";
 import { TerminalThreadContent } from "./TerminalThreadContent";
 import { ThreadHeaderStatusButton } from "./ThreadHeaderStatus";
+import { ThreadHeaderProject } from "./ThreadHeaderProject";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
+import { ThreadHandoffMenuButton } from "./ThreadHandoffMenuButton";
+import { ThreadHeaderActions } from "./ThreadHeaderActions";
 import { ThreadToolRail } from "./ThreadToolRail";
-import { PaneDragHandle } from "./PaneDragAndDrop";
+import { ThreadInfoButton } from "./ThreadInfoButton";
+import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
+import { renameThread } from "@/renderer/actions/threadActions";
+import { PaneDragActivator } from "./PaneDragAndDrop";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { PaneVisibility } from "@/renderer/paneVisibility";
 
@@ -95,6 +97,7 @@ function areThreadViewPropsEqual(prev: ThreadViewProps, next: ThreadViewProps): 
     prev.pendingLaunchUserMessageItemId === next.pendingLaunchUserMessageItemId &&
     prev.pendingLaunchProviderSwitch === next.pendingLaunchProviderSwitch &&
     prev.pendingLaunchMentionHandoff === next.pendingLaunchMentionHandoff &&
+    prev.pendingLaunchAutomaticPrompt === next.pendingLaunchAutomaticPrompt &&
     prev.isWsl === next.isWsl &&
     prev.showCloseButton === next.showCloseButton &&
     prev.chatOnly === next.chatOnly &&
@@ -127,6 +130,7 @@ export type ThreadViewProps = {
   pendingLaunchUserMessageItemId?: string;
   pendingLaunchProviderSwitch?: PendingLaunchProviderSwitch;
   pendingLaunchMentionHandoff?: true;
+  pendingLaunchAutomaticPrompt?: true;
   isWsl?: boolean;
   showCloseButton?: boolean;
   /** Embedded chat clients supply their own selector header and omit workspace tools. */
@@ -190,6 +194,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     pendingLaunchUserMessageItemId,
     pendingLaunchProviderSwitch,
     pendingLaunchMentionHandoff,
+    pendingLaunchAutomaticPrompt,
     isWsl,
     showCloseButton,
     paneAlign = "center",
@@ -214,10 +219,21 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     importFiles,
   } = props;
   const { t } = useLingui();
+  // Stable per-pane ids for the drag activator's accessible name: the localized
+  // move prefix, the visible title, and the live status label rendered by the
+  // child. The live status subscription stays in the child; this parent only
+  // builds the references.
+  const headerIdentityId = useId();
+  const movePaneLabelId = `${headerIdentityId}-move-pane`;
+  const titleLabelId = `${headerIdentityId}-title`;
+  const statusLabelId = `${headerIdentityId}-status`;
+  const [statusTooltipOpen, setStatusTooltipOpen] = useState(false);
   const terminalPaneRef = useRef<TerminalPaneHandle>(null);
   const [terminalSize, setTerminalSize] = useState<TerminalSize | null>(null);
   const [continueDialogOpen, setContinueDialogOpen] = useState(false);
+  const canMoveToMachine = useThreadTransferAvailable(thread);
   const [runtimeDebugOpen, setRuntimeDebugOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const launchRequestRef = useRef<string | null>(null);
   const titleRef = useRef<HTMLSpanElement>(null);
   const [isTitleTooltipOpen, setIsTitleTooltipOpen] = useState(false);
@@ -241,6 +257,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     setPrevPaneThreadId(thread.id);
     setContinueDialogOpen(false);
     setRuntimeDebugOpen(false);
+    setRenaming(false);
     setIsTitleTooltipOpen(false);
   }
 
@@ -322,6 +339,7 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
           : {}),
         ...(pendingLaunchProviderSwitch ? { providerSwitch: pendingLaunchProviderSwitch } : {}),
         ...(pendingLaunchMentionHandoff ? { mentionHandoff: true as const } : {}),
+        ...(pendingLaunchAutomaticPrompt ? { automaticPrompt: true } : {}),
         initialSize: launchTerminalSize,
       });
     })()
@@ -347,12 +365,22 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
     pendingLaunchUserMessageItemId,
     pendingLaunchProviderSwitch,
     pendingLaunchMentionHandoff,
+    pendingLaunchAutomaticPrompt,
     projectLocation,
     launchTerminalSize,
     thread,
   ]);
 
   const windowSurface = props.surface === "window";
+  // Compact layouts hide this header entirely (`CompactThreadHeader` owns their
+  // controls), so the actions menu belongs only to the visible desktop header.
+  const showThreadActionsMenu = !compactLayout && !hidden;
+  // Inline rename withdraws the activator: the input must stay an ordinary,
+  // selectable control with no draggable ancestor.
+  const paneDraggable = dragHandleRef !== undefined && !renaming;
+  const paneLabelledBy = paneDraggable
+    ? `${movePaneLabelId} ${titleLabelId} ${statusLabelId}`
+    : undefined;
   const alignClass =
     paneAlign === "right" ? "ml-auto" : paneAlign === "left" ? "mr-auto" : "mx-auto";
   const paddingClass = "px-2";
@@ -399,7 +427,9 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
           />
         )}
 
-        {/* Header bar — provider icon outside pane drag handle; status tooltip uses HeroUI tooltip (anchored bottom start). */}
+        {/* Header bar — the provider icon and title are the pane's single drag
+            target; the status tooltip uses HeroUI tooltip (anchored bottom
+            start). Header actions stay outside the activator. */}
         {props.chatOnly ? null : (
           <div
             data-poracode-thread-header=""
@@ -411,153 +441,142 @@ export const ThreadView = memo(function ThreadView(props: ThreadViewProps) {
               <span className={macosTrafficLightGutterClass} aria-hidden />
             ) : null}
             <div
-              className={`${dragHandleRef ? "poracode-content-over-drag-region" : "poracode-content-over-drag-region--drag"} @container ${alignClass} flex min-h-8 w-full max-w-[920px] items-center gap-2 py-1`}
+              className={`${paneCount <= 1 && !renaming ? "poracode-content-over-drag-region--drag" : "poracode-content-over-drag-region"} @container ${alignClass} flex min-h-8 w-full max-w-[920px] items-center gap-2 py-1`}
             >
-              <ThreadHeaderStatusButton
-                threadId={thread.id}
-                fallbackThread={thread}
-                fallbackAgentKind={thread.agentKind}
-                agentLabel={agentStatus?.label}
-                agentIcon={agentStatus?.icon}
-              />
-              {/* The drag handle is a dedicated element (see PaneDragHandle):
-                dnd-kit brands its activator element and never un-brands it, so
-                the persistent title strip must never be the activator. */}
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                {dragHandleRef ? <PaneDragHandle handleRef={dragHandleRef} /> : null}
-                <Tooltip
-                  delay={500}
-                  isOpen={isTitleTooltipOpen}
-                  onOpenChange={(open) => {
-                    if (open) {
-                      const el = titleRef.current;
-                      if (el && el.scrollWidth > el.clientWidth) {
-                        setIsTitleTooltipOpen(true);
+                <PaneDragActivator
+                  key={paneDraggable ? "drag" : "static"}
+                  handleRef={paneDraggable ? dragHandleRef : undefined}
+                  labelledBy={paneLabelledBy}
+                  grow={renaming}
+                  {...(paneDraggable
+                    ? {
+                        onFocus: () => {
+                          setStatusTooltipOpen(true);
+                        },
+                        onBlur: () => {
+                          setStatusTooltipOpen(false);
+                        },
+                        onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+                          if (event.key === "Escape") setStatusTooltipOpen(false);
+                        },
                       }
-                    } else {
-                      setIsTitleTooltipOpen(false);
-                    }
-                  }}
+                    : {})}
                 >
-                  <Tooltip.Trigger
-                    className="poracode-thread-pane-title min-w-0 flex-1"
-                    tabIndex={-1}
-                    role="none"
-                  >
-                    <span
-                      ref={titleRef}
-                      className="block truncate text-sm font-medium leading-tight text-foreground @max-[560px]:text-xs @max-[360px]:text-[11px]"
-                    >
-                      {thread.title}
-                    </span>
-                  </Tooltip.Trigger>
-                  <Tooltip.Content placement="bottom" className="max-w-[28rem] break-words text-xs">
-                    {thread.title}
-                  </Tooltip.Content>
-                </Tooltip>
-                <div className="flex shrink-0 items-center">
-                  {projectName ? (
-                    <span className="poracode-thread-pane-project px-1 text-sm leading-tight text-muted/60 @max-[560px]:text-xs @max-[360px]:text-[11px]">
-                      {projectName}
+                  {paneDraggable ? (
+                    <span id={movePaneLabelId} className="sr-only">
+                      {t`Move pane`}:
                     </span>
                   ) : null}
-                  {isWsl ? <TuxIcon className="h-3 w-auto shrink-0 px-1 text-muted/60" /> : null}
-                  {/* No `sessionRef` gate — see "continue-in" in ThreadContextMenu:
-                    no session is exactly when the transcript fallback matters. */}
-                  {onContinueInProvider &&
-                  installedAgents &&
-                  installedAgents.filter((a) => a.kind !== thread.agentKind).length > 0 ? (
-                    <Tooltip delay={0}>
-                      <Tooltip.Trigger>
-                        <ThreadActionIconButton
-                          aria-label={t`Continue in another provider`}
-                          className="text-muted/60 hover:text-foreground"
-                          onPress={() => {
-                            setContinueDialogOpen(true);
-                          }}
-                        >
-                          <ArrowRightLeft className="size-3.5" />
-                        </ThreadActionIconButton>
-                      </Tooltip.Trigger>
-                      <Tooltip.Content>
-                        <Trans>Continue in another provider</Trans>
-                      </Tooltip.Content>
-                    </Tooltip>
-                  ) : null}
-                  {import.meta.env.DEV && !usesTerminalPresentation ? (
-                    <Tooltip delay={0}>
-                      <Tooltip.Trigger>
-                        <ThreadActionIconButton
-                          data-poracode-thread-debug=""
-                          aria-label={
-                            runtimeDebugOpen
-                              ? t`Hide runtime debug panel`
-                              : t`Show runtime debug panel`
+                  <ThreadHeaderStatusButton
+                    threadId={thread.id}
+                    fallbackThread={thread}
+                    fallbackAgentKind={thread.agentKind}
+                    agentLabel={agentStatus?.label}
+                    agentIcon={agentStatus?.icon}
+                    passive={paneDraggable}
+                    statusLabelId={paneDraggable ? statusLabelId : undefined}
+                    tooltipOpen={paneDraggable ? statusTooltipOpen : undefined}
+                    onTooltipOpenChange={setStatusTooltipOpen}
+                  />
+                  {renaming ? (
+                    <div className="poracode-thread-pane-title min-w-0 flex-1 text-sm font-medium leading-tight text-foreground @max-[560px]:text-xs @max-[360px]:text-[11px]">
+                      <InlineRenameInput
+                        initialValue={thread.title}
+                        onCommit={(title) => {
+                          renameThread(thread.id, title);
+                          setRenaming(false);
+                        }}
+                        onCancel={() => setRenaming(false)}
+                      />
+                    </div>
+                  ) : (
+                    <Tooltip
+                      delay={500}
+                      isOpen={isTitleTooltipOpen}
+                      onOpenChange={(open) => {
+                        if (open) {
+                          const el = titleRef.current;
+                          if (el && el.scrollWidth > el.clientWidth) {
+                            setIsTitleTooltipOpen(true);
                           }
-                          aria-pressed={runtimeDebugOpen}
-                          className={
-                            runtimeDebugOpen
-                              ? "text-foreground"
-                              : "text-muted/60 hover:text-foreground"
-                          }
-                          onPress={() => {
-                            setRuntimeDebugOpen((o) => !o);
-                          }}
-                        >
-                          <Bug className="size-3.5" />
-                        </ThreadActionIconButton>
-                      </Tooltip.Trigger>
-                      <Tooltip.Content>
-                        {runtimeDebugOpen ? (
-                          <Trans>Hide canonical runtime item inspector</Trans>
-                        ) : (
-                          <Trans>Inspect canonical runtime items</Trans>
-                        )}
-                      </Tooltip.Content>
-                    </Tooltip>
-                  ) : null}
-                  {onMarkDone ? (
-                    <ThreadActionIconButton
-                      aria-label={thread.done ? t`Unmark done` : t`Mark done`}
-                      className={
-                        thread.done
-                          ? "text-[oklch(0.78_0.1_180)]"
-                          : "text-muted/60 hover:text-foreground"
-                      }
-                      onPress={() => {
-                        onMarkDone();
+                        } else {
+                          setIsTitleTooltipOpen(false);
+                        }
                       }}
                     >
-                      <CircleCheck className="size-3.5" />
-                    </ThreadActionIconButton>
-                  ) : null}
-                  {windowSurface || canOpenThreadWindow() ? (
-                    <Tooltip delay={0}>
-                      <Tooltip.Trigger>
-                        <ThreadActionIconButton
-                          data-poracode-thread-window-toggle=""
-                          aria-label={
-                            windowSurface ? t`Move back to main window` : t`Open in new window`
-                          }
-                          className="text-muted/60 hover:text-foreground"
-                          onPress={() => {
-                            if (windowSurface) returnThreadToMainWindow(thread.id);
-                            else openThreadWindow(thread);
-                          }}
+                      <Tooltip.Trigger
+                        className="poracode-thread-pane-title min-w-0"
+                        tabIndex={-1}
+                        role="none"
+                      >
+                        <span
+                          id={titleLabelId}
+                          ref={titleRef}
+                          className="block truncate text-sm font-medium leading-tight text-foreground @max-[560px]:text-xs @max-[360px]:text-[11px]"
                         >
-                          <PictureInPicture2 className="size-3.5" />
-                        </ThreadActionIconButton>
+                          {thread.title}
+                        </span>
                       </Tooltip.Trigger>
-                      <Tooltip.Content>
-                        {windowSurface ? (
-                          <Trans>Move back to main window</Trans>
-                        ) : (
-                          <Trans>Open in new window</Trans>
-                        )}
+                      <Tooltip.Content
+                        placement="bottom"
+                        className="max-w-[28rem] break-words text-xs"
+                      >
+                        {thread.title}
                       </Tooltip.Content>
                     </Tooltip>
+                  )}
+                </PaneDragActivator>
+                <ThreadHeaderProject
+                  projectId={thread.projectId}
+                  {...(projectName ? { projectName } : {})}
+                  {...(isWsl ? { isWsl: true } : {})}
+                />
+                <div
+                  data-poracode-thread-header-controls=""
+                  className="ml-auto flex shrink-0 items-center"
+                >
+                  {/* No `sessionRef` gate — see "continue-in" in the thread
+                      action menu: no session is exactly when the transcript
+                      fallback matters. */}
+                  <ThreadHandoffMenuButton
+                    canContinueInProvider={
+                      !!onContinueInProvider &&
+                      !!installedAgents &&
+                      installedAgents.filter((a) => a.kind !== thread.agentKind).length > 0
+                    }
+                    canMoveToMachine={!windowSurface && canMoveToMachine}
+                    onContinueInProvider={() => setContinueDialogOpen(true)}
+                    onMoveToMachine={() => useThreadTransferStore.getState().request(thread.id)}
+                  />
+                  {showThreadActionsMenu ? (
+                    <ThreadHeaderActions
+                      key={thread.id}
+                      thread={thread}
+                      surface={windowSurface ? "window" : "main"}
+                      onRename={() => setRenaming(true)}
+                      {...(onMarkDone ? { onMarkDone } : {})}
+                      canContinueInProvider={onContinueInProvider !== undefined}
+                      {...(onContinueInProvider
+                        ? { onOpenContinueDialog: () => setContinueDialogOpen(true) }
+                        : {})}
+                      {...(import.meta.env.DEV && !usesTerminalPresentation
+                        ? {
+                            runtimeDebug: {
+                              isOpen: runtimeDebugOpen,
+                              onToggle: () => setRuntimeDebugOpen((open) => !open),
+                            },
+                          }
+                        : {})}
+                    />
                   ) : null}
-                  {awaitingWorktree || windowSurface ? null : (
+                  {windowSurface ? (
+                    <ThreadInfoButton threadId={thread.id} surface="window" />
+                  ) : awaitingWorktree ? (
+                    compactLayout ? null : (
+                      <ThreadInfoButton threadId={thread.id} />
+                    )
+                  ) : (
                     <ThreadToolRail
                       threadId={thread.id}
                       projectId={thread.projectId}

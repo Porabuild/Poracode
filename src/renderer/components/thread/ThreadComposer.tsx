@@ -269,9 +269,34 @@ function hasProbeIcon(control: ComposerControl): boolean {
   return Boolean(control.icon || control.iconKind);
 }
 
+// `fillHeight` classes. The card stretches to its parent's height, the input
+// takes the height the toolbar leaves and scrolls inside it when long, and the
+// toolbar stays at the card's bottom. The input anchor's own max-height (the
+// compact one-line cap) is lifted, and the two editors it can host are stretched:
+// the plain textarea, or a custom input such as MentionInput (a wrapper around a
+// relatively positioned root around the `.poracode-mention-input` editor).
+const FILL_HEIGHT_ROOT_CLASS = "flex h-full min-h-0 flex-1 flex-col";
+const FILL_HEIGHT_SHELL_CLASS = "flex min-h-0 flex-1 flex-col";
+const FILL_HEIGHT_EDITOR_HOST_CLASS = [
+  "flex min-h-0 flex-1 flex-col overflow-y-auto !max-h-none",
+  "[&>textarea]:flex-1",
+  "[&>.poracode-composer-custom-input]:flex [&>.poracode-composer-custom-input]:flex-1",
+  "[&>.poracode-composer-custom-input]:flex-col",
+  "[&>.poracode-composer-custom-input>*]:flex [&>.poracode-composer-custom-input>*]:flex-1",
+  "[&>.poracode-composer-custom-input>*]:flex-col",
+  "[&_.poracode-mention-input]:flex-1 [&_.poracode-mention-input]:!max-h-none",
+].join(" ");
+
 export function ThreadComposer(props: {
   autoFocus?: boolean;
   compact?: boolean;
+  /**
+   * Stretch the composer card to the height its parent gives it: the input
+   * grows to fill the card and scrolls inside it when long, and the toolbar
+   * stays at the card's bottom. The parent must be a flex column with a bounded
+   * height (`min-h-0 flex-1`), or give the composer a height. Off by default.
+   */
+  fillHeight?: boolean;
   variant?: "draft" | "active";
   prompt: string;
   placeholder: string;
@@ -318,6 +343,7 @@ export function ThreadComposer(props: {
   const {
     autoFocus = false,
     compact = false,
+    fillHeight = false,
     variant = "active",
     prompt,
     placeholder,
@@ -520,6 +546,7 @@ export function ThreadComposer(props: {
       preserveDisabledControlStyle &&
       "poracode-composer-shell--preserve-disabled-controls",
     "overflow-hidden",
+    fillHeight && FILL_HEIGHT_SHELL_CLASS,
   ]
     .filter(Boolean)
     .join(" ");
@@ -1134,7 +1161,10 @@ export function ThreadComposer(props: {
   }
 
   return (
-    <div data-poracode-composer="">
+    <div
+      data-poracode-composer=""
+      {...(fillHeight ? { "data-fill-height": "", className: FILL_HEIGHT_ROOT_CLASS } : {})}
+    >
       <div ref={shellRef} className={shellClassName}>
         {/* Inert unless a shell-level rule lights it: desktop draft focus, or
             the phone layout's expanded live composer. */}
@@ -1164,7 +1194,11 @@ export function ThreadComposer(props: {
           : null}
         {fixedContent}
         {attachmentBar}
-        <div ref={editorHostRef} data-composer-input-anchor="">
+        <div
+          ref={editorHostRef}
+          data-composer-input-anchor=""
+          {...(fillHeight ? { className: FILL_HEIGHT_EDITOR_HOST_CLASS } : {})}
+        >
           {renderEditor()}
         </div>
         {collapsedLeadingAction ? (

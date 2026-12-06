@@ -53,6 +53,21 @@ describe("threadPromptHistory", () => {
     ]);
   });
 
+  it("leaves out prompts the app sent on the user's behalf", () => {
+    const { ids, itemsById } = byId([
+      user("u1", "typed prompt"),
+      user("auto", "Continue where the previous provider left off.", {
+        payload: {
+          content: [{ kind: "text", text: "Continue where the previous provider left off." }],
+          automatic: true,
+        },
+      }),
+    ]);
+    expect(threadPromptHistory(ids, itemsById)).toEqual([
+      { itemId: "u1", content: [{ kind: "text", text: "typed prompt" }] },
+    ]);
+  });
+
   it("collapses consecutive identical prompts but keeps repeats further apart", () => {
     const { ids, itemsById } = byId([
       user("u1", "continue"),

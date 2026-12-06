@@ -4,7 +4,10 @@ import type {
   EnvironmentPublicProjection,
   EnvironmentRuntime,
 } from "@/shared/environments";
-import type { RemoteEnvironmentDescriptor } from "@/shared/remote/protocol";
+import {
+  PORACODE_REMOTE_PROTOCOL_VERSION,
+  type RemoteEnvironmentDescriptor,
+} from "@/shared/remote/protocol";
 import {
   EnvironmentObservedState,
   type VerifiedTargetState,
@@ -42,7 +45,7 @@ class ProjectionSource {
 
 function descriptor(): RemoteEnvironmentDescriptor {
   return {
-    protocolVersion: 15,
+    protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
     hostMode: "helper",
     desktopId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
     label: "Remote",

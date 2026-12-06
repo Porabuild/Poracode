@@ -29,7 +29,10 @@ import {
   buildHandoffLaunchInput,
   type ProviderHandoffContext,
 } from "@/renderer/actions/providerHandoff";
-import { switchThreadProviderInPlace } from "@/renderer/actions/providerSwitchActions";
+import {
+  resolveHandoffPrompt,
+  switchThreadProviderInPlace,
+} from "@/renderer/actions/providerSwitchActions";
 import { entityHost } from "@/renderer/state/entityHost";
 import { dispatchThreadGroupIntents } from "@/renderer/state/managedRootCatalog/rootCatalogIntents";
 import {
@@ -171,6 +174,13 @@ export function AppContent() {
       handoffContext.strategy === "context-file" ? handoffContext.extracted : null;
     const isFork = intent === "fork";
     const readsSourceThread = isFork && handoffContext.strategy === "thread-transcript";
+    // No note and no attachment: the strategy's default prompt goes to the new
+    // agent on the user's behalf and is not shown as a chat bubble.
+    const { prompt: launchPrompt, automatic: automaticPrompt } = resolveHandoffPrompt({
+      prompt,
+      segments,
+      strategy: handoffContext.strategy,
+    });
     const hostThreadId = crypto.randomUUID();
     const rowIdentity = entityHost(project)?.projectThreadRow(hostThreadId) ?? {
       threadId: hostThreadId,
@@ -220,7 +230,7 @@ export function AppContent() {
       projectId: project.id,
       agentKind: targetAgentKind,
       config: targetConfig,
-      prompt,
+      prompt: launchPrompt,
       title,
       presentationMode: targetPresentationMode,
       ...(sourceThread.worktreePath ? { worktreePath: sourceThread.worktreePath } : {}),
@@ -230,23 +240,26 @@ export function AppContent() {
     });
 
     const launch = readsSourceThread
-      ? buildForkMentionLaunchInput({ sourceThread, prompt, segments: materializedSegments })
+      ? buildForkMentionLaunchInput({
+          sourceThread,
+          prompt: launchPrompt,
+          segments: materializedSegments,
+        })
       : await buildHandoffLaunchInput({
           threadId: thread.id,
-          prompt,
+          prompt: launchPrompt,
           segments: materializedSegments,
           extractedContext,
         });
-    queueThreadLaunch(
-      thread.id,
-      launch.prompt,
-      launch.segments,
-      undefined,
+    queueThreadLaunch(thread.id, launch.prompt, launch.segments, undefined, {
       // The mention is this fork's whole context. If the target session cannot
       // resolve `read_thread`, the supervisor starts without it and says so
       // instead of failing the launch.
-      readsSourceThread ? { mentionHandoff: true } : undefined,
-    );
+      ...(readsSourceThread ? { mentionHandoff: true as const } : {}),
+      // The default prompt goes to the new agent on the user's behalf. The
+      // launch marks it automatic, so no client shows it as a chat bubble.
+      ...(automaticPrompt ? { automaticPrompt: true as const } : {}),
+    });
 
     if (isFork) {
       useAppStore.getState().openThreadSideBySide(thread.id);

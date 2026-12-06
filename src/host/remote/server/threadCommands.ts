@@ -718,6 +718,7 @@ export async function startPersistedThread(
     initialSize: command.initialSize ?? DEFAULT_TERMINAL_SIZE,
     ...(selection.presentationMode ? { presentationMode } : {}),
     ...(command.userMessageItemId ? { userMessageItemId: command.userMessageItemId } : {}),
+    ...(command.automaticPrompt ? { automaticPrompt: true } : {}),
     // Per-turn context reaches the launch only; the row and title above never see it.
     ...(command.clientContext ? { clientContext: command.clientContext } : {}),
     ...mcpSnapshot,

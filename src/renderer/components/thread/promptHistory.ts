@@ -1,5 +1,5 @@
 import type { CanonicalContentBlock, MessageItemPayload } from "@/shared/contracts";
-import { getRuntimeItemPayload } from "@/shared/runtimeItemVisibility";
+import { getRuntimeItemPayload, isAutomaticUserMessage } from "@/shared/runtimeItemVisibility";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeChatItem";
 
 export interface PromptHistoryEntry {
@@ -10,8 +10,8 @@ export interface PromptHistoryEntry {
 
 /**
  * The prompts the user sent in one thread, newest first, read from the loaded
- * transcript. Sub-agent messages and turn-independent messages (live voice
- * transcripts) are not prompts. Consecutive identical prompts collapse into
+ * transcript. Sub-agent messages, turn-independent messages (live voice
+ * transcripts) and automatic prompts the app sent for the user are not prompts. Consecutive identical prompts collapse into
  * one entry so "continue" sent five times takes one Up press to get past.
  */
 export function threadPromptHistory(
@@ -23,7 +23,8 @@ export function threadPromptHistory(
   let newerKey: string | undefined;
   for (let index = itemIds.length - 1; index >= 0; index--) {
     const item = itemsById[itemIds[index]!];
-    if (!item || item.parentItemId) continue;
+    // A prompt the app sent for the user (a handoff with no note) was never typed.
+    if (!item || item.parentItemId || isAutomaticUserMessage(item)) continue;
     const payload = getRuntimeItemPayload<MessageItemPayload>(item, "user_message");
     if (
       !payload ||

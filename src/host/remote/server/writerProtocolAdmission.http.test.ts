@@ -202,8 +202,8 @@ describe.skipIf(!sqliteAvailable)("remote15 writer-generation admission", () => 
 
   it("refuses old, future, and malformed generations with the same typed 409", async () => {
     // A trailing-space value never reaches the fence: the HTTP parser strips
-    // surrounding whitespace, so "15 " is exactly "15" on the wire.
-    for (const version of ["13", "14", "16", "abc", "015", "15.0"]) {
+    // surrounding whitespace, so "16 " is exactly "16" on the wire.
+    for (const version of ["14", "15", "17", "abc", "016", "16.0"]) {
       const response = await post("/api/projects/project-1/notes", VALID_NOTES, {
         [REMOTE_PROTOCOL_VERSION_HEADER]: version,
       });

@@ -578,6 +578,10 @@ msgstr "{count} gespeichert"
 msgid "{count} waiting"
 msgstr "{count} wartend"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "{crewName} stays, with {targetLabel} as lead."
+msgstr "{crewName} bleibt bestehen, mit {targetLabel} als Leitung."
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{current, plural, one {# day} other {# days}} in a row · your best is {longest}"
 msgstr "{current, plural, one {# Tag} other {# Tage}} in Folge · Ihr Rekord: {longest}"
@@ -630,6 +634,10 @@ msgstr "{hidden, plural, other {# weitere anzeigen}}"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
 msgstr "{hiddenByWorkspaceCount, plural, one {# Zeitplan gehört zu einem Projekt in einem anderen Arbeitsbereich.} other {# Zeitpläne gehören zu Projekten in anderen Arbeitsbereichen.}}"
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
+msgstr "{hiddenRoleCount, plural, one {# weitere} other {# weitere}}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{hook} hook failed"
@@ -824,12 +832,12 @@ msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that con
 msgstr "{sourceAgentLabel} ist auf {targetLabel} nicht eingerichtet. Wähle den Agenten, der dort weitermacht."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} comes along."
-msgstr "{sourceCrewName} kommt mit."
+#~ msgid "{sourceCrewName} comes along."
+#~ msgstr "{sourceCrewName} kommt mit."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-msgstr "{sourceCrewName} bleibt zurück: {targetProviderLabel} kann kein Team leiten."
+#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
+#~ msgstr "{sourceCrewName} bleibt zurück: {targetProviderLabel} kann kein Team leiten."
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
@@ -2284,7 +2292,7 @@ msgid "Archive thread"
 msgstr "Thread archivieren"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Archive Thread"
 msgstr "Thread archivieren"
 
@@ -2685,6 +2693,10 @@ msgstr "Zurück zu Plugins"
 msgid "Back to Thread Info"
 msgstr "Zurück zu den Thread-Infos"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Backend"
+msgstr "Backend"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Background"
 msgstr "Hintergrund"
@@ -2910,7 +2922,7 @@ msgstr "Holen Sie ihn zurück in dieses Panel oder wechseln Sie zum Fenster, in 
 msgid "Bring saved passwords and cookies over from an installed browser."
 msgstr "Gespeicherte Passwörter und Cookies aus einem installierten Browser übernehmen."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Bring Uncommitted Changes"
 msgstr "Nicht festgeschriebene Änderungen mitbringen"
 
@@ -3022,6 +3034,10 @@ msgstr "Entwickler"
 #: src/renderer/views/PullRequestsOverlay/changes/FileDiffCard.tsx
 msgid "Building diff…"
 msgstr "Diff wird erstellt…"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."
+msgstr "Baut Frontend-UI vollständig, von Komponenten und State bis zu Styling und Design, prüft sie mit Screenshots in der laufenden App und meldet die Belege."
 
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
@@ -3154,6 +3170,7 @@ msgstr "Diese Modellauswahl kann in dieser Oberfläche nicht verwendet werden"
 #: src/renderer/components/common/ConfirmationPopover.tsx
 #: src/renderer/components/common/ConfirmDialog.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
@@ -3868,7 +3885,7 @@ msgstr "Claude-Profilkonfigurationsverzeichnis"
 msgid "Claude profile name"
 msgstr "Claude-Profilname"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Clean Worktree"
 msgstr "Sauberer Arbeitsbaum"
 
@@ -4985,11 +5002,11 @@ msgstr "Mach dort weiter, wo du aufgehört hast."
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Continue in another provider"
 msgstr "In einem anderen Anbieter fortfahren"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Continue in..."
 msgstr "Weiter in..."
 
@@ -5004,6 +5021,10 @@ msgstr "Mach dort weiter, wo du aufgehört hast"
 #: src/renderer/actions/threadTransferActions.ts
 msgid "Continue where you left off."
 msgstr "Mach dort weiter, wo du aufgehört hast."
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Continue with"
+#~ msgstr "Fortfahren mit"
 
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
@@ -5262,6 +5283,7 @@ msgstr "Das Kopieren in die Zwischenablage ist fehlgeschlagen."
 msgid "Could not create the project folder."
 msgstr "Der Projektordner konnte nicht erstellt werden."
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Could not extract context."
 msgstr "Der Kontext konnte nicht extrahiert werden."
@@ -5642,11 +5664,13 @@ msgstr "Credits"
 
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mobileComposer/ComposerCompactSummary.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
+#: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
@@ -6281,7 +6305,7 @@ msgid "Delete thread"
 msgstr "Thread löschen"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Delete Thread"
 msgstr "Thread löschen"
 
@@ -7922,6 +7946,7 @@ msgid "Extra large"
 msgstr "Sehr groß"
 
 #. placeholder {0}: sourceAgent?.label ?? thread.agentKind
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Extracting context from {0}..."
 msgstr "Kontext aus {0} extrahieren ..."
@@ -8529,7 +8554,7 @@ msgid "Fork from here"
 msgstr "Ab hier verzweigen"
 
 #: src/renderer/components/thread/ThreadForkDialog.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Fork thread"
 msgstr "Unterhaltung verzweigen"
 
@@ -8764,8 +8789,8 @@ msgstr "Erweiterung holen"
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/MobileWorkspacePage.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/GitSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsNavigation.tsx
@@ -8808,8 +8833,8 @@ msgstr "GitHub"
 #: src/renderer/views/GitHubActionsView/GitHubActionsView.tsx
 #: src/renderer/views/MainView/parts/MainPageLayout.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/sidebarShortcuts.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "GitHub Actions"
 msgstr "GitHub Actions"
@@ -9002,7 +9027,7 @@ msgstr "Gruppe"
 msgid "Group name"
 msgstr "Gruppenname"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Group open threads"
 msgstr "Offene Threads gruppieren"
 
@@ -9047,9 +9072,25 @@ msgstr "Leitfaden-Autor"
 msgid "Half open"
 msgstr "Halb geöffnet"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off"
+msgstr "Übergeben"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off the lead?"
+msgstr "Leitung übergeben?"
+
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
+msgid "Hand off thread"
+msgstr "Thread übergeben"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#~ msgid "Hand off to {targetLabel}?"
+#~ msgstr "An {targetLabel} übergeben?"
+
 #: src/renderer/components/crew/CrewMemberRow.tsx
-msgid "Hand off to another lead…"
-msgstr "An eine andere Leitung übergeben…"
+#~ msgid "Hand off to another lead…"
+#~ msgstr "An eine andere Leitung übergeben…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9199,8 +9240,8 @@ msgid "Hide browser"
 msgstr "Browser ausblenden"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Hide canonical runtime item inspector"
-msgstr "Den kanonischen Laufzeit-Elementinspektor ausblenden"
+#~ msgid "Hide canonical runtime item inspector"
+#~ msgstr "Den kanonischen Laufzeit-Elementinspektor ausblenden"
 
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
@@ -9235,7 +9276,7 @@ msgstr "Panel ausblenden"
 msgid "Hide password"
 msgstr "Passwort ausblenden"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Hide runtime debug panel"
 msgstr "Laufzeit-Debug-Panel ausblenden"
 
@@ -9523,6 +9564,10 @@ msgstr "Bildvorschau"
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Images"
 msgstr "Bilder"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."
+msgstr "Setzt Server-, API-, Daten- und Infrastrukturänderungen vollständig um, prüft sie mit engstem Build und Tests; meldet geänderte Dateien und Ergebnisse."
 
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Implements the fix the lead settles, adds a regression test, and confirms the reproduction now passes with the narrowest check."
@@ -9821,8 +9866,8 @@ msgid "Inspect"
 msgstr "Untersuchen"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Inspect canonical runtime items"
-msgstr "Überprüfen Sie kanonische Laufzeitelemente"
+#~ msgid "Inspect canonical runtime items"
+#~ msgstr "Überprüfen Sie kanonische Laufzeitelemente"
 
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
@@ -11171,11 +11216,11 @@ msgid "Mark as viewed"
 msgstr "Als gelesen markieren"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Mark done"
-msgstr "Als erledigt markieren"
+#~ msgid "Mark done"
+#~ msgstr "Als erledigt markieren"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
 msgstr "Als erledigt markieren"
 
@@ -11934,7 +11979,7 @@ msgstr "Bewegen"
 msgid "Move an existing device-local SSH connection onto this environment by its connection id. Keys are never uploaded."
 msgstr "Verschiebt eine vorhandene gerätelokale SSH-Verbindung über ihre Verbindungs-ID in diese Umgebung. Schlüssel werden nie hochgeladen."
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move back to main window"
 msgstr "Zurück ins Hauptfenster verschieben"
 
@@ -11960,6 +12005,7 @@ msgid "Move device to window"
 msgstr "Gerät in ein Fenster verschieben"
 
 #: src/renderer/components/thread/PaneDragAndDrop.tsx
+#: src/renderer/components/thread/ThreadView.tsx
 msgid "Move pane"
 msgstr "Bereich verschieben"
 
@@ -11972,11 +12018,13 @@ msgstr "Panel verschieben"
 msgid "Move thread {0}"
 msgstr "Thread {0} verschieben"
 
+#: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Move to another machine"
 msgstr "Auf einen anderen Computer verschieben"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to another machine…"
 msgstr "Auf einen anderen Computer verschieben…"
 
@@ -11988,7 +12036,7 @@ msgstr "In sauberen Arbeitsbaum verschieben"
 msgid "Move to Workspace"
 msgstr "In Arbeitsbereich verschieben"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Move to Worktree"
 msgstr "In Arbeitsbaum verschieben"
 
@@ -12319,6 +12367,8 @@ msgid "New thread from this to-do"
 msgstr "Neuer Thread von dieser Aufgabe"
 
 #. placeholder {0}: project.name
+#. placeholder {0}: props.projectName
+#: src/renderer/components/thread/ThreadHeaderProject.tsx
 #: src/renderer/views/HomeView.tsx
 msgid "New thread in {0}"
 msgstr "Neuer Thread in {0}"
@@ -12328,7 +12378,7 @@ msgid "New thread in worktree"
 msgstr "Neuer Thread im Worktree"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "New Thread in Worktree"
 msgstr "Neuer Thread im Arbeitsbaum"
 
@@ -12762,7 +12812,7 @@ msgstr "Keine Ollama-Modelle erkannt. Lade ein Modell und aktualisiere dann."
 msgid "No online paired hosts to sync with."
 msgstr "Keine gekoppelten Hosts online zum Synchronisieren."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "No other agents installed"
 msgstr "Keine anderen Agenten installiert"
 
@@ -13031,6 +13081,10 @@ msgstr "Kein Git-Repository"
 msgid "Not a Git repository"
 msgstr "Kein Git-Repository"
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
+#~ msgstr "Nicht verfügbar auf {targetLabel}: {crewRoleNames}. Sie bleiben in der Crew, können dort aber nicht ausgeführt werden."
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "Auf diesem Computer noch nicht erkannt."
@@ -13068,6 +13122,14 @@ msgstr "Läuft nicht"
 msgid "Not saved on {names} — it's offline. Apply again once it's back."
 msgstr "Auf {names} nicht gespeichert – das Gerät ist offline. Wende es erneut an, sobald es wieder verbunden ist."
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {crewRoleNames}."
+msgstr "Auf {targetLabel} nicht eingerichtet: {crewRoleNames}."
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {missingNames}. Pick the agent that continues there."
+msgstr "Auf {targetLabel} nicht eingerichtet: {missingNames}. Wähle den Agenten, der dort weitermacht."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Noch nicht mit {unlinkedNames} geteilt: Nur der Projektname stimmt überein."
@@ -13085,6 +13147,10 @@ msgstr "Nicht unterstützt"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Nicht synchronisiert"
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Note for {targetProviderLabel} (optional)"
+#~ msgstr "Hinweis für {targetProviderLabel} (optional)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -13474,7 +13540,7 @@ msgid "Open experiment"
 msgstr "Experiment öffnen"
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ExperimentGroupHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open experiment board"
 msgstr "Experiment-Board öffnen"
 
@@ -13548,10 +13614,10 @@ msgid "Open in editor"
 msgstr "Im Editor öffnen"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Open in new window"
-msgstr "In neuem Fenster öffnen"
+#~ msgid "Open in new window"
+#~ msgstr "In neuem Fenster öffnen"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "In neuem Fenster öffnen"
 
@@ -14347,7 +14413,7 @@ msgstr "Lege einen OpenAI-kompatiblen Endpunkt und ein Modell fest. Lokale Profi
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryEditorDialog.tsx
 msgid "Pin to top"
@@ -15897,7 +15963,7 @@ msgstr "Aus Downloadverlauf entfernen"
 msgid "Remove from favorites"
 msgstr "Aus Favoriten entfernen"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Remove from group"
 msgstr "Aus der Gruppe entfernen"
 
@@ -16048,7 +16114,7 @@ msgstr "Wird entfernt…"
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/FileEditorOverlay/parts/ProjectTreeView/parts/TreeEntryRow.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/NotesPanel/TodoRow.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MobileRemoteServersSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Rename"
@@ -16693,8 +16759,8 @@ msgstr "Änderungen von Kandidat {0} ({label}) überprüfen"
 msgid "Review changes"
 msgstr "Änderungen überprüfen"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Review Changes"
 msgstr "Änderungen überprüfen"
@@ -16877,8 +16943,8 @@ msgstr "Regeln in dieser Sitzung"
 #: src/renderer/components/thread/ChatPane/parts/items/toolDisplay.ts
 #: src/renderer/views/GitHubActionsView/GitHubActionsDispatchPopover.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Run"
 msgstr "Ausführen"
 
@@ -18269,7 +18335,7 @@ msgstr "Terminal-Panel ein- oder ausblenden"
 msgid "Show preview"
 msgstr "Vorschau anzeigen"
 
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Show runtime debug panel"
 msgstr "Laufzeit-Debug-Panel anzeigen"
 
@@ -18970,6 +19036,7 @@ msgstr "Spracheingabe starten"
 msgid "Start with a schedule"
 msgstr "Mit einem Zeitplan beginnen"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Start Without Context"
 msgstr "Ohne Kontext starten"
@@ -19084,8 +19151,8 @@ msgstr "Stopp"
 
 #. placeholder {0}: action.name
 #: src/renderer/views/MainView/parts/Sidebar/parts/SidebarWorktreeGroup.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Stop {0}"
 msgstr "{0} stoppen"
 
@@ -19431,8 +19498,8 @@ msgid "Switching threads updates this panel to the focused thread's project and 
 msgstr "Beim Wechseln der Threads aktualisiert sich dieses Panel auf das Projekt und den Worktree des fokussierten Threads."
 
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewSidebar/parts/CommitSyncPanel.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useProjectMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useWorktreeActions.ts
 msgid "Sync"
 msgstr "Synchronisieren"
@@ -21077,6 +21144,7 @@ msgid "Thread"
 msgstr "Thread"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
+#: src/renderer/components/thread/ThreadHeaderActions.tsx
 msgid "Thread actions"
 msgstr "Thread-Aktionen"
 
@@ -21115,12 +21183,13 @@ msgstr "Thread-Zieldock"
 
 #: src/renderer/components/thread/ThreadDetailsDocks.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
+#: src/renderer/components/thread/ThreadInfoButton.tsx
 #: src/renderer/components/thread/ThreadToolRail.tsx
 #: src/renderer/views/MainView/parts/ProjectAuxiliaryPanel.tsx
 msgid "Thread info"
 msgstr "Thread-Info"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Thread is already unloaded."
 msgstr "Thread ist bereits entladen."
 
@@ -21517,6 +21586,10 @@ msgstr "Tippe, um Dateien zu suchen"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.tsx
 msgid "Type your answer…"
 msgstr "Antwort eingeben…"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "UI"
+msgstr "UI"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label
@@ -22007,7 +22080,7 @@ msgstr "Inaktive Threads entladen nach"
 msgid "Unload idle threads after (minutes)"
 msgstr "Inaktive Threads entladen nach (Minuten)"
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unload Thread"
 msgstr "Thread entladen"
 
@@ -22016,11 +22089,11 @@ msgid "Unlock panel from the open thread"
 msgstr "Panel vom offenen Thread lösen"
 
 #: src/renderer/components/thread/ThreadView.tsx
-msgid "Unmark done"
-msgstr "Markierung „Fertig“ aufheben"
+#~ msgid "Unmark done"
+#~ msgstr "Markierung „Fertig“ aufheben"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Unmark Done"
 msgstr "Markierung „Fertig“ aufheben"
 
@@ -22042,7 +22115,7 @@ msgstr "Ohne Phase:"
 
 #: src/renderer/components/common/BranchSelector/parts/BranchListBox.tsx
 #: src/renderer/components/thread/CompactThreadHeader.tsx
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 #: src/renderer/views/SettingsOverlay/parts/MemoryCatalogDialog.tsx
 msgid "Unpin"
 msgstr "Lösen"
@@ -22905,7 +22978,7 @@ msgstr "Warte, bis die ursprüngliche Unterhaltung abgeschlossen ist, bevor du s
 msgid "Wait for the thread to finish starting before moving it to a worktree."
 msgstr "Warten Sie, bis der Thread vollständig gestartet ist, bevor Sie ihn in einen Arbeitsbaum verschieben."
 
-#: src/renderer/views/MainView/parts/Sidebar/parts/ThreadContextMenu.tsx
+#: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Wait for the thread to finish starting."
 msgstr "Warten Sie, bis der Thread gestartet ist."
 

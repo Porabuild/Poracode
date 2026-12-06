@@ -22,8 +22,8 @@
       "/.well-known/lightcode/environment"
     ],
     "endpointPathPolicy": "append-to-preserved-base-path",
-    "maximumAcceptedProtocolVersion": 15,
-    "minimumAcceptedProtocolVersion": 15,
+    "maximumAcceptedProtocolVersion": 16,
+    "minimumAcceptedProtocolVersion": 16,
     "pairingCredential": {
       "singleUse": true,
       "transport": "url-fragment-or-request-body"
@@ -2452,7 +2452,7 @@
       "scope": "session:read"
     }
   ],
-  "protocolVersion": 15,
+  "protocolVersion": 16,
   "scopes": [
     "session:read",
     "session:operate",

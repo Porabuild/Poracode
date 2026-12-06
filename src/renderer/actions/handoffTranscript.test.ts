@@ -78,6 +78,34 @@ describe("buildTranscriptContext", () => {
     expect(result?.summary).toContain("User:\nFix the flaky test");
   });
 
+  it("keeps the prompts the app sent on the user's behalf, so a repeat handoff carries their context", () => {
+    seed([
+      userMessage("u1", "Fix the flaky test"),
+      {
+        ...userMessage(
+          "auto",
+          "[Context from previous claude session]\n\nEarlier work\n\nContinue.",
+        ),
+        payload: {
+          content: [
+            {
+              kind: "text",
+              text: "[Context from previous claude session]\n\nEarlier work\n\nContinue.",
+            },
+          ],
+          automatic: true,
+        },
+      },
+      assistantMessage("a1", "On it."),
+    ]);
+
+    const summary = buildTranscriptContext(thread, "Claude")?.summary ?? "";
+
+    expect(summary).toContain("User:\nFix the flaky test");
+    expect(summary).toContain("User:\n[Context from previous claude session]\n\nEarlier work");
+    expect(summary).toContain("Assistant:\nOn it.");
+  });
+
   it("keeps command lines and file changes but drops command output and tool noise", () => {
     seed([
       userMessage("u1", "Build it"),

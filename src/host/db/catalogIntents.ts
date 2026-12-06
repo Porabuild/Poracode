@@ -1,4 +1,5 @@
 import type { ProjectDraftConfig } from "@/shared/contracts";
+import { pinThreadConfigCrew } from "@/shared/crew";
 import {
   reorderCatalogBlockIds,
   reorderCatalogIds,
@@ -338,7 +339,10 @@ export function dbSetProjectLastDraftConfig(
       assertSelectionDataReplaceable(lastDraftConfig);
       return sqlite
         .prepare("UPDATE projects SET last_draft_config = ? WHERE id = ?")
-        .run(lastDraftConfig === null ? null : JSON.stringify(lastDraftConfig), projectId);
+        .run(
+          lastDraftConfig === null ? null : JSON.stringify(pinThreadConfigCrew(lastDraftConfig)),
+          projectId,
+        );
     })
     .immediate();
   if (result.changes === 0) return false;

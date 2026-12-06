@@ -46,9 +46,13 @@ import type {
 } from "./types";
 
 /** Max concurrent live children per parent thread. */
-export const MAX_CONCURRENT_CHILDREN_PER_PARENT = 16;
-/** Bound terminal result retention for long-lived parent threads. */
-const MAX_RETAINED_RUNS_PER_PARENT = 50;
+export const MAX_CONCURRENT_CHILDREN_PER_PARENT = 128;
+/**
+ * Bound terminal result retention for long-lived parent threads. Sized to a
+ * full concurrent fan-out plus its follow-ups, so a lead that waits only after
+ * every helper finished still finds each result.
+ */
+export const MAX_RETAINED_RUNS_PER_PARENT = 2 * MAX_CONCURRENT_CHILDREN_PER_PARENT;
 
 export interface SubagentRunManagerDeps {
   adapters: Map<AgentKind, AgentAdapter>;
@@ -123,6 +127,12 @@ interface RunRecord extends AttemptExecutionState, ContinuableRun {
   settled: boolean;
   settledPromise: Promise<void>;
   resolveSettled: () => void;
+  /**
+   * True once the lead has received this run's terminal result (wait/status)
+   * or continued/steered it. Retention evicts collected runs before any
+   * result the lead has not yet seen.
+   */
+  collected?: true;
 }
 
 export { SubagentSpawnError } from "./errors";
@@ -287,7 +297,7 @@ export class SubagentRunManager {
     // A cancelled turn can settle before its process stops. Keep workflow
     // ownership until teardown confirms that the worker has released it.
     await this.teardown(record);
-    return readRunResult(record);
+    return this.collectResult(record);
   }
 
   /** Validate and start one child run, returning its id immediately. */
@@ -442,7 +452,7 @@ export class SubagentRunManager {
       return { status: "failed", output: `Unknown run_id: ${runId}` };
     }
     await waitForRuns([record], timeoutMs, this.lifecycle);
-    return readRunResult(record, options);
+    return this.collectResult(record, options);
   }
 
   /** Wait for several already-running children concurrently under one deadline. */
@@ -458,7 +468,10 @@ export class SubagentRunManager {
     return runIds.map((runId, index) => ({
       run_id: runId,
       ...(records[index]
-        ? readRunResult(records[index], typeof options === "function" ? options(runId) : options)
+        ? this.collectResult(
+            records[index],
+            typeof options === "function" ? options(runId) : options,
+          )
         : { status: "failed" as const, output: `Unknown run_id: ${runId}` }),
     }));
   }
@@ -470,7 +483,7 @@ export class SubagentRunManager {
   ): SubagentWaitResult {
     const record = this.ownedRun(runId, parentThreadId);
     if (!record) return { status: "failed", output: `Unknown run_id: ${runId}` };
-    return readRunResult(record, options);
+    return this.collectResult(record, options);
   }
 
   listRuns(parentThreadId: string): SubagentRunSummary[] {
@@ -725,6 +738,7 @@ export class SubagentRunManager {
         fromRunId: record.runId,
       });
       record.continuedBy = next.runId;
+      record.collected = true;
       return { ...next, continuedFrom: record.runId };
     } finally {
       delete record.resuming;
@@ -1396,17 +1410,35 @@ export class SubagentRunManager {
     }
   }
 
+  /** Read a run's result for the lead; a terminal read marks it collected. */
+  private collectResult(record: RunRecord, options?: SubagentWaitOptions): SubagentWaitResult {
+    const result = readRunResult(record, options);
+    if (record.status !== "running") record.collected = true;
+    return result;
+  }
+
+  /**
+   * Evicts settled runs beyond the retention cap. Runs whose results the lead
+   * already collected go first, oldest first; uncollected terminal runs go only
+   * once no collected run is left.
+   */
   private pruneSettledRuns(parentThreadId: string): void {
-    const settled = [...this.runs.values()]
-      .filter(
-        (record) =>
-          record.parentThreadId === parentThreadId &&
-          record.status !== "running" &&
-          !record.resuming &&
-          !this.attemptRunner.hasLiveResources(record),
-      )
-      .sort((a, b) => a.createdAt - b.createdAt);
-    for (const record of settled.slice(0, -MAX_RETAINED_RUNS_PER_PARENT)) {
+    const settled = [...this.runs.values()].filter(
+      (record) =>
+        record.parentThreadId === parentThreadId &&
+        record.status !== "running" &&
+        !record.resuming &&
+        !this.attemptRunner.hasLiveResources(record),
+    );
+    let excess = settled.length - MAX_RETAINED_RUNS_PER_PARENT;
+    if (excess <= 0) return;
+    const oldestFirst = (a: RunRecord, b: RunRecord) => a.createdAt - b.createdAt;
+    const evictionOrder = [
+      ...settled.filter((record) => record.collected).sort(oldestFirst),
+      ...settled.filter((record) => !record.collected).sort(oldestFirst),
+    ];
+    for (const record of evictionOrder) {
+      if (excess-- <= 0) break;
       this.runs.delete(record.runId);
     }
   }

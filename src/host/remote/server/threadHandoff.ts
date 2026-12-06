@@ -98,8 +98,16 @@ export function handoffHostThread(
         }
       };
 
-      const { inPlace, config, context, strategy, extracted, prompt, promptSegments } =
-        await prepareHandoffContext(ctx, input, source, project, admitSource);
+      const {
+        inPlace,
+        config,
+        context,
+        strategy,
+        extracted,
+        prompt,
+        promptSegments,
+        automaticPrompt,
+      } = await prepareHandoffContext(ctx, input, source, project, admitSource);
       const mode = inPlace ? "in_place" : input.intent === "fork" ? "fork" : "replacement";
       const threadId = inPlace ? sourceThreadId : randomUUID();
 
@@ -127,6 +135,7 @@ export function handoffHostThread(
           config,
           prompt: launch.prompt,
           ...(launch.segments ? { segments: launch.segments } : {}),
+          ...(automaticPrompt ? { automaticPrompt: true } : {}),
           presentationMode,
           initialSize: input.initialSize ?? DEFAULT_TERMINAL_SIZE,
         };

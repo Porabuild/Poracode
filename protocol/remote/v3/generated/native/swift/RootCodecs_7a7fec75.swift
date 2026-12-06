@@ -133,7 +133,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EEnvironmentU2DLegacyU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_1856693a7d> = .init(id: "route.environment-legacy.response", schema: RemoteSchemas.schema_1856693a7d5403de)
+  static let routeU2EEnvironmentU2DLegacyU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_04b1ec2c5a> = .init(id: "route.environment-legacy.response", schema: RemoteSchemas.schema_04b1ec2c5a5f9f9b)
 }
 
 public extension RemoteRootCodecs {
@@ -237,7 +237,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EEnvironmentU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_1856693a7d> = .init(id: "route.environment.response", schema: RemoteSchemas.schema_1856693a7d5403de)
+  static let routeU2EEnvironmentU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_04b1ec2c5a> = .init(id: "route.environment.response", schema: RemoteSchemas.schema_04b1ec2c5a5f9f9b)
 }
 
 public extension RemoteRootCodecs {
@@ -245,7 +245,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EExperimentU2DCommandU2ERequest: RemoteRootCodec<RouteexperimentU2DCommandRequest_981b77ca2e> = .init(id: "route.experiment-command.request", schema: RemoteSchemas.schema_981b77ca2e45fbb9)
+  static let routeU2EExperimentU2DCommandU2ERequest: RemoteRootCodec<RouteexperimentU2DCommandRequest_40b52c74bb> = .init(id: "route.experiment-command.request", schema: RemoteSchemas.schema_40b52c74bb0822a4)
 }
 
 public extension RemoteRootCodecs {

@@ -112,6 +112,15 @@ describe("thread windows", () => {
     ).toThrow("path");
   });
 
+  it("forwards a project draft request for the window's own thread", () => {
+    open("thread-a");
+    invoke(IPC_WINDOW_CHANNELS.threadWindowNavigate, created[0]!.sender, {
+      kind: "project-draft",
+    });
+    expect(showThreadInMain).toHaveBeenLastCalledWith("thread-a", { kind: "project-draft" });
+    expect(created[0]!.window.close).not.toHaveBeenCalled();
+  });
+
   it("opens one window per thread and focuses it when opened again", () => {
     open("thread-a");
     open("thread-a");

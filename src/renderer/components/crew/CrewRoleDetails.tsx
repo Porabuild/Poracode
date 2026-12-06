@@ -7,10 +7,13 @@ import { OptionMenu } from "@/renderer/components/common/OptionMenu";
 import { ToggleSwitch } from "@/renderer/components/common/ToggleSwitch";
 import { ProviderModelMenu } from "@/renderer/components/common/ProviderModelMenu/ProviderModelMenu";
 import { ThreadDockIconButton } from "@/renderer/components/thread/ThreadDockUI";
-import type { CrewRole } from "@/shared/crew";
+import { MAX_CREW_ROLE_PARALLEL, type CrewRole } from "@/shared/crew";
 import type { CrewRosterModel } from "./crewComposerModel";
 
 const MAX_FALLBACKS = 3;
+const PARALLEL_OPTIONS = Array.from({ length: MAX_CREW_ROLE_PARALLEL }, (_, index) =>
+  String(index + 1),
+);
 
 /**
  * DETAILED settings for a helper role, expanded inline under its roster row.
@@ -105,7 +108,7 @@ export function CrewRoleDetails(props: {
           <OptionMenu
             placeholder={t`At once`}
             value={String(role.parallel ?? 1)}
-            options={["1", "2", "3", "4"]}
+            options={PARALLEL_OPTIONS}
             isDisabled={model.isDisabled}
             onChange={(parallel) => props.onRoleChange({ parallel: Number(parallel) })}
             className="h-7 min-w-0 px-2 text-xs"

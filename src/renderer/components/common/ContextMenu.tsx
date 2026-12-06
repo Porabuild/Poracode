@@ -1,4 +1,11 @@
-import React, { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } from "react";
+import React, {
+  type MouseEventHandler,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { Button, Description, Dropdown, Label, Separator } from "@heroui/react";
 import { useDraggable } from "@dnd-kit/react";
@@ -9,10 +16,6 @@ import { useDraggable } from "@dnd-kit/react";
 // its own entry — an older menu underneath stays dismissible instead of being
 // orphaned when the top surface's cleanup runs.
 const menuCloseStack: Array<() => void> = [];
-
-function closeTopMenu(): void {
-  menuCloseStack.at(-1)?.();
-}
 
 function closeAllMenus(): void {
   // Copy: closing surfaces may re-enter and mutate the stack while we walk it.
@@ -30,6 +33,15 @@ export function dismissOpenContextMenus(): void {
  * on top already handled.
  */
 export const MENU_BACKDROP_ATTR = "data-poracode-menu-backdrop";
+
+/**
+ * Marks a surface's popover and its portaled submenus so a host can tell this
+ * menu tree apart from an unrelated overlay.
+ */
+export const MENU_SURFACE_ATTR = "data-poracode-menu-surface";
+
+/** Marks only the root popover of a surface, not its portaled submenus. */
+export const MENU_ROOT_ATTR = "data-poracode-menu-root";
 
 /**
  * Registers a menu row as a drag source in the app's drag-and-drop provider, so
@@ -248,11 +260,13 @@ function ContextMenuEntryRow({
   close,
   onAction,
   onItemDragChange,
+  surfaceId,
 }: {
   entry: ContextMenuItem | ContextMenuSubmenu;
   close: () => void;
   onAction: (key: string) => void;
   onItemDragChange?: ItemDragChangeHandler;
+  surfaceId: string;
 }) {
   if (isSubmenu(entry)) {
     return (
@@ -266,7 +280,7 @@ function ContextMenuEntryRow({
           <Label>{entry.label}</Label>
           <Dropdown.SubmenuIndicator />
         </Dropdown.Item>
-        <Dropdown.Popover>
+        <Dropdown.Popover {...{ [MENU_SURFACE_ATTR]: surfaceId }}>
           <Dropdown.Menu
             onAction={(key) => {
               close();
@@ -307,8 +321,22 @@ export function ContextMenuSurface(props: {
    * through, which is the behaviour their surfaces expect.
    */
   withBackdrop?: boolean;
+  /**
+   * Move focus into the menu on open. Defaults to true. Hover-opened menus pass
+   * false so opening one does not pull focus out of the composer; an explicit
+   * click or keyboard open keeps the normal first-item focus.
+   */
+  focusOnOpen?: boolean;
+  /**
+   * Identifies this menu tree (the popover and its submenus). Hosts that keep
+   * the menu open while the pointer is inside it use this to stay scoped to
+   * their own menu instead of any other overlay.
+   */
+  surfaceId?: string;
 }) {
   const { position, items, onAction, onClose } = props;
+  const generatedSurfaceId = useId();
+  const surfaceId = props.surfaceId ?? generatedSurfaceId;
   // A row being dragged out of the menu: the menu hides but stays mounted —
   // unmounting the dragged element cancels the dnd-kit operation — and closes
   // once the drag ends. dnd-kit promotes its drag feedback into the top layer,
@@ -331,16 +359,21 @@ export function ContextMenuSurface(props: {
 
   const hiddenWhileDraggingClass = isRowDragging ? "pointer-events-none opacity-0" : "";
 
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!position) return;
 
-    const close = () => onClose();
+    const close = () => onCloseRef.current();
     menuCloseStack.push(close);
 
     // Close on left-click anywhere. We use a capture listener to ensure we can catch it
     // but the dropdown components might also handle it.
     const onGlobalMouseDown = (e: MouseEvent) => {
-      if (e.button === 0) {
+      if (e.button === 0 && menuCloseStack.at(-1) === close) {
         const target = e.target as Element;
         // If clicking inside a menu, menu item, or dropdown trigger/popover, don't close manually.
         // HeroUI components use these roles and attributes.
@@ -348,9 +381,16 @@ export function ContextMenuSurface(props: {
           return;
         }
 
-        // If it's a left click outside, close the topmost menu.
-        // We wait a tick to allow onAction to fire first if clicking an item that isn't caught by the roles above.
-        setTimeout(closeTopMenu, 0);
+        // If it's a left click outside, close this surface after the event has
+        // settled so an item action can fire first. Capture the surface rather
+        // than closing the stack top: the same press can open another menu (for
+        // example the Thread actions trigger in a second pane), and that new
+        // menu must survive. Skip surfaces that already closed, so this press
+        // cannot dismiss the same menu twice.
+        setTimeout(() => {
+          if (!menuCloseStack.includes(close)) return;
+          close();
+        }, 0);
       }
     };
 
@@ -361,7 +401,7 @@ export function ContextMenuSurface(props: {
       if (index >= 0) menuCloseStack.splice(index, 1);
       window.removeEventListener("mousedown", onGlobalMouseDown, true);
     };
-  }, [position, onClose]);
+  }, [position]);
 
   return position
     ? createPortal(
@@ -400,12 +440,13 @@ export function ContextMenuSurface(props: {
               placement="bottom start"
               isNonModal
               className={hiddenWhileDraggingClass}
+              {...{ [MENU_SURFACE_ATTR]: surfaceId, [MENU_ROOT_ATTR]: surfaceId }}
               {...(props.shouldCloseOnInteractOutside
                 ? { shouldCloseOnInteractOutside: props.shouldCloseOnInteractOutside }
                 : {})}
             >
               <Dropdown.Menu
-                autoFocus="first" // eslint-disable-line jsx-a11y/no-autofocus -- React Aria Menu prop, not HTML autofocus
+                autoFocus={props.focusOnOpen === false ? false : "first"} // eslint-disable-line jsx-a11y/no-autofocus -- React Aria Menu prop, not HTML autofocus
                 disabledKeys={collectAllItems(items)
                   .filter((item) => item.isDisabled)
                   .map((item) => item.id)}
@@ -424,6 +465,7 @@ export function ContextMenuSurface(props: {
                         close={onClose}
                         onAction={onAction}
                         onItemDragChange={handleItemDragChange}
+                        surfaceId={surfaceId}
                       />
                     ));
                   }
@@ -437,6 +479,7 @@ export function ContextMenuSurface(props: {
                             close={onClose}
                             onAction={onAction}
                             onItemDragChange={handleItemDragChange}
+                            surfaceId={surfaceId}
                           />
                         ))}
                       </Dropdown.Section>

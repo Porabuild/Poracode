@@ -41,6 +41,7 @@ export function startHostThread(
           ...(input.segments ? { segments: input.segments } : {}),
           ...(input.presentationMode ? { presentationMode: input.presentationMode } : {}),
           ...(input.userMessageItemId ? { userMessageItemId: input.userMessageItemId } : {}),
+          ...(input.automaticPrompt ? { automaticPrompt: true } : {}),
           ...(input.clientContext ? { clientContext: input.clientContext } : {}),
           initialSize: input.initialSize ?? DEFAULT_TERMINAL_SIZE,
         },

@@ -80,3 +80,36 @@ describe("remote start command client context", () => {
     expect(callSupervisor.mock.calls[0]?.[1]).not.toHaveProperty("clientContext");
   });
 });
+
+describe("remote start command automatic prompt", () => {
+  async function launched(extra: Record<string, unknown>) {
+    vi.mocked(dbGetProjects).mockReturnValue([project]);
+    vi.mocked(dbGetThreads).mockReturnValue([]);
+    const callSupervisor = vi.fn<(name: string, payload: unknown) => Promise<unknown>>(
+      async () => ({ threadId: "t-3" }),
+    );
+    const ctx = { options: { callSupervisor } } as unknown as RemoteServerContext;
+    await applyRemoteThreadCommand(
+      ctx,
+      remoteThreadCommandSchema.parse({
+        kind: "start",
+        threadId: "t-3",
+        projectId: project.id,
+        agentKind: "fixture-agent",
+        config: { model: "m" },
+        prompt: "Continue where you left off.",
+        presentationMode: "gui",
+        ...extra,
+      }),
+    );
+    return callSupervisor.mock.calls[0]?.[1];
+  }
+
+  it("forwards the mark to the supervisor launch", async () => {
+    expect(await launched({ automaticPrompt: true })).toMatchObject({ automaticPrompt: true });
+  });
+
+  it("omits it from a start that was typed", async () => {
+    expect(await launched({})).not.toHaveProperty("automaticPrompt");
+  });
+});

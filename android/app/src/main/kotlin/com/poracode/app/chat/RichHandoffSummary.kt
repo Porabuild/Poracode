@@ -8,6 +8,24 @@ package com.poracode.app.chat
 object RichHandoffSummary {
     const val MAXIMUM_CONTEXT_CHARACTERS = 50_000
 
+    /** What the new provider is told to do when the user adds no note of their own. */
+    const val DEFAULT_PROMPT =
+        "Continue from the transferred context and pick up where the previous provider left off."
+
+    /**
+     * The first prompt of a handoff thread. A blank note falls back to [DEFAULT_PROMPT] and marks
+     * the prompt automatic, so the host sends it to the agent without painting a chat bubble.
+     */
+    data class LaunchPrompt(val prompt: String, val automatic: Boolean)
+
+    fun launchPrompt(sourceAgentKind: String, summary: String?, instruction: String): LaunchPrompt {
+        val typed = instruction.trim()
+        return LaunchPrompt(
+            prompt = (promptPrefix(sourceAgentKind, summary) ?: "") + typed.ifEmpty { DEFAULT_PROMPT },
+            automatic = typed.isEmpty(),
+        )
+    }
+
     fun transcriptSummary(items: List<RichRuntimeItem>, sourceLabel: String): String? {
         val transcript = items
             .filter { it.parentItemId == null }

@@ -6,6 +6,7 @@ import {
   CircleCheck,
   Ellipsis,
   GitFork,
+  MonitorUp,
   NotebookPen,
   Pencil,
   Plus,
@@ -34,15 +35,18 @@ import { SidebarButton } from "@/renderer/components/common/SidebarButton";
 import { MobileCircleButton } from "@/renderer/components/mobileComposer/MobileCircleButton";
 import { InlineRenameInput } from "@/renderer/views/MainView/parts/Sidebar/parts/InlineRenameInput";
 import { useThreadAgentStatuses } from "@/renderer/hooks/uiSelectors";
+import { useThreadTransferAvailable } from "@/renderer/hooks/useThreadTransferAvailable";
 import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
 import { findExperimentByThreadId } from "@/renderer/state/experimentStore";
 import { useRemoteServersStore } from "@/renderer/state/remoteServersStore";
+import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import { remoteConnectionKey } from "@/renderer/state/remoteServers/types";
 import { resolveWorktreeBranch } from "@/renderer/utils/gitHelpers";
 
 function CompactThreadActions(props: {
   thread: Thread;
   canContinue: boolean;
+  canMove: boolean;
   onRename: () => void;
 }) {
   const { t } = useLingui();
@@ -81,6 +85,13 @@ function CompactThreadActions(props: {
                 icon={<ArrowRightLeft className="size-4" />}
                 label={t`Continue in another provider`}
                 onPress={() => run(() => useContinueInProviderStore.getState().request(thread.id))}
+              />
+            ) : null}
+            {props.canMove ? (
+              <SidebarButton
+                icon={<MonitorUp className="size-4" />}
+                label={t`Move to another machine`}
+                onPress={() => run(() => useThreadTransferStore.getState().request(thread.id))}
               />
             ) : null}
             <SidebarButton
@@ -181,6 +192,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
     canOperate &&
     !findExperimentByThreadId(thread.id) &&
     installedAgents.some((agent) => agent.kind !== thread.agentKind);
+  const canMove = useThreadTransferAvailable(thread);
   return (
     <div className="m-topbar__thread-row">
       <span className="m-topbar__thread">
@@ -208,6 +220,7 @@ export function CompactThreadHeader(props: { thread: Thread; project: Project })
       <CompactThreadActions
         thread={thread}
         canContinue={canContinue}
+        canMove={canMove}
         onRename={() => setRenaming(true)}
       />
     </div>

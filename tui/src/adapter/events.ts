@@ -534,6 +534,10 @@ export function createEventTranslator(
       state.seenItemIds.add(event.itemId);
       if (event.itemType === "user_message") {
         const output = closeRun(sessionID, state, "stop");
+        // A prompt the app sent on the user's behalf still ends the previous run above,
+        // but it is not shown as something the user typed.
+        const parsed = messageItemPayloadSchema.safeParse(event.payload);
+        if (parsed.success && parsed.data.automatic) return output;
         output.push(...inboxEvents(event.itemId, event.payload, sessionID, context, durable));
         return output;
       }

@@ -7,7 +7,11 @@ import type { ProviderModelCrewSection } from "@/renderer/components/common/Prov
 import { applyCrewComposerControls } from "@/renderer/components/crew/applyCrewComposerControls";
 import type { CrewHelperOptions } from "@/renderer/components/crew/crewHelperOptions";
 import type { CrewRosterModel } from "@/renderer/components/crew/crewComposerModel";
-import { CREW_BINDING_VERSION, type CrewMemberSelection, type CrewRole } from "@/shared/crew";
+import {
+  LEGACY_CREW_BINDING_VERSION,
+  type CrewMemberSelection,
+  type CrewRole,
+} from "@/shared/crew";
 import { ThreadComposer, type ComposerControl } from "./ThreadComposer";
 
 const { getDroppedFilePaths, isCompactClientSurfaceMock } = vi.hoisted(() => ({
@@ -50,7 +54,7 @@ const role: CrewRole = {
 
 const roster: CrewRosterModel = {
   binding: {
-    version: CREW_BINDING_VERSION,
+    version: LEGACY_CREW_BINDING_VERSION,
     policy: "crew-first",
     roles: [role],
   },

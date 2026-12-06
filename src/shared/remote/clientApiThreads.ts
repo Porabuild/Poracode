@@ -564,6 +564,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
           ...(input.previousTurnModel ? { previousTurnModel: input.previousTurnModel } : {}),
           ...(input.modelSwitchItemId ? { modelSwitchItemId: input.modelSwitchItemId } : {}),
           ...(input.questionAnswer ? { questionAnswer: input.questionAnswer } : {}),
+          ...(input.automaticPrompt ? { automaticPrompt: true } : {}),
           ...(input.providerSwitch ? { providerSwitch: input.providerSwitch } : {}),
           ...(input.clientContext ? { clientContext: input.clientContext } : {}),
           ...(input.ensureRunning ? { ensureRunning: true } : {}),
@@ -611,6 +612,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
         ...(input.segments && input.segments.length > 0 ? { segments: [...input.segments] } : {}),
         ...(input.presentationMode ? { presentationMode: input.presentationMode } : {}),
         ...(input.userMessageItemId ? { userMessageItemId: input.userMessageItemId } : {}),
+        ...(input.automaticPrompt ? { automaticPrompt: true } : {}),
         ...(input.worktreePath ? { worktreePath: input.worktreePath } : {}),
         ...(input.worktreeBranch ? { worktreeBranch: input.worktreeBranch } : {}),
         ...(input.isNewWorktree ? { isNewWorktree: true } : {}),
@@ -643,6 +645,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
         ...(parsed.userMessageItemId ? { userMessageItemId: parsed.userMessageItemId } : {}),
         ...(parsed.modelSwitchItemId ? { modelSwitchItemId: parsed.modelSwitchItemId } : {}),
         ...(parsed.questionAnswer ? { questionAnswer: parsed.questionAnswer } : {}),
+        ...(parsed.automaticPrompt ? { automaticPrompt: true } : {}),
         ...(parsed.clientContext ? { clientContext: parsed.clientContext } : {}),
       },
     });

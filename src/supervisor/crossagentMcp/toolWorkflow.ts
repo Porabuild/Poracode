@@ -1,6 +1,6 @@
 import { normalizeCrossagentTags } from "@/shared/crossagentRanking";
 import { SubagentWorkflowManager, type WorkflowTask } from "./SubagentWorkflowManager";
-import type { SubagentRunManager } from "./SubagentRunManager";
+import { MAX_CONCURRENT_CHILDREN_PER_PARENT, type SubagentRunManager } from "./SubagentRunManager";
 import { parseSpawnRequest } from "./toolRequests";
 import { jsonResult, parseWaitTimeoutMs, workflowToolResult } from "./toolResult";
 import { resolveSelectionArgs } from "./toolSpawn";
@@ -33,13 +33,15 @@ function managerFor(runs: SubagentRunManager): SubagentWorkflowManager {
   return manager;
 }
 
-function stringArray(value: unknown, name: string): string[] {
+const MAX_WRITE_SCOPE_ENTRIES = 64;
+
+function stringArray(value: unknown, name: string, maxItems: number): string[] {
   if (
     !Array.isArray(value) ||
-    value.length > 64 ||
+    value.length > maxItems ||
     value.some((item) => typeof item !== "string" || !item.trim())
   ) {
-    throw new Error(`${name} must be an array of at most 64 nonblank strings`);
+    throw new Error(`${name} must be an array of at most ${maxItems} nonblank strings`);
   }
   return value;
 }
@@ -73,8 +75,12 @@ export async function dispatchWorkflow(
     return jsonResult(manager.getStatus(parent, id));
   }
   if (args.workflow_id !== undefined) throw new Error("workflow_id is not accepted for start");
-  if (!Array.isArray(args.tasks) || args.tasks.length < 1 || args.tasks.length > 16) {
-    throw new Error("A workflow requires 1–16 tasks");
+  if (
+    !Array.isArray(args.tasks) ||
+    args.tasks.length < 1 ||
+    args.tasks.length > MAX_CONCURRENT_CHILDREN_PER_PARENT
+  ) {
+    throw new Error(`A workflow requires 1–${MAX_CONCURRENT_CHILDREN_PER_PARENT} tasks`);
   }
   const defaults = Object.fromEntries(
     [
@@ -98,9 +104,11 @@ export async function dispatchWorkflow(
         throw new Error(`tasks[${index}] must be an object`);
       const task = value as Record<string, unknown>;
       if (typeof task.id !== "string") throw new Error(`tasks[${index}].id is required`);
-      const writeScope = stringArray(task.write_scope, "write_scope");
+      const writeScope = stringArray(task.write_scope, "write_scope", MAX_WRITE_SCOPE_ENTRIES);
       const dependsOn =
-        task.depends_on === undefined ? [] : stringArray(task.depends_on, "depends_on");
+        task.depends_on === undefined
+          ? []
+          : stringArray(task.depends_on, "depends_on", MAX_CONCURRENT_CHILDREN_PER_PARENT);
       const selection = { ...defaults, ...task };
       const tags = normalizeCrossagentTags(selection.tags);
       const key = tags.join("\0");

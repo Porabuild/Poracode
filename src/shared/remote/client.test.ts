@@ -1363,7 +1363,9 @@ describe("RemoteDesktopClient", () => {
           const path = new URL(url).pathname;
           if (path === "/.well-known/poracode/environment") {
             if (advertised === "unreadable") return new Response("broken");
-            const descriptor = (await descriptorResponse(15, ["session:operate"]).json()) as object;
+            const descriptor = (await descriptorResponse(PORACODE_REMOTE_PROTOCOL_VERSION, [
+              "session:operate",
+            ]).json()) as object;
             return Response.json({
               ...descriptor,
               ...(advertised
@@ -1417,16 +1419,21 @@ describe("RemoteDesktopClient", () => {
       }
       expect(posts).toEqual([]);
 
-      // Unchanged protocol-15 traffic still starts against the previous host.
+      // Unchanged current-protocol traffic still starts against the previous host.
       advertised = null;
       await start();
-      expect(posts[0]!.version).toBe("15");
+      expect(posts[0]!.version).toBe(String(PORACODE_REMOTE_PROTOCOL_VERSION));
       expect(posts[0]!.path).not.toContain("/thread-runtime/");
       posts.length = 0;
 
       advertised = current;
       await start("sdk");
-      expect(posts).toEqual([expect.objectContaining({ path: paths[transport], version: "15" })]);
+      expect(posts).toEqual([
+        expect.objectContaining({
+          path: paths[transport],
+          version: String(PORACODE_REMOTE_PROTOCOL_VERSION),
+        }),
+      ]);
       const wire = JSON.stringify(posts[0]!.body);
       expect(wire).toContain('"runtimeVariant":"sdk"');
 

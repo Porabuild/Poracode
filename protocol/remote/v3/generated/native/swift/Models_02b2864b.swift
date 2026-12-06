@@ -104,12 +104,12 @@ public struct RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D5_134ccbcdbc: 
   }
 }
 
-public struct RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_b97ab3f469: Codable, Sendable, RemoteModelMetadata {
+public struct RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_c0917d0e04: Codable, Sendable, RemoteModelMetadata {
   public var branch: RemoteField<String> = .missing
   public var branchRenamed: Bool
   public var kind: RoutethreadU2DTransferU2DCommandRequestU2DOptionU2D6U2DKind_1fcbd5bc41
   public var replayed: Bool
-  public var thread: RouteshellU2DSnapshotResponseU2DThreadsU2DItem_8c72ba36d8
+  public var thread: RouteshellU2DSnapshotResponseU2DThreadsU2DItem_fd860bfa84
   public var worktreePath: RemoteField<String> = .missing
   public static let unknownFieldPolicy: RemoteUnknownFieldPolicy = .strip
   public static let fields: [RemoteFieldDescriptor] = [
@@ -117,7 +117,7 @@ public struct RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_b97ab3f469: 
     .init(wireName: "branchRenamed", typeName: "Bool", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "kind", typeName: "RoutethreadU2DTransferU2DCommandRequestU2DOptionU2D6U2DKind_1fcbd5bc41", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "replayed", typeName: "Bool", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
-    .init(wireName: "thread", typeName: "RouteshellU2DSnapshotResponseU2DThreadsU2DItem_8c72ba36d8", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
+    .init(wireName: "thread", typeName: "RouteshellU2DSnapshotResponseU2DThreadsU2DItem_fd860bfa84", required: true, nullable: false, minimum: nil, maximum: nil, minLength: nil, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
     .init(wireName: "worktreePath", typeName: "String", required: false, nullable: false, minimum: nil, maximum: nil, minLength: 1, maxLength: nil, minItems: nil, maxItems: nil, pattern: nil, format: nil, semanticValidatorIds: []),
   ]
   public static let semanticValidatorIds: [String] = []
@@ -146,17 +146,17 @@ public struct RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D7_c215a52302: 
   }
 }
 
-public enum RoutethreadU2DTransferU2DCommandResponse_2bb45353d6: Codable, Sendable {
+public enum RoutethreadU2DTransferU2DCommandResponse_3e652fea54: Codable, Sendable {
   case option1(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D1_ced55d8893)
   case option2(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D2_ac3c47c48c)
   case option3(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D3_37c5f21648)
   case option4(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D4_174bab0c7c)
   case option5(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D5_134ccbcdbc)
-  case option6(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_b97ab3f469)
+  case option6(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_c0917d0e04)
   case option7(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D7_c215a52302)
   public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
-    var matches: [(Int, RoutethreadU2DTransferU2DCommandResponse_2bb45353d6)] = []
+    var matches: [(Int, RoutethreadU2DTransferU2DCommandResponse_3e652fea54)] = []
     if RemoteUnionProbe.matchesProperty(decoder, property: "kind", literals: [.string("describe")]), let value = try? container.decode(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D1_ced55d8893.self) {
       matches.append((1, .option1(value)))
     }
@@ -172,15 +172,15 @@ public enum RoutethreadU2DTransferU2DCommandResponse_2bb45353d6: Codable, Sendab
     if RemoteUnionProbe.matchesProperty(decoder, property: "kind", literals: [.string("release")]), let value = try? container.decode(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D5_134ccbcdbc.self) {
       matches.append((5, .option5(value)))
     }
-    if RemoteUnionProbe.matchesProperty(decoder, property: "kind", literals: [.string("commit")]), let value = try? container.decode(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_b97ab3f469.self) {
+    if RemoteUnionProbe.matchesProperty(decoder, property: "kind", literals: [.string("commit")]), let value = try? container.decode(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D6_c0917d0e04.self) {
       matches.append((6, .option6(value)))
     }
     if RemoteUnionProbe.matchesProperty(decoder, property: "kind", literals: [.string("abort")]), let value = try? container.decode(RoutethreadU2DTransferU2DCommandResponseU2DOptionU2D7_c215a52302.self) {
       matches.append((7, .option7(value)))
     }
     guard matches.count == 1 else {
-      let detail = matches.isEmpty ? "No union option matched RoutethreadU2DTransferU2DCommandResponse_2bb45353d6" : "Ambiguous union RoutethreadU2DTransferU2DCommandResponse_2bb45353d6 matched options " + matches.map { String($0.0) }.joined(separator: ", ")
-      throw DecodingError.typeMismatch(RoutethreadU2DTransferU2DCommandResponse_2bb45353d6.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
+      let detail = matches.isEmpty ? "No union option matched RoutethreadU2DTransferU2DCommandResponse_3e652fea54" : "Ambiguous union RoutethreadU2DTransferU2DCommandResponse_3e652fea54 matched options " + matches.map { String($0.0) }.joined(separator: ", ")
+      throw DecodingError.typeMismatch(RoutethreadU2DTransferU2DCommandResponse_3e652fea54.self, .init(codingPath: decoder.codingPath, debugDescription: detail))
     }
     self = matches[0].1
   }

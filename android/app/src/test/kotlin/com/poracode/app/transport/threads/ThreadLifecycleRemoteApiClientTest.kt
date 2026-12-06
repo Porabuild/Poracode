@@ -40,7 +40,7 @@ class ThreadLifecycleRemoteApiClientTest {
 
     @Test
     fun explicitRuntimeSelectionsUseVersionedCommandsAndResumeOnV15() = runTest {
-        assertEquals(15, ProtocolConstants.REMOTE_PROTOCOL_VERSION)
+        assertEquals(16, ProtocolConstants.REMOTE_PROTOCOL_VERSION)
         for (variant in listOf("cli", "acp", "sdk")) {
             val mode = if (variant == "cli") ThreadPresentationMode.Terminal else ThreadPresentationMode.Gui
             val config = ThreadConfig(runtimeVariant = variant)
@@ -97,7 +97,7 @@ class ThreadLifecycleRemoteApiClientTest {
     }
 
     private fun environment(capabilities: String) = """{
-        "protocolVersion":15,"hostMode":"desktop","desktopId":"existing-host","label":"Fixture",
+        "protocolVersion":16,"hostMode":"desktop","desktopId":"existing-host","label":"Fixture",
         "appVersion":"3.0.0","platform":"darwin",
         "auth":{"policy":"remote-reachable","bootstrapMethods":["one-time-token"],"sessionMethods":["bearer-access-token"],"scopes":["session:operate"]},
         "endpoints":{"httpBaseUrl":"https://poracode.example/","wsBaseUrl":"wss://poracode.example/"},
@@ -138,6 +138,26 @@ class ThreadLifecycleRemoteApiClientTest {
             "command-123",
             server.takeRequest().headers[ProtocolConstants.COMMAND_ID_HEADER],
         )
+    }
+
+    @Test
+    fun startCommandSendsAutomaticPromptOnlyWhenTheAppFilledThePrompt() = runTest {
+        fun start(automatic: Boolean) = ThreadLifecycleCommand.Start(
+            threadId = "t1",
+            projectId = "p1",
+            agentKind = "codex",
+            config = ThreadConfig(),
+            prompt = "go",
+            commandId = ThreadCommandId("command-${if (automatic) "auto" else "typed"}"),
+            automaticPrompt = automatic,
+        )
+        server.enqueue(MockResponse().setBody("{\"ok\":true}"))
+        client.command(start(automatic = true))
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"automaticPrompt\":true"))
+
+        server.enqueue(MockResponse().setBody("{\"ok\":true}"))
+        client.command(start(automatic = false))
+        assertTrue(!server.takeRequest().body.readUtf8().contains("automaticPrompt"))
     }
 
     @Test

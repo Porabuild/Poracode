@@ -63,7 +63,13 @@ extension HomeQuickComposeView {
       .joined(separator: " ")
     let defaultPrompt = providerSwitch != nil && launchSeed?.promptPrefix == nil
       ? "Continue where the previous provider left off." : launchSeed?.defaultPrompt
-    let text = typedText.isEmpty ? defaultPrompt ?? mentionPrompt : typedText
+    let launchText = HomeComposerLaunchPrompt(
+      typedText: typedText, defaultPrompt: defaultPrompt, mentionPrompt: mentionPrompt,
+      hasUserContext: !draft.attachments.isEmpty || !draft.fileMentions.isEmpty
+        || !draft.mentionedMCPs.isEmpty || !draft.skills.isEmpty
+        || !draft.additionalSegments.isEmpty)
+    let text = launchText.text
+    let automaticPrompt = launchText.wireAutomaticPrompt
     guard canStart, RichPromptSegment.isSendable(prompt: text, segments: draft.additionalSegments) || !draft.attachments.isEmpty,
       let project = selectedProject, let launchAgent = selectedAgent,
       let configuration = effectiveConfiguration,
@@ -124,6 +130,7 @@ extension HomeQuickComposeView {
         request.segments = launchSegments
         request.providerSwitch = ThreadProviderSwitch(fromAgentKind: providerSwitch.agentKind,
           contextStrategy: launchSeed?.promptPrefix == nil ? .threadTranscript : .contextFile)
+        request.automaticPrompt = automaticPrompt
         draft.lifecycle.activate(target)
         await draft.lifecycle.start(request, target: target)
         await finishLaunch(target: target)
@@ -162,7 +169,8 @@ extension HomeQuickComposeView {
           segments: launchSegments,
           title: launchSeed?.title,
           worktreeBranch: worktree?.branch ?? launchSeed?.worktreeBranch,
-          worktreePath: worktree?.path ?? launchSeed?.worktreePath
+          worktreePath: worktree?.path ?? launchSeed?.worktreePath,
+          automaticPrompt: automaticPrompt
         ),
         target: target
       )
@@ -465,4 +473,33 @@ extension HomeQuickComposeView {
       HomeComposerAttachment(name: name, mimeType: mimeType, remotePath: path)
     )
   }
+}
+
+/// The text a home-composer launch sends, and whether the user wrote it.
+///
+/// With nothing typed, a provider handoff or switch falls back to the app's own default text.
+/// That text is not something the user said, so the launch marks it automatic and the host
+/// sends it to the agent without painting a chat bubble. Anything the user added — typed text,
+/// mentions, skills, other segments, attachments — is theirs and keeps the message visible,
+/// mirroring the host's own default-filling rule for the handoff command.
+struct HomeComposerLaunchPrompt: Equatable {
+  let text: String
+  /// True only when the default text stands in for an otherwise empty launch.
+  let isAutomatic: Bool
+
+  init(typedText: String, defaultPrompt: String?, mentionPrompt: String, hasUserContext: Bool) {
+    if !typedText.isEmpty {
+      text = typedText
+      isAutomatic = false
+    } else if let defaultPrompt {
+      text = defaultPrompt
+      isAutomatic = !hasUserContext
+    } else {
+      text = mentionPrompt
+      isAutomatic = false
+    }
+  }
+
+  /// The wire value: present only when true, so an older host sees the request it always did.
+  var wireAutomaticPrompt: Bool? { isAutomatic ? true : nil }
 }

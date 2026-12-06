@@ -52,7 +52,7 @@ import {
   writeNegotiatedJsonResponse,
 } from "./httpResponses";
 import { requirePathParam, type HttpRouteHandlerTable } from "./httpRouteHandlers.shared";
-import { readJsonBody } from "./requestBody";
+import { MAX_SETTINGS_JSON_BODY_BYTES, readJsonBody } from "./requestBody";
 import { DEFAULT_TOKEN_EXCHANGE_RATE_LIMIT } from "./security";
 import { buildAgentSlashCommands, buildAgentStatuses, descriptor } from "./snapshots";
 
@@ -342,7 +342,9 @@ export const SESSION_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, SessionRouteId>
   },
 
   "settings-write": async ({ ctx, req, res }) => {
-    const patch = remoteSettingsPatchSchema.parse(await readJsonBody(req));
+    const patch = remoteSettingsPatchSchema.parse(
+      await readJsonBody(req, MAX_SETTINGS_JSON_BODY_BYTES),
+    );
     try {
       await writeCompressedJsonResponse(req, res, 200, {
         settings: await ctx.requireSettingsGateway().update(patch),

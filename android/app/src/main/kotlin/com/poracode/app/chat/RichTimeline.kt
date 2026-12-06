@@ -300,6 +300,14 @@ object RichTimeline {
         ) {
             return false
         }
+        // A prompt the app sent on the user's behalf (a provider handoff with no note, the
+        // resume after a machine move) reaches the agent but is not a chat bubble. Rows from
+        // before the field existed have no `automatic` key and stay visible.
+        if (item.type == RichItemTypes.USER_MESSAGE &&
+            (item.payload as? JsonObject)?.get("automatic")?.booleanOrStrictNull() == true
+        ) {
+            return false
+        }
         if (item.type == RichItemTypes.ASSISTANT_MESSAGE &&
             item.state == RichItemState.COMPLETED &&
             !assistantHasContent(item)

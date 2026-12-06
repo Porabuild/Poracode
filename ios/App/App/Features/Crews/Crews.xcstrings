@@ -333,6 +333,338 @@
         }
       }
     },
+    "Backend": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックエンド"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "백엔드"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бэкенд"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arka uç"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бекенд"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backend"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后端"
+          }
+        }
+      }
+    },
+    "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Setzt Server-, API-, Daten- und Infrastrukturänderungen vollständig um, prüft sie mit engstem Build und Tests; meldet geänderte Dateien und Ergebnisse."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Implementa cambios de servidor, API, datos e infraestructura de principio a fin, los verifica con compilación y pruebas mínimas; informa archivos y resultados."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réalise de bout en bout les changements serveur, API, données et infrastructure, les vérifie avec le build et les tests ciblés ; indique fichiers et résultats."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバー、API、データ、インフラの変更を最後まで実装し、必要最小限のビルドとテストで検証します。変更ファイルと結果を報告します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "서버, API, 데이터, 인프라 변경을 끝까지 구현하고 최소한의 빌드와 테스트로 검증합니다. 변경된 파일과 결과를 보고합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Realizuje w całości zmiany serwera, API, danych i infrastruktury, weryfikuje je najwęższym buildem i testami; podaje zmienione pliki i wyniki."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Implementa de ponta a ponta as mudanças de servidor, API, dados e infraestrutura, verifica com o build e os testes mínimos; informa arquivos e resultados."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Реализует изменения сервера, API, данных и инфраструктуры целиком, проверяет их минимальной сборкой и тестами; сообщает изменённые файлы и итоги."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunucu, API, veri ve altyapı değişikliklerini baştan sona uygular, en dar derleme ve testlerle doğrular; değişen dosyaları ve sonuçları bildirir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Реалізує зміни сервера, API, даних та інфраструктури повністю, перевіряє їх мінімальною збіркою та тестами; повідомляє змінені файли й підсумки."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Triển khai trọn vẹn thay đổi máy chủ, API, dữ liệu và hạ tầng, xác minh bằng bản dựng và kiểm thử hẹp nhất; báo tệp đã đổi và kết quả."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端到端实现服务器、API、数据和基础设施的改动，并用范围最小的构建和测试验证；报告改动的文件和结果。"
+          }
+        }
+      }
+    },
+    "UI": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UI"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UI"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interfaz"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interface"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UI"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UI"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interfejs"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interface"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Интерфейс"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arayüz"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Інтерфейс"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Giao diện"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "界面"
+          }
+        }
+      }
+    },
+    "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baut Frontend-UI vollständig, von Komponenten und State bis zu Styling und Design, prüft sie mit Screenshots in der laufenden App und meldet die Belege."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Construye la interfaz frontend de principio a fin, de componentes y estado a estilos y diseño, la verifica con capturas en la app e informa la evidencia."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Construit l'interface frontend de bout en bout, des composants et de l'état au style et au design, la vérifie par captures dans l'app et rapporte les preuves."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コンポーネントや状態管理からスタイリング、デザインまで、フロントエンドUIを最後まで構築し、実行中のアプリでスクリーンショットにより検証して、根拠を報告します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "컴포넌트와 상태부터 스타일링과 디자인까지 프런트엔드 UI를 끝까지 구축하고, 실행 중인 앱에서 스크린샷으로 검증하며 근거를 보고합니다."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buduje interfejs frontendu w całości, od komponentów i stanu po style i design, weryfikuje go zrzutami ekranu w działającej aplikacji i raportuje dowody."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Constrói a interface de frontend de ponta a ponta, de componentes e estado a estilo e design, verifica com capturas no app em execução e relata as evidências."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Собирает фронтенд-интерфейс целиком, от компонентов и состояния до стилей и дизайна, проверяет скриншотами в приложении и прикладывает доказательства."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ön yüz arayüzünü bileşenlerden ve durumdan stile ve tasarıma kadar baştan sona oluşturur, uygulamada ekran görüntüleriyle doğrular ve kanıtları bildirir."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Збирає фронтенд-інтерфейс повністю, від компонентів і стану до стилів і дизайну, перевіряє скриншотами в запущеному застосунку та додає докази."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Xây dựng trọn vẹn giao diện frontend, từ thành phần và trạng thái đến kiểu dáng và thiết kế, xác minh bằng ảnh chụp trong ứng dụng, báo cáo bằng chứng."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端到端构建前端界面，从组件、状态到样式和设计，在运行中的应用里用截图验证，并附上证据报告。"
+          }
+        }
+      }
+    },
     "Reviewer": {
       "extractionState": "manual",
       "localizations": {
@@ -5479,85 +5811,85 @@
         }
       }
     },
-    "You can save up to 24 Crews.": {
+    "You can save up to 500 Crews.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can save up to 24 Crews."
+            "value": "You can save up to 500 Crews."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Du kannst bis zu 24 Crews speichern."
+            "value": "Du kannst bis zu 500 Crews speichern."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Puedes guardar hasta 24 Crews."
+            "value": "Puedes guardar hasta 500 Crews."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vous pouvez enregistrer jusqu’à 24 Crews."
+            "value": "Vous pouvez enregistrer jusqu’à 500 Crews."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大24個のCrewを保存できます。"
+            "value": "最大500個のCrewを保存できます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Crew는 최대 24개까지 저장할 수 있습니다."
+            "value": "Crew는 최대 500개까지 저장할 수 있습니다."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Możesz zapisać do 24 ekip."
+            "value": "Możesz zapisać do 500 ekip."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Você pode salvar até 24 Crews."
+            "value": "Você pode salvar até 500 Crews."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Можно сохранить до 24 команд."
+            "value": "Можно сохранить до 500 команд."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "En fazla 24 ekip kaydedebilirsiniz."
+            "value": "En fazla 500 ekip kaydedebilirsiniz."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Можна зберегти до 24 команд."
+            "value": "Можна зберегти до 500 команд."
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bạn có thể lưu tối đa 24 nhóm."
+            "value": "Bạn có thể lưu tối đa 500 nhóm."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "最多可以保存24个团队。"
+            "value": "最多可以保存500个团队。"
           }
         }
       }

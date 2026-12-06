@@ -36,7 +36,6 @@ import com.poracode.app.model.threads.ThreadPresentationMode
 import com.poracode.app.session.threads.ThreadLifecycleController
 import com.poracode.app.session.threads.ThreadOperationResult
 import com.poracode.app.ui.components.PoracodeListRow
-import com.poracode.app.ui.components.PoracodeSectionLabel
 import com.poracode.app.ui.components.PoracodeSegmentedControl
 import com.poracode.app.ui.components.PoracodeSheet
 import com.poracode.app.ui.components.PoracodeTextField
@@ -98,9 +97,8 @@ internal fun RichChatHandoffSheet(
         ?: runtimes.firstOrNull { it.mode == sourceMode }
         ?: runtimes.firstOrNull()
     val mode = runtime?.mode ?: sourceMode
-    var instruction by rememberSaveable(thread.id) {
-        mutableStateOf("Continue from the transferred context and pick up where the previous provider left off.")
-    }
+    // Blank means "no note": the hint is a placeholder, and the host-hidden default is sent instead.
+    var instruction by rememberSaveable(thread.id) { mutableStateOf("") }
     var busy by rememberSaveable(thread.id) { mutableStateOf(false) }
     var failureMessage by rememberSaveable(thread.id) { mutableStateOf<Int?>(null) }
 
@@ -152,11 +150,11 @@ internal fun RichChatHandoffSheet(
                     onSelect = { runtimeId = runtimes[it].id },
                 )
             }
-            PoracodeSectionLabel(stringResource(R.string.rich_chat_handoff_prompt))
             PoracodeTextField(
                 value = instruction,
                 onValueChange = { instruction = it },
                 enabled = !busy,
+                placeholder = { Text(stringResource(R.string.rich_chat_handoff_prompt)) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp)
@@ -181,7 +179,7 @@ internal fun RichChatHandoffSheet(
                     Text(stringResource(R.string.rich_chat_cancel))
                 }
                 FilledTonalButton(
-                    enabled = !busy && target != null && instruction.isNotBlank() &&
+                    enabled = !busy && target != null &&
                         (runtimeId == null || runtime?.id == runtimeId),
                     onClick = {
                         busy = true
@@ -193,10 +191,11 @@ internal fun RichChatHandoffSheet(
                             } else {
                                 null
                             }
-                            val prompt = (
-                                RichHandoffSummary.promptPrefix(thread.agentKind, summary)
-                                    ?: ""
-                                ) + instruction.trim()
+                            val launchPrompt = RichHandoffSummary.launchPrompt(
+                                thread.agentKind,
+                                summary,
+                                instruction,
+                            )
                             val seed = ThreadConfig(runtimeVariant = runtime?.id)
                             val config = if (runtime != null && target != null) {
                                 HomeQuickComposeCatalog(target, mode, seed).normalize(seed)
@@ -207,7 +206,8 @@ internal fun RichChatHandoffSheet(
                                     projectId = thread.projectId,
                                     agentKind = selectedKind,
                                     config = config,
-                                    prompt = prompt,
+                                    prompt = launchPrompt.prompt,
+                                    automaticPrompt = launchPrompt.automatic,
                                     commandId = ThreadCommandId(UUID.randomUUID().toString()),
                                     title = thread.title,
                                     presentationMode = mode,

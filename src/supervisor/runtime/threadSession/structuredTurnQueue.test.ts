@@ -203,3 +203,80 @@ describe("StructuredTurnQueue model switch dividers", () => {
     );
   });
 });
+
+describe("StructuredTurnQueue automatic prompts", () => {
+  function paintedPayload(options?: { automatic?: boolean; model?: string }) {
+    const emit = vi.fn<StructuredTurnQueueContext["emit"]>();
+    const queue = createQueue(emit);
+    queue.emitOptimisticUserMessage("thread", "Continue where you left off.", undefined, "auto", {
+      ...options,
+    });
+    const started = runtimeEvents(emit).find(
+      (event) => event.type === "item.started" && event.itemType === "user_message",
+    );
+    if (started?.type !== "item.started") throw new Error("No user_message was painted.");
+    return started.payload;
+  }
+
+  it("marks the painted user message when the app sent the prompt for the user", () => {
+    const payload = paintedPayload({ automatic: true, model: "gpt-5.4" });
+    expect(payload).toMatchObject({ automatic: true, model: "gpt-5.4" });
+    expect(messageItemPayloadSchema.parse(payload).automatic).toBe(true);
+  });
+
+  it("paints no field for an ordinary prompt, so pre-upgrade readers see no change", () => {
+    expect(paintedPayload()).not.toHaveProperty("automatic");
+    expect(paintedPayload({ automatic: false })).not.toHaveProperty("automatic");
+  });
+
+  it("carries automaticPrompt from a sent input onto the painted message", async () => {
+    const h = createFollowUpQueueHarness();
+    h.session.status = "idle";
+    try {
+      await h.manager.sendThreadInput({
+        threadId: h.session.threadId,
+        prompt: "Continue where you left off.",
+        config: h.session.config,
+        userMessageItemId: "auto-1",
+        automaticPrompt: true,
+      });
+      const painted = runtimeEvents(h.emit).find(
+        (event) => event.type === "item.started" && event.itemId === "auto-1",
+      );
+      expect(painted).toMatchObject({ payload: { automatic: true } });
+      // The agent still receives the prompt.
+      expect(h.startTurn).toHaveBeenCalledExactlyOnceWith(
+        "Continue where you left off.",
+        h.session.config,
+        undefined,
+        expect.objectContaining({ userMessageItemId: "auto-1" }),
+      );
+    } finally {
+      h.finish();
+      await h.manager.dispose();
+    }
+  });
+
+  it("paints no automatic field when the input was typed", async () => {
+    const h = createFollowUpQueueHarness();
+    h.session.status = "idle";
+    try {
+      await h.manager.sendThreadInput({
+        threadId: h.session.threadId,
+        prompt: "keep going",
+        config: h.session.config,
+        userMessageItemId: "typed-1",
+      });
+      const painted = runtimeEvents(h.emit).find(
+        (event) => event.type === "item.started" && event.itemId === "typed-1",
+      );
+      expect(painted).toBeDefined();
+      expect(painted?.type === "item.started" ? painted.payload : undefined).not.toHaveProperty(
+        "automatic",
+      );
+    } finally {
+      h.finish();
+      await h.manager.dispose();
+    }
+  });
+});

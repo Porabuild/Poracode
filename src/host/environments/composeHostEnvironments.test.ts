@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
 import { HostOwnerLease } from "@/backend/ownership/hostOwnerLease";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
-import type { RemoteEnvironmentDescriptor } from "@/shared/remote/protocol";
+import {
+  PORACODE_REMOTE_PROTOCOL_VERSION,
+  type RemoteEnvironmentDescriptor,
+} from "@/shared/remote/protocol";
 import type { SshConnectPayload, SshConnectResult } from "@/shared/ssh";
 import {
   sshKeyFingerprint,
@@ -132,7 +135,7 @@ class FakeSshManager implements HostEnvironmentSshManager {
 
 function descriptor(): RemoteEnvironmentDescriptor {
   return {
-    protocolVersion: 15,
+    protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
     hostMode: "helper",
     desktopId: childDesktopId,
     label: "Remote",

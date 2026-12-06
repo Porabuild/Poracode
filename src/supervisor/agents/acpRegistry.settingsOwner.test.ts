@@ -8,7 +8,7 @@ import {
   type BackendSupervisorSettingsEditsOptions,
 } from "@/backend/BackendSupervisorSettingsEdits";
 import {
-  SETTINGS_DOCUMENT_VERSION,
+  SETTINGS_DOCUMENT_BASE_VERSION,
   SETTINGS_DOCUMENT_VERSION_KEY,
 } from "@/backend/settings/settingsDocument";
 import type { AcpRegistryListResult, AgentKind } from "@/shared/contracts";
@@ -133,7 +133,7 @@ describe("ACP registry persistence through the settings owner", () => {
     writeFileSync(
       join(root, "settings.json"),
       JSON.stringify({
-        [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
+        [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_BASE_VERSION,
         futureTopLevel: { opaque: true },
         agentInstances: {
           "profile-a": {
@@ -156,7 +156,7 @@ describe("ACP registry persistence through the settings owner", () => {
     await expect(owned.createProfile("profile-b")).resolves.toMatchObject({ id: "profile-b" });
 
     const raw = owned.raw();
-    expect(raw[SETTINGS_DOCUMENT_VERSION_KEY]).toBe(SETTINGS_DOCUMENT_VERSION);
+    expect(raw[SETTINGS_DOCUMENT_VERSION_KEY]).toBe(SETTINGS_DOCUMENT_BASE_VERSION);
     expect(raw.futureTopLevel).toEqual({ opaque: true });
     expect(raw.agentInstances["profile-a"].futureNested).toBe("kept");
     expect(raw.agentInstances["profile-a"].environment.FIXTURE_TOKEN.value).toBe(credential);
@@ -245,7 +245,7 @@ describe("ACP registry persistence through the settings owner", () => {
     writeFileSync(
       join(root, "settings.json"),
       JSON.stringify({
-        [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
+        [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_BASE_VERSION,
         agentInstances: {
           "fixture-acp": {
             id: "fixture-acp",
@@ -345,7 +345,7 @@ describe("ACP registry persistence through the settings owner", () => {
     },
   });
 
-  function writeLayoutRepairFixture(version: number = SETTINGS_DOCUMENT_VERSION) {
+  function writeLayoutRepairFixture(version: number = SETTINGS_DOCUMENT_BASE_VERSION) {
     writeFileSync(
       join(root, "settings.json"),
       JSON.stringify({
@@ -429,7 +429,7 @@ describe("ACP registry persistence through the settings owner", () => {
     "refuses maintenance and removal before any effect on $refusal",
     async ({ refusal, error }) => {
       const future = refusal === "a future document version";
-      writeLayoutRepairFixture(future ? 99 : SETTINGS_DOCUMENT_VERSION);
+      writeLayoutRepairFixture(future ? 99 : SETTINGS_DOCUMENT_BASE_VERSION);
       const installDir = join(root, "acp-registry", "fixture-acp");
       mkdirSync(installDir, { recursive: true });
       const owned = ownedSettings(root);

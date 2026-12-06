@@ -366,6 +366,14 @@ enum RichTimeline {
     {
       return false
     }
+    // A prompt the app sent on the user's behalf (a provider handoff with no note, the
+    // resume after a machine move) reaches the agent but is not a chat bubble. Rows from
+    // before the field existed have no `automatic` key and stay visible.
+    if item.type == RichItemType.userMessage,
+      item.payload?.objectValue?["automatic"]?.boolValue == true
+    {
+      return false
+    }
     if item.type == RichItemType.assistantMessage, item.state == .completed {
       let text = RichAssistantDisplayText.text(for: item)
       if text.contains(where: { !$0.isWhitespace }) { return true }

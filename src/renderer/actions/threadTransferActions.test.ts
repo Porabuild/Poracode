@@ -25,7 +25,14 @@ const hosts = vi.hoisted(() => ({
 const actions = vi.hoisted(() => ({
   archiveThread: vi.fn<(threadId: string) => void>(),
   openThread: vi.fn<(threadId: string, options?: unknown) => void>(),
-  submitThreadInput: vi.fn<(threadId: string, text: string) => Promise<void>>(async () => {}),
+  submitThreadInput: vi.fn<
+    (
+      threadId: string,
+      text: string,
+      segments?: unknown,
+      options?: { automaticPrompt?: boolean },
+    ) => Promise<void>
+  >(async () => {}),
 }));
 
 vi.mock("@/renderer/state/entityHost", async (original) => ({
@@ -78,14 +85,26 @@ function readyAgent(kind: string, label: string, model: string): AgentStatus {
 
 function fakeHost(
   handlers: Handlers,
-  options?: { desktopId?: string; agentStatuses?: { windows: AgentStatus[] } },
+  options?: {
+    desktopId?: string;
+    agentStatuses?: { windows: AgentStatus[] };
+    carriesCrew?: boolean | undefined;
+  },
 ) {
   const uploads: Array<{ offset: number; data: Uint8Array }> = [];
   const client = {
     environment: vi.fn<
-      () => Promise<{ capabilities: { threadTransfer: { versions: number[] } }; desktopId: string }>
+      () => Promise<{
+        capabilities: { threadTransfer: { versions: number[]; carriesCrew?: boolean } };
+        desktopId: string;
+      }>
     >(async () => ({
-      capabilities: { threadTransfer: { versions: [THREAD_TRANSFER_VERSION] } },
+      capabilities: {
+        threadTransfer: {
+          versions: [THREAD_TRANSFER_VERSION],
+          ...(options?.carriesCrew === undefined ? {} : { carriesCrew: options.carriesCrew }),
+        },
+      },
       desktopId: options?.desktopId ?? "host",
     })),
     agentStatuses: vi.fn<(input?: unknown) => Promise<{ windows: AgentStatus[] }>>(async () => ({
@@ -178,6 +197,11 @@ describe("loadThreadTransferPreview", () => {
     );
     const claude = readyAgent("claude", "Claude", "sonnet");
     const codex = readyAgent("codex", "Codex", "gpt-5");
+    // Installed on the target but never a chat agent: only crew helpers can use it.
+    const oneShot = {
+      ...readyAgent("one-shot", "One shot", "fast"),
+      capabilities: { presentationModes: ["terminal"], models: [{ id: "fast" }] },
+    } as unknown as AgentStatus;
     const planCommands: ThreadTransferCommand[] = [];
     const to = fakeHost(
       {
@@ -190,7 +214,7 @@ describe("loadThreadTransferPreview", () => {
           };
         },
       },
-      { desktopId: "target-host", agentStatuses: { windows: [claude, codex] } },
+      { desktopId: "target-host", agentStatuses: { windows: [claude, codex, oneShot] } },
     );
     hosts.source = from.host;
     hosts.target = to.host;
@@ -209,6 +233,12 @@ describe("loadThreadTransferPreview", () => {
     expect(preview.agents[0]).toMatchObject({ kind: "codex", label: "Codex" });
     expect(preview.agents[0]!.capabilities).toBeDefined();
     expect(preview.sourceAgentReady).toBe(true);
+    // The whole roster stays available so crew helper availability sees the one-shot provider.
+    expect(preview.rosterAgents?.map((agent) => agent.kind)).toEqual([
+      "claude",
+      "codex",
+      "one-shot",
+    ]);
   });
 
   it("returns no project when the chosen one is gone from the target", async () => {
@@ -232,6 +262,28 @@ describe("loadThreadTransferPreview", () => {
     const preview = await loadThreadTransferPreview(thread, target, "project-b");
 
     expect(preview.project).toBeUndefined();
+  });
+
+  it("reports whether the target host carries a moved thread's crew", async () => {
+    const plan = () => ({
+      kind: "plan",
+      projects: [{ projectId: "project-b", name: "Bee", matched: true, git: true }],
+      haves: [],
+    });
+    const describeSource = () => ({ kind: "describe", source: { git: null } });
+    const flagFor = async (carriesCrew: boolean | undefined) => {
+      const from = fakeHost({ describe: describeSource }, { desktopId: "source-host" });
+      // Only the target's capability counts; the source host never gates the crew here.
+      const to = fakeHost({ plan }, { desktopId: "target-host", carriesCrew });
+      hosts.source = from.host;
+      hosts.target = to.host;
+      return (await loadThreadTransferPreview(thread, target, "project-b")).targetCarriesCrew;
+    };
+
+    expect(await flagFor(true)).toBe(true);
+    expect(await flagFor(false)).toBe(false);
+    // An older host omits the capability field altogether.
+    expect(await flagFor(undefined)).toBe(false);
   });
 
   it("refuses a host without the transfer capability before any command", async () => {
@@ -279,6 +331,7 @@ describe("loadThreadTransferPreview", () => {
     const preview = await loadThreadTransferPreview(thread, target, "project-b");
 
     expect(preview.agents).toEqual([]);
+    expect(preview.rosterAgents).toBeUndefined();
     expect(preview.sourceAgentReady).toBe(true);
   });
 });
@@ -319,6 +372,8 @@ describe("moveThreadToHost", () => {
     expect(actions.archiveThread).toHaveBeenCalledWith("thread-1");
     expect(actions.openThread).toHaveBeenCalledWith("view:moved-1", { reopenRuntime: false });
     expect(actions.submitThreadInput).toHaveBeenCalledWith("view:moved-1", "carry on");
+    // A prompt the user typed stays a visible message.
+    expect(actions.submitThreadInput.mock.calls[0]![3]).toBeUndefined();
     expect(outcome).toMatchObject({
       targetLabel: "Server",
       branch: "feature",
@@ -415,9 +470,13 @@ describe("moveThreadToHost", () => {
       agent: { kind: "claude", config: { model: "sonnet" } },
     });
     // The stopped run resumes on the target without the user typing anything.
+    // That resume is the app's own message: it reaches the agent, but the chat
+    // does not show it as something the user typed.
     expect(actions.submitThreadInput).toHaveBeenCalledWith(
       "view:moved-1",
       "Continue where you left off.",
+      undefined,
+      { automaticPrompt: true },
     );
     // The host confirmed the stop and still reports the thread settled after the
     // commit, so the lagging local row does not keep the original open.

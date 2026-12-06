@@ -134,55 +134,112 @@ function ThreadHeaderStatusTooltipBody(props: {
   );
 }
 
+/** Live thread, status label and tone inputs for the pane header identity. */
+export function useThreadHeaderStatus(threadId: string, fallbackThread: Thread) {
+  const thread = useThread(threadId) ?? fallbackThread;
+  const hasBackgroundActivity = useThreadHasBackgroundActivity(threadId);
+  const isWaitingForBackground = useThreadIsWaitingForBackground(threadId);
+  const isConnecting = useAppStore((state) => state.connectingThreadIds[threadId] !== undefined);
+  const { t } = useLingui();
+  const statusLabel = threadRuntimeStatusLabel(thread, t, {
+    hasBackgroundActivity,
+    isWaitingForBackground,
+    isConnecting,
+  });
+  return {
+    thread,
+    hasBackgroundActivity,
+    isWaitingForBackground,
+    isConnecting,
+    statusLabel,
+  };
+}
+
 export function ThreadHeaderStatusButton(props: {
   threadId: string;
   fallbackThread: Thread;
   fallbackAgentKind: string;
   agentLabel?: string | undefined;
   agentIcon?: string | undefined;
+  /**
+   * Renders the icon as a passive tooltip trigger instead of a button. Used
+   * inside the header's single drag activator: a nested button would be
+   * invalid, so the activator owns the name and the description below.
+   */
+  passive?: boolean;
+  /**
+   * Id for the passive mode's screen-reader status label. The drag activator
+   * references it through `aria-labelledby`; the live status subscription
+   * stays here, in the only component that renders it.
+   */
+  statusLabelId?: string | undefined;
+  /**
+   * Controlled tooltip state for passive mode. The activator is the single
+   * tab stop, so its focus/blur and Escape drive the same details hover shows.
+   */
+  tooltipOpen?: boolean | undefined;
+  onTooltipOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const { t } = useLingui();
-  const thread = useThread(props.threadId) ?? props.fallbackThread;
-  const hasBackgroundActivity = useThreadHasBackgroundActivity(props.threadId);
-  const isWaitingForBackground = useThreadIsWaitingForBackground(props.threadId);
-  const isConnecting = useAppStore(
-    (state) => state.connectingThreadIds[props.threadId] !== undefined,
-  );
+  const status = useThreadHeaderStatus(props.threadId, props.fallbackThread);
+  const { thread, hasBackgroundActivity, isWaitingForBackground, isConnecting, statusLabel } =
+    status;
   const agentLabel = props.agentLabel ?? props.fallbackAgentKind;
-  const statusLabel = threadRuntimeStatusLabel(thread, t, {
-    hasBackgroundActivity,
-    isWaitingForBackground,
-    isConnecting,
-  });
+  // Named local (not `status.statusLabel`) keeps the existing catalog msgid;
+  // the passive label below composes already-localized text without adding one.
+  const accessibleLabel = t`${agentLabel}: ${statusLabel}. Hover for status details.`;
+  const controlledTooltip =
+    props.passive && props.tooltipOpen !== undefined && props.onTooltipOpenChange
+      ? { isOpen: props.tooltipOpen, onOpenChange: props.onTooltipOpenChange }
+      : {};
+
+  const icon = (
+    <ProviderIcon
+      kind={thread.agentKind}
+      {...(props.agentIcon ? { icon: props.agentIcon } : {})}
+      fallbackLabel={props.agentLabel}
+      tone={getStatusTone(thread, { hasBackgroundActivity, isWaitingForBackground })}
+      className="size-3.5 shrink-0"
+    />
+  );
 
   return (
-    <Tooltip delay={0}>
-      <Tooltip.Trigger>
-        <ThreadActionIconButton
-          aria-label={t`${agentLabel}: ${statusLabel}. Hover for status details.`}
+    <>
+      <Tooltip delay={0} {...controlledTooltip}>
+        {props.passive ? (
+          <Tooltip.Trigger
+            data-poracode-thread-status=""
+            role="none"
+            tabIndex={-1}
+            className="poracode-overlay-header__controls inline-flex size-6 shrink-0 items-center justify-center rounded text-muted/60 hover:bg-[var(--row-hover)]"
+          >
+            {icon}
+          </Tooltip.Trigger>
+        ) : (
+          <Tooltip.Trigger>
+            <ThreadActionIconButton aria-label={accessibleLabel}>{icon}</ThreadActionIconButton>
+          </Tooltip.Trigger>
+        )}
+        <Tooltip.Content
+          placement="bottom start"
+          offset={8}
+          showArrow
+          className="max-w-[min(22rem,calc(100vw-2rem))] text-left [overflow-wrap:break-word] [word-break:normal] hyphens-none"
         >
-          <ProviderIcon
-            kind={thread.agentKind}
-            {...(props.agentIcon ? { icon: props.agentIcon } : {})}
-            fallbackLabel={props.agentLabel}
-            tone={getStatusTone(thread, { hasBackgroundActivity, isWaitingForBackground })}
-            className="size-3.5 shrink-0"
+          <ThreadHeaderStatusTooltipBody
+            thread={thread}
+            hasBackgroundActivity={hasBackgroundActivity}
+            isWaitingForBackground={isWaitingForBackground}
+            isConnecting={isConnecting}
           />
-        </ThreadActionIconButton>
-      </Tooltip.Trigger>
-      <Tooltip.Content
-        placement="bottom start"
-        offset={8}
-        showArrow
-        className="max-w-[min(22rem,calc(100vw-2rem))] text-left [overflow-wrap:break-word] [word-break:normal] hyphens-none"
-      >
-        <ThreadHeaderStatusTooltipBody
-          thread={thread}
-          hasBackgroundActivity={hasBackgroundActivity}
-          isWaitingForBackground={isWaitingForBackground}
-          isConnecting={isConnecting}
-        />
-      </Tooltip.Content>
-    </Tooltip>
+        </Tooltip.Content>
+      </Tooltip>
+      {props.passive && props.statusLabelId ? (
+        <span id={props.statusLabelId} data-poracode-thread-status-label="" className="sr-only">
+          {" · "}
+          {agentLabel}: {statusLabel}
+        </span>
+      ) : null}
+    </>
   );
 }

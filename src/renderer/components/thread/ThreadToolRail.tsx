@@ -1,6 +1,16 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
-import { Dropdown, Label } from "@heroui/react";
+import { Dropdown, Label, Tooltip } from "@heroui/react";
 import type { LucideIcon } from "lucide-react";
 import {
   FileDiff,
@@ -21,6 +31,8 @@ import {
   showGitReviewPanel,
 } from "@/renderer/actions/panelActions";
 import { openTerminal, openWorktreeTerminal } from "@/renderer/actions/terminalActions";
+import { useFocusedThreadId } from "@/renderer/hooks/uiSelectors";
+import { useAppStore } from "@/renderer/state/appStore";
 import { useDevTerminalStore } from "@/renderer/state/devTerminalStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
 import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
@@ -28,6 +40,7 @@ import { usePanelVisibility } from "@/renderer/views/MainView/parts/AppShell/par
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useThreadToolRailDrag } from "./useThreadToolRailDrag";
 import { ThreadActionIconButton } from "./ThreadActionIconButton";
+import { ThreadInfoTooltipContent } from "./ThreadInfoButton";
 
 /**
  * Floating side rail: translucent blurred surface with a barely-there hairline
@@ -52,23 +65,38 @@ interface RailTool {
   label: string;
   icon: LucideIcon;
   active: boolean;
-  activate: () => void;
+  activate?: (() => void) | undefined;
 }
 
-function RailToolButton(props: { tool: RailTool; id: string | undefined }) {
-  const { tool, id } = props;
+type RailButtonEvents = Pick<
+  ComponentProps<"button">,
+  "onMouseEnter" | "onMouseLeave" | "onFocus" | "onBlur"
+>;
+
+function RailToolButton(
+  props: {
+    tool: RailTool;
+    id: string | undefined;
+    title?: string | undefined;
+    describedBy?: string | undefined;
+    onActivate?: (() => void) | undefined;
+  } & RailButtonEvents,
+) {
+  const { tool, id, title, describedBy, onActivate, ...events } = props;
   const Icon = tool.icon;
   return (
     <button
       type="button"
       id={id}
-      title={tool.label}
+      {...(title ? { title } : {})}
+      {...(describedBy ? { "aria-describedby": describedBy } : {})}
       aria-label={tool.label}
       aria-pressed={tool.active}
       className={`flex size-7 items-center justify-center rounded-3xl transition-colors ${
         tool.active ? toolActiveClass : toolIdleClass
       }`}
-      onClick={() => tool.activate()}
+      onClick={() => (onActivate ?? tool.activate)?.()}
+      {...events}
     >
       <Icon className="size-3.5" />
     </button>
@@ -76,65 +104,316 @@ function RailToolButton(props: { tool: RailTool; id: string | undefined }) {
 }
 
 /**
+ * Thread info keeps the preview surface it has in the header: hovering or
+ * focusing the rail icon shows the same facts, and a press toggles the panel.
+ * The tooltip is controlled by the button itself so the rail's native button
+ * gets the preview without a second focusable trigger.
+ */
+function RailInfoButton(props: { tool: RailTool; threadId: string; onActivate: () => void }) {
+  const { tool, threadId, onActivate } = props;
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const tooltipId = useId();
+  // The tooltip trigger stops Escape in a document capture listener; dismiss
+  // the preview from window capture before that listener runs.
+  useEffect(() => {
+    if (!previewOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPreviewOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [previewOpen]);
+  return (
+    <Tooltip delay={150} isOpen={previewOpen}>
+      <Tooltip.Trigger className="inline-flex" role="none" tabIndex={-1}>
+        <RailToolButton
+          tool={tool}
+          id={undefined}
+          describedBy={previewOpen ? tooltipId : undefined}
+          onActivate={onActivate}
+          onMouseEnter={() => setPreviewOpen(true)}
+          onMouseLeave={() => setPreviewOpen(false)}
+          onFocus={() => setPreviewOpen(true)}
+          onBlur={() => setPreviewOpen(false)}
+        />
+      </Tooltip.Trigger>
+      <ThreadInfoTooltipContent threadId={threadId} placement="left" id={tooltipId} />
+    </Tooltip>
+  );
+}
+
+function ToolItemBody({ tool }: { tool: RailTool }) {
+  const { t } = useLingui();
+  const Icon = tool.icon;
+  return (
+    <>
+      <Icon className="size-4 shrink-0 text-muted" />
+      <Label>
+        {tool.label}
+        {tool.active ? (
+          <>
+            {" "}
+            <span className="sr-only">{t`Active`}</span>
+          </>
+        ) : null}
+      </Label>
+      {tool.active ? (
+        <span
+          aria-hidden="true"
+          data-tool-active=""
+          className="ml-auto size-1.5 shrink-0 rounded-full bg-accent"
+        />
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The Thread info menu entry is its own row, not a nested control. Hovering
+ * or focusing the item previews this thread's facts without taking the panel;
+ * activating it (mouse or keyboard) opens the panel for this thread.
+ */
+function ThreadInfoMenuItem(props: { tool: RailTool; threadId: string }) {
+  const { tool, threadId } = props;
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const previewOpen = hovered || focused;
+  const tooltipId = useId();
+  return (
+    <Dropdown.Item
+      id={tool.id}
+      textValue={tool.label}
+      {...(previewOpen ? { "aria-describedby": tooltipId } : {})}
+      onHoverStart={() => setHovered(true)}
+      onHoverEnd={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+    >
+      <Tooltip delay={150} isOpen={previewOpen}>
+        <Tooltip.Trigger
+          className="flex min-w-0 flex-1 items-center gap-3"
+          role="none"
+          tabIndex={-1}
+        >
+          <ToolItemBody tool={tool} />
+        </Tooltip.Trigger>
+        <ThreadInfoTooltipContent threadId={threadId} placement="left" id={tooltipId} />
+      </Tooltip>
+    </Dropdown.Item>
+  );
+}
+
+/**
  * Header launcher: a standard dropdown of the tools. While one of this thread's
  * tools holds the right panel (`hidesPanel`) the same icon is a hide toggle
- * instead, so it never opens the menu then. The open state is local on purpose:
- * it resets when the side rail takes over and this component unmounts.
+ * instead, so it never opens the menu then. Pointer dwell opens the menu in
+ * show-tools mode; moving into the portaled menu keeps it open. The open state
+ * is local on purpose: it resets when the side rail takes over and this
+ * component unmounts.
  */
+const HOVER_OPEN_DELAY_MS = 150;
+const HOVER_CLOSE_DELAY_MS = 200;
+
 function HeaderToolMenu(props: {
   threadId: string;
   tools: RailTool[];
   hidesPanel: boolean;
   onHidePanel: () => void;
+  onActivateInfo: () => void;
+  onInfoPressStart: () => void;
+  onInfoPressEnd: () => void;
 }) {
   const { t } = useLingui();
-  const { threadId, tools, hidesPanel, onHidePanel } = props;
+  const {
+    threadId,
+    tools,
+    hidesPanel,
+    onHidePanel,
+    onActivateInfo,
+    onInfoPressStart,
+    onInfoPressEnd,
+  } = props;
   const [open, setOpen] = useState(false);
+  const [openedBy, setOpenedBy] = useState<"hover" | "explicit">("explicit");
+  const openedByRef = useRef<"hover" | "explicit">("explicit");
+  const launcherRef = useRef<HTMLButtonElement>(null);
+  const hoverOpeningRef = useRef(false);
+  const lastPointerTypeRef = useRef<string | null>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const onInfoPressEndRef = useRef(onInfoPressEnd);
+  useEffect(() => {
+    onInfoPressEndRef.current = onInfoPressEnd;
+  });
+  // The capture exists only for the current menu interaction; do not let a
+  // dismissed menu leak its pre-focus panel state into the next open. A closed
+  // menu also forgets which interaction opened it: the next open is classified
+  // from its own trigger, not from the previous hover.
+  useEffect(() => {
+    if (open) return;
+    hoverOpeningRef.current = false;
+    onInfoPressEndRef.current();
+  }, [open]);
+
+  const clearOpenTimer = () => {
+    if (openTimerRef.current === null) return;
+    window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = null;
+  };
+  const clearCloseTimer = () => {
+    if (closeTimerRef.current === null) return;
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = null;
+  };
+  useEffect(
+    () => () => {
+      if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    },
+    [],
+  );
+
   // A tool taking the panel while the menu is open must not leave `open` set, or
   // the menu would resurface when the panel is released.
-  if (hidesPanel && open) setOpen(false);
+  const blocked = hidesPanel;
+  const blockedRef = useRef(blocked);
+  useEffect(() => {
+    blockedRef.current = blocked;
+  }, [blocked]);
+  if (blocked && open) setOpen(false);
+
+  const scheduleOpen = () => {
+    if (blocked) return;
+    if (document.documentElement.dataset.poracodeDragActive === "true") return;
+    clearCloseTimer();
+    if (open || openTimerRef.current !== null) return;
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      if (blockedRef.current) return;
+      if (document.documentElement.dataset.poracodeDragActive === "true") return;
+      onInfoPressStart();
+      hoverOpeningRef.current = true;
+      openedByRef.current = "hover";
+      setOpenedBy("hover");
+      setOpen(true);
+    }, HOVER_OPEN_DELAY_MS);
+  };
+  const scheduleClose = () => {
+    // Leaving always cancels a pending hover-open, but only a menu that hover
+    // itself opened is dismissed on leave. An explicitly clicked or keyboard
+    // opened menu stays until Escape, a press, or an action closes it.
+    clearOpenTimer();
+    if (openedByRef.current !== "hover") return;
+    if (closeTimerRef.current !== null) return;
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpen(false);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+  const handlePointerLeave = () => {
+    scheduleClose();
+    // A press that never opened the menu must not leave pre-focus panel state
+    // behind for the next interaction.
+    if (!open) onInfoPressEnd();
+  };
+  // Pointer events decide whether a hover is a real mouse, while the mouse
+  // handlers keep the existing pointer travel and tests working. A touch tap
+  // emits compatibility mouse events after its pointer events; the recorded
+  // pointer type keeps those from opening the menu.
+  const handlePointerEnter = (event: ReactPointerEvent<HTMLElement>) => {
+    lastPointerTypeRef.current = event.pointerType;
+    if (event.pointerType !== "mouse" || event.buttons !== 0) return;
+    scheduleOpen();
+  };
+  const handleMouseEnter = (event: ReactMouseEvent<HTMLElement>) => {
+    if (lastPointerTypeRef.current === "touch" || event.buttons !== 0) return;
+    scheduleOpen();
+  };
+  const handleOpenChange = (next: boolean) => {
+    clearOpenTimer();
+    clearCloseTimer();
+    if (next) onInfoPressStart();
+    if (next && !hoverOpeningRef.current) {
+      openedByRef.current = "explicit";
+      setOpenedBy("explicit");
+    }
+    hoverOpeningRef.current = false;
+    setOpen(next && !blocked);
+  };
+  // The tooltip trigger stops Escape in its own document capture listener, so
+  // close the menu (and the preview it unmounts) for both hover and explicit opens.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      if (openedBy === "explicit") launcherRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, openedBy]);
   return (
-    <Dropdown isOpen={open && !hidesPanel} onOpenChange={(next) => setOpen(next && !hidesPanel)}>
+    <Dropdown isOpen={open && !blocked} onOpenChange={handleOpenChange}>
       <ThreadActionIconButton
+        ref={launcherRef}
         id={`thread-tools-${threadId}`}
         aria-label={t`Show thread tools`}
         {...(hidesPanel ? { "aria-expanded": true } : {})}
         className="text-muted/60 hover:text-foreground"
+        onPointerEnter={handlePointerEnter}
+        onPointerLeave={handlePointerLeave}
+        onMouseEnter={handleMouseEnter}
+        onMouseLeave={handlePointerLeave}
         onPress={() => {
-          if (hidesPanel) onHidePanel();
+          if (hidesPanel) {
+            onHidePanel();
+            return;
+          }
+          // A hover-open menu is already showing; the press is a hide action
+          // even though no press opened the menu in the first place.
+          if (open) {
+            clearOpenTimer();
+            clearCloseTimer();
+            setOpen(false);
+          }
         }}
       >
         <PanelRightOpen className="size-3.5" />
       </ThreadActionIconButton>
-      <Dropdown.Popover placement="bottom end" className="min-w-36">
+      <Dropdown.Popover
+        placement="bottom end"
+        isNonModal={openedBy === "hover"}
+        className="min-w-36"
+        onMouseEnter={clearCloseTimer}
+        onMouseLeave={scheduleClose}
+      >
         <Dropdown.Menu
           aria-label={t`Show thread tools`}
-          onAction={(key) => tools.find((tool) => tool.id === key)?.activate()}
+          autoFocus={openedBy === "explicit" ? "first" : false} // eslint-disable-line jsx-a11y/no-autofocus -- React Aria Menu prop
+          onMouseEnter={clearCloseTimer}
+          onMouseLeave={scheduleClose}
+          onAction={(key) => {
+            if (key === "thread-info") {
+              onActivateInfo();
+              return;
+            }
+            tools.find((tool) => tool.id === key)?.activate?.();
+          }}
         >
-          {tools.map((tool) => {
-            const Icon = tool.icon;
-            return (
+          {tools.map((tool) =>
+            tool.id === "thread-info" ? (
+              <ThreadInfoMenuItem key={tool.id} threadId={threadId} tool={tool} />
+            ) : (
               <Dropdown.Item key={tool.id} id={tool.id} textValue={tool.label}>
-                <Icon className="size-4 shrink-0 text-muted" />
-                <Label>
-                  {tool.label}
-                  {tool.active ? (
-                    <>
-                      {" "}
-                      <span className="sr-only">{t`Active`}</span>
-                    </>
-                  ) : null}
-                </Label>
-                {tool.active ? (
-                  <span
-                    aria-hidden="true"
-                    data-tool-active=""
-                    className="ml-auto size-1.5 shrink-0 rounded-full bg-accent"
-                  />
-                ) : null}
+                <ToolItemBody tool={tool} />
               </Dropdown.Item>
-            );
-          })}
+            ),
+          )}
         </Dropdown.Menu>
       </Dropdown.Popover>
     </Dropdown>
@@ -143,12 +422,12 @@ function HeaderToolMenu(props: {
 
 /**
  * Per-pane launcher for the thread-scoped right-panel tools (git, files,
- * terminal, notes, devices) pointed at *this* thread's project + worktree. Panel-wide
- * tools that are not tied to a thread (usage, browser) stay in the right panel
- * header only.
+ * terminal, notes, devices, thread info) pointed at *this* thread's project +
+ * worktree. Panel-wide tools that are not tied to a thread (usage, browser)
+ * stay in the right panel header only.
  *
- * - The header launcher is omitted while the side rail is rendered, leaving no
- *   duplicate icon or empty header space.
+ * - The tools launcher is omitted while the side rail is rendered; Thread info
+ *   is the final icon in that rail instead of a separate header control.
  * - Single pane wide enough that the rail lands beside the centered chat column
  *   instead of over it: permanently open and visible.
  * - Anything narrower (or split panes): a header icon that opens a standard
@@ -164,6 +443,7 @@ export function ThreadToolRail(props: {
   const { t } = useLingui();
   const { threadId, projectId, worktreePath, paneCount } = props;
   const compactLayout = useCompactLayout();
+  const focusedThreadId = useFocusedThreadId();
 
   const rightPanelTab = usePanelStore((s) => s.rightPanelTab);
   const deviceWorkspaceThreadId = usePanelStore((s) => s.deviceWorkspaceThreadId);
@@ -242,6 +522,37 @@ export function ThreadToolRail(props: {
   const isHomeScope = isHomeProjectId(projectId);
   const gitActive = gitScoped && rightPanelTab === "git";
   const terminalActive = terminalScoped && (!terminalOnRight || rightPanelTab === "terminal");
+  const threadInfoActive =
+    sidePanelOpen && threadInfoOpen && rightPanelTab === "docks" && focusedThreadId === threadId;
+  // The pane shell focuses this pane from its focus-capture listener before a
+  // press reaches the tools launcher. Capture the panel state that was true
+  // when interaction began so switching panes opens this thread's panel instead
+  // of reading the freshly focused pane as an active toggle.
+  const infoPressActiveRef = useRef<boolean | null>(null);
+  const captureInfoPressState = useCallback(() => {
+    if (infoPressActiveRef.current === null) infoPressActiveRef.current = threadInfoActive;
+  }, [threadInfoActive]);
+  const endInfoPressState = useCallback(() => {
+    infoPressActiveRef.current = null;
+  }, []);
+  const activateThreadInfo = useCallback(() => {
+    const wasActive = infoPressActiveRef.current ?? threadInfoActive;
+    infoPressActiveRef.current = null;
+    if (wasActive) {
+      closeAllPanels();
+      return;
+    }
+    const app = useAppStore.getState();
+    if (app.view.kind === "thread" && app.view.panes.includes(threadId)) {
+      app.setFocusedPane(threadId);
+    }
+    usePanelStore.setState({
+      threadDocksPanelOpen: true,
+      rightPanelTab: "docks",
+      threadDocksFocus: null,
+      threadDocksReturnThreadId: null,
+    });
+  }, [threadId, threadInfoActive]);
 
   const tools: RailTool[] = [
     ...(isHomeScope
@@ -299,40 +610,41 @@ export function ThreadToolRail(props: {
       id: "thread-info",
       label: t`Thread info`,
       icon: Info,
-      active: sidePanelOpen && threadInfoOpen && rightPanelTab === "docks",
-      activate: () => {
-        if (sidePanelOpen && threadInfoOpen && rightPanelTab === "docks") {
-          closeAllPanels();
-          return;
-        }
-        usePanelStore.setState({
-          threadDocksPanelOpen: true,
-          rightPanelTab: "docks",
-          threadDocksFocus: null,
-          threadDocksReturnThreadId: null,
-        });
-      },
+      active: threadInfoActive,
     },
   ];
-
-  // The header icon hides the right panel while a tool holds it. Notes and Thread
-  // info are panel-wide, so any pane's launcher hides them. A bottom-docked
-  // terminal does not use the right panel, so it never counts. Compact layout
-  // keeps tap-to-open: its panels are full-screen pages, not a side panel.
+  // The header icon hides the right panel while a tool holds it. Notes is
+  // panel-wide, so any pane's launcher hides it. Thread info keeps the menu
+  // available so its entry can toggle the panel. A bottom-docked terminal does
+  // not use the right panel, so it never counts. Compact layout keeps
+  // tap-to-open: its panels are full-screen pages, not a side panel.
   const hidesPanel =
     !compactLayout &&
     sidePanelOpen &&
-    tools.some((tool) => tool.active && (tool.id !== "terminal" || terminalOnRight));
+    tools.some(
+      (tool) =>
+        tool.active && tool.id !== "thread-info" && (tool.id !== "terminal" || terminalOnRight),
+    );
   // A right-docked terminal keeps the panel open on its own; a bottom one is not
   // part of the right panel and must survive.
   const hideRightPanel = () => (terminalOnRight ? dismissRightOverlay() : closeAllPanels());
-  const railButtons = tools.map((tool) => (
-    <RailToolButton
-      key={tool.id}
-      tool={tool}
-      id={tool.id === "devices" ? `thread-tool-devices-${threadId}` : undefined}
-    />
-  ));
+  const railButtons = tools.map((tool) =>
+    tool.id === "thread-info" ? (
+      <RailInfoButton
+        key={tool.id}
+        tool={tool}
+        threadId={threadId}
+        onActivate={activateThreadInfo}
+      />
+    ) : (
+      <RailToolButton
+        key={tool.id}
+        tool={tool}
+        title={tool.label}
+        id={tool.id === "devices" ? `thread-tool-devices-${threadId}` : undefined}
+      />
+    ),
+  );
 
   return (
     <>
@@ -367,12 +679,17 @@ export function ThreadToolRail(props: {
           data-poracode-thread-tool-rail=""
           data-placement="header"
           className="poracode-overlay-header__controls relative flex shrink-0 items-center"
+          onPointerDownCapture={captureInfoPressState}
+          onFocusCapture={captureInfoPressState}
         >
           <HeaderToolMenu
             threadId={threadId}
             tools={tools}
             hidesPanel={hidesPanel}
             onHidePanel={hideRightPanel}
+            onActivateInfo={activateThreadInfo}
+            onInfoPressStart={captureInfoPressState}
+            onInfoPressEnd={endInfoPressState}
           />
         </div>
       )}

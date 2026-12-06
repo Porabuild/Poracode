@@ -35,10 +35,10 @@ struct CrewTemplate: Identifiable {
   }
 }
 
-/// Shared/PWA templates, localized in the same languages and bounded by crew v1.
+/// Shared/PWA templates, localized in the same languages and bounded by the shared crew limits.
 enum CrewTemplates {
   static func addingRole(to original: ThreadCrewBinding, selection: CrewMemberSelection) -> (ThreadCrewBinding, String?) {
-    guard original.roles.count < 6 else { return (original, nil) }
+    guard original.roles.count < CrewLimits.maxRoles else { return (original, nil) }
     let ids = Set(original.roles.map(\.id))
     let labels = Set(original.roles.map { $0.label.trimmingCharacters(in: CrewWire.whitespace).lowercased() })
     let hasBuilder = roles.contains { $0.builder && ids.contains($0.id) }
@@ -81,6 +81,12 @@ enum CrewTemplates {
       noEdits: false, builder: true),
     .init(id: "designer", englishLabel: "Designer",
       englishBrief: "Designs and builds UI from the design system and platform guidelines, verifies it in the running app with screenshots, and reports the changes with evidence.",
+      noEdits: false, builder: true),
+    .init(id: "backend", englishLabel: "Backend",
+      englishBrief: "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results.",
+      noEdits: false, builder: true),
+    .init(id: "ui", englishLabel: "UI",
+      englishBrief: "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence.",
       noEdits: false, builder: true),
     .init(id: "reviewer", englishLabel: "Reviewer",
       englishBrief: "Reads the full diff and the code it touches, runs targeted checks, and reports bugs, regressions and missing tests by file and line.",

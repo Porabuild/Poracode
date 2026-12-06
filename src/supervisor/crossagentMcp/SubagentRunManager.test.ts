@@ -13,6 +13,7 @@ import type { AgentAdapter, StructuredSessionHandle } from "@/supervisor/agents/
 import type { SubagentAttemptEnvironment } from "./SubagentAttemptRunner";
 import {
   MAX_CONCURRENT_CHILDREN_PER_PARENT,
+  MAX_RETAINED_RUNS_PER_PARENT,
   MAX_RUNNING_OUTPUT_TAIL_CHARS,
   SubagentRunManager,
   SubagentSpawnError,
@@ -708,11 +709,15 @@ describe("SubagentRunManager", () => {
     expect((await waiting).map((run) => run.status)).toEqual(["completed", "running"]);
     expect(h.handles[1]!.disposed).toBe(false);
     await flush();
-    expect(h.manager.getCapacity(PARENT)).toEqual({ running: 1, limit: 16, available_slots: 15 });
+    expect(h.manager.getCapacity(PARENT)).toEqual({
+      running: 1,
+      limit: MAX_CONCURRENT_CHILDREN_PER_PARENT,
+      available_slots: MAX_CONCURRENT_CHILDREN_PER_PARENT - 1,
+    });
     expect(h.manager.getCapacity("other-parent")).toEqual({
       running: 0,
-      limit: 16,
-      available_slots: 16,
+      limit: MAX_CONCURRENT_CHILDREN_PER_PARENT,
+      available_slots: MAX_CONCURRENT_CHILDREN_PER_PARENT,
     });
     h.manager.cancelAllForThread(PARENT);
     await flush();
@@ -1339,18 +1344,23 @@ describe("SubagentRunManager", () => {
     );
   });
 
-  it("runs sixteen children across individual and batch calls and reuses a freed slot", async () => {
+  it("runs the maximum children across individual and batch calls and reuses a freed slot", async () => {
     const h = makeHarness();
     const first = h.manager.spawn(PARENT, { agent: "codex", prompt: "first" });
     const rest = h.manager.spawnMany(
       PARENT,
-      Array.from({ length: 15 }, (_, index) => ({ agent: "codex", prompt: `task ${index}` })),
+      Array.from({ length: MAX_CONCURRENT_CHILDREN_PER_PARENT - 1 }, (_, index) => ({
+        agent: "codex",
+        prompt: `task ${index}`,
+      })),
     );
     await flush();
-    expect(h.handles).toHaveLength(16);
-    expect(rest).toHaveLength(15);
+    expect(h.handles).toHaveLength(MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    expect(rest).toHaveLength(MAX_CONCURRENT_CHILDREN_PER_PARENT - 1);
     expect(() => h.manager.spawn(PARENT, { agent: "codex", prompt: "overflow" })).toThrow(
-      /max 16, 16 already running/,
+      new RegExp(
+        `max ${MAX_CONCURRENT_CHILDREN_PER_PARENT}, ${MAX_CONCURRENT_CHILDREN_PER_PARENT} already running`,
+      ),
     );
     await h.manager.cancel(first.runId);
     expect(() => h.manager.spawn(PARENT, { agent: "codex", prompt: "replacement" })).not.toThrow();
@@ -2119,5 +2129,109 @@ describe("SubagentRunManager", () => {
       );
     expect(resolvedEvents).toHaveLength(1);
     expect(resolvedEvents[0]!.outcome).toBe("accepted");
+  });
+});
+
+describe("SubagentRunManager completed-run retention", () => {
+  type Harness = ReturnType<typeof makeHarness>;
+
+  /** Spawns `count` (at most the concurrency limit) helpers and completes every one. */
+  async function runBatch(h: Harness, count: number): Promise<string[]> {
+    const first = h.handles.length;
+    const runs = h.manager.spawnMany(
+      PARENT,
+      Array.from({ length: count }, (_, index) => ({
+        agent: "codex" as const,
+        prompt: `batch-${first}-${index}`,
+      })),
+    );
+    await flush();
+    for (let index = first; index < first + count; index++) {
+      h.handles[index]!.completeTurn("completed");
+    }
+    await flush();
+    return runs.map((run) => run.runId);
+  }
+
+  const retrievable = (h: Harness, runId: string) =>
+    !h.manager.getStatus(runId, PARENT).output.includes("Unknown run_id");
+
+  it("keeps every result when a full fan-out finishes before the lead waits", async () => {
+    const h = makeHarness();
+    const runIds = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    expect(MAX_RETAINED_RUNS_PER_PARENT).toBeGreaterThanOrEqual(MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    expect(h.manager.listRuns(PARENT)).toHaveLength(MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    for (const runId of runIds) {
+      expect(h.manager.getStatus(runId, PARENT).status).toBe("completed");
+    }
+    const waited = await h.manager.waitForMany(runIds, 0, PARENT);
+    expect(waited.map((run) => run.status)).toEqual(runIds.map(() => "completed"));
+  });
+
+  it("evicts collected runs before uncollected ones once over the cap", async () => {
+    const h = makeHarness();
+    const first = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    const second = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    expect(h.manager.listRuns(PARENT)).toHaveLength(MAX_RETAINED_RUNS_PER_PARENT);
+    // The lead reads the newest few of the oldest batch; the rest stay unseen.
+    const collected = first.slice(-3);
+    for (const runId of collected) h.manager.getStatus(runId, PARENT);
+    const third = await runBatch(h, 2);
+    // Two over the cap: two collected runs go, oldest collected first, even
+    // though older uncollected runs exist.
+    expect(retrievable(h, collected[0]!)).toBe(false);
+    expect(retrievable(h, collected[1]!)).toBe(false);
+    expect(retrievable(h, collected[2]!)).toBe(true);
+    for (const runId of [...first.slice(0, -3), ...second, ...third]) {
+      expect(h.manager.listRuns(PARENT).some((run) => run.run_id === runId)).toBe(true);
+    }
+    expect(h.manager.listRuns(PARENT)).toHaveLength(MAX_RETAINED_RUNS_PER_PARENT);
+  });
+
+  it("evicts uncollected runs oldest first only after every collected run is gone", async () => {
+    const h = makeHarness();
+    const first = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    const second = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    const collected = [second[10]!, first[5]!];
+    for (const runId of collected) h.manager.getStatus(runId, PARENT);
+    const third = await runBatch(h, 4);
+    // Four over the cap: both collected runs go, then the two oldest uncollected.
+    const listed = new Set(h.manager.listRuns(PARENT).map((run) => run.run_id));
+    expect(listed.size).toBe(MAX_RETAINED_RUNS_PER_PARENT);
+    for (const runId of [...collected, first[0]!, first[1]!]) expect(listed.has(runId)).toBe(false);
+    for (const runId of [first[2]!, ...second.filter((id) => id !== second[10]), ...third]) {
+      expect(listed.has(runId)).toBe(true);
+    }
+  });
+
+  it("does not count a running run's status read as collected", async () => {
+    const h = makeHarness();
+    const { runId } = h.manager.spawn(PARENT, { agent: "codex", prompt: "slow" });
+    await flush();
+    expect(h.manager.getStatus(runId, PARENT).status).toBe("running");
+    h.handles[0]!.completeTurn("completed");
+    await flush();
+    await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    // The early read happened while running, so it was never collected and is
+    // the oldest settled run: it goes first now that the cap is exceeded.
+    expect(retrievable(h, runId)).toBe(false);
+  });
+
+  it("treats a continued completed run as collected", async () => {
+    const h = makeHarness({ resume: { sessionId: "retained-session" } });
+    const first = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    const second = await runBatch(h, MAX_CONCURRENT_CHILDREN_PER_PARENT);
+    const continued = await h.manager.steer(first[50]!, "follow up", PARENT);
+    expect(continued.continuedFrom).toBe(first[50]);
+    h.handles.at(-1)!.completeTurn("completed");
+    await flush();
+    await runBatch(h, 1);
+    // The cap is exceeded, and the continued predecessor is the only collected
+    // run, so it goes before any uncollected run, including older ones.
+    const listed = new Set(h.manager.listRuns(PARENT).map((run) => run.run_id));
+    expect(listed.has(first[50]!)).toBe(false);
+    expect(listed.has(first[51]!)).toBe(true);
+    expect(listed.has(second[0]!)).toBe(true);
   });
 });

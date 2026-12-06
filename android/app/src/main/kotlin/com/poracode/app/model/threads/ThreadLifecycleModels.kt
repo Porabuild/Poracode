@@ -119,6 +119,8 @@ sealed interface ThreadLifecycleCommand {
         val parentThreadId: String? = null,
         val groupId: String? = null,
         val groupName: String? = null,
+        /** The prompt is the app's own default, sent for the user; the host hides its chat bubble. */
+        val automaticPrompt: Boolean = false,
     ) : ThreadLifecycleCommand {
         override fun wireBody() = body("start") {
             put("projectId", projectId)
@@ -139,6 +141,7 @@ sealed interface ThreadLifecycleCommand {
             parentThreadId?.let { put("parentThreadId", it) }
             groupId?.let { put("groupId", it) }
             groupName?.let { put("groupName", it) }
+            if (automaticPrompt) put("automaticPrompt", true)
         }
     }
 

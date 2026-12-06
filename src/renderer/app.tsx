@@ -17,7 +17,8 @@ import { showUserNotification } from "./notifications";
 import { useAppStore } from "./state/appStore";
 import { useGitReadModelStore } from "./state/gitReadModelStore";
 import { projectGitReadModelIntoLegacyStore } from "./state/gitReadModelLegacyProjection";
-import { openThread } from "./actions/threadActions";
+import { openNewThread, openThread } from "./actions/threadActions";
+import { switchWorkspaceForProject } from "./actions/workspaceActions";
 import { returnThreadToMainWindow } from "./actions/threadWindowActions";
 import { showGitReviewPage } from "./actions/panelActions";
 import { hasOwnWindow } from "./state/auxiliaryThreadWindows";
@@ -266,6 +267,13 @@ async function applyThreadWindowNavigation(
   const project = useAppStore.getState().projects.find((row) => row.id === thread?.projectId);
   if (!thread || !project)
     throw new Error(i18n._(linguiMsg`Could not open this thread. Try again.`));
+  if (navigation.kind === "project-draft") {
+    // A detached window never sends a project id: the main window owns the
+    // source thread's project lookup, workspace switch, and draft navigation.
+    switchWorkspaceForProject(project.id);
+    openNewThread(project.id);
+    return;
+  }
   if (navigation.kind === "file") {
     await openFileInEditor(
       project,

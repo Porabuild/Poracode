@@ -14,6 +14,28 @@ import org.junit.Test
 
 class RichTimelineFixtureTest {
     @Test
+    fun automaticUserMessageIsHiddenWhileOlderAndTypedPromptsStayVisible() {
+        fun userMessage(extra: Map<String, Boolean>) = RichRuntimeItem(
+            id = "user",
+            type = RichItemTypes.USER_MESSAGE,
+            state = RichItemState.COMPLETED,
+            payload = buildJsonObject {
+                put(
+                    "content",
+                    Json.parseToJsonElement("[{\"kind\":\"text\",\"text\":\"Continue where you left off.\"}]"),
+                )
+                extra.forEach { (key, value) -> put(key, value) }
+            },
+        )
+
+        // A prompt the app sent for the user reaches the agent but is not a chat bubble.
+        assertFalse(RichTimeline.isVisible(userMessage(mapOf("automatic" to true))))
+        // Rows from before the field existed, or marked false, stay visible.
+        assertTrue(RichTimeline.isVisible(userMessage(emptyMap())))
+        assertTrue(RichTimeline.isVisible(userMessage(mapOf("automatic" to false))))
+    }
+
+    @Test
     fun mcpAppsStayStandaloneAndOnlyCurrentHostReferencesAreActive() {
         val fixture = readRichFixture("rich-mcp-apps.json")
         val items = RichContentDecoder.decodePersistedItems(fixture.getValue("runtimeItems"))!!

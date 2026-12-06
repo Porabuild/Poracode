@@ -28,7 +28,7 @@ enum CrewMutation: Sendable {
         current.policy = proposed.policy; current.roles = proposed.roles; current.updatedAt = now
         records[index] = current.wire
       } else {
-        guard records.count < 24 else { throw CrewMutationFailure.limitReached }
+        guard records.count < CrewLimits.maxSavedCrews else { throw CrewMutationFailure.limitReached }
         proposed.updatedAt = now
         records.append(proposed.wire)
       }

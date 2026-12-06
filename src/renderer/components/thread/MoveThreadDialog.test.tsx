@@ -15,12 +15,17 @@ const transfer = vi.hoisted(() => ({
   preview: vi.fn<(thread: unknown, target: unknown, projectId: string) => Promise<unknown>>(),
   move: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
+const layout = vi.hoisted(() => ({ compact: false }));
 const hosts = vi.hoisted(() => ({
   resolve: undefined as
     | ((entity: { id: string; remoteServerId?: string; remoteId?: string }) => unknown)
     | undefined,
 }));
 
+vi.mock("@/renderer/adaptiveLayout", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/renderer/adaptiveLayout")>()),
+  useCompactLayout: () => layout.compact,
+}));
 vi.mock("@/renderer/actions/threadTransferActions", async (original) => ({
   ...(await original<typeof import("@/renderer/actions/threadTransferActions")>()),
   loadThreadTransferPreview: transfer.preview,
@@ -66,6 +71,11 @@ const thread = {
 
 const stamp = "2026-11-01T10:00:00.000Z";
 
+interface MoveAgent {
+  kind: string;
+  config: Record<string, unknown>;
+}
+
 function projectRow(id: string, name: string, remoteServerId?: string, remoteId?: string): Project {
   return {
     id,
@@ -89,7 +99,11 @@ const MINI = projectRow("remote:mini:project:app", "App", "mini", "host-app-mini
 const STUDIO = projectRow("remote:studio:project:app", "App", "studio", "host-app-studio");
 const ENV = projectRow("remote:env-1:project:app", "App", "env-1", "host-app-env");
 
-function agent(kind: string, label: string): AgentStatus {
+function agent(
+  kind: string,
+  label: string,
+  extraCapabilities: Record<string, unknown> = {},
+): AgentStatus {
   return {
     kind,
     label,
@@ -107,18 +121,27 @@ function agent(kind: string, label: string): AgentStatus {
       liveInputMode: "server",
       presentationMode: "gui",
       presentationModes: ["gui"],
+      ...extraCapabilities,
     },
   } as unknown as AgentStatus;
 }
 
 const CODEX = agent("codex", "Codex");
 const CLAUDE = agent("claude", "Claude");
+// Reads its MCP servers from its own settings and cannot route them across agents.
+const NO_CREW_LEAD = agent("gemini", "Gemini", {
+  mcpConfigSource: "agentSettings",
+  crossagentMcpRouting: "none",
+});
 
 function preview(options?: {
   blocker?: string;
   project?: { projectId: string; name: string; matched: boolean; git: boolean } | null;
   agents?: AgentStatus[];
+  /** Every status the target reports; defaults to its ready chat agents. */
+  rosterAgents?: AgentStatus[] | null;
   sourceAgentReady?: boolean;
+  targetCarriesCrew?: boolean;
 }) {
   return {
     source: {
@@ -139,8 +162,41 @@ function preview(options?: {
             git: true,
           }),
     agents: options?.agents ?? [CODEX, CLAUDE],
+    rosterAgents:
+      options?.rosterAgents === null
+        ? undefined
+        : (options?.rosterAgents ?? options?.agents ?? [CODEX, CLAUDE]),
     sourceAgentReady: options?.sourceAgentReady ?? true,
+    targetCarriesCrew: options?.targetCarriesCrew ?? true,
   };
+}
+
+const CREW = {
+  version: 2 as const,
+  crewId: "saved-crew",
+  name: "Review crew",
+  policy: "crew-first" as const,
+  roles: [
+    {
+      id: "reviewer",
+      label: "Reviewer",
+      selection: { agentKind: "claude", model: "claude-model" },
+    },
+  ],
+};
+
+/** The orange warning lines the dialog shows. */
+function warnings(): string[] {
+  return Array.from(document.querySelectorAll("p.text-warning")).map(
+    (element) => element.textContent ?? "",
+  );
+}
+
+/** The agent the first move was sent with. */
+function movedAgent(): MoveAgent {
+  const call = transfer.move.mock.calls[0];
+  if (!call) throw new Error("expected a move");
+  return (call[0] as { agent: MoveAgent }).agent;
 }
 
 function movedOutcome() {
@@ -160,6 +216,7 @@ function runtime(status: "online" | "offline", key: string) {
 describe("MoveThreadDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    layout.compact = false;
     useAppStore.setState({ threads: [thread], projects: [LOCAL, MAC, MINI] });
     useRemoteServersStore.setState({
       servers: [
@@ -170,7 +227,7 @@ describe("MoveThreadDialog", () => {
     } as never);
     useGitStore.setState({ statuses: {} });
     useProjectGroupStore.setState({ manualGroups: {}, lastUsedAt: {} });
-    useSharedSettings.setState({ workspaces: [] });
+    useSharedSettings.setState({ workspaces: [], providerConfigs: {} });
     useWorkspaceStore.setState({ activeWorkspaceId: null, lastProjectIdByWorkspace: {} });
     hosts.resolve = (entity) =>
       entity.remoteServerId
@@ -202,11 +259,12 @@ describe("MoveThreadDialog", () => {
         "host-app-mac",
       ),
     );
-    // The composer is always shown, seeded on the source agent.
-    expect(await screen.findByPlaceholderText(/what to do next/)).toBeTruthy();
-    fireEvent.change(screen.getByPlaceholderText(/what to do next/), {
-      target: { value: "carry on" },
-    });
+    // The composer is always shown, seeded on the source agent, with no section labels.
+    const input = await screen.findByPlaceholderText("Tell Codex what to do next (optional)");
+    expect(screen.getByRole("button", { name: "Select model" })).toBeTruthy();
+    expect(screen.queryByText("Machine")).toBeNull();
+    expect(screen.queryByText("Agent")).toBeNull();
+    fireEvent.change(input, { target: { value: "carry on" } });
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
     await waitFor(() =>
       expect(transfer.move).toHaveBeenCalledWith(
@@ -361,6 +419,9 @@ describe("MoveThreadDialog", () => {
       ),
     ).toBeTruthy();
     expect(await screen.findByPlaceholderText(/what to do next/)).toBeTruthy();
+    expect(warnings()).toEqual([
+      "codex isn't set up on MacBook. Pick the agent that continues there.",
+    ]);
     fireEvent.click(screen.getByRole("button", { name: "Move" }));
     await waitFor(() =>
       expect(transfer.move).toHaveBeenCalledWith(
@@ -369,6 +430,365 @@ describe("MoveThreadDialog", () => {
         }),
       ),
     );
+  });
+
+  it("prompts a working agent's composer with the resume placeholder", async () => {
+    transfer.preview.mockResolvedValue(preview());
+    useAppStore.setState({ threads: [{ ...thread, status: "working" }] });
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    expect(await screen.findByPlaceholderText("Continue where you left off")).toBeTruthy();
+  });
+
+  it("carries the thread's crew by default and shows its name on the agent selector", async () => {
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew: CREW } }] });
+    transfer.preview.mockResolvedValue(preview({ targetCarriesCrew: true }));
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).toContain("Review crew");
+    fireEvent.click(await screen.findByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    expect(movedAgent()).toMatchObject({ kind: "codex", config: { crew: CREW } });
+  });
+
+  it("leaves the crew behind when the agent selection changes", async () => {
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew: CREW } }] });
+    transfer.preview.mockResolvedValue(preview());
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).toContain("Review crew");
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByText("claude model"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Select model" }).textContent).not.toContain(
+        "Review crew",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    const moved = movedAgent();
+    expect(moved.kind).toBe("claude");
+    expect(moved.config).not.toHaveProperty("crew");
+  });
+
+  it("keeps the crew when the source agent is missing and the replacement lead can lead one", async () => {
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew: CREW } }] });
+    transfer.preview.mockResolvedValue(preview({ agents: [CLAUDE], sourceAgentReady: false }));
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).toContain("Review crew");
+    fireEvent.click(await screen.findByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    expect(movedAgent()).toMatchObject({ kind: "claude", config: { crew: CREW } });
+  });
+
+  it("drops the crew when the replacement lead cannot lead a crew", async () => {
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew: CREW } }] });
+    transfer.preview.mockResolvedValue(
+      preview({ agents: [NO_CREW_LEAD], sourceAgentReady: false }),
+    );
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).not.toContain("Review crew");
+    fireEvent.click(await screen.findByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    const moved = movedAgent();
+    expect(moved.kind).toBe("gemini");
+    expect(moved.config).not.toHaveProperty("crew");
+  });
+
+  it("neither shows nor sends the crew for a target that does not carry crews", async () => {
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew: CREW } }] });
+    transfer.preview.mockResolvedValue(preview({ targetCarriesCrew: false }));
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).not.toContain("Review crew");
+    fireEvent.click(await screen.findByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    const moved = movedAgent();
+    expect(moved.kind).toBe("codex");
+    expect(moved.config).not.toHaveProperty("crew");
+  });
+
+  it("warns about crew roles that cannot run on the target and still moves", async () => {
+    const crew = {
+      ...CREW,
+      roles: [
+        ...CREW.roles,
+        {
+          id: "helper",
+          label: "Helper",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+          fallbacks: [{ agentKind: "gemini", model: "other-model" }],
+        },
+      ],
+    };
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+    transfer.preview.mockResolvedValue(preview());
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    expect(await screen.findByText("Not set up on MacBook: Helper.")).toBeTruthy();
+    expect(warnings()).toEqual(["Not set up on MacBook: Helper."]);
+    expect(screen.queryByText(/Not available on/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    expect(movedAgent()).toMatchObject({ kind: "codex", config: { crew } });
+  });
+
+  describe("unavailable crew role names", () => {
+    const unavailableRole = (label: string) => ({
+      id: label.toLowerCase(),
+      label,
+      selection: { agentKind: "gemini", model: "gemini-model" },
+    });
+    const crewOf = (labels: string[]) => ({
+      ...CREW,
+      roles: [...CREW.roles, ...labels.map(unavailableRole)],
+    });
+
+    it("names three unavailable roles in full without a count", async () => {
+      const crew = crewOf(["Builder", "Scout", "Tester"]);
+      useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+      transfer.preview.mockResolvedValue(preview());
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      const message = "Not set up on MacBook: Builder, Scout, Tester.";
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(warnings()).toEqual([message]);
+    });
+
+    it("names the first three and counts the rest when more roles are unavailable", async () => {
+      const crew = crewOf(["Builder", "Scout", "Tester", "Writer", "Planner"]);
+      useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+      transfer.preview.mockResolvedValue(preview());
+      transfer.move.mockResolvedValue(movedOutcome());
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      const message = "Not set up on MacBook: Builder, Scout, Tester, 2 more.";
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(warnings()).toEqual([message]);
+      expect(screen.queryByText(/Writer/)).toBeNull();
+      expect(screen.queryByText(/Planner/)).toBeNull();
+      // The roles stay in the carried crew; only the warning is shortened.
+      fireEvent.click(screen.getByRole("button", { name: "Move" }));
+      await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+      expect(movedAgent()).toMatchObject({ kind: "codex", config: { crew } });
+    });
+  });
+
+  it("names the missing lead and crew roles in one warning at the top", async () => {
+    const crew = {
+      ...CREW,
+      roles: [
+        ...CREW.roles,
+        {
+          id: "helper",
+          label: "Helper",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+        },
+        {
+          id: "scout",
+          label: "Scout",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+        },
+      ],
+    };
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+    transfer.preview.mockResolvedValue(preview({ agents: [CLAUDE], sourceAgentReady: false }));
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const message =
+      "Not set up on MacBook: codex, Helper, Scout. Pick the agent that continues there.";
+    const warning = await screen.findByText(message);
+    expect(warnings()).toEqual([message]);
+    // The one warning sits above the composer, in the top slot.
+    const composer = await screen.findByPlaceholderText(/what to do next/);
+    expect(
+      warning.compareDocumentPosition(composer) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByText(/Not available on/)).toBeNull();
+    expect(screen.queryByText(/isn't set up on MacBook/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    expect(movedAgent()).toMatchObject({ kind: "claude", config: { crew } });
+  });
+
+  it("does not warn about a helper on a provider the target has installed but not as a chat agent", async () => {
+    const crew = {
+      ...CREW,
+      roles: [
+        ...CREW.roles,
+        {
+          id: "helper",
+          label: "Helper",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+        },
+      ],
+    };
+    const oneShot = agent("gemini", "Gemini", {
+      presentationMode: "terminal",
+      presentationModes: ["terminal"],
+    });
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+    transfer.preview.mockResolvedValue(preview({ rosterAgents: [CODEX, CLAUDE, oneShot] }));
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).toContain("Review crew");
+    expect(warnings()).toEqual([]);
+  });
+
+  it("shows no availability warning when the target roster could not be read", async () => {
+    const crew = {
+      ...CREW,
+      roles: [
+        {
+          id: "helper",
+          label: "Helper",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+        },
+      ],
+    };
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+    transfer.preview.mockResolvedValue(preview({ rosterAgents: null }));
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    await screen.findByRole("button", { name: "Select model" });
+    expect(warnings()).toEqual([]);
+  });
+
+  it("shows no availability warning when every crew role can run on the target", async () => {
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew: CREW } }] });
+    transfer.preview.mockResolvedValue(preview());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).toContain("Review crew");
+    expect(warnings()).toEqual([]);
+  });
+
+  it("drops the availability warning once the agent selection leaves the crew behind", async () => {
+    const crew = {
+      ...CREW,
+      roles: [
+        {
+          id: "helper",
+          label: "Helper",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+        },
+      ],
+    };
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+    transfer.preview.mockResolvedValue(preview());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    expect(await screen.findByText("Not set up on MacBook: Helper.")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Select model" }));
+    fireEvent.click(await screen.findByText("claude model"));
+    await waitFor(() => expect(warnings()).toEqual([]));
+  });
+
+  it("shows no availability warning for a target that does not carry crews", async () => {
+    const crew = {
+      ...CREW,
+      roles: [
+        {
+          id: "helper",
+          label: "Helper",
+          selection: { agentKind: "gemini", model: "gemini-model" },
+        },
+      ],
+    };
+    useAppStore.setState({ threads: [{ ...thread, config: { model: "gpt-5", crew } }] });
+    transfer.preview.mockResolvedValue(preview({ targetCarriesCrew: false }));
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    await screen.findByRole("button", { name: "Select model" });
+    expect(warnings()).toEqual([]);
+  });
+
+  describe("layout", () => {
+    function footerButtons() {
+      return [
+        screen.getByRole("button", { name: "Cancel" }),
+        screen.getByRole("button", { name: "Move" }),
+      ];
+    }
+
+    it("fills the compact body with the composer and shares the footer row equally", async () => {
+      layout.compact = true;
+      transfer.preview.mockResolvedValue(preview());
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      await screen.findByPlaceholderText(/what to do next/);
+      const composer = document.querySelector("[data-poracode-composer]");
+      expect(composer?.hasAttribute("data-fill-height")).toBe(true);
+      expect(composer?.className).toContain("flex-1");
+      expect(composer?.className).toContain("min-h-0");
+      expect(document.querySelector(".modal__body")?.className).toContain("flex-1");
+      expect(document.querySelector(".modal__body")?.className).toContain("min-h-0");
+      for (const button of footerButtons()) expect(button.className).toContain("flex-1");
+      // The machine row stays above the composer and the branch row below it.
+      const worktree = document.querySelector("[data-move-worktree-row]");
+      expect(composer?.compareDocumentPosition(worktree as Node)).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      );
+    });
+
+    it("keeps the desktop dialog at its natural height with content-sized footer buttons", async () => {
+      transfer.preview.mockResolvedValue(preview());
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      await screen.findByPlaceholderText(/what to do next/);
+      const composer = document.querySelector("[data-poracode-composer]");
+      expect(composer).not.toBeNull();
+      expect(composer?.hasAttribute("data-fill-height")).toBe(false);
+      expect(composer?.hasAttribute("class")).toBe(false);
+      expect(document.querySelector(".modal__body")?.className).not.toContain("flex-1");
+      for (const button of footerButtons()) expect(button.className).not.toContain("flex-1");
+    });
+  });
+
+  it("sends no crew for a thread without one", async () => {
+    transfer.preview.mockResolvedValue(preview());
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    expect(movedAgent().config).not.toHaveProperty("crew");
+  });
+
+  it("never gains a crew from a saved provider config on a replacement lead", async () => {
+    // An older app version could save a crew inside a provider config.
+    useSharedSettings.setState({
+      providerConfigs: { claude: { model: "claude-model", crew: CREW } },
+    });
+    transfer.preview.mockResolvedValue(preview({ agents: [CLAUDE], sourceAgentReady: false }));
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    const picker = await screen.findByRole("button", { name: "Select model" });
+    expect(picker.textContent).not.toContain("Review crew");
+    fireEvent.click(await screen.findByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    const moved = movedAgent();
+    expect(moved.kind).toBe("claude");
+    expect(moved.config).not.toHaveProperty("crew");
+  });
+
+  it("never gains a crew from a saved provider config when the agent selection changes", async () => {
+    useSharedSettings.setState({
+      providerConfigs: { claude: { model: "claude-model", crew: CREW } },
+    });
+    transfer.preview.mockResolvedValue(preview());
+    transfer.move.mockResolvedValue(movedOutcome());
+    render(<MoveThreadDialog sourceThreadId="thread-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Select model" }));
+    fireEvent.click(await screen.findByText("claude model"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Select model" }).textContent).toContain(
+        "claude model",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() => expect(transfer.move).toHaveBeenCalled());
+    const moved = movedAgent();
+    expect(moved.kind).toBe("claude");
+    expect(moved.config).not.toHaveProperty("crew");
   });
 
   it("hides the composer and disables Move when no chat agent is ready", async () => {
@@ -414,6 +834,80 @@ describe("MoveThreadDialog", () => {
         "GPU box is reached through this computer, so you can't open it while this computer is off.",
       ),
     ).toBeTruthy();
+  });
+
+  describe("one warning block", () => {
+    const GPU_ENV = {
+      servers: [
+        {
+          desktopId: "env-child",
+          connectionId: "env-1",
+          label: "Poracode on GPU box",
+          transport: { kind: "environment", environmentId: "e1", managedHostDesktopId: "me" },
+        },
+      ],
+    };
+    const BLOCKER = "This thread has no conversation to move yet.";
+    const VIA_COMPUTER =
+      "GPU box is reached through this computer, so you can't open it while this computer is off.";
+    const SETUP = "codex isn't set up on GPU box. Pick the agent that continues there.";
+    const WORKING = "The agent is working. Moving stops it here and resumes the work on GPU box.";
+    const OFFLINE = "GPU box is offline. Connect to it first.";
+
+    it("joins the blocker, through-this-computer, setup and working warnings in priority order", async () => {
+      useAppStore.setState({
+        projects: [LOCAL, ENV],
+        threads: [{ ...thread, status: "working" }],
+      });
+      useRemoteServersStore.setState({
+        ...GPU_ENV,
+        runtime: runtime("online", "env-1"),
+      } as never);
+      transfer.preview.mockResolvedValue(
+        preview({
+          blocker: "no_history",
+          project: { projectId: "host-app-env", name: "App", matched: true, git: true },
+          agents: [CLAUDE],
+          sourceAgentReady: false,
+        }),
+      );
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      const message = [BLOCKER, VIA_COMPUTER, SETUP, WORKING].join(" ");
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(warnings()).toEqual([message]);
+    });
+
+    it("joins the offline, through-this-computer and working warnings in priority order", async () => {
+      // An offline target has no preview, so its setup and crew warnings cannot show with it.
+      useAppStore.setState({
+        projects: [LOCAL, ENV],
+        threads: [{ ...thread, status: "working" }],
+      });
+      useRemoteServersStore.setState({
+        ...GPU_ENV,
+        runtime: runtime("offline", "env-1"),
+      } as never);
+      transfer.preview.mockResolvedValue(preview());
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      const message = [OFFLINE, VIA_COMPUTER, WORKING].join(" ");
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(warnings()).toEqual([message]);
+      expect(transfer.preview).not.toHaveBeenCalled();
+    });
+
+    it("leaves the muted Git note as its own line beside the warning", async () => {
+      useAppStore.setState({ threads: [{ ...thread, status: "working" }] });
+      const base = preview();
+      transfer.preview.mockResolvedValue({ ...base, source: { ...base.source, git: undefined } });
+      render(<MoveThreadDialog sourceThreadId="thread-1" />);
+      const note = await screen.findByText(
+        "Only the conversation moves: this folder isn't a Git repository.",
+      );
+      expect(note.classList.contains("text-muted")).toBe(true);
+      expect(warnings()).toEqual([
+        "The agent is working. Moving stops it here and resumes the work on MacBook.",
+      ]);
+    });
   });
 
   it("shows Stop and move from the live thread status, then flips back when it settles", async () => {

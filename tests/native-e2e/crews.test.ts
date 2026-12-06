@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { controlRequest, pairAndAuth, startLab } from "./helpers/testClient.ts";
+import { MAX_CREW_ROLE_PARALLEL } from "@/shared/crew";
 import { CREW_FIXTURE } from "./harness/crewFixtures.ts";
 
 let lab: Awaited<ReturnType<typeof startLab>> | undefined;
@@ -52,7 +53,9 @@ it("round trips optional saved Crews through existing settings and runtime bindi
   const invalid = await fetch(new URL("api/settings", lab.httpBaseUrl), {
     method: "POST",
     headers,
-    body: JSON.stringify({ crews: [{ ...copy, roles: [{ ...copy.roles[0], parallel: 5 }] }] }),
+    body: JSON.stringify({
+      crews: [{ ...copy, roles: [{ ...copy.roles[0], parallel: MAX_CREW_ROLE_PARALLEL + 1 }] }],
+    }),
   });
   expect(invalid.status).toBe(400);
   expect((await read()).settings.crews).toEqual([CREW_FIXTURE, copy]);
