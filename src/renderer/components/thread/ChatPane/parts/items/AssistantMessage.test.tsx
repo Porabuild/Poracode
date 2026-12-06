@@ -1,9 +1,10 @@
 import { Profiler } from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import type { PoracodeBridge } from "@/shared/ipc";
 import { AppProvider } from "@/renderer/components/ui/provider";
+import { DeferredItemMarkdownInner } from "@/renderer/deferredFeatures";
 import { useAppStore } from "@/renderer/state/appStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import { ChatPaneActionsContext } from "../../chatPaneActionsContext";
@@ -851,6 +852,159 @@ describe("AssistantMessage", () => {
       expect(view.container.querySelector(".poracode-message-action-strip")).toHaveClass(
         "[@media(hover:hover)]:opacity-0",
       );
+    });
+  });
+
+  describe("code fence wrap choices", () => {
+    const fence = "```text\nfirst code block\n```";
+    const item = (overrides: Partial<RuntimeChatItem> = {}): RuntimeChatItem => ({
+      id: "review-wrap",
+      type: "assistant_message",
+      state: "updated",
+      streams: { assistant_text: fence },
+      ...overrides,
+    });
+    const view = (current: RuntimeChatItem) => (
+      <AppProvider>
+        <AssistantMessage threadId="review-thread" item={current} isTurnActive />
+      </AppProvider>
+    );
+    const wrapToggle = () => screen.getByRole("button", { name: "Wrap lines" });
+
+    beforeAll(async () => {
+      await DeferredItemMarkdownInner.preload();
+    });
+
+    it("retains the choice when the same stream settles", async () => {
+      const rendered = render(view(item()));
+      fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+
+      rendered.rerender(view(item({ state: "completed" })));
+
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+    });
+
+    it("retains the choice when a completed authoritative payload appends prose", async () => {
+      const rendered = render(view(item()));
+      fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+
+      rendered.rerender(
+        view(
+          item({
+            state: "completed",
+            payload: {
+              displayAuthoritative: true,
+              content: [{ kind: "text", text: `${fence}\n\nFinal note.` }],
+            },
+          }),
+        ),
+      );
+      await waitFor(() => expect(screen.getByText("Final note.")).toBeTruthy());
+
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+    });
+
+    it("retains the choice when a native visual starts streaming after a fence", async () => {
+      const rendered = render(view(item()));
+      fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+
+      rendered.rerender(
+        view(
+          item({ streams: { assistant_text: `${fence}\n\n\`\`\`poracode-visual-v1 Chart\n{}` } }),
+        ),
+      );
+      await waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
+
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+    });
+
+    it("keeps duplicate fences distinct when a native visual splits the prose parts", async () => {
+      const duplicate = "```text\nsame block\n```";
+      const visual =
+        '\n\n```poracode-visual-v1 Chart\n{"blocks":[{"type":"outputs","items":[{"label":"Total","value":42}]}]}\n```';
+      const rendered = render(
+        view(item({ streams: { assistant_text: `${duplicate}\n\n${duplicate}` } })),
+      );
+      const initialToggles = await screen.findAllByRole("button", { name: "Wrap lines" });
+      fireEvent.click(initialToggles[1]!);
+
+      rendered.rerender(
+        view(item({ streams: { assistant_text: `${duplicate}${visual}\n\n${duplicate}` } })),
+      );
+
+      const toggles = await screen.findAllByRole("button", { name: "Wrap lines" });
+      expect(toggles[0]).toHaveAttribute("aria-pressed", "true");
+      expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+      const surfaces = document.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
+      expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
+      expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+    });
+
+    it("starts wrapped when an authoritative payload replaces the fenced text", async () => {
+      const rendered = render(view(item()));
+      fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+
+      rendered.rerender(
+        view(
+          item({
+            state: "completed",
+            payload: {
+              displayAuthoritative: true,
+              content: [{ kind: "text", text: "```text\nunrelated block\n```" }],
+            },
+          }),
+        ),
+      );
+      await waitFor(() => expect(screen.getByText("unrelated block")).toBeTruthy());
+
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
+    });
+
+    it("starts wrapped when a different message renders in the same row", async () => {
+      const rendered = render(view(item()));
+      fireEvent.click(await screen.findByRole("button", { name: "Wrap lines" }));
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "false");
+
+      rendered.rerender(view(item({ id: "next-message" })));
+
+      expect(wrapToggle()).toHaveAttribute("aria-pressed", "true");
+    });
+
+    it("rebuilds the fence ordinal map once when a reference definition regroups many fences", async () => {
+      const { default: ItemMarkdownInner } =
+        await import("@/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner");
+      const fences = Array.from(
+        { length: 60 },
+        (_, index) => `\`\`\`text\nblock ${index}\n\`\`\``,
+      ).join("\n\n");
+      const markdown = (source: string) => (
+        <AppProvider>
+          <ItemMarkdownInner text={source} />
+        </AppProvider>
+      );
+      const rendered = render(markdown(fences));
+      const buttons = await screen.findAllByRole("button", { name: "Wrap lines" });
+      fireEvent.click(buttons[0]!);
+
+      const query = Element.prototype.querySelectorAll;
+      let scans = 0;
+      Element.prototype.querySelectorAll = function (this: Element, selector: string) {
+        if (selector === ".lc-chat-code-fence" && this.classList.contains("lc-chat-markdown")) {
+          scans++;
+        }
+        return query.call(this, selector);
+      } as typeof Element.prototype.querySelectorAll;
+      try {
+        rendered.rerender(markdown(`${fences}\n\n[ref]: /tmp/notes.md`));
+      } finally {
+        Element.prototype.querySelectorAll = query;
+      }
+
+      expect(scans).toBe(1);
     });
   });
 });

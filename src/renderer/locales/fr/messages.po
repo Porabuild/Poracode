@@ -13053,6 +13053,7 @@ msgstr "Aucune fenêtre signalée"
 msgid "No workflow runs found."
 msgstr "Aucune exécution de workflow trouvée."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "No wrap"
 msgstr "Pas de retour à la ligne"
@@ -17459,6 +17460,10 @@ msgstr "Faire défiler vers le bas"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Faire défiler jusqu'à l'invite : {preview}"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
+msgid "Scrollable code block"
+msgstr "Bloc de code défilable"
 
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -23462,6 +23467,7 @@ msgstr "Arbre de travail : {worktreeLabel}"
 msgid "Worktrees"
 msgstr "Arbres de travail"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx

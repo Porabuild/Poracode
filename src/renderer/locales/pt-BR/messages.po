@@ -13054,6 +13054,7 @@ msgstr "Nenhuma janela relatada"
 msgid "No workflow runs found."
 msgstr "Nenhuma execução de fluxo de trabalho encontrada."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "No wrap"
 msgstr "Sem quebra de linha"
@@ -17460,6 +17461,10 @@ msgstr "Rolar até o fim"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Rolar até o prompt: {preview}"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
+msgid "Scrollable code block"
+msgstr "Bloco de código rolável"
 
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -23463,6 +23468,7 @@ msgstr "Árvore de trabalho: {worktreeLabel}"
 msgid "Worktrees"
 msgstr "Árvores de trabalho"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx

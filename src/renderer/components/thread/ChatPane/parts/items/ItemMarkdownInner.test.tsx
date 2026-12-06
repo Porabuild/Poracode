@@ -649,8 +649,8 @@ describe("ItemMarkdownInner", () => {
     expect(rich.container.innerHTML).toBe(finalMarkup);
   });
 
-  it("routes supported fenced code blocks through CodeBlock", () => {
-    render(
+  it("routes supported fenced code blocks through the shared content surface", () => {
+    const { container } = render(
       <AppProvider>
         <ItemMarkdownInner
           text={"```css\n.animate-tool-call-enter {\n  animation: fade-in;\n}\n```"}
@@ -660,11 +660,14 @@ describe("ItemMarkdownInner", () => {
 
     expect(screen.getByTestId("code-block")).toHaveAttribute("data-lang", "css");
     expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+    const surface = container.querySelector(".lc-chat-code-fence");
+    expect(surface).not.toBeNull();
+    expect(surface!.classList.contains("content-surface")).toBe(true);
+    expect(surface).toContainElement(screen.getByTestId("code-block"));
     expect(codeBlockSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         text: ".animate-tool-call-enter {\n  animation: fade-in;\n}",
         lang: "css",
-        className: expect.stringContaining("not-prose"),
       }),
     );
   });
@@ -680,26 +683,178 @@ describe("ItemMarkdownInner", () => {
     expect(container.querySelector("code")).toHaveTextContent("const value = 1");
   });
 
-  it("falls back to a plain pre/code block for language-less fences", () => {
+  it.each([
+    { name: "language-less", info: "" },
+    { name: "text", info: "text" },
+  ])(
+    "routes $name fences through a plain block on the shared content surface",
+    async ({ info }) => {
+      const body = `  keep  leading spaces\n    second line\n${"x".repeat(200)}\n`;
+      const clipboard = mockClipboardWriteText();
+      try {
+        const { container } = render(
+          <AppProvider>
+            <ItemMarkdownInner text={`\`\`\`${info}\n${body}\`\`\``} />
+          </AppProvider>,
+        );
+
+        expect(screen.queryByTestId("code-block")).not.toBeInTheDocument();
+        const surface = container.querySelector<HTMLElement>(".lc-chat-code-fence");
+        expect(surface).not.toBeNull();
+        expect(surface!.classList.contains("content-surface")).toBe(true);
+        expect(surface!.querySelector("pre")!.textContent).toBe(body);
+
+        fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+        await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith(body.slice(0, -1)));
+      } finally {
+        clipboard.restore();
+      }
+    },
+  );
+
+  it("toggles wrapping independently per fence with a stable label", () => {
     const { container } = render(
       <AppProvider>
-        <ItemMarkdownInner text={"```\nplain block\n```"} />
+        <ItemMarkdownInner text={"```text\nfirst\n```\n\n```text\nsecond\n```"} />
       </AppProvider>,
     );
+    const [firstToggle, secondToggle] = screen.getAllByRole("button", { name: "Wrap lines" });
+    expect(firstToggle).toHaveAttribute("aria-pressed", "true");
+    expect(secondToggle).toHaveAttribute("aria-pressed", "true");
+    expect(firstToggle).toHaveClass("bg-default", "text-foreground");
+    const surfaces = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
+    expect(surfaces).toHaveLength(2);
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
+    const [firstViewport] = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence-viewport");
+    expect(firstViewport).not.toHaveAttribute("tabindex");
 
-    expect(screen.queryByTestId("code-block")).not.toBeInTheDocument();
-    expect(container.querySelector("pre > code")).toHaveTextContent("plain block");
+    fireEvent.click(firstToggle!);
+    expect(firstToggle).toHaveAttribute("aria-pressed", "false");
+    expect(firstToggle).toHaveAccessibleName("Wrap lines");
+    expect(firstToggle).toHaveClass("text-muted");
+    expect(secondToggle).toHaveAttribute("aria-pressed", "true");
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "false");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "true");
+    expect(firstViewport).toHaveAttribute("tabindex", "0");
+    expect(firstViewport).toHaveAttribute("role", "region");
+    expect(firstViewport).toHaveAttribute("aria-label", "Scrollable code block");
+
+    fireEvent.click(firstToggle!);
+    expect(firstToggle).toHaveAttribute("aria-pressed", "true");
+    expect(firstToggle).toHaveClass("bg-default", "text-foreground");
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
+    expect(firstViewport).not.toHaveAttribute("tabindex");
   });
 
-  it("falls back to a plain pre/code block for unsupported fence languages", () => {
+  it("keeps a fence's wrap choice through content updates", () => {
+    const first = "```text\nfirst\n```";
+    const { rerender } = render(
+      <AppProvider>
+        <ItemMarkdownInner text={first} />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Wrap lines" }));
+    expect(screen.getByRole("button", { name: "Wrap lines" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    rerender(
+      <AppProvider>
+        <ItemMarkdownInner text={"```text\nfirst\nstreamed continuation\n```"} />
+      </AppProvider>,
+    );
+    expect(screen.getByRole("button", { name: "Wrap lines" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it.each([
+    { name: "a link reference", suffix: "[ref]: /tmp/notes.md" },
+    { name: "a footnote definition", suffix: "[^1]: Footnote body." },
+  ])("keeps per-fence wrap choices when a trailing $name regroups the blocks", ({ suffix }) => {
+    const fences = "```text\nfirst\n```\n\n```text\nsecond\n```";
+    const view = (text: string) => (
+      <AppProvider>
+        <ItemMarkdownInner text={text} />
+      </AppProvider>
+    );
+    const { container, rerender } = render(view(fences));
+    let toggles = screen.getAllByRole("button", { name: "Wrap lines" });
+    expect(toggles).toHaveLength(2);
+    fireEvent.click(toggles[1]!);
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+    const secondSurfaceBefore = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence")[1];
+
+    rerender(view(`${fences}\n\n${suffix}`));
+
+    toggles = screen.getAllByRole("button", { name: "Wrap lines" });
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0]).toHaveAttribute("aria-pressed", "true");
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+    const surfaces = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
+    // The block regroup remounts the later fence; its choice must still hold.
+    expect(surfaces[1]).not.toBe(secondSurfaceBefore);
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+  });
+
+  it("keeps duplicate fences distinct when a trailing reference regroups the blocks", () => {
+    const fences = "```text\nsame\n```\n\n```text\nsame\n```";
+    const view = (text: string) => (
+      <AppProvider>
+        <ItemMarkdownInner text={text} />
+      </AppProvider>
+    );
+    const { container, rerender } = render(view(fences));
+    let toggles = screen.getAllByRole("button", { name: "Wrap lines" });
+    expect(toggles).toHaveLength(2);
+    fireEvent.click(toggles[1]!);
+    const secondSurfaceBefore = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence")[1];
+
+    rerender(view(`${fences}\n\n[ref]: /tmp/notes.md`));
+
+    toggles = screen.getAllByRole("button", { name: "Wrap lines" });
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0]).toHaveAttribute("aria-pressed", "true");
+    expect(toggles[1]).toHaveAttribute("aria-pressed", "false");
+    const surfaces = container.querySelectorAll<HTMLElement>(".lc-chat-code-fence");
+    expect(surfaces[1]).not.toBe(secondSurfaceBefore);
+    expect(surfaces[0]).toHaveAttribute("data-wrap", "true");
+    expect(surfaces[1]).toHaveAttribute("data-wrap", "false");
+  });
+
+  it("copies raw fence text while wrapping is off", async () => {
+    const body = `  keep  leading spaces\n    second line\n${"x".repeat(80)}`;
+    const clipboard = mockClipboardWriteText();
+    try {
+      render(
+        <AppProvider>
+          <ItemMarkdownInner text={`\`\`\`text\n${body}\n\`\`\``} />
+        </AppProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Wrap lines" }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+      await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith(body));
+    } finally {
+      clipboard.restore();
+    }
+  });
+
+  it("does not frame or offer copy for an empty fence", () => {
     const { container } = render(
       <AppProvider>
-        <ItemMarkdownInner text={"```text\nplain block\n```"} />
+        <ItemMarkdownInner text={"Before prose.\n\n```\n```\n\nAfter prose."} />
       </AppProvider>,
     );
 
-    expect(screen.queryByTestId("code-block")).not.toBeInTheDocument();
-    expect(container.querySelector("pre > code")).toHaveTextContent("plain block");
+    expect(container).toHaveTextContent("Before prose.");
+    expect(container).toHaveTextContent("After prose.");
+    expect(container.querySelector(".lc-chat-code-fence")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy code" })).not.toBeInTheDocument();
   });
 
   it("treats range/path fence info as a code fence header, not visible body text", () => {
@@ -1351,6 +1506,19 @@ describe("ItemMarkdownInner", () => {
     expect(openExternal).toHaveBeenCalledWith("https://example.test/docs");
   });
 });
+
+function mockClipboardWriteText() {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  return {
+    writeText,
+    restore: () => {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    },
+  };
+}
 
 function makeActions(overrides?: Partial<ChatPaneActions>): ChatPaneActions {
   return {

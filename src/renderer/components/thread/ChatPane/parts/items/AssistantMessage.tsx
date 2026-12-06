@@ -37,6 +37,7 @@ import { useWindowedAssistantText } from "./useWindowedAssistantText";
 import { isMessageReplyFormFallback } from "../../../messageReplyForms";
 import { selectAssistantTurnRowState } from "../../chatPaneSelectors";
 import { ThreadForkTurnAction } from "../../../ThreadForkControls";
+import { MarkdownCodeFenceWrapScope } from "./markdownCodeFenceWrap";
 
 interface AssistantMessageProps {
   threadId: string;
@@ -126,7 +127,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     ) : null;
   return (
     <Surface variant="transparent" className={chatMessageSurfaceClass}>
-      <div className="min-w-0 leading-snug">
+      <MarkdownCodeFenceWrapScope key={item.id} className="min-w-0 leading-snug">
         {textBody}
         {videos.map((block, index) =>
           block.kind === "file" ? (
@@ -162,7 +163,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             <PixelLoader size="xxs" />
           </div>
         ) : null}
-      </div>
+      </MarkdownCodeFenceWrapScope>
       {reserveCopyButtonSpace || completedTurnStartedAt !== undefined ? (
         <div
           className={`poracode-message-action-strip mt-1 flex min-h-6 items-center gap-0.5 opacity-100 transition-opacity ${keepActionsVisible ? "" : "[@media(hover:hover)]:opacity-0"} [@media(hover:hover)]:group-hover/checkpoint:opacity-100 focus-within:opacity-100`}

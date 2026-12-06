@@ -7133,6 +7133,51 @@ html[data-platform="darwin"][data-client-host="electron"] .poracode-sidebar-proj
   white-space: pre-wrap;
   overflow-wrap: break-word;
 }
+/* Chat fences use the shared ContentSurface as their card. The inner pre/code
+   keep whitespace and break oversized tokens instead of clipping; Shiki's
+   highlighted pre/code inherit the same rules. */
+.lc-chat-markdown .lc-chat-code-fence pre,
+.lc-chat-markdown .lc-chat-code-fence code {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Only the fence body scrolls when wrapping is off; the in-flow toolbar and
+   the page stay fixed. Padding lives here so the toolbar sits above the body
+   without overlapping it. */
+.lc-chat-markdown .lc-chat-code-fence-viewport {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 0.5em 0.375em;
+  overscroll-behavior-x: contain;
+}
+.lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] .lc-chat-code-fence-viewport {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] pre,
+.lc-chat-markdown .lc-chat-code-fence[data-wrap="false"] code {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+/* User-defined palettes can pick a panel fill outside the range the chat's
+   fixed syntax colors read on. Clamp only a body that actually contains
+   highlighted markup, keeping the palette's hue and chroma, so the toolbar,
+   plain fences, and language fences still waiting on (or unable to load)
+   Shiki keep the authored fill and readable fallback text. */
+html[data-theme-preset^="custom:"][data-theme="dark"] .lc-chat-code-fence-viewport:has(.lc-shiki) {
+  background-color: oklch(from var(--content-surface-fill) min(l, 0.32) c h);
+}
+html[data-theme-preset^="custom:"][data-theme="light"] .lc-chat-code-fence-viewport:has(.lc-shiki) {
+  background-color: oklch(from var(--content-surface-fill) max(l, 0.93) c h);
+}
 .lc-chat-markdown .katex,
 .poracode-markdown-preview .katex {
   color: inherit;

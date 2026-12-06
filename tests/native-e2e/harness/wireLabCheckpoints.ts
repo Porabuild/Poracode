@@ -165,6 +165,14 @@ export function applyLabCheckpoint(lab: WireLab, id: CheckpointFixtureId): void 
     lab.lifecycle.prepareTranscriptCode();
     return;
   }
+  if (id === "transcript-code-wrap-ready") {
+    lab.lifecycle.prepareTranscriptCodeWrap();
+    return;
+  }
+  if (id === "transcript-code-wrap-live-ready") {
+    lab.lifecycle.prepareTranscriptCodeWrapLive();
+    return;
+  }
   if (id === "transcript-source-link-ready") {
     lab.lifecycle.prepareTranscriptSourceLink();
     lab.workspace.prepareLinkedSourceFile("Nightly");

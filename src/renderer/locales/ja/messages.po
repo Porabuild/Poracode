@@ -13052,6 +13052,7 @@ msgstr "ウィンドウは報告されませんでした"
 msgid "No workflow runs found."
 msgstr "ワークフロー実行が見つかりません。"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "No wrap"
 msgstr "ラップなし"
@@ -17458,6 +17459,10 @@ msgstr "一番下までスクロール"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "プロンプトまでスクロール: {preview}"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
+msgid "Scrollable code block"
+msgstr "スクロール可能なコードブロック"
 
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -23461,6 +23466,7 @@ msgstr "ワークツリー: {worktreeLabel}"
 msgid "Worktrees"
 msgstr "ワークツリー"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx

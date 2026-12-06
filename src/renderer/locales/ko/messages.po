@@ -13054,6 +13054,7 @@ msgstr "보고된 창 없음"
 msgid "No workflow runs found."
 msgstr "워크플로 실행을 찾을 수 없습니다."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "No wrap"
 msgstr "줄바꿈 없음"
@@ -17460,6 +17461,10 @@ msgstr "맨 아래로 스크롤"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "프롬프트로 스크롤: {preview}"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
+msgid "Scrollable code block"
+msgstr "스크롤 가능한 코드 블록"
 
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -23463,6 +23468,7 @@ msgstr "작업 트리: {worktreeLabel}"
 msgid "Worktrees"
 msgstr "작업 트리"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx

@@ -5,6 +5,7 @@ import {
   FIXTURE_TERMINAL_ID,
   FIXTURE_THREAD_ID,
 } from "./labFixtures.ts";
+import { TRANSCRIPT_CODE_WRAP_SETTLED_TEXT } from "./lifecycleTranscriptFixtures.ts";
 
 export const FAULT_FIXTURE_IDS = [
   "delay-token",
@@ -50,6 +51,7 @@ export const FRAME_FIXTURE_IDS = [
   "runtime-live-content-delta",
   "runtime-live-request-opened",
   "runtime-live-request-resolved",
+  "runtime-wrap-code-completed",
   "terminal-output",
   "desktop-event",
   "resync-required",
@@ -84,6 +86,8 @@ export const CHECKPOINT_FIXTURE_IDS = [
   "transcript-editable-files-ready",
   "transcript-editable-files-reconnect",
   "transcript-code-ready",
+  "transcript-code-wrap-ready",
+  "transcript-code-wrap-live-ready",
   "transcript-source-link-ready",
   "transcript-video-ready",
   "transcript-video-held",
@@ -251,6 +255,18 @@ const FRAME_FIXTURES: Record<
       turnId: "turn-native-e2e-live",
       itemId: "item-native-e2e-live",
       delta: "Native live update",
+    },
+  },
+  "runtime-wrap-code-completed": {
+    kind: "runtime",
+    threadId: FIXTURE_THREAD_ID,
+    runtimeEvent: {
+      ...buildRuntimeEvent("item.completed", FIXTURE_THREAD_ID),
+      turnId: "turn-native-e2e-wrap",
+      itemId: "item-native-e2e-wrap",
+      payload: {
+        content: [{ kind: "text", text: TRANSCRIPT_CODE_WRAP_SETTLED_TEXT }],
+      },
     },
   },
   // Interactive-request family: the request.opened / request.resolved pair

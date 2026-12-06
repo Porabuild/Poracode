@@ -13054,6 +13054,7 @@ msgstr "Không có cửa sổ nào được báo cáo"
 msgid "No workflow runs found."
 msgstr "Không tìm thấy lần chạy quy trình nào."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 msgid "No wrap"
 msgstr "Không ngắt dòng"
@@ -17460,6 +17461,10 @@ msgstr "Cuộn xuống dưới cùng"
 #: src/renderer/components/thread/ChatPane/StickyPrompt.tsx
 msgid "Scroll to prompt: {preview}"
 msgstr "Cuộn đến lời nhắc: {preview}"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
+msgid "Scrollable code block"
+msgstr "Khối mã có thể cuộn"
 
 #: src/renderer/components/providers/grok/usageProfileSupport.ts
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
@@ -23463,6 +23468,7 @@ msgstr "Cây làm việc: {worktreeLabel}"
 msgid "Worktrees"
 msgstr "Cây làm việc"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ItemMarkdownInner.tsx
 #: src/renderer/views/GitReviewOverlay/parts/GitReviewPanel.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbar.tsx
 #: src/renderer/views/PullRequestsOverlay/changes/ChangesToolbarCompact.tsx
