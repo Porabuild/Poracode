@@ -47,6 +47,7 @@ import {
   type StructuredSessionUpdate,
   type ThreadHistory,
 } from "../base";
+import type { StructuredInterruptReason } from "../base/types";
 import { captureSupervisorException } from "../../diagnostics/sentry";
 import { resolveAgentBinaryPath } from "../binaryResolver";
 import { DeferredTurnCompletion } from "./deferredTurnCompletion";
@@ -56,6 +57,7 @@ import {
   hasLiveBackgroundWork,
 } from "./canonicalMapping/backgroundTasks";
 import { ClaudeBackgroundTaskControls } from "./backgroundTaskControls";
+import { ClaudeBackgroundStopDrain } from "./backgroundStopDrain";
 import {
   isExitPlanModeToolName,
   isSubAgentParentTool,
@@ -144,6 +146,13 @@ function parseClaudeRevertAnchor(anchor: ProviderRevertAnchor): ClaudeRevertAnch
  */
 const DEFERRED_FLUSH_RESUME_GRACE_MS = 5000;
 
+/**
+ * Grace for the owner CLI to exit through its own transport after `close()`.
+ * The force-termination below starts when this expires, so a hung `return()`
+ * can never strand disposal or skip joining the owned process.
+ */
+const CLI_SHUTDOWN_GRACE_MS = 2000;
+
 export class ClaudeSdkSession implements StructuredSessionHandle {
   launchOptions: AgentLaunchOptions = { suppressResumeConfigOverrides: true };
   /** Inline instructions mean "skill not native" here, and a slash command must stay last. */
@@ -206,6 +215,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   // live-task registry drains; flush it if the stream stops first.
   private readonly deferredCompletion = new DeferredTurnCompletion();
   private readonly backgroundTaskControls: ClaudeBackgroundTaskControls;
+  private readonly backgroundStopDrain: ClaudeBackgroundStopDrain;
   // Grace timer between the last task_notification draining the registry and
   // the deferred completion actually flushing. The SDK usually wakes the model
   // right after that notification to consume the results; flushing idle in
@@ -241,6 +251,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     this.backgroundTaskControls = new ClaudeBackgroundTaskControls(this.mapperState, () =>
       this.disposed ? undefined : this.queryRuntime,
     );
+    this.backgroundStopDrain = new ClaudeBackgroundStopDrain(this.backgroundTaskControls);
     // Its hook costs a control round-trip per tool batch, so only a session
     // the runtime may steer pays for it.
     if (input.mayReceiveContextSteers) {
@@ -830,6 +841,7 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   private reopenQuery(resumeSessionId: string | undefined, resumeSessionAt?: string): void {
     this.deferredCompletion.clear();
     this.clearDeferredFlushTimer();
+    this.backgroundStopDrain.cancel();
     this.stopGoalTracking();
     this.cancelPendingRequests();
     this.emitRuntimeEvents(
@@ -893,6 +905,21 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     if (file && (await file.dispose())) this.mcpConfigFiles.delete(runtime);
   }
 
+  /**
+   * A live (or still-starting) Claude query is a CLI process that can own
+   * background work (or a goal continuation) even when the thread is idle.
+   * Poracode intentionally does not keep a warm CLI process after an explicit
+   * Stop: retire the query and resume its saved session on the next submit.
+   * Steer interrupts reuse the process, so they never require this close.
+   */
+  requiresSessionCloseForInterrupt(reason: StructuredInterruptReason = "steer"): boolean {
+    return (
+      reason === "user-stop" &&
+      !this.disposed &&
+      (this.queryRuntime !== undefined || this.queryReady !== undefined)
+    );
+  }
+
   async interruptTurn(): Promise<void> {
     // A user Stop cancels ordinary follow-ups but not a queued goal set/clear
     // (see steersSurvivingInterrupt); the interrupted result delivers it.
@@ -915,10 +942,17 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
 
   forceCompleteTurn(): void {
     this.cancelPendingRequests("User cancelled tool execution.");
+    // A process-tree kill covers native children, but WSL/detached task trees
+    // can outlive the CLI. The drain owns the foreground interrupt and keeps
+    // the stream alive (via dispose) until the native stop controls and their
+    // terminal evidence settle. An empty roster keeps a short receptive window
+    // for a task-start frame racing this Stop.
+    const runtime = this.queryRuntime;
+    void this.backgroundStopDrain.begin(
+      runtime !== undefined,
+      runtime ? () => interruptClaudeQuery(runtime, true) : undefined,
+    );
     this.backgroundTaskControls.reset();
-    if (this.steerDelivery.hasPending && this.queryRuntime) {
-      void interruptClaudeQuery(this.queryRuntime, true).catch(() => {});
-    }
     this.pendingSteers = [];
     this.steerDelivery.reset();
     this.contextSteer?.cancel("The Claude turn ended before the context reached it.");
@@ -1165,20 +1199,52 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     }
   }
 
+  /** Resolves when a forced stop leaves native work unconfirmed. */
+  forcedStopWarning(): Promise<string | undefined> {
+    return this.backgroundStopDrain.warningForStop();
+  }
+
   dispose(): Promise<void> {
-    this.backgroundTaskControls.reset();
-    if (this.disposal) return this.disposal;
+    if (this.disposal) {
+      this.backgroundTaskControls.reset();
+      return this.disposal;
+    }
     const firstDisposal = !this.disposed;
-    this.disposed = true;
+    const taskDrain = this.backgroundStopDrain.begin(false);
+    // A provider stream must stay live while terminal task confirmations drain;
+    // otherwise every other frame is dropped until disposal.
+    if (!this.backgroundStopDrain.active) this.disposed = true;
+    this.backgroundTaskControls.reset();
     const disposal = Promise.resolve()
       .then(async () => {
         if (firstDisposal) this.closeSessionResources();
         // Query creation can still be resolving the executable or spawning its child.
         await this.queryReady?.catch(() => undefined);
         await Promise.all([...this.mcpConfigFiles.keys()].map((q) => this.releaseMcpConfigFile(q)));
+        await taskDrain;
+        this.disposed = true;
+        // Release the query input only after the native stop window closes.
+        this.promptQueue.close();
         let closeFailure: { error: unknown } | undefined;
         try {
-          this.queryRuntime?.close();
+          const runtime = this.queryRuntime;
+          runtime?.close();
+          // Let the owner CLI shut down through its own transport wait before
+          // the process-tree kill below force-terminates anything left. The
+          // grace is bounded: a hung return() must not strand cleanup.
+          if (typeof runtime?.return === "function") {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                runtime.return().catch(() => undefined),
+                new Promise<void>((resolve) => {
+                  timer = setTimeout(resolve, CLI_SHUTDOWN_GRACE_MS);
+                }),
+              ]);
+            } finally {
+              if (timer !== undefined) clearTimeout(timer);
+            }
+          }
         } catch (error) {
           closeFailure = { error };
         }
@@ -1213,7 +1279,6 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
     this.flushDeferredCompletion();
     this.cancelPendingRequests();
     this.emitRuntimeEvents(closeClaudeOpenItems(this.mapperState, { closePlan: true }));
-    this.promptQueue.close();
   }
 
   private cancelPendingRequests(message = "Session closed."): void {
@@ -1709,6 +1774,10 @@ export class ClaudeSdkSession implements StructuredSessionHandle {
   }
 
   private handleSdkMessage(message: SDKMessage): void {
+    if (this.backgroundStopDrain.active) {
+      this.backgroundStopDrain.observe(message);
+      return;
+    }
     if (this.backgroundTaskControls.shouldIgnore(message)) return;
     // Locally queued input is not provider history: Stop can clear it before
     // the SDK consumes it. A main-thread echo/reply confirms it was admitted.

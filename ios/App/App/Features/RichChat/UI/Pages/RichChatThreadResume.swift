@@ -57,6 +57,21 @@ extension RichChatThreadView {
     ) || threadStatusIsWorking
   }
 
+  /// A settled foreground row can still own live work: delegated agents remain
+  /// running tool calls and providers report background tasks. Stop is the only
+  /// composer control that ends them, so it stays in the empty send slot while
+  /// a typed prompt remains a normal send instead of a steer.
+  var canInterruptSettledWork: Bool {
+    RichChatPresentation.canInterruptSettledWork(
+      status: thread?.status,
+      liveDelegatedAgents: RichChatPresentation.activeDelegatedAgents(
+        in: suite.transcript.state.transcript?.itemsInOrder ?? []
+      ),
+      hasLiveWorkflow: session.workflowActivity.isLive(for: suite.transcript.state.target),
+      backgroundTaskCount: suite.transcript.state.backgroundTasks?.count ?? 0
+    )
+  }
+
   /// The composer's resume wiring: the plan, the relaunch for a refused send,
   /// and the hook every send reports to.
   var composerResume: RichChatComposerResumeContext {

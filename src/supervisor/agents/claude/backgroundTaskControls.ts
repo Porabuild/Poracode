@@ -43,6 +43,12 @@ type TaskInfo = {
 };
 type PendingStop = { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void };
 
+/** Native stop outcome for the task ids in one request. */
+export interface ClaudeBackgroundTaskStopResult {
+  /** Task ids whose native stop control rejected or could not be issued. */
+  readonly failedTaskIds: readonly string[];
+}
+
 /** Owns task timing and native Stop/output capabilities for one live CLI process. */
 export class ClaudeBackgroundTaskControls {
   private readonly tasks = new Map<string, TaskInfo>();
@@ -70,6 +76,36 @@ export class ClaudeBackgroundTaskControls {
     this.outputReads.clear();
     this.tasks.clear();
     this.reported.clear();
+  }
+
+  /** Send the SDK's `stop_task` control for the given task ids. */
+  stopTasks(taskIds: Iterable<string>): Promise<ClaudeBackgroundTaskStopResult> {
+    const ids = [...new Set(taskIds)];
+    if (ids.length === 0) return Promise.resolve({ failedTaskIds: [] });
+    const runtime = this.runtime();
+    if (!runtime?.stopTask) return Promise.resolve({ failedTaskIds: ids });
+    return Promise.all(
+      ids.map(async (id) => {
+        try {
+          await runtime.stopTask(id);
+          return undefined;
+        } catch {
+          return id;
+        }
+      }),
+    ).then((results) => ({
+      failedTaskIds: results.filter((id): id is string => id !== undefined),
+    }));
+  }
+
+  /** Tracked task ids with their current run id (undefined for level-only ids). */
+  knownTaskRuns(): Map<string, string | undefined> {
+    const runs = new Map<string, string | undefined>();
+    for (const [id, info] of this.tasks) runs.set(id, info.runId);
+    for (const id of this.state.liveBackgroundTaskIds ?? []) {
+      if (!runs.has(id)) runs.set(id, undefined);
+    }
+    return runs;
   }
 
   listActions(): readonly { id: string }[] {
@@ -114,6 +150,15 @@ export class ClaudeBackgroundTaskControls {
         const info = this.taskInfo(entry.task_id, entry.run_id, rosterIds);
         // A new run of a listed task replaces its Stop token; new members publish via the roster.
         changed ||= previous !== info && this.isListed(entry.task_id);
+      }
+      // The level is REPLACE: a task absent from it is not live, even if an
+      // earlier launch edge introduced it. A later task_started may add it
+      // again as newer work.
+      for (const [taskId, info] of [...this.tasks]) {
+        if (rosterIds.has(taskId)) continue;
+        this.stops.get(info.token)?.resolve();
+        this.cancelOutputRead(info.token);
+        this.tasks.delete(taskId);
       }
       return changed;
     }

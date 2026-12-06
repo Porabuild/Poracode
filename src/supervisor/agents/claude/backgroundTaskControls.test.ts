@@ -33,6 +33,35 @@ describe("Claude background task controls", () => {
     return { controls, state, stopTask, action };
   }
 
+  it("stops every known task before teardown, including level-only ids", async () => {
+    const { controls, state, stopTask } = setup();
+    state.liveBackgroundTaskIds = new Set(["server", "late-bash"]);
+
+    await expect(controls.stopTasks(state.liveBackgroundTaskIds ?? [])).resolves.toEqual({
+      failedTaskIds: [],
+    });
+
+    expect(stopTask).toHaveBeenCalledWith("server");
+    expect(stopTask).toHaveBeenCalledWith("late-bash");
+  });
+
+  it("propagates stop failures when there is no runtime or a control rejects", async () => {
+    const state = createClaudeMapperState("thread");
+    await expect(
+      new ClaudeBackgroundTaskControls(state, () => undefined).stopTasks(["server"]),
+    ).resolves.toEqual({ failedTaskIds: ["server"] });
+
+    const stopTask = vi
+      .fn<(taskId: string) => Promise<void>>()
+      .mockRejectedValue(new Error("gone"));
+    state.liveBackgroundTaskIds = new Set(["server"]);
+    const controls = new ClaudeBackgroundTaskControls(state, () => ({ stopTask }));
+    await expect(controls.stopTasks(["server"])).resolves.toEqual({
+      failedTaskIds: ["server"],
+    });
+    expect(stopTask).toHaveBeenCalledWith("server");
+  });
+
   it("waits for native termination after Stop is accepted, and coalesces repeated Stop", async () => {
     const { controls, stopTask, action } = setup();
     let settled = false;

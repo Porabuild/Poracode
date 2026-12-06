@@ -47,6 +47,7 @@ function stringArray(value: unknown, name: string): string[] {
 export async function dispatchWorkflow(
   args: Record<string, unknown>,
   ctx: SubagentToolContext,
+  signal?: AbortSignal,
 ): Promise<McpToolResult> {
   const startedAt = Date.now();
   const action = args.action === undefined ? "start" : args.action;
@@ -140,6 +141,7 @@ export async function dispatchWorkflow(
       return { id: task.id, dependsOn, writeScope, request };
     }),
   );
+  signal?.throwIfAborted();
   const { workflowId } = manager.start(parent, tasks);
   if (selections.length) ctx.recordExplicitSelections?.(selections);
   const timeoutMs = parseWaitTimeoutMs(args, ctx.maxWaitTimeoutMs);

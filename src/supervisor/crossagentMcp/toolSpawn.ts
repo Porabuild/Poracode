@@ -160,6 +160,7 @@ export function resolveSelectionArgs(
 export async function spawnAgent(
   args: Record<string, unknown>,
   ctx: SubagentToolContext,
+  signal?: AbortSignal,
 ): Promise<McpToolResult> {
   parseResultMode(args);
   const outputOptions = { outputMode: parseOutputMode(args) };
@@ -245,6 +246,7 @@ export async function spawnAgent(
         return resolveSelectionArgs(taskArgs, agents);
       }),
     );
+    signal?.throwIfAborted();
     const requests = parseSpawnRequests(
       {
         ...args,
@@ -300,10 +302,14 @@ export async function spawnAgent(
         roleSpawn.crewRole,
       );
       // A role reuses its helper's session unless the lead asks for a fresh one.
+      signal?.throwIfAborted();
       const continued =
         args.fresh_session === true
           ? undefined
           : await ctx.runManager.continueRole(ctx.parentThreadId, request, background);
+      // Stop during the follow-up join leaves no live attempt; never open a
+      // fresh one for the stopped turn.
+      signal?.throwIfAborted();
       const { runId } = continued ?? ctx.runManager.spawn(ctx.parentThreadId, request);
       const continuedFrom = continued ? { continued_from: continued.continuedFrom } : {};
       if (background) {
@@ -319,6 +325,7 @@ export async function spawnAgent(
   }
 
   const resolved = resolveSelectionArgs(args, await agentsFor(args));
+  signal?.throwIfAborted();
   const request = parseSpawnRequest(
     resolved.args,
     resolved.inheritedFallbacks,

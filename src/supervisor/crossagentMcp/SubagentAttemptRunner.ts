@@ -180,10 +180,13 @@ export class SubagentAttemptRunner {
    * Join/retry every child retirement that still holds capacity. Each join is
    * bounded; a still-hanging disposal keeps its custody instead of being
    * cancelled, so its eventual completion releases the slot exactly once.
+   * Pass `parentThreadId` to retry only one parent's retained custody (an
+   * explicit Stop must not touch another thread's children).
    */
-  async retryRetirements(): Promise<void> {
+  async retryRetirements(parentThreadId?: string): Promise<void> {
     let firstError: unknown;
     for (const resources of [...this.retainedRetirements]) {
+      if (parentThreadId !== undefined && resources.parentThreadId !== parentThreadId) continue;
       if (!resources.hasLiveResources) {
         this.retainedRetirements.delete(resources);
         continue;

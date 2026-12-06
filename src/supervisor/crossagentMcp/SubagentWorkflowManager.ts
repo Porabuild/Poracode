@@ -2,6 +2,7 @@ import { MAX_WAIT_TIMEOUT_MS } from "./waitTiming";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { compactResultCanContinue, type CompactResult } from "./compactResult";
+import type { RunLifecycleEvent } from "./RunLifecycle";
 import type { SpawnAgentRequest, SubagentWaitResult } from "./types";
 
 export interface WorkflowTask {
@@ -18,7 +19,7 @@ export interface SubagentWorkflowHost {
   getStatus(parentId: string, runId: string): SubagentWaitResult;
   getCapacity(parentId: string): number;
   roleRunningCount?(parentId: string, roleId: string): number;
-  subscribe(parentId: string, listener: (event: "changed" | "closed") => void): () => void;
+  subscribe(parentId: string, listener: (event: RunLifecycleEvent) => void): () => void;
   cancel(parentId: string, runId: string): Promise<void>;
 }
 
@@ -141,6 +142,8 @@ function stageRequest(task: WorkflowTask, dependencies: WorkflowTaskSnapshot[]):
  * Event-driven, parent-owned workflows. State is memory-only: app restart does
  * not resume stages. Compact reports survive the host's 50-run evidence window
  * only until this manager evicts the workflow (50 settled workflows per parent).
+ * An explicit parent interrupt cancels active graphs and fences queued launches
+ * while keeping their cancelled receipts; parent close evicts them.
  * Write scopes coordinate workflow ownership, not standalone runs, and are not filesystem sandboxes.
  */
 export class SubagentWorkflowManager {
@@ -209,13 +212,22 @@ export class SubagentWorkflowManager {
             }
             this.parents.get(parentId)?.();
             this.parents.delete(parentId);
-          } else {
+            return;
+          }
+          if (event === "interrupted") {
+            // Stop is terminal for work already launched or waiting to launch,
+            // but not for the parent: keep cancelled receipts and the
+            // subscription so later delegation can start new workflows.
             for (const record of this.workflows.values()) {
               if (record.parentId !== parentId) continue;
-              this.schedule(record);
-              if (record.waiters.size && this.hasPendingRequests(record)) {
-                for (const done of record.waiters) done();
-              }
+              void this.cancelRecord(record).catch(() => {});
+            }
+          }
+          for (const record of this.workflows.values()) {
+            if (record.parentId !== parentId) continue;
+            this.schedule(record);
+            if (record.waiters.size && this.hasPendingRequests(record)) {
+              for (const done of record.waiters) done();
             }
           }
         });

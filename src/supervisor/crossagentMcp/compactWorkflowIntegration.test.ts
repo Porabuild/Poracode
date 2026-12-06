@@ -358,6 +358,37 @@ describe("workflow MCP integration", () => {
     h.manager.cancelAllForThread(PARENT);
   });
 
+  it("parent interrupt fences a workflow's queued stages while keeping receipts and future work", async () => {
+    const h = makeHarness();
+    const started = await startWorkflow(context(h));
+    await flush();
+    expect(h.handles).toHaveLength(1);
+    const firstRunId = h.manager.listRuns(PARENT)[0]!.run_id;
+
+    await h.manager.interruptForThread(PARENT);
+    await flush();
+
+    const statusResponse = await dispatchTool(
+      "run_workflow",
+      { action: "status", workflow_id: started.workflow_id },
+      context(h),
+    );
+    const status = JSON.parse(statusResponse.content[0]!.text) as WorkflowSnapshot;
+    expect(status.status).toBe("cancelled");
+    expect(status.tasks.map((item) => item.status)).toEqual(["cancelled", "cancelled"]);
+    // The live receipt stays queryable and the dependent stage never launches.
+    expect(h.manager.getStatus(firstRunId, PARENT).status).toBe("cancelled");
+    expect(h.handles).toHaveLength(1);
+
+    // Future delegation for the same parent can still start a new workflow.
+    const next = await startWorkflow(context(h));
+    await flush();
+    expect(h.handles).toHaveLength(2);
+    expect(next.status).toBe("running");
+    h.manager.cancelAllForThread(PARENT);
+    await flush();
+  });
+
   it("collects a foreground two-stage workflow in one MCP call", async () => {
     const h = makeHarness();
     const resultPromise = dispatchTool(

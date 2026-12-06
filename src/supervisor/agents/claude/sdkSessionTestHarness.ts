@@ -12,11 +12,12 @@ export function createClaudeTestQuery() {
       .mockResolvedValue(undefined),
     applyFlagSettings: vi.fn<(settings: unknown) => Promise<void>>().mockResolvedValue(undefined),
     backgroundTasks: vi.fn<(toolUseId?: string) => Promise<boolean>>().mockResolvedValue(true),
+    stopTask: vi.fn<(taskId: string) => Promise<void>>().mockResolvedValue(undefined),
     initializationResult: async () => ({ commands: [] }),
     supportedCommands: async () => [],
     supportedModels: async () => [],
     getContextUsage: async () => null,
-    close: () => output.end(),
+    close: vi.fn<() => void>(() => output.end()),
     return: vi.fn<() => Promise<IteratorResult<SDKMessage, void>>>().mockResolvedValue({
       done: true,
       value: undefined,

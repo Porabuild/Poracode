@@ -62,6 +62,25 @@ describe("Claude SDK confirmed disposal", () => {
     expect(session.dispose()).toBe(pending);
   });
 
+  it("force-terminates the owned child when query.return never settles", async () => {
+    const { session, internal, runtime, close, child } = await fixture();
+    internal.spawnTrackedProcess(() => child as unknown as SpawnedProcess, true);
+    (runtime as unknown as { return: () => Promise<never> }).return = () =>
+      new Promise<never>(() => undefined);
+
+    vi.useFakeTimers();
+    try {
+      const pending = session.dispose();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(awaitProcessTermination).toHaveBeenCalledWith(child, { ownedProcessGroup: true });
+  });
+
   it("retains failed children for a later disposal retry", async () => {
     const { session, internal, child, onClose } = await fixture();
     internal.spawnTrackedProcess(() => child as unknown as SpawnedProcess);

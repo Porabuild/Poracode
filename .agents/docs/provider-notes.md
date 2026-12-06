@@ -133,6 +133,32 @@ CLI persists it to `disabledMcpServers` in the user's `~/.claude.json` project
 entry, which switches the server off for every Claude session in that directory
 and outlives the session.
 
+Claude background tasks (backgrounded Bash, monitors, sub-agent workflows) are
+owned by the CLI process. Poracode deliberately keeps no warm Claude CLI after
+an explicit user Stop: `requiresSessionCloseForInterrupt("user-stop")` retires
+the live (or still-starting) query immediately, even when no background roster
+has arrived yet. The saved provider session id is reused on the next submit, so
+history and an active goal resume from the provider (`active_goal` re-creates
+the dock without opening a turn). Before closing the query, Poracode sends the
+SDK's `stop_task` for every known task id and keeps the query input open until
+both the native stop ACK and a terminal `task_notification` or authoritative
+roster removal settle, under one absolute bounded deadline. That deadline also
+covers the foreground interrupt/queue-cancellation ACK; while it is unsettled
+the stream keeps accepting late task starts, and a still-pending or rejected
+foreground control is reported as unconfirmed. A late task (including one
+without a run id) is stopped too; an initially empty roster keeps only a short
+receptive window. If a native control fails or work remains unconfirmed at the
+deadline, the existing background-task-stop error is surfaced while process
+cleanup still runs. Poracode then lets the owner CLI shut down through its own
+bounded transport wait before force-killing anything left. A task the CLI
+itself daemonized outside its process tree cannot be reached without broad PID
+discovery, which Poracode does not do; the CLI's terminal task signal is the
+supported ownership boundary. Internal steer interrupts and natural turn
+completion reuse the process, queued goal steers survive a steer, and the
+supervisor clears the staged replacement once before an explicit Stop so it
+cannot open the next turn. A Stop on a settled non-Claude session no longer
+arms a foreground interrupt or watchdog.
+
 ## Grok Build
 
 Grok Build exposes terminal, ACP, and SDK lanes under one provider. Its SDK

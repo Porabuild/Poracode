@@ -379,6 +379,21 @@ enum RichChatPresentation {
     return errors.filter { !isAuthenticationError($0.message) }
   }
 
+  /// A settled foreground row can still own live work: running delegated
+  /// agents, a tracked live workflow, or provider-reported background tasks.
+  /// Stop stays in the empty composer for that work; a typed prompt remains a
+  /// normal send, never a steer for it.
+  static func canInterruptSettledWork(
+    status: String?,
+    liveDelegatedAgents: [RichDelegatedAgentPresentation],
+    hasLiveWorkflow: Bool,
+    backgroundTaskCount: Int
+  ) -> Bool {
+    guard status == "idle" || status == "finished" else { return false }
+    return liveDelegatedAgents.contains { $0.kind != .workflow }
+      || hasLiveWorkflow || backgroundTaskCount > 0
+  }
+
   static func activeDelegatedAgents(
     in items: [RichRuntimeItem]
   ) -> [RichDelegatedAgentPresentation] {

@@ -1356,6 +1356,84 @@ describe("ThreadSessionManager start guards", () => {
     });
   });
 
+  it("cancels crossagent runs on interrupt before the no-session return, keeping close separate", async () => {
+    const structuredSession = createStructuredSession(Promise.resolve());
+    const adapter = createAdapter("codex", structuredSession);
+    const interrupt = vi.fn<(threadId: string) => Promise<void>>(async () => undefined);
+    const unregister = vi.fn<(threadId: string) => void>();
+    const cancelAll = vi.fn<(threadId: string) => void>();
+    const manager = createManager("codex", adapter, undefined, undefined, {
+      crossagentMcp: {
+        register: () => undefined,
+        registerProviderSession: () => undefined,
+        unregister,
+        interrupt,
+        cancelAll,
+        resolveChildRequest: async () => false,
+      },
+    });
+
+    await manager.interruptThread({ threadId: "no-live-session" });
+
+    expect(interrupt).toHaveBeenCalledWith("no-live-session");
+    expect(cancelAll).not.toHaveBeenCalled();
+    expect(unregister).not.toHaveBeenCalled();
+  });
+
+  it("reports a crossagent retirement failure from Stop on the no-session path", async () => {
+    const structuredSession = createStructuredSession(Promise.resolve());
+    const adapter = createAdapter("codex", structuredSession);
+    const interrupt = vi.fn<(threadId: string) => Promise<void>>(async () => {
+      throw new Error("Child disposal refused");
+    });
+    const manager = createManager("codex", adapter, undefined, undefined, {
+      crossagentMcp: {
+        register: () => undefined,
+        registerProviderSession: () => undefined,
+        unregister: () => {},
+        interrupt,
+        cancelAll: () => {},
+        resolveChildRequest: async () => false,
+      },
+    });
+
+    await expect(manager.interruptThread({ threadId: "no-live-session" })).rejects.toThrow(
+      "Child disposal refused",
+    );
+  });
+
+  it("issues provider Stop without waiting for slow crossagent teardown", async () => {
+    const structuredSession = createStructuredSession(Promise.resolve());
+    const adapter = createAdapter("codex", structuredSession);
+    const retirement = deferred();
+    const interrupt = vi.fn<(threadId: string) => Promise<void>>(() => retirement.promise);
+    const manager = createManager("codex", adapter, undefined, undefined, {
+      crossagentMcp: {
+        register: () => undefined,
+        registerProviderSession: () => undefined,
+        unregister: () => {},
+        interrupt,
+        cancelAll: () => {},
+        resolveChildRequest: async () => false,
+      },
+    });
+    const runtime = createInactiveRuntime("codex", adapter, structuredSession);
+    runtime.status = "working";
+    runtime.interruptedTurn = null;
+    runtime.reportedInterruptedTurn = null;
+    manager.sessions.set(runtime.threadId, runtime);
+    structuredSession.interruptTurn = vi.fn<NonNullable<StructuredSessionHandle["interruptTurn"]>>(
+      async () => undefined,
+    );
+
+    const stopping = manager.interruptThread({ threadId: runtime.threadId });
+
+    expect(interrupt).toHaveBeenCalledWith(runtime.threadId);
+    expect(structuredSession.interruptTurn).toHaveBeenCalledOnce();
+    retirement.resolve();
+    await stopping;
+  });
+
   it("retires a cut-off turn when Stop reaches a live session after the failure", async () => {
     const structuredSession = createStructuredSession(Promise.resolve());
     const adapter = createAdapter("codex", structuredSession);

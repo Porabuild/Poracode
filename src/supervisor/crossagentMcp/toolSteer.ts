@@ -14,6 +14,7 @@ import { parseSpawnRequest } from "./toolRequests";
 export async function steerAgent(
   args: Record<string, unknown>,
   ctx: SubagentToolContext,
+  signal?: AbortSignal,
 ): Promise<McpToolResult> {
   const runId = typeof args.run_id === "string" ? args.run_id : "";
   const prompt = typeof args.prompt === "string" ? args.prompt : "";
@@ -53,6 +54,9 @@ export async function steerAgent(
       );
     }
   }
+  // Stop during role resolution must not turn this into a continuation of a
+  // worker the parent already stopped.
+  signal?.throwIfAborted();
   const next = await ctx.runManager.steer(
     runId,
     prompt,

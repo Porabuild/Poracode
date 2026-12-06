@@ -38,6 +38,41 @@ class RichChatRuntimeInfoTest {
     }
 
     @Test
+    fun settledForegroundWorkKeepsStopOnlyWhileLiveWorkRemains() {
+        assertTrue(
+            RichChatRuntimeInfo.hasSettledForegroundWork(
+                status = "idle",
+                hasLiveDelegatedAgent = true,
+                hasBackgroundTasks = false,
+            ),
+        )
+        assertTrue(
+            RichChatRuntimeInfo.hasSettledForegroundWork(
+                status = "finished",
+                hasLiveDelegatedAgent = false,
+                hasBackgroundTasks = true,
+            ),
+        )
+        assertFalse(
+            RichChatRuntimeInfo.hasSettledForegroundWork(
+                status = "idle",
+                hasLiveDelegatedAgent = false,
+                hasBackgroundTasks = false,
+            ),
+        )
+        for (status in listOf("working", "inactive", "error", "launching", "needs_reply")) {
+            assertFalse(
+                status,
+                RichChatRuntimeInfo.hasSettledForegroundWork(
+                    status = status,
+                    hasLiveDelegatedAgent = true,
+                    hasBackgroundTasks = true,
+                ),
+            )
+        }
+    }
+
+    @Test
     fun planUsesLatestIncompleteStructuredStepsAndHidesCompletedPlan() {
         val plan = planItem(
             "active",
