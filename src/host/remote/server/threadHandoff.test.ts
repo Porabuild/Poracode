@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -436,6 +436,47 @@ describe("host-owned provider handoff", () => {
     expect(dbGetThread(sourceThreadId)).toMatchObject({ agentKind: sourceKind, done: false });
     expect(f.publish).toHaveBeenCalledExactlyOnceWith([targetId]);
     await expect(handoffHostThread(f.ctx, directory, input)).rejects.toThrow("already failed");
+  });
+
+  it.each([
+    { name: "switch", extra: { intent: "switch" } },
+    { name: "fork", extra: { intent: "fork", withoutContext: true } },
+  ])("marks the default $name prompt as sent on the user's behalf", async ({ extra }) => {
+    const f = fixture();
+    await handoffHostThread(f.ctx, directory, request(extra));
+    const launched = f.calls.mock.calls.find(([name]) => name === "startThread");
+    expect(launched?.[1]).toMatchObject({ automaticPrompt: true });
+  });
+
+  it.each([
+    { name: "switch", extra: { intent: "switch" } },
+    { name: "fork", extra: { intent: "fork", withoutContext: true } },
+  ])("leaves a typed $name note visible", async ({ extra }) => {
+    const f = fixture();
+    await handoffHostThread(f.ctx, directory, request({ ...extra, prompt: "keep going" }));
+    const launched = f.calls.mock.calls.find(([name]) => name === "startThread");
+    expect(launched?.[1]).toMatchObject({ prompt: expect.stringContaining("keep going") });
+    expect(launched?.[1]).not.toHaveProperty("automaticPrompt");
+  });
+
+  it("keeps an attachment-only handoff message visible", async () => {
+    const f = fixture();
+    const attachmentPath = join(directory, "note.txt");
+    writeFileSync(attachmentPath, "Attached by the user.");
+    await handoffHostThread(
+      f.ctx,
+      directory,
+      request({
+        intent: "fork",
+        withoutContext: true,
+        segments: [{ kind: "attachment", path: attachmentPath }],
+      }),
+    );
+    const launched = f.calls.mock.calls.find(([name]) => name === "startThread");
+    expect(launched?.[1]).toMatchObject({
+      segments: expect.arrayContaining([expect.objectContaining({ kind: "attachment" })]),
+    });
+    expect(launched?.[1]).not.toHaveProperty("automaticPrompt");
   });
 
   it("uses a context-free prompt without reading or extracting the source conversation", async () => {

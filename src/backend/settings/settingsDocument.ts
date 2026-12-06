@@ -5,6 +5,7 @@ import {
   sharedSettingsSchema,
   type SharedSettings,
 } from "@/shared/settings";
+import { savedCrewsExceedLegacyLimits } from "@/shared/crew";
 import { SETTINGS_LIST_FIELDS } from "@/shared/settingsTransactions";
 import { parseMachineKey } from "@/shared/machines";
 import { isRecord, settingsListEntryId } from "./settingsSubjects";
@@ -22,8 +23,14 @@ import {
  * marks its existing credential sensitive. V3 accepts either spelling and
  * retains the same profile ID and sealed value. Runtime choices use the
  * optional variant field and legacy SDK preference keys normalize to Grok.
+ * V4 marks documents whose saved crews exceed the pre-v16 limits (24 crews per
+ * list, 6 roles, parallel 4). Older readers reject those crews, so the authority
+ * writes V4 only then and V3 otherwise, which keeps downgrade working for every
+ * other document.
  */
-export const SETTINGS_DOCUMENT_VERSION = 3 as const;
+export const SETTINGS_DOCUMENT_VERSION = 4 as const;
+/** The version every document that fits the pre-v16 crew limits is stamped with. */
+export const SETTINGS_DOCUMENT_BASE_VERSION = 3 as const;
 export const SETTINGS_DOCUMENT_VERSION_KEY = "$poracodeSettingsVersion";
 
 export class SettingsDocumentError extends Error {
@@ -35,6 +42,16 @@ export class SettingsDocumentError extends Error {
     super(message, options);
     this.name = "SettingsDocumentError";
   }
+}
+
+/** The lowest document version whose readers accept this document's saved crews. */
+export function settingsDocumentVersionFor(
+  settings: SharedSettings,
+): typeof SETTINGS_DOCUMENT_BASE_VERSION | typeof SETTINGS_DOCUMENT_VERSION {
+  const exceeds = [settings.crews, ...Object.values(settings.wslCrews)].some(
+    savedCrewsExceedLegacyLimits,
+  );
+  return exceeds ? SETTINGS_DOCUMENT_VERSION : SETTINGS_DOCUMENT_BASE_VERSION;
 }
 
 export interface SettingsDocument {
@@ -78,6 +95,7 @@ export function decodeSettingsDocument(raw: unknown): SettingsDocument {
     Object.hasOwn(raw, SETTINGS_DOCUMENT_VERSION_KEY) &&
     version !== 1 &&
     version !== 2 &&
+    version !== SETTINGS_DOCUMENT_BASE_VERSION &&
     version !== SETTINGS_DOCUMENT_VERSION
   ) {
     throw new SettingsDocumentError(

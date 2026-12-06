@@ -54,7 +54,7 @@ import {
 } from "@/renderer/state/remote/historyNoticeStore";
 import type { SaveClipboardImage } from "../composer/useAttachments";
 import type { ComposerControl } from "./ThreadComposer";
-import { useContinueInProviderStore } from "@/renderer/state/continueInProviderStore";
+import { useAgentStatusesStore } from "@/renderer/state/agentStatusesStore";
 import { ThreadComposerSection } from "./ThreadComposerSection";
 import { msg } from "@lingui/core/macro";
 import { registerComposerRuntimeRequirement } from "../providers/composerRuntimeRequirement";
@@ -92,6 +92,10 @@ const runtimeActions = vi.hoisted(() => ({
   submitThreadInput: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
+const providerSwitchActions = vi.hoisted(() => ({
+  switchThreadProviderInPlace: vi.fn<(input: unknown) => Promise<void>>(() => Promise.resolve()),
+}));
+
 const loginActions = vi.hoisted(() => ({
   runAgentLoginCommand: vi.fn<
     (input: { onCommandComplete?: (exitCode: number) => void }) => boolean
@@ -122,6 +126,10 @@ vi.mock("@/renderer/actions/threadRuntimeActions", async (importOriginal) => ({
   changeThreadConfig: runtimeActions.changeThreadConfig,
   resolveThreadServerRequest: runtimeActions.resolveThreadServerRequest,
   submitThreadInput: runtimeActions.submitThreadInput,
+}));
+
+vi.mock("@/renderer/actions/providerSwitchActions", () => ({
+  switchThreadProviderInPlace: providerSwitchActions.switchThreadProviderInPlace,
 }));
 
 vi.mock("@/renderer/actions/agentLoginActions", () => ({
@@ -641,10 +649,112 @@ describe("ThreadComposerSection", () => {
       thread.id,
       expect.objectContaining({ model: "gpt-5.5" }),
     );
-    runtimeActions.changeThreadConfig.mockClear();
-    act(() => crewControl.model.onLeadChange({ agentKind: "claude", model: "opus-5.5" }));
-    expect(runtimeActions.changeThreadConfig).not.toHaveBeenCalled();
-    expect(useContinueInProviderStore.getState().requestedThreadId).toBe(thread.id);
+  });
+
+  it("confirms before handing the crew to another provider's lead, then switches in place", async () => {
+    const crewCapabilities = {
+      ...codexGuiStatus.capabilities,
+      mcpScope: { gui: "launch", terminal: "none" },
+    } as AgentStatus["capabilities"];
+    const status: AgentStatus = { ...codexGuiStatus, capabilities: crewCapabilities };
+    const claudeStatus: AgentStatus = {
+      ...codexGuiStatus,
+      kind: "claude",
+      label: "Claude",
+      capabilities: {
+        ...crewCapabilities,
+        models: [{ id: "opus-5.5", label: "Opus 5.5" }],
+      },
+    };
+    const crew = {
+      version: 1 as const,
+      name: "Review board",
+      policy: "crew-only" as const,
+      roles: [
+        {
+          id: "builder",
+          label: "Builder",
+          selection: { agentKind: "codex", model: "gpt-5.4", effort: "low" },
+        },
+      ],
+    };
+    const thread = { ...guiThread, config: { model: "gpt-5.4", effort: "low", crew } };
+    const originalStatuses = useAgentStatusesStore.getState().agentStatuses;
+    useAgentStatusesStore.setState({ agentStatuses: [status, claudeStatus] });
+    useAppStore.setState({
+      threads: [thread],
+      projects: [
+        {
+          id: "project-1",
+          name: "Repo",
+          location: { kind: "windows", path: "C:\\repo" },
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      runtimeLaunchConfigByThreadId: {
+        [thread.id]: { model: thread.config.model, crossagentMcp: true },
+      },
+      // Stored rows are what lets the handoff skip a provider extraction run.
+      runtimeItemIdsByThread: { [thread.id]: ["u1"] },
+      runtimeItemsByIdByThread: {
+        [thread.id]: {
+          u1: {
+            id: "u1",
+            type: "user_message",
+            state: "completed",
+            payload: { content: [{ kind: "text", text: "Fix the flaky test" }] },
+            streams: {},
+          },
+        },
+      },
+    } as never);
+    try {
+      renderComposer({ thread, agentStatus: status });
+      const latestControls = () =>
+        composerControlsSpy.mock.lastCall?.[0] as ComposerControl[] | undefined;
+      const crewControl = latestControls()?.find((control) => control.kind === "crew");
+      if (crewControl?.kind !== "crew") throw new Error("Crew control missing");
+      expect(crewControl.model.leadProviders.map((provider) => provider.kind)).toEqual([
+        "codex",
+        "claude",
+      ]);
+
+      runtimeActions.changeThreadConfig.mockClear();
+      providerSwitchActions.switchThreadProviderInPlace.mockClear();
+      act(() => crewControl.model.onLeadChange({ agentKind: "claude", model: "opus-5.5" }));
+      const dialog = await screen.findByRole("alertdialog");
+      const heading = within(dialog).getByText("Hand off the lead?");
+      expect(heading).toBeInTheDocument();
+      expect(heading.querySelector(".poracode-provider-icon")).toBeNull();
+      const description = within(dialog).getByText(
+        "Review board stays, with Claude · Opus 5.5 as lead.",
+      );
+      expect(description).toBeInTheDocument();
+      expect(
+        description.parentElement?.querySelector(
+          ':scope > [aria-hidden="true"] .poracode-provider-icon',
+        ),
+      ).not.toBeNull();
+      expect(runtimeActions.changeThreadConfig).not.toHaveBeenCalled();
+      expect(providerSwitchActions.switchThreadProviderInPlace).not.toHaveBeenCalled();
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Hand off" }));
+      expect(providerSwitchActions.switchThreadProviderInPlace).toHaveBeenCalledWith(
+        expect.objectContaining({
+          thread: expect.objectContaining({ id: thread.id }),
+          targetAgentKind: "claude",
+          prompt: "",
+          targetConfig: expect.objectContaining({ model: "opus-5.5", crew }),
+          handoffContext: {
+            strategy: "context-file",
+            extracted: expect.objectContaining({ contentKind: "transcript" }),
+          },
+        }),
+      );
+      expect(runtimeActions.changeThreadConfig).not.toHaveBeenCalled();
+    } finally {
+      useAgentStatusesStore.setState({ agentStatuses: originalStatuses });
+    }
   });
 
   it("hides crews in a plain thread picker", () => {

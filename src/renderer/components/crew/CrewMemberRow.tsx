@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { useLingui } from "@lingui/react/macro";
-import { ArrowLeftRight, PencilOff, SlidersHorizontal, Zap } from "lucide-react";
+import { PencilOff, SlidersHorizontal, Zap } from "lucide-react";
 import { ToggleButton, Tooltip } from "@heroui/react";
 import { CrewRolePill } from "./CrewRolePill";
 import { useCompactLayout } from "@/renderer/adaptiveLayout";
@@ -183,7 +183,6 @@ export function CrewMemberRow(props: {
       currentAgentKind={selection.agentKind}
       currentModel={selection.model}
       {...(selection.runtimeVariant ? { currentRuntimeVariant: selection.runtimeVariant } : {})}
-      {...(!model.isDraft && isLead ? { lockedAgentKind: model.lead.agentKind } : {})}
       isDisabled={model.isDisabled}
       onChange={changeModel}
     />
@@ -251,17 +250,12 @@ export function CrewMemberRow(props: {
     </Tooltip>
   );
 
+  // The compact layout gives every button a 44px touch target (styles.css).
+  const compact = useCompactLayout();
+  // The lead has no trailing action, but keeps its column so its pill and
+  // Fast toggle line up with the helper rows'.
   const trailing = isLead ? (
-    !model.isDraft && model.onHandOff ? (
-      <ThreadDockIconButton
-        compact
-        label={t`Hand off to another lead…`}
-        isDisabled={model.isDisabled}
-        onPress={model.onHandOff}
-      >
-        <ArrowLeftRight className="size-3" />
-      </ThreadDockIconButton>
-    ) : null
+    <span aria-hidden="true" className={`${compact ? "w-11" : "w-5"} h-5 shrink-0`} />
   ) : (
     <ThreadDockIconButton
       compact
@@ -275,12 +269,15 @@ export function CrewMemberRow(props: {
   );
 
   const rolePill = <CrewRolePill role={role} isLead={isLead} leadLabel={t`Lead`} />;
-  // The compact layout gives every button a 44px touch target (styles.css), so
-  // a row with a reasoning label cannot keep the two 16px lines of a desktop
-  // row: the name and the role take one line, the label and the controls the
-  // next. Without a label the row stays on a single, taller line.
-  const compact = useCompactLayout();
+  // With 44px compact touch targets a row with a reasoning label cannot keep
+  // the two 16px lines of a desktop row: the name takes one line and the label
+  // a second, full-width one. The controls stay in the first line's trailing
+  // column either way, so a stacked row's pill lines up with a single-line row's.
+  // Without a label the row stays on a single, taller line.
   const stacked = compact && (reasoningControl !== null || noEditsIcon !== null);
+  // The desktop row centers its controls across both text lines; the compact
+  // row keeps them on its first line, stacked or not.
+  const controlsRows = compact ? "row-start-1" : "row-span-2";
   const providerLabel = resolvedProviderLabel;
   const nameLine = (
     <span
@@ -354,44 +351,32 @@ export function CrewMemberRow(props: {
             <span className="col-start-3 row-start-1 flex min-w-0 max-w-full items-center">
               {nameLine}
             </span>
-            <span className="col-start-3 row-start-2 flex min-w-0 max-w-full items-center">
+            <span className="col-span-2 col-start-3 row-start-2 flex min-w-0 max-w-full items-center">
               {reasoningLine}
-            </span>
-            <span className="col-start-4 row-start-1 flex items-center justify-end">
-              {rolePill}
-            </span>
-            <span className="col-start-4 row-start-2 flex items-center justify-end gap-1">
-              {props.extraTrailing}
-              {fastToggle}
-              {trailing}
             </span>
           </>
         ) : compact ? (
-          <>
-            <span className="col-start-3 row-start-1 flex min-w-0 max-w-full items-center">
-              {nameLine}
-            </span>
-            <span className="col-start-4 row-start-1 flex items-center justify-end gap-1">
-              {props.extraTrailing}
-              {rolePill}
-              {fastToggle}
-              {trailing}
-            </span>
-          </>
+          <span className="col-start-3 row-start-1 flex min-w-0 max-w-full items-center">
+            {nameLine}
+          </span>
         ) : (
-          <>
-            <div className="col-start-3 row-span-2 grid min-w-0 grid-rows-2 gap-0">
-              {nameLine}
-              {reasoningLine}
-            </div>
-            <span className="col-start-4 row-span-2 flex items-center justify-end gap-1">
-              {props.extraTrailing}
-              {rolePill}
-              {fastToggle}
-              {trailing}
-            </span>
-          </>
+          <div className="col-start-3 row-span-2 grid min-w-0 grid-rows-2 gap-0">
+            {nameLine}
+            {reasoningLine}
+          </div>
         )}
+        {/* The controls are one right-aligned trailing block in every layout, the
+            row's last child, so the role pill, Fast toggle and trailing slot sit in
+            the same column whether or not the text beside them is stacked. */}
+        <span
+          data-crew-member-controls=""
+          className={`col-start-4 ${controlsRows} flex items-center justify-end gap-1`}
+        >
+          {props.extraTrailing}
+          {rolePill}
+          {fastToggle}
+          {trailing}
+        </span>
       </div>
       {props.isEditing && role ? (
         <CrewRoleDetails

@@ -299,6 +299,7 @@ describe("queueThreadLaunch provider switch marker", () => {
       pendingLaunchUserMessageItemIds: {},
       pendingLaunchProviderSwitches: {},
       pendingLaunchMentionHandoffs: {},
+      pendingLaunchAutomaticPrompts: {},
     }));
   });
 
@@ -320,6 +321,23 @@ describe("queueThreadLaunch provider switch marker", () => {
   it("leaves an ordinary launch unmarked", () => {
     useAppStore.getState().queueThreadLaunch("thread-2", "hello");
     expect(useAppStore.getState().pendingLaunchProviderSwitches["thread-2"]).toBeUndefined();
+  });
+
+  it("carries the automatic-prompt marker until consumed or requeued unmarked", () => {
+    const store = useAppStore.getState();
+    store.queueThreadLaunch("thread-3", "Continue the task.", undefined, undefined, {
+      automaticPrompt: true,
+    });
+    expect(useAppStore.getState().pendingLaunchAutomaticPrompts["thread-3"]).toBe(true);
+
+    store.queueThreadLaunch("thread-3", "typed note");
+    expect(useAppStore.getState().pendingLaunchAutomaticPrompts["thread-3"]).toBeUndefined();
+
+    store.queueThreadLaunch("thread-3", "Continue the task.", undefined, undefined, {
+      automaticPrompt: true,
+    });
+    store.consumeThreadLaunch("thread-3");
+    expect(useAppStore.getState().pendingLaunchAutomaticPrompts["thread-3"]).toBeUndefined();
   });
 
   // The supervisor cancels the old session's delegated agents when it tears the

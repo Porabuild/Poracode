@@ -244,6 +244,51 @@ describe("ThreadComposer", () => {
     expect(visibleText("Plan")).toBeVisible();
   });
 
+  it("fills the height its parent gives it only when fillHeight is set", () => {
+    const base = {
+      controls: composerControls(),
+      placeholder: "Send a message...",
+      prompt: "",
+      submitDisabled: true,
+      submitLabel: "Send message",
+      onPromptChange: vi.fn<(value: string) => void>(),
+      onSubmit: vi.fn<() => void>(),
+    };
+    const plain = render(<ThreadComposer {...base} />);
+    const plainRoot = plain.container.querySelector("[data-poracode-composer]");
+    expect(plainRoot?.hasAttribute("data-fill-height")).toBe(false);
+    expect(plainRoot?.hasAttribute("class")).toBe(false);
+    const plainHost = plain.container.querySelector("[data-composer-input-anchor]");
+    expect(plainHost?.hasAttribute("class")).toBe(false);
+    const plainShell = plain.container.querySelector(".poracode-composer-shell");
+    expect(plainShell?.className).not.toContain("flex-1");
+    const plainHtml = plain.container.innerHTML;
+    plain.unmount();
+
+    const filled = render(<ThreadComposer {...base} fillHeight />);
+    const root = filled.container.querySelector("[data-poracode-composer]");
+    expect(root?.hasAttribute("data-fill-height")).toBe(true);
+    expect(root).toHaveClass("flex", "h-full", "min-h-0", "flex-1", "flex-col");
+    expect(filled.container.querySelector(".poracode-composer-shell")).toHaveClass(
+      "flex",
+      "min-h-0",
+      "flex-1",
+      "flex-col",
+    );
+    // The input anchor takes the free height, scrolls when the text is long, and
+    // lifts the compact one-line max-height cap.
+    expect(filled.container.querySelector("[data-composer-input-anchor]")).toHaveClass(
+      "min-h-0",
+      "flex-1",
+      "overflow-y-auto",
+      "!max-h-none",
+    );
+    // The toolbar is still the shell's last child, below the stretched input.
+    const shell = filled.container.querySelector(".poracode-composer-shell");
+    expect(shell?.lastElementChild?.classList.contains("poracode-composer-toolbar")).toBe(true);
+    expect(filled.container.innerHTML).not.toBe(plainHtml);
+  });
+
   it("mounts a collapsed leading action beside the input anchor", () => {
     const view = render(
       <ThreadComposer

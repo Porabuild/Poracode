@@ -1,17 +1,39 @@
 import { msg } from "@lingui/core/macro";
 import { toast } from "@heroui/react";
 import type {
+  ProviderHandoffContextStrategy,
   ProviderHandoffItemPayload,
   PromptSegment,
   Thread,
   ThreadConfig,
 } from "@/shared/contracts";
+import { defaultHandoffPrompt } from "@/shared/providerHandoffLaunch";
 import { i18n } from "@/renderer/i18n/i18n";
 import { useAppStore } from "@/renderer/state/appStore";
 import { findExperimentByThreadId } from "@/renderer/state/experimentStore";
 import { isRemoteProjectUnreachable } from "@/renderer/state/remoteServers/reachability";
 import { buildHandoffLaunchInput, type ProviderHandoffContext } from "./providerHandoff";
 import { appendOptimisticInitialUserMessage } from "./threadLaunchActions";
+
+/**
+ * The prompt a handoff sends. A note or attachment the user gave is theirs and
+ * stays visible; with neither, the strategy's default prompt goes to the agent
+ * on the user's behalf and is marked `automatic`, so no client shows it as a
+ * chat bubble.
+ */
+export function resolveHandoffPrompt(input: {
+  prompt: string;
+  segments: readonly PromptSegment[] | undefined;
+  strategy: ProviderHandoffContextStrategy;
+}): { prompt: string; automatic: boolean } {
+  const typed =
+    input.prompt.trim().length > 0 ||
+    (input.segments?.some((segment) => segment.kind !== "text" || segment.content.trim() !== "") ??
+      false);
+  return typed
+    ? { prompt: input.prompt, automatic: false }
+    : { prompt: defaultHandoffPrompt(input.strategy), automatic: true };
+}
 
 /**
  * Continue the same chat thread under a different provider, keeping its id,
@@ -44,9 +66,14 @@ export async function switchThreadProviderInPlace(input: {
     return;
   }
 
+  const { prompt, automatic } = resolveHandoffPrompt({
+    prompt: input.prompt,
+    segments: input.segments,
+    strategy: handoffContext.strategy,
+  });
   const launch = await buildHandoffLaunchInput({
     threadId: thread.id,
-    prompt: input.prompt,
+    prompt,
     segments: input.segments,
     extractedContext: handoffContext.strategy === "context-file" ? handoffContext.extracted : null,
   });
@@ -85,7 +112,12 @@ export async function switchThreadProviderInPlace(input: {
   });
   const switchedThread = useAppStore.getState().threads.find((row) => row.id === thread.id);
   const userMessageItemId = switchedThread
-    ? appendOptimisticInitialUserMessage(switchedThread, launch.prompt, launch.segments)
+    ? appendOptimisticInitialUserMessage(
+        switchedThread,
+        launch.prompt,
+        launch.segments,
+        automatic ? { automatic: true } : undefined,
+      )
     : undefined;
 
   // The strategy travels with the launch: only a "thread-transcript" switch
@@ -98,6 +130,7 @@ export async function switchThreadProviderInPlace(input: {
       handoffItemId,
       contextStrategy: handoffContext.strategy,
     },
+    ...(automatic ? { automaticPrompt: true as const } : {}),
   });
 
   toast.success(i18n._(msg`Switched to ${targetLabel}`));

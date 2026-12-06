@@ -13,7 +13,7 @@
     "webSocketClientMessages": 11,
     "webSocketServerMessages": 12
   },
-  "manifestHash": "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
-  "protocolVersion": 15,
-  "sourceHash": "sha256:15ec51bbd674c1c914c412f21e4fb3fb49e74771191316c5adcbc595dd03748c"
+  "manifestHash": "sha256:345aa53bbe389e9c52bc41b947f1acd51b2f645131332d0fb3ca342a317c4652",
+  "protocolVersion": 16,
+  "sourceHash": "sha256:c4ce06f1aeec4cc1c1fb6a4f2815fd9e620c14ed26e761ad1beb0438c5058522"
 }

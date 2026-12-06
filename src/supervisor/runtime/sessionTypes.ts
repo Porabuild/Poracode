@@ -38,6 +38,11 @@ export interface QueuedStructuredTurn {
   /** Renderer-allocated `model_switch` divider id painted with this turn's prompt. */
   modelSwitchItemId?: string;
   questionAnswer?: QuestionAnswerItemPayload;
+  /**
+   * The prompt was sent on the user's behalf (see `SendThreadInputPayload.automaticPrompt`):
+   * the painted user_message carries `automatic: true`.
+   */
+  automatic?: boolean;
   /** Inlined SKILL.md instructions for skills the provider can't load natively. */
   inlineInstructions?: string;
   /**

@@ -1,6 +1,7 @@
 import type { MessageItemPayload } from "@/shared/contracts";
 import type { PersistedPromptIndex } from "@/shared/ipc";
 import { assistantDisplayText, hasVisibleAssistantText } from "@/shared/assistantMessageText";
+import { isAutomaticUserMessage } from "@/shared/runtimeItemVisibility";
 import { getRuntimeItemPayload } from "@/renderer/state/slices/runtimeEventSlice";
 import type { AppStoreState } from "@/renderer/state/slices/shared";
 import type { ChatTimelineEntry } from "./chatPaneSelectors";
@@ -42,7 +43,7 @@ export function selectUserPromptIndexes(
     if (entry.kind !== "item") return;
     const item = itemsById?.[entry.id];
     if (!item) everyItemResolved = false;
-    else if (item.type === "user_message") indexes.push(index);
+    else if (item.type === "user_message" && !isAutomaticUserMessage(item)) indexes.push(index);
   });
   // An entry whose item has not arrived yet could still turn out to be a prompt.
   if (everyItemResolved) promptIndexesByEntries.set(entries, indexes);

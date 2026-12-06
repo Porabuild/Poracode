@@ -464,3 +464,117 @@ private final class LeaseRecorder {
 
   func record(_ lease: ThreadHostLease) { leases.append(lease) }
 }
+
+/// A provider handoff or switch with no note sends the app's default text. That text is not the
+/// user's, so the launch marks it automatic and the host paints no bubble for it.
+@MainActor
+final class AutomaticHandoffPromptTests: XCTestCase {
+  private let defaultText = "Continue from the transferred context and pick up where the previous provider left off."
+
+  // MARK: - Which launches are automatic
+
+  func testNothingTypedFallsBackToTheDefaultAsAnAutomaticPrompt() {
+    let launch = HomeComposerLaunchPrompt(
+      typedText: "", defaultPrompt: defaultText, mentionPrompt: "", hasUserContext: false)
+    XCTAssertEqual(launch.text, defaultText)
+    XCTAssertTrue(launch.isAutomatic)
+    XCTAssertEqual(launch.wireAutomaticPrompt, true)
+  }
+
+  func testTypedTextIsTheUsersAndStaysVisible() {
+    let launch = HomeComposerLaunchPrompt(
+      typedText: "Fix the tests", defaultPrompt: defaultText, mentionPrompt: "", hasUserContext: false)
+    XCTAssertEqual(launch.text, "Fix the tests")
+    XCTAssertFalse(launch.isAutomatic)
+    XCTAssertNil(launch.wireAutomaticPrompt, "A typed prompt omits the field so older hosts see the same request")
+  }
+
+  func testMentionsAndAttachmentsAreUserContentEvenWithoutTypedText() {
+    let launch = HomeComposerLaunchPrompt(
+      typedText: "", defaultPrompt: defaultText, mentionPrompt: "@src/app.ts", hasUserContext: true)
+    XCTAssertEqual(launch.text, defaultText, "The default still tells the agent what to do")
+    XCTAssertFalse(launch.isAutomatic, "What the user attached keeps its message visible")
+    XCTAssertNil(launch.wireAutomaticPrompt)
+  }
+
+  func testWithoutADefaultTheMentionTextIsSentAndNeverAutomatic() {
+    let launch = HomeComposerLaunchPrompt(
+      typedText: "", defaultPrompt: nil, mentionPrompt: "@src/app.ts", hasUserContext: true)
+    XCTAssertEqual(launch.text, "@src/app.ts")
+    XCTAssertFalse(launch.isAutomatic)
+    XCTAssertNil(launch.wireAutomaticPrompt)
+  }
+
+  // MARK: - Wire
+
+  func testStartExistingRequestSendsAutomaticPromptOnlyWhenTrue() throws {
+    func body(_ automatic: Bool?) throws -> [String: Any] {
+      var request = ThreadLifecycleTestValues.startExisting()
+      request.presentationMode = .gui
+      request.providerSwitch = .init(fromAgentKind: "source", contextStrategy: .contextFile)
+      request.automaticPrompt = automatic
+      return try threadLifecycleJSONObject(
+        try GeneratedRemoteV3Contract.threadStartExistingRequest(
+          request, commandID: "11111111-2222-4333-8444-555555555555"
+        ).body)
+    }
+    XCTAssertEqual(try body(true)["automaticPrompt"] as? Bool, true)
+    XCTAssertNil(try body(nil)["automaticPrompt"])
+  }
+
+  func testRelaunchCommandSendsAutomaticPromptOnlyWhenTrue() throws {
+    func body(_ automatic: Bool?) throws -> [String: Any] {
+      var request = ThreadLifecycleTestValues.relaunch()
+      request.automaticPrompt = automatic
+      return try threadLifecycleJSONObject(
+        try GeneratedRemoteV3Contract.threadCommandRequest(
+          threadID: "thread-new", command: .start(request), commandID: "start-auto"
+        ).body)
+    }
+    let automatic = try body(true)
+    XCTAssertEqual(automatic["kind"] as? String, "start")
+    XCTAssertEqual(automatic["automaticPrompt"] as? Bool, true)
+    XCTAssertNil(try body(nil)["automaticPrompt"])
+  }
+
+  // MARK: - Transcript summaries
+
+  func testSummariesKeepAutomaticUserMessages() throws {
+    func user(_ id: String, _ text: String, _ extra: [String: RichJSON] = [:]) -> RichRuntimeItem {
+      var payload: [String: RichJSON] = [
+        "content": .array([.object(["kind": .string("text"), "text": .string(text)])])
+      ]
+      payload.merge(extra) { _, new in new }
+      return RichRuntimeItem(
+        id: id, type: RichItemType.userMessage, state: .completed,
+        payload: .object(payload), streams: [:], parentItemID: nil)
+    }
+    let assistant = RichRuntimeItem(
+      id: "assistant", type: RichItemType.assistantMessage, state: .completed,
+      payload: .object(["automatic": .bool(true)]),
+      streams: ["assistant_text": "Done."], parentItemID: nil)
+
+    let summary = try XCTUnwrap(
+      ThreadProviderHandoffPresentation.transcriptSummary(
+        items: [
+          user("typed", "Fix the crash"),
+          user("auto", defaultText, ["automatic": .bool(true)]),
+          user("explicit-false", "Keep me", ["automatic": .bool(false)]),
+          assistant,
+        ],
+        terminalScrollback: nil,
+        sourceLabel: "Codex"))
+    XCTAssertTrue(summary.contains("User:\nFix the crash"))
+    XCTAssertTrue(summary.contains("User:\nKeep me"))
+    XCTAssertTrue(summary.contains("Assistant:\nDone."))
+    // An automatic prompt can embed transferred context, so a repeat handoff keeps it.
+    XCTAssertTrue(summary.contains("User:\n\(defaultText)"))
+
+    let only = try XCTUnwrap(
+      ThreadProviderHandoffPresentation.transcriptSummary(
+        items: [user("auto", "carried context", ["automatic": .bool(true)])],
+        terminalScrollback: nil,
+        sourceLabel: "Codex"))
+    XCTAssertTrue(only.contains("User:\ncarried context"))
+  }
+}

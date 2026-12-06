@@ -37,6 +37,29 @@ describe("runtimeEventSchema discriminated union", () => {
     });
   });
 
+  describe("keeps previous user messages valid and round-trips the automatic mark", () => {
+    const previous = { content: [{ kind: "text", text: "Continue where you left off." }] };
+
+    it("keeps a pre-upgrade message valid, with no automatic field added", () => {
+      const parsed = messageItemPayloadSchema.parse(roundTrip(previous));
+      expect(parsed).toEqual(previous);
+      expect(parsed).not.toHaveProperty("automatic");
+    });
+
+    it("round-trips the mark through a runtime event", () => {
+      const current = { ...previous, automatic: true };
+      expect(messageItemPayloadSchema.parse(roundTrip(current))).toEqual(current);
+      const event = {
+        type: "item.started" as const,
+        threadId: "t1",
+        itemId: "u1",
+        itemType: "user_message" as const,
+        payload: current,
+      };
+      expect(runtimeEventSchema.parse(roundTrip(event))).toMatchObject({ payload: current });
+    });
+  });
+
   describe("keeps uncorrelated answers valid and round-trips their optional source item", () => {
     it("keeps an answer without a source item valid", () => {
       const previous = {

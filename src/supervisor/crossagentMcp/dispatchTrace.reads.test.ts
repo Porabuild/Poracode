@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_RETAINED_RUNS_PER_PARENT } from "./SubagentRunManager";
 import { dispatchTool, TOOLS } from "./toolRegistry";
 import type { SubagentWaitResult } from "./types";
 import {
@@ -285,10 +286,10 @@ describe("trace read contract", () => {
     await h.manager.cancel(run.run_id, PARENT);
   });
 
-  it("expires trace with the existing 50-run retention", async () => {
+  it("expires trace with the run retention cap", async () => {
     const h = harness();
     let first = "";
-    for (let index = 0; index < 51; index += 1) {
+    for (let index = 0; index <= MAX_RETAINED_RUNS_PER_PARENT; index += 1) {
       const { runId } = h.manager.spawn(PARENT, { agent: "fixture-primary", prompt: SECRET });
       if (!first) first = runId;
       await vi.waitFor(() => expect(h.handles[index]?.handle.startTurns).toHaveLength(1), {
@@ -297,7 +298,7 @@ describe("trace read contract", () => {
       h.handles[index]!.handle.completeTurn("completed");
       await h.manager.waitForSettlement(PARENT, runId);
     }
-    expect(h.manager.listRuns(PARENT)).toHaveLength(50);
+    expect(h.manager.listRuns(PARENT)).toHaveLength(MAX_RETAINED_RUNS_PER_PARENT);
     expect(h.manager.getStatus(first, PARENT, { includeTrace: true })).not.toHaveProperty("trace");
   });
 });

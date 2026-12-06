@@ -351,6 +351,7 @@ export class SteerCoordinator {
       ...(slot.displaySegments ? { displaySegments: slot.displaySegments } : {}),
       ...(slot.userMessageItemId ? { userMessageItemId: slot.userMessageItemId } : {}),
       ...(slot.questionAnswer ? { questionAnswer: slot.questionAnswer } : {}),
+      ...(slot.automatic ? { automatic: true } : {}),
       ...(slot.inlineInstructions ? { inlineInstructions: slot.inlineInstructions } : {}),
       ...(slot.turnContext ? { turnContext: slot.turnContext } : {}),
     };
@@ -542,6 +543,7 @@ export class SteerCoordinator {
             {
               includeTurn: false,
               ...(turn.questionAnswer ? { questionAnswer: turn.questionAnswer } : {}),
+              ...(turn.automatic ? { automatic: true } : {}),
             },
           )
         : undefined;

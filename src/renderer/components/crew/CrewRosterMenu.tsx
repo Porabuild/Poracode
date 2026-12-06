@@ -7,6 +7,7 @@ import {
   useResponsiveMenu,
 } from "@/renderer/components/common/ResponsiveMenuSurface";
 import { usePanelStore } from "@/renderer/state/panelStore";
+import type { CrewMemberSelection } from "@/shared/crew";
 import { CrewRosterPanel } from "./CrewRosterPanel";
 import type { CrewRosterModel } from "./crewComposerModel";
 
@@ -49,15 +50,17 @@ export function CrewRosterMenu(props: {
   }
 
   const hideLabel = props.hideLabelOnWrap && props.forceHideLabel;
-  const panelModel = props.model.onHandOff
-    ? {
+  // Handing a running thread's crew to another provider asks for confirmation
+  // in its own dialog, so the roster steps aside instead of staying open behind it.
+  const panelModel = props.model.isDraft
+    ? props.model
+    : {
         ...props.model,
-        onHandOff: () => {
-          props.model.onHandOff?.();
-          handleOpenChange(false);
+        onLeadChange: (next: CrewMemberSelection) => {
+          props.model.onLeadChange(next);
+          if (next.agentKind !== props.model.lead.agentKind) handleOpenChange(false);
         },
-      }
-    : props.model;
+      };
   const trigger = (
     <Button
       aria-label={t`Crew members`}

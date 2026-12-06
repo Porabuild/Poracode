@@ -85,6 +85,12 @@ export async function performThreadInputSubmit(input: {
   prompt: string;
   segments?: PromptSegment[];
   questionAnswer?: QuestionAnswerItemPayload;
+  /**
+   * The app sends this prompt on the user's behalf because they typed nothing
+   * (the resume after a machine move). The painted user_message carries
+   * `automatic: true` so no client shows it as a chat bubble.
+   */
+  automaticPrompt?: boolean;
   /** Per-turn context the submitting surface captured (never painted). */
   clientContext?: TurnClientContext;
   /** Pre-painted optimistic input created synchronously when the user hit Send. */
@@ -104,6 +110,7 @@ export async function performThreadInputSubmit(input: {
     modelSwitchItemId?: string;
     previousTurnModel?: string;
     questionAnswer?: QuestionAnswerItemPayload;
+    automaticPrompt?: boolean;
     clientContext?: TurnClientContext;
   }) => Promise<void>;
 }): Promise<void> {
@@ -126,6 +133,7 @@ async function performThreadInputSubmitPending(
   releasePendingInput: (() => Thread | undefined) | undefined,
 ): Promise<void> {
   const { thread, prompt, segments, questionAnswer, clientContext, transport } = input;
+  const automaticPrompt = input.automaticPrompt === true;
   // The composer can paint "working" before this action resolves the current row.
   const threadBeforeSubmit = input.optimisticInput?.threadBeforeSubmit ?? thread;
 
@@ -172,6 +180,7 @@ async function performThreadInputSubmitPending(
         content: buildPromptContentBlocks(prompt, segments),
         ...(questionAnswer ? { questionAnswer } : {}),
         ...(thread.config.model?.trim() ? { model: thread.config.model } : {}),
+        ...(automaticPrompt ? { automatic: true } : {}),
         clientInputDelivery: "pending",
       },
     });
@@ -236,6 +245,7 @@ async function performThreadInputSubmitPending(
         ...(optimisticPreviousTurnModel ? { previousTurnModel: optimisticPreviousTurnModel } : {}),
         ...(clientContext ? { clientContext } : {}),
         ...(questionAnswer ? { questionAnswer } : {}),
+        ...(automaticPrompt ? { automaticPrompt: true } : {}),
       });
     } catch (resumeError) {
       if (isRemoteCommandOutcomeUncertainError(resumeError)) {
@@ -268,6 +278,7 @@ async function performThreadInputSubmitPending(
         ...(optimisticUserMessageItemId ? { userMessageItemId: optimisticUserMessageItemId } : {}),
         ...(optimisticModelSwitchItemId ? { modelSwitchItemId: optimisticModelSwitchItemId } : {}),
         ...(questionAnswer ? { questionAnswer } : {}),
+        ...(automaticPrompt ? { automaticPrompt: true } : {}),
         ...(clientContext ? { clientContext } : {}),
       }),
     );
@@ -311,6 +322,7 @@ async function performThreadInputSubmitPending(
             : {}),
           ...(clientContext ? { clientContext } : {}),
           ...(questionAnswer ? { questionAnswer } : {}),
+          ...(automaticPrompt ? { automaticPrompt: true } : {}),
         });
       } catch (resumeError) {
         // The relaunch already reconciled an uncertain start (and never
@@ -367,6 +379,8 @@ export async function submitThreadInput(
   options: {
     clientContext?: TurnClientContext | undefined;
     questionAnswer?: QuestionAnswerItemPayload;
+    /** The app sends this prompt for the user; see {@link performThreadInputSubmit}. */
+    automaticPrompt?: boolean;
   } = {},
 ): Promise<void> {
   const optimisticInput = takePreparedOptimisticThreadInput(threadId);
@@ -382,6 +396,7 @@ export async function submitThreadInput(
     ...(segments ? { segments } : {}),
     ...(options.clientContext ? { clientContext: options.clientContext } : {}),
     ...(options.questionAnswer ? { questionAnswer: options.questionAnswer } : {}),
+    ...(options.automaticPrompt ? { automaticPrompt: true } : {}),
     ...(optimisticInput ? { optimisticInput } : {}),
     transport: readBridge(),
     resumeLaunch: async (resume) => {
@@ -401,6 +416,7 @@ export async function submitThreadInput(
         ...(resume.modelSwitchItemId ? { modelSwitchItemId: resume.modelSwitchItemId } : {}),
         ...(resume.previousTurnModel ? { previousTurnModel: resume.previousTurnModel } : {}),
         ...(resume.questionAnswer ? { questionAnswer: resume.questionAnswer } : {}),
+        ...(resume.automaticPrompt ? { automaticPrompt: true } : {}),
         ...(resume.clientContext ? { clientContext: resume.clientContext } : {}),
         initialSize: DEFAULT_TERMINAL_SIZE,
       });

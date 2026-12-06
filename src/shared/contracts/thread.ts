@@ -338,6 +338,12 @@ export const startThreadPayloadSchema = z
     /** Optional display metadata; older hosts/clients retain the ordinary prompt. */
     questionAnswer: questionAnswerItemPayloadSchema.optional(),
     /**
+     * The prompt was sent on the user's behalf; the painted user_message carries
+     * `automatic: true`. Optional and additive: an older host ignores it and
+     * shows the prompt.
+     */
+    automaticPrompt: z.boolean().optional(),
+    /**
      * Set when this launch continues an existing thread under a different
      * provider. See {@link providerSwitchSchema}.
      */
@@ -428,6 +434,8 @@ export const sendThreadInputPortableSchema = z.object({
   modelSwitchItemId: z.string().min(1).optional(),
   /** See {@link startThreadPayloadSchema.questionAnswer}. */
   questionAnswer: questionAnswerItemPayloadSchema.optional(),
+  /** See {@link startThreadPayloadSchema.automaticPrompt}. */
+  automaticPrompt: z.boolean().optional(),
   /** Per-turn client context. See {@link turnClientContextSchema}. */
   clientContext: turnClientContextSchema.optional(),
 });
@@ -758,6 +766,8 @@ export const remoteThreadCommandSchema = z.discriminatedUnion("kind", [
     segments: z.array(promptSegmentSchema).optional(),
     presentationMode: threadPresentationModeSchema.optional(),
     userMessageItemId: z.string().min(1).optional(),
+    /** See {@link startThreadPayloadSchema.automaticPrompt}. */
+    automaticPrompt: z.boolean().optional(),
     worktreePath: z.string().min(1).optional(),
     worktreeBranch: z.string().optional(),
     prNumber: z.number().int().min(1).optional(),

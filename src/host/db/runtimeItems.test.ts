@@ -1432,6 +1432,24 @@ describe.skipIf(!sqliteAvailable)("runtimeItems incremental persistence", () => 
     ]);
   });
 
+  it("leaves out prompts the app sent on the user's behalf and keeps rows without the mark", async () => {
+    const prompt = (id: string, text: string, extra: Record<string, unknown> = {}) => ({
+      id,
+      type: "user_message" as const,
+      state: "completed" as const,
+      payload: { content: [{ kind: "text", text }], ...extra },
+      streams: {},
+    });
+    await dbReplaceThreadRuntimeItems("thread-1", [
+      prompt("typed", "Typed prompt"),
+      prompt("automatic", "Continue where the previous provider left off.", { automatic: true }),
+      prompt("marked-false", "Explicitly typed", { automatic: false }),
+    ]);
+
+    const index = await dbGetThreadPromptIndex("thread-1");
+    expect(index.prompts.map((entry) => entry.itemId)).toEqual(["typed", "marked-false"]);
+  });
+
   it("returns an empty index for a thread without prompts", async () => {
     expect(await dbGetThreadPromptIndex("thread-1")).toEqual({ prompts: [], truncated: false });
   });

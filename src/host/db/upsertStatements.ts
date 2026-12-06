@@ -1,3 +1,4 @@
+import { pinThreadConfigCrew } from "@/shared/crew";
 import { normalizeProviderRuntimeSelection } from "@/shared/providerRuntimeSelection";
 import Database from "better-sqlite3";
 import type { Project, Thread } from "@/shared/contracts";
@@ -152,6 +153,11 @@ export function runThreadUpsert(
   options: ThreadUpsertOptions,
 ): void {
   thread = normalizeProviderRuntimeSelection(thread);
+  // The one write boundary for every thread row (remote create, relaunch, config
+  // update, fork, app-controls, bulk sync): a crew is stored at the lowest version
+  // its readers need, whatever version a client stamped on it.
+  const config = pinThreadConfigCrew(thread.config);
+  if (config !== thread.config) thread = { ...thread, config };
   stmt.database
     .transaction(() => {
       const stored = assertStoredThreadSelectionReplaceable(stmt.database, thread.id);

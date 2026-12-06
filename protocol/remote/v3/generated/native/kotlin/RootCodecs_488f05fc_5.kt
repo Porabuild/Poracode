@@ -5,17 +5,17 @@ import kotlinx.serialization.*
 import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
-val RemoteRootCodecs.routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_75b19a9fc3>
-    get() = RemoteRootCodec("route.thread-steer-set.request", serializer<RoutethreadU2DSteerU2DSetRequest_75b19a9fc3>(), schema_75b19a9fc3600b66)
+val RemoteRootCodecs.routeU2EThreadU2DSteerU2DSetU2ERequest: RemoteRootCodec<RoutethreadU2DSteerU2DSetRequest_2a26bf476c>
+    get() = RemoteRootCodec("route.thread-steer-set.request", serializer<RoutethreadU2DSteerU2DSetRequest_2a26bf476c>(), schema_2a26bf476c36740d)
 
 val RemoteRootCodecs.routeU2EThreadU2DSteerU2DSetU2EResponse: RemoteRootCodec<RoutedeviceU2DDetachResponse_badd682f35>
     get() = RemoteRootCodec("route.thread-steer-set.response", serializer<RoutedeviceU2DDetachResponse_badd682f35>(), schema_badd682f3501e022)
 
-val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_995d42e249>
-    get() = RemoteRootCodec("route.thread-transfer-command.request", serializer<RoutethreadU2DTransferU2DCommandRequest_995d42e249>(), schema_995d42e249d34178)
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2ERequest: RemoteRootCodec<RoutethreadU2DTransferU2DCommandRequest_fc09365091>
+    get() = RemoteRootCodec("route.thread-transfer-command.request", serializer<RoutethreadU2DTransferU2DCommandRequest_fc09365091>(), schema_fc09365091f748b2)
 
-val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_2bb45353d6>
-    get() = RemoteRootCodec("route.thread-transfer-command.response", serializer<RoutethreadU2DTransferU2DCommandResponse_2bb45353d6>(), schema_2bb45353d60a13f8)
+val RemoteRootCodecs.routeU2EThreadU2DTransferU2DCommandU2EResponse: RemoteRootCodec<RoutethreadU2DTransferU2DCommandResponse_3e652fea54>
+    get() = RemoteRootCodec("route.thread-transfer-command.response", serializer<RoutethreadU2DTransferU2DCommandResponse_3e652fea54>(), schema_3e652fea54e9a51e)
 
 val RemoteRootCodecs.routeU2EThreadU2DTransferU2DUploadU2EPath: RemoteRootCodec<RoutethreadU2DTransferU2DUploadPath_faf4eaef48>
     get() = RemoteRootCodec("route.thread-transfer-upload.path", serializer<RoutethreadU2DTransferU2DUploadPath_faf4eaef48>(), schema_faf4eaef48627bb6)

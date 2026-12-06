@@ -1239,4 +1239,91 @@ describe("performInitialThreadLaunch host transport", () => {
       }),
     );
   });
+
+  describe("prompts the app sends on the user's behalf", () => {
+    const guiThread = { ...localThread, presentationMode: "gui" } as Thread;
+
+    it("sends automaticPrompt for a launch that paints no row (a CLI target)", async () => {
+      const cliThread = { ...localThread, presentationMode: "terminal" } as Thread;
+
+      await performInitialThreadLaunch({
+        thread: cliThread,
+        projectLocation: localProject.location,
+        prompt: "Continue where the previous provider left off.",
+        automaticPrompt: true,
+        initialSize,
+      });
+
+      expect(mocks.appState.applyRuntimeEvent).not.toHaveBeenCalled();
+      expect(mocks.bridge.startThread).toHaveBeenCalledWith(
+        expect.objectContaining({ automaticPrompt: true }),
+      );
+    });
+
+    it("sends the mark alongside an already painted row", async () => {
+      await performInitialThreadLaunch({
+        thread: guiThread,
+        projectLocation: localProject.location,
+        prompt: "Continue where the previous provider left off.",
+        userMessageItemId: "user-auto",
+        automaticPrompt: true,
+        initialSize,
+      });
+
+      expect(mocks.bridge.startThread).toHaveBeenCalledWith(
+        expect.objectContaining({ userMessageItemId: "user-auto", automaticPrompt: true }),
+      );
+    });
+
+    it("sends it over the host connection of a mirrored thread too", async () => {
+      const remoteGui = { ...remoteThread, presentationMode: "gui" } as Thread;
+
+      await performInitialThreadLaunch({
+        thread: remoteGui,
+        projectLocation: { kind: "posix", path: "/srv/repo", remoteServerId: "d1" },
+        prompt: "Continue where you left off.",
+        automaticPrompt: true,
+        initialSize,
+      });
+
+      expect(mocks.remoteClient.startThread).toHaveBeenCalledWith(
+        expect.objectContaining({ automaticPrompt: true }),
+      );
+    });
+
+    it("paints its own row as automatic when the caller marks the prompt", async () => {
+      await performInitialThreadLaunch({
+        thread: guiThread,
+        projectLocation: localProject.location,
+        prompt: "Continue where you left off.",
+        automaticPrompt: true,
+        initialSize,
+      });
+
+      expect(mocks.appState.applyRuntimeEvent).toHaveBeenCalledWith(
+        guiThread.id,
+        expect.objectContaining({
+          type: "item.started",
+          itemType: "user_message",
+          payload: expect.objectContaining({ automatic: true }),
+        }),
+      );
+      expect(mocks.bridge.startThread).toHaveBeenCalledWith(
+        expect.objectContaining({ automaticPrompt: true }),
+      );
+    });
+
+    it("sends no mark for a typed prompt", async () => {
+      await performInitialThreadLaunch({
+        thread: guiThread,
+        projectLocation: localProject.location,
+        prompt: "build it",
+        userMessageItemId: "user-typed",
+        initialSize,
+      });
+
+      const sent = mocks.bridge.startThread.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(sent).not.toHaveProperty("automaticPrompt");
+    });
+  });
 });

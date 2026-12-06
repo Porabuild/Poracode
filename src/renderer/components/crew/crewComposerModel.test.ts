@@ -233,6 +233,14 @@ describe("crewComposerModel", () => {
       readyTemplates.find((role) => role.id === "designer")!,
     );
     expect(addRole(designer, readyTemplates, helper).roleId).toBe("reviewer");
+    // Backend and UI take the same single implementing slot.
+    for (const roleId of ["backend", "ui"]) {
+      const split = newCrewBinding(
+        helper,
+        readyTemplates.find((role) => role.id === roleId)!,
+      );
+      expect(addRole(split, readyTemplates, helper).roleId).toBe("reviewer");
+    }
   });
 
   it("resets and saves existing or new crews with trimmed names", () => {

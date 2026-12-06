@@ -11,6 +11,7 @@ import {
   sharedSettingsSchema,
 } from "./settings";
 import { QWEN_RETIRED_PREVIEW_MODEL_ID } from "./agents/qwenModels";
+import { MAX_CREW_ROLES, MAX_SAVED_CREWS } from "./crew";
 
 const validCrew = {
   id: "ship",
@@ -149,6 +150,74 @@ describe("shared settings crews", () => {
       recentModels: [{ ...normalized.recentModels[0]!, lastUsedAt: 124 }],
     };
     expect(normalizeSharedSettings(JSON.parse(JSON.stringify(current)))).toEqual(current);
+  });
+
+  it("keeps settings written before the swarm limits (up to 24 crews, 6 roles) unchanged", () => {
+    const legacyCrew = (index: number) => ({
+      ...validCrew,
+      id: `legacy-${index}`,
+      name: `Legacy ${index}`,
+      roles: Array.from({ length: 6 }, (_, role) => ({
+        ...validCrew.roles[0]!,
+        id: `role-${role}`,
+        label: `Role ${role}`,
+        parallel: 4,
+      })),
+    });
+    const legacy = {
+      crews: Array.from({ length: 24 }, (_, index) => legacyCrew(index)),
+      wslCrews: { Ubuntu: [legacyCrew(100)] },
+    };
+    const normalized = normalizeSharedSettings(legacy);
+    expect(normalized.crews).toEqual(legacy.crews);
+    expect(normalized.wslCrews).toEqual(legacy.wslCrews);
+  });
+
+  it("keeps more than 24 saved crews and a crew with more than 6 roles", () => {
+    const bigCrew = {
+      ...validCrew,
+      id: "swarm",
+      roles: Array.from({ length: 7 }, (_, role) => ({
+        ...validCrew.roles[0]!,
+        id: `role-${role}`,
+        label: `Role ${role}`,
+        parallel: role === 0 ? 32 : 1,
+      })),
+    };
+    const crews = [
+      bigCrew,
+      ...Array.from({ length: 29 }, (_, index) => ({
+        ...validCrew,
+        id: `crew-${index}`,
+        name: `Crew ${index}`,
+      })),
+    ];
+    const normalized = normalizeSharedSettings({ crews, wslCrews: { Ubuntu: crews } });
+    expect(normalized.crews).toHaveLength(30);
+    expect(normalized.crews[0]?.roles).toHaveLength(7);
+    expect(normalized.crews[0]?.roles[0]?.parallel).toBe(32);
+    expect(normalized.wslCrews.Ubuntu).toHaveLength(30);
+    expect(normalizeSharedSettings(JSON.parse(JSON.stringify(normalized))).crews).toEqual(
+      normalized.crews,
+    );
+  });
+
+  it("bounds saved crews and roles at the shared limits", () => {
+    const manyRoles = Array.from({ length: MAX_CREW_ROLES + 1 }, (_, role) => ({
+      ...validCrew.roles[0]!,
+      id: `role-${role}`,
+      label: `Role ${role}`,
+    }));
+    const full = Array.from({ length: MAX_SAVED_CREWS + 1 }, (_, index) => ({
+      ...validCrew,
+      id: `crew-${index}`,
+      name: `Crew ${index}`,
+    }));
+    const normalized = normalizeSharedSettings({
+      crews: [{ ...validCrew, id: "too-many-roles", roles: manyRoles }, ...full],
+    });
+    expect(normalized.crews).toHaveLength(MAX_SAVED_CREWS);
+    expect(normalized.crews.map((crew) => crew.id)).not.toContain("too-many-roles");
   });
 
   it("adds an empty crew list to pre-crews settings without changing other values", () => {

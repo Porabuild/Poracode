@@ -233,15 +233,17 @@ export function selectThreadTransferSnapshot(
 
 /**
  * Thread settings that keep their meaning on another host. Bindings to this
- * host's runtime environment, transcript files, crew or recorded selection
- * evidence are dropped; tool switches stay, and an id the target does not
- * know is ignored there like any stale override.
+ * host's runtime environment, transcript files or recorded selection evidence
+ * are dropped; tool switches stay, and an id the target does not know is
+ * ignored there like any stale override. The crew binding moves with the
+ * thread: it is self-contained (each role carries its own selection, and
+ * `crewId` only links a saved crew in a machine's library, so it is ignored
+ * where no such crew exists). An older target strips it at commit.
  */
 export function transferableThreadConfig(config: ThreadConfig): ThreadConfig {
   const {
     executionEnvironment: _executionEnvironment,
     importedFrom: _importedFrom,
-    crew: _crew,
     selectionBinding: _selectionBinding,
     ...portable
   } = config;

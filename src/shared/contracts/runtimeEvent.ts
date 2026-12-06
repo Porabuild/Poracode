@@ -189,6 +189,14 @@ export const messageItemPayloadSchema = z.object({
    * storage or wire version bump is needed for this field alone.
    */
   model: z.string().min(1).optional(),
+  /**
+   * Set on a user_message the app sent on the user's behalf because they typed
+   * nothing (a provider handoff, or the resume after a machine move). It still
+   * reaches the agent; clients do not show it as a chat bubble, in prompt
+   * history, or as the sticky prompt. Optional and additive: older clients show
+   * the text as before, so no storage or wire version bump.
+   */
+  automatic: z.boolean().optional(),
 });
 export type MessageItemPayload = z.infer<typeof messageItemPayloadSchema>;
 

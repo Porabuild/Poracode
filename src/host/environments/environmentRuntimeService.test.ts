@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { type EnvironmentRuntime, type EnvironmentPublicProjection } from "@/shared/environments";
+import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import type { SshConnectPayload, SshConnectResult, SshConnectionConfig } from "@/shared/ssh";
 import type { SshConnectOptions } from "@/host/ssh/sshEnvironmentController";
 import {
@@ -228,7 +229,7 @@ async function openHarness(options: HarnessOptions = {}, existingRoot?: string):
   const descriptorReader: EnvironmentDescriptorReader = async () => {
     descriptorCalls += 1;
     return {
-      protocolVersion: 15,
+      protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
       hostMode: "helper",
       desktopId: descriptorId,
       label: "Remote",

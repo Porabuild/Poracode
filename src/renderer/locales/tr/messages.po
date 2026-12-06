@@ -578,6 +578,10 @@ msgstr "{count} kaydedildi"
 msgid "{count} waiting"
 msgstr "{count} bekliyor"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "{crewName} stays, with {targetLabel} as lead."
+msgstr "{crewName} kalır; lider {targetLabel} olur."
+
 #: src/renderer/components/newsLine/insightContent.tsx
 msgid "{current, plural, one {# day} other {# days}} in a row · your best is {longest}"
 msgstr "{current, plural, one {# gün} other {# gün}} üst üste · rekorunuz {longest}"
@@ -630,6 +634,10 @@ msgstr "{hidden, plural, other {# tane daha göster}}"
 #: src/renderer/views/SchedulesView/SchedulesView.tsx
 msgid "{hiddenByWorkspaceCount, plural, one {# schedule belongs to a project in another workspace.} other {# schedules belong to projects in another workspace.}}"
 msgstr "{hiddenByWorkspaceCount, plural, one {# zamanlama başka bir çalışma alanındaki projeye ait.} other {# zamanlama başka çalışma alanlarındaki projelere ait.}}"
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "{hiddenRoleCount, plural, one {# more} other {# more}}"
+msgstr "{hiddenRoleCount, plural, one {# daha} other {# daha}}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "{hook} hook failed"
@@ -824,12 +832,12 @@ msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that con
 msgstr "{sourceAgentLabel}, {targetLabel} üzerinde kurulu değil. Orada devam edecek ajanı seçin."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} comes along."
-msgstr "{sourceCrewName} sizinle geliyor."
+#~ msgid "{sourceCrewName} comes along."
+#~ msgstr "{sourceCrewName} sizinle geliyor."
 
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-msgstr "{sourceCrewName} geride kalıyor: {targetProviderLabel} bir ekibe liderlik edemez."
+#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
+#~ msgstr "{sourceCrewName} geride kalıyor: {targetProviderLabel} bir ekibe liderlik edemez."
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
@@ -2685,6 +2693,10 @@ msgstr "Eklentilere dön"
 msgid "Back to Thread Info"
 msgstr "İş parçacığı bilgisine dön"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Backend"
+msgstr "Arka uç"
+
 #: src/renderer/views/SettingsOverlay/parts/CustomThemePalette.tsx
 msgid "Background"
 msgstr "Arka plan"
@@ -3023,6 +3035,10 @@ msgstr "Uygulayıcı"
 msgid "Building diff…"
 msgstr "Fark oluşturuluyor…"
 
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Builds frontend UI end to end, from components and state to styling and design, verifies it in the running app with screenshots, and reports the evidence."
+msgstr "Ön yüz arayüzünü bileşenlerden ve durumdan stile ve tasarıma kadar baştan sona oluşturur, uygulamada ekran görüntüleriyle doğrular ve kanıtları bildirir."
+
 #: src/renderer/components/mcp/McpServersManager.tsx
 #: src/renderer/components/plugins/PluginDetail.tsx
 #: src/renderer/components/plugins/PluginMarketplace.tsx
@@ -3154,6 +3170,7 @@ msgstr "Bu model seçimi bu arayüzde kullanılamaz"
 #: src/renderer/components/common/ConfirmationPopover.tsx
 #: src/renderer/components/common/ConfirmDialog.tsx
 #: src/renderer/components/common/FeedbackDialog.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mcp/McpServerEditor.tsx
 #: src/renderer/components/mcp/RemoteMcpOauthDialog.tsx
@@ -4985,7 +5002,7 @@ msgstr "Kaldığın yerden devam et."
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#: src/renderer/components/thread/ThreadView.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Continue in another provider"
 msgstr "Başka bir sağlayıcıda devam et"
 
@@ -5004,6 +5021,10 @@ msgstr "Kaldığın yerden devam et"
 #: src/renderer/actions/threadTransferActions.ts
 msgid "Continue where you left off."
 msgstr "Kaldığın yerden devam et."
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Continue with"
+#~ msgstr "Şununla devam et"
 
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
@@ -5262,6 +5283,7 @@ msgstr "Panoya kopyalanamadı."
 msgid "Could not create the project folder."
 msgstr "Proje klasörü oluşturulamadı."
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Could not extract context."
 msgstr "Bağlam çıkarılamadı."
@@ -5642,11 +5664,13 @@ msgstr "Krediler"
 
 #: src/renderer/components/composer/MentionPopover.tsx
 #: src/renderer/components/crew/CrewRosterPanel.tsx
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/experiment/ExperimentDraftTargets.tsx
 #: src/renderer/components/mobileComposer/ComposerCompactSummary.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 #: src/renderer/components/thread/CrewDockSection.tsx
+#: src/renderer/components/thread/MoveThreadAgentComposer.tsx
 #: src/renderer/components/thread/ThreadComposerSection.tsx
 #: src/renderer/components/thread/ThreadDraftView.tsx
 #: src/renderer/views/ExperimentView/parts/ExperimentWinnerCrewActions.tsx
@@ -7922,6 +7946,7 @@ msgid "Extra large"
 msgstr "Çok büyük"
 
 #. placeholder {0}: sourceAgent?.label ?? thread.agentKind
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Extracting context from {0}..."
 msgstr "{0} öğesinden bağlam çıkarılıyor..."
@@ -9047,9 +9072,25 @@ msgstr "Rehber yazarı"
 msgid "Half open"
 msgstr "Yarı açık"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off"
+msgstr "Devret"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+msgid "Hand off the lead?"
+msgstr "Liderlik devredilsin mi?"
+
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
+msgid "Hand off thread"
+msgstr "Konuyu devret"
+
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
+#~ msgid "Hand off to {targetLabel}?"
+#~ msgstr "{targetLabel} hedefine devredilsin mi?"
+
 #: src/renderer/components/crew/CrewMemberRow.tsx
-msgid "Hand off to another lead…"
-msgstr "Başka bir lidere devret…"
+#~ msgid "Hand off to another lead…"
+#~ msgstr "Başka bir lidere devret…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9523,6 +9564,10 @@ msgstr "Resim önizlemesi"
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectIconPicker.tsx
 msgid "Images"
 msgstr "Görseller"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "Implements server, API, data and infrastructure changes end to end, verifies them with the narrowest build and tests, and reports changed files and results."
+msgstr "Sunucu, API, veri ve altyapı değişikliklerini baştan sona uygular, en dar derleme ve testlerle doğrular; değişen dosyaları ve sonuçları bildirir."
 
 #: src/renderer/components/crew/crewRoleTemplates.ts
 msgid "Implements the fix the lead settles, adds a regression test, and confirms the reproduction now passes with the narrowest check."
@@ -11972,7 +12017,9 @@ msgstr "Paneli taşı"
 msgid "Move thread {0}"
 msgstr "{0} konuşmasını taşı"
 
+#: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/components/thread/MoveThreadDialog.tsx
+#: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Move to another machine"
 msgstr "Başka bir makineye taşı"
 
@@ -13031,6 +13078,10 @@ msgstr "Git deposu değil"
 msgid "Not a Git repository"
 msgstr "Git deposu değil"
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
+#~ msgstr "{targetLabel} üzerinde kullanılamaz: {crewRoleNames}. Crew'da kalırlar ancak orada çalışamazlar."
+
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "Bu makinede henüz algılanmadı."
@@ -13068,6 +13119,14 @@ msgstr "Çalışmıyor"
 msgid "Not saved on {names} — it's offline. Apply again once it's back."
 msgstr "{names} çevrimdışı olduğu için kaydedilmedi. Yeniden bağlandığında tekrar uygulayın."
 
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {crewRoleNames}."
+msgstr "{targetLabel} üzerinde kurulu değil: {crewRoleNames}."
+
+#: src/renderer/components/thread/MoveThreadDialog.tsx
+msgid "Not set up on {targetLabel}: {missingNames}. Pick the agent that continues there."
+msgstr "{targetLabel} üzerinde kurulu değil: {missingNames}. Orada devam edecek ajanı seçin."
+
 #: src/renderer/views/ProjectSettingsOverlay/parts/ProjectEnvironmentScope.tsx
 msgid "Not shared with {unlinkedNames} yet: only the project name matches."
 msgstr "Henüz {unlinkedNames} ile paylaşılmıyor: yalnızca proje adı eşleşiyor."
@@ -13085,6 +13144,10 @@ msgstr "Desteklenmiyor"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Senkronize değil"
+
+#: src/renderer/components/thread/ContinueInProviderDialog.tsx
+#~ msgid "Note for {targetProviderLabel} (optional)"
+#~ msgstr "{targetProviderLabel} için not (isteğe bağlı)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -18970,6 +19033,7 @@ msgstr "Ses girişini başlat"
 msgid "Start with a schedule"
 msgstr "Bir zamanlamayla başlayın"
 
+#: src/renderer/components/crew/LeadHandoffConfirm.tsx
 #: src/renderer/components/thread/ContinueInProviderDialog.tsx
 msgid "Start Without Context"
 msgstr "Bağlam Olmadan Başlayın"
@@ -21517,6 +21581,10 @@ msgstr "Dosya aramak için yazın"
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/userInputForm.tsx
 msgid "Type your answer…"
 msgstr "Yanıtınızı yazın…"
+
+#: src/renderer/components/crew/crewRoleTemplates.ts
+msgid "UI"
+msgstr "Arayüz"
 
 #. placeholder {0}: agent.label
 #. placeholder {0}: agentStatus.label

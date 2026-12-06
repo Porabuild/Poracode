@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { Modal, toast, Tooltip } from "@heroui/react";
 import { GitFork, Info } from "lucide-react";
+import { plural } from "@lingui/core/macro";
 import { Trans, useLingui } from "@lingui/react/macro";
 import { formatBytes } from "@/shared/formatBytes";
 import { friendlyError } from "@/shared/messages";
 import type { ProviderDraftConfig, ThreadConfig } from "@/shared/contracts";
 import { capabilitiesForPresentation, resolveModelSelection } from "@/shared/agentSelection";
+import { threadCrewBinding } from "@/shared/crew";
 import {
   canTransferThread,
   type ThreadTransferBlocker,
@@ -34,6 +36,8 @@ import {
   ProjectEnvironmentMenu,
 } from "./ProjectEnvironmentMenu";
 import { MoveThreadAgentComposer, type MoveThreadAgentValue } from "./MoveThreadAgentComposer";
+import { unavailableCrewRoles } from "./moveCrewAvailability";
+import { useCompactLayout } from "@/renderer/adaptiveLayout";
 import { useHostAgentStatusPools } from "@/renderer/hooks/useHostAgentStatuses";
 import { useAppStore } from "@/renderer/state/appStore";
 import {
@@ -45,6 +49,9 @@ import { useSharedSettings } from "@/renderer/state/sharedSettingsStore";
 import { useThreadTransferStore } from "@/renderer/state/threadTransferStore";
 import { getThreadMap, useThread } from "@/renderer/state/useThread";
 
+/** Unavailable crew roles the warning names before it counts the rest. */
+const MAX_NAMED_UNAVAILABLE_ROLES = 3;
+
 interface PreviewState {
   readonly memberId: string;
   readonly attempt: number;
@@ -52,11 +59,19 @@ interface PreviewState {
   readonly error?: string;
 }
 
+/** Saved and source configs never speak for the crew; only the source thread's binding does. */
+function withoutCrew<T extends { crew?: unknown }>(config: T): Omit<T, "crew"> {
+  const { crew: _crew, ...rest } = config;
+  return rest;
+}
+
 /**
  * The opening `{ kind, config }` the move composer seeds from a loaded
  * preview. A ready source agent keeps the thread's own portable config with
  * its model re-validated against the target; otherwise the first ready agent
- * opens on its saved draft config, model validated the same way.
+ * opens on its saved draft config, model validated the same way. The thread's
+ * crew rides along in both cases (the composer drops it if that lead cannot
+ * lead a crew) unless the target host does not carry crews.
  */
 function initialAgentSelection(
   preview: ThreadTransferPreview,
@@ -68,6 +83,7 @@ function initialAgentSelection(
 ): MoveThreadAgentValue | undefined {
   const agents = preview.agents;
   if (agents.length === 0) return undefined;
+  const crew = preview.targetCarriesCrew ? thread.config.crew : undefined;
   if (preview.sourceAgentReady) {
     const status = agents.find((agent) => agent.kind === thread.agentKind);
     if (!status) return undefined;
@@ -75,7 +91,8 @@ function initialAgentSelection(
     return {
       kind: thread.agentKind,
       config: {
-        ...transferableThreadConfig(thread.config),
+        ...withoutCrew(transferableThreadConfig(thread.config)),
+        ...(crew ? { crew } : {}),
         model: resolveModelSelection(capabilities, thread.config.model),
       },
     };
@@ -86,13 +103,20 @@ function initialAgentSelection(
   const saved = resolveSavedProviderDraftConfig(agent.kind, undefined, providerConfigs);
   return {
     kind: agent.kind,
-    config: { ...(saved ?? {}), model: resolveModelSelection(capabilities, saved?.model) },
+    config: {
+      // A saved provider config (possibly written by an older app) may carry a
+      // crew; the move carries only the source thread's.
+      ...(saved ? withoutCrew(saved) : {}),
+      ...(crew ? { crew } : {}),
+      model: resolveModelSelection(capabilities, saved?.model),
+    },
   };
 }
 
 /** "Move to another machine": pick an environment of the same project, then hand the thread over. */
 export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string }) {
   const { t } = useLingui();
+  const compactLayout = useCompactLayout();
   const thread = useThread(sourceThreadId);
   const sourcePools = useHostAgentStatusPools(thread?.remoteServerId);
   const close = useThreadTransferStore((state) => state.close);
@@ -183,6 +207,28 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
     "";
   const selectedAgentLabel =
     preview?.agents.find((agent) => agent.kind === agentSelection?.kind)?.label ?? sourceAgentLabel;
+  // The crew the move will carry: the composer drops it on a plain provider/model pick,
+  // for a lead that cannot lead one, or when the target does not carry crews.
+  const carriedCrew = threadCrewBinding(agentSelection?.config);
+  // An unreadable target roster cannot say which roles are missing, so it warns of none.
+  const unavailableRoles =
+    preview?.rosterAgents && carriedCrew
+      ? unavailableCrewRoles(carriedCrew, preview.rosterAgents)
+      : [];
+  // A large crew would turn the warning into a paragraph that pushes the composer
+  // off a phone screen, so it names a few roles and counts the rest.
+  const hiddenRoleCount = unavailableRoles.length - MAX_NAMED_UNAVAILABLE_ROLES;
+  const crewRoleNames = [
+    ...unavailableRoles.slice(0, MAX_NAMED_UNAVAILABLE_ROLES),
+    ...(hiddenRoleCount > 0
+      ? [t`${plural(hiddenRoleCount, { one: "# more", other: "# more" })}`]
+      : []),
+  ].join(", ");
+  // One warning covers everything missing on the target: the source lead's provider
+  // (the user picks another), the crew roles that cannot run there, or both.
+  const leadMissing = needsAgent && agentsReady;
+  const missingNames =
+    leadMissing && crewRoleNames ? `${sourceAgentLabel}, ${crewRoleNames}` : crewRoleNames;
   const targetProject = preview?.project;
   const projectUnavailable = !!preview && !targetProject;
   const projectNotGit = !!preview?.source.git && !!targetProject && !targetProject.git;
@@ -197,6 +243,35 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
 
   const projectName =
     members.find((member) => member.id === thread?.projectId)?.name ?? members[0]?.name ?? "";
+
+  // Every active warning reads as one paragraph, most blocking first, so the dialog
+  // never stacks several orange lines. Each message keeps its own catalog entry.
+  const warning = [
+    blocker ? blockerText[blocker] : undefined,
+    target && !targetOnline ? t`${targetLabel} is offline. Connect to it first.` : undefined,
+    target?.viaThisComputer
+      ? t`${targetLabel} is reached through this computer, so you can't open it while this computer is off.`
+      : undefined,
+    projectUnavailable ? t`That project is no longer on ${targetLabel}.` : undefined,
+    projectNotGit
+      ? t`${projectName} on ${targetLabel} isn't a Git repository, so its code can't move there.`
+      : undefined,
+    crewRoleNames
+      ? leadMissing
+        ? t`Not set up on ${targetLabel}: ${missingNames}. Pick the agent that continues there.`
+        : t`Not set up on ${targetLabel}: ${crewRoleNames}.`
+      : leadMissing
+        ? t`${sourceAgentLabel} isn't set up on ${targetLabel}. Pick the agent that continues there.`
+        : undefined,
+    noneReady
+      ? t`${sourceAgentLabel} isn't set up on ${targetLabel}, and no other chat agent is ready there. Set one up there first.`
+      : undefined,
+    working
+      ? t`The agent is working. Moving stops it here and resumes the work on ${targetLabel}.`
+      : undefined,
+  ]
+    .filter((line): line is string => line !== undefined)
+    .join(" ");
 
   function progressText(current: ThreadTransferProgress): string {
     switch (current.phase) {
@@ -288,7 +363,9 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
               </Tooltip>
             </div>
           </Modal.Header>
-          <Modal.Body className="flex flex-col gap-3 pt-1 pb-2">
+          <Modal.Body
+            className={`flex flex-col gap-3 pt-1 pb-2${compactLayout ? " min-h-0 flex-1" : ""}`}
+          >
             {candidates.length === 0 ? (
               <p className="text-sm text-muted">
                 <Trans>
@@ -298,38 +375,12 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
               </p>
             ) : (
               <>
-                {preview ? (
-                  blocker ? (
-                    <p className="text-sm text-warning">{blockerText[blocker]}</p>
-                  ) : preview.source.git ? null : (
-                    <p className="text-sm text-muted">
-                      <Trans>
-                        Only the conversation moves: this folder isn't a Git repository.
-                      </Trans>
-                    </p>
-                  )
-                ) : null}
-                {working ? (
-                  <p className="text-sm text-warning">
-                    <Trans>
-                      The agent is working. Moving stops it here and resumes the work on{" "}
-                      {targetLabel}.
-                    </Trans>
+                {preview && !blocker && !preview.source.git ? (
+                  <p className="text-sm text-muted">
+                    <Trans>Only the conversation moves: this folder isn't a Git repository.</Trans>
                   </p>
                 ) : null}
-                {target && !targetOnline ? (
-                  <p className="text-sm text-warning">
-                    <Trans>{targetLabel} is offline. Connect to it first.</Trans>
-                  </p>
-                ) : null}
-                {target?.viaThisComputer ? (
-                  <p className="text-sm text-warning">
-                    <Trans>
-                      {targetLabel} is reached through this computer, so you can't open it while
-                      this computer is off.
-                    </Trans>
-                  </p>
-                ) : null}
+                {warning ? <p className="text-sm text-warning">{warning}</p> : null}
                 {loaded?.error ? (
                   <div className="flex items-center gap-2">
                     <p role="alert" className="text-sm text-danger">
@@ -344,35 +395,6 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
                     </Button>
                   </div>
                 ) : null}
-                {projectUnavailable ? (
-                  <p className="text-sm text-warning">
-                    <Trans>That project is no longer on {targetLabel}.</Trans>
-                  </p>
-                ) : null}
-                {projectNotGit ? (
-                  <p className="text-sm text-warning">
-                    <Trans>
-                      {projectName} on {targetLabel} isn't a Git repository, so its code can't move
-                      there.
-                    </Trans>
-                  </p>
-                ) : null}
-                {needsAgent && agentsReady ? (
-                  <p className="text-sm text-warning">
-                    <Trans>
-                      {sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that
-                      continues there.
-                    </Trans>
-                  </p>
-                ) : null}
-                {noneReady ? (
-                  <p className="text-sm text-warning">
-                    <Trans>
-                      {sourceAgentLabel} isn't set up on {targetLabel}, and no other chat agent is
-                      ready there. Set one up there first.
-                    </Trans>
-                  </p>
-                ) : null}
                 {targetOnline && !loaded ? (
                   <div className="flex items-center gap-2 text-sm text-muted">
                     <PixelLoader size="sm" />
@@ -380,7 +402,7 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
                   </div>
                 ) : null}
                 {targetMember && target ? (
-                  <div>
+                  <div {...(compactLayout ? { className: "flex min-h-0 flex-1 flex-col" } : {})}>
                     <div className="mb-1 flex items-center gap-1">
                       <span className={PROJECT_CONTROL_LABEL_CLASS}>
                         <ProjectSelectorIcon
@@ -425,6 +447,7 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
                         agents={preview.agents}
                         value={agentSelection}
                         onChange={setAgentSelection}
+                        carriesCrew={preview.targetCarriesCrew}
                         prompt={prompt}
                         onPromptChange={setPrompt}
                         placeholder={
@@ -433,6 +456,7 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
                             : t`Tell ${selectedAgentLabel} what to do next (optional)`
                         }
                         isDisabled={pending}
+                        fillHeight={compactLayout}
                       />
                     ) : null}
                     {preview?.source.git && !blocker ? (
@@ -485,11 +509,17 @@ export function MoveThreadDialog({ sourceThreadId }: { sourceThreadId: string })
             ) : null}
           </Modal.Body>
           <Modal.Footer>
-            <Button slot="close" variant="ghost" className="text-muted" isDisabled={pending}>
+            <Button
+              slot="close"
+              variant="ghost"
+              className={compactLayout ? "flex-1 text-muted" : "text-muted"}
+              isDisabled={pending}
+            >
               <Trans>Cancel</Trans>
             </Button>
             <Button
               variant="tertiary"
+              {...(compactLayout ? { className: "flex-1" } : {})}
               isPending={pending}
               isDisabled={!canMove}
               onPress={() => void move()}

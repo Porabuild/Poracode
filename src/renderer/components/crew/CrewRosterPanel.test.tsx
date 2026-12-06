@@ -303,15 +303,72 @@ describe("CrewRosterPanel", () => {
     expect(screen.getByRole("button", { name: "Model for the new role" })).toBeDisabled();
   });
 
-  it("keeps Lead Fast on the toolbar state and requests handoff on active threads", () => {
+  it("keeps Lead Fast on the toolbar state and has no hand-off button on active threads", () => {
     const onLeadChange = vi.fn<(next: CrewMemberSelection) => void>();
-    const onHandOff = vi.fn<() => void>();
-    const model = makeModel({ isDraft: false, onLeadChange, onHandOff });
+    const model = makeModel({ isDraft: false, onLeadChange });
     renderWithI18n(<CrewRosterPanel model={model} />);
     fireEvent.click(screen.getByRole("button", { name: "Fast for Lead" }));
     expect(onLeadChange).toHaveBeenCalledWith({ ...selection, fast: true });
-    fireEvent.click(screen.getByRole("button", { name: "Hand off to another lead…" }));
-    expect(onHandOff).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Hand off to another lead…" })).toBeNull();
+  });
+
+  it("offers every lead provider on an active thread's lead picker and reports a provider pick", async () => {
+    const onLeadChange = vi.fn<(next: CrewMemberSelection) => void>();
+    const claudeCapability: AgentCapability = {
+      ...capability,
+      models: [{ id: "opus-5.5", label: "Opus 5.5" }],
+    };
+    const model = makeModel({
+      isDraft: false,
+      onLeadChange,
+      leadProviders: [
+        {
+          kind: "codex",
+          label: "Codex",
+          capabilities: { ...capability, models: [{ id: "gpt-5.5", label: "GPT-5.5" }] },
+        },
+        { kind: "claude", label: "Claude", capabilities: claudeCapability },
+      ],
+    });
+    renderWithI18n(<CrewRosterPanel model={model} />);
+    fireEvent.click(screen.getByRole("button", { name: "Model for Lead" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    expect(within(listbox).getByText("GPT-5.5")).toBeInTheDocument();
+    fireEvent.click(within(listbox).getByText("Opus 5.5").closest('[role="option"]')!);
+    await waitFor(() =>
+      expect(onLeadChange).toHaveBeenCalledWith(
+        expect.objectContaining({ agentKind: "claude", model: "opus-5.5" }),
+      ),
+    );
+  });
+
+  it("closes the roster menu when an active thread's lead moves to another provider", async () => {
+    const onLeadChange = vi.fn<(next: CrewMemberSelection) => void>();
+    const model = makeModel({
+      isDraft: false,
+      onLeadChange,
+      leadProviders: [
+        {
+          kind: "codex",
+          label: "Codex",
+          capabilities: { ...capability, models: [{ id: "gpt-5.5", label: "GPT-5.5" }] },
+        },
+        {
+          kind: "claude",
+          label: "Claude",
+          capabilities: { ...capability, models: [{ id: "opus-5.5", label: "Opus 5.5" }] },
+        },
+      ],
+    });
+    renderWithI18n(<CrewRosterMenu model={model} />);
+    fireEvent.click(screen.getByRole("button", { name: "Crew members" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Model for Lead" }));
+    const listbox = await screen.findByRole("listbox", { name: "Models" });
+    fireEvent.click(within(listbox).getByText("Opus 5.5").closest('[role="option"]')!);
+    await waitFor(() => expect(onLeadChange).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Model for Lead" })).toBeNull(),
+    );
   });
 
   it("renders and dispatches the authoritative lead Fast descriptor", () => {

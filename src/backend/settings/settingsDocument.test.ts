@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { defaultSharedSettings } from "@/shared/settings";
 import {
+  SETTINGS_DOCUMENT_BASE_VERSION,
+  SETTINGS_DOCUMENT_VERSION,
   SETTINGS_DOCUMENT_VERSION_KEY,
   SettingsDocumentError,
   decodeSettingsDocument,
+  settingsDocumentVersionFor,
 } from "./settingsDocument";
 
 describe("settings document migration", () => {
@@ -65,7 +68,7 @@ describe("settings document migration", () => {
       sidebarShortcutOrder: saved.sidebarShortcutOrder,
       sidebarHiddenShortcuts: saved.sidebarHiddenShortcuts,
     });
-    expect(() => decodeSettingsDocument({ $poracodeSettingsVersion: 4 })).toThrow(
+    expect(() => decodeSettingsDocument({ $poracodeSettingsVersion: 5 })).toThrow(
       SettingsDocumentError,
     );
   });
@@ -320,5 +323,93 @@ describe("settings document migration", () => {
       maxActiveTerminalShells: 0,
       maxActiveGenerationHelpers: 0,
     });
+  });
+});
+
+describe("settings document version for saved crews", () => {
+  const selection = { agentKind: "codex", model: "gpt-5.5" };
+  const role = (index: number, parallel?: number) => ({
+    id: `role-${index}`,
+    label: `Role ${index}`,
+    selection,
+    ...(parallel === undefined ? {} : { parallel }),
+  });
+  const crew = (index: number, roles = [role(0)]) => ({
+    id: `crew-${index}`,
+    name: `Crew ${index}`,
+    lead: selection,
+    policy: "crew-only" as const,
+    roles,
+  });
+  const atLegacyLimits = () =>
+    Array.from({ length: 24 }, (_unused, index) =>
+      crew(
+        index,
+        Array.from({ length: 6 }, (_unusedRole, roleIndex) => role(roleIndex, 4)),
+      ),
+    );
+  const overLimitLists = {
+    "25 crews": [...atLegacyLimits(), crew(24)],
+    "7 roles": [
+      crew(
+        0,
+        Array.from({ length: 7 }, (_, index) => role(index)),
+      ),
+    ],
+    "parallel 5": [crew(0, [role(0, 5)])],
+  };
+
+  it("accepts a v4 document and refuses v5 as unsupported", () => {
+    expect(decodeSettingsDocument({ [SETTINGS_DOCUMENT_VERSION_KEY]: 4 }).settings.crews).toEqual(
+      [],
+    );
+    expect(SETTINGS_DOCUMENT_VERSION).toBe(4);
+    expect(SETTINGS_DOCUMENT_BASE_VERSION).toBe(3);
+    expect(() => decodeSettingsDocument({ [SETTINGS_DOCUMENT_VERSION_KEY]: 5 })).toThrow(
+      expect.objectContaining({ kind: "unsupported" }),
+    );
+  });
+
+  it("keeps the base version within the pre-v16 limits and bumps it beyond them", () => {
+    const within = decodeSettingsDocument({ crews: atLegacyLimits() }).settings;
+    expect(settingsDocumentVersionFor(within)).toBe(3);
+    for (const crews of Object.values(overLimitLists)) {
+      expect(settingsDocumentVersionFor(decodeSettingsDocument({ crews }).settings)).toBe(4);
+      expect(
+        settingsDocumentVersionFor(
+          decodeSettingsDocument({ wslCrews: { Ubuntu: crews } }).settings,
+        ),
+      ).toBe(4);
+    }
+    // Each WSL list is checked on its own, so many short lists stay at v3.
+    const perDistro = Object.fromEntries(
+      Array.from({ length: 3 }, (_, index) => [`distro-${index}`, atLegacyLimits()]),
+    );
+    expect(
+      settingsDocumentVersionFor(decodeSettingsDocument({ wslCrews: perDistro }).settings),
+    ).toBe(3);
+  });
+
+  // `origin/master` (the previous app) accepts exactly these versions and throws
+  // "unsupported" for anything else, and its crew schema rejects the lists above as
+  // corrupt. An over-limit document therefore has to carry a version outside the
+  // set so the previous app refuses it without rewriting instead.
+  it("stamps an over-limit document outside the versions the previous reader accepts", () => {
+    const previousReaderVersions: readonly number[] = [1, 2, 3];
+    expect(previousReaderVersions).toContain(SETTINGS_DOCUMENT_BASE_VERSION);
+    for (const crews of Object.values(overLimitLists)) {
+      const version = settingsDocumentVersionFor(decodeSettingsDocument({ crews }).settings);
+      expect(previousReaderVersions).not.toContain(version);
+    }
+  });
+
+  it("decodes a v3 document written by the previous app and keeps it at v3", () => {
+    const document = decodeSettingsDocument({
+      [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
+      crews: atLegacyLimits(),
+      themeMode: "dark",
+    });
+    expect(document.settings.crews).toHaveLength(24);
+    expect(settingsDocumentVersionFor(document.settings)).toBe(3);
   });
 });

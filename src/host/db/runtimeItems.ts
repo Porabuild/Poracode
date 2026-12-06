@@ -513,6 +513,9 @@ export function dbReadThreadPromptIndex(
          FROM thread_runtime_items
          WHERE thread_id = ? AND type = 'user_message' AND parent_item_id IS NULL
            AND json_valid(payload)
+           -- A prompt the app sent for the user (payload.automatic) is no prompt
+           -- on the rail or the sticky bar; rows without the field stay.
+           AND COALESCE(json_extract(payload, '$.automatic'), 0) <> 1
          ORDER BY position DESC
          LIMIT ?`,
       )

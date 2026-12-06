@@ -1207,9 +1207,9 @@ describe("subagent tool registration", () => {
     expect(listSpawnableAgents).not.toHaveBeenCalled();
   });
 
-  it("advertises, spawns, and waits for sixteen parallel tasks", async () => {
+  it("advertises, spawns, and waits for the maximum parallel tasks", async () => {
     const { ctx } = makeToolContext();
-    const runs = Array.from({ length: 16 }, (_, index) => ({
+    const runs = Array.from({ length: MAX_CONCURRENT_CHILDREN_PER_PARENT }, (_, index) => ({
       runId: `run-${index}`,
     }));
     const results = runs.map(({ runId }) => ({
@@ -1229,7 +1229,7 @@ describe("subagent tool registration", () => {
       ["wait_for_agent", "run_ids"],
     ] as const) {
       expect(TOOLS.find((tool) => tool.name === name)?.inputSchema).toMatchObject({
-        properties: { [field]: { maxItems: 16 } },
+        properties: { [field]: { maxItems: MAX_CONCURRENT_CHILDREN_PER_PARENT } },
       });
     }
     const spawned = await dispatchTool(
@@ -1241,7 +1241,7 @@ describe("subagent tool registration", () => {
       ctx,
     );
     expect(spawned.isError).not.toBe(true);
-    expect(spawnMany.mock.calls[0]?.[1]).toHaveLength(16);
+    expect(spawnMany.mock.calls[0]?.[1]).toHaveLength(MAX_CONCURRENT_CHILDREN_PER_PARENT);
 
     const waited = await dispatchTool(
       "wait_for_agent",
@@ -1362,7 +1362,11 @@ describe("subagent tool registration", () => {
   it("preserves list_runs and exposes capacity only when requested", async () => {
     const { ctx } = makeToolContext();
     const runs = [{ run_id: "r", status: "running", can_steer: true }];
-    const capacity = { running: 1, limit: 16, available_slots: 15 };
+    const capacity = {
+      running: 1,
+      limit: MAX_CONCURRENT_CHILDREN_PER_PARENT,
+      available_slots: MAX_CONCURRENT_CHILDREN_PER_PARENT - 1,
+    };
     ctx.runManager = {
       listRuns: () => runs,
       getCapacity: () => capacity,
@@ -1874,7 +1878,10 @@ it("advertises workflow-specific retries and continuation", () => {
   const workflow = TOOLS.find((tool) => tool.name === "run_workflow")!;
   expect(workflow.inputSchema).toMatchObject({
     properties: {
-      tasks: { items: { properties: { retry_on: { enum: ["startup"] } } } },
+      tasks: {
+        maxItems: MAX_CONCURRENT_CHILDREN_PER_PARENT,
+        items: { properties: { retry_on: { enum: ["startup"] } } },
+      },
       timeout_s: {
         description: expect.stringContaining("run_workflow action=wait"),
       },

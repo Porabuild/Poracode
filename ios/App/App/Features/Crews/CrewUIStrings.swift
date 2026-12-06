@@ -36,7 +36,7 @@ extension CrewStrings {
   static var fallbackNote: String { value("If a role's agent is unavailable, its fallbacks run. Crew first may also use the next ranked agent.") }
   static var noEdits: String { value("Told not to edit files. Not enforced.") }
   static var invalid: String { value("Enter a valid name, lead and at least one role.") }
-  static var limit: String { value("You can save up to 24 Crews.") }
+  static var limit: String { value("You can save up to 500 Crews.") }
   static var conflict: String { value("This Crew changed elsewhere. Reload before saving.") }
   static var notApplied: String { value("The host did not apply this change. Reconnect or update it, then try again.") }
   static var sourceHost: String { value("Switch back to the source host to edit this Crew.") }

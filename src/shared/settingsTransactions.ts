@@ -4,11 +4,15 @@ import { sharedSettingsSchema } from "./settings";
 /** The settings transaction vocabulary is independent of transport framing. */
 export const SETTINGS_TRANSACTION_VERSION = 1 as const;
 export const SETTINGS_MISSING_REVISION = "missing" as const;
-/** Initial admission ceilings, not measured throughput or latency budgets. */
+/**
+ * Initial admission ceilings, not measured throughput or latency budgets. The byte
+ * limits match the settings-write route cap (`MAX_SETTINGS_JSON_BODY_BYTES`, 16 MiB)
+ * so a write that replaces a crew library at the raised crew limits is admitted.
+ */
 export const DEFAULT_SETTINGS_ADMISSION_LIMITS = {
   maxPendingTransactions: 128,
-  maxPendingBytes: 4 * 1024 * 1024,
-  maxTransactionBytes: 1024 * 1024,
+  maxPendingBytes: 32 * 1024 * 1024,
+  maxTransactionBytes: 16 * 1024 * 1024,
 } as const;
 export interface SettingsAdmissionLimits {
   maxPendingTransactions: number;

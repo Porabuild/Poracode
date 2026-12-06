@@ -70,6 +70,67 @@ final class CrewModelsTests: XCTestCase {
     XCTAssertNil(ThreadCrewBinding(wire: .object(unknown)))
   }
 
+  private func roles(_ count: Int, parallel: Int? = nil) -> [CrewRole] {
+    (0..<count).map { index in
+      CrewRole(id: "role-\(index)", label: "Role \(index)",
+        selection: .init(agentKind: "beta", model: "model-mini"), parallel: index == 0 ? parallel : nil)
+    }
+  }
+
+  func testRuntimeBindingPinsTheLowestVersionThatHoldsItsRolesAndParallelism() throws {
+    func version(_ binding: ThreadCrewBinding) -> Int? { binding.wire.objectValue?["version"]?.numberInt }
+    XCTAssertEqual(version(.init(roles: roles(1))), 1)
+    XCTAssertEqual(version(.init(roles: roles(6))), 1)
+    XCTAssertEqual(version(.init(roles: roles(7))), 3)
+    XCTAssertEqual(version(.init(roles: roles(64))), 3)
+    XCTAssertEqual(version(.init(roles: roles(1, parallel: 4))), 1)
+    XCTAssertEqual(version(.init(roles: roles(1, parallel: 5))), 3)
+    XCTAssertEqual(version(.init(roles: roles(1, parallel: 32))), 3)
+    // A v3 binding trimmed back within the legacy limits is written as v1 again.
+    var trimmed = ThreadCrewBinding(roles: roles(7))
+    XCTAssertEqual(trimmed.pinnedVersion, 3)
+    trimmed.roles.removeLast()
+    XCTAssertEqual(trimmed.pinnedVersion, 1)
+    XCTAssertEqual(version(trimmed), 1)
+    XCTAssertEqual(SavedCrew(id: "wide", name: "Wide", lead: .init(agentKind: "alpha", model: "model-pro"),
+      policy: .crewOnly, roles: roles(7)).binding.pinnedVersion, 3)
+  }
+
+  func testRuntimeBindingDecodesVersionsOneAndThreeWithUpToSixtyFourRolesAndKeepsVersionTwoInert() throws {
+    let ten = ThreadCrewBinding(name: "Ten", roles: roles(10))
+    var raw = try XCTUnwrap(ten.wire.objectValue)
+    XCTAssertEqual(raw["version"]?.numberInt, 3)
+    let decodedTen = try XCTUnwrap(ThreadCrewBinding(wire: .object(raw)))
+    XCTAssertEqual(decodedTen.roles.map(\.id), ten.roles.map(\.id))
+    XCTAssertEqual(decodedTen.name, "Ten")
+    XCTAssertEqual(decodedTen.pinnedVersion, 3)
+    raw["version"] = .number(1)
+    XCTAssertEqual(ThreadCrewBinding(wire: .object(raw))?.roles.count, 10)
+    raw["version"] = .number(2)
+    XCTAssertNil(ThreadCrewBinding(wire: .object(raw)))
+    raw["version"] = .number(4)
+    XCTAssertNil(ThreadCrewBinding(wire: .object(raw)))
+    var widest = try XCTUnwrap(ThreadCrewBinding(roles: roles(64)).wire.objectValue)
+    XCTAssertEqual(ThreadCrewBinding(wire: .object(widest))?.roles.count, 64)
+    widest["roles"] = .array(roles(65).map(\.runtimeWire))
+    XCTAssertNil(ThreadCrewBinding(wire: .object(widest)))
+    widest["roles"] = .array([])
+    XCTAssertNil(ThreadCrewBinding(wire: .object(widest)))
+    let wideRole = try XCTUnwrap(ThreadCrewBinding(roles: roles(1, parallel: 32)).wire)
+    XCTAssertEqual(ThreadCrewBinding(wire: wideRole)?.roles.first?.parallelCount, 32)
+  }
+
+  func testSavedCrewsAcceptUpToSixtyFourRoles() throws {
+    func crew(_ count: Int) -> SavedCrew {
+      SavedCrew(id: "wide", name: "Wide", lead: .init(agentKind: "alpha", model: "model-pro"),
+        policy: .crewOnly, roles: roles(count))
+    }
+    XCTAssertNotNil(SavedCrew(wire: crew(64).wire))
+    XCTAssertTrue(crew(64).isValid)
+    XCTAssertFalse(crew(65).isValid)
+    XCTAssertNil(SavedCrew(wire: crew(65).wire))
+  }
+
   func testBoundsUseWireUTF16AndRejectFractionalOrOverflowingIntegers() {
     XCTAssertNil(JSONValue.number(Double(Int.max)).numberInt)
     XCTAssertNil(JSONValue.number(.infinity).numberInt)
@@ -82,7 +143,11 @@ final class CrewModelsTests: XCTestCase {
     crew.name += "😀"
     XCTAssertFalse(crew.isValid)
     var role = saved().roles[0]
-    role.parallel = 5
+    role.parallel = 33
+    XCTAssertFalse(role.isValid)
+    role.parallel = 32
+    XCTAssertTrue(role.isValid)
+    role.parallel = 0
     XCTAssertFalse(role.isValid)
     role.parallel = 1; role.fallbacks = Array(repeating: role.selection, count: 4)
     XCTAssertFalse(role.isValid)
@@ -124,10 +189,12 @@ final class CrewModelsTests: XCTestCase {
     XCTAssertThrowsError(try CrewMutation.delete(baseline).applying(to: [otherClient.wire], now: 10)) {
       XCTAssertEqual($0 as? CrewMutationFailure, .conflict)
     }
-    let full = (0..<24).map { saved("crew-\($0)").wire }
+    let full = (0..<500).map { saved("crew-\($0)").wire }
     XCTAssertThrowsError(try CrewMutation.upsert(saved("new"), basedOn: nil).applying(to: full, now: 10)) {
       XCTAssertEqual($0 as? CrewMutationFailure, .limitReached)
     }
+    let almostFull = try CrewMutation.upsert(saved("new"), basedOn: nil).applying(to: Array(full.dropLast()), now: 10)
+    XCTAssertEqual(almostFull.count, 500)
     XCTAssertEqual(try CrewMutation.delete(baseline).applying(to: [], now: 10), [])
   }
 
@@ -294,5 +361,27 @@ final class CrewModelsTests: XCTestCase {
     let (next, roleID) = CrewTemplates.addingRole(to: binding, selection: selection)
     XCTAssertEqual(roleID, "reviewer")
     XCTAssertEqual(next.roles.map(\.id), ["builder", "reviewer"])
+  }
+
+  @MainActor
+  func testBackendAndUITemplatesFollowDesignerAsImplementingRoles() {
+    let ids = CrewTemplates.roles.map(\.id)
+    let designer = ids.firstIndex(of: "designer")
+    XCTAssertEqual(ids.firstIndex(of: "backend"), designer.map { $0 + 1 })
+    XCTAssertEqual(ids.firstIndex(of: "ui"), designer.map { $0 + 2 })
+    let backend = CrewTemplates.roles.first { $0.id == "backend" }
+    XCTAssertEqual(backend?.englishLabel, "Backend")
+    XCTAssertEqual(backend?.builder, true)
+    XCTAssertEqual(backend?.noEdits, false)
+    XCTAssertEqual(backend?.englishBrief.isEmpty, false)
+    let ui = CrewTemplates.roles.first { $0.id == "ui" }
+    XCTAssertEqual(ui?.englishLabel, "UI")
+    XCTAssertEqual(ui?.builder, true)
+    XCTAssertEqual(ui?.noEdits, false)
+    XCTAssertEqual(ui?.englishBrief.isEmpty, false)
+    // They share the implementer slot: a crew that chose Backend is offered no Builder, Designer or UI.
+    let selection = CrewMemberSelection(agentKind: "alpha", model: "model-pro")
+    let binding = ThreadCrewBinding(policy: .crewOnly, roles: [backend!.role(selection: selection)])
+    XCTAssertEqual(CrewTemplates.addingRole(to: binding, selection: selection).1, "reviewer")
   }
 }

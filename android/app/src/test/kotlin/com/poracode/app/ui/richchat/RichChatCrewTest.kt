@@ -22,6 +22,21 @@ class RichChatCrewTest {
     }
 
     @Test
+    fun readsVersionThreeBindingsWithManyRolesAndParallelUpToThirtyTwo() {
+        val roles = (0 until 10).joinToString(",") { index ->
+            """{"id":"role-$index","label":"Role $index","parallel":${if (index == 0) 32 else 1},"selection":{"agentKind":"codex","model":"gpt-5"}}"""
+        }
+        val decoded = decodeReadOnlyCrew(RemoteJson.parseToJsonElement("""{"version":3,"name":"Wide","roles":[$roles]}"""))
+        assertEquals(10, decoded?.roles?.size)
+        assertEquals(32, decoded?.roles?.first()?.parallel)
+        assertEquals(41, decoded?.helperCount)
+        val clamped = decodeReadOnlyCrew(RemoteJson.parseToJsonElement(
+            """{"version":3,"roles":[{"label":"A","parallel":99,"selection":{"agentKind":"codex","model":"gpt-5"}}]}""",
+        ))
+        assertEquals(32, clamped?.roles?.single()?.parallel)
+    }
+
+    @Test
     fun malformedRoleEntriesAreSkippedAndMissingCrewIsAbsent() {
         val decoded = decodeReadOnlyCrew(RemoteJson.parseToJsonElement("""{"roles":[null]}"""))
         assertNotNull(decoded)

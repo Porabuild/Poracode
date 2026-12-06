@@ -17,7 +17,7 @@ import {
   type SettingsSubject,
 } from "@/shared/settingsTransactions";
 import { SettingsAuthority, type SettingsAuthorityOptions } from "./SettingsAuthority";
-import { SETTINGS_DOCUMENT_VERSION, SETTINGS_DOCUMENT_VERSION_KEY } from "./settingsDocument";
+import { SETTINGS_DOCUMENT_BASE_VERSION, SETTINGS_DOCUMENT_VERSION_KEY } from "./settingsDocument";
 
 describe("SettingsAuthority", () => {
   let root: string;
@@ -154,7 +154,7 @@ describe("SettingsAuthority", () => {
       [settingsSubjectId(theme)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
     });
     expect(await disk()).toMatchObject({
-      [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
+      [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_BASE_VERSION,
       themeMode: "light",
       futureSettings: unknown,
       browser: { futureCapability: unknown },
@@ -220,7 +220,7 @@ describe("SettingsAuthority", () => {
         [settingsSubjectId(font)]: expect.stringMatching(/^s1:[a-f0-9]{64}$/),
       });
       expect(await disk()).toMatchObject({
-        [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_VERSION,
+        [SETTINGS_DOCUMENT_VERSION_KEY]: SETTINGS_DOCUMENT_BASE_VERSION,
         themeMode: "light",
         guiChatFontSize: 15,
         futureSetting: { keep: true },
@@ -233,7 +233,7 @@ describe("SettingsAuthority", () => {
     },
   );
 
-  it.each(['{"themeMode":"dark"}', '{"themeMode":', '{"$poracodeSettingsVersion":4}'])(
+  it.each(['{"themeMode":"dark"}', '{"themeMode":', '{"$poracodeSettingsVersion":5}'])(
     "still refuses an externally replaced document after deletion: %s",
     async (contents) => {
       const authority = await open();
@@ -714,7 +714,7 @@ describe("SettingsAuthority", () => {
   it.each([
     ["malformed JSON", '{"themeMode":'],
     ["invalid existing field", '{"themeMode":17}'],
-    ["future format", '{"$poracodeSettingsVersion":4,"themeMode":"dark"}'],
+    ["future format", '{"$poracodeSettingsVersion":5,"themeMode":"dark"}'],
     ["malformed format", '{"$poracodeSettingsVersion":"1"}'],
     ["nonobject", "[]"],
   ])("refuses %s without changing exact bytes", async (_name, contents) => {
@@ -833,5 +833,97 @@ describe("SettingsAuthority", () => {
     await expect(
       reopened.mutate(request(snapshot, [set(snapshot, font, 19)]), allow),
     ).rejects.toThrow("lease is inactive");
+  });
+
+  describe("document version for saved crews", () => {
+    const selection = { agentKind: "codex", model: "gpt-5.5" };
+    const role = (index: number, parallel = 1) => ({
+      id: `role-${index}`,
+      label: `Role ${index}`,
+      selection,
+      parallel,
+    });
+    const crew = (index: number, roleCount = 1, parallel = 1) => ({
+      id: `crew-${index}`,
+      name: `Crew ${index}`,
+      lead: selection,
+      policy: "crew-only",
+      roles: Array.from({ length: roleCount }, (_, roleIndex) => role(roleIndex, parallel)),
+    });
+    const crews: SettingsSubject = { kind: "field", field: "crews" };
+    const wslCrews: SettingsSubject = { kind: "field", field: "wslCrews" };
+    const atLegacyLimits = () => Array.from({ length: 24 }, (_, index) => crew(index, 6, 4));
+    const version = async () => (await disk())[SETTINGS_DOCUMENT_VERSION_KEY];
+    async function write(
+      authority: SettingsAuthority,
+      subject: SettingsSubject,
+      value: unknown,
+    ): Promise<void> {
+      const snapshot = authority.snapshot();
+      await expect(
+        authority.mutate(request(snapshot, [set(snapshot, subject, value)]), allow),
+      ).resolves.toMatchObject({ status: "committed" });
+    }
+
+    it("writes version 3 for crews within the pre-v16 limits", async () => {
+      const authority = await open();
+      await write(authority, crews, atLegacyLimits());
+      expect(await version()).toBe(3);
+      expect((await disk()).crews).toHaveLength(24);
+    });
+
+    it.each([
+      ["25 crews", () => [...atLegacyLimits(), crew(24)]],
+      ["a crew with 7 roles", () => [crew(0, 7)]],
+      ["a role with parallel 5", () => [crew(0, 1, 5)]],
+    ])("writes version 4 for %s", async (_name, build) => {
+      const authority = await open();
+      await write(authority, crews, build());
+      expect(await version()).toBe(4);
+      await authority.close();
+      expect((await open()).readSettings().crews).toEqual(build());
+    });
+
+    it("writes version 4 for an over-limit WSL crew list", async () => {
+      const authority = await open();
+      await write(authority, wslCrews, { Ubuntu: [...atLegacyLimits(), crew(24)] });
+      expect(await version()).toBe(4);
+      await write(authority, wslCrews, { Ubuntu: atLegacyLimits() });
+      expect(await version()).toBe(3);
+    });
+
+    it("writes version 3 again once the crews shrink back within the limits", async () => {
+      const authority = await open();
+      await write(authority, crews, [...atLegacyLimits(), crew(24)]);
+      expect(await version()).toBe(4);
+      await write(authority, crews, atLegacyLimits());
+      expect(await version()).toBe(3);
+      // An unrelated write keeps the stamp the content needs.
+      await write(authority, crews, [crew(0, 7)]);
+      await write(authority, theme, "light");
+      expect(await version()).toBe(4);
+    });
+
+    it("keeps a v3 document from the previous app at v3 on the next write", async () => {
+      await writeFile(
+        settingsPath,
+        JSON.stringify({
+          [SETTINGS_DOCUMENT_VERSION_KEY]: 3,
+          crews: atLegacyLimits(),
+          themeMode: "dark",
+        }),
+      );
+      const authority = await open();
+      await write(authority, theme, "light");
+      expect(await version()).toBe(3);
+      expect((await disk()).crews).toHaveLength(24);
+    });
+
+    it("refuses and preserves a v5 document written by a newer app", async () => {
+      const contents = JSON.stringify({ [SETTINGS_DOCUMENT_VERSION_KEY]: 5, crews: [crew(0, 7)] });
+      await writeFile(settingsPath, contents);
+      await expect(open()).rejects.toThrow(/unsupported document version/);
+      expect(await readFile(settingsPath, "utf8")).toBe(contents);
+    });
   });
 });

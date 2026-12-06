@@ -66,6 +66,7 @@ export function ThreadPane(props: {
     userMessageItemId: pendingLaunchUserMessageItemId,
     providerSwitch: pendingLaunchProviderSwitch,
     mentionHandoff: pendingLaunchMentionHandoff,
+    automaticPrompt: pendingLaunchAutomaticPrompt,
   } = useThreadPendingLaunch(props.threadId);
   const { applyRuntimeEvent, updateThreadRuntime, consumeThreadLaunch } = getAppActions();
 
@@ -150,6 +151,7 @@ export function ThreadPane(props: {
       {...(pendingLaunchUserMessageItemId ? { pendingLaunchUserMessageItemId } : {})}
       {...(pendingLaunchProviderSwitch ? { pendingLaunchProviderSwitch } : {})}
       {...(pendingLaunchMentionHandoff ? { pendingLaunchMentionHandoff: true } : {})}
+      {...(pendingLaunchAutomaticPrompt ? { pendingLaunchAutomaticPrompt: true } : {})}
       installedAgents={installedAgents}
       {...fileAccess}
       onContinueInProvider={

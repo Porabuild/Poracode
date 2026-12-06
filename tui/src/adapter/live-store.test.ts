@@ -498,6 +498,34 @@ describe("live TUI projections", () => {
     harness.close();
   });
 
+  test("hides an automatic user_message but still closes the previous run", async () => {
+    const harness = await createHarness();
+    harness.translate([
+      { type: "turn.started", threadId: thread, turnId: "turn-1" },
+      {
+        type: "item.started",
+        threadId: thread,
+        itemId: "text-open",
+        itemType: "assistant_message",
+      },
+    ]);
+    const events = harness.translate([
+      {
+        type: "item.started",
+        threadId: thread,
+        itemId: "user-automatic",
+        itemType: "user_message",
+        payload: { content: [{ kind: "text", text: "Continue the task." }], automatic: true },
+      },
+    ]);
+    expect(events.map((event) => event.type)).toContain("session.text.ended");
+    expect(events.map((event) => event.type)).not.toContain("session.inbox.enqueued");
+    expect(harness.store.session.message.list(sessionID)).not.toContainEqual(
+      expect.objectContaining({ type: "user" }),
+    );
+    harness.close();
+  });
+
   test("removes a surfaced permission after request.resolved", async () => {
     const harness = await createHarness();
     harness.translate([

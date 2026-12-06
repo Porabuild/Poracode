@@ -61,7 +61,12 @@ import { gitStatePatchSchema } from "../../gitState";
 // `bulkThreadRemoval` v1 is capability-negotiated before its `remove-threads`
 // command is sent; optional capability metadata is ignored by older readers
 // and older hosts reject the unknown command kind before any effect.
-export const PORACODE_REMOTE_PROTOCOL_VERSION = 15;
+// v16 raises crew roles 6->64, role parallel 4->32 and saved crews 24->500.
+// Generated native validators compile those maxima in, so exact-match pairing
+// must keep a v15 client from receiving larger crews. Over-limit thread bindings
+// are written as crew binding v3, which v15 readers keep inert. Saved crews stay
+// unversioned; an older app drops saved crews over its limits after a downgrade.
+export const PORACODE_REMOTE_PROTOCOL_VERSION = 16;
 // Optional provider-usage ringLayouts adds display metadata only: v14 readers
 // ignore unknown fields, and new readers accept previous responses without it.
 // Optional UsageWindow.breakdown adds additive per-model/sub-bucket display
@@ -451,7 +456,16 @@ export const remoteEnvironmentCapabilitiesSchema = z.object({
   /** Authenticated management of the owning host's saved memories. */
   memoryCatalog: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   /** Thread transfer between hosts (`THREAD_TRANSFER_VERSION`): command and upload routes. */
-  threadTransfer: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
+  threadTransfer: z
+    .object({
+      versions: remoteCapabilityVersionsSchema,
+      /**
+       * The host keeps a moved thread's crew binding (see transferableThreadConfig).
+       * Optional and additive: an older host omits it and strips the crew at commit.
+       */
+      carriesCrew: z.boolean().optional(),
+    })
+    .optional(),
   terminalCursorSync: remoteTerminalCursorSyncCapabilitySchema.optional(),
   pushRouting: remotePushRoutingCapabilitySchema.optional(),
   browserForward: remoteBrowserForwardCapabilitySchema.optional(),

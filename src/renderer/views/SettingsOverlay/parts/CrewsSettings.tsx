@@ -42,12 +42,13 @@ import {
 } from "@/shared/agentSelection";
 import { getSettingsInstalledAgents } from "@/shared/agentStatus";
 import {
-  CREW_BINDING_VERSION,
+  LEGACY_CREW_BINDING_VERSION,
   crewBindingFromSavedCrew,
   canLeadCrew,
   MAX_CREW_ROLES,
   MAX_SAVED_CREWS,
   normalizeCrewRoles,
+  pinCrewRuntimeVersion,
   savedCrewSchema,
   type CrewMemberSelection,
   type SavedCrew,
@@ -56,13 +57,13 @@ import {
 import { SettingsPage } from "./SettingsForm";
 
 function draftBindingOf(draft: SavedCrew): ThreadCrewBinding {
-  return {
-    version: CREW_BINDING_VERSION,
+  return pinCrewRuntimeVersion({
+    version: LEGACY_CREW_BINDING_VERSION,
     crewId: draft.id,
     ...(draft.name ? { name: draft.name } : {}),
     policy: draft.policy,
     roles: draft.roles,
-  };
+  });
 }
 
 function prepareSavedCrew(draft: SavedCrew): SavedCrew | undefined {
@@ -177,11 +178,11 @@ export function CrewsSettings({ machineKey }: { machineKey?: string }) {
       role.noEdits && otherHelper ? otherHelper : newCrewHelper,
     );
     if (roles.length === 0) return;
-    const binding: ThreadCrewBinding = {
-      version: CREW_BINDING_VERSION,
+    const binding = pinCrewRuntimeVersion({
+      version: LEGACY_CREW_BINDING_VERSION,
       policy: template.policy,
       roles,
-    };
+    });
     setEditorCrew(saveAsNewCrew(t(template.name), binding, newCrewLead));
   }
 

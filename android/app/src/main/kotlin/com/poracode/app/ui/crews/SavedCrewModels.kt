@@ -64,16 +64,19 @@ data class SavedCrewRole(
     val noEdits: Boolean = false,
     val parallel: Int = 1,
 ) {
-    val isValid: Boolean get() = label.trim().isNotEmpty() && selection.isValid && parallel in 1..4
+    val isValid: Boolean get() = label.trim().isNotEmpty() && selection.isValid && parallel in 1..MAX_PARALLEL
 
     fun toJson(): JsonObject = buildJsonObject {
         put("label", label.trim())
         put("selection", selection.toJson())
         if (noEdits) put("noEdits", true)
-        if (parallel > 1) put("parallel", parallel.coerceIn(1, 4))
+        if (parallel > 1) put("parallel", parallel.coerceIn(1, MAX_PARALLEL))
     }
 
     companion object {
+        /** Mirrors `MAX_CREW_ROLE_PARALLEL` in `src/shared/crew.ts`. */
+        const val MAX_PARALLEL = 32
+
         fun fromJson(element: JsonElement?): SavedCrewRole? {
             val obj = element as? JsonObject ?: return null
             val label = obj.string("label")?.takeIf(String::isNotBlank) ?: return null
@@ -82,7 +85,7 @@ data class SavedCrewRole(
                 label = label,
                 selection = selection,
                 noEdits = obj.boolean("noEdits") == true,
-                parallel = obj.int("parallel")?.coerceIn(1, 4) ?: 1,
+                parallel = obj.int("parallel")?.coerceIn(1, MAX_PARALLEL) ?: 1,
             )
         }
     }
@@ -120,9 +123,21 @@ data class SavedCrew(
         updatedAt?.let { put("updatedAt", it) }
     }
 
-    /** Runtime `ThreadCrewBinding` v1 wire payload matching iOS `ThreadCrewBinding.wire`. */
+    /**
+     * The lowest `ThreadCrewBinding` version that holds this crew: version 3 once it exceeds
+     * the legacy role or parallel limits, otherwise the legacy version 1. Android has no
+     * runtime-variant selection, so version 2 never applies.
+     */
+    val threadBindingVersion: Int
+        get() = if (roles.size > LEGACY_MAX_ROLES || roles.any { it.parallel > LEGACY_MAX_PARALLEL }) {
+            THREAD_CREW_BINDING_EXTENDED_VERSION
+        } else {
+            THREAD_CREW_BINDING_VERSION
+        }
+
+    /** Runtime `ThreadCrewBinding` wire payload matching iOS `ThreadCrewBinding.wire`. */
     fun toThreadBindingJson(): JsonObject = buildJsonObject {
-        put("version", THREAD_CREW_BINDING_VERSION)
+        put("version", threadBindingVersion)
         put("crewId", id)
         put("name", name.trim())
         put("policy", policy.wireValue)
@@ -130,10 +145,22 @@ data class SavedCrew(
     }
 
     companion object {
-        const val MAX_SAVED_CREWS = 24
+        /** Mirrors `MAX_SAVED_CREWS` in `src/shared/crew.ts`. */
+        const val MAX_SAVED_CREWS = 500
         const val MAX_NAME_LENGTH = 40
-        const val MAX_ROLES = 6
+
+        /** Mirrors `MAX_CREW_ROLES` in `src/shared/crew.ts`. */
+        const val MAX_ROLES = 64
+
+        /** Role and parallel limits of the legacy (v1/v2) binding envelope. */
+        const val LEGACY_MAX_ROLES = 6
+        const val LEGACY_MAX_PARALLEL = 4
+
+        /** Legacy binding version, written while the crew fits the legacy limits. */
         const val THREAD_CREW_BINDING_VERSION = 1
+
+        /** Binding version that lifts the legacy role and parallel limits. */
+        const val THREAD_CREW_BINDING_EXTENDED_VERSION = 3
 
         fun fromJson(element: JsonElement?): SavedCrew? {
             val obj = element as? JsonObject ?: return null

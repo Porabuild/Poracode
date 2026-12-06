@@ -357,7 +357,8 @@ describe("ContinueInProviderDialog target family selection", () => {
     };
     const sourceThread = { ...thread, config: { ...thread.config, crew } };
     const onContinue = renderDialog(sourceThread, "gui");
-    expect(screen.getByText("Night shift comes along.")).toBeInTheDocument();
+    // The crew starts selected, with no caption announcing it.
+    expect(screen.queryByText(/comes along/)).not.toBeInTheDocument();
     const config = await submittedConfig(onContinue);
     expect(config?.crew).toEqual(crew);
   });
@@ -377,9 +378,7 @@ describe("ContinueInProviderDialog target family selection", () => {
     };
     const sourceThread = { ...thread, config: { ...thread.config, crew } };
     const onContinue = renderDialog(sourceThread, "terminal");
-    expect(
-      screen.getByText("Night shift stays behind: Devin can't lead a crew."),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/stays behind/)).not.toBeInTheDocument();
     const config = await submittedConfig(onContinue);
     expect(config?.crew).toBeNull();
   });
@@ -418,29 +417,30 @@ describe("ContinueInProviderDialog target family selection", () => {
     expect(config?.crew).toBeNull();
   });
 
-  it("keeps the crew carried from the source thread when a plain model is picked", async () => {
+  it("drops the carried crew when a plain model is picked", async () => {
     const sourceThread = { ...thread, config: { ...thread.config, crew: carriedCrew } };
     const onContinue = renderDialog(sourceThread, "gui");
+    expect(crewControl()).toBeDefined();
 
     pick("pair-alpha-x");
 
-    expect(screen.getByText("Night shift comes along.")).toBeInTheDocument();
-    expect(crewControl()).toBeDefined();
+    expect(crewControl()).toBeUndefined();
     const config = await submittedConfig(onContinue);
-    expect(config).toMatchObject({ model: "pair-alpha-x", crew: carriedCrew });
+    expect(config).toMatchObject({ model: "pair-alpha-x", crew: null });
   });
 
-  it("keeps a crew on a crew thread after swapping crews and picking a plain model", async () => {
+  it("drops the crew after swapping crews on a crew thread and picking a plain model", async () => {
     useSharedSettings.setState({ crews: [nightShift] } as never);
     const sourceThread = { ...thread, config: { ...thread.config, crew: carriedCrew } };
     const onContinue = renderDialog(sourceThread, "gui");
 
     act(() => picker().crewSection?.onSelect({ crewId: "crew-1" }));
+    expect(picker().crewSection?.currentCrewId).toBe("crew-1");
     pick("pair-alpha-x");
 
-    expect(crewControl()).toBeDefined();
+    expect(crewControl()).toBeUndefined();
     const config = await submittedConfig(onContinue);
-    expect(config).toMatchObject({ model: "pair-alpha-x", crew: { crewId: "crew-1" } });
+    expect(config).toMatchObject({ model: "pair-alpha-x", crew: null });
   });
 
   it("presents no crew when the target cannot lead the carried one", async () => {
@@ -451,9 +451,7 @@ describe("ContinueInProviderDialog target family selection", () => {
     const sourceThread = { ...thread, config: { ...thread.config, crew: carriedCrew } };
     const onContinue = renderDialog(sourceThread, "gui", { agents: [source, cannotLead] });
 
-    expect(
-      screen.getByText("Night shift stays behind: Devin can't lead a crew."),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/stays behind/)).not.toBeInTheDocument();
     // A chat surface still lets a crew be picked, but neither the picker nor
     // the toolbar presents a crew the launch will not use.
     expect(picker().crewSection?.current).toBeUndefined();

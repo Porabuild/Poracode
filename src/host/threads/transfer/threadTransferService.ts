@@ -4,7 +4,10 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { gunzip } from "node:zlib";
 import { promisify } from "node:util";
 import { z, ZodError } from "zod";
-import type { Project, ProjectLocation, Thread } from "@/shared/contracts";
+import { capabilitiesForPresentation } from "@/shared/agentSelection";
+import { getProjectAgentStatuses } from "@/shared/agentStatus";
+import type { AgentKind, Project, ProjectLocation, Thread, ThreadConfig } from "@/shared/contracts";
+import { canLeadCrew } from "@/shared/crew";
 import { isHomeProjectId } from "@/shared/homeScope";
 import type {
   IpcProcedurePayload,
@@ -731,6 +734,37 @@ export class ThreadTransferService {
     });
   }
 
+  /**
+   * The composer leaves a crew behind when the target lead cannot lead one, but
+   * the app-controls move tool and older clients send a config without that
+   * check. Judge it here against the target's own agent statuses so a lead that
+   * cannot lead is never saved with a crew it would ignore. An unreadable
+   * roster or an unknown agent keeps the crew: the move is never blocked on it.
+   */
+  private async configWithEligibleCrew(
+    config: ThreadConfig,
+    agentKind: AgentKind,
+    location: ProjectLocation,
+  ): Promise<ThreadConfig> {
+    if (config.crew === undefined) return config;
+    const lead = await this.options
+      .callSupervisor("getAgentStatuses", {
+        wslDistros: location.kind === "wsl" ? [location.distro] : [],
+      })
+      .then(
+        (statuses) =>
+          getProjectAgentStatuses(location, statuses.windows, statuses.wsl).find(
+            (status) => status.kind === agentKind,
+          ),
+        () => undefined,
+      );
+    if (!lead || canLeadCrew(capabilitiesForPresentation(lead.capabilities, "gui"), "gui")) {
+      return config;
+    }
+    const { crew: _crew, ...withoutCrew } = config;
+    return withoutCrew;
+  }
+
   private async applyPackage(
     command: Extract<ThreadTransferCommand, { kind: "commit" }>,
     staged: StagedImport,
@@ -790,12 +824,17 @@ export class ThreadTransferService {
       // (older client) keeps the source provider and its portable settings.
       const agentChanged =
         command.agent !== undefined && command.agent.kind !== header.thread.agentKind;
+      const agentKind = command.agent?.kind ?? header.thread.agentKind;
       const thread: Thread = {
         id: command.threadId,
         projectId: project.id,
         title: header.thread.title,
-        agentKind: command.agent?.kind ?? header.thread.agentKind,
-        config: transferableThreadConfig(command.agent?.config ?? header.thread.config),
+        agentKind,
+        config: await this.configWithEligibleCrew(
+          transferableThreadConfig(command.agent?.config ?? header.thread.config),
+          agentKind,
+          project.location,
+        ),
         status: "inactive",
         attention: "none",
         canResumeWithConfig: true,

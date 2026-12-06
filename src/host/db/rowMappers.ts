@@ -1,3 +1,4 @@
+import { pinThreadConfigCrew } from "@/shared/crew";
 import {
   parseSavedWorkspaceDirectories,
   workspaceGrantRevisionSchema,
@@ -99,7 +100,9 @@ export function projectMutableRow(project: Project) {
     name: project.name,
     icon: project.icon ?? null,
     ...locationToRow(project.location),
-    lastDraftConfig: project.lastDraftConfig ? JSON.stringify(project.lastDraftConfig) : null,
+    lastDraftConfig: project.lastDraftConfig
+      ? JSON.stringify(pinThreadConfigCrew(project.lastDraftConfig))
+      : null,
     scripts: project.scripts ? JSON.stringify(project.scripts) : null,
     searchSettings: project.searchSettings ? JSON.stringify(project.searchSettings) : null,
     worktreeLocation: project.worktreeLocation ? JSON.stringify(project.worktreeLocation) : null,

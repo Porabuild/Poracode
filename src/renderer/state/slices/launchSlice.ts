@@ -12,6 +12,12 @@ export interface PendingLaunchOptions {
    * the session cannot resolve `read_thread`. See `StartThreadPayload`.
    */
   mentionHandoff?: true;
+  /**
+   * The app sends this launch's prompt on the user's behalf because the user
+   * typed nothing (see `MessageItemPayload.automatic`). Carried explicitly so
+   * a CLI target, which paints no row, still sends it.
+   */
+  automaticPrompt?: true;
 }
 
 export interface LaunchSlice {
@@ -26,6 +32,8 @@ export interface LaunchSlice {
   pendingLaunchProviderSwitches: Record<string, PendingLaunchProviderSwitch>;
   /** Marks a queued launch as a fork reading its source thread by mention. */
   pendingLaunchMentionHandoffs: Record<string, true>;
+  /** Marks a queued launch whose prompt is the app's own default, not typed by the user. */
+  pendingLaunchAutomaticPrompts: Record<string, true>;
   /** Renderer-only reconnect state. Kept separate from `ThreadStatus` so an
    * empty reconnect does not manufacture an active/completed turn. */
   connectingThreadIds: Record<string, string>;
@@ -53,6 +61,7 @@ export const createLaunchSlice: SliceCreator<LaunchSlice> = (set) => ({
   pendingLaunchUserMessageItemIds: {},
   pendingLaunchProviderSwitches: {},
   pendingLaunchMentionHandoffs: {},
+  pendingLaunchAutomaticPrompts: {},
   connectingThreadIds: {},
   queueThreadLaunch: (threadId, prompt, segments, userMessageItemId, options) =>
     set((state) => ({
@@ -60,31 +69,28 @@ export const createLaunchSlice: SliceCreator<LaunchSlice> = (set) => ({
         ...state.pendingThreadLaunches,
         [threadId]: prompt,
       },
-      ...(segments
-        ? {
-            pendingLaunchSegments: {
-              ...state.pendingLaunchSegments,
-              [threadId]: segments,
-            },
-          }
-        : {}),
-      ...(userMessageItemId
-        ? {
-            pendingLaunchUserMessageItemIds: {
-              ...state.pendingLaunchUserMessageItemIds,
-              [threadId]: userMessageItemId,
-            },
-          }
-        : {}),
-      // Set AND cleared here: a plain relaunch queued while a stale marker
-      // lingered would otherwise drop its session ref and emit a second
-      // handoff divider for a switch that already happened.
+      // Every per-launch field is set AND cleared here, so a requeue fully
+      // replaces the previous launch's metadata. A typed requeue would
+      // otherwise send the earlier launch's segments or reuse its hidden
+      // automatic row.
+      pendingLaunchSegments: segments
+        ? { ...state.pendingLaunchSegments, [threadId]: segments }
+        : omitThreadKey(state.pendingLaunchSegments, threadId),
+      pendingLaunchUserMessageItemIds: userMessageItemId
+        ? { ...state.pendingLaunchUserMessageItemIds, [threadId]: userMessageItemId }
+        : omitThreadKey(state.pendingLaunchUserMessageItemIds, threadId),
+      // A plain relaunch queued while a stale marker lingered would otherwise
+      // drop its session ref and emit a second handoff divider for a switch
+      // that already happened.
       pendingLaunchProviderSwitches: options?.providerSwitch
         ? { ...state.pendingLaunchProviderSwitches, [threadId]: options.providerSwitch }
         : omitThreadKey(state.pendingLaunchProviderSwitches, threadId),
       pendingLaunchMentionHandoffs: options?.mentionHandoff
         ? { ...state.pendingLaunchMentionHandoffs, [threadId]: true }
         : omitThreadKey(state.pendingLaunchMentionHandoffs, threadId),
+      pendingLaunchAutomaticPrompts: options?.automaticPrompt
+        ? { ...state.pendingLaunchAutomaticPrompts, [threadId]: true }
+        : omitThreadKey(state.pendingLaunchAutomaticPrompts, threadId),
     })),
   consumeThreadLaunch: (threadId) =>
     set((state) => {
@@ -102,6 +108,7 @@ export const createLaunchSlice: SliceCreator<LaunchSlice> = (set) => ({
         pendingLaunchUserMessageItemIds,
         pendingLaunchProviderSwitches: omitThreadKey(state.pendingLaunchProviderSwitches, threadId),
         pendingLaunchMentionHandoffs: omitThreadKey(state.pendingLaunchMentionHandoffs, threadId),
+        pendingLaunchAutomaticPrompts: omitThreadKey(state.pendingLaunchAutomaticPrompts, threadId),
       };
     }),
   beginThreadConnecting: (threadId) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getRuntimeItemPayload,
+  isAutomaticUserMessage,
   isVisibleRuntimeItem,
   type CheckpointRuntimeItem,
 } from "./runtimeItemVisibility";
@@ -43,5 +44,34 @@ describe("isVisibleRuntimeItem", () => {
     expect(getRuntimeItemPayload(item, "user_message")).toBe(
       getRuntimeItemPayload(item, "user_message"),
     );
+  });
+});
+
+describe("automatic user messages", () => {
+  function userMessage(payload: unknown): CheckpointRuntimeItem {
+    return { type: "user_message", state: "completed", payload, streams: {} };
+  }
+  const content = [{ kind: "text", text: "Continue where you left off." }];
+
+  it("hides a prompt the app sent on the user's behalf", () => {
+    const item = userMessage({ content, automatic: true });
+    expect(isAutomaticUserMessage(item)).toBe(true);
+    expect(isVisibleRuntimeItem(item)).toBe(false);
+  });
+
+  it("keeps a message written before the field existed, or marked false, visible", () => {
+    // The pre-upgrade shape: no `automatic` key at all.
+    expect(isVisibleRuntimeItem(userMessage({ content }))).toBe(true);
+    expect(isAutomaticUserMessage(userMessage({ content }))).toBe(false);
+    expect(isVisibleRuntimeItem(userMessage({ content, automatic: false }))).toBe(true);
+    // A malformed or prompt-only payload is never mistaken for an automatic one.
+    expect(isVisibleRuntimeItem(userMessage(undefined))).toBe(true);
+    expect(isVisibleRuntimeItem(userMessage({ prompt: "Continue" }))).toBe(true);
+  });
+
+  it("applies only to user messages", () => {
+    const assistantWithFlag = assistant({ content, automatic: true }, "Done.");
+    expect(isAutomaticUserMessage(assistantWithFlag)).toBe(false);
+    expect(isVisibleRuntimeItem(assistantWithFlag)).toBe(true);
   });
 });

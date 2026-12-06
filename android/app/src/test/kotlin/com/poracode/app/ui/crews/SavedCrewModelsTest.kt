@@ -8,6 +8,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,6 +44,50 @@ class SavedCrewModelsTest {
         assertEquals(JsonPrimitive("crew-alpha"), binding["crewId"])
         assertEquals(JsonPrimitive("crew-first"), binding["policy"])
         assertEquals(1, (binding["roles"] as JsonArray).size)
+    }
+
+    @Test
+    fun sharedCrewLimitsMatchTheSharedConstants() {
+        assertEquals(500, SavedCrew.MAX_SAVED_CREWS)
+        assertEquals(64, SavedCrew.MAX_ROLES)
+        assertEquals(32, SavedCrewRole.MAX_PARALLEL)
+        assertEquals(6, SavedCrew.LEGACY_MAX_ROLES)
+        assertEquals(4, SavedCrew.LEGACY_MAX_PARALLEL)
+    }
+
+    @Test
+    fun validatesRolesUpToTheSharedLimitsAndParallelUpToThirtyTwo() {
+        assertTrue(crew(roles = 64).isValid)
+        assertFalse(crew(roles = 65).isValid)
+        assertTrue(crew(roles = 1, parallel = 32).isValid)
+        assertFalse(crew(roles = 1, parallel = 33).isValid)
+        assertFalse(crew(roles = 1, parallel = 0).isValid)
+    }
+
+    @Test
+    fun decodesParallelUpToThirtyTwoAndClampsAboveIt() {
+        fun decodedParallel(parallel: Int): Int? = SavedCrew.fromJson(crew(roles = 1, parallel = parallel).toSavedJson())
+            ?.roles?.single()?.parallel
+        assertEquals(32, decodedParallel(32))
+        assertEquals(32, decodedParallel(100))
+        assertEquals(5, decodedParallel(5))
+    }
+
+    @Test
+    fun pinsTheLowestThreadBindingVersionThatHoldsTheCrew() {
+        fun version(crew: SavedCrew) = crew.toThreadBindingJson()["version"]
+        assertEquals(JsonPrimitive(1), version(crew(roles = 1)))
+        assertEquals(JsonPrimitive(1), version(crew(roles = 6)))
+        assertEquals(JsonPrimitive(3), version(crew(roles = 7)))
+        assertEquals(JsonPrimitive(3), version(crew(roles = 64)))
+        assertEquals(JsonPrimitive(1), version(crew(roles = 1, parallel = 4)))
+        assertEquals(JsonPrimitive(3), version(crew(roles = 1, parallel = 5)))
+        assertEquals(JsonPrimitive(3), version(crew(roles = 1, parallel = 32)))
+        // A crew trimmed back within the legacy limits is written as v1 again.
+        val wide = crew(roles = 7)
+        assertEquals(JsonPrimitive(3), version(wide))
+        assertEquals(JsonPrimitive(1), version(wide.copy(roles = wide.roles.dropLast(1))))
+        assertEquals(64, (crew(roles = 64).toThreadBindingJson()["roles"] as JsonArray).size)
     }
 
     @Test
@@ -200,6 +245,19 @@ class SavedCrewModelsTest {
             ModelVisibility.helperHiddenModelIds(hiddenModels, crossagentHiddenModels, "codex"),
         )
     }
+
+    private fun crew(roles: Int, parallel: Int = 1): SavedCrew = SavedCrew(
+        id = "crew-wide",
+        name = "Wide Crew",
+        lead = CrewMemberSelection("claude", "claude-opus-4-7"),
+        roles = (0 until roles).map { index ->
+            SavedCrewRole(
+                label = "Role $index",
+                selection = CrewMemberSelection("codex", "gpt-5.4"),
+                parallel = if (index == 0) parallel else 1,
+            )
+        },
+    )
 
     private fun agent(kind: String, vararg models: Pair<String, String>): AgentStatusEntry =
         AgentStatusEntry(

@@ -133,6 +133,14 @@ export async function prepareHandoffContext(
     .map(inlinePromptSegmentText)
     .join("")
     .trim();
+  // The default text is the app's own message, not something the user wrote,
+  // so the launch marks it automatic and clients do not show it as a bubble.
+  // Attachments the user added are their content even without typed text, so
+  // an attachment-only handoff keeps its message visible.
+  const automaticPrompt =
+    !input.prompt?.trim() &&
+    !displayPrompt &&
+    !segments.some((segment) => segment.kind === "attachment");
   const prompt =
     input.prompt?.trim() ||
     displayPrompt ||
@@ -142,5 +150,14 @@ export async function prepareHandoffContext(
   const promptSegments =
     segments.length > 0 ? await resolveThreadInputSegments(segments, prompt) : undefined;
 
-  return { inPlace, config, context, strategy, extracted, prompt, promptSegments };
+  return {
+    inPlace,
+    config,
+    context,
+    strategy,
+    extracted,
+    prompt,
+    promptSegments,
+    automaticPrompt,
+  };
 }

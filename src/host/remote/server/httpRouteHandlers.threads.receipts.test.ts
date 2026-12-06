@@ -7,6 +7,7 @@ import {
   REMOTE_PROTOCOL_VERSION_HEADER_VALUE,
 } from "@/shared/remote";
 import type { Project } from "@/shared/contracts";
+import { PORACODE_REMOTE_PROTOCOL_VERSION } from "@/shared/remote/protocol";
 import { sendThreadInputPayloadSchema, setPendingSteerPayloadSchema } from "@/shared/contracts";
 import { createFollowUpQueueHarness } from "@/supervisor/runtime/threadSessionManager.followUpQueueTestHarness";
 import {
@@ -337,7 +338,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
     expect(JSON.stringify(dbGetThread("ctx-chat"))).not.toContain("mail.test");
   });
 
-  it("keeps v15 starts working while fencing explicit runtime launches before receipts", async () => {
+  it("keeps ordinary starts working while fencing explicit runtime launches before receipts", async () => {
     const projectLocation = { kind: "posix", path: "/tmp/v15-runtime-fixture" } as const;
     dbUpsertProject(
       { id: "p1", name: "V15", location: projectLocation, createdAt: "2026-01-01" },
@@ -354,7 +355,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
       await fetch(new URL("/.well-known/poracode/environment", info.httpBaseUrl))
     ).json();
     expect(descriptor).toMatchObject({
-      protocolVersion: 15,
+      protocolVersion: PORACODE_REMOTE_PROTOCOL_VERSION,
       capabilities: { threadRuntimeSelection: { versions: [1] } },
     });
     const base = {
@@ -377,7 +378,7 @@ describe.skipIf(!sqliteAvailable)("thread route receipt wiring", () => {
         headers: {
           authorization: `Bearer ${token}`,
           "content-type": "application/json",
-          "x-poracode-protocol-version": "15",
+          "x-poracode-protocol-version": String(PORACODE_REMOTE_PROTOCOL_VERSION),
           "x-poracode-command-id": commandId,
         },
         body: JSON.stringify(value),
