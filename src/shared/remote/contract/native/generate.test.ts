@@ -212,7 +212,9 @@ describe("remote v3 native binding generator", () => {
         // hostResourceAdmission, Windows shell config) and getAvailableWindowsShells
         // add one read procedure, two roots, five structural types, and one Kotlin shard.
         // The conditional project MCP command adds three structural types.
-        sourceHash: "sha256:91ac816d4092eeef8c85db3fa10ab5a0746f7366f1737b119f00e963240829cf",
+        // The optional git `remoteFetchProblem` on statuses and thread git summaries
+        // adds one structural type, moves the source hash and re-chunks both shards.
+        sourceHash: "sha256:15ec51bbd674c1c914c412f21e4fb3fb49e74771191316c5adcbc595dd03748c",
         manifestHash: "sha256:5518805046faab1b543869a29c025b4e778fff6a8aaae13b79afee44d5c7fa70",
         counts: {
           routes: 131,
@@ -223,12 +225,12 @@ describe("remote v3 native binding generator", () => {
           // 11 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
           webSocketServerVariants: 12,
           schemaRoots: 630,
-          structuralTypes: 1656,
+          structuralTypes: 1657,
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 179,
-          kotlinFiles: 152,
+          swiftFiles: 182,
+          kotlinFiles: 154,
           stateMachines: 5,
         },
       });

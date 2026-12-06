@@ -80,7 +80,7 @@ final class GitSummaryPresentationTests: XCTestCase {
     for key in [
       "workspace.git.pr.format", "workspace.git.pr.state.open",
       "workspace.git.pr.state.draft", "workspace.git.pr.state.merged",
-      "workspace.git.pr.state.closed",
+      "workspace.git.pr.state.closed", "workspace.git.remoteFetchProblem.accessibility",
     ] {
       let entry = try XCTUnwrap(strings[key]?["localizations"]?.objectValue, key)
       XCTAssertEqual(Set(entry.keys), locales, key)
@@ -92,5 +92,151 @@ final class GitSummaryPresentationTests: XCTestCase {
         )
       }
     }
+  }
+
+  // MARK: Remote fetch problem
+
+  private func statusJSON(problem: String? = nil, ahead: Int = 2, behind: Int = 1) -> Data {
+    let extra = problem.map { ",\"remoteFetchProblem\":\($0)" } ?? ""
+    return Data(
+      """
+      {"isRepo":true,"branch":"main","tracking":"origin/main","hasRemote":true,\
+      "remoteInfo":null,"ahead":\(ahead),"behind":\(behind),"staged":[],"unstaged":[],\
+      "totalInsertions":0,"totalDeletions":0\(extra)}
+      """.utf8
+    )
+  }
+
+  func testStatusDecodesRemoteFetchProblemAndOldHostsDecodeNil() throws {
+    let old = try JSONDecoder().decode(ProjectGitStatus.self, from: statusJSON())
+    XCTAssertNil(old.remoteFetchProblem)
+    XCTAssertNil(GitThreadSummary(status: old).remoteFetchProblem)
+
+    let problem =
+      #"{"remote":"origin","message":"fatal: unable to access","failedAt":"2026-12-06T10:00:00.000Z"}"#
+    let status = try JSONDecoder().decode(
+      ProjectGitStatus.self, from: statusJSON(problem: problem)
+    )
+    XCTAssertEqual(
+      status.remoteFetchProblem,
+      ProjectGitRemoteFetchProblem(
+        remote: "origin", message: "fatal: unable to access",
+        failedAt: "2026-12-06T10:00:00.000Z"
+      )
+    )
+    XCTAssertEqual(GitThreadSummary(status: status).remoteFetchProblem, status.remoteFetchProblem)
+  }
+
+  func testWireSummaryDecodesRemoteFetchProblemWhenPresentAndNilWhenAbsent() throws {
+    func wire(_ extra: String) throws -> GitThreadSummary {
+      let json = Data(
+        """
+        {"isRepo":true,"branch":"main","totalInsertions":3,"totalDeletions":1,\
+        "ahead":2,"behind":0,"pr":null\(extra)}
+        """.utf8
+      )
+      return try GitThreadSummary(wire: JSONDecoder().decode(JSONValue.self, from: json))
+    }
+    XCTAssertNil(try wire("").remoteFetchProblem)
+
+    let withProblem = try wire(
+      #","remoteFetchProblem":{"remote":"origin","message":"fatal: unable to access","failedAt":"2026-12-06T10:00:00.000Z"}"#
+    )
+    XCTAssertEqual(
+      withProblem.remoteFetchProblem,
+      ProjectGitRemoteFetchProblem(
+        remote: "origin", message: "fatal: unable to access",
+        failedAt: "2026-12-06T10:00:00.000Z"
+      )
+    )
+    XCTAssertThrowsError(try wire(#","remoteFetchProblem":{"remote":"origin"}"#))
+  }
+
+  func testFetchProblemIsHiddenWhenAheadAndBehindAreBothZero() {
+    let problem = ProjectGitRemoteFetchProblem(remote: "origin", message: "boom", failedAt: "t")
+    XCTAssertNil(ProjectGitRemoteFetchProblem.visible(problem, ahead: 0, behind: 0))
+    XCTAssertEqual(ProjectGitRemoteFetchProblem.visible(problem, ahead: 1, behind: 0), problem)
+    XCTAssertEqual(ProjectGitRemoteFetchProblem.visible(problem, ahead: 0, behind: 3), problem)
+    XCTAssertNil(ProjectGitRemoteFetchProblem.visible(nil, ahead: 2, behind: 2))
+  }
+
+  func testFetchProblemLabelNamesTheRemoteAndMessageIsCapped() {
+    let long = String(repeating: "x", count: 500)
+    let problem = ProjectGitRemoteFetchProblem(remote: "upstream", message: long, failedAt: "t")
+    XCTAssertTrue(problem.accessibilityLabel.contains("upstream"))
+    XCTAssertFalse(problem.accessibilityLabel.hasPrefix("workspace.git."))
+    XCTAssertEqual(problem.displayMessage.count, ProjectGitRemoteFetchProblem.maximumMessageLength)
+    XCTAssertTrue(problem.displayMessage.hasSuffix("…"))
+    let short = ProjectGitRemoteFetchProblem(remote: "o", message: " short \n", failedAt: "t")
+    XCTAssertEqual(short.displayMessage, "short")
+  }
+
+  private func status(
+    ahead: Int, behind: Int, hasRemote: Bool = true, withProblem: Bool = true
+  ) throws -> ProjectGitStatus {
+    let problem =
+      #"{"remote":"origin","message":"fatal: unable to access","failedAt":"2026-12-06T10:00:00.000Z"}"#
+    var status = try JSONDecoder().decode(
+      ProjectGitStatus.self,
+      from: statusJSON(problem: withProblem ? problem : nil, ahead: ahead, behind: behind)
+    )
+    if !hasRemote {
+      var object = try XCTUnwrap(
+        JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any]
+      )
+      object["hasRemote"] = false
+      status = try JSONDecoder().decode(
+        ProjectGitStatus.self, from: JSONSerialization.data(withJSONObject: object)
+      )
+    }
+    return status
+  }
+
+  func testDetailSurfaceShowsFetchProblemEvenWithZeroCounts() throws {
+    let zero = try XCTUnwrap(ProjectGitRemoteFetchProblem.detail(for: status(ahead: 0, behind: 0)))
+    XCTAssertTrue(zero.replacesCounts)
+    XCTAssertEqual(zero.problem.remote, "origin")
+    XCTAssertTrue(zero.problem.accessibilityLabel.contains("origin"))
+
+    let counted = try XCTUnwrap(
+      ProjectGitRemoteFetchProblem.detail(for: status(ahead: 2, behind: 0))
+    )
+    XCTAssertFalse(counted.replacesCounts)
+  }
+
+  func testDetailSurfaceHidesFetchProblemWithoutProblemOrRemote() throws {
+    XCTAssertNil(ProjectGitRemoteFetchProblem.detail(for: try status(ahead: 1, behind: 1, withProblem: false)))
+    XCTAssertNil(ProjectGitRemoteFetchProblem.detail(for: try status(ahead: 0, behind: 0, hasRemote: false)))
+  }
+
+  func testThreadBarStillHidesFetchProblemAtZeroCounts() throws {
+    let zero = try status(ahead: 0, behind: 0)
+    let summary = GitThreadSummary(status: zero)
+    XCTAssertNotNil(summary.remoteFetchProblem)
+    XCTAssertNil(
+      ProjectGitRemoteFetchProblem.visible(
+        summary.remoteFetchProblem, ahead: summary.ahead, behind: summary.behind
+      )
+    )
+  }
+
+  func testBadgePresentationCarriesFetchProblemLabelOnlyBesideACount() throws {
+    let counted = ThreadGitSummaryPresentation(summary: GitThreadSummary(status: try status(ahead: 2, behind: 0)))
+    XCTAssertNotNil(counted.divergence)
+    XCTAssertEqual(
+      counted.fetchProblemLabel,
+      ProjectWorkspaceStrings.remoteFetchProblem(remote: "origin")
+    )
+    XCTAssertTrue(try XCTUnwrap(counted.fetchProblemLabel).contains("origin"))
+
+    let zero = ThreadGitSummaryPresentation(summary: GitThreadSummary(status: try status(ahead: 0, behind: 0)))
+    XCTAssertNil(zero.divergence)
+    XCTAssertNil(zero.fetchProblemLabel)
+
+    let healthy = ThreadGitSummaryPresentation(
+      summary: GitThreadSummary(status: try status(ahead: 2, behind: 1, withProblem: false))
+    )
+    XCTAssertNil(healthy.fetchProblemLabel)
+    XCTAssertNil(ThreadGitSummaryPresentation(summary: nil).fetchProblemLabel)
   }
 }

@@ -674,6 +674,11 @@ msgstr "{label}の使用状況"
 msgid "{label} usage — open usage panel"
 msgstr "{label}使用量 — 使用量パネルを開く"
 
+#. placeholder {0}: fetchProblem.remote
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
+msgstr "{label}。{0} から取得できませんでした。先行数と遅延数が古い可能性があります。"
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel}コンテキスト"
@@ -1850,6 +1855,10 @@ msgstr "今週エージェントは {summary} を完了しました"
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
 msgstr "エージェント、スキル、MCP、プラグイン、使用量など"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Ahead and behind counts may be out of date."
+msgstr "先行数と遅延数が古い可能性があります。"
 
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
@@ -5349,6 +5358,15 @@ msgstr "コミットされていない変更を新しいワークツリーにコ
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 msgid "Couldn't create the project."
 msgstr "プロジェクトを作成できませんでした。"
+
+#. placeholder {0}: props.remote
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Couldn't fetch from {0}"
+msgstr "{0} から取得できませんでした"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Couldn't fetch from {fetchProblemRemote}; ahead and behind counts may be out of date."
+msgstr "{fetchProblemRemote} から取得できませんでした。先行数と遅延数が古い可能性があります。"
 
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Couldn't import the selected skills."

@@ -293,7 +293,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EGitProjectSnapshotU2EResult: RemoteRootCodec<ProceduregitProjectSnapshotResult_d581274b50> = .init(id: "procedure.gitProjectSnapshot.result", schema: RemoteSchemas.schema_d581274b5086148c)
+  static let procedureU2EGitProjectSnapshotU2EResult: RemoteRootCodec<ProceduregitProjectSnapshotResult_2e2d4ffd28> = .init(id: "procedure.gitProjectSnapshot.result", schema: RemoteSchemas.schema_2e2d4ffd280798f7)
 }
 
 public extension RemoteRootCodecs {
@@ -397,7 +397,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let procedureU2EGitWorktreeStatusBatchU2EResult: RemoteRootCodec<ProceduregitWorktreeStatusBatchResult_1b23732705> = .init(id: "procedure.gitWorktreeStatusBatch.result", schema: RemoteSchemas.schema_1b2373270569d6e5)
+  static let procedureU2EGitWorktreeStatusBatchU2EResult: RemoteRootCodec<ProceduregitWorktreeStatusBatchResult_13af3c9394> = .init(id: "procedure.gitWorktreeStatusBatch.result", schema: RemoteSchemas.schema_13af3c9394e74de4)
 }
 
 public extension RemoteRootCodecs {

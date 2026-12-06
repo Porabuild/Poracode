@@ -41,6 +41,10 @@ internal val schema_2bbb36b09a956713: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("value"), properties = mapOf("sensitive" to schema_feeb8bb50144d96d, "value" to schema_bf0b727f7b1c6d07), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
+internal val schema_2bdfd167e0edc4fb: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("ref", "refreshedAt"), properties = mapOf("pullRequestKey" to schema_2d0b6ec9f2b2decf, "ref" to schema_725be166aa92607b, "refreshedAt" to schema_bf0b727f7b1c6d07, "sourceInfo" to schema_4864c5f65afc8a79, "status" to schema_36928746a04d7d2a), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
 internal val schema_2c0b30d69cd8870d: RemoteSchema by lazy {
     RemoteSchema(unionKind = "oneOf", options = listOf(schema_75aa7b06238db739, schema_41ffeb2050e1e71c, schema_8906d017ba691d6f, schema_9e169df36e4e41f6), unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
@@ -127,6 +131,10 @@ internal val schema_2d862d697d08c085: RemoteSchema by lazy {
 
 internal val schema_2e20b523bd887c4e: RemoteSchema by lazy {
     RemoteSchema(type = "object", required = setOf("name"), properties = mapOf("color" to schema_5fbc9d1e0e62e0cb, "description" to schema_bf0b727f7b1c6d07, "name" to schema_36fea325bf1aca70), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
+}
+
+internal val schema_2e2d4ffd280798f7: RemoteSchema by lazy {
+    RemoteSchema(type = "object", required = setOf("branches", "ghAvailable", "status", "worktrees"), properties = mapOf("branches" to schema_86a79adde4b9578a, "ghAvailable" to schema_78c0e367e5120eb3, "status" to schema_cd80dffa452ad8c0, "worktrees" to schema_694e88722e472029), additionalAllowed = true, unknownPolicy = RemoteUnknownFieldPolicy.STRIP)
 }
 
 internal val schema_2e2f445a742056c6: RemoteSchema by lazy {

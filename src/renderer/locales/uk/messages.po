@@ -674,6 +674,11 @@ msgstr "Використання {label}"
 msgid "{label} usage — open usage panel"
 msgstr "Використання {label} — відкрити панель використання"
 
+#. placeholder {0}: fetchProblem.remote
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
+msgstr "{label}. Не вдалося виконати fetch з {0}; лічильники випередження та відставання можуть бути застарілими."
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "Контекст {maxLabel}"
@@ -1851,6 +1856,10 @@ msgstr "За тиждень агенти виконали: {summary}"
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
 msgstr "Агенти, навички, MCP, плагіни, використання й інше"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Ahead and behind counts may be out of date."
+msgstr "Лічильники випередження та відставання можуть бути застарілими."
 
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
@@ -5350,6 +5359,15 @@ msgstr "Не вдалося скопіювати ваші незакомічен
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 msgid "Couldn't create the project."
 msgstr "Не вдалося створити проект."
+
+#. placeholder {0}: props.remote
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Couldn't fetch from {0}"
+msgstr "Не вдалося виконати fetch з {0}"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Couldn't fetch from {fetchProblemRemote}; ahead and behind counts may be out of date."
+msgstr "Не вдалося виконати fetch з {fetchProblemRemote}; лічильники випередження та відставання можуть бути застарілими."
 
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Couldn't import the selected skills."

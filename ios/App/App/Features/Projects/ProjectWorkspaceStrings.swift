@@ -185,6 +185,14 @@ enum ProjectWorkspaceStrings {
     )
   }
 
+  static func remoteFetchProblem(remote: String) -> String {
+    format(
+      "workspace.git.remoteFetchProblem.accessibility",
+      "Couldn't fetch from %1$@. Ahead and behind counts may be out of date.",
+      remote
+    )
+  }
+
   static func changeSummary(insertions: Int, deletions: Int) -> String {
     format(
       "workspace.git.changeSummary.format",
@@ -236,5 +244,43 @@ enum ProjectWorkspaceStrings {
       locale: .autoupdatingCurrent,
       arguments: arguments
     )
+  }
+}
+
+extension ProjectGitRemoteFetchProblem {
+  static let maximumMessageLength = 200
+
+  /// The problem to surface beside an ahead/behind count; nothing when both are zero.
+  static func visible(
+    _ problem: ProjectGitRemoteFetchProblem?,
+    ahead: Int,
+    behind: Int
+  ) -> ProjectGitRemoteFetchProblem? {
+    ahead > 0 || behind > 0 ? problem : nil
+  }
+
+  /// Detail-surface presentation: shown whenever the host reported a failed fetch for a
+  /// repository with a remote. With both counts at zero the warning sentence replaces them.
+  struct DetailPresentation: Equatable {
+    let problem: ProjectGitRemoteFetchProblem
+    let replacesCounts: Bool
+  }
+
+  static func detail(for status: ProjectGitStatus) -> DetailPresentation? {
+    guard status.isRepo, status.hasRemote, let problem = status.remoteFetchProblem else {
+      return nil
+    }
+    return DetailPresentation(
+      problem: problem, replacesCounts: status.ahead == 0 && status.behind == 0
+    )
+  }
+
+  var accessibilityLabel: String { ProjectWorkspaceStrings.remoteFetchProblem(remote: remote) }
+
+  /// Host message trimmed and capped for the detail line.
+  var displayMessage: String {
+    let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > Self.maximumMessageLength else { return trimmed }
+    return String(trimmed.prefix(Self.maximumMessageLength - 1)) + "…"
   }
 }

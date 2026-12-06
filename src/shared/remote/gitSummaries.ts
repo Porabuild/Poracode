@@ -9,7 +9,13 @@ import type { RemoteThreadGitSummary } from "./protocol/core";
 export function toRemoteThreadGitSummary(
   status: Pick<
     GitStatusResult,
-    "isRepo" | "branch" | "totalInsertions" | "totalDeletions" | "ahead" | "behind"
+    | "isRepo"
+    | "branch"
+    | "totalInsertions"
+    | "totalDeletions"
+    | "ahead"
+    | "behind"
+    | "remoteFetchProblem"
   >,
   pr: PrData | null,
 ): RemoteThreadGitSummary {
@@ -30,5 +36,14 @@ export function toRemoteThreadGitSummary(
           ...(pr.checksStatus ? { checksStatus: pr.checksStatus } : {}),
         }
       : null,
+    ...(status.remoteFetchProblem
+      ? {
+          remoteFetchProblem: {
+            remote: status.remoteFetchProblem.remote,
+            message: status.remoteFetchProblem.message,
+            failedAt: status.remoteFetchProblem.failedAt,
+          },
+        }
+      : {}),
   };
 }

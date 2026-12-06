@@ -5,6 +5,7 @@
     <string name="git_summary_not_repo">Не репозиторий</string>
     <string name="git_summary_pull_request">Pull request #%1$d</string>
     <string name="git_summary_state_description">Ветка %1$s, на %2$d коммитов вперёд и на %3$d коммитов позади удалённого.</string>
+    <string name="git_summary_fetch_problem">Не удалось получить данные из %1$s. Количество коммитов впереди и позади может быть устаревшим.</string>
     <plurals name="git_summary_project_active_threads">
         <item quantity="one">%1$d поток с изменениями</item>
         <item quantity="few">%1$d потока с изменениями</item>

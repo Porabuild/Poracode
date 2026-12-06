@@ -791,6 +791,14 @@ export const remoteThreadGitSummarySchema = z.object({
       checksStatus: z.string().optional(),
     })
     .nullable(),
+  /** Last failed background fetch of a remote; absent while fetches succeed. */
+  remoteFetchProblem: z
+    .object({
+      remote: z.string(),
+      message: z.string().max(1000),
+      failedAt: z.string(),
+    })
+    .optional(),
 });
 export type RemoteThreadGitSummary = z.infer<typeof remoteThreadGitSummarySchema>;
 

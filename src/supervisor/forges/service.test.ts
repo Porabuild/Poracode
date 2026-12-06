@@ -492,6 +492,90 @@ function azureFixture() {
   return { state, requests, patch, held, service, input };
 }
 
+describe("remoteBranchHead binding", () => {
+  const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+  function bound() {
+    const f = fixture();
+    const head = vi
+      .spyOn(f.github, "remoteBranchHead")
+      .mockResolvedValue({ exists: true, sha: SHA });
+    return { ...f, head };
+  }
+
+  it("delegates when the adapter's repository matches, ignoring case and host spelling", async () => {
+    const f = bound();
+
+    await expect(
+      f.service.remoteBranchHead(location, "feature", {
+        host: "github.com",
+        repository: "Team/App",
+      }),
+    ).resolves.toEqual({ exists: true, sha: SHA });
+    expect(f.head).toHaveBeenCalledWith(location, "feature");
+  });
+
+  it("delegates without an expectation", async () => {
+    const f = bound();
+
+    await expect(f.service.remoteBranchHead(location, "feature")).resolves.toEqual({
+      exists: true,
+      sha: SHA,
+    });
+    expect(f.head).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["repository", { host: "https://github.com", repository: "team/other" }],
+    ["host", { host: "https://gitlab.com", repository: "team/app" }],
+    ["port", { host: "https://github.com:8443", repository: "team/app" }],
+  ])("answers nothing when the expected %s differs from the adapter's", async (_name, expected) => {
+    const f = bound();
+
+    await expect(
+      f.service.remoteBranchHead(location, "feature", expected),
+    ).resolves.toBeUndefined();
+    expect(f.head).not.toHaveBeenCalled();
+  });
+
+  it("answers nothing when the lookup throws", async () => {
+    const f = bound();
+    f.head.mockRejectedValue(new Error("gh failed"));
+
+    await expect(
+      f.service.remoteBranchHead(location, "feature", {
+        host: "https://github.com",
+        repository: "team/app",
+      }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe("repositoryIdentity", () => {
+  it("returns the adapter source identity", async () => {
+    const f = fixture();
+
+    await expect(f.service.repositoryIdentity(location)).resolves.toEqual({
+      host: f.source.host,
+      repository: f.source.repository,
+    });
+  });
+
+  it("answers nothing without an adapter", async () => {
+    const f = fixture();
+    f.resolve.mockResolvedValue(undefined as never);
+
+    await expect(f.service.repositoryIdentity(location)).resolves.toBeUndefined();
+  });
+
+  it("answers nothing when resolving the connection throws", async () => {
+    const f = fixture();
+    f.resolve.mockRejectedValue(new Error("no connection"));
+
+    await expect(f.service.repositoryIdentity(location)).resolves.toBeUndefined();
+  });
+});
+
 describe("Azure in-flight patch snapshots", () => {
   it("shares one patch computation for concurrent files, diff and details without retaining it", async () => {
     const f = azureFixture();

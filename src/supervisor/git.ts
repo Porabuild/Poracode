@@ -16,6 +16,8 @@ import type {
   GitGetWorktreeSourceBranchResult,
   GitMergeToSourceResult,
   GitPullFromSourceResult,
+  GitReconcileTrackingRefPayload,
+  GitReconcileTrackingRefResult,
   GitStatusDetail,
   GitStatusResult,
   GitSwitchBranchResult,
@@ -48,6 +50,7 @@ import {
   setWslGitBridgeClient,
   type WorktreePathOptions,
 } from "./git/exec";
+import type { RemoteBranchHead } from "./forges/types";
 import { GitMergeService } from "./git/mergeService";
 import {
   buildGitStatusResultFromOutputs,
@@ -55,7 +58,9 @@ import {
   parseStatusPorcelainV2,
 } from "./git/statusParsing";
 import { GitExperimentService } from "./git/experimentService";
+import { RemoteFetchProblemRegistry } from "./git/remoteFetchProblems";
 import { GitStatusService } from "./git/statusService";
+import { confirmedRemoteRepository, reconcileTrackingRef } from "./git/trackingRefReconcile";
 import { isGitProcessAdmissionError } from "./git/gitProcessAdmission";
 import {
   GitWorktreeService,
@@ -88,6 +93,7 @@ export class GitService {
   private readonly experimentService = new GitExperimentService(this.statusService);
   private readonly worktreeService = new GitWorktreeService();
   private readonly mergeService = new GitMergeService(this.worktreeService);
+  private readonly fetchProblems = new RemoteFetchProblemRegistry();
   private readonly repositoryMutationTails = new Map<string, Promise<void>>();
 
   private async withStatusInvalidation<T>(
@@ -174,9 +180,11 @@ export class GitService {
     location: ProjectLocation,
     detail: GitStatusDetail = "full",
   ): Promise<GitStatusResult> {
-    return detail === "summary"
-      ? this.statusService.getStatusSummary(location)
-      : this.statusService.getStatus(location);
+    const status =
+      detail === "summary"
+        ? await this.statusService.getStatusSummary(location)
+        : await this.statusService.getStatus(location);
+    return this.fetchProblems.attach(location, status);
   }
 
   /**
@@ -230,7 +238,12 @@ export class GitService {
       ghAvailable = (await ghVersionWslBridge(location, 10_000)) ?? false;
     }
 
-    return { status, branches, worktrees, ghAvailable };
+    return {
+      status: await this.fetchProblems.attach(location, status),
+      branches,
+      worktrees,
+      ghAvailable,
+    };
   }
 
   /**
@@ -245,6 +258,34 @@ export class GitService {
   ): Promise<Record<string, GitStatusResult>> {
     if (worktreePaths.length === 0) return {};
 
+    return this.attachFetchProblemsToBatch(
+      location,
+      await this.collectWorktreeStatusBatch(location, worktreePaths, detail),
+    );
+  }
+
+  /** Attaches per-worktree fetch problems; a no-op while no fetch has failed. */
+  private async attachFetchProblemsToBatch(
+    location: ProjectLocation,
+    statuses: Record<string, GitStatusResult>,
+  ): Promise<Record<string, GitStatusResult>> {
+    const entries = await Promise.all(
+      Object.entries(statuses).map(
+        async ([path, status]) =>
+          [
+            path,
+            await this.fetchProblems.attach(buildWorktreeLocation(location, path), status),
+          ] as const,
+      ),
+    );
+    return Object.fromEntries(entries);
+  }
+
+  private async collectWorktreeStatusBatch(
+    location: ProjectLocation,
+    worktreePaths: string[],
+    detail: GitStatusDetail,
+  ): Promise<Record<string, GitStatusResult>> {
     if (location.kind === "wsl") {
       if (detail === "summary") {
         return this.statusService.getWorktreeStatusSummaryBatchWsl(location, worktreePaths);
@@ -543,8 +584,57 @@ export class GitService {
   }
 
   async fetch(location: ProjectLocation, remote: string, prune: boolean): Promise<void> {
+    return this.withStatusInvalidation(location, async () => {
+      try {
+        await this.worktreeService.fetch(location, remote, prune);
+      } catch (error) {
+        await this.fetchProblems.recordFailure(location, remote, error);
+        throw error;
+      }
+      await this.fetchProblems.clear(location, remote);
+    });
+  }
+
+  /**
+   * Repairs a stale remote-tracking ref from the pull request's reported state
+   * (`pull-request` mode) or from the forge's branch tip (`branch-head` mode, which
+   * never prunes). `lookupRemoteBranchHead` answers only for the verified
+   * repository: the payload's in pull-request mode, the checkout's forge identity
+   * in branch-head mode.
+   */
+  async reconcileTrackingRef(
+    payload: GitReconcileTrackingRefPayload,
+    lookupRemoteBranchHead: (
+      location: ProjectLocation,
+      branch: string,
+      repository: { host: string; repository: string },
+    ) => Promise<RemoteBranchHead | undefined> = () => Promise.resolve(undefined),
+    resolveForgeRepository: (
+      location: ProjectLocation,
+    ) => Promise<{ host: string; repository: string } | undefined> = () =>
+      Promise.resolve(undefined),
+  ): Promise<GitReconcileTrackingRefResult> {
+    const location = payload.projectLocation;
+    // Resolved once and reused: branch-head mode needs it for the remote check and the lookup.
+    let forgeRepository: Promise<{ host: string; repository: string } | undefined> | undefined;
+    const resolveForge = () =>
+      (forgeRepository ??= resolveForgeRepository(location).catch(() => undefined));
     return this.withStatusInvalidation(location, () =>
-      this.worktreeService.fetch(location, remote, prune),
+      reconcileTrackingRef(location, payload, {
+        execGit,
+        resolveForgeRepository: resolveForge,
+        lookupRemoteBranchHead: async (branch) => {
+          const expected =
+            payload.mode === "pull-request" ? payload.repository : await resolveForge();
+          if (!expected) return undefined;
+          return lookupRemoteBranchHead(location, branch, expected).catch(() => undefined);
+        },
+        resolveRemoteRepository: async (remote) => {
+          const url = (await execGit(location, ["remote", "get-url", remote])).trim();
+          const info = await this.statusService.resolveRemoteInfo(location, parseRemoteUrl(url));
+          return confirmedRemoteRepository(info, remote);
+        },
+      }),
     );
   }
 

@@ -137,7 +137,7 @@ export function SidebarProjectHeader(props: {
               >
                 <AnimatedTerminalIcon isBusy={isBusyTerminal} className="size-3.5" />
               </SidebarPanelDragButton>
-              <SyncBadge projectId={project.id} />
+              <SyncBadge projectId={project.id} showFetchProblemWhenSynced />
               <GitBadge
                 projectId={project.id}
                 projectName={project.name}

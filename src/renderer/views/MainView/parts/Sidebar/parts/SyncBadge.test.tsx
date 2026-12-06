@@ -126,4 +126,79 @@ describe("SyncBadge", () => {
       expect(screen.queryByRole("button", { name: "Pull ↓1" })).not.toBeInTheDocument(),
     );
   });
+
+  describe("remote fetch problem", () => {
+    const problem = { remote: "origin", message: "unable to access", failedAt: "2026-06-01" };
+
+    function setStatus(overrides: Partial<GitStatusResult>) {
+      useGitStore.setState({ statuses: { [project.id]: makeStatus(overrides) } });
+    }
+
+    it("shows a warning icon, heading, hint and message when the last fetch failed", () => {
+      setStatus({ ahead: 2, behind: 0, remoteFetchProblem: problem });
+      const { container } = render(<SyncBadge projectId={project.id} />);
+
+      const badge = screen.getByRole("button");
+      expect(badge.getAttribute("aria-label")).toContain("Push ↑2");
+      expect(badge.getAttribute("aria-label")).toContain("Couldn't fetch from origin");
+      expect(badge.querySelector("svg.text-warning")).not.toBeNull();
+      expect(container).toHaveTextContent("Couldn't fetch from origin");
+      expect(container).toHaveTextContent("Ahead and behind counts may be out of date.");
+      expect(container).toHaveTextContent("unable to access");
+    });
+
+    it("truncates a long message to 200 characters with an ellipsis", () => {
+      setStatus({
+        ahead: 2,
+        behind: 0,
+        remoteFetchProblem: { ...problem, message: "x".repeat(500) },
+      });
+      render(<SyncBadge projectId={project.id} />);
+
+      expect(screen.getByText(`${"x".repeat(199)}…`)).toBeInTheDocument();
+    });
+
+    it("renders the unchanged badge when there is no problem", () => {
+      setStatus({ ahead: 2, behind: 0 });
+      const { container } = render(<SyncBadge projectId={project.id} />);
+
+      expect(screen.getByRole("button", { name: "Push ↑2" })).toBeInTheDocument();
+      expect(container.querySelector("svg")).toBeNull();
+      expect(container).not.toHaveTextContent("Couldn't fetch");
+    });
+
+    it("renders nothing when ahead and behind are both zero", () => {
+      setStatus({ ahead: 0, behind: 0, remoteFetchProblem: problem });
+      const { container } = render(<SyncBadge projectId={project.id} />);
+
+      expect(container).toBeEmptyDOMElement();
+    });
+
+    it("renders an icon-only warning at 0/0 when the prop is set and a fetch failed", () => {
+      setStatus({ ahead: 0, behind: 0, remoteFetchProblem: problem });
+      const { container } = render(<SyncBadge projectId={project.id} showFetchProblemWhenSynced />);
+
+      // The mocked Tooltip.Trigger drops its props; roles and the accessible
+      // name are asserted against the real Tooltip in SyncBadge.tooltip.test.tsx.
+      expect(container.querySelector("svg.text-warning")).not.toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(container).toHaveTextContent("Couldn't fetch from origin");
+      expect(container).toHaveTextContent("Ahead and behind counts may be out of date.");
+      expect(container).toHaveTextContent("unable to access");
+    });
+
+    it("renders nothing at 0/0 with the prop but no fetch problem", () => {
+      setStatus({ ahead: 0, behind: 0 });
+      const { container } = render(<SyncBadge projectId={project.id} showFetchProblemWhenSynced />);
+
+      expect(container).toBeEmptyDOMElement();
+    });
+
+    it("renders nothing at 0/0 with the prop when the repository has no remote", () => {
+      setStatus({ ahead: 0, behind: 0, hasRemote: false, remoteFetchProblem: problem });
+      const { container } = render(<SyncBadge projectId={project.id} showFetchProblemWhenSynced />);
+
+      expect(container).toBeEmptyDOMElement();
+    });
+  });
 });

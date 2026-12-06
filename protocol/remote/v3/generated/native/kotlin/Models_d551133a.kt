@@ -46,6 +46,21 @@ data class ProceduregetGitStatusResultU2DConflictFilesU2DItem_00b1d6328e(
 }
 
 @Serializable
+data class ProceduregetGitStatusResultU2DRemoteFetchProblem_b08369cd3f(
+    @SerialName("failedAt") val failedAt: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
+    @SerialName("message") val message: String,
+    @SerialName("remote") val remote: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("failedAt", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("message", "String", true, false, null, null, null, 1000, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("remote", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
 enum class ProceduregetGitStatusResultU2DRemoteInfoU2DOptionU2D1U2DPlatform_9358a37bbc {
     @SerialName("github") GITHUB,
     @SerialName("gitlab") GITLAB,
@@ -73,7 +88,7 @@ data class ProceduregetGitStatusResultU2DRemoteInfoU2DOptionU2D1_1c2823e73e(
 typealias ProceduregetGitStatusResultU2DRemoteInfo_9d9cbc9ed0 = ProceduregetGitStatusResultU2DRemoteInfoU2DOptionU2D1_1c2823e73e?
 
 @Serializable
-data class ProceduregetGitStatusResult_c1d4a9f752(
+data class ProceduregetGitStatusResult_36928746a0(
     @SerialName("ahead") val ahead: Long,
     @SerialName("behind") val behind: Long,
     @SerialName("branch") val branch: ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b,
@@ -84,6 +99,7 @@ data class ProceduregetGitStatusResult_c1d4a9f752(
     @SerialName("isRepo") val isRepo: Boolean,
     @SerialName("mergeInProgress") val mergeInProgress: RemoteField<Boolean> = RemoteField.Missing,
     @SerialName("mergeMessage") val mergeMessage: RemoteField<ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b> = RemoteField.Missing,
+    @SerialName("remoteFetchProblem") val remoteFetchProblem: RemoteField<ProceduregetGitStatusResultU2DRemoteFetchProblem_b08369cd3f> = RemoteField.Missing,
     @SerialName("remoteInfo") val remoteInfo: RemoteField<ProceduregetGitStatusResultU2DRemoteInfoU2DOptionU2D1_1c2823e73e>,
     @SerialName("staged") val staged: List<ProceduregetGitStatusResultU2DConflictFilesU2DItem_00b1d6328e>,
     @SerialName("totalDeletions") val totalDeletions: Long,
@@ -103,12 +119,28 @@ data class ProceduregetGitStatusResult_c1d4a9f752(
             RemoteFieldDescriptor("isRepo", "Boolean", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("mergeInProgress", "Boolean", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("mergeMessage", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", false, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("remoteFetchProblem", "ProceduregetGitStatusResultU2DRemoteFetchProblem_b08369cd3f", false, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("remoteInfo", "ProceduregetGitStatusResultU2DRemoteInfoU2DOptionU2D1_1c2823e73e", true, true, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("staged", "List<ProceduregetGitStatusResultU2DConflictFilesU2DItem_00b1d6328e>", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("totalDeletions", "Long", true, false, -9007199254740991.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("totalInsertions", "Long", true, false, -9007199254740991.0, 9007199254740991.0, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("tracking", "ProcedureapplyNativeMcpSetupResultU2DCandidatesU2DItemU2DId_bf0b727f7b", true, false, null, null, null, null, null, null, null, null, listOf()),
             RemoteFieldDescriptor("unstaged", "List<ProceduregetGitStatusResultU2DConflictFilesU2DItem_00b1d6328e>", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+data class ProceduregetLatestAgentVersionRequestU2DNpmPackage_cb6c8dab73(
+    @SerialName("maxExclusiveMajor") val maxExclusiveMajor: RemoteField<Long> = RemoteField.Missing,
+    @SerialName("minVersion") val minVersion: RemoteField<String> = RemoteField.Missing,
+    @SerialName("name") val name: String,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.STRIP, listOf(
+            RemoteFieldDescriptor("maxExclusiveMajor", "Long", false, false, null, 9007199254740991.0, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("minVersion", "String", false, false, null, null, 1, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("name", "String", true, false, null, null, 1, null, null, null, null, null, listOf()),
         ), listOf())
     }
 }

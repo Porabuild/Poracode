@@ -674,6 +674,11 @@ msgstr "{label} usage"
 msgid "{label} usage — open usage panel"
 msgstr "{label} usage — open usage panel"
 
+#. placeholder {0}: fetchProblem.remote
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
+msgstr "{label}. Couldn't fetch from {0}; ahead and behind counts may be out of date."
+
 #: src/renderer/components/thread/threadContextUsage.ts
 msgid "{maxLabel} context"
 msgstr "{maxLabel} context"
@@ -1851,6 +1856,10 @@ msgstr "Agents shipped {summary} this week"
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Agents, skills, MCP, plugins, usage, and more"
 msgstr "Agents, skills, MCP, plugins, usage, and more"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Ahead and behind counts may be out of date."
+msgstr "Ahead and behind counts may be out of date."
 
 #: src/renderer/views/SettingsOverlay/parts/AboutSettings.tsx
 msgid "AI agent orchestrator — manage coding agents via Terminal and Native ACP."
@@ -5350,6 +5359,15 @@ msgstr "Couldn't copy your uncommitted changes into the new worktree — they re
 #: src/renderer/views/MainView/parts/CreateProject/CreateProjectModal.tsx
 msgid "Couldn't create the project."
 msgstr "Couldn't create the project."
+
+#. placeholder {0}: props.remote
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Couldn't fetch from {0}"
+msgstr "Couldn't fetch from {0}"
+
+#: src/renderer/views/MainView/parts/Sidebar/parts/SyncBadge.tsx
+msgid "Couldn't fetch from {fetchProblemRemote}; ahead and behind counts may be out of date."
+msgstr "Couldn't fetch from {fetchProblemRemote}; ahead and behind counts may be out of date."
 
 #: src/renderer/components/skills/SkillImportModal.tsx
 msgid "Couldn't import the selected skills."

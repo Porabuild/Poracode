@@ -6,6 +6,8 @@ import type {
   GhListPullRequestsResult,
   GitGetWorktreeSourceBranchResult,
   GitProjectSnapshotResult,
+  GitReconcileTrackingRefPayload,
+  GitReconcileTrackingRefResult,
   GitStatusResult,
   GitWorktreeStatusBatchResult,
   GitWorktreeInfo,
@@ -24,6 +26,9 @@ export interface GitStateExecutor {
     remote: string;
     prune: boolean;
   }): Promise<void>;
+  gitReconcileTrackingRef(
+    input: GitReconcileTrackingRefPayload,
+  ): Promise<GitReconcileTrackingRefResult>;
   gitProjectSnapshot(input: {
     projectLocation: ProjectLocation;
     includeGhCheck: boolean;

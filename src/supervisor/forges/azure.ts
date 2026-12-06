@@ -91,6 +91,8 @@ export class AzureReview implements ForgeReviewAdapter {
           autoFix: this.source.capabilities.autoFix && r.forkSource == null,
         },
       },
+      // `isCrossRepository` stays unset: `headSha` is the last merge-computation source
+      // commit, which can be stale after a force-push, so tracking-ref repair must not run.
       number: requiredNumber(r.pullRequestId),
       title: str(r.title),
       url: `${this.source.host}/${this.project}/_git/${encodeURIComponent(this.source.repository.split("/")[1]!)}/pullrequest/${num(r.pullRequestId)}`,

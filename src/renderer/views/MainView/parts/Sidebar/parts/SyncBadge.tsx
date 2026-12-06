@@ -1,6 +1,7 @@
 import { PixelLoader } from "@/renderer/components/common/PixelLoader";
 import { Tooltip } from "@heroui/react";
-import { useLingui } from "@lingui/react/macro";
+import { TriangleAlert } from "lucide-react";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { useShallow } from "zustand/shallow";
 import { useGitStore } from "@/renderer/state/gitStore";
 import { useAppStore } from "@/renderer/state/appStore";
@@ -14,29 +15,86 @@ import {
   showGitActionError,
 } from "@/renderer/actions/gitCommandRunner";
 
-export function SyncBadge(props: { projectId: string; worktreePath?: string }) {
-  const { t } = useLingui();
-  const { ahead, behind, hasTracking, hasRemote } = useGitStore(
-    useShallow((s) => {
-      const status = props.worktreePath
-        ? s.worktreeStatuses[props.worktreePath]
-        : s.statuses[props.projectId];
-      return {
-        ahead: status?.ahead ?? 0,
-        behind: status?.behind ?? 0,
-        hasTracking: Boolean(status?.tracking),
-        hasRemote: status?.hasRemote ?? false,
-      };
-    }),
+const MAX_PROBLEM_MESSAGE_LENGTH = 200;
+
+function truncateMessage(message: string): string {
+  return message.length > MAX_PROBLEM_MESSAGE_LENGTH
+    ? `${message.slice(0, MAX_PROBLEM_MESSAGE_LENGTH - 1)}…`
+    : message;
+}
+
+const BADGE_CLASS =
+  "shrink-0 cursor-default rounded px-1 py-0.5 transition-colors text-muted/60 hover:bg-[var(--row-hover)] hover:text-foreground";
+
+function FetchProblemDetails(props: { label?: string; remote: string; message: string | null }) {
+  return (
+    <div className="flex max-w-64 flex-col gap-0.5">
+      {props.label ? <span>{props.label}</span> : null}
+      <span className="font-medium">
+        <Trans>Couldn't fetch from {props.remote}</Trans>
+      </span>
+      <span>
+        <Trans>Ahead and behind counts may be out of date.</Trans>
+      </span>
+      {props.message ? (
+        <span className="break-words text-muted">{truncateMessage(props.message)}</span>
+      ) : null}
+    </div>
   );
+}
+
+export function SyncBadge(props: {
+  projectId: string;
+  worktreePath?: string;
+  /**
+   * Show an icon-only warning when the last fetch failed even though the
+   * cached counts are 0; the remote may have advanced since. Off by default so
+   * per-thread rows stay quiet for offline users.
+   */
+  showFetchProblemWhenSynced?: boolean;
+}) {
+  const { t } = useLingui();
+  const { ahead, behind, hasTracking, hasRemote, fetchProblemRemote, fetchProblemMessage } =
+    useGitStore(
+      useShallow((s) => {
+        const status = props.worktreePath
+          ? s.worktreeStatuses[props.worktreePath]
+          : s.statuses[props.projectId];
+        return {
+          ahead: status?.ahead ?? 0,
+          behind: status?.behind ?? 0,
+          hasTracking: Boolean(status?.tracking),
+          hasRemote: status?.hasRemote ?? false,
+          fetchProblemRemote: status?.remoteFetchProblem?.remote ?? null,
+          fetchProblemMessage: status?.remoteFetchProblem?.message ?? null,
+        };
+      }),
+    );
 
   const syncKey = props.worktreePath ?? props.projectId;
   const isSyncing = useGitReviewActionStore((state) => state.panels[syncKey]?.isSyncing ?? false);
   const setIsSyncing = (value: boolean) =>
     useGitReviewActionStore.getState().patch(syncKey, { isSyncing: value });
 
-  if (ahead === 0 && behind === 0) return null;
   if (!hasRemote) return null;
+  if (ahead === 0 && behind === 0) {
+    if (!props.showFetchProblemWhenSynced || fetchProblemRemote === null) return null;
+    return (
+      <Tooltip delay={300}>
+        {/* Tooltip.Trigger defaults to role="button"; this is a status, not an action. */}
+        <Tooltip.Trigger
+          role="img"
+          aria-label={t`Couldn't fetch from ${fetchProblemRemote}; ahead and behind counts may be out of date.`}
+          className={`${BADGE_CLASS} flex items-center`}
+        >
+          <TriangleAlert className="size-2.5 shrink-0 text-warning" />
+        </Tooltip.Trigger>
+        <Tooltip.Content>
+          <FetchProblemDetails remote={fetchProblemRemote} message={fetchProblemMessage} />
+        </Tooltip.Content>
+      </Tooltip>
+    );
+  }
 
   const syncAction = deriveSyncAction(hasTracking, ahead, behind);
 
@@ -46,6 +104,14 @@ export function SyncBadge(props: { projectId: string; worktreePath?: string }) {
       : syncAction === "pull"
         ? t`Pull ↓${behind}`
         : t`Sync ↓${behind} ↑${ahead}`;
+
+  const fetchProblem =
+    fetchProblemRemote === null
+      ? null
+      : { remote: fetchProblemRemote, message: fetchProblemMessage };
+  const accessibleLabel = fetchProblem
+    ? t`${label}. Couldn't fetch from ${fetchProblem.remote}; ahead and behind counts may be out of date.`
+    : label;
 
   async function handlePress() {
     if (isSyncing) return;
@@ -129,10 +195,10 @@ export function SyncBadge(props: { projectId: string; worktreePath?: string }) {
         <div
           role="button"
           tabIndex={0}
-          aria-label={label}
+          aria-label={accessibleLabel}
           aria-busy={isSyncing || undefined}
           aria-disabled={isSyncing || undefined}
-          className="shrink-0 cursor-default rounded px-1 py-0.5 transition-colors text-muted/60 hover:bg-[var(--row-hover)] hover:text-foreground"
+          className={BADGE_CLASS}
           onClick={(e) => {
             e.stopPropagation();
             void handlePress();
@@ -150,10 +216,23 @@ export function SyncBadge(props: { projectId: string; worktreePath?: string }) {
                 {ahead > 0 ? <span className="tabular-nums text-accent">↑{ahead}</span> : null}
               </>
             )}
+            {fetchProblem ? (
+              <TriangleAlert className="ml-0.5 size-2.5 shrink-0 text-warning" />
+            ) : null}
           </span>
         </div>
       </Tooltip.Trigger>
-      <Tooltip.Content>{label}</Tooltip.Content>
+      <Tooltip.Content>
+        {fetchProblem ? (
+          <FetchProblemDetails
+            label={label}
+            remote={fetchProblem.remote}
+            message={fetchProblem.message}
+          />
+        ) : (
+          label
+        )}
+      </Tooltip.Content>
     </Tooltip>
   );
 }

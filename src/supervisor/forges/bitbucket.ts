@@ -46,6 +46,19 @@ const LIST_STATES = {
   closed: ["DECLINED", "SUPERSEDED"],
   merged: ["MERGED"],
 } as const;
+/** Whether the source lives in another repository; absent unless the payload says so. */
+function crossRepository(r: ApiObject): { isCrossRepository?: boolean } {
+  const source = object(object(r.source).repository);
+  const destination = object(object(r.destination).repository);
+  if (str(source.uuid) && str(destination.uuid))
+    return { isCrossRepository: source.uuid !== destination.uuid };
+  if (str(source.full_name) && str(destination.full_name))
+    return {
+      isCrossRepository:
+        str(source.full_name).toLowerCase() !== str(destination.full_name).toLowerCase(),
+    };
+  return {};
+}
 function link(raw: unknown): string {
   return str(object(object(object(raw).links).html).href);
 }
@@ -86,6 +99,7 @@ export class BitbucketReview implements ForgeReviewAdapter {
               this.source.repository.toLowerCase(),
         },
       },
+      ...crossRepository(r),
       number: requiredNumber(r.id),
       title: str(r.title),
       url: link(r),

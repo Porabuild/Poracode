@@ -5,6 +5,7 @@
     <string name="git_summary_not_repo">Pas un dépôt</string>
     <string name="git_summary_pull_request">Pull request #%1$d</string>
     <string name="git_summary_state_description">Branche %1$s, %2$d commits d\'avance et %3$d commits de retard sur le dépôt distant.</string>
+    <string name="git_summary_fetch_problem">Impossible de récupérer depuis %1$s. Les compteurs d’avance et de retard peuvent être obsolètes.</string>
     <plurals name="git_summary_project_active_threads">
         <item quantity="one">%1$d conversation avec des modifications</item>
         <item quantity="other">%1$d conversations avec des modifications</item>

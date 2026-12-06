@@ -63,7 +63,8 @@ const execFileAsync = promisify(execFile);
 // constant still said 2.16.0, so the handshake cannot tell them apart.
 // 2.18.0: project reads, listings and editor writes reject symlink escapes.
 // 2.19.0: checkpoint Git and login-shell capture yield while subprocesses run.
-const BRIDGE_VERSION = "2.19.0";
+// 2.20.0: git exec and batch commands accept `input` and write it to stdin.
+const BRIDGE_VERSION = "2.20.0";
 
 /**
  * Lazily loads `@parcel/watcher` (staged next to this script as
@@ -98,6 +99,8 @@ const MAX_FS_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_MCP_BODY_BYTES = 1024 * 1024;
 const MAX_FIND_ENTRIES = 50_000;
 const MAX_GIT_COMMANDS = 256;
+// Below the 2 MiB request-body cap, so callers see this validation error, not a 413.
+const MAX_GIT_INPUT_BYTES = 1024 * 1024;
 // Generous upper bound so long network operations (notably `git clone` / `gh
 // repo clone` of large repos) can run to completion; still finite so a hung
 // command can't pin the bridge forever.
@@ -807,6 +810,14 @@ function validateProcessCommand(body) {
       env[key] = value;
     }
   }
+  if (body.input !== undefined) {
+    if (typeof body.input !== "string") {
+      return { error: { status: 400, code: "EINVAL", message: "input must be a string" } };
+    }
+    if (Buffer.byteLength(body.input, "utf8") > MAX_GIT_INPUT_BYTES) {
+      return { error: { status: 400, code: "EINVAL", message: "input too large" } };
+    }
+  }
   return {
     command: {
       cwd: normalize(body.cwd),
@@ -814,6 +825,7 @@ function validateProcessCommand(body) {
       env,
       loginEnv: body.loginEnv === true,
       timeoutMs: normalizeGitTimeout(body.timeoutMs),
+      ...(body.input !== undefined ? { input: body.input } : {}),
     },
   };
 }
@@ -919,7 +931,7 @@ async function buildGitEnv(command) {
 }
 
 function runGitExec(command) {
-  return runProcessExec("git", command);
+  return runProcessExec("git", command, command.input);
 }
 
 function collectDescendantPids(pid, seen = new Set()) {

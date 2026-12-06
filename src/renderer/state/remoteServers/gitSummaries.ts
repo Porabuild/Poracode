@@ -47,6 +47,11 @@ export function syncRemoteGitSummaries(desktopId: string, summaries: RemoteGitSu
         : {}),
       ...(current?.mergeMessage !== undefined ? { mergeMessage: current.mergeMessage } : {}),
       ...(current?.conflictFiles !== undefined ? { conflictFiles: current.conflictFiles } : {}),
+      // The host attaches its own fetch outcome to the summary; it is authoritative for the
+      // warning, so a summary without it clears a stale one.
+      ...(summary.remoteFetchProblem
+        ? { remoteFetchProblem: { ...summary.remoteFetchProblem } }
+        : {}),
     };
     if (thread.worktreePath) {
       git.setRemoteWorktreeSummary(thread.worktreePath, status);

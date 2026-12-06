@@ -225,6 +225,12 @@ export function createSupervisorIpcHandlers(runtime: SupervisorRuntime): Supervi
     },
     gitListBranches: (payload) => git.listBranches(payload.projectLocation, payload.includeRemote),
     gitFetch: (payload) => git.fetch(payload.projectLocation, payload.remote, payload.prune),
+    gitReconcileTrackingRef: (payload) =>
+      git.reconcileTrackingRef(
+        payload,
+        (location, branch, repository) => reviews.remoteBranchHead(location, branch, repository),
+        (location) => reviews.repositoryIdentity(location),
+      ),
     gitListWorktrees: (payload) => git.listWorktrees(payload.projectLocation),
     gitAddWorktree: (payload) =>
       git.addWorktree(

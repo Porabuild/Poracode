@@ -813,6 +813,101 @@ exec /usr/bin/git "$@"
   });
 });
 
+describe.skipIf(process.platform === "win32")("bridge.mjs git stdin", () => {
+  const HELLO_BLOB = "ce013625030ba8dba906f756967f9e9ca394464a";
+  let bridge: RunningBridge;
+  let projectRoot: string;
+
+  beforeEach(async () => {
+    projectRoot = mkdtempSync(join(tmpdir(), "lc-bridge-stdin-"));
+    git(projectRoot, "init");
+    bridge = await startBridge();
+  });
+
+  afterEach(async () => {
+    await bridge.dispose();
+    rmSync(projectRoot, { recursive: true, force: true });
+  });
+
+  type ExecEnvelope = { ok: boolean; data: { ok: boolean; stdout: string; exitCode: number } };
+
+  it("writes input to the stdin of a git exec", async () => {
+    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
+      cwd: projectRoot,
+      args: ["hash-object", "--stdin"],
+      input: "hello\n",
+      timeoutMs: 10_000,
+    });
+
+    expect(status).toBe(200);
+    expect((body as ExecEnvelope).data).toMatchObject({
+      ok: true,
+      stdout: `${HELLO_BLOB}\n`,
+      exitCode: 0,
+    });
+  });
+
+  it("writes per-command input in a git batch", async () => {
+    const { status, body } = await post(`${bridge.baseUrl}/v1/git/batch`, {
+      timeoutMs: 10_000,
+      commands: [
+        { cwd: projectRoot, args: ["hash-object", "--stdin"], input: "hello\n" },
+        { cwd: projectRoot, args: ["hash-object", "--stdin"] },
+      ],
+    });
+
+    expect(status).toBe(200);
+    const results = (body as { data: { results: Array<{ ok: boolean; stdout: string }> } }).data
+      .results;
+    expect(results[0]).toMatchObject({ ok: true, stdout: `${HELLO_BLOB}\n` });
+    // No input: stdin is closed empty, which hashes the empty blob.
+    expect(results[1]).toMatchObject({
+      ok: true,
+      stdout: "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391\n",
+    });
+  });
+
+  it("rejects non-string input", async () => {
+    for (const input of [42, ["hello"], null, { text: "hello" }]) {
+      const exec = await post(`${bridge.baseUrl}/v1/git/exec`, {
+        cwd: projectRoot,
+        args: ["hash-object", "--stdin"],
+        input,
+      });
+      expect(exec.status).toBe(400);
+      expect(exec.body).toMatchObject({ code: "EINVAL", message: "input must be a string" });
+    }
+    const batch = await post(`${bridge.baseUrl}/v1/git/batch`, {
+      commands: [{ cwd: projectRoot, args: ["hash-object", "--stdin"], input: 7 }],
+    });
+    expect(batch.status).toBe(400);
+    expect(batch.body).toMatchObject({ code: "EINVAL", message: "input must be a string" });
+  });
+
+  it("rejects input over 1 MiB with the validation error", async () => {
+    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
+      cwd: projectRoot,
+      args: ["hash-object", "--stdin"],
+      input: "x".repeat(1024 * 1024 + 1),
+    });
+
+    expect(status).toBe(400);
+    expect(body).toMatchObject({ code: "EINVAL", message: "input too large" });
+  });
+
+  it("accepts input of exactly 1 MiB", async () => {
+    const { status, body } = await post(`${bridge.baseUrl}/v1/git/exec`, {
+      cwd: projectRoot,
+      args: ["hash-object", "--stdin"],
+      input: "x".repeat(1024 * 1024),
+      timeoutMs: 10_000,
+    });
+
+    expect(status).toBe(200);
+    expect((body as ExecEnvelope).data).toMatchObject({ ok: true, exitCode: 0 });
+  });
+});
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }

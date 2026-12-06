@@ -84,6 +84,17 @@ object GitStateJsonAdapter {
             ahead = obj.int("ahead") ?: 0,
             behind = obj.int("behind") ?: 0,
             pr = decodePr(obj["pr"]),
+            remoteFetchProblem = decodeFetchProblem(obj["remoteFetchProblem"]),
+        )
+    }
+
+    private fun decodeFetchProblem(raw: JsonElement?): GitRemoteFetchProblem? {
+        val obj = raw?.asObjectOrNull() ?: return null
+        val remote = obj.string("remote") ?: return null
+        return GitRemoteFetchProblem(
+            remote = remote,
+            message = obj.string("message").orEmpty(),
+            failedAt = obj.string("failedAt").orEmpty(),
         )
     }
 
@@ -172,6 +183,8 @@ data class RemoteGitSummary(
     val ahead: Int,
     val behind: Int,
     val pr: RemoteGitPrSummary?,
+    /** Present only while the host's last fetch failed; null for old hosts. */
+    val remoteFetchProblem: GitRemoteFetchProblem? = null,
 ) {
     /** Whether there is any meaningful diff/PR signal worth showing. */
     val hasSignal: Boolean
@@ -216,3 +229,7 @@ data class AgentStatusEntry(
             "$kind|$envKind|$envDistro"
     }
 }
+
+/** Thread-badge rule: surface a failed fetch only next to a visible ahead/behind count. */
+val RemoteGitSummary.showsFetchProblemBadge: Boolean
+    get() = remoteFetchProblem != null && (ahead != 0 || behind != 0)

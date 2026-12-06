@@ -259,6 +259,41 @@ describe("syncRemoteGitStateSnapshot", () => {
     expect(store.prDetails[`${projectId}#182`]?.title).toBe("Changed details");
   });
 
+  it("keeps remoteFetchProblem on projected statuses and clears it when the host does", () => {
+    const projectId = remoteProjectId(HOST, PROJECT);
+    const remoteFetchProblem = {
+      remote: "origin",
+      message: "Could not resolve host",
+      failedAt: NOW,
+    };
+    const failed = makeStatus({ ahead: 1, remoteFetchProblem });
+    syncRemoteGitStateSnapshot(
+      HOST,
+      makeSnapshot({
+        project: makeProjectState({ hostId: HOST, projectId: PROJECT }, { status: failed }),
+        targetStatus: failed,
+      }),
+    );
+
+    let store = useGitStore.getState();
+    expect(store.statuses[projectId]?.remoteFetchProblem).toEqual(remoteFetchProblem);
+    expect(store.worktreeStatuses[WORKTREE]?.remoteFetchProblem).toEqual(remoteFetchProblem);
+
+    const recovered = makeStatus({ ahead: 1 });
+    syncRemoteGitStateSnapshot(
+      HOST,
+      makeSnapshot({
+        revision: 2,
+        project: makeProjectState({ hostId: HOST, projectId: PROJECT }, { status: recovered }),
+        targetStatus: recovered,
+      }),
+    );
+
+    store = useGitStore.getState();
+    expect(store.statuses[projectId]?.remoteFetchProblem).toBeUndefined();
+    expect(store.worktreeStatuses[WORKTREE]?.remoteFetchProblem).toBeUndefined();
+  });
+
   it("applies changed details without replacing a newer direct PR core", () => {
     const projectId = remoteProjectId(HOST, PROJECT);
     syncRemoteGitStateSnapshot(

@@ -119,6 +119,8 @@ export interface WslGitBatchCommand {
   args: string[];
   env?: Record<string, string>;
   loginEnv?: boolean;
+  /** Written to the command's stdin, then closed. */
+  input?: string;
 }
 
 export async function execGitBatchWslBridge(
@@ -294,7 +296,13 @@ async function execGitAdmitted(
 
   try {
     if (location.kind === "wsl") {
-      const bridgeResult = await execGitWslBridge(location, args, timeout, options?.env);
+      const bridgeResult = await execGitWslBridge(
+        location,
+        args,
+        timeout,
+        options?.env,
+        options?.input,
+      );
       if (bridgeResult.stdout.length > maxBuffer) {
         throw new Error(`Git output exceeded the ${maxBuffer}-byte limit`);
       }
@@ -375,6 +383,7 @@ async function execGitWslBridge(
   args: string[],
   timeoutMs: number,
   env: Record<string, string> | undefined,
+  input?: string,
 ): Promise<WslGitExecResult> {
   const client = wslGitBridgeClient;
   if (!client) {
@@ -386,6 +395,7 @@ async function execGitWslBridge(
     loginEnv: true,
     timeoutMs,
     ...(env ? { env } : {}),
+    ...(input !== undefined ? { input } : {}),
   });
 }
 

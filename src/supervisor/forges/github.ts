@@ -147,6 +147,9 @@ export class GitHubReview implements ForgeReviewAdapter {
   commitDiff(_number: number, commit: string) {
     return this.service.prMetadata(this.location).commitDiff(commit);
   }
+  remoteBranchHead(branch: string) {
+    return this.service.remoteBranchHead(this.location, branch);
+  }
   react(number: number, subjectId: string | undefined, content: string, reacted: boolean) {
     if (!PR_REACTION_CONTENTS.includes(content as PrReactionContent)) unsupported(this.source);
     return this.service

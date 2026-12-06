@@ -197,10 +197,6 @@ public extension RemoteSchemas {
 }
 
 public extension RemoteSchemas {
-  static let schema_1b2373270569d6e5 = RemoteSchema(type: "object", required: Set(["statuses"]), properties: ["statuses": RemoteSchemas.schema_745963f66484f8a1], additionalAllowed: true, unknownPolicy: .strip)
-}
-
-public extension RemoteSchemas {
   static let schema_1b36bab0d2cb9dde = RemoteSchema(type: "object", required: Set(["offset", "sha256", "total"]), properties: ["offset": RemoteSchemas.schema_56aa0e45cbdce0d0, "sha256": RemoteSchemas.schema_980dbd0a7a812034, "total": RemoteSchemas.schema_0dde37d4b96304ba], additionalAllowed: true, unknownPolicy: .strip)
 }
 

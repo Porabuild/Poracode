@@ -89,6 +89,14 @@ struct ProjectGitFileChange: Codable, Equatable, Hashable, Identifiable, Sendabl
   var id: String { "\(staged ? "staged" : "unstaged"):\(path):\(oldPath ?? "")" }
 }
 
+/// Set by the host when the last `git fetch` of the repository failed, so
+/// ahead/behind counts may be stale. Absent on old hosts and after a successful fetch.
+struct ProjectGitRemoteFetchProblem: Codable, Equatable, Sendable {
+  let remote: String
+  let message: String
+  let failedAt: String
+}
+
 struct ProjectGitStatus: Codable, Equatable, Sendable {
   var detail: ProjectGitStatusDetail?
   let isRepo: Bool
@@ -106,6 +114,7 @@ struct ProjectGitStatus: Codable, Equatable, Sendable {
   var mergeInProgress: Bool?
   var mergeMessage: String?
   var conflictFiles: [ProjectGitFileChange]?
+  var remoteFetchProblem: ProjectGitRemoteFetchProblem?
 }
 
 struct ProjectGitDiffResult: Codable, Equatable, Sendable {

@@ -5,6 +5,7 @@
     <string name="git_summary_not_repo">To nie repozytorium</string>
     <string name="git_summary_pull_request">Pull request #%1$d</string>
     <string name="git_summary_state_description">Gałąź %1$s, %2$d commitów przed i %3$d commitów za zdalnym repozytorium.</string>
+    <string name="git_summary_fetch_problem">Nie udało się pobrać z %1$s. Liczby commitów przed i za mogą być nieaktualne.</string>
     <plurals name="git_summary_project_active_threads">
         <item quantity="one">%1$d wątek ze zmianami</item>
         <item quantity="few">%1$d wątki ze zmianami</item>

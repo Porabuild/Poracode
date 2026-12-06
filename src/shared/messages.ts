@@ -730,6 +730,12 @@ function splitErrorDetails(raw: string): { summary: string; details: string } {
   };
 }
 
+/** Error text without the attached details block, for logs. */
+export function stripErrorDetails(raw: string): string {
+  const { summary, details } = splitErrorDetails(raw);
+  return summary || details;
+}
+
 export function isPullDirtyWorktreeError(err: unknown): boolean {
   const raw = stripIpcPrefix(errorDetail(err));
   const { summary } = splitErrorDetails(raw);
