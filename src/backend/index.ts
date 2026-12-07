@@ -223,6 +223,7 @@ async function initialize(
   if (backendHost) throw new Error("Backend host is already initialized.");
   const { baseDir, dbPath, supervisor } = request.payload;
   const localControl = request.payload.desktop?.localControl;
+  const ownerPid = process.ppid;
   // A future/foreign delegation must refuse before key configuration, root
   // preparation, database opening or provider/service construction.
   if (localControl !== undefined)
@@ -230,7 +231,7 @@ async function initialize(
       grant: localControl,
       dataRoot: baseDir,
       dataFencePath: request.payload.desktop?.dataFencePath,
-      ownerPid: process.ppid,
+      ownerPid,
     });
   configureSecretStorageKey(supervisor.secretStorageKey);
   // Desktop-managed flavors mirror the process's console output into the
@@ -257,6 +258,20 @@ async function initialize(
   backendHost = new BackendHostCore({
     baseDir,
     dbPath,
+    ...(localControl
+      ? {
+          ownerGeneration: localControl.ownerGeneration,
+          assertOwnerActive: () => {
+            if (!process.connected) throw new Error("The desktop control owner is disconnected.");
+            validateDesktopControlGrant({
+              grant: localControl,
+              dataRoot: baseDir,
+              dataFencePath: request.payload.desktop?.dataFencePath,
+              ownerPid,
+            });
+          },
+        }
+      : {}),
     databaseReadWorkerPath: join(dirname(supervisor.supervisorPath), "databaseReadWorker.cjs"),
     databaseReadImagePreviews: request.payload.desktop !== undefined,
     databaseSchemaMode: "migrate",

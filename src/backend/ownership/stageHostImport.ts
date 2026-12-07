@@ -14,15 +14,18 @@ import { OfflineImportDatabase } from "./hostImportDatabase";
 import { assertDistinctHostImportSource } from "./hostImportIdentity";
 import {
   copyImportFiles,
+  EXECUTION_CUSTODY_DATABASE_FILE,
   hashImportFile,
   inventoryImportFiles,
   type InventoryImportFilesOptions,
 } from "./hostImportFiles";
 
+// V1 retains its original inventory meaning. V2 binds the independently
+// snapshotted execution-custody database without changing old receipts.
 export const HOST_IMPORT_RECEIPT_VERSION = 1;
+export const HOST_IMPORT_CUSTODY_RECEIPT_VERSION = 2;
 
-export interface HostImportReceipt {
-  readonly formatVersion: typeof HOST_IMPORT_RECEIPT_VERSION;
+interface HostImportReceiptFields {
   readonly sourceBackupPath: string;
   readonly sourceDeclaredOffline: true;
   readonly sourceDatabaseVerification: "exclusive-sqlite-lock-and-backup";
@@ -39,6 +42,15 @@ export interface HostImportReceipt {
   readonly credentialMode: "os-sealed-unverified" | "headless-file-unverified" | "unknown";
   readonly activation: "required";
 }
+
+export type HostImportReceipt = HostImportReceiptFields &
+  (
+    | { readonly formatVersion: typeof HOST_IMPORT_RECEIPT_VERSION }
+    | {
+        readonly formatVersion: typeof HOST_IMPORT_CUSTODY_RECEIPT_VERSION;
+        readonly executionCustodySha256: string;
+      }
+  );
 
 /**
  * Automatic desktop promotion (V5 plan 1.3) stages the lease's OWN profile
@@ -165,9 +177,14 @@ export async function stageHostImport(
           ? "headless-file-unverified"
           : "unknown";
     await database.copyTo(join(staging, "state.sqlite"), assertOperationActive);
+    const hasExecutionCustody = await database.copyExecutionCustodyTo(
+      join(staging, EXECUTION_CUSTODY_DATABASE_FILE),
+      assertOperationActive,
+    );
     await copyImportFiles(source, staging, before, inventoryOptions);
     const after = await inventoryImportFiles(source, inventoryOptions);
     const identityAfter = lstatSync(source);
+    database.assertExecutionCustodyUnchanged(source);
     if (
       before.sha256 !== after.sha256 ||
       sourceIdentity.dev !== identityAfter.dev ||
@@ -176,7 +193,15 @@ export async function stageHostImport(
       throw new Error("Offline backup changed during import; staged data was refused.");
     }
     const receipt: HostImportReceipt = {
-      formatVersion: HOST_IMPORT_RECEIPT_VERSION,
+      ...(hasExecutionCustody
+        ? {
+            formatVersion: HOST_IMPORT_CUSTODY_RECEIPT_VERSION,
+            executionCustodySha256: await hashImportFile(
+              join(staging, EXECUTION_CUSTODY_DATABASE_FILE),
+              { assertActive: assertOperationActive },
+            ),
+          }
+        : { formatVersion: HOST_IMPORT_RECEIPT_VERSION }),
       sourceBackupPath: source,
       sourceDeclaredOffline: true,
       sourceDatabaseVerification: "exclusive-sqlite-lock-and-backup",
@@ -249,7 +274,11 @@ export function readHostImportReceiptFromPaths(paths: HostRootPaths): HostImport
   const value: unknown = JSON.parse(serialized);
   if (!value || typeof value !== "object") throw new Error("Invalid host import receipt.");
   const receipt = value as Record<string, unknown>;
-  if (receipt.formatVersion !== HOST_IMPORT_RECEIPT_VERSION || receipt.activation !== "required") {
+  if (
+    (receipt.formatVersion !== HOST_IMPORT_RECEIPT_VERSION &&
+      receipt.formatVersion !== HOST_IMPORT_CUSTODY_RECEIPT_VERSION) ||
+    receipt.activation !== "required"
+  ) {
     throw new Error("Unsupported host import receipt version or activation state.");
   }
   if (receipt.profileNamespace !== paths.profileNamespace || receipt.dataRoot !== paths.dataRoot) {
@@ -271,6 +300,11 @@ export function readHostImportReceiptFromPaths(paths: HostRootPaths): HostImport
     !["databaseSha256", "fileInventorySha256"].every(
       (key) => typeof receipt[key] === "string" && /^[a-f0-9]{64}$/u.test(receipt[key]),
     ) ||
+    (receipt.formatVersion === HOST_IMPORT_CUSTODY_RECEIPT_VERSION &&
+      (typeof receipt.executionCustodySha256 !== "string" ||
+        !/^[a-f0-9]{64}$/u.test(receipt.executionCustodySha256))) ||
+    (receipt.formatVersion === HOST_IMPORT_RECEIPT_VERSION &&
+      "executionCustodySha256" in receipt) ||
     !["os-sealed-unverified", "headless-file-unverified", "unknown"].includes(
       String(receipt.credentialMode),
     )

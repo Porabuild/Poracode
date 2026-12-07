@@ -1,6 +1,7 @@
 import { statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { HostRootPaths } from "./hostRootPaths";
+import { EXECUTION_CUSTODY_DATABASE_FILE } from "./hostImportFiles";
 
 function existingIdentity(path: string): Stats | undefined {
   try {
@@ -29,12 +30,32 @@ export function assertDistinctHostImportSource(
   ];
   const directory = statSync(source);
   const database = statSync(join(source, "state.sqlite"));
+  const executionCustody = existingIdentity(join(source, EXECUTION_CUSTODY_DATABASE_FILE));
+  const protectedDatabases = roots.flatMap((root) => [
+    join(root, "state.sqlite"),
+    join(root, EXECUTION_CUSTODY_DATABASE_FILE),
+  ]);
+  if (
+    executionCustody &&
+    executionCustody.dev === database.dev &&
+    executionCustody.ino === database.ino
+  ) {
+    throw new Error("Offline backup databases physically alias each other.");
+  }
   const comparisons = [
     { source: directory, protected: roots },
     {
       source: database,
-      protected: [...roots.map((root) => join(root, "state.sqlite")), paths.leasePath],
+      protected: [...protectedDatabases, paths.leasePath, paths.dataFencePath],
     },
+    ...(executionCustody
+      ? [
+          {
+            source: executionCustody,
+            protected: [...protectedDatabases, paths.leasePath, paths.dataFencePath],
+          },
+        ]
+      : []),
   ];
   for (const comparison of comparisons) {
     for (const path of comparison.protected) {

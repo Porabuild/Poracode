@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -14,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostOwnerController } from "./HostOwnerController";
+import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal";
 import { HostOwnerLease } from "./hostOwnerLease";
 import {
   HOST_ACTIVATION_ARCHIVE_DIR,
@@ -67,6 +69,15 @@ function buildOfflineBackup(root: string, keyFile?: { name: string; value: strin
   return source;
 }
 
+function addExecutionCustody(source: string): void {
+  const journal = ExecutionCustodyJournal.open({
+    path: join(source, "execution-custody.sqlite"),
+    ownerGeneration: randomUUID(),
+    writerGeneration: randomUUID(),
+  });
+  journal.close();
+}
+
 async function stageBackup(namespace: string, source: string): Promise<void> {
   const lease = HostOwnerLease.acquire(resolveHostRootPaths(namespace), "headless");
   try {
@@ -103,6 +114,58 @@ function stagedReceiptCreatedAt(namespace: string): string {
 }
 
 describe("staged host activation (Gate 2.5 S5.1)", () => {
+  it("activates an intact staged execution custody snapshot", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    const source = buildOfflineBackup(root, { name: "secret-key.headless", value: headlessKey(4) });
+    addExecutionCustody(source);
+    await stageBackup(namespace, source);
+    const result = await activateStagedHostRoot({ profileNamespace: namespace });
+    const snapshot = new Database(join(result.dataRoot, "execution-custody.sqlite"), {
+      readonly: true,
+    });
+    try {
+      expect(snapshot.prepare("SELECT root_epoch FROM execution_authority").pluck().get()).toBe(1);
+    } finally {
+      snapshot.close();
+    }
+  });
+
+  it.each(["tampered", "missing", "journal"] as const)(
+    "refuses staged execution custody that is %s",
+    async (change) => {
+      const root = scratch();
+      const namespace = join(realpathSync.native(root), "profile");
+      const source = buildOfflineBackup(root, {
+        name: "secret-key.headless",
+        value: headlessKey(4),
+      });
+      addExecutionCustody(source);
+      await stageBackup(namespace, source);
+      const paths = resolveHostRootPaths(namespace);
+      const custody = join(paths.dataRoot, "execution-custody.sqlite");
+      if (change === "tampered") appendFileSync(custody, "tampered");
+      if (change === "missing") rmSync(custody);
+      if (change === "journal") writeFileSync(`${custody}-wal`, "unresolved");
+      await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
+        /execution custody|execution-custody/iu,
+      );
+      expect(readHostRootManifest(paths)?.source.activation).toBe("required");
+    },
+  );
+
+  it("does not silently ignore custody added to a pre-upgrade v1 receipt", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    const source = buildOfflineBackup(root, { name: "secret-key.headless", value: headlessKey(4) });
+    await stageBackup(namespace, source);
+    const paths = resolveHostRootPaths(namespace);
+    addExecutionCustody(paths.dataRoot);
+    await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
+      /execution custody/u,
+    );
+    expect(readHostRootManifest(paths)?.source.activation).toBe("required");
+  });
   it("adopts a staged headless-file key and keeps it across owner restarts", async () => {
     const root = scratch();
     const namespace = join(realpathSync.native(root), "profile");
@@ -594,6 +657,26 @@ describe("staged host activation (Gate 2.5 S5.1)", () => {
 
       await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
         /no longer matches its verified hash/u,
+      );
+      expect(readHostRootManifest(paths)?.source.activation).toBe("required");
+    });
+
+    it("refuses a resumed activation when staged execution custody changed", async () => {
+      const root = scratch();
+      const namespace = join(realpathSync.native(root), "profile");
+      const key = headlessKey(41);
+      const source = buildOfflineBackup(root, { name: "secret-key.headless", value: key });
+      addExecutionCustody(source);
+      await stageBackup(namespace, source);
+      const paths = resolveHostRootPaths(namespace);
+      appendFileSync(join(paths.dataRoot, "execution-custody.sqlite"), "tampered");
+      seedInterruptedActivation(namespace, stagedReceiptCreatedAt(namespace), {
+        credentialOutcome: "adopted-existing-key",
+        archivedKeyFiles: [],
+        keyFingerprint: secretKeyFingerprint(key),
+      });
+      await expect(activateStagedHostRoot({ profileNamespace: namespace })).rejects.toThrow(
+        /execution custody/u,
       );
       expect(readHostRootManifest(paths)?.source.activation).toBe("required");
     });

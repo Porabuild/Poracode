@@ -1,5 +1,6 @@
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
 import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { retirePendingThreadState } from "@/host/remote/server/pendingInterruptedTurns";
 import {
   closeAsyncDatabaseReads,
@@ -61,6 +62,7 @@ import {
 } from "@/host/db/threadForks";
 import { prepareLaunchMemory, recordMemoryUsage } from "@/host/memory/runtime";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import {
   persistSupervisorEvent,
   persistAdmittedSupervisorEvent,
@@ -144,6 +146,9 @@ export interface RetainedStartupCustody {
 export interface BackendHostCoreOptions {
   baseDir: string;
   dbPath: string;
+  /** The owning host lease generation; direct database harnesses may omit it. */
+  ownerGeneration?: string;
+  assertOwnerActive?(): void;
   /** Packaged read-only worker; direct/offline database harnesses omit it. */
   databaseReadWorkerPath?: string;
   /** Packaged SQLite runtime-write worker; defaults beside `databaseReadWorkerPath`. */
@@ -216,6 +221,7 @@ export class BackendHostCore {
    * the first compound fully settles. */
   private readonly revertLocks = new Map<string, Promise<unknown>>();
   private dataFence: HostDataFence | null = null;
+  private executionCustody: ExecutionCustodyJournal | null = null;
   private readonly delegatedAgentRecovery: DelegatedAgentSettlementRecovery | null = null;
 
   constructor(private readonly options: BackendHostCoreOptions) {
@@ -224,8 +230,20 @@ export class BackendHostCore {
     if (options.dataFencePath) {
       this.dataFence = HostDataFence.acquire(options.dataFencePath);
     }
-    this.databaseOpen = true;
     try {
+      const ownerGeneration = options.ownerGeneration ?? randomUUID();
+      const fence = this.dataFence;
+      const writerGeneration = fence?.generation ?? ownerGeneration;
+      this.executionCustody = ExecutionCustodyJournal.open({
+        path: join(options.baseDir, "execution-custody.sqlite"),
+        ownerGeneration,
+        writerGeneration,
+        assertActive: () => {
+          fence?.assertActive(writerGeneration);
+          options.assertOwnerActive?.();
+        },
+      });
+      this.databaseOpen = true;
       const database = options.databaseSchemaMode
         ? initDatabase(options.dbPath, { schemaMode: options.databaseSchemaMode })
         : initDatabase(options.dbPath);
@@ -299,6 +317,7 @@ export class BackendHostCore {
       this.supervisorClient = new SupervisorClient({
         ...options.supervisor,
         baseDir: options.baseDir,
+        executionCustody: this.executionCustody,
         // B1 pre-launch bridge: every host launch funnels through
         // `SupervisorClient.call` for `startThread`/`ensureThreadRunning`, and
         // this hook runs before the request is built and sent. It composes any
@@ -459,10 +478,17 @@ export class BackendHostCore {
       // then a successor acquisition must be refused instead of writing the
       // still-open root.
       try {
-        closeDatabase();
+        if (this.databaseOpen) {
+          closeDatabase();
+          this.databaseOpen = false;
+        }
+        this.executionCustody?.close();
+        this.executionCustody = null;
       } catch (closeError) {
         console.error(
-          "[backend] database close refused during failed startup; custody retained:",
+          this.databaseOpen
+            ? "[backend] database close refused during failed startup; custody retained:"
+            : "[backend] execution custody close refused during failed startup; custody retained:",
           getRuntimePersistenceShutdownReport() ?? closeError,
         );
         // Hand the composition the only retryable path to the still-open
@@ -472,12 +498,16 @@ export class BackendHostCore {
         const custody: RetainedStartupCustody = {
           retryCloseDatabase: () => {
             if (!retained) return;
-            closeDatabase();
-            retained = false;
-            this.databaseOpen = false;
+            if (this.databaseOpen) {
+              closeDatabase();
+              this.databaseOpen = false;
+            }
+            this.executionCustody?.close();
+            this.executionCustody = null;
             this.preparedDatabaseWriteAdmission = null;
             this.dataFence?.release();
             this.dataFence = null;
+            retained = false;
           },
         };
         try {
@@ -1114,9 +1144,16 @@ export class BackendHostCore {
   }
 
   closeDatabase(): void {
-    if (!this.databaseOpen) return;
+    if (!this.databaseOpen && !this.executionCustody && !this.dataFence) return;
     if (!this.supervisorJoined)
       throw new Error("Cannot close the database before supervisor work has joined.");
+    if (!this.databaseOpen) {
+      this.executionCustody?.close();
+      this.executionCustody = null;
+      this.dataFence?.release();
+      this.dataFence = null;
+      return;
+    }
     this.terminalScrollbackPersistence.flush();
     // Buffered usage must reach the database before it closes. The recorder
     // stays live through the close: a failed close keeps the handle open and
@@ -1143,6 +1180,8 @@ export class BackendHostCore {
     this.persistenceProducerControl = null;
     this.canonicalAdmissionControl?.dispose();
     this.canonicalAdmissionControl = null;
+    this.executionCustody?.close();
+    this.executionCustody = null;
     // The fence outlives the database handle on purpose: custody ends only
     // when nothing can write anymore. Process death also releases it.
     this.dataFence?.release();

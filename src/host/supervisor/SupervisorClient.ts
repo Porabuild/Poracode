@@ -10,7 +10,16 @@ import {
   THREAD_WORKSPACE_RUNTIME_REQUEST,
   CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
 } from "@/shared/threadWorkspaceRuntimeProtocol";
-import { controlThreadExecutionPayloadSchema } from "@/shared/contracts/threadExecution";
+import {
+  controlThreadExecutionPayloadSchema,
+  controlThreadExecutionResultSchema,
+  controlledThreadLaunchSchema,
+  threadExecutionReservationPayloadSchema,
+} from "@/shared/contracts/threadExecution";
+import {
+  retirementOperationId,
+  type ExecutionCustodyJournal,
+} from "@/backend/executionCustody/ExecutionCustodyJournal";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import type { StartThreadPayload } from "@/shared/contracts";
 import {
@@ -143,6 +152,7 @@ function pipeSupervisorStreamsToParent(child: ChildProcess): void {
 
 export interface SupervisorClientOptions {
   baseDir: string;
+  executionCustody?: ExecutionCustodyJournal;
   appVersion: string;
   isDev: boolean;
   supervisorPath: string;
@@ -315,6 +325,8 @@ export class SupervisorClient {
   private readonly threadMutationTails = new Map<string, Promise<void>>();
   private readonly threadMutationEpochs = new Map<string, number>();
   private readonly workspaceLaunchBridge = new WorkspaceLaunchBridge();
+  private readonly controlledRetirements = new Map<string, Promise<unknown>>();
+  private readonly controlledLaunchChildren = new Map<string, ChildProcess>();
   /**
    * Flow-control vocabulary the current child advertised at boot. Empty for a
    * legacy supervisor, which must never receive `set-event-backpressure`: a
@@ -351,6 +363,14 @@ export class SupervisorClient {
 
   private reset(error: Error): void {
     this.rejectPendingRequests(error);
+    for (const operationId of this.controlledLaunchChildren.keys()) {
+      try {
+        this.options.executionCustody?.markOwnerLost(operationId);
+      } catch (custodyError) {
+        this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+      }
+    }
+    this.controlledLaunchChildren.clear();
     this.options.onReset();
   }
 
@@ -554,6 +574,28 @@ export class SupervisorClient {
             this.peerPayloadOriginGeneration,
           );
           const publicEvent = stripRuntimePayloadOriginMetadata(message);
+          if (publicEvent.type === "thread-exited") {
+            try {
+              const journal = this.options.executionCustody;
+              for (const [operationId, owner] of this.controlledLaunchChildren) {
+                if (!journal || owner !== child) continue;
+                const operation = journal.getOperation(operationId);
+                if (!operation || operation.scopeKey !== publicEvent.threadId) continue;
+                const claim = journal.getClaim(operation.executionGenerationId);
+                const current = journal.getScopeClaim(publicEvent.threadId);
+                if (
+                  claim?.scopeKey !== publicEvent.threadId ||
+                  current?.executionGenerationId !== operation.executionGenerationId
+                )
+                  continue;
+                if (claim.state === "dispatching" && operation.state === "dispatching")
+                  journal.markLaunchAmbiguous(operationId);
+                else journal.observeScopeExit(publicEvent.threadId);
+              }
+            } catch (custodyError) {
+              this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+            }
+          }
           if (custody) this.options.onEvent(publicEvent, custody);
           else this.options.onEvent(publicEvent);
         } catch (error) {
@@ -925,6 +967,10 @@ export class SupervisorClient {
       type === "controlThreadExecution"
         ? controlThreadExecutionPayloadSchema.parse(payload)
         : undefined;
+    const reservation =
+      type === "reserveThreadExecution"
+        ? threadExecutionReservationPayloadSchema.parse(payload)
+        : undefined;
     const controlledStart = controlled?.action === "start" ? controlled : undefined;
     const isLaunch =
       type === "startThread" || type === "ensureThreadRunning" || controlledStart !== undefined;
@@ -960,8 +1006,33 @@ export class SupervisorClient {
       launchPayload && this.options.prepareStartThread
         ? this.options.prepareStartThread(launchPayload)
         : launchPayload;
+    const controlledPreparedLaunch = controlledStart
+      ? controlledThreadLaunchSchema.parse(preparedLaunch)
+      : undefined;
+    if (controlledStart && controlledPreparedLaunch?.threadId !== controlledStart.launch.threadId)
+      throw new Error("Controlled launch thread identity changed during preparation.");
+    if (launchThreadId && preparedLaunch?.threadId !== launchThreadId)
+      throw new Error("Launch thread identity changed during preparation.");
+    if (
+      controlledStart &&
+      this.options.executionCustody &&
+      !controlledPreparedLaunch?.presentationMode
+    )
+      throw new Error("Controlled launch requires an explicit presentation mode.");
+    const journalControlledLaunch =
+      controlledPreparedLaunch !== undefined &&
+      process.platform === "win32" &&
+      controlledPreparedLaunch.projectLocation.kind === "windows" &&
+      controlledPreparedLaunch.config.executionEnvironment?.kind !== "wsl" &&
+      controlledPreparedLaunch.presentationMode === "terminal";
+    if (
+      controlledStart &&
+      !journalControlledLaunch &&
+      this.options.executionCustody?.getOperation(controlledStart.operationId)
+    )
+      throw new Error("Controlled launch operation identity conflicts with an existing claim.");
     const requestPayload = controlledStart
-      ? { ...controlledStart, launch: preparedLaunch! }
+      ? { ...controlledStart, launch: controlledPreparedLaunch! }
       : (preparedLaunch ?? payload);
     if (isLaunch && this.options.prepareWorkspaceLaunch) {
       const launch = preparedLaunch!;
@@ -1015,15 +1086,26 @@ export class SupervisorClient {
             "Workspace launch authority changed before dispatch.",
           );
         }
-        return this.sendRequest<IpcProcedureResult<Name>>(
+        return this.sendWithExecutionCustody<IpcProcedureResult<Name>>(
           child,
           controlledStart ? CONTROLLED_WORKSPACE_RUNTIME_REQUEST : THREAD_WORKSPACE_RUNTIME_REQUEST,
           scopedPayload,
           options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+          journalControlledLaunch && scopedPayload.action === "launch"
+            ? {
+                operationId: controlledStart!.operationId,
+                launch: {
+                  ...controlledThreadLaunchSchema.parse(scopedPayload.launch),
+                  workspaceScope: scopedPayload.scope,
+                },
+              }
+            : undefined,
+          undefined,
+          launch.threadId,
         );
       }
     }
-    return this.sendRequest<IpcProcedureResult<Name>>(
+    return this.sendWithExecutionCustody<IpcProcedureResult<Name>>(
       child,
       type,
       requestPayload,
@@ -1035,7 +1117,173 @@ export class SupervisorClient {
         type === "authenticateAcpAgent"
           ? AGENT_UPDATE_REQUEST_TIMEOUT_MS
           : REQUEST_TIMEOUT_MS),
+      journalControlledLaunch
+        ? { operationId: controlledStart!.operationId, launch: controlledPreparedLaunch! }
+        : undefined,
+      controlled?.action === "cancel"
+        ? { operationId: controlled.operationId }
+        : reservation?.action === "cancel"
+          ? { operationId: reservation.operationId, threadId: reservation.threadId }
+          : undefined,
+      preparedLaunch?.threadId,
     );
+  }
+
+  private async sendWithExecutionCustody<Result>(
+    child: ChildProcess,
+    type: string,
+    payload: unknown,
+    timeoutMs: number,
+    launch?: { operationId: string; launch: { threadId: string; workspaceScope?: unknown } },
+    retirement?: { operationId: string; threadId?: string },
+    launchThreadId?: string,
+  ): Promise<Result> {
+    const journal = this.options.executionCustody;
+    if (journal && launchThreadId && !launch && journal.getScopeClaim(launchThreadId))
+      throw new Error("Execution scope is already claimed by controlled custody.");
+    if (!journal || (!launch && !retirement))
+      return this.sendRequest<Result>(child, type, payload, timeoutMs);
+
+    if (launch) {
+      const { operationId } = launch;
+      const entry = journal.prepareControlledLaunch(launch);
+      if (!entry.canDispatch)
+        throw new Error("Controlled launch was already dispatched or retired.");
+      journal.markLaunchDispatching(operationId);
+      this.controlledLaunchChildren.set(operationId, child);
+      let result: Result;
+      try {
+        result = await this.sendRequest<Result>(child, type, payload, timeoutMs);
+      } catch (error) {
+        try {
+          this.recordControlledLaunchFailure(journal, operationId);
+        } catch (journalError) {
+          throw new AggregateError(
+            [error, journalError],
+            "Controlled launch outcome could not be recorded.",
+            { cause: journalError },
+          );
+        }
+        throw error;
+      }
+      const reply = controlThreadExecutionResultSchema.safeParse(result);
+      const operation = journal.getOperation(operationId);
+      const claim = operation && journal.getClaim(operation.executionGenerationId);
+      // A concurrent cancellation owns the claim once it enters retirement.
+      // Its joined reply settles that claim; a late start reply must not undo it.
+      if (operation?.state === "dispatching" && claim?.state === "dispatching") {
+        if (
+          reply.success &&
+          reply.data.operationId === operationId &&
+          reply.data.threadId === launch.launch.threadId &&
+          reply.data.state === "started"
+        )
+          journal.completeLaunch(operationId);
+        else journal.markLaunchAmbiguous(operationId);
+      }
+      return result;
+    }
+
+    const operationId = retirement!.operationId;
+    const operation = journal.getOperation(operationId);
+    // Prepare reservations have no process effect and therefore no claim.
+    if (!operation) {
+      if (retirement!.threadId && journal.getScopeClaim(retirement!.threadId))
+        throw new Error("Controlled retirement does not match the execution scope.");
+      return this.sendRequest<Result>(child, type, payload, timeoutMs);
+    }
+    if (
+      operation.kind !== "launch" ||
+      (retirement!.threadId !== undefined && retirement!.threadId !== operation.scopeKey)
+    )
+      throw new Error("Controlled retirement does not match the execution scope.");
+    const pending = this.controlledRetirements.get(operationId);
+    if (pending) return pending as Promise<Result>;
+
+    const task = (async (): Promise<Result> => {
+      const previous = journal.getOperation(retirementOperationId(operationId));
+      if (previous?.state === "completed")
+        return {
+          version: 1,
+          operationId,
+          threadId: operation.scopeKey,
+          state: "cancelled",
+          confirmed: true,
+        } as Result;
+      if (previous && previous.state !== "prepared")
+        throw new Error(
+          "Controlled retirement outcome is ambiguous; it cannot be dispatched again.",
+        );
+      if (this.controlledLaunchChildren.get(operationId) !== child)
+        throw new Error("Controlled retirement has no exact owning supervisor.");
+      const entry = journal.prepareRetirement(operationId);
+      if (!entry.canDispatch) throw new Error("Controlled retirement cannot be dispatched.");
+      journal.markRetirementDispatching(operationId);
+
+      let result: Result;
+      try {
+        result = await this.sendRequest<Result>(child, type, payload, timeoutMs);
+      } catch (error) {
+        try {
+          journal.markRetirementAmbiguous(operationId);
+        } catch (journalError) {
+          throw new AggregateError(
+            [error, journalError],
+            "Controlled retirement outcome could not be recorded.",
+            { cause: journalError },
+          );
+        }
+        throw error;
+      }
+      const reply = controlThreadExecutionResultSchema.safeParse(result);
+      if (
+        reply.success &&
+        reply.data.operationId === operationId &&
+        reply.data.threadId === operation.scopeKey &&
+        reply.data.state === "cancelled" &&
+        reply.data.confirmed &&
+        this.controlledLaunchChildren.get(operationId) === child
+      ) {
+        // This exact supervisor owned the controlled Windows terminal: its
+        // confirmed close joins the managed PTY's kernel-empty retirement and
+        // fences the execution's pending launch before replying.
+        journal.completeRetirement(operationId, {
+          executorConfirmed: true,
+          kernelEmpty: true,
+          resourcesJoined: true,
+          launchEffectsFenced: true,
+        });
+        this.controlledLaunchChildren.delete(operationId);
+      } else {
+        journal.markRetirementAmbiguous(operationId);
+        if (
+          !reply.success ||
+          reply.data.operationId !== operationId ||
+          reply.data.threadId !== operation.scopeKey ||
+          reply.data.state !== "cancelled" ||
+          reply.data.confirmed
+        )
+          throw new Error("Controlled retirement could not be confirmed by its exact owner.");
+      }
+      return result;
+    })();
+    this.controlledRetirements.set(operationId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.controlledRetirements.get(operationId) === task)
+        this.controlledRetirements.delete(operationId);
+    }
+  }
+
+  private recordControlledLaunchFailure(
+    journal: ExecutionCustodyJournal,
+    operationId: string,
+  ): void {
+    const operation = journal.getOperation(operationId);
+    const claim = operation && journal.getClaim(operation.executionGenerationId);
+    if (operation?.state !== "dispatching" || claim?.state !== "dispatching") return;
+    journal.markLaunchAmbiguous(operationId);
   }
 
   /** Shared request custody for public procedures and the separately versioned host-only bridge. */

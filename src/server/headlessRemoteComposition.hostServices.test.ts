@@ -19,6 +19,7 @@ import { callHostControl } from "@/backend/ownership/hostControlClient";
 import { generateImageCardVariant } from "@/host/remote/server/imageCardVariantGenerator";
 import { resolvePoracodePaths } from "@/shared/poracodePaths";
 import { createHeadlessRemoteHost } from "./createHeadlessRemoteHost";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import { requestPairingFromRunningServer } from "./pairingControl";
 
 // The composition test must not spawn native computer-use drivers; the
@@ -180,6 +181,25 @@ describe("standalone host service composition (V5 1.1)", () => {
 
   afterEach(() => {
     rmSync(h.tmpRoot, { recursive: true, force: true });
+  });
+
+  it("opens execution custody with the standalone owner generation", async () => {
+    const open = vi.spyOn(ExecutionCustodyJournal, "open");
+    let host: Awaited<ReturnType<typeof makeHost>> | undefined;
+    try {
+      host = await makeHost();
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: join(host.dataRoot, "execution-custody.sqlite"),
+          ownerGeneration: host.ownerGeneration,
+          writerGeneration: host.ownerGeneration,
+          assertActive: expect.any(Function),
+        }),
+      );
+    } finally {
+      await disposeQuietly(host);
+      open.mockRestore();
+    }
   });
 
   it("constructs SSH, the Chrome bridge and computer-use ingress with no native shell", async () => {

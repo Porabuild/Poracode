@@ -8,9 +8,17 @@ import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import { resolvePoracodeBaseDir } from "@/shared/poracodePaths";
 import {
   copyImportFiles,
+  EXECUTION_CUSTODY_DATABASE_FILE,
+  EXECUTION_CUSTODY_DATABASE_FILES,
   hashImportFile,
   inventoryImportFiles,
 } from "@/backend/ownership/hostImportFiles";
+import {
+  assertNoExecutionCustodyJournals,
+  checkpointImportSnapshot,
+  executionCustodyFilePresent,
+  finalizeExecutionCustodySnapshot,
+} from "@/backend/ownership/hostImportDatabase";
 import { readHostOwnerRecord } from "@/backend/ownership/hostOwnerLease";
 import { canonicalHostPath, resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
 
@@ -28,7 +36,10 @@ import { canonicalHostPath, resolveHostRootPaths } from "@/backend/ownership/hos
  * its owner is gone.
  */
 
+// V1 is unchanged for backups without execution custody. V2 binds the
+// separately snapshotted SQLite file instead of treating it as inventory.
 export const SERVER_BACKUP_RECEIPT_VERSION = 1;
+export const SERVER_BACKUP_CUSTODY_RECEIPT_VERSION = 2;
 export const SERVER_BACKUP_RECEIPT_FILE = "poracode-backup.json";
 
 const BUSY_TIMEOUT_MS = 5_000;
@@ -43,8 +54,7 @@ export interface ServerBackupRequest {
   readonly signal?: AbortSignal;
 }
 
-export interface ServerBackupReceipt {
-  readonly formatVersion: typeof SERVER_BACKUP_RECEIPT_VERSION;
+interface ServerBackupReceiptFields {
   readonly createdAt: string;
   readonly sourceProfileNamespace: string;
   readonly sourceDataRoot: string;
@@ -60,6 +70,15 @@ export interface ServerBackupReceipt {
   readonly databaseSource: "sqlite-backup-api-online-snapshot";
   readonly excludedFromInventory: readonly string[];
 }
+
+export type ServerBackupReceipt = ServerBackupReceiptFields &
+  (
+    | { readonly formatVersion: typeof SERVER_BACKUP_RECEIPT_VERSION }
+    | {
+        readonly formatVersion: typeof SERVER_BACKUP_CUSTODY_RECEIPT_VERSION;
+        readonly executionCustodySha256: string;
+      }
+  );
 
 function contains(parent: string, child: string): boolean {
   const path = relative(parent, child);
@@ -136,6 +155,10 @@ export async function createHostDataBackup(
     throw new Error(`Backup destination already exists: ${destination}.`);
   }
   request.signal?.throwIfAborted();
+  const hasExecutionCustody = executionCustodyFilePresent(paths.dataRoot);
+  if (!hasExecutionCustody) assertNoExecutionCustodyJournals(paths.dataRoot);
+  const custodyPath = join(paths.dataRoot, EXECUTION_CUSTODY_DATABASE_FILE);
+  const custodyIdentity = hasExecutionCustody ? lstatSync(custodyPath) : undefined;
 
   // The inventory excludes the database and its journals plus ephemeral owner
   // control credentials; it refuses symlinks, special and multiply-linked files.
@@ -179,28 +202,62 @@ export async function createHostDataBackup(
   restrictToOwner(snapshotPath);
   request.signal?.throwIfAborted();
 
+  const custodySnapshotPath = join(destination, EXECUTION_CUSTODY_DATABASE_FILE);
+  if (hasExecutionCustody) {
+    const custody = new Database(custodyPath, {
+      ...resolveBetterSqliteNativeBindingOptions(),
+      readonly: true,
+      fileMustExist: true,
+      timeout: BUSY_TIMEOUT_MS,
+    });
+    try {
+      await custody.backup(custodySnapshotPath, {
+        progress: () => {
+          request.signal?.throwIfAborted();
+          return 100;
+        },
+      });
+    } finally {
+      custody.close();
+    }
+    finalizeExecutionCustodySnapshot(custodySnapshotPath);
+    assertNoExecutionCustodyJournals(destination);
+    restrictToOwner(custodySnapshotPath);
+  }
+  request.signal?.throwIfAborted();
+
   // Copies every inventoried file and re-verifies the destination by hashing;
   // a source file that changed mid-copy is refused instead of backed up.
   await copyImportFiles(paths.dataRoot, destination, inventory);
 
-  const databaseSchemaVersion = readSnapshotSchemaVersion(snapshotPath);
-  // The read-only schema probe above leaves WAL sidecars beside a snapshot
-  // whose header says WAL; checkpoint and close them so the delivered backup
-  // directory is self-contained.
-  if (journalFilesPresent(destination)) {
-    const checkpoint = new Database(snapshotPath, {
-      ...resolveBetterSqliteNativeBindingOptions(),
-      timeout: BUSY_TIMEOUT_MS,
-    });
-    try {
-      checkpoint.pragma("wal_checkpoint(TRUNCATE)");
-    } finally {
-      checkpoint.close();
+  const custodyStillPresent = executionCustodyFilePresent(paths.dataRoot);
+  if (custodyStillPresent !== hasExecutionCustody) {
+    throw new Error("The source execution custody database changed during backup.");
+  }
+  if (custodyIdentity) {
+    const current = lstatSync(custodyPath);
+    if (current.dev !== custodyIdentity.dev || current.ino !== custodyIdentity.ino) {
+      throw new Error("The source execution custody database changed during backup.");
     }
+  } else {
+    assertNoExecutionCustodyJournals(paths.dataRoot);
+  }
+
+  const databaseSchemaVersion = readSnapshotSchemaVersion(snapshotPath);
+  // Close the snapshot in rollback-journal mode so later read-only consumers
+  // do not need WAL bookkeeping to recover its contents.
+  checkpointImportSnapshot(snapshotPath);
+  if (journalFilesPresent(destination)) {
+    throw new Error("The state database snapshot still has SQLite journal files.");
   }
   const ownerRecord = readHostOwnerRecord(paths);
   const receipt: ServerBackupReceipt = {
-    formatVersion: SERVER_BACKUP_RECEIPT_VERSION,
+    ...(hasExecutionCustody
+      ? {
+          formatVersion: SERVER_BACKUP_CUSTODY_RECEIPT_VERSION,
+          executionCustodySha256: await hashImportFile(custodySnapshotPath),
+        }
+      : { formatVersion: SERVER_BACKUP_RECEIPT_VERSION }),
     createdAt: new Date().toISOString(),
     sourceProfileNamespace: paths.profileNamespace,
     sourceDataRoot: paths.dataRoot,
@@ -220,6 +277,7 @@ export async function createHostDataBackup(
       "state.sqlite-wal",
       "state.sqlite-journal",
       "host-control.json",
+      ...(hasExecutionCustody ? EXECUTION_CUSTODY_DATABASE_FILES : []),
     ],
   };
   // Written after the verified copy so the receipt never predates its content.

@@ -1,5 +1,6 @@
 import Database from "better-sqlite3";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   linkSync,
@@ -19,6 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import { HOST_CONTROL_DISCOVERY_FILE } from "@/shared/hostControlProtocol";
 import { HostOwnerLease, readHostOwnerRecord } from "./hostOwnerLease";
+import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal";
 
 /**
  * Fault injection for the staging cleanup path: `rm` fails only for paths
@@ -86,6 +88,25 @@ function importFixture(value: ReturnType<typeof fixture>) {
   });
 }
 
+function seedExecutionCustody(source: string, version = 1): void {
+  const path = join(source, "execution-custody.sqlite");
+  const journal = ExecutionCustodyJournal.open({
+    path,
+    ownerGeneration: randomUUID(),
+    writerGeneration: randomUUID(),
+  });
+  journal.prepareControlledLaunch({
+    operationId: randomUUID(),
+    launch: { threadId: "offline-thread" },
+  });
+  journal.close();
+  if (version !== 1) {
+    const database = new Database(path);
+    database.pragma(`user_version = ${version}`);
+    database.close();
+  }
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   for (const lease of leases.splice(0)) lease.release();
@@ -93,6 +114,142 @@ afterEach(() => {
 });
 
 describe("explicit offline backup staging", () => {
+  it("snapshots and binds execution custody with a self-contained v2 receipt", async () => {
+    const value = fixture();
+    seedExecutionCustody(value.source);
+    const receipt = await importFixture(value);
+    expect(receipt.formatVersion).toBe(2);
+    expect(receipt).toHaveProperty(
+      "executionCustodySha256",
+      expect.stringMatching(/^[a-f0-9]{64}$/u),
+    );
+    expect(readHostImportReceipt(value.lease)).toEqual(receipt);
+    const destination = value.lease.paths.dataRoot;
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      expect(existsSync(join(destination, `execution-custody.sqlite${suffix}`))).toBe(false);
+    }
+    const snapshot = new Database(join(destination, "execution-custody.sqlite"), {
+      readonly: true,
+    });
+    try {
+      expect(snapshot.prepare("SELECT root_epoch FROM execution_authority").pluck().get()).toBe(1);
+      expect(snapshot.prepare("SELECT scope_key FROM execution_claims").pluck().get()).toBe(
+        "offline-thread",
+      );
+      expect(snapshot.pragma("journal_mode", { simple: true })).toBe("delete");
+    } finally {
+      snapshot.close();
+    }
+    const state = new Database(join(destination, "state.sqlite"), { readonly: true });
+    try {
+      expect(state.pragma("journal_mode", { simple: true })).toBe("delete");
+    } finally {
+      state.close();
+    }
+  });
+
+  it("keeps the previous v1 receipt shape when execution custody is absent", async () => {
+    const value = fixture();
+    const receipt = await importFixture(value);
+    expect(receipt.formatVersion).toBe(1);
+    expect(receipt).not.toHaveProperty("executionCustodySha256");
+    expect(readHostImportReceipt(value.lease)).toEqual(receipt);
+  });
+
+  it.each([
+    "execution-custody.sqlite-wal",
+    "execution-custody.sqlite-shm",
+    "execution-custody.sqlite-journal",
+  ])("refuses unresolved execution custody bookkeeping %s", async (name) => {
+    const value = fixture();
+    seedExecutionCustody(value.source);
+    writeFileSync(join(value.source, name), "unresolved");
+    await expect(importFixture(value)).rejects.toThrow(/still contains/u);
+    expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
+    expect(readFileSync(join(value.source, name), "utf8")).toBe("unresolved");
+  });
+
+  it("refuses an unknown future execution custody schema without changing it", async () => {
+    const value = fixture();
+    seedExecutionCustody(value.source, 999);
+    const path = join(value.source, "execution-custody.sqlite");
+    const before = readFileSync(path);
+    await expect(importFixture(value)).rejects.toThrow(/Unsupported execution custody schema/u);
+    expect(readFileSync(path)).toEqual(before);
+    expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
+  });
+
+  it("refuses corrupt execution custody instead of dropping it", async () => {
+    const value = fixture();
+    writeFileSync(join(value.source, "execution-custody.sqlite"), "not a database");
+    await expect(importFixture(value)).rejects.toThrow(/not a database/u);
+    expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
+  });
+
+  it("refuses a SQLite-valid but malformed execution custody schema", async () => {
+    const value = fixture();
+    const path = join(value.source, "execution-custody.sqlite");
+    const database = new Database(path);
+    database.exec("CREATE TABLE wrong (value TEXT); PRAGMA user_version = 1");
+    database.close();
+    await expect(importFixture(value)).rejects.toThrow(/Invalid execution custody schema/u);
+    expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
+  });
+
+  it.each(["symlink", "hardlink"] as const)(
+    "refuses an execution custody database with a %s alias",
+    async (kind) => {
+      const value = fixture();
+      const path = join(value.source, "execution-custody.sqlite");
+      seedExecutionCustody(value.source);
+      if (kind === "symlink") {
+        const target = join(value.root, "custody-original.sqlite");
+        const bytes = readFileSync(path);
+        writeFileSync(target, bytes);
+        rmSync(path);
+        symlinkSync(target, path, "file");
+      } else {
+        linkSync(path, join(value.root, "custody-alias.sqlite"));
+      }
+      await expect(importFixture(value)).rejects.toThrow(/regular, independently copied/u);
+      expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
+    },
+  );
+
+  it("refuses a custody database that appears while an older backup is staged", async () => {
+    const value = fixture();
+    await expect(
+      stageHostImport(value.lease, {
+        sourceBackupPath: value.source,
+        sourceDeclaredOffline: true,
+        onCopyProgress: () => seedExecutionCustody(value.source),
+      }),
+    ).rejects.toThrow(/changed during import/u);
+    expect(existsSync(value.lease.paths.dataRoot)).toBe(false);
+  });
+
+  it("holds the execution custody lock through the ordinary file copy", async () => {
+    const value = fixture();
+    seedExecutionCustody(value.source);
+    let probe: { status: string; code?: string } | undefined;
+    await stageHostImport(value.lease, {
+      sourceBackupPath: value.source,
+      sourceDeclaredOffline: true,
+      onCopyProgress: () => {
+        const child = spawnSync(
+          process.execPath,
+          [
+            fileURLToPath(new URL("./fixtures/importDatabaseProbe.mjs", import.meta.url)),
+            join(value.source, "execution-custody.sqlite"),
+          ],
+          { encoding: "utf8", timeout: 5_000 },
+        );
+        expect(child.status).toBe(0);
+        probe = JSON.parse(child.stdout);
+      },
+    });
+    expect(probe).toEqual({ status: "refused", code: "SQLITE_BUSY" });
+  });
   it("preserves user files inside pre-upgrade CLI runtime trees during profile import", async () => {
     const value = fixture();
     const version = "2.0.0-nightly.202611091529";
@@ -348,7 +505,7 @@ describe("explicit offline backup staging", () => {
     expect(readdirSync(value.root).some((name) => name.includes(".import-"))).toBe(false);
   });
 
-  it.each([0, 2, "1", undefined])(
+  it.each([0, 3, "1", undefined])(
     "refuses a receipt with an unsupported version (%s)",
     async (version) => {
       const value = fixture();
@@ -358,6 +515,22 @@ describe("explicit offline backup staging", () => {
       expect(() => readHostImportReceipt(value.lease)).toThrow(/Unsupported.*receipt version/u);
     },
   );
+
+  it("rejects a v2 receipt without its required custody digest", async () => {
+    const value = fixture();
+    seedExecutionCustody(value.source);
+    const receipt = await importFixture(value);
+    writeFileSync(
+      join(value.lease.paths.dataRoot, HOST_IMPORT_RECEIPT_FILE),
+      JSON.stringify({
+        ...receipt,
+        executionCustodySha256: undefined,
+      }),
+    );
+    expect(() => readHostImportReceipt(value.lease)).toThrow(
+      /Invalid host import receipt evidence/u,
+    );
+  });
 
   it("detects a changed receipt even when its version and profile still match", async () => {
     const value = fixture();

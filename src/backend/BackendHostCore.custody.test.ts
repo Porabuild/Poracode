@@ -10,6 +10,7 @@
  * real `HostDataFence`; only the supervisor constructor is mocked to throw.
  */
 import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +29,7 @@ vi.mock("@/host/supervisor/SupervisorClient", () => ({
 import { closeDatabase, registerBeforeDatabaseClose } from "@/host/db/connection";
 import { BackendHostCore, type RetainedStartupCustody } from "./BackendHostCore";
 import { HostDataFence, HostDataFenceInUseError } from "./ownership/hostDataFence";
+import { ExecutionCustodyJournal } from "./executionCustody/ExecutionCustodyJournal";
 
 if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
 
@@ -70,6 +72,46 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     }
   });
 
+  it("uses the fence writer generation and closes the journal before releasing the fence", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-custody-journal-"));
+    const acquire = vi.spyOn(HostDataFence, "acquire");
+    const release = vi.spyOn(HostDataFence.prototype, "release");
+    const open = vi.spyOn(ExecutionCustodyJournal, "open");
+    const close = vi.spyOn(ExecutionCustodyJournal.prototype, "close");
+    const ownerGeneration = randomUUID();
+    try {
+      expect(() => new BackendHostCore({ ...coreOptions(dir), ownerGeneration })).toThrow(
+        "supervisor-constructor-boom",
+      );
+      const fence = acquire.mock.results[0]!.value as HostDataFence;
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ownerGeneration,
+          writerGeneration: fence.generation,
+          path: join(dir, "execution-custody.sqlite"),
+        }),
+      );
+      expect(acquire.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]!);
+      expect(close.mock.invocationCallOrder[0]).toBeLessThan(release.mock.invocationCallOrder[0]!);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("releases the fence when the journal cannot open", () => {
+    const dir = mkdtempSync(join(tmpdir(), "poracode-custody-open-fail-"));
+    vi.spyOn(ExecutionCustodyJournal, "open").mockImplementationOnce(() => {
+      throw new Error("journal open failed");
+    });
+    try {
+      expect(() => new BackendHostCore(coreOptions(dir))).toThrow("journal open failed");
+      const successor = HostDataFence.acquire(join(dir, "state.host-data.sqlite"));
+      successor.release();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps custody when the failed-startup close is refused", () => {
     const dir = mkdtempSync(join(tmpdir(), "poracode-custody-retain-"));
     const fencePath = join(dir, "state.host-data.sqlite");
@@ -77,10 +119,17 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     state.supervisorError = new Error("supervisor-constructor-boom");
     closeHookRefuses = true;
+    let custody: RetainedStartupCustody | null = null;
     let thrown: unknown;
     try {
       try {
-        const construct = () => new BackendHostCore(coreOptions(dir));
+        const construct = () =>
+          new BackendHostCore({
+            ...coreOptions(dir),
+            onStartupCustodyRetained: (handle) => {
+              custody = handle;
+            },
+          });
         construct();
       } catch (error) {
         thrown = error;
@@ -98,6 +147,7 @@ describe.skipIf(!sqliteAvailable)("BackendHostCore failed-startup data custody",
       ).toBe(true);
     } finally {
       closeHookRefuses = false;
+      (custody as RetainedStartupCustody | null)?.retryCloseDatabase();
       for (const result of acquire.mock.results) {
         if (result.type === "return" && result.value instanceof HostDataFence)
           result.value.release();

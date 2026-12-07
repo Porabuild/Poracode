@@ -14,14 +14,17 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { restrictToOwner } from "@/shared/restrictToOwner";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
 import { resolveHostRootPaths } from "@/backend/ownership/hostRootPaths";
+import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import {
   SERVER_BACKUP_RECEIPT_FILE,
   SERVER_BACKUP_RECEIPT_VERSION,
+  SERVER_BACKUP_CUSTODY_RECEIPT_VERSION,
   createHostDataBackup,
 } from "./serverBackup";
 
@@ -29,8 +32,10 @@ vi.mock("@/shared/restrictToOwner", () => ({ restrictToOwner: vi.fn<(path: strin
 
 const fixtures: string[] = [];
 const writers: InstanceType<typeof Database>[] = [];
+const custodyWriters: ExecutionCustodyJournal[] = [];
 
 afterAll(() => {
+  for (const writer of custodyWriters) writer.close();
   for (const writer of writers) if (writer.open) writer.close();
   for (const path of fixtures) rmSync(path, { recursive: true, force: true });
 });
@@ -106,6 +111,121 @@ function buildBackupFixture(): BackupFixture {
 }
 
 describe("createHostDataBackup", () => {
+  it("snapshots live WAL execution custody and records a v2 digest", async () => {
+    const fixture = buildBackupFixture();
+    const custody = ExecutionCustodyJournal.open({
+      path: join(fixture.dataRoot, "execution-custody.sqlite"),
+      ownerGeneration: randomUUID(),
+      writerGeneration: randomUUID(),
+    });
+    custodyWriters.push(custody);
+    custody.prepareControlledLaunch({
+      operationId: randomUUID(),
+      launch: { threadId: "live-thread" },
+    });
+    expect(existsSync(join(fixture.dataRoot, "execution-custody.sqlite-wal"))).toBe(true);
+    const destination = join(fixture.root, "backup-custody");
+    const receipt = await createHostDataBackup({
+      profileNamespace: fixture.namespace,
+      destination,
+    });
+    expect(receipt.formatVersion).toBe(SERVER_BACKUP_CUSTODY_RECEIPT_VERSION);
+    const snapshotPath = join(destination, "execution-custody.sqlite");
+    expect(receipt).toHaveProperty(
+      "executionCustodySha256",
+      createHash("sha256").update(readFileSync(snapshotPath)).digest("hex"),
+    );
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      expect(existsSync(`${snapshotPath}${suffix}`)).toBe(false);
+    }
+    const snapshot = new Database(snapshotPath, { readonly: true });
+    try {
+      expect(snapshot.prepare("SELECT root_id FROM execution_authority").pluck().get()).toBe(
+        custody.authority.rootId,
+      );
+      expect(snapshot.prepare("SELECT root_epoch FROM execution_authority").pluck().get()).toBe(1);
+      expect(snapshot.prepare("SELECT scope_key FROM execution_claims").pluck().get()).toBe(
+        "live-thread",
+      );
+      expect(snapshot.pragma("journal_mode", { simple: true })).toBe("delete");
+    } finally {
+      snapshot.close();
+    }
+    expect(receipt.excludedFromInventory).toEqual(
+      expect.arrayContaining([
+        "execution-custody.sqlite",
+        "execution-custody.sqlite-wal",
+        "execution-custody.sqlite-shm",
+        "execution-custody.sqlite-journal",
+      ]),
+    );
+    expect(restrictToOwner).toHaveBeenCalledWith(snapshotPath);
+    custody.close();
+    fixture.writer.close();
+  });
+
+  it("keeps the previous receipt format and exclusions when custody is absent", async () => {
+    const fixture = buildBackupFixture();
+    const receipt = await createHostDataBackup({
+      profileNamespace: fixture.namespace,
+      destination: join(fixture.root, "backup-v1"),
+    });
+    expect(receipt.formatVersion).toBe(1);
+    expect(receipt).not.toHaveProperty("executionCustodySha256");
+    expect(receipt.excludedFromInventory).toEqual([
+      "state.sqlite",
+      "state.sqlite-shm",
+      "state.sqlite-wal",
+      "state.sqlite-journal",
+      "host-control.json",
+    ]);
+    fixture.writer.close();
+  });
+
+  it.each(["future", "corrupt", "malformed"] as const)(
+    "refuses a %s execution custody database without changing the source",
+    async (kind) => {
+      const fixture = buildBackupFixture();
+      const path = join(fixture.dataRoot, "execution-custody.sqlite");
+      if (kind === "future") {
+        const database = new Database(path);
+        database.exec("CREATE TABLE evidence (value TEXT); PRAGMA user_version = 999");
+        database.close();
+      } else if (kind === "corrupt") {
+        writeFileSync(path, "not a SQLite database");
+      } else {
+        const database = new Database(path);
+        database.exec("CREATE TABLE wrong (value TEXT); PRAGMA user_version = 1");
+        database.close();
+      }
+      const before = readFileSync(path);
+      const destination = join(fixture.root, `backup-${kind}`);
+      await expect(
+        createHostDataBackup({ profileNamespace: fixture.namespace, destination }),
+      ).rejects.toThrow(
+        kind === "future"
+          ? /Unsupported execution custody schema/u
+          : kind === "corrupt"
+            ? /not a database/u
+            : /Invalid execution custody schema/u,
+      );
+      expect(readFileSync(path)).toEqual(before);
+      expect(existsSync(join(destination, SERVER_BACKUP_RECEIPT_FILE))).toBe(false);
+      fixture.writer.close();
+    },
+  );
+
+  it("refuses an orphaned custody WAL rather than silently dropping it", async () => {
+    const fixture = buildBackupFixture();
+    writeFileSync(join(fixture.dataRoot, "execution-custody.sqlite-wal"), "orphan");
+    await expect(
+      createHostDataBackup({
+        profileNamespace: fixture.namespace,
+        destination: join(fixture.root, "backup-orphan"),
+      }),
+    ).rejects.toThrow(/still contains/u);
+    fixture.writer.close();
+  });
   it("captures an online snapshot plus a verified file inventory", async () => {
     const fixture = buildBackupFixture();
     const destination = join(fixture.root, "backup-01");

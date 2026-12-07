@@ -1,4 +1,8 @@
 import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SupervisorEvent } from "@/shared/ipc";
 import { isHostResourceBusyError } from "@/shared/hostResourceAdmission";
@@ -14,6 +18,13 @@ import {
   THREAD_SESSION_ABSENCE_REFUSAL_CODE,
   isThreadSessionAbsenceRefusal,
 } from "@/shared/threadSessionRefusal";
+import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
+import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
+import {
+  controlledLaunchDigest,
+  ExecutionCustodyJournal,
+  retirementOperationId,
+} from "@/backend/executionCustody/ExecutionCustodyJournal";
 
 const forkMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>());
 const setPriorityMock = vi.hoisted(() => vi.fn<(pid: number, priority: number) => void>());
@@ -61,7 +72,10 @@ function makeFakeChild(): FakeChild {
 }
 
 function makeClient(
-  options: Pick<SupervisorClientOptions, "prepareStartThread" | "prepareWorkspaceLaunch"> = {},
+  options: Pick<
+    SupervisorClientOptions,
+    "prepareStartThread" | "prepareWorkspaceLaunch" | "executionCustody"
+  > = {},
 ) {
   const child = makeFakeChild();
   forkMock.mockReturnValue(child);
@@ -79,6 +93,8 @@ function makeClient(
   void client.start();
   return { client, child };
 }
+
+if (nativeBindingEnv) process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING = nativeBindingEnv;
 
 const epipe = () => Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
 
@@ -116,6 +132,598 @@ function captureSentId(child: FakeChild): () => string {
   });
   return () => id;
 }
+
+describe.skipIf(!sqliteAvailable)("controlled execution custody", () => {
+  let directory: string;
+  let journal: ExecutionCustodyJournal;
+  let platform: PropertyDescriptor;
+  let fault: ((point: string) => void) | undefined;
+  const launchBase = {
+    threadId: "controlled-thread",
+    projectLocation: { kind: "windows" as const, path: "C:\\repo" },
+    agentKind: "neutral",
+    config: { model: "test" },
+    prompt: "Inspect",
+    initialSize: { cols: 80, rows: 24 },
+  };
+  const launch = { ...launchBase, presentationMode: "terminal" as const };
+  type Request = { id: string; type: string; payload: Record<string, unknown> };
+
+  beforeEach(() => {
+    forkMock.mockReset();
+    platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    directory = mkdtempSync(join(tmpdir(), "poracode-execution-ipc-"));
+    journal = ExecutionCustodyJournal.open({
+      path: join(directory, "custody.sqlite"),
+      ownerGeneration: randomUUID(),
+      writerGeneration: randomUUID(),
+      fault: (point) => fault?.(point),
+    });
+    Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, "platform", platform);
+    journal.close();
+    rmSync(directory, { recursive: true, force: true });
+    fault = undefined;
+  });
+
+  function fixture(
+    options: Pick<SupervisorClientOptions, "prepareStartThread" | "prepareWorkspaceLaunch"> = {},
+  ) {
+    const { client, child } = makeClient({ executionCustody: journal, ...options });
+    const requests: Request[] = [];
+    child.send.mockImplementation((message, callback) => {
+      requests.push(message as Request);
+      callback?.();
+      return true;
+    });
+    const reply = (request: Request, data: unknown) =>
+      child.emit("message", { replyTo: request.id, ok: true, data });
+    return { client, child, requests, reply };
+  }
+
+  function start(client: SupervisorClient, operationId: string) {
+    return client.call("controlThreadExecution", {
+      version: 1,
+      action: "start",
+      operationId,
+      launch,
+    });
+  }
+
+  function started(operationId: string) {
+    return { version: 1, operationId, threadId: launch.threadId, state: "started" };
+  }
+
+  function cancelled(operationId: string, confirmed: boolean) {
+    return { version: 1, operationId, threadId: launch.threadId, state: "cancelled", confirmed };
+  }
+
+  it("commits the final scoped launch and dispatch before IPC, and refuses duplicate starts", async () => {
+    const operationId = randomUUID();
+    const scope = {
+      primaryLocation: launch.projectLocation,
+      additionalDirectories: [],
+      revision: 1,
+    };
+    const f = fixture({
+      prepareStartThread: (input) => ({ ...input, prompt: "Prepared prompt" }),
+      prepareWorkspaceLaunch: () => ({ owner: "owner", scope }),
+    });
+    let dispatched: ReturnType<ExecutionCustodyJournal["getOperation"]>;
+    f.child.send.mockImplementation((message, callback) => {
+      const request = message as Request;
+      f.requests.push(request);
+      callback?.();
+      if (request.payload.action === "support")
+        queueMicrotask(() => f.reply(request, { version: 2, incarnation: randomUUID() }));
+      else dispatched = journal.getOperation(operationId);
+      return true;
+    });
+    const pending = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    expect(dispatched?.state).toBe("dispatching");
+    expect(dispatched?.requestDigest).toBe(
+      controlledLaunchDigest({
+        ...(f.requests[1]!.payload.launch as object),
+        workspaceScope: f.requests[1]!.payload.scope,
+      }),
+    );
+    await expect(start(f.client, operationId)).rejects.toThrow(/already dispatched/u);
+    await expect(
+      f.client.call("controlThreadExecution", {
+        version: 1,
+        action: "start",
+        operationId,
+        launch: { ...launch, config: { model: "different" } },
+      }),
+    ).rejects.toThrow(/identity conflict/u);
+    await expect(start(f.client, randomUUID())).rejects.toThrow(/scope is already claimed/u);
+    expect(f.requests).toHaveLength(2);
+    f.reply(f.requests[1]!, started(operationId));
+    await expect(pending).resolves.toMatchObject({ state: "started" });
+    expect(journal.getOperation(operationId)?.state).toBe("completed");
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("running");
+  });
+
+  it("does not send if the dispatch commit fails", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    fault = (point) => {
+      if (point === "before-launch-dispatch-commit") throw new Error("dispatch commit failed");
+    };
+    await expect(start(f.client, operationId)).rejects.toThrow("dispatch commit failed");
+    expect(f.requests).toHaveLength(0);
+    expect(journal.getOperation(operationId)?.state).toBe("prepared");
+  });
+
+  it("records a lost or refused launch reply as ambiguous", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const pending = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.child.emit("message", {
+      replyTo: f.requests[0]!.id,
+      ok: false,
+      error: "No runtime started",
+      errorCode: THREAD_LAUNCH_FAILED_REFUSAL_CODE,
+    });
+    await expect(pending).rejects.toThrow("No runtime started");
+    expect(journal.getOperation(operationId)?.state).toBe("ambiguous");
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+  });
+
+  it.each(["controlThreadExecution", "reserveThreadExecution"] as const)(
+    "journals %s cancellation and refuses to redispatch an unconfirmed retirement",
+    async (procedure) => {
+      const operationId = randomUUID();
+      const f = fixture();
+      const pending = start(f.client, operationId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.reply(f.requests[0]!, started(operationId));
+      await pending;
+      const cancel = (threadId = launch.threadId) =>
+        procedure === "controlThreadExecution"
+          ? f.client.call(procedure, { version: 1, action: "cancel", operationId })
+          : f.client.call(procedure, { version: 1, action: "cancel", operationId, threadId });
+      const first = cancel();
+      await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+      expect(journal.getOperation(retirementOperationId(operationId))?.state).toBe("dispatching");
+      f.reply(f.requests[1]!, cancelled(operationId, false));
+      await expect(first).resolves.toMatchObject({ confirmed: false });
+      expect(journal.getOperation(retirementOperationId(operationId))?.state).toBe("ambiguous");
+      await expect(cancel()).rejects.toThrow(/cannot be dispatched again/u);
+      expect(f.requests).toHaveLength(2);
+      expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+    },
+  );
+
+  it("does not let a late start reply undo an already confirmed concurrent retirement", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    const retiring = f.client.call("reserveThreadExecution", {
+      version: 1,
+      action: "cancel",
+      operationId,
+      threadId: launch.threadId,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.reply(f.requests[1]!, cancelled(operationId, true));
+    await retiring;
+    f.reply(f.requests[0]!, started(operationId));
+    await expect(starting).resolves.toMatchObject({ state: "started" });
+    expect(journal.getOperation(operationId)?.state).toBe("ambiguous");
+    expect(journal.getScopeClaim(launch.threadId)).toBeUndefined();
+  });
+
+  it("joins concurrent cancellation entry points only after checking their scope", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    const first = f.client.call("controlThreadExecution", {
+      version: 1,
+      action: "cancel",
+      operationId,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    await expect(
+      f.client.call("reserveThreadExecution", {
+        version: 1,
+        action: "cancel",
+        operationId,
+        threadId: "another-thread",
+      }),
+    ).rejects.toThrow(/scope/u);
+    const second = f.client.call("reserveThreadExecution", {
+      version: 1,
+      action: "cancel",
+      operationId,
+      threadId: launch.threadId,
+    });
+    await Promise.resolve();
+    expect(f.requests).toHaveLength(2);
+    f.reply(f.requests[1]!, cancelled(operationId, true));
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      cancelled(operationId, true),
+      cancelled(operationId, true),
+    ]);
+    await expect(
+      f.client.call("controlThreadExecution", {
+        version: 1,
+        action: "cancel",
+        operationId,
+      }),
+    ).resolves.toEqual(cancelled(operationId, true));
+    expect(f.requests).toHaveLength(2);
+  });
+
+  it("refuses an unknown reservation cancellation against a claimed scope", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    await expect(
+      f.client.call("reserveThreadExecution", {
+        version: 1,
+        action: "cancel",
+        operationId: randomUUID(),
+        threadId: launch.threadId,
+      }),
+    ).rejects.toThrow(/does not match the execution scope/u);
+    expect(f.requests).toHaveLength(1);
+  });
+
+  it.each(["dispatching", "acknowledged", "ambiguous"] as const)(
+    "never redispatches a recorded %s retirement",
+    async (state) => {
+      const operationId = randomUUID();
+      const f = fixture();
+      const starting = start(f.client, operationId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.reply(f.requests[0]!, started(operationId));
+      await starting;
+      journal.prepareRetirement(operationId);
+      journal.markRetirementDispatching(operationId);
+      if (state === "acknowledged") journal.acknowledgeRetirement(operationId);
+      if (state === "ambiguous") journal.markRetirementAmbiguous(operationId);
+      await expect(
+        f.client.call("controlThreadExecution", {
+          version: 1,
+          action: "cancel",
+          operationId,
+        }),
+      ).rejects.toThrow(/cannot be dispatched again/u);
+      expect(f.requests).toHaveLength(1);
+    },
+  );
+
+  it("rejects a confirmed retirement reply if the exact owner identity changed", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    const retiring = f.client.call("controlThreadExecution", {
+      version: 1,
+      action: "cancel",
+      operationId,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    (
+      f.client as unknown as { controlledLaunchChildren: Map<string, unknown> }
+    ).controlledLaunchChildren.set(operationId, makeFakeChild());
+    f.reply(f.requests[1]!, cancelled(operationId, true));
+    await expect(retiring).rejects.toThrow(/could not be confirmed/u);
+    expect(journal.getOperation(retirementOperationId(operationId))?.state).toBe("ambiguous");
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+  });
+
+  it.each(["startThread", "ensureThreadRunning"] as const)(
+    "blocks %s and a GUI controlled launch while the thread has a custody claim",
+    async (procedure) => {
+      const operationId = randomUUID();
+      const f = fixture();
+      const starting = start(f.client, operationId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.reply(f.requests[0]!, started(operationId));
+      await starting;
+      await expect(f.client.call(procedure, launch)).rejects.toThrow(/scope is already claimed/u);
+      await expect(
+        f.client.call("controlThreadExecution", {
+          version: 1,
+          action: "start",
+          operationId: randomUUID(),
+          launch: { ...launch, presentationMode: "gui" },
+        }),
+      ).rejects.toThrow(/scope is already claimed/u);
+      await expect(
+        f.client.call("controlThreadExecution", {
+          version: 1,
+          action: "start",
+          operationId: randomUUID(),
+          launch: { ...launch, projectLocation: { kind: "posix", path: "/repo" } },
+        }),
+      ).rejects.toThrow(/scope is already claimed/u);
+      await expect(
+        f.client.call("controlThreadExecution", {
+          version: 1,
+          action: "start",
+          operationId: randomUUID(),
+          launch: {
+            ...launch,
+            config: { ...launch.config, executionEnvironment: { kind: "wsl", distro: "Ubuntu" } },
+          },
+        }),
+      ).rejects.toThrow(/scope is already claimed/u);
+      expect(f.requests).toHaveLength(1);
+    },
+  );
+
+  it("allows an unrelated thread while one scope is claimed", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    const other = f.client.call("startThread", { ...launch, threadId: "unrelated-thread" });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.reply(f.requests[1]!, { threadId: "unrelated-thread" });
+    await expect(other).resolves.toMatchObject({ threadId: "unrelated-thread" });
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("running");
+  });
+
+  it("rechecks the custody scope after asynchronous workspace negotiation", async () => {
+    const scope = {
+      primaryLocation: launch.projectLocation,
+      additionalDirectories: [],
+      revision: 1,
+    };
+    const f = fixture({ prepareWorkspaceLaunch: () => ({ owner: "owner", scope }) });
+    const starting = f.client.call("startThread", launch);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    journal.prepareControlledLaunch({ operationId: randomUUID(), launch });
+    f.reply(f.requests[0]!, { version: 1, incarnation: randomUUID() });
+    await expect(starting).rejects.toThrow(/scope is already claimed/u);
+    expect(f.requests).toHaveLength(1);
+  });
+
+  it("allows an exact prepared controlled launch replay, but not a changed replay", async () => {
+    const operationId = randomUUID();
+    journal.prepareControlledLaunch({
+      operationId,
+      launch: controlledThreadLaunchSchema.parse(launch),
+    });
+    const f = fixture();
+    await expect(
+      f.client.call("controlThreadExecution", {
+        version: 1,
+        action: "start",
+        operationId,
+        launch: { ...launch, prompt: "changed" },
+      }),
+    ).rejects.toThrow(/identity conflict/u);
+    expect(f.requests).toHaveLength(0);
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("running");
+  });
+
+  it("records only matching same-child exits and leaves successor retirement unproven", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    f.child.emit("message", { type: "thread-exited", threadId: "another-thread", exitCode: 0 });
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("running");
+    f.child.emit("message", { type: "thread-exited", threadId: launch.threadId, exitCode: 0 });
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("exit_observed");
+    f.child.emit("close", 0);
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+    const replacement = makeFakeChild();
+    forkMock.mockReturnValue(replacement);
+    await expect(f.client.call("startThread", launch)).rejects.toThrow(/scope is already claimed/u);
+    f.child.emit("message", { type: "thread-exited", threadId: launch.threadId, exitCode: 0 });
+    replacement.emit("message", { type: "thread-exited", threadId: launch.threadId, exitCode: 0 });
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+  });
+
+  it("keeps an exit before the start reply ambiguous", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.child.emit("message", { type: "thread-exited", threadId: launch.threadId, exitCode: 0 });
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    expect(journal.getOperation(operationId)?.state).toBe("ambiguous");
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+  });
+
+  it("marks an in-flight retirement ambiguous when its supervisor is lost", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    const retiring = f.client.call("controlThreadExecution", {
+      version: 1,
+      action: "cancel",
+      operationId,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.child.emit("close", 0);
+    await expect(retiring).rejects.toThrow(/Supervisor exited/u);
+    expect(journal.getOperation(retirementOperationId(operationId))?.state).toBe("ambiguous");
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+    const replacement = makeFakeChild();
+    forkMock.mockReturnValue(replacement);
+    await expect(
+      f.client.call("controlThreadExecution", { version: 1, action: "cancel", operationId }),
+    ).rejects.toThrow(/cannot be dispatched again/u);
+    expect(replacement.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses an omitted controlled presentation without inventing a provider default", async () => {
+    const f = fixture();
+    const operationId = randomUUID();
+    await expect(
+      f.client.call("controlThreadExecution", {
+        version: 1,
+        action: "start",
+        operationId,
+        launch: launchBase,
+      }),
+    ).rejects.toThrow(/explicit presentation mode/u);
+    expect(f.requests).toHaveLength(0);
+    expect(journal.getOperation(operationId)).toBeUndefined();
+  });
+
+  it("does not treat an unknown reservation on a replacement supervisor as retirement proof", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const starting = start(f.client, operationId);
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await starting;
+    f.child.emit("close", 0);
+    const replacement = makeFakeChild();
+    forkMock.mockReturnValue(replacement);
+    let request: Request | undefined;
+    replacement.send.mockImplementation((message, callback) => {
+      request = message as Request;
+      callback?.();
+      return true;
+    });
+    await expect(
+      f.client.call("reserveThreadExecution", {
+        version: 1,
+        action: "cancel",
+        operationId,
+        threadId: launch.threadId,
+      }),
+    ).rejects.toThrow(/no exact owning supervisor/u);
+    expect(request).toBeUndefined();
+    expect(journal.getOperation(retirementOperationId(operationId))).toBeUndefined();
+    expect(journal.getScopeClaim(launch.threadId)?.state).toBe("reconciling");
+  });
+
+  it.each([
+    { platform: "win32", location: launch.projectLocation, mode: "terminal", journaled: true },
+    { platform: "win32", location: launch.projectLocation, mode: "gui", journaled: false },
+    { platform: "linux", location: launch.projectLocation, mode: "terminal", journaled: false },
+    {
+      platform: "win32",
+      location: { kind: "posix", path: "/repo" },
+      mode: "terminal",
+      journaled: false,
+    },
+    {
+      platform: "win32",
+      location: {
+        kind: "wsl",
+        distro: "Ubuntu",
+        linuxPath: "/repo",
+        uncPath: "\\\\wsl.localhost\\Ubuntu\\repo",
+      },
+      mode: "terminal",
+      journaled: false,
+    },
+  ] as const)(
+    "classifies custody from the prepared host launch: $platform $location.kind $mode",
+    async ({ platform: os, location, mode, journaled }) => {
+      Object.defineProperty(process, "platform", { configurable: true, value: os });
+      const operationId = randomUUID();
+      const f = fixture();
+      const pending = f.client.call("controlThreadExecution", {
+        version: 1,
+        action: "start",
+        operationId,
+        launch: {
+          ...launchBase,
+          projectLocation: location,
+          ...(mode ? { presentationMode: mode } : {}),
+        },
+      });
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.reply(f.requests[0]!, started(operationId));
+      await pending;
+      expect(journal.getOperation(operationId) !== undefined).toBe(journaled);
+    },
+  );
+
+  it.each(["gui", "terminal"] as const)(
+    "classifies the final prepared %s presentation",
+    async (mode) => {
+      const operationId = randomUUID();
+      const f = fixture({ prepareStartThread: (input) => ({ ...input, presentationMode: mode }) });
+      const pending = start(f.client, operationId);
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.reply(f.requests[0]!, started(operationId));
+      await pending;
+      expect(journal.getOperation(operationId) !== undefined).toBe(mode === "terminal");
+    },
+  );
+
+  it("does not journal a Windows project whose provider runs in WSL", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const pending = f.client.call("controlThreadExecution", {
+      version: 1,
+      action: "start",
+      operationId,
+      launch: {
+        ...launch,
+        config: { ...launch.config, executionEnvironment: { kind: "wsl", distro: "Ubuntu" } },
+      },
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, started(operationId));
+    await pending;
+    expect(journal.getOperation(operationId)).toBeUndefined();
+  });
+
+  it("does not journal reservation-only cancellation", async () => {
+    const operationId = randomUUID();
+    const f = fixture();
+    const preparing = f.client.call("reserveThreadExecution", {
+      version: 1,
+      action: "prepare",
+      operationId,
+      threadId: launch.threadId,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+    f.reply(f.requests[0]!, { ...started(operationId), state: "prepared" });
+    await preparing;
+    expect(journal.getOperation(operationId)).toBeUndefined();
+    const pending = f.client.call("reserveThreadExecution", {
+      version: 1,
+      action: "cancel",
+      operationId,
+      threadId: launch.threadId,
+    });
+    await vi.waitFor(() => expect(f.requests).toHaveLength(2));
+    f.reply(f.requests[1]!, cancelled(operationId, true));
+    await pending;
+    expect(journal.getOperation(operationId)).toBeUndefined();
+    expect(journal.getOperation(retirementOperationId(operationId))).toBeUndefined();
+  });
+});
 
 describe("SupervisorClient.start idempotency", () => {
   beforeEach(() => {

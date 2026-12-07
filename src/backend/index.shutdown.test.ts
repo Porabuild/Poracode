@@ -22,7 +22,22 @@ const state = vi.hoisted(() => ({
   stopServices: vi.fn<() => Promise<void>>(),
   prepareLaunch: null as (() => Promise<void>) | null,
   resolveExtraEnv: null as (() => Record<string, string>) | null,
+  assertOwnerActive: null as (() => void) | null,
+  validateControl: null as ((input: unknown) => void) | null,
 }));
+
+vi.mock("./ownership/delegatedHostControl", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./ownership/delegatedHostControl")>();
+  return {
+    ...actual,
+    validateDesktopControlGrant: (
+      input: Parameters<typeof actual.validateDesktopControlGrant>[0],
+    ) => {
+      if (state.validateControl) return state.validateControl(input);
+      return actual.validateDesktopControlGrant(input);
+    },
+  };
+});
 
 vi.mock("@/shared/diagnostics/nodePerformanceDiagnostics", () => ({
   startNodePerformanceDiagnostics: () => ({
@@ -44,6 +59,7 @@ vi.mock("./BackendHostCore", () => ({
   BackendHostCore: class {
     supervisorClient = { call: state.supervisor };
     constructor(options: {
+      assertOwnerActive?: () => void;
       supervisor: {
         prepareLaunch(): Promise<void>;
         resolveExtraEnv(): Record<string, string>;
@@ -53,6 +69,7 @@ vi.mock("./BackendHostCore", () => ({
       state.supervisorJoined = false;
       state.prepareLaunch = options.supervisor.prepareLaunch;
       state.resolveExtraEnv = options.supervisor.resolveExtraEnv;
+      state.assertOwnerActive = options.assertOwnerActive ?? null;
     }
     async startSupervisor() {
       await state.prepareLaunch!();
@@ -106,6 +123,8 @@ beforeEach(async () => {
   state.requestNative = null;
   state.prepareLaunch = null;
   state.resolveExtraEnv = null;
+  state.assertOwnerActive = null;
+  state.validateControl = null;
   state.service.mockReset().mockResolvedValue(null);
   state.supervisor.mockReset().mockResolvedValue(null);
   state.stopSupervisor.mockReset().mockResolvedValue(undefined);
@@ -166,6 +185,47 @@ function initialize(): void {
     },
   });
 }
+
+it("rechecks the desktop owner connection and grant for custody writes", async () => {
+  const validate = vi.fn<(input: unknown) => void>();
+  state.validateControl = validate;
+  deliver({
+    version: BACKEND_HOST_PROTOCOL_VERSION,
+    id: "owned-initialize",
+    operation: "initialize",
+    payload: {
+      baseDir: "/owned",
+      dbPath: "/owned/state.sqlite",
+      supervisor: {
+        appVersion: "fixture",
+        isDev: false,
+        supervisorPath: "/owned/supervisor.cjs",
+        wslHelpersDir: "/owned/wsl",
+        secretStorageKey: "synthetic-key",
+      },
+      desktop: {
+        channel: "stable",
+        settingsPath: "/owned/settings.json",
+        dataFencePath: "/owned-fence.sqlite",
+        localControl: {
+          version: 1,
+          profileNamespace: "/profile",
+          ownerGeneration: "11111111-1111-4111-8111-111111111111",
+        },
+      },
+    },
+  });
+  expect(await reply("owned-initialize")).toMatchObject({ ok: true });
+  expect(validate).toHaveBeenCalledOnce();
+  state.assertOwnerActive!();
+  expect(validate).toHaveBeenCalledTimes(2);
+  validate.mockImplementation(() => {
+    throw new Error("owner generation changed");
+  });
+  expect(() => state.assertOwnerActive!()).toThrow("owner generation changed");
+  Object.defineProperty(process, "connected", { configurable: true, value: false });
+  expect(() => state.assertOwnerActive!()).toThrow(/disconnected/u);
+});
 
 it.each([
   null,

@@ -345,6 +345,8 @@ export async function composeHeadlessRemoteHost(
     const backendHost = new BackendHostCore({
       baseDir: paths.baseDir,
       dbPath: paths.dbPath,
+      ownerGeneration: runtime.lease.generation,
+      assertOwnerActive: () => runtime.lease.assertActive(),
       ...(options.databaseReadWorkerPath
         ? { databaseReadWorkerPath: options.databaseReadWorkerPath }
         : {}),
