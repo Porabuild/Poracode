@@ -9,10 +9,15 @@ import {
   recordRuntimeStructuralChangeHint,
 } from "@/renderer/state/runtimeStructuralChanges";
 import {
+  __terminalSubAgentIndexScanCountForTest,
   selectActiveNativeSubAgentThreadIds,
   selectActiveSubAgentParentItemIds,
+  selectTerminalSubAgentParentItemIds,
+  selectTerminalSubAgentParentItemsInView,
   selectThreadHasActiveNativeSubAgent,
 } from "@/renderer/state/subAgentSelectors";
+import { runtimeHistoryBoundary } from "@/renderer/state/runtimeHistoryBoundary";
+import type { ThreadHistoryIndexEntry } from "@/renderer/state/threadHistoryIndexStore";
 import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice";
 import {
   clearRuntimeItemStoreSelectorCacheForThread,
@@ -1360,6 +1365,441 @@ describe("chatPaneSelectors", () => {
     expect(selectChildTimelineEntries(state, "t1", parentItemId)).toEqual(
       nestedItemIds.map((id) => ({ kind: "item", id })),
     );
+  });
+
+  it("collects settled delegated-agent rows newest-first for the Older disclosure", () => {
+    const state = {
+      runtimeItemIdsByThread: {
+        t1: [
+          "sub:old",
+          "sub:live",
+          "sub:running-payload",
+          "wf:done",
+          "nested:child",
+          "plain:tool",
+          "sub:new",
+        ],
+      },
+      runtimeItemsByIdByThread: {
+        t1: {
+          "sub:old": {
+            id: "sub:old",
+            type: "tool_call",
+            state: "completed",
+            payload: {
+              name: "Task",
+              status: "success",
+              args: { description: "Audit the dock", subagent_type: "Explore" },
+            },
+            streams: {},
+          },
+          "sub:live": {
+            id: "sub:live",
+            type: "tool_call",
+            state: "started",
+            payload: {
+              name: "Task",
+              status: "running",
+              args: { subagent_type: "Explore" },
+            },
+            streams: {},
+          },
+          "sub:running-payload": {
+            id: "sub:running-payload",
+            type: "tool_call",
+            state: "completed",
+            payload: {
+              name: "Task",
+              status: "running",
+              args: { subagent_type: "Explore" },
+            },
+            streams: {},
+          },
+          "wf:done": {
+            id: "wf:done",
+            type: "tool_call",
+            state: "completed",
+            payload: { name: "Workflow", status: "success" },
+            streams: {},
+            observedLive: true,
+          },
+          "nested:child": {
+            id: "nested:child",
+            type: "tool_call",
+            state: "completed",
+            parentItemId: "sub:old",
+            payload: { name: "Task", status: "success", isSubAgent: true },
+            streams: {},
+          },
+          "plain:tool": {
+            id: "plain:tool",
+            type: "tool_call",
+            state: "completed",
+            payload: { name: "Read", status: "success" },
+            streams: {},
+          },
+          "sub:new": {
+            id: "sub:new",
+            type: "tool_call",
+            state: "completed",
+            payload: {
+              name: "Codex · GPT-5.5",
+              status: "success",
+              isCrossagent: true,
+            },
+            streams: {},
+          },
+        },
+      },
+      runtimeStructuralVersionByThread: { t1: 1 },
+    } as unknown as AppStoreState;
+
+    // "sub:live" is still running, "sub:running-payload" settled its item but
+    // its payload still reports running, "wf:done" is a workflow, "nested:child"
+    // belongs to its parent row, and "plain:tool" is not a delegated agent.
+    const first = selectTerminalSubAgentParentItemIds(state, "t1");
+    expect(first).toEqual(["sub:new", "sub:old"]);
+    // The structural-version cache returns the same array on repeat reads.
+    expect(selectTerminalSubAgentParentItemIds(state, "t1")).toBe(first);
+
+    // An unrelated structural bump with identical membership reuses the
+    // prior array instead of reallocating for subscribers.
+    const bumped = {
+      ...state,
+      runtimeStructuralVersionByThread: { t1: 2 },
+    } as unknown as AppStoreState;
+    expect(selectTerminalSubAgentParentItemIds(bumped, "t1")).toBe(first);
+  });
+
+  function terminalToolItem(
+    id: string,
+    overrides?: { isCrossagent?: boolean; status?: string },
+  ): RuntimeChatItem {
+    return {
+      id,
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: overrides?.isCrossagent ? "Codex · GPT-5.5" : "Task",
+        status: overrides?.status ?? "success",
+        ...(overrides?.isCrossagent ? { isCrossagent: true } : {}),
+        args: { subagent_type: "Explore" },
+      },
+      streams: {},
+    };
+  }
+
+  function historyIndexEntry(
+    threadId: string,
+    items: readonly RuntimeChatItem[],
+    options?: { staleGeneration?: boolean },
+  ): ThreadHistoryIndexEntry {
+    const boundary = runtimeHistoryBoundary(threadId);
+    return {
+      status: "complete",
+      items,
+      boundary,
+      generation: options?.staleGeneration ? {} : boundary.generation,
+    };
+  }
+
+  it("selects terminal agent rows with dock kinds over the runtime view", () => {
+    const itemsById: Record<string, RuntimeChatItem> = {
+      "sub:a": terminalToolItem("sub:a"),
+      "xa:b": terminalToolItem("xa:b", { isCrossagent: true }),
+      "sub:live": {
+        id: "sub:live",
+        type: "tool_call",
+        state: "started",
+        payload: {
+          name: "Task",
+          status: "running",
+          args: { subagent_type: "Explore" },
+        },
+        streams: {},
+      },
+    };
+    const itemIds = ["sub:a", "xa:b", "sub:live"];
+
+    const first = selectTerminalSubAgentParentItemsInView(
+      "t-view",
+      itemIds,
+      itemsById,
+      1,
+      undefined,
+    );
+    // Newest-first across the merged order; kinds classify each row for its
+    // dock section (crossagent payloads land under Crossagents).
+    expect(first.itemIds).toEqual(["xa:b", "sub:a"]);
+    expect(first.kinds).toEqual(["crossagent", "subagent"]);
+    // Cache hits return the same selection on repeat reads.
+    expect(
+      selectTerminalSubAgentParentItemsInView("t-view", itemIds, itemsById, 1, undefined),
+    ).toBe(first);
+
+    // A grown window (older page paged in) rescans but reuses the selection
+    // when terminal membership is unchanged.
+    const grownIds = ["msg:older", ...itemIds];
+    const grown = selectTerminalSubAgentParentItemsInView(
+      "t-view",
+      grownIds,
+      itemsById,
+      2,
+      undefined,
+    );
+    expect(grown.itemIds).toEqual(["xa:b", "sub:a"]);
+    expect(grown).toBe(first);
+  });
+
+  it("merges window and history-index terminal rows newest-first with window dedupe", () => {
+    const windowItems: Record<string, RuntimeChatItem> = {
+      "sub:window": terminalToolItem("sub:window"),
+      // Present in both views at the paging boundary — the window copy wins.
+      "sub:overlap": terminalToolItem("sub:overlap"),
+    };
+    const windowIds = ["sub:overlap", "sub:window"];
+    const entry = historyIndexEntry("t-merge", [
+      terminalToolItem("sub:indexed-old"),
+      terminalToolItem("sub:overlap"),
+      terminalToolItem("xa:indexed-xa", { isCrossagent: true }),
+    ]);
+
+    const selection = selectTerminalSubAgentParentItemsInView(
+      "t-merge",
+      windowIds,
+      windowItems,
+      1,
+      entry,
+    );
+    // Window terminals first (all newer), then index-only terminals; the
+    // overlap id appears once with the window side's position/kind.
+    expect(selection.itemIds).toEqual([
+      "sub:window",
+      "sub:overlap",
+      "xa:indexed-xa",
+      "sub:indexed-old",
+    ]);
+    expect(selection.kinds).toEqual(["subagent", "subagent", "crossagent", "subagent"]);
+  });
+
+  it("flags failed settled runs across the merged view with window precedence", () => {
+    const windowItems: Record<string, RuntimeChatItem> = {
+      "sub:window-failed": terminalToolItem("sub:window-failed", { status: "error" }),
+      // Terminal in both views: the window copy succeeded, the stale index
+      // copy failed — the window outcome wins and nothing double-counts.
+      "sub:overlap": terminalToolItem("sub:overlap"),
+    };
+    const windowIds = ["sub:overlap", "sub:window-failed"];
+    const entry = historyIndexEntry("t-failed", [
+      terminalToolItem("sub:indexed-failed", { status: "error" }),
+      terminalToolItem("sub:overlap", { status: "error" }),
+      terminalToolItem("sub:indexed-ok"),
+    ]);
+
+    const selection = selectTerminalSubAgentParentItemsInView(
+      "t-failed",
+      windowIds,
+      windowItems,
+      1,
+      entry,
+    );
+    // Newest-first merged order (index rows scan oldest→newest backwards);
+    // `failed` stays parallel to itemIds and covers index-only rows the
+    // hydrated window cannot see.
+    expect(selection.itemIds).toEqual([
+      "sub:window-failed",
+      "sub:overlap",
+      "sub:indexed-ok",
+      "sub:indexed-failed",
+    ]);
+    expect(selection.failed).toEqual([true, false, false, true]);
+  });
+
+  it("lets any live window copy shadow a stale terminal index copy of the same run", () => {
+    const windowItems: Record<string, RuntimeChatItem> = {
+      // Running in the window — never terminal, so absent from the window
+      // selection, but still an overlap the index copy must yield to.
+      "sub:running": {
+        id: "sub:running",
+        type: "tool_call",
+        state: "started",
+        payload: {
+          name: "Task",
+          status: "running",
+          args: { subagent_type: "Explore" },
+        },
+        streams: {},
+      },
+      "sub:both": terminalToolItem("sub:both"),
+    };
+    const windowIds = ["sub:running", "sub:both"];
+    const entry = historyIndexEntry("t-shadow", [
+      terminalToolItem("sub:running"),
+      terminalToolItem("sub:both"),
+      terminalToolItem("sub:indexed"),
+    ]);
+
+    const selection = selectTerminalSubAgentParentItemsInView(
+      "t-shadow",
+      windowIds,
+      windowItems,
+      1,
+      entry,
+    );
+    // "sub:running" appears only in the active selection, never in Older;
+    // "sub:both" (terminal in both views) dedupes to its single window slot.
+    expect(selection.itemIds).toEqual(["sub:both", "sub:indexed"]);
+    const activeState = {
+      runtimeItemIdsByThread: { "t-shadow": windowIds },
+      runtimeItemsByIdByThread: { "t-shadow": windowItems },
+      runtimeStructuralVersionByThread: { "t-shadow": 1 },
+    } as unknown as AppStoreState;
+    expect(selectActiveSubAgentParentItemIds(activeState, "t-shadow")).toContain("sub:running");
+  });
+
+  it("ignores a stale history-index boundary for terminal rows", () => {
+    const windowItems: Record<string, RuntimeChatItem> = {
+      "sub:window": terminalToolItem("sub:window"),
+    };
+    const entry = historyIndexEntry("t-stale", [terminalToolItem("sub:indexed")], {
+      staleGeneration: true,
+    });
+    const selection = selectTerminalSubAgentParentItemsInView(
+      "t-stale",
+      ["sub:window"],
+      windowItems,
+      1,
+      entry,
+    );
+    expect(selection.itemIds).toEqual(["sub:window"]);
+  });
+
+  it("does not rescan the history index for content-only window deltas", () => {
+    const threadId = "t-delta";
+    const windowIds = ["msg:1", "sub:live"];
+    const windowItemsV1: Record<string, RuntimeChatItem> = {
+      "msg:1": {
+        id: "msg:1",
+        type: "assistant_message",
+        state: "started",
+        streams: { assistant_text: "hel" },
+      },
+      "sub:live": {
+        id: "sub:live",
+        type: "tool_call",
+        state: "started",
+        payload: { name: "Task", status: "running", args: { subagent_type: "Explore" } },
+        streams: {},
+      },
+    };
+    const entry = historyIndexEntry(threadId, [
+      terminalToolItem("sub:indexed-1"),
+      terminalToolItem("sub:indexed-2", { isCrossagent: true }),
+    ]);
+
+    const scansBefore = __terminalSubAgentIndexScanCountForTest();
+    const first = selectTerminalSubAgentParentItemsInView(
+      threadId,
+      windowIds,
+      windowItemsV1,
+      1,
+      entry,
+    );
+    expect(__terminalSubAgentIndexScanCountForTest()).toBe(scansBefore + 1);
+    expect(first.itemIds).toEqual(["sub:indexed-2", "sub:indexed-1"]);
+
+    // A content.delta replaces itemsById but keeps ids and the structural
+    // version: both side caches hit, so the index scan does not re-run and
+    // the merged selection keeps its identity.
+    const windowItemsV2: Record<string, RuntimeChatItem> = {
+      ...windowItemsV1,
+      "msg:1": {
+        ...windowItemsV1["msg:1"]!,
+        streams: { assistant_text: "hello world" },
+      },
+    };
+    const afterDelta = selectTerminalSubAgentParentItemsInView(
+      threadId,
+      windowIds,
+      windowItemsV2,
+      1,
+      entry,
+    );
+    expect(__terminalSubAgentIndexScanCountForTest()).toBe(scansBefore + 1);
+    expect(afterDelta).toBe(first);
+
+    // A new index publish (pagination progress) does rescan — once.
+    const grownEntry = historyIndexEntry(threadId, [
+      ...entry.items,
+      terminalToolItem("sub:indexed-3"),
+    ]);
+    const afterPublish = selectTerminalSubAgentParentItemsInView(
+      threadId,
+      windowIds,
+      windowItemsV2,
+      1,
+      grownEntry,
+    );
+    expect(__terminalSubAgentIndexScanCountForTest()).toBe(scansBefore + 2);
+    expect(afterPublish.itemIds).toEqual(["sub:indexed-3", "sub:indexed-2", "sub:indexed-1"]);
+  });
+
+  it("bounds terminal view-cache retention with an insertion-order LRU", () => {
+    // Ten distinct threads overflow the 8-entry view LRU; re-reading the
+    // oldest must rescan the index side and rebuild the merged selection —
+    // the old size-200 clear-all would have kept it.
+    const entries = new Map<string, ThreadHistoryIndexEntry>();
+    const selectionFor = (threadId: string) => {
+      // entry.items identity keys the index-side cache — keep one array per
+      // thread so repeat reads exercise the cache instead of rescanning.
+      let entry = entries.get(threadId);
+      if (!entry) {
+        entry = historyIndexEntry(threadId, [terminalToolItem(`${threadId}:indexed`)]);
+        entries.set(threadId, entry);
+      }
+      const item = terminalToolItem(`${threadId}:sub`);
+      return selectTerminalSubAgentParentItemsInView(
+        threadId,
+        [`${threadId}:sub`],
+        { [`${threadId}:sub`]: item },
+        1,
+        entry,
+      );
+    };
+    const first = selectionFor("t-lru-1");
+    for (let index = 2; index <= 10; index += 1) selectionFor(`t-lru-${index}`);
+
+    const scansBefore = __terminalSubAgentIndexScanCountForTest();
+    const again = selectionFor("t-lru-1");
+    expect(__terminalSubAgentIndexScanCountForTest()).toBe(scansBefore + 1);
+    expect(again).not.toBe(first);
+
+    // The most recent entries are still retained: no rescan, same selection.
+    const recent = selectionFor("t-lru-10");
+    const scansBeforeRecent = __terminalSubAgentIndexScanCountForTest();
+    expect(selectionFor("t-lru-10")).toBe(recent);
+    expect(__terminalSubAgentIndexScanCountForTest()).toBe(scansBeforeRecent);
+  });
+
+  it("returns no terminal agent rows for threads without settled delegated items", () => {
+    const state = {
+      runtimeItemIdsByThread: { t1: ["tool-1"] },
+      runtimeItemsByIdByThread: {
+        t1: {
+          "tool-1": {
+            id: "tool-1",
+            type: "tool_call",
+            state: "completed",
+            payload: { name: "Read", status: "success" },
+            streams: {},
+          },
+        },
+      },
+      runtimeStructuralVersionByThread: { t1: 1 },
+    } as unknown as AppStoreState;
+
+    expect(selectTerminalSubAgentParentItemIds(state, "t1")).toEqual([]);
+    expect(selectTerminalSubAgentParentItemIds(state, "missing")).toEqual([]);
   });
 
   it("groups adjacent edits with the rest of the tool-call run", () => {

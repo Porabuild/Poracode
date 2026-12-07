@@ -412,7 +412,13 @@ describe("ThreadImagesBubble", () => {
     const { container } = render(
       <ThreadDockBubbles
         threadId="t-gallery"
-        summary={{ goal: null, plan: null, agentCount: 0, backgroundTaskCount: 1 }}
+        summary={{
+          goal: null,
+          plan: null,
+          agentCount: 0,
+          activeAgentCount: 0,
+          backgroundTaskCount: 1,
+        }}
       />,
     );
 

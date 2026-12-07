@@ -3251,6 +3251,7 @@ msgstr "取消工作流"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "无法确认取消；模型下载可能仍在进行。"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4047,12 +4048,12 @@ msgid "Close Crossagent"
 msgstr "关闭 Crossagent"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "关闭 Crossagents"
+#~ msgid "Close Crossagents"
+#~ msgstr "关闭 Crossagents"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "关闭 Crossagents 面板"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "关闭 Crossagents 面板"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4177,18 +4178,17 @@ msgstr "关闭侧边聊天"
 msgid "Close Split"
 msgstr "关闭分割"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "关闭子代理"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "关闭子代理"
+#~ msgid "Close subagents"
+#~ msgstr "关闭子代理"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "关闭子代理面板"
+#~ msgid "Close subagents panel"
+#~ msgstr "关闭子代理面板"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4220,12 +4220,12 @@ msgid "Close usage details"
 msgstr "关闭使用详情"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "关闭工作流"
+#~ msgid "Close workflows"
+#~ msgstr "关闭工作流"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "关闭工作流面板"
+#~ msgid "Close workflows panel"
+#~ msgstr "关闭工作流面板"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7839,6 +7839,7 @@ msgstr "眼睛"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7876,6 +7877,7 @@ msgstr "无法创建拉取请求：{detail}"
 msgid "Failed to load"
 msgstr "加载失败"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "无法加载之前的消息。"
@@ -13029,6 +13031,18 @@ msgstr "离线快照，只读。"
 msgid "Old side"
 msgstr "旧侧"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "更早"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "更早, {count, plural, one {# 次} other {# 次}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "更早, {count, plural, one {# 次} other {# 次}}, {failedCount, plural, one {# 失败了} other {# 失败了}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14033,6 +14047,10 @@ msgstr "暂停目标"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "暂停新闻"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "已暂停"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -16809,6 +16827,7 @@ msgstr "通过沙盒化的 TypeScript 程序（run_code）调用工具而非直�
 msgid "Run workflow"
 msgstr "运行工作流"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"

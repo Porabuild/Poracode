@@ -199,35 +199,24 @@ describe("showSubAgentPanel", () => {
     viewport.compact = false;
   });
 
-  it("remembers Thread Info only for opens from its selected panel", () => {
+  it("opens the subagent page inside the Thread Info slot", () => {
     usePanelStore.getState().openThreadDocksPanel("agents");
-    showSubAgentPanel("thread-1", "agent-1", undefined, "thread-info");
+    showSubAgentPanel("thread-1", "agent-1");
     expect(usePanelStore.getState()).toMatchObject({
       rightPanelTab: "subagent",
       threadDocksPanelOpen: true,
       threadDocksFocus: "agents",
-      subAgentPanelContext: { returnToThreadInfo: true },
+      subAgentPanelContext: { threadId: "thread-1", parentItemId: "agent-1" },
     });
+  });
 
-    // Reopening the same target from chat must replace its navigation origin.
-    usePanelStore.getState().openThreadDocksPanel();
+  it("replaces the context when another subagent opens", () => {
     showSubAgentPanel("thread-1", "agent-1");
+    showSubAgentPanel("thread-2", "agent-2");
     expect(usePanelStore.getState().subAgentPanelContext).toEqual({
-      threadId: "thread-1",
-      parentItemId: "agent-1",
+      threadId: "thread-2",
+      parentItemId: "agent-2",
     });
-  });
-
-  it("recognizes Thread Info shown as the fallback after switching threads", () => {
-    usePanelStore.setState({ rightPanelTab: "subagent", threadDocksPanelOpen: true });
-    showSubAgentPanel("thread-2", "agent-2", undefined, "thread-info");
-    expect(usePanelStore.getState().subAgentPanelContext?.returnToThreadInfo).toBe(true);
-  });
-
-  it("does not return to a hidden Thread Info panel", () => {
-    usePanelStore.setState({ rightPanelTab: "docks", threadDocksPanelOpen: false });
-    showSubAgentPanel("thread-1", "agent-1", undefined, "thread-info");
-    expect(usePanelStore.getState().subAgentPanelContext?.returnToThreadInfo).toBeUndefined();
   });
 
   it("opens the compact subagent page instead of the desktop side panel", () => {

@@ -3251,6 +3251,7 @@ msgstr "워크플로 취소"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "취소를 확인할 수 없습니다. 모델 다운로드가 계속 실행 중일 수 있습니다."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4047,12 +4048,12 @@ msgid "Close Crossagent"
 msgstr "Crossagent 닫기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "Crossagents 닫기"
+#~ msgid "Close Crossagents"
+#~ msgstr "Crossagents 닫기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "Crossagents 패널 닫기"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "Crossagents 패널 닫기"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4177,18 +4178,17 @@ msgstr "사이드 채팅 닫기"
 msgid "Close Split"
 msgstr "분할 닫기"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "하위 에이전트 닫기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "하위 에이전트 닫기"
+#~ msgid "Close subagents"
+#~ msgstr "하위 에이전트 닫기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "하위 에이전트 패널 닫기"
+#~ msgid "Close subagents panel"
+#~ msgstr "하위 에이전트 패널 닫기"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4220,12 +4220,12 @@ msgid "Close usage details"
 msgstr "사용 세부정보 닫기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "워크플로 닫기"
+#~ msgid "Close workflows"
+#~ msgstr "워크플로 닫기"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "워크플로 패널 닫기"
+#~ msgid "Close workflows panel"
+#~ msgstr "워크플로 패널 닫기"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7839,6 +7839,7 @@ msgstr "눈"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7876,6 +7877,7 @@ msgstr "풀 요청 생성 실패: {detail}"
 msgid "Failed to load"
 msgstr "불러오기 실패"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "이전 메시지를 불러오지 못했습니다."
@@ -13030,6 +13032,18 @@ msgstr "오프라인 스냅샷입니다(읽기 전용)."
 msgid "Old side"
 msgstr "이전 쪽"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "이전"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "이전, {count, plural, one {#회} other {#회}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "이전, {count, plural, one {#회} other {#회}}, {failedCount, plural, one {# 실패} other {# 실패}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14034,6 +14048,10 @@ msgstr "목표 일시 중지"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "뉴스 일시 정지"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "일시중지됨"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -16810,6 +16828,7 @@ msgstr "직접 도구 호출 대신 샌드박스 TypeScript 프로그램(run_cod
 msgid "Run workflow"
 msgstr "워크플로 실행"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"

@@ -20,6 +20,7 @@ import { AppDndProvider, CompactDndProvider } from "@/renderer/dnd";
 
 import { useKeyboardShortcuts } from "@/renderer/hooks/useKeyboardShortcuts";
 import { useGitRefresh } from "@/renderer/hooks/useGitRefresh";
+import { usePrimeThreadHistoryIndex } from "@/renderer/hooks/usePrimeThreadHistoryIndex";
 import { useRemoteServerConnection } from "@/renderer/hooks/useRemoteServerConnection";
 import { useRightPanelThreadLock } from "@/renderer/hooks/useRightPanelThreadLock";
 import { useThreadLifecycle } from "@/renderer/hooks/useThreadLifecycle";
@@ -71,6 +72,7 @@ export function MainView(props: { storeHydrated: boolean; runtimeSnapshotsReady:
   useKeyboardShortcuts();
   useGitRefresh(storeHydrated && !(compactLayout && isBrowserClientRuntime()));
   useRightPanelThreadLock();
+  usePrimeThreadHistoryIndex();
   useBrowserSync();
 
   const { checked: browserConnectionChecked } = useRemoteServerConnection();

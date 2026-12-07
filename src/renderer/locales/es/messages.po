@@ -3251,6 +3251,7 @@ msgstr "Cancelar flujo de trabajo"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "No se pudo confirmar la cancelación; la descarga del modelo aún puede estar en curso."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4047,12 +4048,12 @@ msgid "Close Crossagent"
 msgstr "Cerrar Crossagent"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "Cerrar Crossagents"
+#~ msgid "Close Crossagents"
+#~ msgstr "Cerrar Crossagents"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "Cerrar el panel de Crossagents"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "Cerrar el panel de Crossagents"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4177,18 +4178,17 @@ msgstr "Cerrar chat lateral"
 msgid "Close Split"
 msgstr "Cerrar división"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "Cerrar subagente"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "Cerrar subagentes"
+#~ msgid "Close subagents"
+#~ msgstr "Cerrar subagentes"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "Cerrar panel de subagentes"
+#~ msgid "Close subagents panel"
+#~ msgstr "Cerrar panel de subagentes"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4220,12 +4220,12 @@ msgid "Close usage details"
 msgstr "Cerrar detalles de uso"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "Cerrar flujos de trabajo"
+#~ msgid "Close workflows"
+#~ msgstr "Cerrar flujos de trabajo"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "Cerrar el panel de flujos de trabajo"
+#~ msgid "Close workflows panel"
+#~ msgstr "Cerrar el panel de flujos de trabajo"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7839,6 +7839,7 @@ msgstr "Ojos"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7876,6 +7877,7 @@ msgstr "Error al crear el pull request: {detail}"
 msgid "Failed to load"
 msgstr "Error al cargar"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "No se pudieron cargar los mensajes anteriores."
@@ -13030,6 +13032,18 @@ msgstr "Instantánea sin conexión, solo lectura."
 msgid "Old side"
 msgstr "Lado antiguo"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "Anteriores"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "Anteriores, {count, plural, one {# ejecución} other {# ejecuciones}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Anteriores, {count, plural, one {# ejecución} other {# ejecuciones}}, {failedCount, plural, one {# fallido} other {# fallido}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14034,6 +14048,10 @@ msgstr "Pausar objetivo"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "Pausar novedades"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "En pausa"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -16810,6 +16828,7 @@ msgstr "Ejecuta herramientas mediante programas TypeScript en sandbox (run_code)
 msgid "Run workflow"
 msgstr "Ejecutar flujo de trabajo"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"

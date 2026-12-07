@@ -3251,6 +3251,7 @@ msgstr "Hủy quy trình làm việc"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "Không thể xác nhận hủy; quá trình tải mô hình xuống có thể vẫn đang chạy."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4047,12 +4048,12 @@ msgid "Close Crossagent"
 msgstr "Đóng Crossagent"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "Đóng Crossagents"
+#~ msgid "Close Crossagents"
+#~ msgstr "Đóng Crossagents"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "Đóng bảng Crossagents"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "Đóng bảng Crossagents"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4177,18 +4178,17 @@ msgstr "Đóng cuộc trò chuyện bên"
 msgid "Close Split"
 msgstr "Đóng Chia tách"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "Đóng tác nhân phụ"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "Đóng các tác nhân phụ"
+#~ msgid "Close subagents"
+#~ msgstr "Đóng các tác nhân phụ"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "Đóng bảng tác nhân phụ"
+#~ msgid "Close subagents panel"
+#~ msgstr "Đóng bảng tác nhân phụ"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4220,12 +4220,12 @@ msgid "Close usage details"
 msgstr "Đóng chi tiết sử dụng"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "Đóng quy trình làm việc"
+#~ msgid "Close workflows"
+#~ msgstr "Đóng quy trình làm việc"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "Đóng bảng quy trình làm việc"
+#~ msgid "Close workflows panel"
+#~ msgstr "Đóng bảng quy trình làm việc"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7839,6 +7839,7 @@ msgstr "Mắt"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7876,6 +7877,7 @@ msgstr "Không tạo được pull request: {detail}"
 msgid "Failed to load"
 msgstr "Tải thất bại"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "Không thể tải các tin nhắn trước đó."
@@ -13030,6 +13032,18 @@ msgstr "Bản chụp ngoại tuyến, chỉ đọc."
 msgid "Old side"
 msgstr "Bên cũ"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "Cũ hơn"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "Cũ hơn, {count, plural, one {# lượt chạy} other {# lượt chạy}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Cũ hơn, {count, plural, one {# lượt chạy} other {# lượt chạy}}, {failedCount, plural, one {# thất bại} other {# thất bại}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14034,6 +14048,10 @@ msgstr "Tạm dừng mục tiêu"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "Tạm dừng tin tức"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "Đã tạm dừng"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -16810,6 +16828,7 @@ msgstr "Chạy công cụ thông qua chương trình TypeScript trong sandbox (r
 msgid "Run workflow"
 msgstr "Chạy quy trình"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"

@@ -19,12 +19,19 @@ function buildPanelElement(overrides?: {
   devicesThreadId?: string;
   onExpandGitToOverlay?: () => void;
   usageHeaderActions?: React.ReactNode;
+  showSubagentTab?: boolean;
+  showDocksTab?: boolean;
+  docksContent?: React.ReactNode;
+  subagentContent?: React.ReactNode;
+  subagentTitle?: React.ReactNode;
+  onBackSubagent?: () => void;
+  onTabChange?: (tab: RightPanelTab) => void;
 }) {
   return (
     <I18nProvider i18n={i18n}>
       <UnifiedRightPanel
         activeTab={overrides?.activeTab ?? "git"}
-        onTabChange={vi.fn<(tab: RightPanelTab) => void>()}
+        onTabChange={overrides?.onTabChange ?? vi.fn<(tab: RightPanelTab) => void>()}
         terminalContent={<div>Terminal body</div>}
         gitContent={<div>Git body</div>}
         filesContent={<div>Files body</div>}
@@ -53,6 +60,14 @@ function buildPanelElement(overrides?: {
         {...(overrides?.usageHeaderActions
           ? { usageHeaderActions: overrides.usageHeaderActions }
           : {})}
+        {...(overrides?.showSubagentTab !== undefined
+          ? { showSubagentTab: overrides.showSubagentTab }
+          : {})}
+        {...(overrides?.showDocksTab !== undefined ? { showDocksTab: overrides.showDocksTab } : {})}
+        {...(overrides?.docksContent ? { docksContent: overrides.docksContent } : {})}
+        {...(overrides?.subagentContent ? { subagentContent: overrides.subagentContent } : {})}
+        {...(overrides?.subagentTitle ? { subagentTitle: overrides.subagentTitle } : {})}
+        {...(overrides?.onBackSubagent ? { onBackSubagent: overrides.onBackSubagent } : {})}
       />
     </I18nProvider>
   );
@@ -221,5 +236,67 @@ describe("UnifiedRightPanel", () => {
     } finally {
       rectSpy.mockRestore();
     }
+  });
+
+  it("merges the subagent page into the Thread Info slot instead of adding a tab", () => {
+    const onTabChange = vi.fn<(tab: RightPanelTab) => void>();
+    const { container } = renderRightPanel({
+      activeTab: "docks",
+      showDocksTab: true,
+      docksContent: <div>Docks body</div>,
+      showSubagentTab: true,
+      subagentContent: <div>Subagent body</div>,
+      subagentTitle: <span>Agent: Audit</span>,
+      onBackSubagent: vi.fn<() => void>(),
+      onTabChange,
+    });
+
+    const stripButtons = container.querySelectorAll(
+      '.poracode-overlay-header button[title], .poracode-overlay-header [role="button"][title]',
+    );
+    // sideChat is hidden (no content), so the strip is docks + the fixed tabs.
+    const titles = [...stripButtons].map((el) => el.getAttribute("title"));
+    expect(titles).not.toContain("Subagent");
+    expect(titles.filter((title) => title === "Docks")).toHaveLength(1);
+
+    // A lingering subagent context never re-enters the page from the strip:
+    // the merged slot always requests plain Thread Info.
+    const docksButton = screen.getByTitle("Docks");
+    expect(docksButton.querySelector("svg")).not.toBeNull();
+    fireEvent.click(docksButton);
+    expect(onTabChange).toHaveBeenCalledWith("docks");
+    expect(onTabChange).not.toHaveBeenCalledWith("subagent");
+  });
+
+  it("keeps the subagent view on the same slot and routes the slot press through the back action", () => {
+    const onTabChange = vi.fn<(tab: RightPanelTab) => void>();
+    const onBackSubagent = vi.fn<() => void>();
+    const { container } = renderRightPanel({
+      activeTab: "subagent",
+      showDocksTab: true,
+      docksContent: <div>Docks body</div>,
+      showSubagentTab: true,
+      subagentContent: <div>Subagent body</div>,
+      subagentTitle: <span>Agent: Audit</span>,
+      onBackSubagent,
+      onTabChange,
+    });
+
+    const activeButtons = container.querySelectorAll('[data-tab-active="true"]');
+    expect(activeButtons).toHaveLength(1);
+    expect(activeButtons[0]?.getAttribute("title")).toBe("Subagent");
+
+    // The merged slot is a second exit: it runs the same clear-and-return
+    // action as the header arrow, never a bare tab switch that would leave
+    // stale subagent context behind.
+    fireEvent.click(screen.getByTitle("Subagent"));
+    expect(onBackSubagent).toHaveBeenCalledTimes(1);
+    expect(onTabChange).not.toHaveBeenCalled();
+
+    // The arrow is the single exit: no separate close button remains.
+    const back = screen.getByRole("button", { name: "Back to Thread Info" });
+    expect(back.className).toContain("size-7");
+    expect(back.className).toContain("rounded-lg");
+    expect(screen.queryByTitle("Close subagent")).toBeNull();
   });
 });

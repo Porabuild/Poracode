@@ -185,9 +185,21 @@ describe("CrewDockSection", () => {
     const member = view.container.querySelector('[data-crew-member-row="Builder"]');
     expect(member?.querySelector('[data-crew-member-line="text"]')).toHaveClass("truncate");
     expect(member?.querySelector('[data-crew-member-line="meta"]')).toHaveClass("truncate");
+    // Builder has running runs, so its icon works; the idle lead stays active.
     expect(member?.querySelector(".poracode-provider-icon")).toHaveClass(
+      "poracode-provider-icon--working",
+    );
+    const lead = view.container.querySelector('[data-crew-member-row="Lead"]');
+    expect(lead?.querySelector(".poracode-provider-icon")).toHaveClass(
       "poracode-provider-icon--active",
     );
+    // Role-matched runs stay nested under their member row; unmatched "Other
+    // agents" runs sit flush so their rows align with the member rows.
+    expect(builderRuns).toHaveClass("ml-[18px]");
+    const otherRuns = view.container.querySelector('[data-crew-role-runs="other"]');
+    expect(otherRuns).not.toBeNull();
+    expect(otherRuns).not.toHaveClass("ml-[18px]");
+    expect(otherRuns).toHaveClass("min-w-0");
   });
 
   it("shows the helper subprovider alongside provider and effort", () => {
@@ -353,13 +365,15 @@ describe("Crew follow-up rows", () => {
     } as never);
   }
 
-  function renderDock(runIds: string[]) {
+  function renderDock(runIds: string[], olderRunIds: string[] = [], olderFailedCount?: number) {
     return renderWithI18n(
       <CrewDockSection
         threadId="thread-1"
         thread={thread}
         binding={sidekickBinding}
         runIds={runIds}
+        {...(olderRunIds.length > 0 ? { olderRunIds } : {})}
+        {...(olderFailedCount !== undefined ? { olderFailedCount } : {})}
         renderRun={(id, taskOnly) => (
           <ActiveSubAgentRow
             key={id}
@@ -367,6 +381,7 @@ describe("Crew follow-up rows", () => {
             itemId={id}
             placement="right"
             taskOnly={taskOnly}
+            alignWithCrewRows
           />
         )}
         showPlacementToggle={false}
@@ -394,6 +409,242 @@ describe("Crew follow-up rows", () => {
     const view = renderDock(["sub:run-first"]);
     expect(screen.getByText("Reproduce paired thread delete flicker")).toBeInTheDocument();
     expect(view.container.querySelector('[aria-label="Follow-up in the same session"]')).toBeNull();
+  });
+
+  it("renders the delegated provider icon on an unmatched Other agents row", () => {
+    const run = {
+      id: "sub:run-other",
+      type: "tool_call",
+      state: "started",
+      payload: {
+        name: "OpenCode · DeepSeek V4.1 Flash · Max",
+        title: "Triage crash report",
+        status: "running",
+        isCrossagent: true,
+        crossagentStatus: "running",
+        crossagentProvider: "opencode",
+      },
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": [run.id] },
+      runtimeItemsByIdByThread: { "thread-1": { [run.id]: run } },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+    } as never);
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [] });
+    const view = renderDock([run.id]);
+
+    const other = view.container.querySelector('[data-crew-role-runs="other"]');
+    expect(other).not.toBeNull();
+    expect(screen.getByText("Other agents")).toBeInTheDocument();
+    const icon = other?.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-provider-icon--working");
+    // The provider icon sits in the crew row's aligned leading slot.
+    const slot = icon?.closest('[role="img"]');
+    expect(slot).toHaveAttribute("aria-label", "running");
+    expect(slot?.previousElementSibling).toHaveClass("w-2");
+  });
+
+  it("keeps settled crossagent runs under the collapsed Older disclosure", () => {
+    const run = {
+      id: "sub:run-old",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Audit the dock",
+        status: "success",
+        isCrossagent: true,
+        crossagentStatus: "completed",
+        crossagentProvider: "codex",
+      },
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": [run.id] },
+      runtimeItemsByIdByThread: { "thread-1": { [run.id]: run } },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+    } as never);
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [] });
+    renderDock([], [run.id]);
+
+    // With zero active runs the header count falls back to the Older total
+    // instead of rendering nothing (or a broken 0/0 fraction).
+    const header = screen.getByRole("button", { name: "Work Crew" });
+    expect(within(header).getByText("1")).toBeInTheDocument();
+
+    // Collapsed by default: the settled run stays hidden until expanded.
+    expect(screen.queryByText("Audit the dock")).not.toBeInTheDocument();
+    const older = screen.getByRole("button", { name: /Older/ });
+    expect(older).toHaveAttribute("aria-expanded", "false");
+    // The disclosure sits in a list item so the card's <ul> keeps valid
+    // ul > li nesting alongside the pre-existing row markup.
+    expect(older.closest("li")).not.toBeNull();
+
+    fireEvent.click(older);
+    const row = screen.getByRole("button", {
+      name: "Audit the dock · Codex · GPT-5.5 · completed",
+    });
+    expect(row).toBeInTheDocument();
+    // The expanded row uses the same aligned provider-icon treatment as the
+    // "Other agents" rows (8px spacer, then the provider icon slot).
+    const icon = row.querySelector(".poracode-provider-icon");
+    expect(icon).toHaveClass("poracode-provider-icon--done");
+    const slot = icon?.closest('[role="img"]');
+    expect(slot).toHaveAttribute("aria-label", "completed");
+    expect(slot?.previousElementSibling).toHaveClass("w-2");
+  });
+
+  it("announces the merged-view failure count on the Older disclosure", () => {
+    const run = {
+      id: "sub:run-old-failed",
+      type: "tool_call",
+      state: "completed",
+      payload: {
+        name: "Codex · GPT-5.5",
+        title: "Audit the dock",
+        status: "error",
+        isCrossagent: true,
+        crossagentStatus: "failed",
+        crossagentProvider: "codex",
+      },
+      streams: {},
+    };
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": [run.id] },
+      runtimeItemsByIdByThread: { "thread-1": { [run.id]: run } },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+    } as never);
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [] });
+    // The count arrives resolved from the merged window+index selection —
+    // index-only failures never appear in the hydrated window to count here.
+    renderDock([], [run.id], 1);
+
+    expect(screen.getByRole("button", { name: "Older, 1 run, 1 failed" })).toBeInTheDocument();
+  });
+});
+
+describe("Member provider tone", () => {
+  function seedToneRuns(
+    items: {
+      id: string;
+      status: string;
+      state: string;
+      subAgentType?: string;
+    }[],
+  ) {
+    useAppStore.setState({
+      runtimeItemIdsByThread: { "thread-1": items.map((i) => i.id) },
+      runtimeItemsByIdByThread: {
+        "thread-1": Object.fromEntries(
+          items.map((i) => [
+            i.id,
+            {
+              id: i.id,
+              type: "tool_call",
+              state: i.state,
+              payload: {
+                name: "Codex · GPT-5.5",
+                title: "Task",
+                status: i.status,
+                isCrossagent: true,
+                subAgentType: i.subAgentType ?? "Builder",
+              },
+              streams: {},
+            },
+          ]),
+        ),
+      },
+      runtimeStructuralVersionByThread: { "thread-1": 1 },
+    } as never);
+  }
+
+  function renderSection(
+    threadPatch: Partial<Thread> = {},
+    bindingOverride?: ThreadCrewBinding,
+    ids: string[] = [],
+  ) {
+    useAgentStatusesStore.setState({ agentStatuses: [] });
+    useSharedSettings.setState({ crews: [] });
+    return renderWithI18n(
+      <CrewDockSection
+        threadId="thread-1"
+        thread={{ ...thread, ...threadPatch } as Thread}
+        binding={bindingOverride ?? binding}
+        runIds={ids}
+        renderRun={(id) => <div key={id}>{id}</div>}
+        showPlacementToggle={false}
+      />,
+    );
+  }
+
+  function memberIcon(view: ReturnType<typeof renderWithI18n>, label: string) {
+    return view.container
+      .querySelector(`[data-crew-member-row="${label}"]`)
+      ?.querySelector(".poracode-provider-icon");
+  }
+
+  it.each(["working", "launching"] as const)(
+    "shows the lead provider icon working while the thread is %s",
+    (status) => {
+      const view = renderSection({ status });
+      expect(memberIcon(view, "Lead")).toHaveClass("poracode-provider-icon--working");
+    },
+  );
+
+  it("keeps the lead provider icon active while the thread is idle", () => {
+    const view = renderSection({ status: "idle" });
+    const icon = memberIcon(view, "Lead");
+    expect(icon).toHaveClass("poracode-provider-icon--active");
+    expect(icon).not.toHaveClass("poracode-provider-icon--working");
+  });
+
+  it("marks only roles with a running run as working", () => {
+    const twoRoleBinding: ThreadCrewBinding = {
+      ...binding,
+      roles: [
+        ...binding.roles,
+        {
+          id: "reviewer",
+          label: "Reviewer",
+          selection: { agentKind: "claude", model: "sonnet" },
+        },
+      ],
+    };
+    seedToneRuns([
+      { id: "sub:run-live", status: "running", state: "started", subAgentType: "Builder" },
+      { id: "sub:run-done", status: "success", state: "completed", subAgentType: "Reviewer" },
+    ]);
+    const view = renderSection({}, twoRoleBinding, ["sub:run-live", "sub:run-done"]);
+    expect(memberIcon(view, "Builder")).toHaveClass("poracode-provider-icon--working");
+    expect(memberIcon(view, "Reviewer")).toHaveClass("poracode-provider-icon--active");
+    expect(memberIcon(view, "Lead")).toHaveClass("poracode-provider-icon--active");
+  });
+
+  it("keeps the working tone on remote sessions where the stop action is hidden", () => {
+    remoteSession = true;
+    try {
+      seedToneRuns([{ id: "sub:run-live", status: "running", state: "started" }]);
+      const view = renderSection({}, undefined, ["sub:run-live"]);
+      expect(memberIcon(view, "Builder")).toHaveClass("poracode-provider-icon--working");
+      expect(screen.queryByRole("button", { name: "Stop Builder runs" })).toBeNull();
+    } finally {
+      remoteSession = false;
+    }
+  });
+
+  it("keeps the working tone when the matching run was dismissed from runIds", () => {
+    // Dismissal hides the row from the dock (runIds) but the run is still
+    // active in the runtime store, so the member icon must keep working.
+    seedToneRuns([{ id: "sub:run-live", status: "running", state: "started" }]);
+    const view = renderSection({}, undefined, []);
+    expect(memberIcon(view, "Builder")).toHaveClass("poracode-provider-icon--working");
+    expect(memberIcon(view, "Builder")).not.toHaveClass("poracode-provider-icon--active");
+    expect(memberIcon(view, "Lead")).toHaveClass("poracode-provider-icon--active");
+    expect(screen.queryByRole("button", { name: "Stop Builder runs" })).toBeNull();
   });
 });
 

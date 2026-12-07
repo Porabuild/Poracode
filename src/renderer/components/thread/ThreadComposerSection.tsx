@@ -599,7 +599,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     pendingSteer,
     queuedFollowUp: followUpQueue,
     openRuntimeRequest: (runtimeRequests?.length ?? 0) > 0,
-    activeSubAgent: docksSummary.agentCount > 0,
+    activeSubAgent: docksSummary.activeAgentCount > 0,
   });
   const showErrorInComposer =
     !hideInfoDocks &&
@@ -607,7 +607,7 @@ function ThreadComposerSectionInner(props: ThreadComposerSectionProps & { thread
     errorDockStates.length > 0 &&
     !hasRuntimeAuthError;
   const hasActiveSubAgent =
-    !hideInfoDocks && canShowRuntimeChrome && docksInComposer && docksSummary.agentCount > 0;
+    !hideInfoDocks && canShowRuntimeChrome && docksInComposer && docksSummary.activeAgentCount > 0;
   const hasBackgroundTasks =
     !hideInfoDocks &&
     canShowRuntimeChrome &&

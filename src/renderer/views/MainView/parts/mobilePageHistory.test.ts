@@ -267,7 +267,6 @@ describe("compact subagent page history", () => {
           threadId: "thread-1",
           parentItemId: "agent-1",
           projectLocation: { kind: "posix", path: "/work" },
-          returnToThreadInfo: true,
         },
         subAgentPanelOpen: true,
       });
