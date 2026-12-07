@@ -38,6 +38,8 @@ import { buildTurnTimingStory } from "./timingFixtures.ts";
 import {
   longFindReplyItem,
   transcriptCodeItems,
+  transcriptCodeWrapItems,
+  transcriptCodeWrapLiveItems,
   transcriptEditableFileItems,
   transcriptFileItems,
   transcriptHtmlVisualItems,
@@ -226,6 +228,13 @@ export class LabLifecycleState {
   }
   prepareTranscriptCode(): void {
     this.setFinishedItems(transcriptCodeItems());
+  }
+  prepareTranscriptCodeWrap(): void {
+    this.setFinishedItems(transcriptCodeWrapItems());
+  }
+  prepareTranscriptCodeWrapLive(): void {
+    this.thread = { ...this.thread, status: "finished", attention: "none" };
+    this.runtimeItems = transcriptCodeWrapLiveItems();
   }
 
   private setFinishedItems(items: Array<Record<string, unknown>>): void {

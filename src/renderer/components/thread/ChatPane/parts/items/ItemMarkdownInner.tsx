@@ -5,12 +5,17 @@ import {
   Children,
   cloneElement,
   isValidElement,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type ReactElement,
   type ReactNode,
 } from "react";
+import { Tooltip } from "@heroui/react";
+import { WrapText } from "lucide-react";
+import { Button } from "@/renderer/components/common/Button";
 import {
   Streamdown,
   defaultRehypePlugins,
@@ -55,6 +60,7 @@ import { MarkdownStrong } from "./MarkdownStrong";
 import { remarkAutolinkProjectPaths } from "./remarkAutolinkProjectPaths";
 import { parsePathRefUrl } from "./markdownPathRefs";
 import { isOrdinaryPlainProse } from "./ordinaryPlainProse";
+import { MarkdownCodeFenceWrapSurface, useMarkdownCodeFenceWrap } from "./markdownCodeFenceWrap";
 
 type RemarkPlugins = NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
 type RehypePlugins = NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
@@ -243,7 +249,7 @@ export default function ItemMarkdownInner({ text }: ItemMarkdownInnerProps) {
         },
       );
   return (
-    <div className="lc-chat-markdown prose max-w-none text-[length:var(--lc-chat-font-size)] leading-snug text-foreground prose-headings:text-[length:var(--lc-chat-font-size)] prose-p:text-[length:var(--lc-chat-font-size)] prose-p:whitespace-pre-wrap prose-li:text-[length:var(--lc-chat-font-size)] prose-pre:my-2 prose-pre:rounded prose-pre:border-0 prose-pre:bg-foreground/10 prose-pre:px-[0.5em] prose-pre:py-[0.25em] prose-pre:font-mono prose-pre:text-[0.875em] prose-pre:leading-snug prose-pre:whitespace-pre-wrap prose-pre:break-words prose-pre:overflow-x-hidden prose-code:before:content-none prose-code:after:content-none prose-a:text-foreground prose-a:no-underline prose-a:text-[length:inherit] hover:prose-a:underline hover:prose-a:decoration-1 prose-a:underline-offset-2">
+    <MarkdownCodeFenceWrapSurface className="lc-chat-markdown prose max-w-none text-[length:var(--lc-chat-font-size)] leading-snug text-foreground prose-headings:text-[length:var(--lc-chat-font-size)] prose-p:text-[length:var(--lc-chat-font-size)] prose-p:whitespace-pre-wrap prose-li:text-[length:var(--lc-chat-font-size)] prose-code:before:content-none prose-code:after:content-none prose-a:text-foreground prose-a:no-underline prose-a:text-[length:inherit] hover:prose-a:underline hover:prose-a:decoration-1 prose-a:underline-offset-2">
       {ordinaryProse ? (
         // Match Streamdown's single-paragraph wrapper, including its margin rules.
         <div
@@ -265,7 +271,7 @@ export default function ItemMarkdownInner({ text }: ItemMarkdownInnerProps) {
           {markdownText}
         </Streamdown>
       )}
-    </div>
+    </MarkdownCodeFenceWrapSurface>
   );
 }
 
@@ -285,7 +291,7 @@ const MD_COMPONENTS: StreamdownComponents = {
         const text = flattenMdChildren(codeProps?.children).replace(/\r?\n$/, "");
         return (
           <MdCodeBlockFrame text={text}>
-            <CodeBlock text={text} lang={language} className={markdownCodeBlockClass} />
+            <CodeBlock text={text} lang={language} />
           </MdCodeBlockFrame>
         );
       }
@@ -371,8 +377,8 @@ const MD_COMPONENTS: StreamdownComponents = {
 
 const inlineCodeChipClass =
   "rounded border-0 bg-foreground/10 px-[0.35em] py-[0.1em] font-mono text-[0.875em] leading-none align-baseline text-foreground [overflow-wrap:anywhere]";
-const markdownCodeBlockClass =
-  "not-prose my-2 min-w-0 overflow-x-hidden rounded bg-foreground/10 px-[0.5em] py-[0.25em] font-mono text-[0.875em] leading-snug text-foreground";
+const chatCodeFenceClass =
+  "lc-chat-code-fence not-prose my-2 min-w-0 max-w-full overflow-hidden font-mono text-[0.875em] leading-snug text-foreground";
 const transformMarkdownUrl: UrlTransform = (url, key, node) =>
   (key === "src" && node.tagName === "img" && url.startsWith("poracode-local://")) ||
   ((key === "src" || key === "href") &&
@@ -493,24 +499,101 @@ function allowLocalImageProtocol(plugin: RehypePlugins[number]): RehypePlugins[n
 }
 
 /**
- * Wraps a fenced code block with a copy button that reveals on hover of the
- * code block itself (`group/codeblock`). Kept outside `CodeBlock` so
- * command-output viewports (which reuse `CodeBlock`) are not affected.
+ * A streaming fence keeps its choice while its source grows. A different card
+ * that happens to reuse the same ordinal must start wrapped again.
+ */
+function isSameCodeFence(chosen: string, text: string): boolean {
+  return chosen === text || text.startsWith(chosen) || chosen.startsWith(text);
+}
+
+/**
+ * Wraps a fenced code block with an always-visible, in-flow wrap/copy toolbar
+ * above the scrolling body. Kept outside `CodeBlock` so command-output
+ * viewports (which reuse `CodeBlock`) are not affected. The scroll viewport
+ * sits inside the surface and outside the toolbar, so an unwrapped block
+ * scrolls horizontally without moving its controls or the page.
  */
 function MdCodeBlockFrame({ text, children }: { text: string; children?: ReactNode }) {
   const { t } = useLingui();
+  const wrapState = useMarkdownCodeFenceWrap();
+  const [wrapped, setWrapped] = useState(true);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const restoredRef = useRef(false);
+  // A regrouped block remounts its fences. Restore each choice before paint by
+  // matching the fence's rendered ordinal; the default all-wrapped case skips
+  // the lookup entirely.
+  useLayoutEffect(() => {
+    if (restoredRef.current || !wrapState || wrapState.unwrapped.size === 0 || text.length === 0)
+      return;
+    const ordinal = wrapState.ordinalFor(surfaceRef.current);
+    if (ordinal === null) return;
+    restoredRef.current = true;
+    const chosen = wrapState.unwrapped.get(ordinal);
+    if (chosen !== undefined && isSameCodeFence(chosen, text)) setWrapped(false);
+  }, [wrapState, text]);
   if (text.length === 0) return <>{children}</>;
+  const toggleWrapped = () => {
+    const nextWrapped = !wrapped;
+    if (wrapState) {
+      const ordinal = wrapState.ordinalFor(surfaceRef.current);
+      if (ordinal !== null) {
+        if (nextWrapped) wrapState.unwrapped.delete(ordinal);
+        else wrapState.unwrapped.set(ordinal, text);
+      }
+    }
+    if (nextWrapped && viewportRef.current) viewportRef.current.scrollLeft = 0;
+    setWrapped(nextWrapped);
+  };
   return (
-    <div className="group/codeblock relative">
-      <div className="flex justify-end [@media(pointer:fine)_and_(hover:hover)]:absolute [@media(pointer:fine)_and_(hover:hover)]:right-1 [@media(pointer:fine)_and_(hover:hover)]:top-1 z-10 opacity-100 transition-opacity [@media(pointer:fine)_and_(hover:hover)]:opacity-0 focus-within:opacity-100 group-hover/codeblock:opacity-100">
+    <ContentSurface
+      ref={surfaceRef}
+      className={chatCodeFenceClass}
+      data-wrap={wrapped ? "true" : "false"}
+    >
+      <div className="lc-chat-code-fence-toolbar flex items-center justify-end px-[0.5em] pt-[0.375em] pb-[0.25em]">
+        <Tooltip delay={300}>
+          <Tooltip.Trigger tabIndex={-1} role="none">
+            <Button
+              variant="ghost"
+              size="sm"
+              isIconOnly
+              aria-label={t`Wrap lines`}
+              aria-pressed={wrapped}
+              className={`size-6 min-w-6 [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:min-w-11 ${
+                wrapped ? "bg-default text-foreground" : "text-muted hover:text-foreground"
+              }`}
+              onClick={(event) => event.stopPropagation()}
+              onPress={toggleWrapped}
+            >
+              <WrapText className="size-3.5" />
+            </Button>
+          </Tooltip.Trigger>
+          <Tooltip.Content placement="top">{wrapped ? t`No wrap` : t`Wrap lines`}</Tooltip.Content>
+        </Tooltip>
         <CopyTextButton
           text={text}
           label={t`Copy code`}
           className="[@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:min-w-11"
         />
       </div>
-      {children}
-    </div>
+      {/* A focusable, natively scrollable region: Chromium scrolls it with the
+          arrow keys, Page Up/Down, and Home/End without intercepting modified
+          arrows or handling only one direction. */}
+      <div
+        ref={viewportRef}
+        className="lc-chat-code-fence-viewport focus-visible:outline-1 focus-visible:outline-offset-[-1px] focus-visible:outline-focus"
+        {...(wrapped
+          ? {}
+          : {
+              tabIndex: 0,
+              role: "region",
+              "aria-label": t`Scrollable code block`,
+            })}
+      >
+        {children}
+      </div>
+    </ContentSurface>
   );
 }
 

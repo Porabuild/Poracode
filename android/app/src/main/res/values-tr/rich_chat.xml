@@ -262,6 +262,7 @@
     <string name="rich_chat_background_task_close">Görev ayrıntılarını kapat</string>
     <string name="rich_chat_background_task_report_missing">Görev, tamamlanma raporu olmadan sona erdi.</string>
     <string name="rich_chat_copy_code">Kodu kopyala</string>
+    <string name="rich_chat_wrap_lines">Satırları kaydır</string>
     <string name="rich_chat_copy_message">Mesajı kopyala</string>
     <string name="rich_chat_add_to_composer">Yazım alanına ekle</string>
     <string name="rich_chat_file">Dosya</string>

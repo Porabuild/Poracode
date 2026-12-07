@@ -3,7 +3,7 @@ import * as os from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ProjectLocation } from "@/shared/contracts";
+import type { AgentStatus, ProjectLocation } from "@/shared/contracts";
 
 const buildAgentCommandMock = vi.hoisted(() =>
   vi.fn<
@@ -16,6 +16,7 @@ const buildAgentCommandMock = vi.hoisted(() =>
     ) => { command: string; args: string[]; env?: Record<string, string>; cwd?: string }
   >(),
 );
+const detectAgentInstallMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>());
 const probeAcpCapabilitiesMock = vi.hoisted(() =>
   vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 );
@@ -31,6 +32,7 @@ vi.mock("../base", async () => {
   return {
     ...actual,
     buildAgentCommand: buildAgentCommandMock,
+    detectAgentInstall: detectAgentInstallMock,
   };
 });
 
@@ -52,12 +54,17 @@ vi.mock("node:os", async (importOriginal) => ({
 }));
 
 import {
+  createGeminiStartupCapabilitiesProbe,
+  defaultGeminiCapabilities,
   evaluateGeminiAuthEvidence,
   geminiDetectionSpec,
   geminiModelContextTokens,
   humanizeGeminiModelId,
+  isCompatibleGeminiStartupStatus,
   parseGeminiGoogleAccountsJson,
 } from "./detection";
+import type { DetectionSpec } from "../base";
+import { createGeminiAdapter } from ".";
 import { GEMINI_BLANKED_HOST_CREDENTIALS } from "./profiles";
 
 describe("geminiDetectionSpec", () => {
@@ -66,6 +73,13 @@ describe("geminiDetectionSpec", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    detectAgentInstallMock.mockReset().mockResolvedValue({
+      kind: "gemini",
+      label: "Gemini",
+      installed: true,
+      authState: "authenticated" as const,
+      capabilities: defaultGeminiCapabilities,
+    });
     rootDir = mkdtempSync(join(tmpdir(), "poracode-gemini-detect-"));
     buildAgentCommandMock.mockReturnValue({
       command: "/bin/zsh",
@@ -587,6 +601,325 @@ describe("geminiDetectionSpec", () => {
       if (savedKey === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = savedKey;
     }
+  });
+
+  describe("automatic startup discovery", () => {
+    const previousStatus: AgentStatus = {
+      kind: "gemini",
+      label: "Gemini",
+      installed: true,
+      version: "0.70.0",
+      authState: "authenticated",
+      capabilities: {
+        ...defaultGeminiCapabilities,
+        models: [{ id: "gemini-3.8-flash", label: "3.8 Flash" }],
+      },
+    };
+
+    function detectedSpec(): DetectionSpec {
+      const detected = detectAgentInstallMock.mock.calls.at(-1)?.[1];
+      if (!detected) throw new Error("expected detectAgentInstall to receive a spec");
+      return detected as DetectionSpec;
+    }
+
+    it("reuses same-version capabilities without spawning ACP and keeps terminal login", async () => {
+      const adapter = createGeminiAdapter();
+      await adapter.detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus },
+      });
+
+      const spec = detectedSpec();
+      expect(spec.binary).toBe("gemini");
+      expect(spec.statusProbe).toBe(geminiDetectionSpec.statusProbe);
+      expect(spec.authProbes).toBe(geminiDetectionSpec.authProbes);
+      expect(spec.capabilitiesProbe).not.toBe(geminiDetectionSpec.capabilitiesProbe);
+
+      const result = await spec.capabilitiesProbe?.({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+      });
+
+      expect(result).toMatchObject({
+        models: [{ id: "gemini-3.8-flash", label: "3.8 Flash" }],
+        authMethods: [{ id: "gemini-terminal-login", name: "Login", type: "terminal" }],
+      });
+      expect(probeAcpCapabilitiesMock).not.toHaveBeenCalled();
+      expect(buildAgentCommandMock).not.toHaveBeenCalled();
+    });
+
+    it("uses the static fallback on a cold startup", async () => {
+      const result = await createGeminiStartupCapabilitiesProbe(undefined)({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+      });
+
+      expect(result?.models).toBeUndefined();
+      expect(result?.authMethods).toEqual([
+        { id: "gemini-terminal-login", name: "Login", type: "terminal" },
+      ]);
+      expect(probeAcpCapabilitiesMock).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, AgentStatus]>([
+      ["a different CLI version", { ...previousStatus, version: "0.69.0" }],
+      ["an unavailable previous install", { ...previousStatus, installed: false }],
+      ["no previous version", { ...previousStatus, version: undefined }],
+    ])("rejects cached models from %s", async (_label, stale) => {
+      const result = await createGeminiStartupCapabilitiesProbe(stale)({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+      });
+
+      expect(result?.models).toBeUndefined();
+      expect(result?.authMethods).toEqual([
+        { id: "gemini-terminal-login", name: "Login", type: "terminal" },
+      ]);
+      expect(probeAcpCapabilitiesMock).not.toHaveBeenCalled();
+    });
+
+    it("projects only dynamic cached fields and keeps current static defaults", async () => {
+      const legacy: AgentStatus = {
+        ...previousStatus,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        authLogoutSupported: true,
+        capabilities: {
+          ...previousStatus.capabilities,
+          supportsResume: false,
+          supportsOneShot: false,
+          presentationMode: "gui",
+        },
+      };
+
+      const result = await createGeminiStartupCapabilitiesProbe(legacy)({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+      });
+
+      expect(result).toMatchObject({
+        models: [{ id: "gemini-3.8-flash", label: "3.8 Flash" }],
+        authLogoutSupported: true,
+        authMethods: [{ id: "gemini-terminal-login", name: "Login", type: "terminal" }],
+      });
+      expect(result).not.toHaveProperty("supportsResume");
+      expect(result).not.toHaveProperty("supportsOneShot");
+      expect(result).not.toHaveProperty("presentationMode");
+    });
+
+    it("reuses the last-known version and inventory when the version probe fails transiently", async () => {
+      const previous: AgentStatus = {
+        ...previousStatus,
+        executablePath: "/Users/demo/.local/bin/gemini",
+      };
+      const probe = await createGeminiStartupCapabilitiesProbe(previous)({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: undefined,
+      });
+      expect(probe?.models).toEqual([{ id: "gemini-3.8-flash", label: "3.8 Flash" }]);
+      expect(probeAcpCapabilitiesMock).not.toHaveBeenCalled();
+
+      detectAgentInstallMock.mockResolvedValue({
+        kind: "gemini",
+        label: "Gemini",
+        installed: true,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        authState: "authenticated",
+        capabilities: defaultGeminiCapabilities,
+      });
+      const status = await createGeminiAdapter().detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: previous },
+      });
+      expect(status.version).toBe("0.70.0");
+
+      expect(
+        isCompatibleGeminiStartupStatus(previous, {
+          executablePath: "/Users/demo/.local/bin/other-gemini",
+          version: undefined,
+        }),
+      ).toBe(false);
+      expect(
+        isCompatibleGeminiStartupStatus(
+          { ...previousStatus, executablePath: undefined },
+          { executablePath: "/Users/demo/.local/bin/gemini", version: undefined },
+        ),
+      ).toBe(false);
+
+      const legacyProbe = await createGeminiStartupCapabilitiesProbe({
+        ...previousStatus,
+        executablePath: undefined,
+      })({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: undefined,
+      });
+      expect(legacyProbe?.models).toBeUndefined();
+    });
+
+    it("marks OAuth-like evidence uncertain while the cached verdict was missing or unknown", async () => {
+      const previous: AgentStatus = {
+        ...previousStatus,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        authState: "missing",
+        providerMetadata: { authenticatedAs: "stale@example.com" },
+      };
+      const oauthStatus = {
+        kind: "gemini",
+        label: "Gemini",
+        installed: true,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+        authState: "authenticated" as const,
+        providerMetadata: { authenticatedAs: "stale@example.com" },
+        capabilities: defaultGeminiCapabilities,
+      };
+      detectAgentInstallMock.mockResolvedValue(oauthStatus);
+      const adapter = createGeminiAdapter();
+
+      const uncertain = await adapter.detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: previous },
+      });
+      expect(uncertain.authState).toBe("unknown");
+
+      const repeated = await adapter.detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: uncertain },
+      });
+      expect(repeated.authState).toBe("unknown");
+
+      const noCachedMetadata = await adapter.detectInstall({
+        envKind: "posix",
+        startupDiscovery: {
+          previousStatus: { ...previous, providerMetadata: undefined },
+        },
+      });
+      expect(noCachedMetadata.authState).toBe("unknown");
+
+      detectAgentInstallMock.mockResolvedValue({
+        ...oauthStatus,
+        providerMetadata: { authenticatedAs: "new@example.com" },
+      });
+      const differentAccount = await adapter.detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: previous },
+      });
+      expect(differentAccount.authState).toBe("authenticated");
+
+      detectAgentInstallMock.mockResolvedValue({
+        ...oauthStatus,
+        providerMetadata: { authMethod: "API key" },
+      });
+      const apiKey = await adapter.detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: previous },
+      });
+      expect(apiKey.authState).toBe("authenticated");
+
+      detectAgentInstallMock.mockResolvedValue(oauthStatus);
+      const explicit = await adapter.detectInstall({ envKind: "posix" });
+      expect(explicit.authState).toBe("authenticated");
+    });
+
+    it("allows authentication after a known version change", async () => {
+      const previous: AgentStatus = {
+        ...previousStatus,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        authState: "missing",
+        providerMetadata: { authenticatedAs: "stale@example.com" },
+      };
+      detectAgentInstallMock.mockResolvedValue({
+        kind: "gemini",
+        label: "Gemini",
+        installed: true,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.71.0",
+        authState: "authenticated",
+        providerMetadata: { authenticatedAs: "stale@example.com" },
+        capabilities: defaultGeminiCapabilities,
+      });
+
+      const status = await createGeminiAdapter().detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: previous },
+      });
+      expect(status.authState).toBe("authenticated");
+    });
+
+    it("does not apply startup uncertainty to a cached row with no observed version", async () => {
+      const previous: AgentStatus = {
+        ...previousStatus,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: undefined,
+        authState: "missing",
+        providerMetadata: { authenticatedAs: "stale@example.com" },
+      };
+      detectAgentInstallMock.mockResolvedValue({
+        kind: "gemini",
+        label: "Gemini",
+        installed: true,
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+        authState: "authenticated",
+        providerMetadata: { authenticatedAs: "stale@example.com" },
+        capabilities: defaultGeminiCapabilities,
+      });
+
+      const status = await createGeminiAdapter().detectInstall({
+        envKind: "posix",
+        startupDiscovery: { previousStatus: previous },
+      });
+      expect(status.authState).toBe("authenticated");
+    });
+
+    it("keeps the ordinary ACP probe when no startup hint is supplied", async () => {
+      const adapter = createGeminiAdapter();
+      await adapter.detectInstall({ envKind: "posix" });
+
+      const spec = detectedSpec();
+      expect(spec.capabilitiesProbe).toBe(geminiDetectionSpec.capabilitiesProbe);
+
+      const result = await spec.capabilitiesProbe?.({
+        location: { kind: "posix", path: rootDir },
+        executablePath: "/Users/demo/.local/bin/gemini",
+        version: "0.70.0",
+      });
+      expect(probeAcpCapabilitiesMock).toHaveBeenCalledOnce();
+      expect(result?.authMethods).toEqual([
+        { id: "gemini-terminal-login", name: "Login", type: "terminal" },
+      ]);
+    });
+
+    it("ignores the hint for file-storage-isolated profiles and WSL detection", async () => {
+      const profile = createGeminiAdapter({
+        kind: "gemini:team",
+        label: "Gemini Team",
+        profileId: "team",
+        homeDir: join(rootDir, "team"),
+      });
+      await profile.detectInstall({ envKind: "posix", startupDiscovery: { previousStatus } });
+
+      expect(detectedSpec().capabilitiesProbe).toBe(geminiDetectionSpec.capabilitiesProbe);
+      expect(detectedSpec().probeEnv).toMatchObject({
+        GEMINI_CLI_HOME: join(rootDir, "team"),
+        GEMINI_FORCE_FILE_STORAGE: "true",
+      });
+
+      detectAgentInstallMock.mockClear();
+      const adapter = createGeminiAdapter();
+      await adapter.detectInstall({
+        envKind: "wsl",
+        wslDistro: "Ubuntu",
+        startupDiscovery: { previousStatus },
+      });
+      expect(detectedSpec().capabilitiesProbe).toBe(geminiDetectionSpec.capabilitiesProbe);
+      expect(detectedSpec().probeEnv).toBeUndefined();
+    });
   });
 });
 

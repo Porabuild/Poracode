@@ -119,10 +119,13 @@ export function TelemetryConsentPrompt() {
   const seeded = useRef(false);
   const promptRef = useRef<HTMLDivElement>(null);
 
+  // Dev builds suppress the automatic ask; Settings -> Privacy remains the
+  // explicit way to choose.
   const open =
     welcomeGone &&
     !isBrowserClientRuntime() &&
     !isRemoteSession() &&
+    !readBridge().isDev &&
     !isTelemetryHardDisabled() &&
     hydrated &&
     !consentDecided &&

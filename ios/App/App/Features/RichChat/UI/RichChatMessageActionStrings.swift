@@ -20,6 +20,7 @@ enum RichChatMessageActionStrings {
   }
   static let copy = localized("rich.message.copy", "Copy Message")
   static let copyCode = localized("rich.code.copy", "Copy code")
+  static let wrapLines = localized("rich.code.wrap", "Wrap lines")
   static let copyImage = localized("rich.image.copy", "Copy Image")
   static let shareImage = localized("rich.image.share", "Share Image")
   static let imagePreview = localized("rich.image.preview", "Image Preview")

@@ -123,6 +123,50 @@ export function transcriptCodeItems(): Array<Record<string, unknown>> {
   ]);
 }
 
+function transcriptCodeWrapText(intro: string, settled = false): string {
+  const first = [
+    'const wrapProbe = "The quick brown fox jumps over the lazy dog and keeps running far beyond the card edge for the wrap qualification.";',
+    "  second value = café",
+  ].join("\n");
+  const second = "second value = 東京\n\tsecond marker";
+  return [
+    intro,
+    "````text",
+    first,
+    "````",
+    "The blocks have separate contents.",
+    "~~~",
+    second,
+    "~~~",
+    ...(settled ? ["", "Settlement applied."] : []),
+  ].join("\r\n");
+}
+
+export function transcriptCodeWrapItems(): Array<Record<string, unknown>> {
+  return assistantContentItem([
+    { kind: "text", text: transcriptCodeWrapText("Wrap only the selected code block.") },
+  ]);
+}
+
+export function transcriptCodeWrapLiveItems(): Array<Record<string, unknown>> {
+  return [
+    {
+      id: "item-native-e2e-wrap",
+      type: "assistant_message",
+      state: "started",
+      payload: {
+        content: [{ kind: "text", text: transcriptCodeWrapText("Streaming wrap settlement.") }],
+      },
+      streams: {},
+    },
+  ];
+}
+
+export const TRANSCRIPT_CODE_WRAP_SETTLED_TEXT = transcriptCodeWrapText(
+  "Streaming wrap settlement.",
+  true,
+);
+
 export function transcriptSourceLinkItems(): Array<Record<string, unknown>> {
   return assistantContentItem([
     {

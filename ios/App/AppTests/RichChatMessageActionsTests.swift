@@ -390,8 +390,9 @@ final class RichChatMessageActionsTests: XCTestCase {
       JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any]
     )
     let strings = try XCTUnwrap(root["strings"] as? [String: Any])
-    XCTAssertEqual(strings.count, 32)
+    XCTAssertEqual(strings.count, 33)
     XCTAssertNotNil(strings["rich.fork.defaultName"])
+    XCTAssertNotNil(strings["rich.code.wrap"])
 
     for (key, raw) in strings {
       let entry = try XCTUnwrap(raw as? [String: Any], key)
