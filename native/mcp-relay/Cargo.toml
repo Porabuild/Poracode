@@ -29,13 +29,6 @@ base64 = "0.23"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[profile.release]
-opt-level = "s"
-lto = true
-codegen-units = 1
-panic = "abort"
-strip = true
-
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

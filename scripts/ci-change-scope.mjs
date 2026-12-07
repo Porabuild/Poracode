@@ -10,8 +10,10 @@ const KNOWN_PATH =
 
 const JS_TOOLCHAIN_PATH =
   /^(?:package\.json|bun\.lock|bunfig\.toml|patches\/|vitest\.config\.ts|scripts\/renderer-fast-test-files\.(?:mjs|d\.mts)$|\.github\/actions\/setup-bun\/)/u;
+const RUST_SHARED_BUILD_PATH =
+  /^(?:native\/(?:[^/]+$|\.cargo\/|crates\/|[^/]+\/(?:Cargo\.toml$|\.cargo\/))|scripts\/lib\/native-helper-prepare\.mjs$)/u;
 const RUST_HELPER_PATH =
-  /^(?:native\/(?:computer-use-helper|locked-computer-use)\/|scripts\/(?:prepare-computer-use-helper|prepare-locked-computer-use|locked-computer-use-installer)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/(?:computer-use-helper|locked-computer-use|pty-job-owner|server-service-launcher)\/|scripts\/(?:prepare-computer-use-helper|prepare-locked-computer-use|locked-computer-use-installer)|\.github\/workflows\/ci\.yml$)/u;
 const MCP_RELAY_PATH =
   /^(?:native\/mcp-relay\/|src\/supervisor\/mcp\/|src\/shared\/(?:contracts\/mcpApps|mcpAppResources)\.ts$|scripts\/prepare-mcp-relay|\.github\/workflows\/ci\.yml$)/u;
 const GIT_HELPER_PATH =
@@ -53,12 +55,15 @@ function classifyKnownChanges(changed) {
   const tui = changed.some((path) => TUI_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path));
   const testPerf = changed.some((path) => PERF_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path));
   const testProjects = classifyTestProjects(corePaths);
-  const rustHelper = changed.some((path) => RUST_HELPER_PATH.test(path));
+  const rustWorkspace = changed.some((path) => RUST_SHARED_BUILD_PATH.test(path));
+  const rustHelper = rustWorkspace || changed.some((path) => RUST_HELPER_PATH.test(path));
   const helperRuntime = changed.some(
     (path) => path === "src/supervisor/wsl/wslDeploy.ts" || JS_TOOLCHAIN_PATH.test(path),
   );
-  const mcpRelay = helperRuntime || changed.some((path) => MCP_RELAY_PATH.test(path));
-  const gitHelper = helperRuntime || changed.some((path) => GIT_HELPER_PATH.test(path));
+  const mcpRelay =
+    rustWorkspace || helperRuntime || changed.some((path) => MCP_RELAY_PATH.test(path));
+  const gitHelper =
+    rustWorkspace || helperRuntime || changed.some((path) => GIT_HELPER_PATH.test(path));
   const nativeContract = changed.some(
     (path) => NATIVE_CONTRACT_PATH.test(path) || JS_TOOLCHAIN_PATH.test(path),
   );
@@ -186,6 +191,7 @@ function helperRunners(changed, crate) {
   // also need the native compiler and crate tests on Windows and macOS.
   return !changed ||
     changed.includes(".github/workflows/ci.yml") ||
+    changed.some((path) => RUST_SHARED_BUILD_PATH.test(path)) ||
     changed.some((path) => path.startsWith(`native/${crate}/`))
     ? ["ubuntu-latest", "windows-latest", "macos-latest"]
     : ["ubuntu-latest"];

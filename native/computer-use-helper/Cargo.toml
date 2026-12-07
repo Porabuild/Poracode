@@ -116,14 +116,6 @@ ashpd = { version = "0.14", default-features = false, features = [
 [dev-dependencies]
 tempfile = "3"
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-strip = "debuginfo"
-# A panicking request is caught per job and answered with code "internal".
-panic = "unwind"
-
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 undocumented_unsafe_blocks = "deny"

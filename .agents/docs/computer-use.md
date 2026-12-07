@@ -166,9 +166,9 @@ still emits a foreground safety notification.
 ## Helper build and quality gates
 
 Toolchain and components are pinned in
-`native/computer-use-helper/rust-toolchain.toml`; formatting policy is in
-`rustfmt.toml`, lint policy in `Cargo.toml`, dependency/advisory policy in
-`deny.toml`.
+`native/rust-toolchain.toml`; workspace formatting and lint policy are in
+`native/rustfmt.toml` and `native/Cargo.toml`. The helper's dependency/advisory
+policy is in `native/computer-use-helper/deny.toml`.
 
 ```bash
 bun run prepare:computer-use-helper

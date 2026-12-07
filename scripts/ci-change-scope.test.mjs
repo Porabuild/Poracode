@@ -240,7 +240,33 @@ void test("server, provider, shared, and lockfile changes scope native, perf, TU
   );
 });
 
-void test("Rust helper jobs run only for their own helper or parity surfaces", () => {
+void test("workspace inputs trigger every Rust helper lane", () => {
+  for (const path of [
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/rustfmt.toml",
+    "native/.cargo/config.toml",
+    "native/git-helper/Cargo.toml",
+    "native/mcp-relay/.cargo/config.toml",
+    "native/crates/poracode-terminal/Cargo.toml",
+    "native/crates/poracode-terminal/src/lib.rs",
+    "scripts/lib/native-helper-prepare.mjs",
+  ]) {
+    const scope = classifyChanges([path]);
+    assert.equal(scope.rustHelper, true, path);
+    assert.equal(scope.mcpRelay, true, path);
+    assert.equal(scope.gitHelper, true, path);
+  }
+});
+
+void test("Rust helper jobs run for their own helper or parity surfaces", () => {
+  for (const path of ["native/pty-job-owner/main.rs", "native/server-service-launcher/main.rs"]) {
+    const scope = classifyChanges([path]);
+    assert.equal(scope.rustHelper, true, path);
+    assert.equal(scope.mcpRelay, false, path);
+    assert.equal(scope.gitHelper, false, path);
+  }
   assert.deepEqual(classifyChanges(["native/computer-use-helper/src/lib.rs"]), {
     core: true,
     tui: false,

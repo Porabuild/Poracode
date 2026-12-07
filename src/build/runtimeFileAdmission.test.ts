@@ -204,6 +204,7 @@ async function fixture(root: string, kind: string) {
     "resources/plugins",
     "native/pty-job-owner",
     "scripts",
+    "scripts/lib",
   ])
     await mkdir(join(root, path), { recursive: true });
   for (const path of [
@@ -214,6 +215,12 @@ async function fixture(root: string, kind: string) {
     "bunfig.toml",
     "scripts/prepare-agent-plugins.mjs",
     "scripts/prepare-pty-job-owner.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "src/build/nativeLauncherIdentity.ts",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/pty-job-owner/Cargo.toml",
     "native/pty-job-owner/main.rs",
     "scripts/server-native-overlay.mjs",
     "scripts/server-release-install.mjs",

@@ -3,6 +3,10 @@ import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { readBoundedRuntimeFileSync } from "../shared/readBoundedRuntimeFile.ts";
 import {
+  nativeLauncherSourceFiles,
+  nativeLauncherSourceFingerprint,
+} from "./nativeLauncherIdentity.ts";
+import {
   runtimeDirectoryFiles,
   runtimeResourceIdentity,
   ptyJobOwnerResource,
@@ -86,21 +90,14 @@ export function readRuntimeSourceDeclaration(
       throw new Error(`Required runtime build input is missing: ${path}`);
     inputs.add(absolute);
   }
+  for (const file of nativeLauncherSourceFiles(root, "pty-job-owner")) inputs.add(file);
   const pluginFiles = sourceAgentPluginFiles(join(root, "src/supervisor/agents"));
   const bundledFiles = runtimeDirectoryFiles(join(root, "resources/plugins"));
   const ptyOwnerRoot = join(root, "resources/pty-job-owner");
   const ptyOwner = existsSync(ptyOwnerRoot) ? ptyJobOwnerResource(ptyOwnerRoot) : undefined;
   if (
     ptyOwner &&
-    ptyOwner.manifest.sourceSha256 !==
-      createHash("sha256")
-        .update(
-          readBoundedRuntimeFileSync(
-            join(root, "native/pty-job-owner/main.rs"),
-            MAX_RUNTIME_INPUT_BYTES,
-          ),
-        )
-        .digest("hex")
+    ptyOwner.manifest.sourceSha256 !== nativeLauncherSourceFingerprint(root, "pty-job-owner")
   )
     throw new Error(
       "Staged PTY job owner source differs. Rebuild the native helper before the runtime.",

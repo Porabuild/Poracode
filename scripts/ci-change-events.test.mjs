@@ -54,6 +54,8 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const crate = commit("native/mcp-relay/src/main.rs");
   const gitCrate = commit("native/git-helper/src/lib.rs");
   const shim = commit("ios/App/AppTests/Shared/EnvironmentAuthorityShims.swift");
+  const workspace = commit("native/Cargo.toml");
+  const foundation = commit("native/crates/poracode-terminal/src/lib.rs");
   git(root, "init", "--quiet", checkout);
   git(checkout, "remote", "add", "origin", origin);
   const output = join(root, "outputs");
@@ -125,6 +127,17 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     "windows-latest",
     "macos-latest",
   ]);
+  for (const [before, after] of [
+    [shim, workspace],
+    [workspace, foundation],
+  ]) {
+    const shared = classify("pull_request", "refs/pull/42/merge", before, after);
+    assert.equal(shared.rust_helper, "true");
+    assert.equal(shared.mcp_relay, "true");
+    assert.equal(shared.git_helper, "true");
+    for (const runners of [shared.mcp_relay_runners, shared.git_helper_runners])
+      assert.deepEqual(JSON.parse(runners), ["ubuntu-latest", "windows-latest", "macos-latest"]);
+  }
   assert.equal(classify("push", master, gitCrate, shim).native_ios, "true");
   assert.equal(classify("push", master, head, glue).native_server_install, "true");
   // A shared host change folds into both client lanes ahead of the release
@@ -280,13 +293,22 @@ void test("SwiftPM restores only the pinned source cache and Rust caches use the
     assert.ok(step.run.includes("-onlyUsePackageVersionsFromResolvedFile"));
   }
   for (const file of ["ci", "_build", "_server-artifact"]) {
-    const steps = Object.values(loadWorkflow(file).jobs).flatMap((job) => job.steps ?? []);
-    const rust = steps.filter((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    assert.ok(rust.length > 0);
-    for (const step of rust) assert.equal(step.with?.prefix, undefined);
-    const prefixes = rust.map((step) => step.with?.["prefix-key"]).filter(Boolean);
-    assert.ok(prefixes.length > 0);
-    assert.equal(new Set(prefixes).size, prefixes.length);
+    const jobs = Object.values(loadWorkflow(file).jobs);
+    const rustCaches = jobs.flatMap((job) =>
+      (job.steps ?? []).filter((step) => step.uses?.startsWith("Swatinem/rust-cache@")),
+    );
+    assert.ok(rustCaches.length > 0);
+    for (const step of rustCaches) assert.equal(step.with?.prefix, undefined);
+    for (const job of jobs) {
+      const rust = (job.steps ?? []).filter((step) =>
+        step.uses?.startsWith("Swatinem/rust-cache@"),
+      );
+      if (rust.length > 1) {
+        const prefixes = rust.map((step) => step.with?.["prefix-key"]).filter(Boolean);
+        assert.equal(prefixes.length, rust.length);
+        assert.equal(new Set(prefixes).size, prefixes.length);
+      }
+    }
   }
 });
 

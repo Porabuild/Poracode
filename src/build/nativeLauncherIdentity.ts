@@ -1,0 +1,50 @@
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { join, relative, resolve, sep } from "node:path";
+import { readBoundedRuntimeFileSync } from "../shared/readBoundedRuntimeFile.ts";
+
+/** Inputs that determine a workspace-built launcher, including its build driver. */
+export function nativeLauncherSourceFiles(
+  root: string,
+  name: "pty-job-owner" | "server-service-launcher",
+) {
+  const files = [
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "scripts/lib/native-helper-prepare.mjs",
+    "src/build/nativeLauncherIdentity.ts",
+    name === "pty-job-owner"
+      ? "scripts/prepare-pty-job-owner.mjs"
+      : "scripts/prepare-service-launcher.mjs",
+  ].map((path) => resolve(root, path));
+  const config = resolve(root, "native/.cargo/config.toml");
+  if (existsSync(config)) files.push(config);
+  const visit = (directory: string): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name === "target" && entry.isDirectory()) continue;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile()) files.push(path);
+      else throw new Error(`Native launcher input is not a regular file: ${path}`);
+    }
+  };
+  visit(resolve(root, "native", name));
+  return files.sort();
+}
+
+export function nativeLauncherSourceFingerprint(
+  root: string,
+  name: "pty-job-owner" | "server-service-launcher",
+) {
+  const digest = createHash("sha256");
+  for (const file of nativeLauncherSourceFiles(root, name)) {
+    if (!lstatSync(file).isFile())
+      throw new Error(`Native launcher input is not a regular file: ${file}`);
+    const bytes = readBoundedRuntimeFileSync(file, 8 * 1024 * 1024);
+    digest.update(
+      `${JSON.stringify([relative(root, file).split(sep).join("/"), createHash("sha256").update(bytes).digest("hex")])}\n`,
+    );
+  }
+  return digest.digest("hex");
+}

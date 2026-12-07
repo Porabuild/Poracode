@@ -18,6 +18,7 @@ import { verifyRuntimeResources } from "../shared/runtimeResourceInventory";
 import { RUNTIME_BUILD_SOURCE_HASH as SOURCE_HASH_PLACEHOLDER } from "../shared/runtimeBuildIdentity";
 
 import { readRuntimeSourceDeclaration } from "./runtimeSourceDeclaration";
+import { nativeLauncherSourceFingerprint } from "./nativeLauncherIdentity";
 
 const taskRequire = createRequire(import.meta.url);
 const roots: string[] = [];
@@ -44,6 +45,7 @@ async function fixture() {
     "native/pty-job-owner",
     "resources/plugins",
     "scripts",
+    "scripts/lib",
     "out",
   ])
     await mkdir(join(root, path), { recursive: true });
@@ -53,6 +55,12 @@ async function fixture() {
     "bunfig.toml",
     "scripts/prepare-agent-plugins.mjs",
     "scripts/prepare-pty-job-owner.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+    "src/build/nativeLauncherIdentity.ts",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "native/pty-job-owner/Cargo.toml",
     "native/pty-job-owner/main.rs",
     "packages/poracode-cli/lib/completion.mjs",
     "packages/poracode-cli/lib/desktopBundle.mjs",
@@ -121,7 +129,7 @@ it("captures native owner source and generator inputs and refuses a stale staged
       formatVersion: 1,
       protocolVersion: 1,
       helperVersion: "1.0.0",
-      sourceSha256: createHash("sha256").update("").digest("hex"),
+      sourceSha256: nativeLauncherSourceFingerprint(root, "pty-job-owner"),
       targets: {
         "win32-x64": {
           relativePath: "win32-x64/pty-job-owner-v1.exe",
@@ -138,10 +146,21 @@ it("captures native owner source and generator inputs and refuses a stale staged
     "bundled-plugins",
     "pty-job-owner",
   ]);
-  await writeFile(join(root, "native/pty-job-owner/main.rs"), "changed source");
-  expect(() => readRuntimeSourceDeclaration(root, {})).toThrow(
-    "Staged PTY job owner source differs",
-  );
+  for (const path of [
+    "native/pty-job-owner/main.rs",
+    "native/pty-job-owner/Cargo.toml",
+    "native/Cargo.toml",
+    "native/Cargo.lock",
+    "native/rust-toolchain.toml",
+    "scripts/prepare-pty-job-owner.mjs",
+    "scripts/lib/native-helper-prepare.mjs",
+  ]) {
+    await writeFile(join(root, path), "changed source");
+    expect(() => readRuntimeSourceDeclaration(root, {})).toThrow(
+      "Staged PTY job owner source differs",
+    );
+    await writeFile(join(root, path), "");
+  }
 });
 
 it("refuses a bundled application module outside the declared source roots", async () => {

@@ -1,0 +1,73 @@
+[workspace]
+resolver = "3"
+members = [
+  "computer-use-helper",
+  "git-helper",
+  "mcp-relay",
+  "pty-job-owner",
+  "server-service-launcher",
+  "crates/poracode-framing",
+  "crates/poracode-hello",
+  "crates/poracode-custody",
+  "crates/poracode-paths",
+  "crates/poracode-terminal",
+]
+# The PTY owner links Windows system libraries and is built explicitly on
+# Windows; the default workspace selection remains usable on other hosts.
+default-members = [
+  "computer-use-helper",
+  "git-helper",
+  "mcp-relay",
+  "server-service-launcher",
+  "crates/poracode-framing",
+  "crates/poracode-hello",
+  "crates/poracode-custody",
+  "crates/poracode-paths",
+  "crates/poracode-terminal",
+]
+exclude = ["git-helper/vendor/gix-hash"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[patch.crates-io]
+# Backport the upstream faster-hex upgrade to drop heapless 0.8.
+# Remove once the released gitoxide stack includes the fix.
+gix-hash = { path = "git-helper/vendor/gix-hash" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Panic strategy is workspace-wide: computer-use catches a panic per job, so
+# git-helper and mcp-relay must also unwind instead of their former abort.
+panic = "unwind"
+
+[profile.release.package.poracode-computer-use]
+# Cargo cannot override LTO per package; computer-use now shares full LTO.
+opt-level = 3
+strip = "debuginfo"
+
+# The two previously rustc-built Windows launchers retain their optimization
+# and debug settings while still using the shared unwind panic strategy.
+[profile.launcher]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 16
+strip = false

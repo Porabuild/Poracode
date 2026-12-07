@@ -504,8 +504,8 @@ describe("WslBridgeServer", () => {
     await manager.dispose();
   });
 
-  it.each(["2.17.0", "2.18.0", "2.19.0"])(
-    "replaces a running %s helper with the stdin-capable 2.20.0 build",
+  it.each(["2.17.0", "2.18.0", "2.19.0", "2.20.0"])(
+    "replaces a running %s helper with the containment-safe 2.21.0 build",
     async (previousVersion) => {
       // The previous deployment permits project-relative symlinks to escape.
       // Rejection must run in the deployed helper, not just the host client.
@@ -532,8 +532,8 @@ describe("WslBridgeServer", () => {
         deploy: () => ({ home: "/h", linuxBaseDir: "/h/.poracode" }),
         spawn: () => {
           const child = new FakeChild();
-          // First child predates the app update; fresh spawns serve 2.20.0.
-          const version = children.length === 0 ? previousVersion : "2.20.0";
+          // First child predates the app update; fresh spawns serve 2.21.0.
+          const version = children.length === 0 ? previousVersion : "2.21.0";
           const port = children.length === 0 ? 9200 : 9201;
           children.push(child);
           setImmediate(() => {
@@ -548,7 +548,7 @@ describe("WslBridgeServer", () => {
 
       const first = await manager.ensureBridge("Ubuntu");
       // The app update restaged the helper: same distro, new bundled constant.
-      writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "2.20.0";\n`, "utf8");
+      writeFileSync(join(helpersDir, "bridge.mjs"), `const BRIDGE_VERSION = "2.21.0";\n`, "utf8");
       const second = await manager.ensureBridge("Ubuntu");
 
       expect(children).toHaveLength(2);
@@ -559,8 +559,8 @@ describe("WslBridgeServer", () => {
     },
   );
 
-  it("ships 2.20.0 as the bundled bridge version", () => {
-    expect(readBundledHelperVersion("bridge.mjs", "BRIDGE_VERSION", __dirname)).toBe("2.20.0");
+  it("ships 2.21.0 as the bundled bridge version", () => {
+    expect(readBundledHelperVersion("bridge.mjs", "BRIDGE_VERSION", __dirname)).toBe("2.21.0");
   });
 
   it("does not respawn when booted version matches the bundled version", async () => {
