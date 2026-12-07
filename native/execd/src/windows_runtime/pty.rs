@@ -837,6 +837,40 @@ mod reconciliation_tests {
     }
 
     #[test]
+    fn last_job_handle_removes_name_even_while_a_member_is_running() {
+        let name = format!("Local\\poracode-execd-test-{}", Uuid::new_v4());
+        let wide_name = wide(&name);
+        // Leave kill-on-close disabled to observe namespace lifetime separately
+        // from the asynchronous termination of a job's processes.
+        let job = create_job(&name).unwrap();
+        let mut child = ChildGuard(
+            Command::new("ping.exe")
+                .args(["-n", "30", "127.0.0.1"])
+                .spawn()
+                .unwrap(),
+        );
+        let process = HANDLE(child.0.as_raw_handle());
+        unsafe { AssignProcessToJobObject(job.0, process).unwrap() };
+        let mut member = windows::core::BOOL(0);
+        unsafe { IsProcessInJob(process, Some(job.0), &mut member).unwrap() };
+        assert!(member.as_bool());
+
+        drop(job);
+        let error =
+            unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide_name.as_ptr())) }.unwrap_err();
+        assert_eq!(
+            error.code(),
+            windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()
+        );
+        assert!(child.0.try_wait().unwrap().is_none());
+
+        // Reusing the name creates a different job, not a handle to the old one.
+        let replacement = create_job(&name).unwrap();
+        unsafe { IsProcessInJob(process, Some(replacement.0), &mut member).unwrap() };
+        assert!(!member.as_bool());
+    }
+
+    #[test]
     fn missing_same_boot_job_never_proves_retirement() {
         let session = session_identity().unwrap();
         let id = Uuid::new_v4().to_string();

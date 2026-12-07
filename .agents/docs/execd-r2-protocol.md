@@ -185,6 +185,100 @@ closed: a same-boot missing-job record remains unresolved on repeated recovery,
 leaving its affected scope blocked until retirement can be proved, such as by
 establishing a different boot.
 
+### Why a missing job cannot be recovered in R2
+
+This is an evidence boundary, not a retry or timeout problem:
+
+- `CreateJobObjectW` with the current null security attributes creates a
+  non-inheritable handle. The job name is in the session-local namespace, and
+  the name is not an immutable object identity: after its last handle closes,
+  Windows removes the name of a temporary object even if other kernel
+  references keep the object alive. A later create can therefore make a
+  different job with the same name. The executor rejects an existing name at
+  creation, but cannot reopen the old object after its name disappears.
+  [Microsoft: CreateJobObjectW](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-createjobobjectw),
+  [object lifetime](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/life-cycle-of-an-object).
+- The executor sets `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` before process
+  creation and passes the job in `PROC_THREAD_ATTRIBUTE_JOB_LIST`. That limit
+  triggers only on the **last** job-handle close; another open or duplicated
+  handle delays it. It requests termination of associated processes, not proof
+  that every process has reached the signaled state. `TerminateJobObject` acts
+  as if `TerminateProcess` were called on each member; the latter is
+  asynchronous and its documented completion check is a process-handle wait.
+  The published contracts do not make a missing name a completion barrier.
+  [Microsoft: job objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects),
+  [TerminateJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-terminatejobobject),
+  [TerminateProcess](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess).
+- A `starting` row is committed before process creation and the PID and
+  creation time are committed only after creation. The same row and absent job
+  name are therefore consistent both with a crash before creation and with a
+  crash after creation but before the identity commit, while job members have
+  not all been proved signaled. Similarly, a matching exited root says nothing
+  about an unrecorded descendant. The R2 row, admission witness, session and
+  accessible job APIs do not distinguish these histories. Enumerating PIDs or
+  waiting on the root cannot reconstruct the missing generation-bound member
+  handles; a PID or parent PID alone can be reused or belong to an unrelated
+  process.
+- Even a retained job handle is not sufficient for the existing proof if a
+  member exited or disappeared from the job PID list before its process handle
+  was captured. R2 compares the number of captured handles with the job's
+  lifetime `TotalProcesses` and waits on every handle. `ActiveProcesses == 0`,
+  an empty PID list, and job completion-port notifications are not documented
+  equivalents of those waits; ordinary job notifications are not guaranteed
+  to be delivered. A [reported Windows 11 reproduction](https://learn.microsoft.com/en-us/answers/a/13004479)
+  observed zero accounting and an empty list while a retained member handle
+  was still unsignaled. [Microsoft: job accounting](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information),
+  [completion-port notifications](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_associate_completion_port).
+
+This reasoning applies to processes actually associated with the job. Windows
+does not put every externally brokered process in its caller's job; for
+example, `Win32_Process.Create` is an explicit exception to ordinary child
+inheritance. A job proof cannot establish the state of such external effects.
+
+### Minimum additional custody for future executions
+
+To recover after an executor crash without changing the retirement standard,
+the smallest candidate is one root-scoped custody process that survives the
+executor and retains the exact job and member handles, together with a
+mechanism that **provably captures every member**, including short-lived members
+and in-flight creations. The keeper must own or fence process creation, bind
+the job and operation/sequence/generation/lease/scope to the durable admission
+before any process effect, and retain an authenticated exact-executor process
+handle. On control loss it must fence admission, actively terminate the job
+(its own handle prevents kill-on-close), account for all members, wait for the
+complete captured set and the old executor, and durably commit the exact
+retirement proof before acknowledging it. Recovery may consume that proof only
+after the existing epoch, identity, store and inventory checks. Missing
+handles, an in-flight creation without a proven fence, proof-write failure,
+or an unjoined resource remain unresolved.
+
+This design adds a liveness and trust assumption: the keeper and its evidence
+mechanism survive until proof is durable. A keeper alone does **not** solve
+complete member capture: the current PID list and best-effort notifications can
+miss a short-lived member, so the existing accounting check must still fail
+closed. A documented, equivalent kernel completion barrier or a separately
+validated complete-capture mechanism is required for unconditional recovery of
+ordinary process trees. If the executor and keeper both die before the proof is
+durable, their handles can still vanish and the original ambiguity returns;
+arbitrary simultaneous crashes therefore need stronger OS-held evidence or a
+stronger availability assumption. A timeout is not such evidence.
+
+Two possible building blocks do not by themselves establish that missing
+evidence. A debugger started with `DEBUG_PROCESS` receives creation handles,
+but its documented descendant coverage excludes processes that start a new
+debugging chain; it also changes application debugging behavior. Permanent
+object names require `SeCreatePermanentPrivilege` and do not supply the missing
+member-handle waits. Either approach needs its own security, compatibility and
+completeness proof before use.
+[Microsoft: debugging descendants](https://learn.microsoft.com/en-us/windows/win32/debug/process-functions-for-debugging),
+[permanent-object privilege](https://learn.microsoft.com/en-us/windows/win32/secauthz/privilege-constants).
+
+This is a design requirement, not an implemented protocol. It cannot recover
+already missing R2 jobs retroactively. A future implementation must version and
+migrate its store and protocol deliberately, preserve legacy unresolved rows,
+and test crashes around admission, handoff, launch, termination and proof
+commit, including keeper loss and transient members.
+
 ## Host reconciliation
 
 The host custody journal remains authoritative for user-visible scope state.

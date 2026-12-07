@@ -135,7 +135,7 @@ function stagedFiles(f) {
   return runtimeDirectoryFiles(f.outDir).map(({ path, source }) => [path, readFileSync(source)]);
 }
 
-test("refuses unsupported hosts without writing or invoking cargo", () => {
+void test("refuses unsupported hosts without writing or invoking cargo", () => {
   const f = fixture("unsupported");
   let calls = 0;
   assert.throws(() => build(f, { hostPlatform: "linux", run: () => calls++ }), /native Windows/);
@@ -144,7 +144,7 @@ test("refuses unsupported hosts without writing or invoking cargo", () => {
   assert.equal(existsSync(f.outDir), false);
 });
 
-test("handshakes the host, structurally checks the cross target, and removes Cargo outputs", () => {
+void test("handshakes the host, structurally checks the cross target, and removes Cargo outputs", () => {
   const f = fixture("both");
   const triples = [],
     tempDirs = [],
@@ -177,7 +177,7 @@ test("handshakes the host, structurally checks the cross target, and removes Car
   assert(tempDirs.every((dir) => !existsSync(dir)));
 });
 
-test(
+void test(
   "accepts differently cased Windows source and output paths",
   { skip: process.platform !== "win32" },
   () => {
@@ -191,7 +191,7 @@ test(
   },
 );
 
-test("refuses an aliased source root before invoking Cargo", () => {
+void test("refuses an aliased source root before invoking Cargo", () => {
   const f = fixture("source-alias");
   const alias = join(dirname(f.sourceRoot), "source-link");
   symlinkSync(f.sourceRoot, alias, process.platform === "win32" ? "junction" : "dir");
@@ -205,7 +205,7 @@ test("refuses an aliased source root before invoking Cargo", () => {
 });
 
 for (const suffix of ["", "nested"]) {
-  test(`refuses junction output ${suffix || "root"} before writing or invoking Cargo`, () => {
+  void test(`refuses junction output ${suffix || "root"} before writing or invoking Cargo`, () => {
     const f = fixture(`output-alias-${suffix || "root"}`);
     const destination = join(dirname(f.outDir), "destination");
     const alias = join(dirname(f.outDir), "output-link");
@@ -221,7 +221,7 @@ for (const suffix of ["", "nested"]) {
   });
 }
 
-test("rechecks output ancestry after building before creating a pending marker", () => {
+void test("rechecks output ancestry after building before creating a pending marker", () => {
   const f = fixture("output-alias-during-build");
   const destination = join(dirname(f.outDir), "destination");
   mkdirSync(destination);
@@ -241,7 +241,7 @@ test("rechecks output ancestry after building before creating a pending marker",
   assert.deepEqual(readdirSync(destination), []);
 });
 
-test("reuses same-source targets, retries a missing cross target and never rewrites an unchanged manifest", () => {
+void test("reuses same-source targets, retries a missing cross target and never rewrites an unchanged manifest", () => {
   const f = fixture("cache");
   const first = build(f, { hostOnly: true });
   const commands = [];
@@ -268,7 +268,7 @@ test("reuses same-source targets, retries a missing cross target and never rewri
 });
 
 for (const hostOnly of [true, false]) {
-  test(`replaces valid v1 staging with v2 through pending publication (hostOnly=${hostOnly})`, () => {
+  void test(`replaces valid v1 staging with v2 through pending publication (hostOnly=${hostOnly})`, () => {
     const f = fixture(`legacy-replace-${hostOnly}`);
     const old = legacyStaging(f, hostOnly ? ["win32-x64"] : ["win32-x64", "win32-arm64"]);
     const before = stagedFiles(f);
@@ -310,7 +310,7 @@ for (const hostOnly of [true, false]) {
   });
 }
 
-test("rebuilds changed-source v1 staging for an arm64 host", () => {
+void test("rebuilds changed-source v1 staging for an arm64 host", () => {
   const f = fixture("legacy-arm64");
   const old = legacyStaging(f, ["win32-arm64"]);
   writeFileSync(join(f.sourceRoot, "native/execd/src/main.rs"), "new source");
@@ -331,7 +331,7 @@ test("rebuilds changed-source v1 staging for an arm64 host", () => {
   assert(readExecdArtifact(f.outDir, "win32-arm64"));
 });
 
-test("v1 replacement preserves a staged cross target on host-only or cross build failure", () => {
+void test("v1 replacement preserves a staged cross target on host-only or cross build failure", () => {
   const f = fixture("legacy-cross-failure");
   legacyStaging(f, ["win32-x64", "win32-arm64"]);
   const before = stagedFiles(f);
@@ -382,7 +382,7 @@ for (const [name, corrupt] of Object.entries({
     manifest.targets["win32-x64"].sha256 = createHash("sha256").update(bytes).digest("hex");
   },
 })) {
-  test(`refuses and preserves ${name} in v1-looking staging`, () => {
+  void test(`refuses and preserves ${name} in v1-looking staging`, () => {
     const f = fixture(`legacy-invalid-${name}`);
     const manifest = legacyStaging(f, ["win32-x64", "win32-arm64"]);
     corrupt({ f, manifest });
@@ -395,7 +395,7 @@ for (const [name, corrupt] of Object.entries({
   });
 }
 
-test("refuses a legacy artifact reached through a junction", () => {
+void test("refuses a legacy artifact reached through a junction", () => {
   const f = fixture("legacy-junction");
   legacyStaging(f);
   const directory = join(f.outDir, "win32-x64");
@@ -409,7 +409,7 @@ test("refuses a legacy artifact reached through a junction", () => {
   assert.deepEqual(readFileSync(join(destination, "execd-v1.exe")), before);
 });
 
-test("rejects an interrupted v1 replacement and preserves its pending files", () => {
+void test("rejects an interrupted v1 replacement and preserves its pending files", () => {
   const f = fixture("legacy-interrupted");
   legacyStaging(f, ["win32-x64", "win32-arm64"]);
   let renames = 0;
@@ -429,7 +429,7 @@ test("rejects an interrupted v1 replacement and preserves its pending files", ()
   assert.deepEqual(stagedFiles(f), before);
 });
 
-test("refuses a v2 manifest mixed with a previous v1 target", () => {
+void test("refuses a v2 manifest mixed with a previous v1 target", () => {
   const f = fixture("legacy-mixed-v2-manifest");
   build(f);
   const oldBytes = guiBytes("aarch64");
@@ -442,7 +442,7 @@ test("refuses a v2 manifest mixed with a previous v1 target", () => {
   assert.deepEqual(stagedFiles(f), before);
 });
 
-test("an overlapping v1 replacement leaves the winning v2 publication intact", () => {
+void test("an overlapping v1 replacement leaves the winning v2 publication intact", () => {
   const f = fixture("legacy-overlapping");
   legacyStaging(f);
   let winner;
@@ -463,7 +463,7 @@ test("an overlapping v1 replacement leaves the winning v2 publication intact", (
   assert.deepEqual(execdResource(f.outDir).manifest, winner);
 });
 
-test("refuses source and staging drift during v1 replacement", () => {
+void test("refuses source and staging drift during v1 replacement", () => {
   const source = fixture("legacy-source-drift");
   legacyStaging(source);
   const before = stagedFiles(source);
@@ -498,7 +498,7 @@ test("refuses source and staging drift during v1 replacement", () => {
   assert(!existsSync(join(staging.outDir, "manifest.json.pending")));
 });
 
-test("allows a missing optional cross target and retries it on the next run", () => {
+void test("allows a missing optional cross target and retries it on the next run", () => {
   const f = fixture("cross-retry");
   const first = build(f, {
     run: (command, args, options) => {
@@ -511,7 +511,7 @@ test("allows a missing optional cross target and retries it on the next run", ()
   assert(build(f).targets["win32-arm64"]);
 });
 
-test("refuses changed-source host-only or a failed cross rebuild without orphaning stale files", () => {
+void test("refuses changed-source host-only or a failed cross rebuild without orphaning stale files", () => {
   const f = fixture("stale-cross");
   const old = build(f),
     before = readFileSync(join(f.outDir, "manifest.json"));
@@ -533,7 +533,7 @@ test("refuses changed-source host-only or a failed cross rebuild without orphani
   assert.notEqual(build(f).sourceSha256, old.sourceSha256);
 });
 
-test("refuses drift in source during the build and removes Cargo output", () => {
+void test("refuses drift in source during the build and removes Cargo output", () => {
   const f = fixture("drift"),
     dirs = [];
   assert.throws(
@@ -554,7 +554,7 @@ test("refuses drift in source during the build and removes Cargo output", () => 
   assert(dirs.every((dir) => !existsSync(dir)));
 });
 
-test("preserves and refuses an interrupted publication even if an old target still matches", () => {
+void test("preserves and refuses an interrupted publication even if an old target still matches", () => {
   const f = fixture("interrupt");
   build(f);
   writeFileSync(join(f.sourceRoot, "native/execd/src/main.rs"), "changed");
@@ -577,7 +577,7 @@ test("preserves and refuses an interrupted publication even if an old target sti
   assert.deepEqual(readFileSync(pending), before);
 });
 
-test("an overlapping loser removes only its own marker and leaves the winner usable", () => {
+void test("an overlapping loser removes only its own marker and leaves the winner usable", () => {
   const f = fixture("overlapping-winner");
   let winner;
   assert.throws(
@@ -602,7 +602,7 @@ test("an overlapping loser removes only its own marker and leaves the winner usa
   assert.deepEqual(build(f, { hostOnly: true }), winner);
 });
 
-test("an overlapping preparer never removes another active marker", () => {
+void test("an overlapping preparer never removes another active marker", () => {
   const f = fixture("overlapping-active");
   let attempted = false;
   const winner = build(f, {
@@ -622,7 +622,7 @@ test("an overlapping preparer never removes another active marker", () => {
   assert.deepEqual(execdResource(f.outDir).manifest, winner);
 });
 
-test("an exclusive-create loser preserves the competing preparer's marker", () => {
+void test("an exclusive-create loser preserves the competing preparer's marker", () => {
   const f = fixture("overlapping-exclusive-create");
   const pending = join(f.outDir, "manifest.json.pending");
   assert.throws(
@@ -643,7 +643,7 @@ test("an exclusive-create loser preserves the competing preparer's marker", () =
   assert.equal(readFileSync(pending, "utf8"), "active publication");
 });
 
-test("refuses unexpected files and concurrent staging mutations", () => {
+void test("refuses unexpected files and concurrent staging mutations", () => {
   const f = fixture("concurrent");
   build(f, { hostOnly: true });
   writeFileSync(join(f.sourceRoot, "native/execd/src/main.rs"), "changed");
@@ -671,7 +671,7 @@ for (const [name, value] of Object.entries({
   fields: { future: true },
   invalid: null,
 })) {
-  test(`refuses and preserves ${name} manifest without invoking cargo`, () => {
+  void test(`refuses and preserves ${name} manifest without invoking cargo`, () => {
     const f = fixture(`manifest-${name}`);
     const manifest = build(f, { hostOnly: true });
     const file = join(f.outDir, "manifest.json");
@@ -710,7 +710,7 @@ for (const [name, response] of Object.entries({
   arch: JSON.stringify({ ...correctHello, arch: "arm64" }),
   extra: JSON.stringify({ ...correctHello, extra: true }),
 })) {
-  test(`refuses ${name} --hello for a compiled and cached host`, () => {
+  void test(`refuses ${name} --hello for a compiled and cached host`, () => {
     const f = fixture(`hello-${name}`);
     const wrong = (command, args, options) =>
       command === "cargo" ? fakeCompiler(command, args, options) : response;
@@ -721,7 +721,7 @@ for (const [name, response] of Object.entries({
   });
 }
 
-test("bounds a hanging --hello and refuses cached host timeouts too", () => {
+void test("bounds a hanging --hello and refuses cached host timeouts too", () => {
   const f = fixture("hello-timeout");
   assert.throws(
     () =>
@@ -755,7 +755,7 @@ test("bounds a hanging --hello and refuses cached host timeouts too", () => {
   assert.deepEqual(execdResource(f.outDir).manifest, manifest);
 });
 
-test("rejects structurally invalid cross output without blocking a valid host target", () => {
+void test("rejects structurally invalid cross output without blocking a valid host target", () => {
   const f = fixture("cross-invalid-pe");
   const manifest = build(f, {
     outDir: join(f.outDir, "execd"),
@@ -773,7 +773,7 @@ test("rejects structurally invalid cross output without blocking a valid host ta
   assert.throws(() => verifyDesktopExecdTargets(f.outDir, ["arm64"]), /win32-arm64/);
 });
 
-test("rejects invalid compiled PE output before publication", () => {
+void test("rejects invalid compiled PE output before publication", () => {
   const f = fixture("bad-pe");
   assert.throws(
     () =>
