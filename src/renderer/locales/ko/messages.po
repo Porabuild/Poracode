@@ -325,11 +325,6 @@ msgstr "{0}MB 다운로드"
 msgid "{0} memories · {1} waiting · {2} skill suggestions"
 msgstr "메모리 {0} · 대기 {1} · 스킬 제안 {2}"
 
-#. placeholder {0}: capabilities.models.length
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "{0} models"
-#~ msgstr "모델 {0}개"
-
 #. placeholder {0}: agent.name
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
@@ -831,14 +826,6 @@ msgstr "{targetLabel}에 {sourceAgentLabel}이(가) 설정되어 있지 않고 �
 msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that continues there."
 msgstr "{targetLabel}에 {sourceAgentLabel}이(가) 설정되어 있지 않습니다. 그곳에서 이어서 작업할 에이전트를 선택하세요."
 
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "{sourceCrewName} comes along."
-#~ msgstr "{sourceCrewName}이(가) 함께 이동합니다."
-
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-#~ msgstr "{sourceCrewName}은(는) 유지되지 않습니다: {targetProviderLabel}은(는) 크루를 이끌 수 없습니다."
-
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
 msgstr "{stepCount, plural, other {# 단계}}"
@@ -1085,10 +1072,6 @@ msgstr "7일"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "후보가 더 이상 실험 브랜치에 있지 않습니다."
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "A Cursor profile with this name already exists."
-#~ msgstr "같은 이름의 Cursor 프로필이 이미 있습니다."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "A delete never waits on a model. Text is saved first, then read later."
@@ -1308,14 +1291,6 @@ msgstr "ACP"
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "ACP Agents"
 msgstr "ACP 에이전트"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "ACP installed"
-#~ msgstr "ACP 설치됨"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "ACP not installed"
-#~ msgstr "ACP 설치되지 않음"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ActionsSection.tsx
 msgid "Action command"
@@ -2155,10 +2130,6 @@ msgstr "계속하려면 이 질문에 답하세요"
 #: src/renderer/components/providers/antigravity/manifest.ts
 msgid "Antigravity"
 msgstr "Antigravity"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#~ msgid "Antigravity ACP"
-#~ msgstr "Antigravity ACP"
 
 #: src/renderer/components/common/EffortContextMenu/ContextSizeReloadPopover.tsx
 msgid "Any subagents still running when the session reloads will be stopped."
@@ -3756,10 +3727,6 @@ msgstr "녹음 방법과 음성이 기록되는 위치를 선택하세요."
 msgid "Choose import destination"
 msgstr "가져오기 대상 선택"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Choose OpenCode, then the Ollama model for a Crew role."
-msgstr "Crew 역할에는 OpenCode를 선택한 다음 Ollama 모델을 선택하세요."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "모델 ID를 선택하거나 입력하세요"
@@ -4295,10 +4262,6 @@ msgstr "클라우드 저장소 목록"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Cloud sessions use their own workspace. Local files and local MCP processes are unavailable."
 msgstr "클라우드 세션은 자체 작업 영역을 사용합니다. 로컬 파일과 로컬 MCP 프로세스는 사용할 수 없습니다."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Cloud-only tags are excluded from this list."
-msgstr "클라우드 전용 태그는 이 목록에서 제외됩니다."
 
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Cmd+Enter"
@@ -5022,10 +4985,6 @@ msgstr "중단한 곳에서 계속하세요"
 msgid "Continue where you left off."
 msgstr "중단한 곳에서 계속하세요."
 
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "Continue with"
-#~ msgstr "다음으로 계속"
-
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
 msgstr "불완전한 기록으로 계속"
@@ -5522,10 +5481,6 @@ msgstr "후보 {0}({label})의 풀 리퀘스트 생성"
 msgid "Create a schedule"
 msgstr "일정 만들기"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-#~ msgstr "고유한 사용자 API 키로 두 번째 Cursor 계정을 만듭니다. Cursor CLI와 ACP는 기기에서 로그인을 하나 공유하므로 기본 Cursor 타일에 남습니다."
-
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
 msgstr "테마 만들기"
@@ -5537,10 +5492,6 @@ msgstr "한 번의 클릭으로 유용한 루틴을 만들고 언제든지 조�
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
 msgstr "작업 영역 만들기"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Create another Grok Build SDK profile with its own User API key."
-#~ msgstr "별도의 사용자 API 키로 Grok Build SDK 프로필을 하나 더 만듭니다."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Create custom theme"
@@ -5871,73 +5822,6 @@ msgstr "현재 연속 기록"
 #: src/renderer/views/ProfileOverlay/parts/StatStrip.tsx
 msgid "Current streak"
 msgstr "현재 연속 기록"
-
-#: src/renderer/components/providers/cursor/manifest.ts
-#~ msgid "Cursor"
-#~ msgstr "Cursor"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
-#~ msgstr "턴이 실행되는 동안에는 Cursor가 대화를 요약할 수 없습니다. 턴이 끝나면 /summarize를 다시 보내세요."
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Cursor CLI (ACP)"
-#~ msgstr "Cursor CLI (ACP)"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
-#~ msgstr "Cursor가 대화를 요약하지 못해 대화는 변경되지 않았습니다."
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
-#~ msgstr "Cursor가 요약을 작성하지 못해 대신 대화의 잘린 사본을 저장했습니다."
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor profile API key"
-#~ msgstr "Cursor 프로필 API 키"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor profile API key saved."
-#~ msgstr "Cursor 프로필 API 키를 저장했습니다."
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Cursor profile name"
-#~ msgstr "Cursor 프로필 이름"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Cursor profile renamed."
-#~ msgstr "Cursor 프로필 이름을 변경했습니다."
-
-#: src/renderer/components/providers/cursor/index.tsx
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Cursor SDK"
-#~ msgstr "Cursor SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key"
-#~ msgstr "Cursor SDK API 키"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key removed."
-#~ msgstr "Cursor SDK API 키를 제거했습니다."
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key saved."
-#~ msgstr "Cursor SDK API 키를 저장했습니다."
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Cursor SDK is up to date."
-#~ msgstr "Cursor SDK가 최신 상태입니다."
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Cursor SDK update targets"
-#~ msgstr "Cursor SDK 업데이트 대상"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK updated to v{nextVersion}."
-#~ msgstr "Cursor SDK를 v{nextVersion}(으)로 업데이트했습니다."
 
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
@@ -6778,10 +6662,6 @@ msgstr "탐색"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Discover skills and MCP servers from your marketplace sources."
 msgstr "마켓플레이스 소스에서 스킬과 MCP 서버를 찾아보세요."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Discovered routes"
-msgstr "감지된 경로"
 
 #: src/renderer/components/thread/AgentDiscoveryOverlay.tsx
 msgid "Discovering agents…"
@@ -8354,10 +8234,6 @@ msgid "First-class Command Code CLI integration using Poracode's native runtime.
 msgstr "Poracode의 네이티브 런타임을 사용한 최고 수준의 Command Code CLI 통합."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "First-class Cursor integration using ACP or the public SDK runtime."
-#~ msgstr "ACP 또는 공개 SDK 런타임을 사용하는 완전한 Cursor 통합입니다."
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Factory Droid integration using Poracode's ACP runtime."
 msgstr "Poracode의 ACP 런타임을 사용하는 Factory Droid 일급 통합입니다."
 
@@ -8368,10 +8244,6 @@ msgstr "Poracode의 네이티브 런타임을 사용하는 일급 Gemini CLI 통
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class GitHub Copilot CLI integration using Poracode's native runtime."
 msgstr "Poracode의 네이티브 런타임을 사용하는 일급 GitHub Copilot CLI 통합."
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "First-class Grok Build CLI integration using Poracode's native runtime."
-#~ msgstr "Poracode의 기본 런타임을 사용하는 최고 수준의 Grok Build CLI 통합."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Kimi Code CLI integration using Poracode's native runtime."
@@ -8528,10 +8400,6 @@ msgstr "글꼴 및 스크롤"
 #: src/renderer/utils/projectIcons.ts
 msgid "Food & drink"
 msgstr "음식 및 음료"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#~ msgid "For GUI chats, install Antigravity ACP."
-#~ msgstr "GUI 채팅을 사용하려면 Antigravity ACP를 설치하세요."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Force Delete"
@@ -9048,10 +8916,6 @@ msgstr "프로젝트별 그룹화"
 msgid "GUI chat font size"
 msgstr "GUI 채팅 글꼴 크기"
 
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "GUI runtime"
-#~ msgstr "GUI 런타임"
-
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 msgid "Guide"
 msgstr "가이드"
@@ -9083,14 +8947,6 @@ msgstr "리드를 넘기시겠습니까?"
 #: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Hand off thread"
 msgstr "스레드 넘기기"
-
-#: src/renderer/components/crew/LeadHandoffConfirm.tsx
-#~ msgid "Hand off to {targetLabel}?"
-#~ msgstr "{targetLabel}(으)로 넘기시겠습니까?"
-
-#: src/renderer/components/crew/CrewMemberRow.tsx
-#~ msgid "Hand off to another lead…"
-#~ msgstr "다른 리드에게 넘기기…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9239,10 +9095,6 @@ msgstr "모두 숨기기"
 msgid "Hide browser"
 msgstr "브라우저 숨기기"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Hide canonical runtime item inspector"
-#~ msgstr "표준 런타임 항목 검사기 숨기기"
-
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Hide context usage details"
@@ -9301,10 +9153,6 @@ msgstr "{0}의 스킬 숨기기"
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 msgid "Hide tasks; they keep running"
 msgstr "작업 숨기기; 실행은 계속됩니다"
-
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-#~ msgid "Hide terminal"
-#~ msgstr "터미널 숨기기"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -9865,10 +9713,6 @@ msgstr "이 프로젝트 내부"
 msgid "Inspect"
 msgstr "검사"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Inspect canonical runtime items"
-#~ msgstr "표준 런타임 항목 검사"
-
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
 msgstr "스레드와 터미널 패널을 확인하고 git, 풀 리퀘스트, 일정을 제어합니다."
@@ -9909,23 +9753,6 @@ msgstr "{0}을(를) 설치합니다."
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Install {badge}"
 msgstr "{badge} 설치"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-#~ msgid "Install ACP"
-#~ msgstr "ACP 설치"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install ACP + SDK"
-#~ msgstr "ACP + SDK 설치"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install ACP + SDK in {environment}"
-#~ msgstr "{environment}에 ACP + SDK 설치"
-
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-#~ msgid "Install ACP in {environment}"
-#~ msgstr "{environment}에 ACP 설치"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Install agents from the ACP registry"
@@ -9976,23 +9803,6 @@ msgstr "{environment}에 CLI / ACP 설치"
 msgid "Install CLI hooks"
 msgstr "CLI 후크 설치"
 
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor Agent (ACP)"
-#~ msgstr "Cursor Agent(ACP) 설치"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor Agent (ACP) in {environment}"
-#~ msgstr "{environment}에 Cursor Agent(ACP) 설치"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Install Cursor SDK"
-#~ msgstr "Cursor SDK 설치"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor SDK in {environment}"
-#~ msgstr "{environment}에 Cursor SDK 설치"
-
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "Install GitHub CLI (gh) on {executionHost}, then retry."
 msgstr "{executionHost}에 GitHub CLI (gh)를 설치한 후 다시 시도하세요."
@@ -10018,14 +9828,6 @@ msgstr "iOS 입력 및 접근성을 위해 이 호스트에 Meta idb와 idb_comp
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Install native providers first; use ACP for additional protocol agents."
 msgstr "기본 공급자를 먼저 설치하십시오. 추가 프로토콜 에이전트에는 ACP를 사용하십시오."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Install Ollama on this host from <0>ollama.com/download</0>, then keep it running with <1>ollama serve</1>."
-msgstr "이 호스트에 <0>ollama.com/download</0>에서 Ollama를 설치한 다음 <1>ollama serve</1>로 계속 실행하세요."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Install OpenCode for this host to detect Ollama models."
-msgstr "Ollama 모델을 감지하려면 이 호스트에 OpenCode를 설치하세요."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10353,10 +10155,6 @@ msgstr "가로 오른쪽"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Language"
 msgstr "언어"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Language and sidebar shortcuts"
-#~ msgstr "언어 및 사이드바 바로가기"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -11215,10 +11013,6 @@ msgstr "읽지 않음으로 표시"
 msgid "Mark as viewed"
 msgstr "확인함으로 표시"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Mark done"
-#~ msgstr "완료로 표시"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
@@ -11853,10 +11647,6 @@ msgstr "모델"
 msgid "Models available on the connected host for the selected language."
 msgstr "선택한 언어로 연결된 호스트에서 사용할 수 있는 모델입니다."
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Models OpenCode discovered from this host's configured Ollama endpoint."
-msgstr "이 호스트에 구성된 Ollama 엔드포인트에서 OpenCode가 감지한 모델."
-
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Modes"
@@ -12259,10 +12049,6 @@ msgstr "새 Codex 프로필 홈 디렉터리"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "New crew"
 msgstr "새 크루"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "New Cursor profile API key"
-#~ msgstr "새 Cursor 프로필 API 키"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "New environment"
@@ -12804,10 +12590,6 @@ msgstr "{agent}에 사용할 수 있는 모델이 없습니다. 설정에서 에
 msgid "No models found"
 msgstr "모델을 찾을 수 없습니다."
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "No Ollama models detected. Pull a model, then Refresh."
-msgstr "Ollama 모델이 감지되지 않았습니다. 모델을 받은 다음 새로 고치세요."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "No online paired hosts to sync with."
 msgstr "동기화할 온라인 페어링 호스트가 없습니다."
@@ -13082,10 +12864,6 @@ msgstr "Git 저장소가 아닙니다."
 msgid "Not a Git repository"
 msgstr "Git 저장소가 아님"
 
-#: src/renderer/components/thread/MoveThreadDialog.tsx
-#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
-#~ msgstr "{targetLabel}에서 사용할 수 없음: {crewRoleNames}. Crew에는 남아 있지만 그곳에서는 실행할 수 없습니다."
-
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "이 기기에서 아직 감지되지 않았습니다."
@@ -13148,10 +12926,6 @@ msgstr "지원되지 않음"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "동기화되지 않음"
-
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "Note for {targetProviderLabel} (optional)"
-#~ msgstr "{targetProviderLabel}에 전달할 메모(선택)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -13284,10 +13058,6 @@ msgstr "선택한 호스트에서 Ollama에 연결할 수 없습니다. 해당 �
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "Ollama model download progress"
 msgstr "Ollama 모델 다운로드 진행률"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Ollama models"
-msgstr "Ollama 모델"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Ollama on {machineHostLabel}"
@@ -13614,10 +13384,6 @@ msgstr "브라우저에서 열기"
 msgid "Open in editor"
 msgstr "편집기에서 열기"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Open in new window"
-#~ msgstr "새 창에서 열기"
-
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "새 창에서 열기"
@@ -13866,10 +13632,6 @@ msgstr "운영자"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Optional"
 msgstr "선택 사항"
-
-#: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
-#~ msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
-#~ msgstr "선택 사항이며 기본값은 꺼짐입니다. 여기 또는 설정 → 개인정보에서 켜지 않는 한 Poracode는 텔레메트리를 보내지 않습니다."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Optional comments on the plan as a whole"
@@ -14229,11 +13991,6 @@ msgstr "API 키 붙여넣기"
 msgid "Paste as plain text"
 msgstr "일반 텍스트로 붙여넣기"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Paste Cursor API key"
-#~ msgstr "Cursor API 키 붙여넣기"
-
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Paste either a named server object or an object wrapped in an mcpServers key."
 msgstr "이름이 지정된 서버 객체 또는 mcpServers 키로 감싼 객체를 붙여넣으세요."
@@ -14390,10 +14147,6 @@ msgstr "목록에서 하나를 선택해 내용을 읽거나, 변경 사항을 �
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Pick the profile whose login to share"
 msgstr "공유할 로그인의 프로필 선택"
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
-#~ msgstr "새 Cursor GUI 채팅에 사용할 런타임을 선택하세요. 각 런타임은 개별적으로 설치되고 인증됩니다. 열려 있는 채팅은 시작할 때의 런타임을 유지합니다."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Picker failed"
@@ -15264,10 +15017,6 @@ msgstr "풀 ({behind})"
 msgid "Pull ↓{behind}"
 msgstr "풀 ↓{behind}"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Pull a model in a terminal with <0>ollama pull <model></0>, then Refresh."
-msgstr "터미널에서 <0>ollama pull <model></0>로 모델을 가져온 후 새로 고치세요."
-
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Pull did not complete. Your local changes remain in a Poracode stash."
 msgstr "풀이 완료되지 않았습니다. 로컬 변경 사항은 Poracode 스태시에 남아 있습니다."
@@ -15682,7 +15431,6 @@ msgid "Reference"
 msgstr "참조"
 
 #. Button: re-fetch provider usage now
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/UsageProviderRow.tsx
 #: src/renderer/components/providers/UsageProviderCardView.tsx
@@ -15939,10 +15687,6 @@ msgstr "연결 제거"
 msgid "Remove connection and environments"
 msgstr "연결 및 환경 제거"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Remove Cursor SDK API key"
-#~ msgstr "Cursor SDK API 키 제거"
-
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove engine"
 msgstr "엔진 제거"
@@ -16079,10 +15823,6 @@ msgstr "작업 트리를 삭제하시겠습니까?"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "이 기기에 저장된 연결과 인증 정보를 삭제합니다. 호스트를 중지하거나 다른 기기의 접근 권한을 취소하지 않습니다."
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
-#~ msgstr "{profileName}을(를) 제거하면 저장된 API 키도 삭제됩니다. 이 프로필을 사용하는 스레드는 더 이상 에이전트를 찾을 수 없습니다."
 
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Removing {profileName} drops it from Poracode. Its home directory and the Codex credentials inside it stay on disk."
@@ -17010,10 +16750,6 @@ msgid "Run gh auth login in a terminal on {executionHost}, then retry. If GH_TOK
 msgstr "{executionHost}의 터미널에서 gh auth login을 실행한 후 다시 시도하세요. GH_TOKEN 또는 GITHUB_TOKEN이 설정되어 있다면 해당 호스트에서 유효하지 않은 토큰을 업데이트하거나 제거하세요."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "Run Grok Build chats using the public SDK."
-#~ msgstr "공개 SDK를 사용해 Grok Build 채팅을 실행합니다."
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "Run Grok Build in a terminal or use ACP for chat."
 msgstr "터미널에서 Grok Build를 실행하거나 ACP로 채팅합니다."
 
@@ -17228,18 +16964,6 @@ msgstr "Claude 프로필 저장"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Save Codex profile"
 msgstr "Codex 프로필 저장"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Save Cursor profile API key"
-#~ msgstr "Cursor 프로필 API 키 저장"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Save Cursor profile name"
-#~ msgstr "Cursor 프로필 이름 저장"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Save Cursor SDK API key"
-#~ msgstr "Cursor SDK API 키 저장"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Save Devin profile"
@@ -19258,10 +18982,6 @@ msgstr "선택한 호스트에 저장되며 해당 세션에서 공유됩니다.
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "이 기기에 저장되며 데스크톱은 자체 값을 유지합니다."
 
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Structured runtime"
-#~ msgstr "구조화 런타임"
-
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Sub-agent and planning defaults. They override config.toml and apply when a Codex session starts; running sessions keep their current values."
 msgstr "하위 에이전트 및 계획 기본값입니다. config.toml보다 우선하며 Codex 세션이 시작될 때 적용됩니다. 실행 중인 세션은 현재 값을 유지합니다."
@@ -20619,14 +20339,6 @@ msgstr "이 에이전트는 선택한 모델 옵션을 지원하지 않습니다
 msgid "This agent is not installed."
 msgstr "이 에이전트는 설치되지 않았습니다."
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "This API key authenticates this profile's SDK chats and its usage card."
-#~ msgstr "이 API 키는 이 프로필의 SDK 채팅과 사용량 카드를 인증합니다."
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
-#~ msgstr "이 API 키는 이 프로필의 SDK 채팅과 사용량 카드를 인증합니다. 기본 Cursor CLI 로그인은 바꾸지 않습니다."
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This branch is already checked out in a worktree"
 msgstr "이 브랜치는 이미 작업 트리에서 체크아웃되어 있습니다"
@@ -20879,10 +20591,6 @@ msgstr "이 프로필은 현재 로그인과 구성으로 시작할 수 없습�
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "This profile launches its own OpenCode server on the selected host. The model endpoint is not shared with the base OpenCode agent."
 msgstr "이 프로필은 선택한 호스트에서 자체 OpenCode 서버를 시작합니다. 모델 엔드포인트는 기본 OpenCode 에이전트와 공유되지 않습니다."
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-#~ msgstr "이 프로필은 Cursor SDK에서 실행됩니다. Cursor CLI와 ACP는 기기에서 로그인을 하나 공유하므로 기본 Cursor 타일에 남습니다."
 
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/devin/profileSettings.tsx
@@ -21921,10 +21629,6 @@ msgstr "{agentLabel}을(를) 업데이트할 수 없습니다."
 msgid "Unable to update {updateLabel}."
 msgstr "{updateLabel}을(를) 업데이트할 수 없습니다."
 
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Unable to update Cursor SDK."
-#~ msgstr "Cursor SDK를 업데이트할 수 없습니다."
-
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Unable to update Grok Build SDK."
@@ -22092,10 +21796,6 @@ msgstr "스레드 언로드"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Unlock panel from the open thread"
 msgstr "열린 스레드에서 패널 고정 해제"
-
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Unmark done"
-#~ msgstr "완료 표시 해제"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -22268,19 +21968,6 @@ msgstr "브랜치 업데이트"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update checks are not available in development mode."
 msgstr "개발 모드에서는 업데이트를 확인할 수 없습니다."
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Update Cursor SDK"
-#~ msgstr "Cursor SDK 업데이트"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Update Cursor SDK in {environment}"
-#~ msgstr "{environment}에서 Cursor SDK 업데이트"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Update Cursor SDK to v{availableVersion}"
-#~ msgstr "Cursor SDK를 v{availableVersion}(으)로 업데이트"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update error: {detail}"
