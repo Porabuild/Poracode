@@ -76,6 +76,9 @@ export async function ensureSshRuntimeBundleAsync(
   const ptyJobOwner = buildManifest.resources.some((resource) => resource.kind === "pty-job-owner")
     ? join(dirname(options.wslHelpersDir), "pty-job-owner")
     : undefined;
+  const execd = buildManifest.resources.some((resource) => resource.kind === "execd")
+    ? join(dirname(options.wslHelpersDir), "execd")
+    : undefined;
   if (buildManifest.resources.length > 0) {
     if (!options.bundledPluginsDir)
       throw new Error("Bundled runtime plugins are required by the build declaration.");
@@ -83,6 +86,7 @@ export async function ensureSshRuntimeBundleAsync(
       agentPlugins: { path: options.agentPluginsDir, layout: "staged" },
       bundledPlugins: options.bundledPluginsDir,
       ...(ptyJobOwner ? { ptyJobOwner } : {}),
+      ...(execd ? { execd } : {}),
     });
   }
   const cacheKey = JSON.stringify([
@@ -118,6 +122,7 @@ export async function ensureSshRuntimeBundleAsync(
       options.agentPluginsDir,
       options.wslHelpersDir,
       ...(ptyJobOwner ? [ptyJobOwner] : []),
+      ...(execd ? [execd] : []),
       ...(options.bundledSkillsDir ? [options.bundledSkillsDir] : []),
       ...(options.bundledPluginsDir ? [options.bundledPluginsDir] : []),
     ],
@@ -174,6 +179,9 @@ async function stageBundle(
   const ptyJobOwner = buildManifest.resources.some((resource) => resource.kind === "pty-job-owner")
     ? join(dirname(options.wslHelpersDir), "pty-job-owner")
     : undefined;
+  const execd = buildManifest.resources.some((resource) => resource.kind === "execd")
+    ? join(dirname(options.wslHelpersDir), "execd")
+    : undefined;
   try {
     for (const file of buildManifest.files) {
       signal?.throwIfAborted();
@@ -195,7 +203,9 @@ async function stageBundle(
     }
     await stageRuntimeDirectoryAsync(options.agentPluginsDir, join(stage, "agent-plugins"), signal);
     await stageRuntimeDirectoryAsync(options.wslHelpersDir, join(stage, "wsl-helpers"), signal);
-    await stageRuntimeDirectoryAsync(ptyJobOwner, join(stage, "pty-job-owner"), signal);
+    if (ptyJobOwner)
+      await stageRuntimeDirectoryAsync(ptyJobOwner, join(stage, "pty-job-owner"), signal);
+    if (execd) await stageRuntimeDirectoryAsync(execd, join(stage, "execd"), signal);
     await stageRuntimeDirectoryAsync(options.bundledSkillsDir, join(stage, "skills"), signal);
     await stageRuntimeDirectoryAsync(options.bundledPluginsDir, join(stage, "plugins"), signal);
     await writeFileAtomicAsync(join(stage, "package.json"), runtimePackage, { encoding: "utf8" });
@@ -210,6 +220,7 @@ async function stageBundle(
       agentPlugins: { path: join(stage, "agent-plugins"), layout: "staged" },
       bundledPlugins: join(stage, "plugins"),
       ptyJobOwner: join(stage, "pty-job-owner"),
+      execd: join(stage, "execd"),
     });
 
     signal?.throwIfAborted();

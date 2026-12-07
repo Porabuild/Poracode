@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "computer-use-helper",
+  "execd",
   "git-helper",
   "mcp-relay",
   "pty-job-owner",
@@ -16,6 +17,7 @@ members = [
 # Windows; the default workspace selection remains usable on other hosts.
 default-members = [
   "computer-use-helper",
+  "execd",
   "git-helper",
   "mcp-relay",
   "server-service-launcher",

@@ -13,7 +13,7 @@ const JS_TOOLCHAIN_PATH =
 const RUST_SHARED_BUILD_PATH =
   /^(?:native\/(?:[^/]+$|\.cargo\/|crates\/|[^/]+\/(?:Cargo\.toml$|\.cargo\/))|scripts\/lib\/native-helper-prepare\.mjs$)/u;
 const RUST_HELPER_PATH =
-  /^(?:native\/(?:computer-use-helper|locked-computer-use|pty-job-owner|server-service-launcher)\/|scripts\/(?:prepare-computer-use-helper|prepare-locked-computer-use|locked-computer-use-installer)|\.github\/workflows\/ci\.yml$)/u;
+  /^(?:native\/(?:computer-use-helper|execd|locked-computer-use|pty-job-owner|server-service-launcher)\/|scripts\/(?:prepare-computer-use-helper|prepare-execd|prepare-locked-computer-use|locked-computer-use-installer)|src\/build\/nativeLauncherIdentity\.ts$|src\/shared\/(?:contracts\/execd(?:Artifact)?|execdArtifact)\.ts$|\.github\/workflows\/ci\.yml$)/u;
 const MCP_RELAY_PATH =
   /^(?:native\/mcp-relay\/|src\/supervisor\/mcp\/|src\/shared\/(?:contracts\/mcpApps|mcpAppResources)\.ts$|scripts\/prepare-mcp-relay|\.github\/workflows\/ci\.yml$)/u;
 const GIT_HELPER_PATH =

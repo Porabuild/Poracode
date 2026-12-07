@@ -39,6 +39,8 @@ export function requiredServerTarballMembers(overlayRoot, targets) {
       required.add(`resources/service-launcher/${target}/service-launcher-v1.exe`);
       required.add("resources/pty-job-owner/manifest.json");
       required.add(`resources/pty-job-owner/${target}/pty-job-owner-v1.exe`);
+      required.add("resources/execd/manifest.json");
+      required.add(`resources/execd/${target}/execd-v1.exe`);
     }
     const pty = nodePty.find((candidate) => candidate.dir === target);
     if (!pty) throw new Error(`node-pty overlay does not advertise ${target}`);

@@ -30,8 +30,9 @@ import { prepareDesktopCli } from "./prepare-desktop-cli.mjs";
 import { preparePackagedDeviceHub } from "./prepare-device-hub.mjs";
 import { pinInstalledVersions, readRuntimeClosure } from "./runtime-closure.mjs";
 import { npmInvocation, releaseScratchRoot } from "./server-host-tools.mjs";
-import { verifyRuntimeResources } from "../src/shared/runtimeResourceInventory.ts";
+import { execdResource, verifyRuntimeResources } from "../src/shared/runtimeResourceInventory.ts";
 import { readPtyJobOwnerArtifact } from "../src/shared/ptyJobOwnerArtifact.ts";
+import { readExecdArtifact } from "../src/shared/execdArtifact.ts";
 import { SUPPORTED_LOCALES } from "../src/shared/locale.ts";
 import {
   MAC_NOTARIZE_VERSION,
@@ -148,6 +149,12 @@ export { ARCH_LINUX_DESKTOP_DEPENDS };
 export function verifyDesktopPtyTargets(resourceRoot, arches) {
   for (const arch of arches)
     readPtyJobOwnerArtifact(join(resourceRoot, "pty-job-owner"), `win32-${arch}`);
+}
+
+export function verifyDesktopExecdTargets(resourceRoot, arches) {
+  const root = join(resourceRoot, "execd");
+  execdResource(root);
+  for (const arch of arches) readExecdArtifact(root, `win32-${arch}`);
 }
 
 // A missing peer of a runtime external surfaces as `ERR_MODULE_NOT_FOUND` deep
@@ -369,21 +376,32 @@ async function main() {
     return;
   }
   const runtimeClosure = readRuntimeClosure(join(repoRoot, "dist/main"));
-  if (
-    platform === "win" &&
-    !runtimeClosure.resources.some((resource) => resource.kind === "pty-job-owner")
-  )
+  const includePtyOwner = runtimeClosure.resources.some(
+    (resource) => resource.kind === "pty-job-owner",
+  );
+  const includeExecd = runtimeClosure.resources.some((resource) => resource.kind === "execd");
+  if (platform === "win" && !includePtyOwner)
     throw new Error(
       "Windows packaging requires a runtime built with the prepared PTY job owner. Rebuild before packaging.",
+    );
+  if (platform === "win" && !includeExecd)
+    throw new Error(
+      "Windows packaging requires a runtime built with the prepared execd resource. Rebuild before packaging.",
     );
   if (platform === "mac") verifyLockedComputerUseResources(join(repoRoot, LOCKED_COMPUTER_USE_DIR));
   verifyRuntimeResources(runtimeClosure.resources, {
     agentPlugins: { path: join(repoRoot, "resources/agent-plugins"), layout: "staged" },
     bundledPlugins: join(repoRoot, "resources/plugins"),
     ptyJobOwner: join(repoRoot, "resources/pty-job-owner"),
+    execd: join(repoRoot, "resources/execd"),
   });
-  if (platform === "win")
+  if (platform === "win") {
     verifyDesktopPtyTargets(join(repoRoot, "resources"), arch ? [arch] : DEFAULT_TARGET_ARCHES.win);
+    verifyDesktopExecdTargets(
+      join(repoRoot, "resources"),
+      arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
+    );
+  }
 
   // 2. Create the stage in tmp (outside the workspace).
   const stageRoot = mkdtempSync(join(releaseScratchRoot(), "poracode-stage-"));
@@ -394,6 +412,22 @@ async function main() {
     copyPackagedDist(stageRoot);
     copyDir(resolve(repoRoot, "build"), join(stageRoot, "build"));
     copyDir(resolve(repoRoot, "resources"), join(stageRoot, "resources"));
+    verifyRuntimeResources(runtimeClosure.resources, {
+      agentPlugins: { path: join(stageRoot, "resources/agent-plugins"), layout: "staged" },
+      bundledPlugins: join(stageRoot, "resources/plugins"),
+      ptyJobOwner: join(stageRoot, "resources/pty-job-owner"),
+      execd: join(stageRoot, "resources/execd"),
+    });
+    if (platform === "win") {
+      verifyDesktopPtyTargets(
+        join(stageRoot, "resources"),
+        arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
+      );
+      verifyDesktopExecdTargets(
+        join(stageRoot, "resources"),
+        arch ? [arch] : DEFAULT_TARGET_ARCHES.win,
+      );
+    }
 
     // 4. Generate stage package.json.
     const rootPkg = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
@@ -417,8 +451,9 @@ async function main() {
       buildElectronBuilderConfig(
         initialMacArtifactKind,
         platform,
-        existsSync(join(stageRoot, "resources/pty-job-owner")),
+        includePtyOwner,
         arch,
+        includeExecd,
       ),
     );
 
@@ -478,8 +513,9 @@ async function main() {
           buildElectronBuilderConfig(
             macArtifactKind,
             platform,
-            existsSync(join(stageRoot, "resources/pty-job-owner")),
+            includePtyOwner,
             arch,
+            includeExecd,
           ),
         );
       }
@@ -540,6 +576,7 @@ export function buildElectronBuilderConfig(
   platform,
   includePtyOwner = platform === "win",
   arch,
+  includeExecd = platform === "win",
 ) {
   // Generate the staged electron-builder config with a drastically simplified
   // `files:` block — the stage's node_modules contains only the runtime
@@ -575,6 +612,9 @@ export function buildElectronBuilderConfig(
       : "";
   const ptyOwnerResources = includePtyOwner
     ? '\n  - from: resources/pty-job-owner\n    to: pty-job-owner\n    filter:\n      - "**/*"'
+    : "";
+  const execdResources = includeExecd
+    ? '\n  - from: resources/execd\n    to: execd\n    filter:\n      - "**/*"'
     : "";
   // The broker is a real child entry. Its captured CJS chunks must be readable
   // by both the desktop and desktop-CLI Node children outside app.asar.
@@ -637,7 +677,7 @@ ${packagedDistFilesYaml}${desktopCliFiles}
   - "!node_modules/{better-sqlite3,node-pty}/build/**/obj/**/*"
   - "!node_modules/{better-sqlite3,node-pty}/build/**/*.{iobj,ipdb,lib,pdb,exp}"
 
-extraResources:${desktopCliResources}${ptyOwnerResources}
+extraResources:${desktopCliResources}${ptyOwnerResources}${execdResources}
   - from: resources/third-party
     to: third-party
     filter:
@@ -716,6 +756,11 @@ publish:
   repo: Poracode${publishChannelLine}
 
 win:
+  # Both helpers are hash-verified at runtime; electron-builder signing would
+  # change their bytes after verification, so they are not Authenticode-signed here.
+  signExts:
+    - "!execd-v1.exe"
+    - "!pty-job-owner-v1.exe"
   target:
     - target: nsis
       arch:

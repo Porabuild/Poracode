@@ -56,6 +56,8 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
   const shim = commit("ios/App/AppTests/Shared/EnvironmentAuthorityShims.swift");
   const workspace = commit("native/Cargo.toml");
   const foundation = commit("native/crates/poracode-terminal/src/lib.rs");
+  const execdCrate = commit("native/execd/src/windows_runtime.rs");
+  const execdPrepare = commit("scripts/prepare-execd.mjs");
   git(root, "init", "--quiet", checkout);
   git(checkout, "remote", "add", "origin", origin);
   const output = join(root, "outputs");
@@ -137,6 +139,21 @@ void test("CI classifies the entire pushed range, and reserves iOS UI testing fo
     assert.equal(shared.git_helper, "true");
     for (const runners of [shared.mcp_relay_runners, shared.git_helper_runners])
       assert.deepEqual(JSON.parse(runners), ["ubuntu-latest", "windows-latest", "macos-latest"]);
+  }
+  for (const [before, after] of [
+    [foundation, execdCrate],
+    [execdCrate, execdPrepare],
+  ]) {
+    for (const [event, ref] of [
+      ["pull_request", "refs/pull/42/merge"],
+      ["push", master],
+    ]) {
+      assert.partialDeepStrictEqual(classify(event, ref, before, after), {
+        rust_helper: "true",
+        mcp_relay: "false",
+        git_helper: "false",
+      });
+    }
   }
   assert.equal(classify("push", master, gitCrate, shim).native_ios, "true");
   assert.equal(classify("push", master, head, glue).native_server_install, "true");

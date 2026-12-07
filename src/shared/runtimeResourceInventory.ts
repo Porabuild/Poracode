@@ -9,6 +9,8 @@ import type { RuntimeResourceIdentity } from "./sshRuntimeManifest";
 import { readBoundedRuntimeFileSync } from "./readBoundedRuntimeFile.ts";
 import { ptyJobOwnerManifestSchema, type PtyJobOwnerTarget } from "./contracts/ptyJobOwner.ts";
 import { readPtyJobOwnerArtifact } from "./ptyJobOwnerArtifact.ts";
+import { execdManifestSchema, type ExecdTarget } from "./contracts/execdArtifact.ts";
+import { readExecdArtifact } from "./execdArtifact.ts";
 
 const MAX_RESOURCE_FILES = 4096;
 const MAX_RESOURCE_FILE_BYTES = 8 * 1024 * 1024;
@@ -100,15 +102,47 @@ export function ptyJobOwnerResource(root: string) {
   return { files, manifest };
 }
 
+export function execdResource(root: string) {
+  const manifest = execdManifestSchema.parse(
+    JSON.parse(readBoundedRuntimeFileSync(join(root, "manifest.json"), 16_384).toString("utf8")),
+  );
+  for (const target of Object.keys(manifest.targets) as ExecdTarget[])
+    readExecdArtifact(root, target);
+  const declared = new Set([
+    "manifest.json",
+    ...Object.values(manifest.targets).flatMap((artifact) =>
+      artifact ? [artifact.relativePath] : [],
+    ),
+  ]);
+  const files = runtimeDirectoryFiles(root);
+  if (files.length !== declared.size || files.some((file) => !declared.has(file.path)))
+    throw new Error(
+      "The execd directory contains undeclared or partial files; preserve and inspect it.",
+    );
+  return { files, manifest };
+}
+
 export function verifyRuntimeResources(
   expected: readonly RuntimeResourceIdentity[],
   roots: {
     readonly agentPlugins: { readonly path: string; readonly layout: "source" | "staged" };
     readonly bundledPlugins: string;
     readonly ptyJobOwner?: string;
+    readonly execd?: string;
   },
 ): void {
   for (const resource of expected) {
+    if (
+      resource.kind !== "agent-plugins" &&
+      resource.kind !== "bundled-plugins" &&
+      resource.kind !== "pty-job-owner" &&
+      resource.kind !== "execd"
+    )
+      throw new Error("Unknown runtime resource discriminator.");
+    if (resource.kind === "execd" && !roots.execd)
+      throw new Error(
+        "The declared execd resource is missing. Rebuild the runtime and its assets.",
+      );
     if (resource.kind === "pty-job-owner" && !roots.ptyJobOwner)
       throw new Error(
         "The declared PTY job owner resource is missing. Rebuild the runtime and its assets.",
@@ -120,7 +154,9 @@ export function verifyRuntimeResources(
           : runtimeDirectoryFiles(roots.agentPlugins.path)
         : resource.kind === "bundled-plugins"
           ? runtimeDirectoryFiles(roots.bundledPlugins)
-          : ptyJobOwnerResource(roots.ptyJobOwner!).files;
+          : resource.kind === "pty-job-owner"
+            ? ptyJobOwnerResource(roots.ptyJobOwner!).files
+            : execdResource(roots.execd!).files;
     if (runtimeResourceIdentity(resource.kind, files).sha256 !== resource.sha256)
       throw new Error(
         `Runtime resource declaration differs: ${resource.kind}. Rebuild the runtime and its assets.`,

@@ -10,6 +10,7 @@ import {
   runtimeDirectoryFiles,
   runtimeResourceIdentity,
   ptyJobOwnerResource,
+  execdResource,
   sourceAgentPluginFiles,
 } from "../shared/runtimeResourceInventory.ts";
 
@@ -91,10 +92,13 @@ export function readRuntimeSourceDeclaration(
     inputs.add(absolute);
   }
   for (const file of nativeLauncherSourceFiles(root, "pty-job-owner")) inputs.add(file);
+  for (const file of nativeLauncherSourceFiles(root, "execd")) inputs.add(file);
   const pluginFiles = sourceAgentPluginFiles(join(root, "src/supervisor/agents"));
   const bundledFiles = runtimeDirectoryFiles(join(root, "resources/plugins"));
   const ptyOwnerRoot = join(root, "resources/pty-job-owner");
   const ptyOwner = existsSync(ptyOwnerRoot) ? ptyJobOwnerResource(ptyOwnerRoot) : undefined;
+  const execdRoot = join(root, "resources/execd");
+  const execd = existsSync(execdRoot) ? execdResource(execdRoot) : undefined;
   if (
     ptyOwner &&
     ptyOwner.manifest.sourceSha256 !== nativeLauncherSourceFingerprint(root, "pty-job-owner")
@@ -102,7 +106,14 @@ export function readRuntimeSourceDeclaration(
     throw new Error(
       "Staged PTY job owner source differs. Rebuild the native helper before the runtime.",
     );
-  for (const file of [...pluginFiles, ...bundledFiles, ...(ptyOwner?.files ?? [])])
+  if (execd && execd.manifest.sourceSha256 !== nativeLauncherSourceFingerprint(root, "execd"))
+    throw new Error("Staged execd source differs. Rebuild the native helper before the runtime.");
+  for (const file of [
+    ...pluginFiles,
+    ...bundledFiles,
+    ...(ptyOwner?.files ?? []),
+    ...(execd?.files ?? []),
+  ])
     inputs.add(resolve(file.source));
   const files = [...inputs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const digest = createHash("sha256");
@@ -124,6 +135,7 @@ export function readRuntimeSourceDeclaration(
       runtimeResourceIdentity("agent-plugins", pluginFiles),
       runtimeResourceIdentity("bundled-plugins", bundledFiles),
       ...(ptyOwner ? [runtimeResourceIdentity("pty-job-owner", ptyOwner.files)] : []),
+      ...(execd ? [runtimeResourceIdentity("execd", execd.files)] : []),
     ],
   };
 }

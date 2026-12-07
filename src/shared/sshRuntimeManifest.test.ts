@@ -22,6 +22,14 @@ describe("SSH runtime build manifest", () => {
       )
       .max(2);
     const old = [resource("agent-plugins"), resource("bundled-plugins")];
+    const previous = z
+      .array(
+        z.strictObject({
+          kind: z.enum(["agent-plugins", "bundled-plugins", "pty-job-owner"]),
+          sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+        }),
+      )
+      .max(3);
     const manifest = {
       version: 4,
       entry: "supervisor",
@@ -40,6 +48,22 @@ describe("SSH runtime build manifest", () => {
       }).success,
     ).toBe(true);
     expect(priorResources.safeParse([resource("pty-job-owner")]).success).toBe(false);
+    const oldWithOwner = [...old, resource("pty-job-owner")];
+    expect(
+      sshRuntimeBuildManifestSchema.safeParse({ ...manifest, resources: oldWithOwner }).success,
+    ).toBe(true);
+    const withExecd = [...oldWithOwner, resource("execd")];
+    expect(
+      sshRuntimeBuildManifestSchema.safeParse({ ...manifest, resources: withExecd }).success,
+    ).toBe(true);
+    expect(previous.safeParse([resource("execd")]).success).toBe(false);
+    expect(previous.safeParse(withExecd).success).toBe(false);
+    expect(
+      sshRuntimeBuildManifestSchema.safeParse({
+        ...manifest,
+        resources: [...withExecd, resource("execd")],
+      }).success,
+    ).toBe(false);
     expect(
       sshRuntimeBuildManifestSchema.safeParse({
         ...manifest,

@@ -49,6 +49,7 @@ resources/computer-use-helper-dev/
 resources/locked-computer-use/
 resources/service-launcher/
 resources/pty-job-owner/
+resources/execd/
 resources/device-hub/*-*/
 resources/mobile-ssh-runtime/
 resources/web-ssh-runtime/

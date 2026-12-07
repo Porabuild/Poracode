@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  appendFileSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -9,8 +19,119 @@ import {
   ARCH_LINUX_DESKTOP_DEPENDS,
   buildElectronBuilderConfig,
   buildStagePackageJson,
+  verifyDesktopExecdTargets,
   verifyLockedComputerUseResources,
 } from "./build-desktop-artifact.mjs";
+
+const requireFromBuilder = createRequire(
+  createRequire(import.meta.url).resolve("electron-builder"),
+);
+const { WinPackager } = requireFromBuilder("app-builder-lib");
+const requireFromAppBuilder = createRequire(requireFromBuilder.resolve("app-builder-lib"));
+const { copyDir, DO_NOT_USE_HARD_LINKS } = requireFromAppBuilder("builder-util/out/fs.js");
+
+void test("Windows signing preserves both hash-verified helpers", async (t) => {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-signing-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, "staged");
+  const appOutDir = join(root, "win-unpacked");
+  const destination = join(appOutDir, "resources");
+  const expected = new Map();
+  for (const [directory, name] of [
+    ["execd", "execd-v1.exe"],
+    ["pty-job-owner", "pty-job-owner-v1.exe"],
+  ]) {
+    for (const arch of ["x64", "arm64"]) {
+      const relativePath = `${directory}/win32-${arch}/${name}`;
+      const bytes = Buffer.from(`verified ${relativePath}`);
+      mkdirSync(join(source, directory, `win32-${arch}`), { recursive: true });
+      writeFileSync(join(source, relativePath), bytes);
+      expected.set(relativePath, bytes);
+    }
+  }
+  writeFileSync(join(source, "other.exe"), "ordinary executable");
+
+  const config = parse(buildElectronBuilderConfig("branded", "win"));
+  assert.deepEqual(config.win.signExts, ["!execd-v1.exe", "!pty-job-owner-v1.exe"]);
+  const packager = Object.create(WinPackager.prototype);
+  packager.platformSpecificBuildOptions = config.win;
+  packager.signingQueue = Promise.resolve();
+  const signed = [];
+  packager._sign = async (file) => {
+    signed.push(file);
+    appendFileSync(file, " signed");
+    return true;
+  };
+  const transformer = packager.createTransformerForExtraFiles({ appOutDir });
+  await copyDir(source, destination, { transformer, isUseHardLink: DO_NOT_USE_HARD_LINKS });
+
+  for (const [relativePath, bytes] of expected) {
+    const file = join(destination, relativePath);
+    assert.deepEqual(readFileSync(file), bytes, relativePath);
+    assert.equal(packager.shouldSignFile(file, true), false, relativePath);
+  }
+  assert.deepEqual(signed, [join(destination, "other.exe")]);
+  assert.equal(readFileSync(join(destination, "other.exe"), "utf8"), "ordinary executable signed");
+});
+
+void test("desktop packaging verifies every selected execd target and includes only declared resources", (t) => {
+  const root = mkdtempSync(join(realpathSync.native(tmpdir()), "desktop-execd-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const execd = join(root, "execd");
+  const manifest = {
+    formatVersion: 1,
+    protocolVersion: 1,
+    helperVersion: "0.1.0",
+    sourceSha256: "a".repeat(64),
+    targets: {},
+  };
+  for (const [target, machine] of [
+    ["win32-x64", 0x8664],
+    ["win32-arm64", 0xaa64],
+  ]) {
+    const bytes = Buffer.alloc(512);
+    bytes.writeUInt16LE(0x5a4d, 0);
+    bytes.writeUInt32LE(64, 0x3c);
+    bytes.writeUInt32LE(0x00004550, 64);
+    bytes.writeUInt16LE(machine, 68);
+    bytes.writeUInt16LE(240, 84);
+    bytes.writeUInt16LE(0x20b, 88);
+    bytes.writeUInt16LE(2, 156);
+    mkdirSync(join(execd, target), { recursive: true });
+    const relativePath = `${target}/execd-v1.exe`;
+    writeFileSync(join(execd, relativePath), bytes);
+    manifest.targets[target] = {
+      relativePath,
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+  }
+  const manifestPath = join(execd, "manifest.json");
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  verifyDesktopExecdTargets(root, ["x64", "arm64"]);
+  const selected = manifest.targets["win32-arm64"];
+  delete manifest.targets["win32-arm64"];
+  rmSync(join(execd, "win32-arm64"), { recursive: true });
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.throws(() => verifyDesktopExecdTargets(root, ["x64", "arm64"]), /win32-arm64/u);
+  manifest.targets["win32-arm64"] = selected;
+  writeFileSync(join(execd, "manifest.json.pending"), "partial");
+  delete manifest.targets["win32-arm64"];
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  assert.throws(() => verifyDesktopExecdTargets(root, ["x64"]), /partial execd publication/u);
+  rmSync(join(execd, "manifest.json.pending"));
+  writeFileSync(join(execd, "win32-x64/execd-v1.exe"), "corrupt");
+  assert.throws(() => verifyDesktopExecdTargets(root, ["x64"]), /differs/u);
+
+  const included = parse(buildElectronBuilderConfig("branded", "win", true, "x64", true));
+  const omitted = parse(buildElectronBuilderConfig("branded", "mac", false, undefined, false));
+  assert.ok(
+    included.extraResources.some(
+      (entry) => entry.from === "resources/execd" && entry.to === "execd",
+    ),
+  );
+  assert.ok(!omitted.extraResources.some((entry) => entry.from === "resources/execd"));
+});
 
 void test("pins runtime, required peers and packaging tools to installed versions", (t) => {
   const root = mkdtempSync(join(tmpdir(), "desktop-stage-test-"));

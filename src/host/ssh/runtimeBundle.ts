@@ -44,6 +44,9 @@ export function ensureSshRuntimeBundle(options: SshRuntimeBundleOptions): SshRun
   const ptyJobOwner = buildManifest.resources.some((resource) => resource.kind === "pty-job-owner")
     ? join(dirname(options.wslHelpersDir), "pty-job-owner")
     : undefined;
+  const execd = buildManifest.resources.some((resource) => resource.kind === "execd")
+    ? join(dirname(options.wslHelpersDir), "execd")
+    : undefined;
   if (buildManifest.resources.length > 0) {
     if (!options.bundledPluginsDir)
       throw new Error("Bundled runtime plugins are required by the build declaration.");
@@ -51,6 +54,7 @@ export function ensureSshRuntimeBundle(options: SshRuntimeBundleOptions): SshRun
       agentPlugins: { path: options.agentPluginsDir, layout: "staged" },
       bundledPlugins: options.bundledPluginsDir,
       ...(ptyJobOwner ? { ptyJobOwner } : {}),
+      ...(execd ? { execd } : {}),
     });
   }
   const cacheKey = JSON.stringify([
@@ -80,6 +84,7 @@ export function ensureSshRuntimeBundle(options: SshRuntimeBundleOptions): SshRun
       options.agentPluginsDir,
       options.wslHelpersDir,
       ...(ptyJobOwner ? [ptyJobOwner] : []),
+      ...(execd ? [execd] : []),
       ...(options.bundledSkillsDir ? [options.bundledSkillsDir] : []),
       ...(options.bundledPluginsDir ? [options.bundledPluginsDir] : []),
     ],
@@ -119,7 +124,8 @@ export function ensureSshRuntimeBundle(options: SshRuntimeBundleOptions): SshRun
       );
     stageRuntimeDirectory(options.agentPluginsDir, join(stage, "agent-plugins"));
     stageRuntimeDirectory(options.wslHelpersDir, join(stage, "wsl-helpers"));
-    stageRuntimeDirectory(ptyJobOwner, join(stage, "pty-job-owner"));
+    if (ptyJobOwner) stageRuntimeDirectory(ptyJobOwner, join(stage, "pty-job-owner"));
+    if (execd) stageRuntimeDirectory(execd, join(stage, "execd"));
     stageRuntimeDirectory(options.bundledSkillsDir, join(stage, "skills"));
     stageRuntimeDirectory(options.bundledPluginsDir, join(stage, "plugins"));
     writeFileAtomic(join(stage, "package.json"), runtimePackage, { encoding: "utf8" });
@@ -134,6 +140,7 @@ export function ensureSshRuntimeBundle(options: SshRuntimeBundleOptions): SshRun
       agentPlugins: { path: join(stage, "agent-plugins"), layout: "staged" },
       bundledPlugins: join(stage, "plugins"),
       ptyJobOwner: join(stage, "pty-job-owner"),
+      execd: join(stage, "execd"),
     });
 
     const hash = hashRuntimeDirectory(stage);

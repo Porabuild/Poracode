@@ -21,7 +21,11 @@ import {
   type SshRuntimeEntryName,
 } from "@/shared/sshRuntimeManifest";
 import { RUNTIME_BUILD_SOURCE_HASH } from "@/shared/runtimeBuildIdentity";
-import { ptyJobOwnerResource, runtimeResourceIdentity } from "@/shared/runtimeResourceInventory";
+import {
+  execdResource,
+  ptyJobOwnerResource,
+  runtimeResourceIdentity,
+} from "@/shared/runtimeResourceInventory";
 import { ensureSshRuntimeBundle } from "./runtimeBundle";
 import { ensureSshRuntimeBundleAsync, resetSshRuntimeBundleAsyncCache } from "./runtimeBundleAsync";
 import { manifestPath as bundleManifestPath } from "./runtimeBundleShared";
@@ -159,6 +163,93 @@ exec tar "$@"
 }
 
 describe("asynchronous SSH runtime bundle", () => {
+  it("keeps old manifests free of execd, and verifies declared targets before cache reuse", async () => {
+    const fixture = createRuntimeFixture();
+    const root = join(fixture.root, "execd");
+    mkdirSync(root);
+    writeFileSync(join(root, "partial"), "not declared by the old build");
+    const oldSync = ensureSshRuntimeBundle(fixture);
+    const oldAsync = await ensureSshRuntimeBundleAsync({
+      ...fixture,
+      cacheDir: join(fixture.root, "old-async-cache"),
+    });
+    expect(tarEntries(oldSync.archivePath).some((entry) => entry.startsWith("./execd/"))).toBe(
+      false,
+    );
+    expect(tarEntries(oldAsync.archivePath).some((entry) => entry.startsWith("./execd/"))).toBe(
+      false,
+    );
+    expect(
+      tarEntries(oldSync.archivePath).some((entry) => entry.startsWith("./pty-job-owner/")),
+    ).toBe(false);
+    expect(
+      tarEntries(oldAsync.archivePath).some((entry) => entry.startsWith("./pty-job-owner/")),
+    ).toBe(false);
+    rmSync(join(root, "partial"));
+    const targets: Record<string, { relativePath: string; bytes: number; sha256: string }> = {};
+    for (const [target, machine] of [
+      ["win32-x64", 0x8664],
+      ["win32-arm64", 0xaa64],
+    ] as const) {
+      const bytes = Buffer.alloc(512);
+      bytes.writeUInt16LE(0x5a4d, 0);
+      bytes.writeUInt32LE(64, 0x3c);
+      bytes.writeUInt32LE(0x00004550, 64);
+      bytes.writeUInt16LE(machine, 68);
+      bytes.writeUInt16LE(240, 84);
+      bytes.writeUInt16LE(0x20b, 88);
+      bytes.writeUInt16LE(2, 156);
+      mkdirSync(join(root, target));
+      const relativePath = `${target}/execd-v1.exe`;
+      writeFileSync(join(root, relativePath), bytes);
+      targets[target] = {
+        relativePath,
+        bytes: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    }
+    writeFileSync(
+      join(root, "manifest.json"),
+      JSON.stringify({
+        formatVersion: 1,
+        protocolVersion: 1,
+        helperVersion: "0.1.0",
+        sourceSha256: "a".repeat(64),
+        targets,
+      }),
+    );
+    const identity = runtimeResourceIdentity("execd", execdResource(root).files);
+    for (const name of readdirSync(fixture.mainBundleDir).filter((file) =>
+      file.endsWith(".ssh-runtime-manifest.json"),
+    )) {
+      const path = join(fixture.mainBundleDir, name);
+      const manifest = JSON.parse(readFileSync(path, "utf8"));
+      writeFileSync(path, JSON.stringify({ ...manifest, resources: [identity] }));
+    }
+    const bundledPluginsDir = join(fixture.root, "plugins");
+    mkdirSync(bundledPluginsDir);
+    const options = { ...fixture, bundledPluginsDir };
+    const asyncOptions = { ...options, cacheDir: join(fixture.root, "execd-async-cache") };
+    const sync = ensureSshRuntimeBundle(options);
+    const async = await ensureSshRuntimeBundleAsync(asyncOptions);
+    expect(async.hash).toBe(sync.hash);
+    for (const target of ["win32-x64", "win32-arm64"]) {
+      const executable = `./execd/${target}/execd-v1.exe`;
+      expect(tarEntries(sync.archivePath)).toContain(executable);
+      expect(tarEntries(async.archivePath)).toContain(executable);
+    }
+    const partial = join(root, "manifest.json.pending");
+    writeFileSync(partial, "partial");
+    expect(() => ensureSshRuntimeBundle(options)).toThrow("partial execd publication");
+    await expect(ensureSshRuntimeBundleAsync(asyncOptions)).rejects.toThrow(
+      "partial execd publication",
+    );
+    rmSync(partial);
+    writeFileSync(join(root, "win32-arm64/execd-v1.exe"), "corrupt");
+    expect(() => ensureSshRuntimeBundle(options)).toThrow("differs");
+    await expect(ensureSshRuntimeBundleAsync(asyncOptions)).rejects.toThrow("differs");
+  });
+
   it("stages the verified native owner identically and refuses changed assets before either cache hit", async () => {
     const fixture = createRuntimeFixture();
     const root = join(fixture.root, "pty-job-owner");

@@ -127,10 +127,12 @@ export function buildSshRuntimeArchive(options = {}) {
 
   const closure = readRuntimeClosure(mainBundleDir);
   const ptyJobOwnerDir = join(dirname(wslHelpersDir), "pty-job-owner");
+  const execdDir = join(dirname(wslHelpersDir), "execd");
   verifyRuntimeResources(closure.resources, {
     agentPlugins: { path: agentPluginsDir, layout: "staged" },
     bundledPlugins: pluginsDir,
     ptyJobOwner: ptyJobOwnerDir,
+    execd: execdDir,
   });
   const sourceHash = readSourceHash(mainBundleDir);
   const extra = ["node-pty", "better-sqlite3"].filter(
@@ -176,6 +178,9 @@ export function buildSshRuntimeArchive(options = {}) {
       ...(closure.resources.some((resource) => resource.kind === "pty-job-owner")
         ? [["pty-job-owner", ptyJobOwnerDir, true]]
         : []),
+      ...(closure.resources.some((resource) => resource.kind === "execd")
+        ? [["execd", execdDir, true]]
+        : []),
     ];
     for (const [name, sourceDir, required, filter] of resources) {
       if (!existsSync(sourceDir)) {
@@ -191,6 +196,7 @@ export function buildSshRuntimeArchive(options = {}) {
       agentPlugins: { path: join(stage, "agent-plugins"), layout: "staged" },
       bundledPlugins: join(stage, "plugins"),
       ptyJobOwner: join(stage, "pty-job-owner"),
+      execd: join(stage, "execd"),
     });
 
     writeStagePackageJson(stage, {

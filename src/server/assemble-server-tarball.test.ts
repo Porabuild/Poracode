@@ -16,6 +16,11 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  execdResource,
+  ptyJobOwnerResource,
+  runtimeResourceIdentity,
+} from "@/shared/runtimeResourceInventory";
+import {
   assembleServerTarball,
   assertTargetCoverage,
   stageServiceLaunchers,
@@ -40,6 +45,23 @@ function tempDir(prefix: string): string {
 
 function sha(bytes: Buffer | string): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+function writeServerManifest(mainBundleDir: string, dependencies: string[] = []) {
+  const bytes = readFileSync(join(mainBundleDir, "server.cjs"));
+  writeFileSync(
+    join(mainBundleDir, "server.ssh-runtime-manifest.json"),
+    JSON.stringify({
+      version: 4,
+      entry: "server",
+      sourceHash: "a".repeat(64),
+      captureProtocolVersion: 1,
+      settingsServiceVersion: 0,
+      files: [{ path: "server.cjs", format: "commonjs", bytes: bytes.length, sha256: sha(bytes) }],
+      dependencies,
+      resources: [],
+    }),
+  );
 }
 
 function writeOverlay(
@@ -132,6 +154,7 @@ function writeResourceFixtures(resourceRoot: string, omit?: string) {
   for (const [resource, filename] of [
     ["service-launcher", "service-launcher-v1.exe"],
     ["pty-job-owner", "pty-job-owner-v1.exe"],
+    ["execd", "execd-v1.exe"],
   ] as const) {
     if (omit === resource) continue;
     const directory = join(resourceRoot, resource);
@@ -158,11 +181,56 @@ function writeResourceFixtures(resourceRoot: string, omit?: string) {
       JSON.stringify({
         formatVersion: 1,
         protocolVersion: 1,
-        helperVersion: "1.0.0",
+        helperVersion: resource === "execd" ? "0.1.0" : "1.0.0",
         sourceSha256: "a".repeat(64),
         targets,
       }),
     );
+  }
+}
+
+function declareExecd(mainBundleDir: string, resourceRoot: string) {
+  const path = join(mainBundleDir, "server.ssh-runtime-manifest.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  const resource = runtimeResourceIdentity(
+    "execd",
+    execdResource(join(resourceRoot, "execd")).files,
+  );
+  writeFileSync(
+    path,
+    JSON.stringify({
+      ...manifest,
+      resources: [
+        ...manifest.resources.filter((item: { kind: string }) => item.kind !== "execd"),
+        resource,
+      ],
+    }),
+  );
+}
+
+function declarePtyOwner(mainBundleDir: string, resourceRoot: string) {
+  const path = join(mainBundleDir, "server.ssh-runtime-manifest.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  const resource = runtimeResourceIdentity(
+    "pty-job-owner",
+    ptyJobOwnerResource(join(resourceRoot, "pty-job-owner")).files,
+  );
+  writeFileSync(
+    path,
+    JSON.stringify({
+      ...manifest,
+      resources: [
+        ...manifest.resources.filter((item: { kind: string }) => item.kind !== "pty-job-owner"),
+        resource,
+      ],
+    }),
+  );
+}
+
+function declareExecdForWindowsHost(mainBundleDir: string, resourceRoot: string) {
+  if (hostTarget().startsWith("win32-")) {
+    declarePtyOwner(mainBundleDir, resourceRoot);
+    declareExecd(mainBundleDir, resourceRoot);
   }
 }
 
@@ -214,6 +282,95 @@ function tarballEntries(tarballPath: string): string[] {
 }
 
 describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
+  it("requires, stages and records both verified Windows execd targets", () => {
+    const outDir = tempDir("poracode-tarball-execd-out-");
+    const mainBundleDir = tempDir("poracode-tarball-execd-main-");
+    const overlaySource = tempDir("poracode-tarball-execd-overlay-");
+    const resourceRoot = resourceFixtureDir("poracode-tarball-execd-resources-");
+    const targets = ["win32-x64", "win32-arm64"];
+    writeOverlay(overlaySource, { targets, withSqlite: true });
+    writeFileSync(join(mainBundleDir, "server.cjs"), "module.exports = {};\n");
+    writeServerManifest(mainBundleDir);
+    declarePtyOwner(mainBundleDir, resourceRoot);
+    const options = {
+      outDir,
+      mainBundleDir,
+      overlaySource,
+      resourceRoot,
+      targets,
+      apiOnly: true,
+      shrinkwrap: false,
+      sourceRevision: "test-revision",
+    };
+    const stage = join(outDir, "poracode-server-stage");
+    mkdirSync(stage);
+    const sentinel = join(stage, "preserve.txt");
+    writeFileSync(sentinel, "previous stage");
+    expect(() => assembleServerTarball(options)).toThrow("prepared execd resource");
+    expect(readFileSync(sentinel, "utf8")).toBe("previous stage");
+    declareExecd(mainBundleDir, resourceRoot);
+    const execd = join(resourceRoot, "execd");
+    const manifestPath = join(execd, "manifest.json");
+    const manifestBytes = readFileSync(manifestPath);
+    const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    const arm64 = join(execd, "win32-arm64/execd-v1.exe");
+    const arm64Bytes = readFileSync(arm64);
+    delete manifest.targets["win32-arm64"];
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    rmSync(arm64);
+    expect(() => assembleServerTarball(options)).toThrow("No staged execd for win32-arm64");
+    expect(readFileSync(sentinel, "utf8")).toBe("previous stage");
+    writeFileSync(arm64, arm64Bytes);
+    writeFileSync(manifestPath, manifestBytes);
+    const partial = join(execd, "manifest.json.pending");
+    writeFileSync(partial, "partial");
+    expect(() => assembleServerTarball(options)).toThrow("partial execd publication");
+    expect(readFileSync(sentinel, "utf8")).toBe("previous stage");
+    rmSync(partial);
+    const executable = join(execd, "win32-arm64/execd-v1.exe");
+    const original = readFileSync(executable);
+    writeFileSync(executable, "corrupt");
+    expect(() => assembleServerTarball(options)).toThrow("differs");
+    expect(readFileSync(sentinel, "utf8")).toBe("previous stage");
+    writeFileSync(executable, original);
+
+    const unexpected = join(execd, "unexpected.txt");
+    writeFileSync(unexpected, "undeclared");
+    expect(() => assembleServerTarball(options)).toThrow("undeclared or partial");
+    expect(readFileSync(sentinel, "utf8")).toBe("previous stage");
+    rmSync(unexpected);
+
+    for (const [resource, filename] of [
+      ["pty-job-owner", "pty-job-owner-v1.exe"],
+      ["service-launcher", "service-launcher-v1.exe"],
+    ] as const) {
+      const target = join(resourceRoot, resource, "win32-arm64", filename);
+      const bytes = readFileSync(target);
+      writeFileSync(target, "corrupt");
+      expect(() => assembleServerTarball(options)).toThrow("differs");
+      expect(readFileSync(sentinel, "utf8")).toBe("previous stage");
+      writeFileSync(target, bytes);
+    }
+
+    const result = assembleServerTarball(options);
+    const entries = tarballEntries(result.tarballPath);
+    const metadata = readServerArtifactMetadata(result.metadataPath);
+    for (const path of [
+      "resources/execd/manifest.json",
+      "resources/execd/win32-x64/execd-v1.exe",
+      "resources/execd/win32-arm64/execd-v1.exe",
+    ]) {
+      expect(entries).toContain(path);
+      expect(metadata.files[path]).toMatch(/^[a-f0-9]{64}$/u);
+    }
+    expect(
+      runtimeResourceIdentity(
+        "execd",
+        execdResource(join(result.stageDir, "resources/execd")).files,
+      ),
+    ).toEqual(runtimeResourceIdentity("execd", execdResource(execd).files));
+  });
+
   it("stages the complete verified PTY resource without changing its declared identity", () => {
     const root = resourceFixtureDir("poracode-pty-artifact-");
     const destination = tempDir("poracode-pty-stage-");
@@ -301,15 +458,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
 
     const bundleBytes = Buffer.from("module.exports = {};\n");
     writeFileSync(join(mainBundleDir, "server.cjs"), bundleBytes);
-    writeFileSync(
-      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
-      `${JSON.stringify({
-        files: [
-          { path: "server.cjs", sha256: createHash("sha256").update(bundleBytes).digest("hex") },
-        ],
-        dependencies: ["node-pty"],
-      })}\n`,
-    );
+    writeServerManifest(mainBundleDir, ["node-pty"]);
     writeOverlay(overlaySource, { targets: ["linux-x64", "linux-arm64"], withSqlite: true });
 
     const result = assembleServerTarball({
@@ -322,6 +471,9 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
       npmRun: fakeNpmRun,
       sourceRevision: "test-revision",
     });
+
+    expect(existsSync(join(result.stageDir, "resources/execd"))).toBe(false);
+    expect(existsSync(join(result.stageDir, "resources/pty-job-owner"))).toBe(false);
 
     const shippedOverlay = JSON.parse(
       readFileSync(join(result.stageDir, "native-overlay", "node-pty", "overlay.json"), "utf8"),
@@ -420,10 +572,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const mainBundleDir = tempDir("poracode-tarball-resreg-main-");
     const overlaySource = tempDir("poracode-tarball-resreg-overlay-");
     writeFileSync(join(mainBundleDir, "server.cjs"), "module.exports = {};\n");
-    writeFileSync(
-      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
-      `${JSON.stringify({ files: [{ path: "server.cjs" }], dependencies: [] })}\n`,
-    );
+    writeServerManifest(mainBundleDir);
     writeOverlay(overlaySource, { targets: [hostTarget()], withSqlite: true });
     // Clean-CI regression: the required resource trees are generated and
     // gitignored, so a fresh checkout has none of them. Assembly must refuse
@@ -431,6 +580,7 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     for (const missing of Object.keys(REQUIRED_RESOURCE_FILES)) {
       const resourceRoot = tempDir(`poracode-tarball-resreg-${missing}-`);
       writeResourceFixtures(resourceRoot, missing);
+      declareExecdForWindowsHost(mainBundleDir, resourceRoot);
       expect(() =>
         assembleServerTarball({
           outDir: tempDir("poracode-tarball-resreg-fail-"),
@@ -450,13 +600,11 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const mainBundleDir = tempDir("poracode-tarball-winmember-main-");
     const overlaySource = tempDir("poracode-tarball-winmember-overlay-");
     writeFileSync(join(mainBundleDir, "server.cjs"), "module.exports = {};\n");
-    writeFileSync(
-      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
-      `${JSON.stringify({ files: [{ path: "server.cjs" }], dependencies: [] })}\n`,
-    );
+    writeServerManifest(mainBundleDir);
     writeOverlay(overlaySource, { targets: [hostTarget()], withSqlite: true });
     const resourceRoot = tempDir("poracode-tarball-winmember-res-");
     writeResourceFixtures(resourceRoot);
+    declareExecdForWindowsHost(mainBundleDir, resourceRoot);
     mkdirSync(join(resourceRoot, "skills"), { recursive: true });
     writeFileSync(join(resourceRoot, "skills", "aux.md"), "reserved device name\n");
     expect(() =>
@@ -488,12 +636,10 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const overlaySource = tempDir("poracode-tarball-api-overlay-");
     const resourceRoot = resourceFixtureDir("poracode-tarball-api-resources-");
     writeFileSync(join(mainBundleDir, "server.cjs"), "module.exports = {};\n");
-    writeFileSync(
-      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
-      `${JSON.stringify({ files: [{ path: "server.cjs" }], dependencies: [] })}\n`,
-    );
+    writeServerManifest(mainBundleDir);
     const target = hostTarget();
     writeOverlay(overlaySource, { targets: [target], withSqlite: true });
+    declareExecdForWindowsHost(mainBundleDir, resourceRoot);
     const result = assembleServerTarball({
       outDir,
       mainBundleDir,
@@ -515,12 +661,10 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const overlaySource = tempDir("poracode-tarball-links-overlay-");
     const resourceRoot = resourceFixtureDir("poracode-tarball-links-resources-");
     writeFileSync(join(mainBundleDir, "server.cjs"), "module.exports = {};\n");
-    writeFileSync(
-      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
-      `${JSON.stringify({ files: [{ path: "server.cjs" }], dependencies: [] })}\n`,
-    );
+    writeServerManifest(mainBundleDir);
     const target = hostTarget();
     writeOverlay(overlaySource, { targets: [target], withSqlite: true });
+    declareExecdForWindowsHost(mainBundleDir, resourceRoot);
     // A previous-generation build tree (e.g. dist/server-native/build) may
     // carry node_modules symlinks; it is not part of the overlay layout, so it
     // must not be copied at all.
@@ -561,16 +705,14 @@ describe("assembleServerTarball (V6 D.2, plan D2/D3)", () => {
     const resourceRoot = resourceFixtureDir("poracode-tarball-closure-resources-");
     const target = hostTarget();
     writeFileSync(join(mainBundleDir, "server.cjs"), "module.exports = {};\n");
-    writeFileSync(
-      join(mainBundleDir, "server.ssh-runtime-manifest.json"),
-      `${JSON.stringify({ files: [{ path: "server.cjs" }], dependencies: [] })}\n`,
-    );
+    writeServerManifest(mainBundleDir);
     writeOverlay(overlaySource, {
       targets: [target],
       withSqlite: true,
       nodePtyVersion: installedVersion("node-pty"),
       betterSqlite3Version: installedVersion("better-sqlite3"),
     });
+    declareExecdForWindowsHost(mainBundleDir, resourceRoot);
     const result = assembleServerTarball({
       outDir,
       mainBundleDir,

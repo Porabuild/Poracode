@@ -135,6 +135,9 @@ jobs:
       - name: Desktop packaging regression tests
         run: node --test scripts/build-desktop-artifact.test.mjs scripts/mac-notarization-dependency.test.mjs
 
+      - name: Execd preparation regression tests
+        run: node --test scripts/prepare-execd.test.mjs
+
       - name: Electron development regression tests
         run: node --test scripts/dev-runtime-watch.test.mjs scripts/dev-launch.test.mjs scripts/vite-lingui-macro-worker.test.mjs
 
@@ -230,6 +233,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: native
+          key: execd-${{ hashFiles('native/**', '!native/target/**', 'native/.cargo/**', 'native/**/.cargo/config.toml', 'scripts/prepare-execd.mjs', 'scripts/lib/native-helper-prepare.mjs', 'src/build/nativeLauncherIdentity.ts', 'src/shared/contracts/execd*.ts', 'src/shared/execdArtifact.ts') }}
 
       - name: Install Linux integration-test tools
         if: runner.os == 'Linux'
@@ -276,6 +280,22 @@ jobs:
           cargo clippy --locked --all-targets --all-features
           -p poracode-framing -p poracode-hello -p poracode-custody
           -p poracode-paths -p poracode-terminal -p poracode-service-launcher -- -D warnings
+
+      - name: Test execd
+        run: cargo --config execd/.cargo/config.toml test -p poracode-execd --locked
+
+      - name: Lint execd
+        run: cargo --config execd/.cargo/config.toml clippy -p poracode-execd --all-targets --all-features --locked -- -D warnings
+
+      - name: Check execd documentation
+        run: cargo --config execd/.cargo/config.toml doc -p poracode-execd --no-deps --all-features --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Check execd dependencies
+        if: runner.os == 'Linux'
+        working-directory: native/execd
+        run: cargo deny check
 
       - name: Lint Windows PTY job owner
         if: runner.os == 'Windows'

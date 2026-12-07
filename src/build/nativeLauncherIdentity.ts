@@ -2,11 +2,12 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { readBoundedRuntimeFileSync } from "../shared/readBoundedRuntimeFile.ts";
+import { hasExecdFileCustody } from "../shared/execdArtifact.ts";
 
 /** Inputs that determine a workspace-built launcher, including its build driver. */
 export function nativeLauncherSourceFiles(
   root: string,
-  name: "pty-job-owner" | "server-service-launcher",
+  name: "pty-job-owner" | "server-service-launcher" | "execd",
 ) {
   const files = [
     "native/Cargo.toml",
@@ -14,9 +15,19 @@ export function nativeLauncherSourceFiles(
     "native/rust-toolchain.toml",
     "scripts/lib/native-helper-prepare.mjs",
     "src/build/nativeLauncherIdentity.ts",
-    name === "pty-job-owner"
-      ? "scripts/prepare-pty-job-owner.mjs"
-      : "scripts/prepare-service-launcher.mjs",
+    name === "server-service-launcher"
+      ? "scripts/prepare-service-launcher.mjs"
+      : `scripts/prepare-${name}.mjs`,
+    ...(name === "execd"
+      ? [
+          "src/shared/contracts/execd.ts",
+          "src/shared/contracts/execdArtifact.ts",
+          "src/shared/execdArtifact.ts",
+          "src/shared/readBoundedRuntimeFile.ts",
+          "src/shared/runtimeResourceInventory.ts",
+          "src/shared/windowsGuiExecutable.ts",
+        ]
+      : []),
   ].map((path) => resolve(root, path));
   const config = resolve(root, "native/.cargo/config.toml");
   if (existsSync(config)) files.push(config);
@@ -30,12 +41,16 @@ export function nativeLauncherSourceFiles(
     }
   };
   visit(resolve(root, "native", name));
+  if (name === "execd")
+    for (const file of files)
+      if (!hasExecdFileCustody(file))
+        throw new Error(`Execd source input has invalid custody: ${file}`);
   return files.sort();
 }
 
 export function nativeLauncherSourceFingerprint(
   root: string,
-  name: "pty-job-owner" | "server-service-launcher",
+  name: "pty-job-owner" | "server-service-launcher" | "execd",
 ) {
   const digest = createHash("sha256");
   for (const file of nativeLauncherSourceFiles(root, name)) {

@@ -347,9 +347,25 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
     );
     assert.equal(rustCaches.length, 1);
     assert.equal(rustCaches[0].with.workspaces, "native");
+    for (const input of [
+      "native/**",
+      "!native/target/**",
+      "native/.cargo/**",
+      "native/**/.cargo/config.toml",
+      "scripts/prepare-execd.mjs",
+      "scripts/lib/native-helper-prepare.mjs",
+      "src/build/nativeLauncherIdentity.ts",
+      "src/shared/contracts/execd*.ts",
+      "src/shared/execdArtifact.ts",
+    ])
+      assert.ok(rustCaches[0].with.key.includes(input), `workspace cache must include ${input}`);
   }
 
   const ci = await readWorkflow("ci.yml");
+  assert.match(
+    ci.jobs.lint.steps.find((step) => step.name === "Execd preparation regression tests").run,
+    /node --test scripts\/prepare-execd\.test\.mjs/u,
+  );
   for (const [name, directory, packageName] of [
     ["rust_helper", "computer-use-helper", "poracode-computer-use"],
     ["mcp_relay", "mcp-relay", "poracode-mcp-relay"],
@@ -372,6 +388,38 @@ void test("native artifact caches and CI jobs cover the workspace", async () => 
   );
   for (const crate of ["framing", "hello", "custody", "paths", "terminal"])
     assert.ok(foundations.run.includes(`-p poracode-${crate}`));
+  const foundationLint = ci.jobs.rust_helper.steps.find(
+    (step) => step.name === "Lint foundational crates and service launcher",
+  );
+  for (const stepName of ["Test execd", "Lint execd", "Check execd documentation"]) {
+    const step = ci.jobs.rust_helper.steps.find((candidate) => candidate.name === stepName);
+    assert.match(step.run, /--config execd\/\.cargo\/config\.toml/u);
+    assert.match(step.run, /-p poracode-execd\b/u);
+    assert.equal(step.if, undefined);
+  }
+  const execdLint = ci.jobs.rust_helper.steps.find((step) => step.name === "Lint execd");
+  assert.match(execdLint.run, /--all-targets --all-features/u);
+  assert.match(execdLint.run, /-- -D warnings/u);
+  const execdDeny = ci.jobs.rust_helper.steps.find(
+    (step) => step.name === "Check execd dependencies",
+  );
+  assert.equal(execdDeny.if, "runner.os == 'Linux'");
+  assert.equal(execdDeny["working-directory"], "native/execd");
+  assert.equal(execdDeny.run, "cargo deny check");
+  assert.equal(foundations.if, undefined);
+  assert.equal(foundationLint.if, undefined);
+  assert.deepEqual(ci.jobs.rust_helper.strategy.matrix.os, [
+    "ubuntu-latest",
+    "windows-latest",
+    "macos-latest",
+  ]);
+  assert.equal(
+    ci.jobs.rust_helper.steps.find((step) => step.name === "Check formatting").run,
+    "cargo fmt --all -- --check",
+  );
+  const helperCache = ci.jobs.rust_helper.steps.find((step) => step.name === "Cache Rust build");
+  assert.match(helperCache.with.key, /scripts\/prepare-execd\.mjs/u);
+  assert.match(helperCache.with.key, /native\/\.cargo\/\*\*/u);
   const linuxTest = ci.jobs.rust_helper.steps.find(
     (step) => step.name === "Test (Linux X11 and D-Bus)",
   );
@@ -503,6 +551,7 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
   assert.match(assemble.run, /--target/u);
   assert.match(assemble.run, /assemble-server-tarball/u);
   assert.match(assemble.run, /prepare-server-native/u);
+  assert.doesNotMatch(assemble.run, /bun run prepare:execd/u);
   assert.match(
     assemble.run,
     /if \[ "\$\{RUNNER_OS\}" = "Windows" \]; then\s+bun run prepare:service-launcher/u,
@@ -512,6 +561,18 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     assemble.run.indexOf("prepare:service-launcher") <
       assemble.run.indexOf("assemble-server-tarball.mjs"),
   );
+  const execdIntegrationIndex = steps.findIndex(
+    (step) => step.name === "Exercise the staged Windows execd",
+  );
+  assert.ok(execdIntegrationIndex > steps.indexOf(assemble));
+  const execdIntegration = steps[execdIntegrationIndex];
+  assert.equal(execdIntegration.if, "${{ runner.os == 'Windows' }}");
+  assert.equal(
+    execdIntegration.env.PORACODE_EXECD_TEST_EXECUTABLE,
+    "${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe",
+  );
+  assert.match(execdIntegration.run, /execdWindowsPty\.test\.ts/u);
+  assert.match(execdIntegration.run, /runs a controlled Windows PTY through the real executor/u);
 
   // One node script installs without a toolchain on every OS; the POSIX-only
   // bash symlink recipe is gone.
@@ -849,7 +910,27 @@ void test("desktop packaging ships the SSH worker and the preassembled archive",
   assert.match(assemble.run, /bun run build:web/u);
   assert.match(scripts["build:web"], /bun run prepare:web:ssh/u);
   assert.match(scripts["prepare:web:ssh"], /bun run prepare:package-assets/u);
+  assert.ok(
+    scripts["prepare:web:ssh"].indexOf("build:electron") <
+      scripts["prepare:web:ssh"].indexOf("build-web-ssh-runtime"),
+  );
   assert.match(scripts["prepare:package-assets"], /prepare-agent-plugins\.mjs/u);
+  assert.equal(scripts["prepare:execd"], "node scripts/prepare-execd.mjs");
+  const execdPrepare = "node scripts/prepare-execd.mjs --if-supported";
+  for (const name of ["build:electron", "prepare:package-assets"]) {
+    assert.ok(scripts[name].includes(execdPrepare), `${name} must prepare execd`);
+    assert.ok(
+      scripts[name].indexOf("prepare-pty-job-owner.mjs") < scripts[name].indexOf(execdPrepare),
+    );
+    assert.doesNotMatch(scripts[name], /prepare-execd\.mjs --if-supported --host-only/u);
+  }
+  assert.ok(
+    scripts["build:electron"].indexOf(execdPrepare) < scripts["build:electron"].indexOf("tsdown"),
+  );
+  assert.match(
+    scripts["dev:runtime"],
+    /prepare-pty-job-owner\.mjs --if-supported --host-only && node scripts\/prepare-execd\.mjs --if-supported --host-only && node scripts\/dev-runtime-watch\.mjs/u,
+  );
   assert.doesNotMatch(assemble.run, /bun run prepare:(package-assets|agent-plugins)/u);
 
   const desktop = await readFile(

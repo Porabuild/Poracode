@@ -247,6 +247,8 @@ void test("workspace inputs trigger every Rust helper lane", () => {
     "native/rust-toolchain.toml",
     "native/rustfmt.toml",
     "native/.cargo/config.toml",
+    "native/execd/Cargo.toml",
+    "native/execd/.cargo/config.toml",
     "native/git-helper/Cargo.toml",
     "native/mcp-relay/.cargo/config.toml",
     "native/crates/poracode-terminal/Cargo.toml",
@@ -261,7 +263,17 @@ void test("workspace inputs trigger every Rust helper lane", () => {
 });
 
 void test("Rust helper jobs run for their own helper or parity surfaces", () => {
-  for (const path of ["native/pty-job-owner/main.rs", "native/server-service-launcher/main.rs"]) {
+  for (const path of [
+    "native/pty-job-owner/main.rs",
+    "native/server-service-launcher/main.rs",
+    "native/execd/src/windows_runtime.rs",
+    "scripts/prepare-execd.mjs",
+    "scripts/prepare-execd.test.mjs",
+    "src/build/nativeLauncherIdentity.ts",
+    "src/shared/contracts/execd.ts",
+    "src/shared/contracts/execdArtifact.ts",
+    "src/shared/execdArtifact.ts",
+  ]) {
     const scope = classifyChanges([path]);
     assert.equal(scope.rustHelper, true, path);
     assert.equal(scope.mcpRelay, false, path);
