@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { ThreadExecutionControl } from "./threadExecutionControl";
 import { startThreadPayloadSchema, type StartThreadPayload } from "@/shared/contracts/thread";
 import type { ResolveThreadServerRequestPayload } from "@/shared/contracts";
-import type { ControlledThreadRequestPayload } from "@/shared/contracts/threadExecution";
+import {
+  controlThreadExecutionResultSchema,
+  threadExecutionReservationResultSchema,
+  type ControlledThreadRequestPayload,
+} from "@/shared/contracts/threadExecution";
 
 async function requestToken(
   control: ThreadExecutionControl,
@@ -39,7 +43,7 @@ function fixture() {
   return {
     control,
     ports,
-    prepare: (threadId = "thread") => control.control({ version: 1, action: "prepare", threadId }),
+    prepare: (threadId = "thread") => control.control({ version: 2, action: "prepare", threadId }),
   };
 }
 describe("supervisor-owned execution ids", () => {
@@ -51,7 +55,7 @@ describe("supervisor-owned execution ids", () => {
       state: "qualified",
     });
     expect(f.ports.start).not.toHaveBeenCalled();
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     const event = {
       type: "request.opened" as const,
       threadId: "thread",
@@ -99,7 +103,7 @@ describe("supervisor-owned execution ids", () => {
   it("retains execution ownership until a held request reply joins after close", async () => {
     const f = fixture(),
       { operationId } = await f.prepare();
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     f.control.observe({
       type: "request.opened",
       threadId: "thread",
@@ -121,7 +125,7 @@ describe("supervisor-owned execution ids", () => {
     await vi.waitFor(() => expect(f.ports.respond).toHaveBeenCalledOnce());
     let retired = false;
     const cancel = f.control
-      .control({ version: 1, action: "cancel", operationId })
+      .control({ version: 2, action: "cancel", operationId })
       .then((result) => {
         retired = true;
         return result;
@@ -138,7 +142,7 @@ describe("supervisor-owned execution ids", () => {
   it("does not dispatch an answer cancelled before its response microtask", async () => {
     const f = fixture(),
       { operationId } = await f.prepare();
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     f.control.observe({
       type: "request.opened",
       threadId: "thread",
@@ -161,7 +165,7 @@ describe("supervisor-owned execution ids", () => {
         response: { optionId: "allow" },
       })
       .catch((error: unknown) => error);
-    await f.control.control({ version: 1, action: "cancel", operationId });
+    await f.control.control({ version: 2, action: "cancel", operationId });
     expect(await reply).toMatchObject({
       message: "The controlled run was cancelled before its answer was dispatched.",
     });
@@ -173,7 +177,7 @@ describe("supervisor-owned execution ids", () => {
     async (mode) => {
       const f = fixture(),
         { operationId } = await f.prepare();
-      await f.control.control({ version: 1, action: "start", operationId, launch });
+      await f.control.control({ version: 2, action: "start", operationId, launch });
       const event = {
         type: "request.opened" as const,
         threadId: "thread",
@@ -213,7 +217,7 @@ describe("supervisor-owned execution ids", () => {
   it("refuses a duplicate answer while the first reply is still in flight", async () => {
     const f = fixture(),
       { operationId } = await f.prepare();
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     f.control.observe({
       type: "request.opened",
       threadId: "thread",
@@ -247,7 +251,7 @@ describe("supervisor-owned execution ids", () => {
     const target = { operationId, threadId: "thread", action: "qualify" };
     for (const version of [1, 3])
       await expect(f.control.request({ ...target, version } as never)).rejects.toThrow(Error);
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     f.control.observe({
       type: "request.opened",
       threadId: "thread",
@@ -280,13 +284,13 @@ describe("supervisor-owned execution ids", () => {
     };
     await expect(
       f.control.control({
-        version: 1,
+        version: 2,
         action: "start",
         operationId,
         launch: { ...launch, workspaceScope: scope },
       } as never),
     ).rejects.toThrow("Unrecognized key");
-    await f.control.control({ version: 1, action: "start", operationId, launch }, scope);
+    await f.control.control({ version: 2, action: "start", operationId, launch }, scope);
     expect(f.ports.start).toHaveBeenCalledExactlyOnceWith({
       ...startThreadPayloadSchema.parse(launch),
       workspaceScope: scope,
@@ -297,13 +301,396 @@ describe("supervisor-owned execution ids", () => {
     const f = fixture(),
       { operationId } = await f.prepare();
     const start = f.control
-      .control({ version: 1, action: "start", operationId, launch })
+      .control({ version: 2, action: "start", operationId, launch })
       .catch((error: unknown) => error);
-    const cancel = f.control.control({ version: 1, action: "cancel", operationId });
-    await expect(cancel).resolves.toMatchObject({ state: "cancelled", confirmed: true });
+    const cancel = f.control.control({ version: 2, action: "cancel", operationId });
+    await expect(cancel).resolves.toMatchObject({
+      state: "cancelled",
+      confirmed: true,
+      executorOutcome: "not-attempted",
+    });
     expect(await start).toMatchObject({ message: "Thread execution was cancelled before launch." });
     expect(f.ports.start).not.toHaveBeenCalled();
     expect(f.ports.close).not.toHaveBeenCalled();
+  });
+
+  it("carries the host's execution identity only while the matching launch is admitted", async () => {
+    const f = fixture();
+    const { operationId } = await f.prepare();
+    const identity = {
+      operationSeq: 1,
+      executionGenerationId: operationId,
+      leaseId: randomUUID(),
+      scopeKey: "thread",
+    };
+    f.ports.start.mockImplementation(async () => {
+      expect(f.control.getPtyExecution("thread")).toEqual({ ...identity, operationId });
+      expect(f.control.getPtyExecution("foreign")).toBeUndefined();
+      return { threadId: "thread" };
+    });
+    const pending = f.control.control({
+      version: 2,
+      action: "start",
+      operationId,
+      launch,
+      executionIdentity: identity,
+    });
+    expect(f.control.getPtyExecution("thread")).toBeUndefined();
+    await pending;
+    expect(f.control.getPtyExecution("thread")).toEqual({ ...identity, operationId });
+    expect(f.ports.start).toHaveBeenCalledExactlyOnceWith(startThreadPayloadSchema.parse(launch));
+    await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(f.control.getPtyExecution("thread")).toBeUndefined();
+  });
+
+  it("rejects a foreign executor identity before invoking the launch port", async () => {
+    const f = fixture();
+    const { operationId } = await f.prepare();
+    const identity = {
+      operationSeq: 1,
+      executionGenerationId: operationId,
+      leaseId: randomUUID(),
+      scopeKey: "thread",
+    };
+    const request = { version: 2 as const, action: "start" as const, operationId, launch };
+    await expect(
+      f.control.control({ ...request, executionIdentity: { ...identity, scopeKey: "other" } }),
+    ).rejects.toThrow("does not match");
+    await expect(
+      f.control.control({
+        ...request,
+        executionIdentity: { ...identity, executionGenerationId: randomUUID() },
+      }),
+    ).rejects.toThrow(/Execution generation/u);
+    await expect(
+      f.control.control({ ...request, executionIdentity: { ...identity, operationSeq: 0 } }),
+    ).rejects.toThrow(/Too small/u);
+    expect(f.ports.start).not.toHaveBeenCalled();
+    await f.control.control({ version: 2, action: "cancel", operationId });
+  });
+
+  it("joins executor readiness and returns only the observed process identity", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare(),
+      ready = Promise.withResolvers<void>();
+    const evidence = {
+      pid: 123,
+      creationTicks: "132741234567890123",
+      jobName: `Local\\poracode-execd-${operationId}`,
+    };
+    f.ports.start.mockImplementation(async () => {
+      f.control.attachPty("thread", {
+        closed: Promise.resolve(),
+        exitConfirmed: false,
+        close: async () => {},
+        executorAdmission: { ready: ready.promise, evidence: () => evidence },
+      });
+      return { threadId: "thread" };
+    });
+    let settled = false;
+    const pending = f.control
+      .control({ version: 2, action: "start", operationId, launch })
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    await vi.waitFor(() => expect(f.ports.start).toHaveBeenCalledOnce());
+    expect(settled).toBe(false);
+    ready.resolve();
+    await expect(pending).resolves.toMatchObject({ state: "started", executorEvidence: evidence });
+    await f.control.control({ version: 2, action: "cancel", operationId });
+  });
+
+  it.each(["not-admitted", "not-attempted", "retired"] as const)(
+    "carries executor %s evidence while retaining the v1 reservation shape",
+    async (outcome) => {
+      const f = fixture(),
+        { operationId } = await f.prepare();
+      f.ports.start.mockImplementation(async () => {
+        f.control.attachPty("thread", {
+          closed: Promise.resolve(),
+          exitConfirmed: true,
+          close: async () => {},
+          executorAdmission: {
+            ready: Promise.resolve(),
+            evidence: () => ({ pid: 1, creationTicks: "1", jobName: "job" }),
+            retirementOutcome: () => outcome,
+          },
+        });
+        return { threadId: "thread" };
+      });
+      await f.control.control({ version: 2, action: "start", operationId, launch });
+      const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+      expect(cancelled).toMatchObject({ confirmed: true, executorOutcome: outcome });
+      const reservation = await f.control.reserve({
+        version: 1,
+        action: "cancel",
+        operationId,
+        threadId: "thread",
+      });
+      expect(reservation).not.toHaveProperty("executorOutcome");
+      expect(threadExecutionReservationResultSchema.parse(reservation)).toEqual(reservation);
+    },
+  );
+
+  it("retains executor evidence attached after cancellation begins", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    let cancel: ReturnType<ThreadExecutionControl["control"]> | undefined;
+    f.ports.start.mockImplementation(async () => {
+      cancel = f.control.control({ version: 2, action: "cancel", operationId });
+      f.control.attachPty("thread", {
+        closed: Promise.resolve(),
+        exitConfirmed: true,
+        close: async () => {},
+        executorAdmission: {
+          ready: Promise.resolve(),
+          evidence: () => ({ pid: 1, creationTicks: "1", jobName: "job" }),
+          retirementOutcome: () => "retired",
+        },
+      });
+      return { threadId: "thread" };
+    });
+    await expect(
+      f.control.control({ version: 2, action: "start", operationId, launch }),
+    ).resolves.toMatchObject({ executorOutcome: "retired" });
+    await expect(cancel).resolves.toMatchObject({ executorOutcome: "retired" });
+  });
+
+  it("does not infer executor evidence from a legacy confirmed close", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    await f.control.control({ version: 2, action: "start", operationId, launch });
+    const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("does not infer no admission from a generic launch failure without PTY custody", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    f.ports.start.mockRejectedValue(new Error("provider failed after possible PTY creation"));
+    await expect(
+      f.control.control({
+        version: 2,
+        action: "start",
+        operationId,
+        launch,
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: "thread",
+        },
+      }),
+    ).rejects.toThrow("provider failed after possible PTY creation");
+    const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("discards pre-admission evidence if PTY custody is attached", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    f.ports.start.mockImplementation(async () => {
+      f.control.markExecutorStartNotAttempted("thread");
+      f.control.attachPty("thread", {
+        closed: Promise.resolve(),
+        exitConfirmed: true,
+        close: async () => {},
+      });
+      f.control.markExecutorStartNotAttempted("thread");
+      throw new Error("launch failed after PTY attachment");
+    });
+    await expect(
+      f.control.control({
+        version: 2,
+        action: "start",
+        operationId,
+        launch,
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: "thread",
+        },
+      }),
+    ).rejects.toThrow("launch failed after PTY attachment");
+    const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("discards pre-admission evidence once the PTY factory is attempted", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    f.ports.start.mockImplementation(async () => {
+      f.control.markExecutorStartNotAttempted("thread");
+      f.control.markExecutorStartAttempted("thread");
+      f.control.markExecutorStartNotAttempted("thread");
+      throw new Error("factory failed after a possible effect");
+    });
+    await expect(
+      f.control.control({
+        version: 2,
+        action: "start",
+        operationId,
+        launch,
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: "thread",
+        },
+      }),
+    ).rejects.toThrow("factory failed after a possible effect");
+    const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("joins a later PTY attempt before deciding a concurrent cancellation outcome", async () => {
+    const f = fixture();
+    const { operationId } = await f.prepare();
+    const entered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    f.ports.start.mockImplementation(async () => {
+      f.control.markExecutorStartNotAttempted("thread");
+      entered.resolve();
+      await proceed.promise;
+      f.control.markExecutorStartAttempted("thread");
+      f.control.markExecutorStartNotAttempted("thread");
+      throw new Error("factory attempt failed");
+    });
+    const starting = f.control
+      .control({
+        version: 2,
+        action: "start",
+        operationId,
+        launch,
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: "thread",
+        },
+      })
+      .catch((error: unknown) => error);
+    await entered.promise;
+    const cancellation = f.control.control({ version: 2, action: "cancel", operationId });
+    proceed.resolve();
+    expect(await starting).toMatchObject({ message: "factory attempt failed" });
+    const cancelled = await cancellation;
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("withholds pre-admission evidence while cleanup is unconfirmed", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare();
+    f.ports.start.mockImplementation(async () => {
+      f.control.markExecutorStartNotAttempted("thread");
+      throw new Error("admission refused");
+    });
+    f.ports.close.mockResolvedValue({ confirmed: false });
+    await expect(
+      f.control.control({
+        version: 2,
+        action: "start",
+        operationId,
+        launch,
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: "thread",
+        },
+      }),
+    ).rejects.toThrow("runtime retirement remains unconfirmed");
+    const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(cancelled).toMatchObject({ confirmed: false });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("accepts previous v2 results and keeps the v1 reservation schema closed", () => {
+    const old = {
+      version: 2,
+      operationId: randomUUID(),
+      threadId: "thread",
+      state: "cancelled",
+      confirmed: true,
+    };
+    expect(controlThreadExecutionResultSchema.parse(old)).toEqual(old);
+    expect(controlThreadExecutionResultSchema.safeParse({ ...old, version: 1 }).success).toBe(
+      false,
+    );
+    expect(threadExecutionReservationResultSchema.parse({ ...old, version: 1 })).toEqual({
+      ...old,
+      version: 1,
+    });
+    expect(
+      controlThreadExecutionResultSchema.parse({ ...old, executorOutcome: "not-admitted" }),
+    ).toMatchObject({ executorOutcome: "not-admitted" });
+    expect(
+      threadExecutionReservationResultSchema.safeParse({
+        ...old,
+        version: 1,
+        executorOutcome: "retired",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("joins cancellation while the executor is still starting", async () => {
+    const f = fixture(),
+      { operationId } = await f.prepare(),
+      ready = Promise.withResolvers<void>();
+    f.ports.start.mockImplementation(async () => {
+      f.control.attachPty("thread", {
+        closed: Promise.resolve(),
+        exitConfirmed: false,
+        close: async () => {},
+        executorAdmission: {
+          ready: ready.promise,
+          evidence: () => {
+            throw new Error("not started");
+          },
+        },
+      });
+      return { threadId: "thread" };
+    });
+    f.ports.close.mockImplementation(async () => {
+      ready.reject(new Error("cancelled"));
+      return { confirmed: true };
+    });
+    const starting = f.control
+      .control({ version: 2, action: "start", operationId, launch })
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(f.ports.start).toHaveBeenCalledOnce());
+    const cancelled = await f.control.control({ version: 2, action: "cancel", operationId });
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+    expect(await starting).toMatchObject({ message: "cancelled" });
+  });
+
+  it("does not expose executor identity when cancellation wins before dispatch", async () => {
+    const f = fixture();
+    const { operationId } = await f.prepare();
+    const identity = {
+      operationSeq: 1,
+      executionGenerationId: operationId,
+      leaseId: randomUUID(),
+      scopeKey: "thread",
+    };
+    const starting = f.control
+      .control({ version: 2, action: "start", operationId, launch, executionIdentity: identity })
+      .catch((error: unknown) => error);
+    const cancellation = f.control.control({ version: 2, action: "cancel", operationId });
+    expect(f.control.getPtyExecution("thread")).toBeUndefined();
+    await cancellation;
+    expect(await starting).toMatchObject({
+      message: "Thread execution was cancelled before launch.",
+    });
+    expect(f.ports.start).not.toHaveBeenCalled();
   });
 
   it("joins start-lock publication when cancel is invoked synchronously by the start port", async () => {
@@ -313,7 +700,7 @@ describe("supervisor-owned execution ids", () => {
     let cancel: ReturnType<ThreadExecutionControl["control"]> | undefined;
     let published = false;
     f.ports.start.mockImplementation(() => {
-      cancel = f.control.control({ version: 1, action: "cancel", operationId });
+      cancel = f.control.control({ version: 2, action: "cancel", operationId });
       published = true;
       return gate.promise;
     });
@@ -323,7 +710,7 @@ describe("supervisor-owned execution ids", () => {
       return { confirmed: true };
     });
     await expect(
-      f.control.control({ version: 1, action: "start", operationId, launch }),
+      f.control.control({ version: 2, action: "start", operationId, launch }),
     ).resolves.toMatchObject({ state: "cancelled", confirmed: true });
     await expect(cancel).resolves.toMatchObject({ confirmed: true });
     expect(f.ports.close).toHaveBeenCalledExactlyOnceWith("thread");
@@ -334,7 +721,7 @@ describe("supervisor-owned execution ids", () => {
       { operationId } = await f.prepare();
     await expect(
       f.control.control({
-        version: 1,
+        version: 2,
         action: "start",
         operationId,
         launch: { ...launch, threadId: "foreign" },
@@ -342,7 +729,7 @@ describe("supervisor-owned execution ids", () => {
     ).rejects.toThrow("does not match");
     await expect(
       f.control.control({
-        version: 1,
+        version: 2,
         action: "cancel",
         operationId: "d41082c9-a0ae-49cd-a9e4-8ee7bce11f3d",
       }),
@@ -358,17 +745,17 @@ describe("supervisor-owned execution ids", () => {
   it("never replays a duplicate start and retains exclusion until confirmed retirement", async () => {
     const f = fixture(),
       { operationId } = await f.prepare();
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     await expect(
-      f.control.control({ version: 1, action: "start", operationId, launch }),
+      f.control.control({ version: 2, action: "start", operationId, launch }),
     ).rejects.toThrow("already submitted");
     f.ports.close.mockResolvedValueOnce({ confirmed: false });
     await expect(
-      f.control.control({ version: 1, action: "cancel", operationId }),
+      f.control.control({ version: 2, action: "cancel", operationId }),
     ).resolves.toMatchObject({ confirmed: false });
     await expect(f.prepare()).rejects.toThrow("Another client is running this thread");
     await expect(
-      f.control.control({ version: 1, action: "cancel", operationId }),
+      f.control.control({ version: 2, action: "cancel", operationId }),
     ).resolves.toMatchObject({ confirmed: true });
     expect(() => f.control.assertUnowned("thread")).not.toThrow();
     expect(f.ports.start).toHaveBeenCalledTimes(1);
@@ -381,15 +768,15 @@ describe("supervisor-owned execution ids", () => {
     f.ports.start.mockRejectedValue(failure);
     f.ports.close.mockResolvedValueOnce({ confirmed: false });
     await expect(
-      f.control.control({ version: 1, action: "start", operationId, launch }),
+      f.control.control({ version: 2, action: "start", operationId, launch }),
     ).rejects.toMatchObject({ errors: [failure, expect.any(Error)] });
     expect(() => f.control.assertUnowned("thread")).toThrow(
       "Another client is running this thread",
     );
-    await f.control.control({ version: 1, action: "cancel", operationId });
+    await f.control.control({ version: 2, action: "cancel", operationId });
     const second = await f.prepare();
     await expect(
-      f.control.control({ version: 1, action: "start", operationId: second.operationId, launch }),
+      f.control.control({ version: 2, action: "start", operationId: second.operationId, launch }),
     ).rejects.toBe(failure);
     expect(() => f.control.assertUnowned("thread")).not.toThrow();
   });
@@ -397,24 +784,24 @@ describe("supervisor-owned execution ids", () => {
   it("bounds completed receipts without permitting old start/cancel to affect a successor", async () => {
     const f = fixture(),
       old = await f.prepare();
-    await f.control.control({ version: 1, action: "cancel", operationId: old.operationId });
+    await f.control.control({ version: 2, action: "cancel", operationId: old.operationId });
     for (let index = 0; index < 130; index++) {
       const next = await f.prepare();
       expect(next.operationId).not.toBe(old.operationId);
-      await f.control.control({ version: 1, action: "cancel", operationId: next.operationId });
+      await f.control.control({ version: 2, action: "cancel", operationId: next.operationId });
     }
     const current = await f.prepare();
     await f.control.control({
-      version: 1,
+      version: 2,
       action: "start",
       operationId: current.operationId,
       launch,
     });
     await expect(
-      f.control.control({ version: 1, action: "start", operationId: old.operationId, launch }),
+      f.control.control({ version: 2, action: "start", operationId: old.operationId, launch }),
     ).rejects.toThrow("unknown or cancelled");
     await expect(
-      f.control.control({ version: 1, action: "cancel", operationId: old.operationId }),
+      f.control.control({ version: 2, action: "cancel", operationId: old.operationId }),
     ).rejects.toThrow("Unknown thread execution");
     expect(f.ports.close).not.toHaveBeenCalled();
     expect(() => f.control.assertUnowned("thread")).toThrow(
@@ -436,7 +823,7 @@ describe("supervisor-owned execution ids", () => {
   it("reports an unconfirmed shutdown retirement and retains thread custody", async () => {
     const f = fixture(),
       { operationId } = await f.prepare();
-    await f.control.control({ version: 1, action: "start", operationId, launch });
+    await f.control.control({ version: 2, action: "start", operationId, launch });
     f.ports.close.mockResolvedValue({ confirmed: false });
     await expect(f.control.dispose()).resolves.toBe(false);
     expect(f.ports.close).toHaveBeenCalledExactlyOnceWith("thread");
@@ -456,6 +843,7 @@ describe("caller-known thread reservations", () => {
       threadId: "thread",
     };
     await expect(f.control.reserve(cancellation)).resolves.toMatchObject({
+      version: 1,
       operationId,
       threadId: "thread",
       confirmed: true,
@@ -477,7 +865,7 @@ describe("caller-known thread reservations", () => {
       existing = await f.prepare(),
       operationId = randomUUID();
     await f.control.control({
-      version: 1,
+      version: 2,
       action: "start",
       operationId: existing.operationId,
       launch,
@@ -498,7 +886,9 @@ describe("caller-known thread reservations", () => {
       operationId = randomUUID(),
       starting = Promise.withResolvers<{ threadId: string }>(),
       retiring = Promise.withResolvers<{ confirmed: boolean }>();
-    await f.control.reserve({ version: 1, action: "prepare", operationId, threadId: "thread" });
+    await expect(
+      f.control.reserve({ version: 1, action: "prepare", operationId, threadId: "thread" }),
+    ).resolves.toMatchObject({ version: 1, state: "prepared" });
     await expect(
       f.control.reserve({ version: 1, action: "prepare", operationId, threadId: "thread" }),
     ).rejects.toThrow("already used");
@@ -507,7 +897,7 @@ describe("caller-known thread reservations", () => {
     ).rejects.toThrow("does not match");
     f.ports.start.mockReturnValue(starting.promise);
     f.ports.close.mockReturnValue(retiring.promise);
-    const start = f.control.control({ version: 1, action: "start", operationId, launch });
+    const start = f.control.control({ version: 2, action: "start", operationId, launch });
     await vi.waitFor(() => expect(f.ports.start).toHaveBeenCalledOnce());
     let cancelled = false,
       disposed = false;
@@ -528,8 +918,12 @@ describe("caller-known thread reservations", () => {
     expect(disposed).toBe(false);
     expect(f.control.ownsThread("thread")).toBe(true);
     starting.resolve({ threadId: "thread" });
-    await expect(cancel).resolves.toMatchObject({ state: "cancelled", confirmed: true });
-    await expect(start).resolves.toMatchObject({ state: "cancelled", confirmed: true });
+    await expect(cancel).resolves.toMatchObject({
+      version: 1,
+      state: "cancelled",
+      confirmed: true,
+    });
+    await expect(start).resolves.toMatchObject({ version: 2, state: "cancelled", confirmed: true });
     await expect(dispose).resolves.toBe(true);
     expect(f.control.ownsThread("thread")).toBe(false);
     await expect(

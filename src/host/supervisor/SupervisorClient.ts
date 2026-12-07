@@ -9,17 +9,29 @@ import { WorkspaceLaunchBridge, type WorkspaceLaunchSelection } from "./Workspac
 import {
   THREAD_WORKSPACE_RUNTIME_REQUEST,
   CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
+  controlledWorkspaceRuntimePayloadSchema,
 } from "@/shared/threadWorkspaceRuntimeProtocol";
 import {
   controlThreadExecutionPayloadSchema,
   controlThreadExecutionResultSchema,
+  threadExecutionReservationResultSchema,
   controlledThreadLaunchSchema,
+  THREAD_EXECUTION_CONTROL_VERSION,
+  THREAD_EXECUTION_RESERVATION_VERSION,
   threadExecutionReservationPayloadSchema,
 } from "@/shared/contracts/threadExecution";
 import {
   retirementOperationId,
   type ExecutionCustodyJournal,
+  type JournalEntry,
+  type RetirementProof,
 } from "@/backend/executionCustody/ExecutionCustodyJournal";
+import {
+  EXECD_AUTHORITY_REQUEST,
+  execdAuthorityReplySchema,
+  type ExecdAuthority,
+  type ExecdServiceReply,
+} from "@/shared/contracts/execd";
 import { WorkspaceLaunchUnavailableError } from "@/shared/threadWorkspaceRefusal";
 import type { StartThreadPayload } from "@/shared/contracts";
 import {
@@ -65,6 +77,34 @@ import {
   ThreadSessionAbsenceRefusalError,
   isThreadSessionAbsenceRefusalCode,
 } from "@/shared/threadSessionRefusal";
+
+// The journal must commit these outcomes together with its sequence bookkeeping.
+// Until the journal supplies them, leave the claim unresolved rather than
+// treating a no-effect cancellation as an admitted executor retirement.
+interface ExecutorOutcomeJournal {
+  recordSupervisorNotAttempted?(
+    operationId: string,
+    evidence: {
+      executorInstanceId: string;
+      operationSeq: number;
+      leaseId: string;
+      launchEffectsFenced: true;
+    },
+  ): JournalEntry;
+  recordExecutorNotAdmitted?(
+    operationId: string,
+    evidence: {
+      executorInstanceId: string;
+      operationSeq: number;
+      leaseId: string;
+      launchEffectsFenced: true;
+    },
+  ): JournalEntry;
+  completeExecutorRetirement?(
+    operationId: string,
+    proof: RetirementProof & { executorInstanceId: string; operationSeq: number; leaseId: string },
+  ): JournalEntry;
+}
 
 function isSupervisorReply(message: unknown): message is SupervisorReply {
   return typeof message === "object" && message !== null && "replyTo" in message;
@@ -152,6 +192,7 @@ function pipeSupervisorStreamsToParent(child: ChildProcess): void {
 
 export interface SupervisorClientOptions {
   baseDir: string;
+  executorStateDir?: string;
   executionCustody?: ExecutionCustodyJournal;
   appVersion: string;
   isDev: boolean;
@@ -327,6 +368,26 @@ export class SupervisorClient {
   private readonly workspaceLaunchBridge = new WorkspaceLaunchBridge();
   private readonly controlledRetirements = new Map<string, Promise<unknown>>();
   private readonly controlledLaunchChildren = new Map<string, ChildProcess>();
+  private readonly pendingControlledStarts = new Map<string, { threadId: string; count: number }>();
+  // Reservation-only cancellations have no journal row; keep their IDs fenced
+  // for this host lifetime, including when a cancellation reply is lost.
+  private readonly cancelledReservations = new Map<string, string | undefined>();
+  private readonly supervisorReplyFailures = new WeakSet<Error>();
+  private readonly executorEnabledChildren = new WeakSet<ChildProcess>();
+  private readonly reconciledExecutorChildren = new WeakSet<ChildProcess>();
+  private executorBinding:
+    | {
+        child: ChildProcess;
+        executorInstanceId: string;
+        ready: Extract<ExecdServiceReply, { type: "service-ready" }>;
+      }
+    | undefined;
+  private executorHandshake:
+    | { child: ChildProcess; promise: Promise<string | undefined> }
+    | undefined;
+  private lastOfferedExecutor: { storeId: string; authority: ExecdAuthority } | undefined;
+  private executorAdmissionTail: Promise<void> = Promise.resolve();
+  private executorAdmissionPoisoned: { child: ChildProcess; operationId: string } | undefined;
   /**
    * Flow-control vocabulary the current child advertised at boot. Empty for a
    * legacy supervisor, which must never receive `set-event-backpressure`: a
@@ -362,6 +423,18 @@ export class SupervisorClient {
   }
 
   private reset(error: Error): void {
+    if (this.executorBinding) {
+      try {
+        this.options.executionCustody?.forgetExecutorInstance(
+          this.executorBinding.executorInstanceId,
+        );
+      } catch (custodyError) {
+        this.options.reportError?.(custodyError, { "poracode.feature_area": "supervisor" });
+      }
+      this.executorBinding = undefined;
+    }
+    this.executorHandshake = undefined;
+    this.executorAdmissionPoisoned = undefined;
     this.rejectPendingRequests(error);
     for (const operationId of this.controlledLaunchChildren.keys()) {
       try {
@@ -435,28 +508,43 @@ export class SupervisorClient {
     this.restartTimer = null;
     this.resetPeerFlowControl();
     const extraEnv = this.options.resolveExtraEnv?.() ?? {};
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PORACODE_APP_VERSION: this.options.appVersion,
+      PORACODE_IS_DEV: this.options.isDev ? "1" : "0",
+      PORACODE_DATA_DIR: this.options.baseDir,
+      PORACODE_SECRET_STORAGE_KEY: this.options.secretStorageKey,
+      PORACODE_WSL_HELPERS_DIR: this.options.wslHelpersDir,
+      // Back-compat for one release; older supervisor builds still read
+      // the legacy var. Safe to drop once min supported supervisor knows
+      // about PORACODE_WSL_HELPERS_DIR.
+      PORACODE_WSL_WATCHER_DIR: this.options.wslHelpersDir,
+      ...(this.options.bundledSkillsDir
+        ? { PORACODE_BUNDLED_SKILLS_DIR: this.options.bundledSkillsDir }
+        : {}),
+      ...(this.options.bundledPluginsDir
+        ? { PORACODE_BUNDLED_PLUGINS_DIR: this.options.bundledPluginsDir }
+        : {}),
+      ...extraEnv,
+    };
+    if (this.options.executorStateDir) {
+      for (const key of Object.keys(env)) {
+        if (key.toUpperCase() === "PORACODE_EXECD_STATE_DIR") delete env[key];
+      }
+      env.PORACODE_EXECD_STATE_DIR = this.options.executorStateDir;
+    }
     const child = fork(this.options.supervisorPath, [], {
       stdio: ["ignore", "pipe", "pipe", "ipc"],
-      env: {
-        ...process.env,
-        PORACODE_APP_VERSION: this.options.appVersion,
-        PORACODE_IS_DEV: this.options.isDev ? "1" : "0",
-        PORACODE_DATA_DIR: this.options.baseDir,
-        PORACODE_SECRET_STORAGE_KEY: this.options.secretStorageKey,
-        PORACODE_WSL_HELPERS_DIR: this.options.wslHelpersDir,
-        // Back-compat for one release; older supervisor builds still read
-        // the legacy var. Safe to drop once min supported supervisor knows
-        // about PORACODE_WSL_HELPERS_DIR.
-        PORACODE_WSL_WATCHER_DIR: this.options.wslHelpersDir,
-        ...(this.options.bundledSkillsDir
-          ? { PORACODE_BUNDLED_SKILLS_DIR: this.options.bundledSkillsDir }
-          : {}),
-        ...(this.options.bundledPluginsDir
-          ? { PORACODE_BUNDLED_PLUGINS_DIR: this.options.bundledPluginsDir }
-          : {}),
-        ...extraEnv,
-      },
+      env,
     });
+
+    if (
+      Object.entries(env).some(
+        ([key, value]) =>
+          key.toUpperCase() === "PORACODE_CONTROLLED_WINDOWS_EXECD" && value === "1",
+      )
+    )
+      this.executorEnabledChildren.add(child);
 
     pipeSupervisorStreamsToParent(child);
 
@@ -545,7 +633,9 @@ export class SupervisorClient {
           if (message.ok) {
             pending.resolve(message.data);
           } else {
-            pending.reject(createSupervisorFailureError(message));
+            const error = createSupervisorFailureError(message);
+            this.supervisorReplyFailures.add(error);
+            pending.reject(error);
           }
           return;
         }
@@ -957,6 +1047,131 @@ export class SupervisorClient {
     }
   }
 
+  private executorAuthority(child: ChildProcess): Promise<string | undefined> {
+    if (!this.executorEnabledChildren.has(child)) return Promise.resolve(undefined);
+    if (this.executorHandshake?.child === child) return this.executorHandshake.promise;
+    const journal = this.options.executionCustody;
+    if (!journal) return Promise.reject(new Error("Executor custody is unavailable."));
+    const current = () => {
+      if (this.child !== child || !child.connected || this.stopPromise || this.restartPromise)
+        throw new Error("Supervisor changed during executor authority negotiation.");
+    };
+    const request = async (payload: unknown) => {
+      const result = await this.sendRequest(
+        child,
+        EXECD_AUTHORITY_REQUEST,
+        payload,
+        REQUEST_TIMEOUT_MS,
+      );
+      current();
+      return execdAuthorityReplySchema.parse(result);
+    };
+    const promise = (async () => {
+      const initial = journal.authority;
+      let authority: ExecdAuthority = {
+        rootId: initial.rootId,
+        rootEpoch: initial.rootEpoch,
+        authorityInstanceId: initial.authorityInstanceId,
+      };
+      const response = await request({
+        version: 1,
+        action: "prepare",
+        authority,
+        storeMode: journal.getExecutorWitness() ? "open" : "create",
+      });
+      if ("unavailable" in response) {
+        if (journal.getExecutorWitness()) throw new Error("Witnessed executor is unavailable.");
+        return undefined;
+      }
+      if (!("ready" in response) || response.ready.type !== "service-ready")
+        throw new Error("Executor service did not identify itself.");
+      const ready = response.ready;
+      if (ready.rootId !== authority.rootId) throw new Error("Executor root identity differs.");
+      const last = this.lastOfferedExecutor;
+      const knownSameAuthority =
+        last?.storeId === ready.executorStoreId &&
+        last.authority.rootId === authority.rootId &&
+        last.authority.rootEpoch === authority.rootEpoch &&
+        last.authority.authorityInstanceId === authority.authorityInstanceId;
+      if (
+        ready.highestAcceptedEpoch > authority.rootEpoch ||
+        (ready.highestAcceptedEpoch === authority.rootEpoch && !knownSameAuthority)
+      ) {
+        const next = journal.reserveEpochAbove(ready.highestAcceptedEpoch);
+        authority = {
+          rootId: next.rootId,
+          rootEpoch: next.rootEpoch,
+          authorityInstanceId: next.authorityInstanceId,
+        };
+      }
+      journal.recordExecutorInstance({
+        rootId: ready.rootId,
+        executorInstanceId: ready.executorInstanceId,
+        executorStoreId: ready.executorStoreId,
+        highestAcceptedEpoch: ready.highestAcceptedEpoch,
+        highestAdmittedOperationSeq: ready.highestAdmittedOperationSeq,
+        pid: ready.pid,
+        bootId: ready.bootId,
+      });
+      this.executorBinding = { child, executorInstanceId: ready.executorInstanceId, ready };
+      const offered = await request({ version: 1, action: "offer", authority });
+      if (!("barrier" in offered) || offered.barrier.type !== "epoch-barrier")
+        throw new Error("Executor did not establish its inventory barrier.");
+      const barrier = offered.barrier;
+      if (barrier.serviceNonce !== ready.serviceNonce)
+        throw new Error("Executor inventory identity differs.");
+      if (barrier.items.some((item) => item.operationSeq > barrier.highestAdmittedOperationSeq))
+        throw new Error("Invalid executor inventory item.");
+      if (
+        barrier.rootId !== authority.rootId ||
+        barrier.rootEpoch !== authority.rootEpoch ||
+        barrier.authorityInstanceId !== authority.authorityInstanceId ||
+        barrier.executorStoreId !== ready.executorStoreId ||
+        barrier.highestAcceptedEpoch > authority.rootEpoch
+      ) {
+        journal.recordExecutorBarrierIdentityContradiction(ready.executorInstanceId, {
+          rootId: barrier.rootId,
+          rootEpoch: barrier.rootEpoch,
+          authorityInstanceId: barrier.authorityInstanceId,
+          executorStoreId: barrier.executorStoreId,
+          highestAcceptedEpoch: barrier.highestAcceptedEpoch,
+          highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
+        });
+        throw new Error("Executor inventory identity differs.");
+      }
+      this.lastOfferedExecutor = { storeId: ready.executorStoreId, authority };
+      journal.reconcileInventory({
+        rootId: authority.rootId,
+        rootEpoch: authority.rootEpoch,
+        authorityInstanceId: authority.authorityInstanceId,
+        executorInstanceId: ready.executorInstanceId,
+        executorStoreId: barrier.executorStoreId,
+        highestAcceptedEpoch: barrier.highestAcceptedEpoch,
+        highestAdmittedOperationSeq: barrier.highestAdmittedOperationSeq,
+        items: barrier.items,
+      });
+      const opened = await request({ version: 1, action: "open", authority });
+      if (
+        !("opened" in opened) ||
+        opened.opened.type !== "epoch-opened" ||
+        opened.opened.rootId !== authority.rootId ||
+        opened.opened.rootEpoch !== authority.rootEpoch ||
+        opened.opened.authorityInstanceId !== authority.authorityInstanceId ||
+        opened.opened.serviceNonce !== ready.serviceNonce
+      )
+        throw new Error("Executor epoch acknowledgement differs.");
+      journal.confirmExecutorEpochOpened({
+        ...authority,
+        executorInstanceId: ready.executorInstanceId,
+      });
+      current();
+      this.reconciledExecutorChildren.add(child);
+      return ready.executorInstanceId;
+    })();
+    this.executorHandshake = { child, promise };
+    return promise;
+  }
+
   private async callUncoordinated<Name extends SupervisorProcedureName>(
     type: Name,
     payload: IpcProcedurePayload<Name>,
@@ -971,7 +1186,104 @@ export class SupervisorClient {
       type === "reserveThreadExecution"
         ? threadExecutionReservationPayloadSchema.parse(payload)
         : undefined;
+    const journal = this.options.executionCustody;
+    const retirement =
+      controlled?.action === "cancel"
+        ? { operationId: controlled.operationId }
+        : reservation?.action === "cancel"
+          ? { operationId: reservation.operationId, threadId: reservation.threadId }
+          : undefined;
+    if (journal && retirement) {
+      const { operationId } = retirement;
+      const pending = this.pendingControlledStarts.get(operationId);
+      const fencedThread = this.cancelledReservations.get(operationId);
+      if (
+        retirement.threadId !== undefined &&
+        ((pending && pending.threadId !== retirement.threadId) ||
+          (fencedThread !== undefined && fencedThread !== retirement.threadId))
+      )
+        throw new Error("Controlled retirement does not match the execution scope.");
+      const version = reservation
+        ? THREAD_EXECUTION_RESERVATION_VERSION
+        : THREAD_EXECUTION_CONTROL_VERSION;
+      const retired = this.retiredExecutionResult(journal, retirement, version);
+      if (retired) return retired as IpcProcedureResult<Name>;
+      if (!journal.getOperation(operationId)) {
+        if (retirement.threadId && journal.getScopeClaim(retirement.threadId))
+          throw new Error("Controlled retirement does not match the execution scope.");
+        this.cancelledReservations.set(
+          operationId,
+          retirement.threadId ?? pending?.threadId ?? fencedThread,
+        );
+      }
+    }
     const controlledStart = controlled?.action === "start" ? controlled : undefined;
+    if (journal && controlledStart) {
+      const { operationId } = controlledStart;
+      if (this.cancelledReservations.has(operationId))
+        throw new Error("Controlled launch was cancelled before dispatch.");
+      const pending = this.pendingControlledStarts.get(operationId);
+      if (pending && pending.threadId !== controlledStart.launch.threadId)
+        throw new Error("Controlled launch operation identity conflicts with another thread.");
+      const entry = pending ?? { threadId: controlledStart.launch.threadId, count: 0 };
+      entry.count++;
+      this.pendingControlledStarts.set(operationId, entry);
+      try {
+        return await this.performCall(type, payload, options, controlled, reservation);
+      } finally {
+        if (--entry.count === 0) this.pendingControlledStarts.delete(operationId);
+      }
+    }
+    return this.performCall(type, payload, options, controlled, reservation);
+  }
+
+  private retiredExecutionResult(
+    journal: ExecutionCustodyJournal,
+    retirement: { operationId: string; threadId?: string },
+    version: number,
+  ):
+    | {
+        version: number;
+        operationId: string;
+        threadId: string;
+        state: "cancelled";
+        confirmed: true;
+      }
+    | undefined {
+    const operation = journal.getOperation(retirement.operationId);
+    if (!operation) return;
+    if (
+      operation.kind !== "launch" ||
+      (retirement.threadId !== undefined && retirement.threadId !== operation.scopeKey)
+    )
+      throw new Error("Controlled retirement does not match the execution scope.");
+    const claim = journal.getClaim(operation.executionGenerationId);
+    if (!claim || claim.scopeKind !== operation.scopeKind || claim.scopeKey !== operation.scopeKey)
+      throw new Error("Controlled retirement does not match the execution claim.");
+    if (claim.state !== "retired" || claim.desiredState !== "retire") return;
+    if (journal.hasUnresolvedScopeEvidence(claim.scopeKey))
+      throw new Error("Controlled retirement is contradicted by blocked execution custody.");
+    if (!journal.hasExactRetirementEvidence(operation.operationId))
+      throw new Error("Controlled retirement has no exact durable evidence.");
+    return {
+      version,
+      operationId: operation.operationId,
+      threadId: operation.scopeKey,
+      state: "cancelled",
+      confirmed: true,
+    };
+  }
+
+  private async performCall<Name extends SupervisorProcedureName>(
+    type: Name,
+    payload: IpcProcedurePayload<Name>,
+    options: SupervisorCallOptions,
+    controlled: ReturnType<typeof controlThreadExecutionPayloadSchema.parse> | undefined,
+    reservation: ReturnType<typeof threadExecutionReservationPayloadSchema.parse> | undefined,
+  ): Promise<IpcProcedureResult<Name>> {
+    const controlledStart = controlled?.action === "start" ? controlled : undefined;
+    if (controlledStart?.executionIdentity)
+      throw new Error("Executor identity is supplied only by the owning host.");
     const isLaunch =
       type === "startThread" || type === "ensureThreadRunning" || controlledStart !== undefined;
     if (isLaunch) options.assertLaunchCurrent?.();
@@ -1031,12 +1343,68 @@ export class SupervisorClient {
       this.options.executionCustody?.getOperation(controlledStart.operationId)
     )
       throw new Error("Controlled launch operation identity conflicts with an existing claim.");
+    const journal = this.options.executionCustody;
+    const needsExecutorNegotiation =
+      journal &&
+      (journal.getExecutorWitness() ||
+        (journalControlledLaunch && this.executorEnabledChildren.has(child))) &&
+      isLaunch;
+    if (
+      journal &&
+      launchThreadId &&
+      !journalControlledLaunch &&
+      journal.isScopeBlocked(launchThreadId) &&
+      (!needsExecutorNegotiation ||
+        !this.executorEnabledChildren.has(child) ||
+        this.reconciledExecutorChildren.has(child))
+    )
+      throw new Error("Execution scope is already claimed or quarantined by controlled custody.");
+    const executorInstanceId = needsExecutorNegotiation
+      ? await this.executorAuthority(child)
+      : undefined;
+    if (needsExecutorNegotiation && journal?.getExecutorWitness() && !executorInstanceId)
+      throw new Error("Witnessed executor inventory reconciliation is unavailable.");
+    const assertLaunchCurrent = () => {
+      options.assertLaunchCurrent?.();
+      if (isLaunch && journal?.isGloballyBlocked())
+        throw new Error(
+          "Execution launches are blocked by a global executor custody contradiction.",
+        );
+      if (controlledStart && this.cancelledReservations.has(controlledStart.operationId))
+        throw new Error("Controlled launch was cancelled before dispatch.");
+      if (
+        this.child !== child ||
+        !child.connected ||
+        this.stopPromise ||
+        this.restartPromise ||
+        (launchThreadId && (this.threadMutationEpochs.get(launchThreadId) ?? 0) !== launchEpoch)
+      )
+        throw new Error("Supervisor launch was cancelled before dispatch.");
+      if (
+        executorInstanceId &&
+        (this.executorBinding?.child !== child ||
+          this.executorBinding.executorInstanceId !== executorInstanceId)
+      )
+        throw new Error("Executor instance changed before dispatch.");
+    };
+    if (isLaunch && journal?.isGloballyBlocked())
+      throw new Error("Execution launches are blocked by a global executor custody contradiction.");
+    if (needsExecutorNegotiation) assertLaunchCurrent();
     const requestPayload = controlledStart
       ? { ...controlledStart, launch: controlledPreparedLaunch! }
       : (preparedLaunch ?? payload);
+    let assertWorkspaceSelectionCurrent: (() => void) | undefined;
     if (isLaunch && this.options.prepareWorkspaceLaunch) {
       const launch = preparedLaunch!;
       const selection = this.options.prepareWorkspaceLaunch(launch);
+      const selected = JSON.stringify(selection);
+      assertWorkspaceSelectionCurrent = () => {
+        const current = this.options.prepareWorkspaceLaunch!(launch);
+        if (JSON.stringify(current) !== selected)
+          throw new WorkspaceLaunchUnavailableError(
+            "Workspace launch authority changed before dispatch.",
+          );
+      };
       if (selection) {
         if (!launchThreadId || launch.threadId !== launchThreadId) {
           throw new WorkspaceLaunchUnavailableError(
@@ -1080,8 +1448,8 @@ export class SupervisorClient {
         // Recheck in the sending continuation too: a control or SQL mutation
         // can run between the bridge's resolution and this await resuming.
         options.assertLaunchCurrent?.();
-        const finalSelection = this.options.prepareWorkspaceLaunch(launch);
-        if (!isCurrent() || JSON.stringify(finalSelection) !== JSON.stringify(selection)) {
+        assertWorkspaceSelectionCurrent();
+        if (!isCurrent()) {
           throw new WorkspaceLaunchUnavailableError(
             "Workspace launch authority changed before dispatch.",
           );
@@ -1102,6 +1470,15 @@ export class SupervisorClient {
             : undefined,
           undefined,
           launch.threadId,
+          executorInstanceId,
+          () => {
+            assertLaunchCurrent();
+            assertWorkspaceSelectionCurrent!();
+            if (!isCurrent())
+              throw new WorkspaceLaunchUnavailableError(
+                "Workspace launch authority changed before dispatch.",
+              );
+          },
         );
       }
     }
@@ -1126,6 +1503,13 @@ export class SupervisorClient {
           ? { operationId: reservation.operationId, threadId: reservation.threadId }
           : undefined,
       preparedLaunch?.threadId,
+      executorInstanceId,
+      isLaunch
+        ? () => {
+            assertLaunchCurrent();
+            assertWorkspaceSelectionCurrent?.();
+          }
+        : undefined,
     );
   }
 
@@ -1137,24 +1521,137 @@ export class SupervisorClient {
     launch?: { operationId: string; launch: { threadId: string; workspaceScope?: unknown } },
     retirement?: { operationId: string; threadId?: string },
     launchThreadId?: string,
+    executorInstanceId?: string,
+    assertLaunchCurrent?: () => void,
+    admission?: { dispatched: boolean; settled: boolean },
   ): Promise<Result> {
     const journal = this.options.executionCustody;
-    if (journal && launchThreadId && !launch && journal.getScopeClaim(launchThreadId))
-      throw new Error("Execution scope is already claimed by controlled custody.");
+    if (assertLaunchCurrent && journal?.isGloballyBlocked())
+      throw new Error("Execution launches are blocked by a global executor custody contradiction.");
+    if (launch && executorInstanceId && !admission) {
+      const previous = this.executorAdmissionTail;
+      const release = Promise.withResolvers<void>();
+      this.executorAdmissionTail = previous.then(() => release.promise);
+      await previous;
+      const next = { dispatched: false, settled: false };
+      try {
+        assertLaunchCurrent?.();
+        this.clearResolvedExecutorAdmission(child);
+        if (this.executorAdmissionPoisoned?.child === child)
+          throw new Error("Executor admission is blocked after an ambiguous launch.");
+        return await this.sendWithExecutionCustody<Result>(
+          child,
+          type,
+          payload,
+          timeoutMs,
+          launch,
+          retirement,
+          launchThreadId,
+          executorInstanceId,
+          assertLaunchCurrent,
+          next,
+        );
+      } finally {
+        try {
+          if (next.dispatched && !next.settled) {
+            this.executorAdmissionPoisoned = { child, operationId: launch.operationId };
+            this.clearResolvedExecutorAdmission(child);
+          }
+        } finally {
+          release.resolve();
+        }
+      }
+    }
+    if (journal && launchThreadId && !launch && journal.isScopeBlocked(launchThreadId))
+      throw new Error("Execution scope is already claimed or quarantined by controlled custody.");
+    if (
+      journal &&
+      launchThreadId &&
+      journal.getExecutorWitness() &&
+      !this.reconciledExecutorChildren.has(child)
+    )
+      throw new Error("Witnessed executor inventory reconciliation is unavailable.");
     if (!journal || (!launch && !retirement))
       return this.sendRequest<Result>(child, type, payload, timeoutMs);
 
     if (launch) {
       const { operationId } = launch;
-      const entry = journal.prepareControlledLaunch(launch);
+      const request =
+        type === CONTROLLED_WORKSPACE_RUNTIME_REQUEST
+          ? controlledWorkspaceRuntimePayloadSchema.parse(payload)
+          : controlThreadExecutionPayloadSchema.parse(payload);
+      if (
+        (request.action !== "start" && request.action !== "launch") ||
+        request.operationId !== operationId ||
+        request.launch.threadId !== launch.launch.threadId ||
+        request.executionIdentity
+      )
+        throw new Error("Controlled launch does not match the execution claim.");
+      assertLaunchCurrent?.();
+      const entry = journal.prepareControlledLaunch({
+        ...launch,
+        executionGenerationId: operationId,
+      });
       if (!entry.canDispatch)
         throw new Error("Controlled launch was already dispatched or retired.");
-      journal.markLaunchDispatching(operationId);
+      let dispatched: ReturnType<ExecutionCustodyJournal["markLaunchDispatching"]>;
+      try {
+        dispatched = journal.markLaunchDispatching(operationId, executorInstanceId);
+      } catch (error) {
+        try {
+          const current = journal.getOperation(operationId);
+          if (current?.state === "prepared") journal.rejectLaunchBeforeEffect(operationId);
+          else this.recordControlledLaunchFailure(journal, operationId);
+        } catch (custodyError) {
+          throw new AggregateError(
+            [error, custodyError],
+            "Controlled launch admission could not be recorded.",
+            { cause: custodyError },
+          );
+        }
+        throw error;
+      }
+      if (admission) admission.dispatched = true;
       this.controlledLaunchChildren.set(operationId, child);
       let result: Result;
       try {
-        result = await this.sendRequest<Result>(child, type, payload, timeoutMs);
+        const { operationSeq } = dispatched.operation;
+        const { leaseId, executionGenerationId, scopeKey } = dispatched.claim;
+        if (operationSeq === null || leaseId === null)
+          throw new Error("Controlled launch has no durable executor identity.");
+        result = await this.sendRequest<Result>(
+          child,
+          type,
+          {
+            ...request,
+            executionIdentity: { operationSeq, executionGenerationId, leaseId, scopeKey },
+          },
+          timeoutMs,
+        );
       } catch (error) {
+        if (
+          error instanceof Error &&
+          this.supervisorReplyFailures.has(error) &&
+          executorInstanceId &&
+          this.child === child &&
+          child.connected &&
+          !this.stopPromise &&
+          !this.restartPromise &&
+          this.controlledLaunchChildren.get(operationId) === child &&
+          this.executorBinding?.child === child &&
+          this.executorBinding.executorInstanceId === executorInstanceId
+        ) {
+          // Bypass the admission queue while joining any existing retirement.
+          // Its journal and exact-owner checks determine whether cleanup is proof.
+          await this.sendWithExecutionCustody(
+            child,
+            "controlThreadExecution",
+            { version: THREAD_EXECUTION_CONTROL_VERSION, action: "cancel", operationId },
+            timeoutMs,
+            undefined,
+            { operationId },
+          ).catch(() => undefined);
+        }
         try {
           this.recordControlledLaunchFailure(journal, operationId);
         } catch (journalError) {
@@ -1169,16 +1666,118 @@ export class SupervisorClient {
       const reply = controlThreadExecutionResultSchema.safeParse(result);
       const operation = journal.getOperation(operationId);
       const claim = operation && journal.getClaim(operation.executionGenerationId);
+      const matching =
+        reply.success &&
+        reply.data.operationId === operationId &&
+        reply.data.threadId === launch.launch.threadId;
+      if (!matching) {
+        this.recordControlledLaunchFailure(journal, operationId);
+        throw new Error("Controlled launch reply does not match the execution claim.");
+      }
+      let identityRecorded = false;
+      if (executorInstanceId && matching && reply.data.state === "started") {
+        if (!reply.data.executorEvidence) {
+          if (operation?.state === "dispatching" && claim?.state === "dispatching")
+            journal.markLaunchAmbiguous(operationId);
+          throw new Error("Executor process identity was not confirmed.");
+        }
+        const binding = this.executorBinding;
+        if (
+          !binding ||
+          this.child !== child ||
+          !child.connected ||
+          binding.child !== child ||
+          binding.executorInstanceId !== executorInstanceId ||
+          operation?.operationSeq === null ||
+          operation?.operationSeq === undefined
+        )
+          throw new Error("Executor admission witness is unavailable.");
+        if (claim?.state === "retired" && operation.state === "rejected") {
+          journal.recordExecutorOutcomeContradiction(
+            operationId,
+            {
+              executorInstanceId,
+              operationSeq: operation.operationSeq,
+              leaseId: claim.leaseId!,
+            },
+            "started",
+            reply.data.executorEvidence,
+          );
+          throw new Error(
+            "Executor process identity contradicts its durable no-admission outcome.",
+          );
+        } else if (claim && claim.state !== "retired") {
+          journal.recordExecutionIdentity({
+            operationId,
+            executorInstanceId,
+            leaseId: claim.leaseId!,
+            ...reply.data.executorEvidence,
+          });
+          identityRecorded = true;
+        } else if (
+          claim?.state === "retired" &&
+          (journal.getExecutorWitness()?.highestAdmittedOperationSeq ?? 0) >= operation.operationSeq
+        ) {
+          identityRecorded = true;
+        } else {
+          throw new Error("Executor process identity cannot be recorded after retirement.");
+        }
+      }
+      if (admission && matching && reply.data.state === "started" && identityRecorded)
+        admission.settled = true;
+      if (reply.success && reply.data.state === "cancelled" && reply.data.confirmed) {
+        await this.controlledRetirements.get(operationId)?.catch(() => undefined);
+        const current = journal.getOperation(operationId);
+        const currentClaim = current && journal.getClaim(current.executionGenerationId);
+        if (
+          executorInstanceId &&
+          currentClaim?.state === "retired" &&
+          reply.data.executorOutcome &&
+          reply.data.executorOutcome !== journal.getExactExecutorOutcome(operationId)
+        ) {
+          if (
+            current &&
+            currentClaim?.leaseId &&
+            current.operationSeq !== null &&
+            this.child === child &&
+            child.connected &&
+            this.executorBinding?.child === child &&
+            this.executorBinding.executorInstanceId === executorInstanceId
+          )
+            journal.recordExecutorOutcomeContradiction(
+              operationId,
+              {
+                executorInstanceId,
+                operationSeq: current.operationSeq,
+                leaseId: currentClaim.leaseId,
+              },
+              reply.data.executorOutcome,
+              reply.data,
+            );
+          throw new Error("Controlled cancellation conflicts with its durable executor outcome.");
+        }
+        const retired = this.retiredExecutionResult(
+          journal,
+          { operationId },
+          THREAD_EXECUTION_CONTROL_VERSION,
+        );
+        if (!retired) {
+          this.recordControlledLaunchFailure(journal, operationId);
+          throw new Error("Controlled cancellation was not durably recorded.");
+        }
+        if (admission)
+          admission.settled =
+            current?.state === "rejected" ||
+            (journal.getExecutorWitness()?.highestAdmittedOperationSeq ?? 0) >=
+              (current?.operationSeq ?? Number.MAX_SAFE_INTEGER);
+      }
       // A concurrent cancellation owns the claim once it enters retirement.
       // Its joined reply settles that claim; a late start reply must not undo it.
-      if (operation?.state === "dispatching" && claim?.state === "dispatching") {
-        if (
-          reply.success &&
-          reply.data.operationId === operationId &&
-          reply.data.threadId === launch.launch.threadId &&
-          reply.data.state === "started"
-        )
-          journal.completeLaunch(operationId);
+      const currentOperation = journal.getOperation(operationId);
+      const currentClaim =
+        currentOperation && journal.getClaim(currentOperation.executionGenerationId);
+      if (currentOperation?.state === "dispatching" && currentClaim?.state === "dispatching") {
+        if (matching && reply.data.state === "started") journal.completeLaunch(operationId);
         else journal.markLaunchAmbiguous(operationId);
       }
       return result;
@@ -1198,31 +1797,66 @@ export class SupervisorClient {
     )
       throw new Error("Controlled retirement does not match the execution scope.");
     const pending = this.controlledRetirements.get(operationId);
-    if (pending) return pending as Promise<Result>;
+    const replyVersion =
+      type === "reserveThreadExecution"
+        ? THREAD_EXECUTION_RESERVATION_VERSION
+        : THREAD_EXECUTION_CONTROL_VERSION;
+    const retired = this.retiredExecutionResult(journal, retirement!, replyVersion);
+    if (retired) return retired as Result;
+    const replyForCaller = (result: unknown): Result => {
+      const reply = result as {
+        operationId: string;
+        threadId: string;
+        state: "cancelled";
+        confirmed: boolean;
+      };
+      return (
+        replyVersion === THREAD_EXECUTION_RESERVATION_VERSION
+          ? {
+              version: replyVersion,
+              operationId: reply.operationId,
+              threadId: reply.threadId,
+              state: reply.state,
+              confirmed: reply.confirmed,
+            }
+          : { ...reply, version: replyVersion }
+      ) as Result;
+    };
+    if (pending) return pending.then(replyForCaller);
 
     const task = (async (): Promise<Result> => {
       const previous = journal.getOperation(retirementOperationId(operationId));
-      if (previous?.state === "completed")
-        return {
-          version: 1,
-          operationId,
-          threadId: operation.scopeKey,
-          state: "cancelled",
-          confirmed: true,
-        } as Result;
       if (previous && previous.state !== "prepared")
         throw new Error(
           "Controlled retirement outcome is ambiguous; it cannot be dispatched again.",
         );
       if (this.controlledLaunchChildren.get(operationId) !== child)
         throw new Error("Controlled retirement has no exact owning supervisor.");
+      const launchClaim = journal.getClaim(operation.executionGenerationId);
+      const owningExecutorId = launchClaim?.executorInstanceId;
+      const executorOwned = owningExecutorId !== null && owningExecutorId !== undefined;
+      if (
+        executorOwned &&
+        (this.child !== child ||
+          !child.connected ||
+          this.executorBinding?.child !== child ||
+          this.executorBinding.executorInstanceId !== owningExecutorId)
+      )
+        throw new Error("Controlled retirement has no exact owning executor.");
       const entry = journal.prepareRetirement(operationId);
       if (!entry.canDispatch) throw new Error("Controlled retirement cannot be dispatched.");
       journal.markRetirementDispatching(operationId);
 
       let result: Result;
       try {
-        result = await this.sendRequest<Result>(child, type, payload, timeoutMs);
+        result = await this.sendRequest<Result>(
+          child,
+          executorOwned ? "controlThreadExecution" : type,
+          executorOwned
+            ? { version: THREAD_EXECUTION_CONTROL_VERSION, action: "cancel", operationId }
+            : payload,
+          timeoutMs,
+        );
       } catch (error) {
         try {
           journal.markRetirementAmbiguous(operationId);
@@ -1235,24 +1869,70 @@ export class SupervisorClient {
         }
         throw error;
       }
-      const reply = controlThreadExecutionResultSchema.safeParse(result);
+      const reply = (
+        !executorOwned && type === "reserveThreadExecution"
+          ? threadExecutionReservationResultSchema
+          : controlThreadExecutionResultSchema
+      ).safeParse(result);
       if (
         reply.success &&
         reply.data.operationId === operationId &&
         reply.data.threadId === operation.scopeKey &&
         reply.data.state === "cancelled" &&
         reply.data.confirmed &&
-        this.controlledLaunchChildren.get(operationId) === child
+        this.controlledLaunchChildren.get(operationId) === child &&
+        (!executorOwned ||
+          (this.child === child &&
+            child.connected &&
+            this.executorBinding?.child === child &&
+            this.executorBinding.executorInstanceId === owningExecutorId))
       ) {
-        // This exact supervisor owned the controlled Windows terminal: its
-        // confirmed close joins the managed PTY's kernel-empty retirement and
-        // fences the execution's pending launch before replying.
-        journal.completeRetirement(operationId, {
+        const proof = {
           executorConfirmed: true,
           kernelEmpty: true,
           resourcesJoined: true,
           launchEffectsFenced: true,
-        });
+        } as const;
+        if (!executorOwned) {
+          journal.completeRetirement(operationId, proof);
+        } else {
+          const outcome = "executorOutcome" in reply.data ? reply.data.executorOutcome : undefined;
+          const operationSeq = operation.operationSeq;
+          const leaseId = entry.claim.leaseId;
+          const outcomeJournal = journal as ExecutionCustodyJournal & ExecutorOutcomeJournal;
+          if (!outcome || operationSeq === null || leaseId === null) {
+            journal.markRetirementAmbiguous(operationId);
+            throw new Error("Executor retirement evidence is unavailable.");
+          }
+          const identity = { executorInstanceId: owningExecutorId, operationSeq, leaseId };
+          try {
+            if (outcome === "not-attempted") {
+              if (!outcomeJournal.recordSupervisorNotAttempted)
+                throw new Error("Supervisor no-effect journal integration is unavailable.");
+              outcomeJournal.recordSupervisorNotAttempted(operationId, {
+                ...identity,
+                launchEffectsFenced: true,
+              });
+            } else if (outcome === "not-admitted") {
+              if (!outcomeJournal.recordExecutorNotAdmitted)
+                throw new Error("Executor no-effect journal integration is unavailable.");
+              outcomeJournal.recordExecutorNotAdmitted(operationId, {
+                ...identity,
+                launchEffectsFenced: true,
+              });
+            } else if (outcomeJournal.completeExecutorRetirement) {
+              outcomeJournal.completeExecutorRetirement(operationId, { ...proof, ...identity });
+            } else {
+              throw new Error("Executor retirement witness journal integration is unavailable.");
+            }
+          } catch (error) {
+            if (journal.getOperation(retirementOperationId(operationId))?.state === "dispatching")
+              journal.markRetirementAmbiguous(operationId);
+            throw error;
+          } finally {
+            this.clearResolvedExecutorAdmission(child);
+          }
+        }
         this.controlledLaunchChildren.delete(operationId);
       } else {
         journal.markRetirementAmbiguous(operationId);
@@ -1269,11 +1949,35 @@ export class SupervisorClient {
     })();
     this.controlledRetirements.set(operationId, task);
     try {
-      return await task;
+      return replyForCaller(await task);
     } finally {
       if (this.controlledRetirements.get(operationId) === task)
         this.controlledRetirements.delete(operationId);
     }
+  }
+
+  private clearResolvedExecutorAdmission(child: ChildProcess): void {
+    const blocked = this.executorAdmissionPoisoned;
+    const journal = this.options.executionCustody;
+    if (!blocked || blocked.child !== child || !journal || this.executorBinding?.child !== child)
+      return;
+    const operation = journal.getOperation(blocked.operationId);
+    const claim = operation && journal.getClaim(operation.executionGenerationId);
+    if (
+      !operation ||
+      claim?.state !== "retired" ||
+      claim.executorInstanceId !== this.executorBinding.executorInstanceId
+    )
+      return;
+    const retirement = journal.getOperation(retirementOperationId(blocked.operationId));
+    if (
+      operation.state === "rejected" ||
+      operation.state === "completed" ||
+      (retirement?.state === "completed" &&
+        operation.operationSeq !== null &&
+        (journal.getExecutorWitness()?.highestAdmittedOperationSeq ?? 0) >= operation.operationSeq)
+    )
+      this.executorAdmissionPoisoned = undefined;
   }
 
   private recordControlledLaunchFailure(

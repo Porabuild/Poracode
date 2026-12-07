@@ -1,6 +1,6 @@
 [package]
 name = "poracode-execd"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -20,8 +21,10 @@ windows = { version = "0.62", features = [
   "Win32_System_Console",
   "Win32_System_JobObjects",
   "Win32_System_Pipes",
+  "Win32_System_RemoteDesktop",
   "Win32_System_Threading",
   "Win32_System_IO",
+  "Wdk_System_SystemInformation",
 ] }
 
 [lints]

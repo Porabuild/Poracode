@@ -259,7 +259,7 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         env:
           PORACODE_EXECD_TEST_EXECUTABLE: ${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe
-        run: node scripts/setup-bun.mjs --run run vitest run --configLoader runner src/supervisor/pty/execdWindowsPty.test.ts -t "runs a controlled Windows PTY through the real executor and ConPTY"
+        run: node scripts/setup-bun.mjs --run run vitest run --configLoader runner src/supervisor/pty/execdWindowsPty.test.ts -t "real Windows"
 
       - name: Verify CLI provisioning on Windows
         if: ${{ runner.os == 'Windows' }}

@@ -21,7 +21,8 @@ fn hello_is_the_versioned_native_helper_contract() {
     };
     assert_eq!(
         actual,
-        serde_json::json!({"helper":"poracode-execd", "helperVersion":"0.1.0", "protocolVersion":1, "platform":platform, "arch":arch})
+        serde_json::json!({"helper":"poracode-execd", "helperVersion":"0.2.0", "protocolVersion":2, "platform":platform, "arch":arch,
+          "capabilities":["windows-conpty-v2","executor-inventory-v1","epoch-barrier-v1","named-job-custody-v1"]})
     );
     assert!(output.stderr.is_empty());
 }
@@ -34,7 +35,8 @@ fn non_windows_serve_reports_unsupported() {
             "--serve",
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "3b241101-e2bb-4255-8caf-4136c566a962",
-            "3b241101-e2bb-4255-8caf-4136c566a963",
+            "open",
+            ".",
         ])
         .output()
         .expect("run helper");

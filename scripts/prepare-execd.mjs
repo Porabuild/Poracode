@@ -11,8 +11,12 @@ import {
 } from "node:fs";
 import { dirname, join, resolve, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import { nativeLauncherSourceFingerprint } from "../src/build/nativeLauncherIdentity.ts";
-import { EXECD_HELPER_VERSION, EXECD_PROTOCOL_VERSION } from "../src/shared/contracts/execd.ts";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "../src/shared/contracts/execd.ts";
 import {
   EXECD_FILENAME,
   EXECD_MANIFEST_VERSION,
@@ -32,6 +36,53 @@ const targets = [
 ];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const pendingArtifact = (root, target) => join(root, target, `${EXECD_FILENAME}.pending.exe`);
+
+// This historical contract authorizes replacement only, never runtime use.
+const legacyDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const legacyArtifact = (relativePath) =>
+  z.strictObject({
+    relativePath: z.literal(relativePath),
+    bytes: z.int().positive().max(EXECD_MAX_BYTES),
+    sha256: legacyDigest,
+  });
+const legacyManifestSchema = z.strictObject({
+  formatVersion: z.literal(1),
+  protocolVersion: z.literal(1),
+  helperVersion: z.literal("0.1.0"),
+  sourceSha256: legacyDigest,
+  targets: z
+    .strictObject({
+      "win32-x64": legacyArtifact("win32-x64/execd-v1.exe").optional(),
+      "win32-arm64": legacyArtifact("win32-arm64/execd-v1.exe").optional(),
+    })
+    .refine((value) => Object.values(value).some(Boolean), "A staged target is required."),
+});
+
+function readLegacyStaging(root, value, files) {
+  if (!hasExecdFileCustody(join(root, "manifest.json")))
+    throw new Error("Invalid execd manifest custody.");
+  const manifest = legacyManifestSchema.parse(value);
+  const declared = new Set([
+    "manifest.json",
+    ...Object.values(manifest.targets).map((artifact) => artifact.relativePath),
+  ]);
+  if (files.length !== declared.size || files.some((file) => !declared.has(file.path)))
+    throw new Error(
+      "The execd directory contains undeclared or partial files; preserve and inspect it.",
+    );
+  for (const [target, artifact] of Object.entries(manifest.targets)) {
+    const path = join(root, artifact.relativePath);
+    if (!hasExecdFileCustody(path)) throw new Error("Invalid execd artifact custody.");
+    const bytes = readBoundedRuntimeFileSync(path, EXECD_MAX_BYTES + 1);
+    if (bytes.length !== artifact.bytes || bytes.length > EXECD_MAX_BYTES)
+      throw new Error("Execd artifact size differs from its manifest.");
+    if (hash(bytes) !== artifact.sha256)
+      throw new Error("Execd artifact digest differs from its manifest.");
+    if (!isWindowsGuiExecutable(bytes, target, EXECD_MAX_BYTES))
+      throw new Error("Execd artifact is not the selected native Windows executable.");
+  }
+  return manifest;
+}
 
 function assertOutputCustody(path) {
   let current = resolve(path);
@@ -69,17 +120,29 @@ function hello(run, executable, arch) {
   }
   const expected = {
     helper: "poracode-execd",
-    helperVersion: EXECD_HELPER_VERSION,
-    protocolVersion: EXECD_PROTOCOL_VERSION,
+    helperVersion: EXECD_SERVICE_HELPER_VERSION,
+    protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
     platform: "win32",
     arch,
+    capabilities: [
+      "windows-conpty-v2",
+      "executor-inventory-v1",
+      "epoch-barrier-v1",
+      "named-job-custody-v1",
+    ],
   };
   if (
     !value ||
     typeof value !== "object" ||
     Array.isArray(value) ||
     Object.keys(value).length !== Object.keys(expected).length ||
-    Object.entries(expected).some(([key, item]) => value[key] !== item)
+    Object.entries(expected).some(([key, item]) =>
+      Array.isArray(item)
+        ? !Array.isArray(value[key]) ||
+          value[key].length !== item.length ||
+          item.some((capability, index) => value[key][index] !== capability)
+        : value[key] !== item,
+    )
   )
     throw new Error("Execd --hello differs from the exact declared contract.");
 }
@@ -122,7 +185,10 @@ export function prepareExecd({
   const manifestPath = join(root, "manifest.json");
   const pendingManifest = `${manifestPath}.pending`;
   assertOutputCustody(root);
+  // Bind the validated generation to the later publication snapshot.
+  const before = snapshot(root);
   let previous;
+  let legacy = false;
   if (existsSync(root)) {
     const files = runtimeDirectoryFiles(root);
     if (
@@ -133,19 +199,27 @@ export function prepareExecd({
       )
     )
       throw new Error("A partial execd publication exists; preserve and inspect it.");
-    if (existsSync(manifestPath)) previous = execdResource(root).manifest;
-    else if (files.length)
+    if (existsSync(manifestPath)) {
+      const value = JSON.parse(readBoundedRuntimeFileSync(manifestPath, 16_384).toString("utf8"));
+      if (value?.protocolVersion === 1 && value?.helperVersion === "0.1.0") {
+        previous = readLegacyStaging(root, value, files);
+        legacy = true;
+      } else previous = execdResource(root).manifest;
+    } else if (files.length)
       throw new Error("The execd directory contains undeclared files; preserve and inspect it.");
   }
-  const before = snapshot(root);
-  const sameSource = previous?.sourceSha256 === sourceSha256;
+  if (snapshot(root) !== before)
+    throw new Error("Execd staging changed during inspection; rerun preparation.");
+  const sameSource = !legacy && previous?.sourceSha256 === sourceSha256;
   if (
     previous &&
     !sameSource &&
     hostOnly &&
     Object.keys(previous.targets).some((target) => target !== hostTarget)
   )
-    throw new Error("Execd source changed with a staged cross target; rerun without --host-only.");
+    throw new Error(
+      `Execd ${legacy ? "protocol" : "source"} changed with a staged cross target; rerun without --host-only.`,
+    );
   const preserved = sameSource ? { ...previous.targets } : {};
   const rebuild = ordered.filter(
     ({ target }) => (!hostOnly || target === hostTarget) && !preserved[target],
@@ -211,8 +285,8 @@ export function prepareExecd({
       throw new Error("Execd inputs changed during the build; rerun preparation.");
     const manifest = execdManifestSchema.parse({
       formatVersion: EXECD_MANIFEST_VERSION,
-      protocolVersion: EXECD_PROTOCOL_VERSION,
-      helperVersion: EXECD_HELPER_VERSION,
+      protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+      helperVersion: EXECD_SERVICE_HELPER_VERSION,
       sourceSha256,
       targets: {
         ...preserved,

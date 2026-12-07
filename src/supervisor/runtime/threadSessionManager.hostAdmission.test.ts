@@ -306,12 +306,12 @@ it("refuses public request resolution on a reserved thread before any provider e
   const adapter = createAdapter({ presentationMode: "gui", structured: handle });
   const manager = createManager(adapter, policy());
   const operation = await manager.controlThreadExecution({
-    version: 1,
+    version: 2,
     action: "prepare",
     threadId: "owned-request",
   });
   await manager.controlThreadExecution({
-    version: 1,
+    version: 2,
     action: "start",
     operationId: operation.operationId,
     launch: controlledThreadLaunchSchema.parse(guiPayload("owned-request")),
@@ -399,13 +399,13 @@ it("derives controlled PTY ownership from its registry, never launch flags or sh
   };
   const spoofed = { ...owned, controlled: false };
   const operation = await manager.controlThreadExecution({
-    version: 1,
+    version: 2,
     action: "prepare",
     threadId: owned.threadId,
   });
   await expect(
     manager.controlThreadExecution({
-      version: 1,
+      version: 2,
       action: "start",
       operationId: operation.operationId,
       launch: spoofed,
@@ -413,7 +413,7 @@ it("derives controlled PTY ownership from its registry, never launch flags or sh
   ).rejects.toThrow("Unrecognized key");
   expect(factory).toHaveBeenCalledOnce();
   await manager.controlThreadExecution({
-    version: 1,
+    version: 2,
     action: "start",
     operationId: operation.operationId,
     launch: owned,
@@ -479,6 +479,307 @@ afterEach(async () => {
 });
 
 describe("ThreadSessionManager host resource admission", () => {
+  it.each(["workspace", "adapter"] as const)(
+    "retains not-attempted evidence when %s validation rejects before the PTY factory",
+    async (variant) => {
+      const factory = vi.fn<TerminalPtyFactory>(() => {
+        throw new Error("unexpected PTY factory");
+      });
+      const manager = createManager(createAdapter({ presentationMode: "terminal" }), policy(), {
+        createPty: factory,
+      });
+      const threadId = "early-validation";
+      const { operationId } = await manager.controlThreadExecution({
+        version: 2,
+        action: "prepare",
+        threadId,
+      });
+      const location = { kind: "windows", path: "C:\\repo" } as const;
+      const launch = controlledThreadLaunchSchema.parse({
+        ...terminalPayload(threadId),
+        projectLocation: location,
+        ...(variant === "adapter" ? { agentKind: "removed-adapter" } : {}),
+      });
+      const scope =
+        variant === "workspace"
+          ? {
+              revision: 4,
+              primaryLocation: location,
+              additionalDirectories: [{ kind: "windows" as const, path: "C:\\extra" }],
+            }
+          : undefined;
+      await expect(
+        manager.controlThreadExecution(
+          {
+            version: 2,
+            action: "start",
+            operationId,
+            launch,
+            executionIdentity: {
+              operationSeq: 1,
+              executionGenerationId: operationId,
+              scopeKey: threadId,
+              leaseId: randomUUID(),
+            },
+          },
+          scope,
+        ),
+      ).rejects.toThrow(
+        variant === "workspace" ? /qualified structured GUI/u : /Unsupported agent adapter/u,
+      );
+      expect(factory).not.toHaveBeenCalled();
+      await expect(
+        manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
+      ).resolves.toMatchObject({
+        confirmed: true,
+        executorOutcome: "not-attempted",
+      });
+    },
+  );
+
+  it("retains not-attempted evidence when plugin lookup rejects before the PTY factory", async () => {
+    const factory = vi.fn<TerminalPtyFactory>(() => {
+      throw new Error("unexpected PTY factory");
+    });
+    const manager = createManager(createAdapter({ presentationMode: "terminal" }), policy(), {
+      createPty: factory,
+      resolvePluginLaunchContributions: async () => {
+        throw new Error("plugin lookup failed");
+      },
+    });
+    const threadId = "failed-plugin-lookup";
+    const { operationId } = await manager.controlThreadExecution({
+      version: 2,
+      action: "prepare",
+      threadId,
+    });
+    await expect(
+      manager.controlThreadExecution({
+        version: 2,
+        action: "start",
+        operationId,
+        launch: controlledThreadLaunchSchema.parse(terminalPayload(threadId)),
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: threadId,
+        },
+      }),
+    ).rejects.toThrow("plugin lookup failed");
+    expect(factory).not.toHaveBeenCalled();
+    await expect(
+      manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
+    ).resolves.toMatchObject({ confirmed: true, executorOutcome: "not-attempted" });
+  });
+
+  it("retains not-attempted proof when cancellation occurs during plugin contribution resolution", async () => {
+    const gate = deferred<{ mcpServers: []; builtInMcpServerIds: []; nativePlugins: [] }>();
+    const resolvePlugins = vi.fn<
+      NonNullable<ThreadSessionManagerOptions["resolvePluginLaunchContributions"]>
+    >(() => gate.promise);
+    const factory = vi.fn<TerminalPtyFactory>(
+      () => createFakePty() as unknown as ReturnType<TerminalPtyFactory>,
+    );
+    const manager = createManager(createAdapter({ presentationMode: "terminal" }), policy(), {
+      createPty: factory,
+      resolvePluginLaunchContributions: resolvePlugins,
+    });
+    const threadId = "cancel-plugin-resolution";
+    const { operationId } = await manager.controlThreadExecution({
+      version: 2,
+      action: "prepare",
+      threadId,
+    });
+    const starting = manager.controlThreadExecution({
+      version: 2,
+      action: "start",
+      operationId,
+      launch: controlledThreadLaunchSchema.parse(terminalPayload(threadId)),
+      executionIdentity: {
+        operationSeq: 1,
+        executionGenerationId: operationId,
+        leaseId: randomUUID(),
+        scopeKey: threadId,
+      },
+    });
+    await vi.waitFor(() => expect(resolvePlugins).toHaveBeenCalledOnce());
+    const cancelled = manager.controlThreadExecution({ version: 2, action: "cancel", operationId });
+    gate.resolve({ mcpServers: [], builtInMcpServerIds: [], nativePlugins: [] });
+    await expect(Promise.all([starting, cancelled])).resolves.toMatchObject([
+      { state: "cancelled", confirmed: true, executorOutcome: "not-attempted" },
+      { state: "cancelled", confirmed: true, executorOutcome: "not-attempted" },
+    ]);
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("retains not-attempted proof when cancellation joins a published start lock before PTY creation", async () => {
+    const gate = deferred<void>();
+    const prepare = vi.fn<() => Promise<void>>(() => gate.promise);
+    const factory = vi.fn<TerminalPtyFactory>(
+      () => createFakePty() as unknown as ReturnType<TerminalPtyFactory>,
+    );
+    const adapter = createAdapter({ presentationMode: "terminal" });
+    const manager = createManager(adapter, policy(), {
+      createPty: factory,
+      prepareSkillsForLaunch: prepare,
+    });
+    const threadId = "cancel-pre-pty";
+    const { operationId } = await manager.controlThreadExecution({
+      version: 2,
+      action: "prepare",
+      threadId,
+    });
+    const starting = manager.controlThreadExecution({
+      version: 2,
+      action: "start",
+      operationId,
+      launch: controlledThreadLaunchSchema.parse(terminalPayload(threadId)),
+      executionIdentity: {
+        operationSeq: 1,
+        executionGenerationId: operationId,
+        leaseId: randomUUID(),
+        scopeKey: threadId,
+      },
+    });
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    const cancelled = manager.controlThreadExecution({ version: 2, action: "cancel", operationId });
+    gate.resolve();
+    await expect(cancelled).resolves.toMatchObject({
+      confirmed: true,
+      executorOutcome: "not-attempted",
+    });
+    await expect(starting).resolves.toMatchObject({
+      state: "cancelled",
+      confirmed: true,
+      executorOutcome: "not-attempted",
+    });
+    expect(factory).not.toHaveBeenCalled();
+  });
+
+  it("retains not-attempted proof when presentation is refused before PTY creation", async () => {
+    const factory = vi.fn<TerminalPtyFactory>(
+      () => createFakePty() as unknown as ReturnType<TerminalPtyFactory>,
+    );
+    const adapter = createAdapter({ presentationMode: "gui", presentationModes: ["gui"] });
+    const manager = createManager(adapter, policy(), { createPty: factory });
+    const threadId = "refused-pre-pty";
+    const { operationId } = await manager.controlThreadExecution({
+      version: 2,
+      action: "prepare",
+      threadId,
+    });
+    const error = await manager
+      .controlThreadExecution({
+        version: 2,
+        action: "start",
+        operationId,
+        launch: controlledThreadLaunchSchema.parse(terminalPayload(threadId)),
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: threadId,
+        },
+      })
+      .catch((reason: unknown) => reason);
+    expect(isUnsupportedThreadPresentationError(error)).toBe(true);
+    expect(factory).not.toHaveBeenCalled();
+    await expect(
+      manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
+    ).resolves.toMatchObject({ confirmed: true, executorOutcome: "not-attempted" });
+  });
+
+  it("does not infer no admission after the PTY factory was attempted", async () => {
+    const failure = new Error("factory failed after a possible effect");
+    const factory = vi.fn<TerminalPtyFactory>(() => {
+      throw failure;
+    });
+    const manager = createManager(createAdapter({ presentationMode: "terminal" }), policy(), {
+      createPty: factory,
+      readDisableCliHookPlugin: () => true,
+    });
+    const threadId = "failed-pty-factory";
+    const { operationId } = await manager.controlThreadExecution({
+      version: 2,
+      action: "prepare",
+      threadId,
+    });
+    await expect(
+      manager.controlThreadExecution({
+        version: 2,
+        action: "start",
+        operationId,
+        launch: controlledThreadLaunchSchema.parse(terminalPayload(threadId)),
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: threadId,
+        },
+      }),
+    ).rejects.toMatchObject({ cause: failure });
+    expect(factory).toHaveBeenCalledOnce();
+    const cancelled = await manager.controlThreadExecution({
+      version: 2,
+      action: "cancel",
+      operationId,
+    });
+    expect(cancelled).toMatchObject({ confirmed: true });
+    expect(cancelled).not.toHaveProperty("executorOutcome");
+  });
+
+  it("retains not-attempted proof when controlled startup is refused before PTY construction", async () => {
+    const factory = vi.fn<TerminalPtyFactory>(
+      () => createFakePty() as unknown as ReturnType<TerminalPtyFactory>,
+    );
+    const adapter = createAdapter({ presentationMode: "terminal" });
+    const manager = createManager(adapter, policy({ maxActiveAgentSessions: 1 }), {
+      createPty: factory,
+    });
+    const occupied = manager.hostResourceAdmission.tryAcquire({
+      resourceClass: "agent-session",
+      key: "other-thread",
+    });
+    const threadId = "capacity-controlled";
+    const operation = await manager.controlThreadExecution({
+      version: 2,
+      action: "prepare",
+      threadId,
+    });
+    const operationId = operation.operationId;
+    const refusal = await expectBusy(
+      manager.controlThreadExecution({
+        version: 2,
+        action: "start",
+        operationId,
+        launch: controlledThreadLaunchSchema.parse(terminalPayload(threadId)),
+        executionIdentity: {
+          operationSeq: 1,
+          executionGenerationId: operationId,
+          leaseId: randomUUID(),
+          scopeKey: threadId,
+        },
+      }),
+    );
+    expect(refusal.code).toBe("host_resource_busy");
+    expect(factory).not.toHaveBeenCalled();
+    await expect(
+      manager.controlThreadExecution({ version: 2, action: "cancel", operationId }),
+    ).resolves.toMatchObject({
+      operationId,
+      threadId,
+      state: "cancelled",
+      confirmed: true,
+      executorOutcome: "not-attempted",
+    });
+    occupied.cancel();
+    await expect(manager.startThread(terminalPayload("after-capacity"))).resolves.toEqual({
+      threadId: "after-capacity",
+    });
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
   it("counts held starts as pending and refuses the next one promptly", async () => {
     const firstGate = deferred<StructuredSessionHandle>();
     const secondGate = deferred<StructuredSessionHandle>();

@@ -1,0 +1,556 @@
+//! One in-process execution controller; only the service owns stdin/stdout and SQLite.
+use super::input::{InputBudget, InputChunk, InputPermit, PendingInput};
+use super::pty::{LaunchFailure, Owned, coord, launch, process_exit, terminate_job};
+use super::workers::{Output, cancel, input_thread, join_finished, output_thread};
+use super::{DRAIN_LIMIT, POLL};
+use crate::protocol::{Action, Execution, MAX_SAFE_INTEGER, Start};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use windows::Win32::System::Console::{ClosePseudoConsole, ResizePseudoConsole};
+
+pub(super) enum EventKind {
+    Started {
+        pid: u32,
+        creation: String,
+        cols: u16,
+        rows: u16,
+    },
+    Output {
+        from: u64,
+        data: Vec<u8>,
+    },
+    Exited(u32),
+    Error(&'static str, &'static str),
+    Finished {
+        retired: bool,
+        workers_joined: bool,
+    },
+}
+pub(super) struct Event {
+    pub execution: Execution,
+    pub kind: EventKind,
+}
+pub(super) struct Controller {
+    pub execution: Execution,
+    pub tx: mpsc::SyncSender<(Action, Option<InputPermit>)>,
+    pub gate: Arc<LaunchGate>,
+    pub input_budget: InputBudget,
+    next_input: u64,
+    pub thread: Option<JoinHandle<()>>,
+    pub finished: Option<(bool, bool)>,
+    pub close_deadline: Option<Instant>,
+    pub pressure_error: Option<&'static str>,
+}
+#[derive(Default)]
+pub(super) struct LaunchGate {
+    stopped: AtomicBool,
+}
+impl LaunchGate {
+    pub fn stop(&self) {
+        // The dispatcher must not wait for a potentially blocked CreateProcess.
+        // The controller is joined before any retirement proof is published.
+        self.stopped.store(true, Ordering::Release);
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    pub fn create<T>(&self, create: impl FnOnce() -> T) -> Option<T> {
+        if self.is_stopped() {
+            None
+        } else {
+            Some(create())
+        }
+    }
+}
+impl Controller {
+    pub fn spawn(
+        execution: Execution,
+        start: Start,
+        job: Owned,
+        events: mpsc::SyncSender<Event>,
+    ) -> Self {
+        let (tx, rx) = mpsc::sync_channel(4096);
+        let gate = Arc::new(LaunchGate::default());
+        let worker_gate = gate.clone();
+        let worker_id = execution.clone();
+        let thread = thread::spawn(move || {
+            let failure_id = worker_id.clone();
+            let failure_events = events.clone();
+            let failure_gate = worker_gate.clone();
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run(worker_id, start, job, rx, events, worker_gate)
+            }))
+            .is_err()
+            {
+                let _ = send(
+                    &failure_events,
+                    &failure_id,
+                    EventKind::Finished {
+                        retired: false,
+                        workers_joined: false,
+                    },
+                    &failure_gate.stopped,
+                );
+            }
+        });
+        Self {
+            execution,
+            tx,
+            gate,
+            input_budget: InputBudget::default(),
+            next_input: 1,
+            thread: Some(thread),
+            finished: None,
+            close_deadline: None,
+            pressure_error: None,
+        }
+    }
+
+    pub fn dispatch(&mut self, action: Action) -> Result<(), ()> {
+        if let Action::Input { seq, .. } = &action {
+            if *seq != self.next_input || self.next_input >= MAX_SAFE_INTEGER {
+                return Err(());
+            }
+            self.next_input += 1;
+        }
+        if self.close_deadline.is_some() {
+            return Ok(());
+        }
+        let permit = match &action {
+            Action::Input { bytes, .. } => self.input_budget.reserve(bytes.len()),
+            _ => None,
+        };
+        if matches!(action, Action::Input { .. }) && permit.is_none() {
+            self.stop_for_pressure("terminal input budget exhausted");
+            return Ok(());
+        }
+        if matches!(action, Action::Close) {
+            self.gate.stop();
+            self.close_deadline = Some(Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
+        }
+        match self.tx.try_send((action, permit)) {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => (),
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.stop_for_pressure("terminal action queue exhausted");
+            }
+        }
+        Ok(())
+    }
+
+    fn stop_for_pressure(&mut self, detail: &'static str) {
+        self.gate.stop();
+        self.close_deadline
+            .get_or_insert_with(|| Instant::now() + DRAIN_LIMIT + Duration::from_secs(2));
+        self.pressure_error.get_or_insert(detail);
+    }
+}
+
+fn send(
+    events: &mpsc::SyncSender<Event>,
+    id: &Execution,
+    kind: EventKind,
+    stop: &AtomicBool,
+) -> bool {
+    if matches!(kind, EventKind::Output { .. }) && stop.load(Ordering::Acquire) {
+        return true;
+    }
+    let mut event = Event {
+        execution: id.clone(),
+        kind,
+    };
+    loop {
+        match events.try_send(event) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Disconnected(_)) => return false,
+            Err(mpsc::TrySendError::Full(e)) => {
+                if matches!(e.kind, EventKind::Output { .. }) && stop.load(Ordering::Acquire) {
+                    return true;
+                }
+                event = e;
+                thread::sleep(POLL);
+            }
+        }
+    }
+}
+
+fn run(
+    id: Execution,
+    start: Start,
+    job: Owned,
+    actions: mpsc::Receiver<(Action, Option<InputPermit>)>,
+    events: mpsc::SyncSender<Event>,
+    gate: Arc<LaunchGate>,
+) {
+    let stop = &gate.stopped;
+    let mut run = match launch(start, job, &gate) {
+        Ok(run) => run,
+        Err(failure) => {
+            if !stop.load(Ordering::Acquire) {
+                let _ = send(
+                    &events,
+                    &id,
+                    EventKind::Error("launch", "terminal launch failed"),
+                    stop,
+                );
+            }
+            let _ = send(
+                &events,
+                &id,
+                EventKind::Finished {
+                    retired: matches!(failure, LaunchFailure::ConfirmedRetired),
+                    workers_joined: true,
+                },
+                stop,
+            );
+            return;
+        }
+    };
+    let Some(creation) = run.creation.clone() else {
+        let _ = send(
+            &events,
+            &id,
+            EventKind::Finished {
+                retired: false,
+                workers_joined: true,
+            },
+            stop,
+        );
+        return;
+    };
+    if !send(
+        &events,
+        &id,
+        EventKind::Started {
+            pid: run.pid,
+            creation,
+            cols: run.cols,
+            rows: run.rows,
+        },
+        stop,
+    ) {
+        return;
+    }
+    let input_stop = Arc::new(AtomicBool::new(false));
+    let output_stop = Arc::new(AtomicBool::new(false));
+    let input_failed = Arc::new(AtomicBool::new(false));
+    let paused = Arc::new(AtomicBool::new(false));
+    let (input_tx, input_rx) = mpsc::sync_channel::<InputChunk>(64);
+    let (output_tx, output_rx) = mpsc::sync_channel(4);
+    let mut input_worker = run
+        .input
+        .take()
+        .map(|file| input_thread(file, input_rx, input_stop.clone(), input_failed.clone()));
+    let mut output_worker = run
+        .output
+        .take()
+        .map(|file| output_thread(file, output_tx, paused.clone(), output_stop.clone()));
+    let mut input_tx = Some(input_tx);
+    let mut pending = PendingInput::default();
+    let mut next_input = 1u64;
+    let mut cursor = 0u64;
+    let mut deadline = None;
+    let mut closer = None;
+    let mut terminated = false;
+    let mut termination = None;
+    let mut failed = input_worker.is_none() || output_worker.is_none();
+    let mut output_eof = false;
+    let mut exit_code = None;
+    let mut exit_sent = false;
+    loop {
+        if deadline.is_some_and(|t| Instant::now() >= t) {
+            break;
+        }
+        if stop.load(Ordering::Acquire) || input_failed.load(Ordering::Acquire) || failed {
+            deadline.get_or_insert_with(|| Instant::now() + DRAIN_LIMIT);
+        }
+        if deadline.is_none() {
+            match process_exit(run.process.0) {
+                Ok(Some(code)) => {
+                    exit_code = Some(code);
+                    deadline = Some(Instant::now() + DRAIN_LIMIT);
+                }
+                Ok(None) => (),
+                Err(()) => {
+                    failed = true;
+                    deadline = Some(Instant::now() + DRAIN_LIMIT);
+                }
+            }
+        }
+        for _ in 0..32 {
+            let Ok((action, permit)) = actions.try_recv() else {
+                break;
+            };
+            match action {
+                Action::Close => {
+                    deadline.get_or_insert_with(|| Instant::now() + DRAIN_LIMIT);
+                }
+                Action::Input { seq, bytes } if deadline.is_none() => {
+                    if seq != next_input || permit.is_none() || next_input >= MAX_SAFE_INTEGER {
+                        failed = true;
+                        let _ = send(
+                            &events,
+                            &id,
+                            EventKind::Error(
+                                "protocol",
+                                "invalid terminal input sequence or budget",
+                            ),
+                            stop,
+                        );
+                        deadline = Some(Instant::now() + DRAIN_LIMIT);
+                    } else if let Some(permit) = permit {
+                        next_input += 1;
+                        pending.push(bytes, permit);
+                    }
+                }
+                Action::Resize { cols, rows } if deadline.is_none() => {
+                    if run.pseudo.0.is_none_or(|h| unsafe {
+                        ResizePseudoConsole(h, coord(cols, rows)).is_err()
+                    }) {
+                        failed = true;
+                        deadline = Some(Instant::now() + DRAIN_LIMIT);
+                    }
+                }
+                Action::Pause if deadline.is_none() => paused.store(true, Ordering::Release),
+                Action::Resume if deadline.is_none() => paused.store(false, Ordering::Release),
+                _ => (),
+            }
+        }
+        if deadline.is_none()
+            && !pending.is_empty()
+            && input_tx
+                .as_ref()
+                .is_none_or(|tx| pending.drain_to(tx).is_err())
+        {
+            failed = true;
+            deadline = Some(Instant::now() + DRAIN_LIMIT);
+        }
+        if deadline.is_some() {
+            paused.store(false, Ordering::Release);
+            input_stop.store(true, Ordering::Release);
+            pending.clear();
+            input_tx = None;
+            if let Some(t) = &input_worker {
+                cancel(t);
+            }
+            if !terminated {
+                terminated = true;
+                match terminate_job(run.job.0, Some((run.pid, run.process.0))) {
+                    Ok(result) => termination = Some(result),
+                    Err(()) => failed = true,
+                }
+                if let Some(hpc) = run.pseudo.0.take() {
+                    closer = Some(thread::spawn(move || unsafe {
+                        ClosePseudoConsole(hpc);
+                    }));
+                }
+            }
+        }
+        if !output_eof {
+            for _ in 0..4 {
+                match output_rx.try_recv() {
+                    Ok(Output::Data(data)) => {
+                        let Some(to) = cursor
+                            .checked_add(data.len() as u64)
+                            .filter(|n| *n <= MAX_SAFE_INTEGER)
+                        else {
+                            failed = true;
+                            break;
+                        };
+                        if !send(&events, &id, EventKind::Output { from: cursor, data }, stop) {
+                            return;
+                        }
+                        cursor = to;
+                    }
+                    Ok(Output::Eof) => {
+                        output_eof = true;
+                        break;
+                    }
+                    Ok(Output::Error) | Err(mpsc::TryRecvError::Disconnected) => {
+                        output_eof = true;
+                        failed = true;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        if output_eof
+            && !exit_sent
+            && let Some(code) = exit_code
+        {
+            if !send(&events, &id, EventKind::Exited(code), stop) {
+                return;
+            }
+            exit_sent = true;
+        }
+        failed |= join_finished(&mut input_worker);
+        failed |= join_finished(&mut output_worker);
+        failed |= join_finished(&mut closer);
+        if deadline.is_some()
+            && output_eof
+            && input_worker.is_none()
+            && output_worker.is_none()
+            && closer.is_none()
+        {
+            let complete = termination
+                .as_ref()
+                .ok_or(())
+                .and_then(|t| t.complete(run.job.0));
+            if failed || complete != Ok(false) {
+                let _ = send(
+                    &events,
+                    &id,
+                    EventKind::Finished {
+                        retired: !failed && complete == Ok(true),
+                        workers_joined: true,
+                    },
+                    stop,
+                );
+                return;
+            }
+        }
+        thread::sleep(POLL);
+    }
+    output_stop.store(true, Ordering::Release);
+    if let Some(t) = &output_worker {
+        cancel(t);
+    }
+    let _ = send(
+        &events,
+        &id,
+        EventKind::Finished {
+            retired: false,
+            workers_joined: false,
+        },
+        stop,
+    );
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn test_controller(
+        capacity: usize,
+    ) -> (Controller, mpsc::Receiver<(Action, Option<InputPermit>)>) {
+        let (tx, rx) = mpsc::sync_channel(capacity);
+        (
+            Controller {
+                execution: Execution {
+                    operation_id: "operation".into(),
+                    operation_seq: 1,
+                    generation_id: "operation".into(),
+                    lease_id: "lease".into(),
+                },
+                tx,
+                gate: Arc::new(LaunchGate::default()),
+                input_budget: InputBudget::default(),
+                next_input: 1,
+                thread: None,
+                finished: None,
+                close_deadline: None,
+                pressure_error: None,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn action_queue_exhaustion_stops_only_its_controller() {
+        let (mut first, _rx) = test_controller(1);
+        let (mut second, _other_rx) = test_controller(1);
+        first.dispatch(Action::Pause).unwrap();
+        first.dispatch(Action::Resume).unwrap();
+        second.dispatch(Action::Pause).unwrap();
+        assert_eq!(
+            first.pressure_error,
+            Some("terminal action queue exhausted")
+        );
+        assert!(first.gate.stopped.load(Ordering::Acquire));
+        assert!(first.close_deadline.is_some());
+        assert!(second.pressure_error.is_none());
+        assert!(!second.gate.stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn input_budget_exhaustion_releases_queued_permits_when_controller_stops() {
+        let (mut controller, rx) = test_controller(128);
+        for seq in 1..=64 {
+            controller
+                .dispatch(Action::Input {
+                    seq,
+                    bytes: vec![0; 64 * 1024],
+                })
+                .unwrap();
+        }
+        assert!(controller.input_budget.reserve(1).is_none());
+        assert!(
+            controller
+                .dispatch(Action::Input {
+                    seq: 66,
+                    bytes: vec![0]
+                })
+                .is_err()
+        );
+        assert!(controller.pressure_error.is_none());
+        controller
+            .dispatch(Action::Input {
+                seq: 65,
+                bytes: vec![0],
+            })
+            .unwrap();
+        assert_eq!(
+            controller.pressure_error,
+            Some("terminal input budget exhausted")
+        );
+        assert!(controller.gate.stopped.load(Ordering::Acquire));
+        drop(rx);
+        assert!(controller.input_budget.reserve(4 * 1024 * 1024).is_some());
+    }
+
+    #[test]
+    fn cancellation_does_not_wait_for_an_inflight_creation() {
+        let cancelled = LaunchGate::default();
+        cancelled.stop();
+        assert!(
+            cancelled
+                .create(|| panic!("created after cancellation"))
+                .is_none()
+        );
+
+        let (mut controller, _rx) = test_controller(1);
+        let (mut other, _other_rx) = test_controller(1);
+        let gate = controller.gate.clone();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let creating = gate.clone();
+        let creator = thread::spawn(move || {
+            creating.create(|| {
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (stopped_tx, stopped_rx) = mpsc::channel();
+        let stopper = thread::spawn(move || {
+            controller.dispatch(Action::Close).unwrap();
+            other.dispatch(Action::Pause).unwrap();
+            stopped_tx
+                .send(controller.close_deadline.is_some() && !other.gate.is_stopped())
+                .unwrap();
+        });
+        let stopped = stopped_rx.recv_timeout(Duration::from_secs(2));
+        release_tx.send(()).unwrap();
+        assert!(creator.join().unwrap().is_some());
+        stopper.join().unwrap();
+        assert!(stopped.unwrap());
+        assert!(
+            gate.create(|| panic!("created after stop decision"))
+                .is_none()
+        );
+    }
+}

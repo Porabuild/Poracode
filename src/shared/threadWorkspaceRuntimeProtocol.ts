@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { startThreadPayloadSchema } from "./contracts/thread";
 import { controlledThreadLaunchSchema } from "./contracts/threadExecution";
+import { execdAdmissionIdentitySchema } from "./contracts/execd";
 import {
   workspaceDirectoryLocationSchema,
   workspaceDirectorySelectionSchema,
@@ -11,9 +12,9 @@ import {
 export const THREAD_WORKSPACE_RUNTIME_VERSION = 1;
 export const THREAD_WORKSPACE_RUNTIME_REQUEST = "workspace-runtime-v1";
 // Controlled starts retain their operation identity through the host-only bridge.
-// V1 stays closed; an old supervisor rejects the distinct v2 request name.
-export const CONTROLLED_WORKSPACE_RUNTIME_VERSION = 2;
-export const CONTROLLED_WORKSPACE_RUNTIME_REQUEST = "workspace-runtime-v2";
+// V2 stays closed; an old supervisor rejects the distinct v3 request name.
+export const CONTROLLED_WORKSPACE_RUNTIME_VERSION = 3;
+export const CONTROLLED_WORKSPACE_RUNTIME_REQUEST = "workspace-runtime-v3";
 
 export const approvedThreadWorkspaceScopeSchema = z.strictObject({
   primaryLocation: workspaceDirectoryLocationSchema,
@@ -56,6 +57,7 @@ export const controlledWorkspaceRuntimePayloadSchema = z.discriminatedUnion("act
     incarnation: z.uuid(),
     operationId: z.uuid(),
     launch: controlledThreadLaunchSchema,
+    executionIdentity: execdAdmissionIdentitySchema.optional(),
     scope: approvedThreadWorkspaceScopeSchema,
   }),
 ]);

@@ -45,8 +45,8 @@ describe("workspace launch negotiation", () => {
     const bridge = new WorkspaceLaunchBridge();
     const a = input();
     await bridge.prepare(a);
-    const requestSupport = vi.fn<() => Promise<{ version: 2; incarnation: string }>>(async () => ({
-      version: 2,
+    const requestSupport = vi.fn<() => Promise<{ version: 3; incarnation: string }>>(async () => ({
+      version: 3,
       incarnation: reply.incarnation,
     }));
     const result = await bridge.prepare({
@@ -58,7 +58,7 @@ describe("workspace launch negotiation", () => {
     expect(a.requestSupport).toHaveBeenCalledOnce();
     expect(requestSupport).toHaveBeenCalledOnce();
     expect(result).toMatchObject({
-      version: 2,
+      version: 3,
       operationId: reply.incarnation,
       scope: a.selection.scope,
     });
@@ -69,7 +69,7 @@ describe("workspace launch negotiation", () => {
     "refuses a controlled %s change during support",
     async (field) => {
       const a = input(),
-        pending = deferred<{ version: 2; incarnation: string }>();
+        pending = deferred<{ version: 3; incarnation: string }>();
       let fresh: WorkspaceLaunchSelection | undefined = selection();
       let current = true;
       const run = new WorkspaceLaunchBridge().prepare({
@@ -84,7 +84,7 @@ describe("workspace launch negotiation", () => {
       if (field === "revision") fresh!.scope.revision++;
       if (field === "absent") fresh = undefined;
       if (field === "transport") current = false;
-      pending.resolve({ version: 2, incarnation: reply.incarnation });
+      pending.resolve({ version: 3, incarnation: reply.incarnation });
       await expect(run).rejects.toThrow(WorkspaceLaunchUnavailableError);
     },
   );

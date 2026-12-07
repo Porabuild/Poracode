@@ -29,6 +29,13 @@ import {
   type ThreadWorkspaceRuntimeRequest,
 } from "@/shared/threadWorkspaceRuntimeProtocol";
 import { createWorkspaceRuntimeRequestHandler } from "./workspaceRuntimeRequest";
+import { EXECD_AUTHORITY_REQUEST } from "@/shared/contracts/execd";
+
+interface ExecdAuthorityIpcRequest {
+  id: string;
+  type: typeof EXECD_AUTHORITY_REQUEST;
+  payload: unknown;
+}
 
 const performanceDiagnostics = startNodePerformanceDiagnostics("supervisor");
 const isDev = process.env.PORACODE_IS_DEV === "1" || Boolean(process.env.VITE_DEV_SERVER_URL);
@@ -190,9 +197,10 @@ async function shutdownSupervisor(exitCode = 0): Promise<void> {
 }
 
 async function handleRequest(
-  request: SupervisorRequest | ThreadWorkspaceRuntimeRequest,
+  request: SupervisorRequest | ThreadWorkspaceRuntimeRequest | ExecdAuthorityIpcRequest,
 ): Promise<unknown> {
   await runtime.whenReady();
+  if (request.type === EXECD_AUTHORITY_REQUEST) return runtime.executionAuthority(request.payload);
   if (isThreadWorkspaceRuntimeRequest(request))
     return workspaceRequest(request.payload, request.type);
   const handler: (payload: never) => unknown = handlers[request.type];
@@ -251,7 +259,10 @@ process.on("message", (message: SupervisorRequest | unknown) => {
   ) {
     return;
   }
-  const request = message as SupervisorRequest | ThreadWorkspaceRuntimeRequest;
+  const request = message as
+    | SupervisorRequest
+    | ThreadWorkspaceRuntimeRequest
+    | ExecdAuthorityIpcRequest;
   void handleRequest(request)
     .then((data): SupervisorReply => ({
       replyTo: request.id,

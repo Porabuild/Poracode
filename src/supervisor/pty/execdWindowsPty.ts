@@ -1,8 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { TextDecoder } from "node:util";
 import type { IPty, IWindowsPtyForkOptions } from "node-pty";
 import { DEVICE_WORKSPACE_AGENT_KEY_ENV } from "@/shared/deviceWorkspaceAgentProof";
 import {
@@ -10,40 +7,36 @@ import {
   EXECD_INPUT_FRAME_BYTES,
   EXECD_INPUT_MAX_BYTES,
   EXECD_INPUT_MAX_CHUNKS,
-  EXECD_PROTOCOL_VERSION,
-  execdReplySchema,
-  execdRequestSchema,
-  type ExecdReply,
-  type ExecdRequest,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+  execdServiceRequestSchema,
+  type ExecdAuthority,
+  type ExecdServiceReply,
 } from "@/shared/contracts/execd";
 import { ptyBrokerLaunchSchema } from "@/shared/contracts/ptyBroker";
 import { sanitizeEnv, sanitizedProcessEnv } from "../runtime/threadSession/spawnDiagnostics";
-import { registerManagedPty, type ManagedPtyCustody } from "./managedPty";
-import { ptyBootstrapEnvironment } from "./windowsPtyJob";
+import {
+  registerManagedPty,
+  type ControlledPtyExecution,
+  type ManagedPtyCustody,
+} from "./managedPty";
+import type { ExecdExecutorService } from "./execdExecutorService";
 
-// The epoch fences all executions owned by this supervisor process.
-const controlEpoch = randomUUID();
-type Identity = Pick<
-  ExecdRequest,
-  "v" | "nonce" | "leaseId" | "controlEpoch" | "executionGeneration" | "streamGeneration"
->;
-type RequestBody<T = ExecdRequest> = T extends ExecdRequest ? Omit<T, keyof Identity> : never;
+type ExecutionReply = Extract<ExecdServiceReply, { executionGenerationId: string }>;
+type Control = {
+  body: Parameters<ExecdExecutorService["sendExecution"]>[1];
+  callback?: () => void;
+};
+const MAX_PENDING_CONTROLS = 256;
+// Older executors send a generic launch error, which is not no-admission proof.
+const NOT_ADMITTED_DETAIL = "terminal launch not admitted";
 
-/** Experimental private executor; the supervisor remains the terminal stream authority. */
+/** A single execution on the supervisor-owned multiplexed executor. */
 export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   private readonly readyResult = Promise.withResolvers<void>();
   private readonly closedResult = Promise.withResolvers<void>();
   private readonly closeResult = Promise.withResolvers<void>();
   readonly ready = this.readyResult.promise;
   readonly closed = this.closedResult.promise;
-  private readonly identity: Identity = {
-    v: EXECD_PROTOCOL_VERSION,
-    nonce: randomBytes(24).toString("hex"),
-    leaseId: randomUUID(),
-    controlEpoch,
-    executionGeneration: 1,
-    streamGeneration: 1,
-  };
   private readonly dataListeners = new Set<(data: string) => void>();
   private readonly exitListeners = new Set<
     (event: { exitCode: number; signal?: number }) => void
@@ -51,11 +44,9 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   private readonly decoder = new StringDecoder("utf8");
   private readonly launch: ReturnType<typeof ptyBrokerLaunchSchema.parse>;
   private readonly pendingInput: Buffer[] = [];
-  private readonly frameParts: Buffer[] = [];
-  private child: ChildProcessWithoutNullStreams | undefined;
-  private frameBytes = 0;
+  private readonly pendingControls: Control[] = [];
+  private controlInFlight = false;
   private inputBytes = 0;
-  private controlBytes = 0;
   private inputInFlight = false;
   private inputSeq = 0;
   private outputCursor = 0;
@@ -64,25 +55,45 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
   private flowControl: boolean;
   private paused = false;
   private processId = 0;
+  private creationTicks: string | undefined;
   private exitCode = 0;
-  private bound = false;
   private startSent = false;
   private started = false;
   private exited = false;
   private closeRequested = false;
   private closeSent = false;
-  private retired = false;
   private confirmed = false;
+  private notAdmitted = false;
+  private retirementProved = false;
   private finished = false;
   private failure: Error | undefined;
   private retirementTimer: ReturnType<typeof setTimeout> | undefined;
-  private handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly executorAdmission = {
+    ready: this.ready,
+    evidence: () => {
+      if (!this.processId || !this.creationTicks)
+        throw new Error("Executor process identity is unavailable.");
+      return {
+        pid: this.processId,
+        creationTicks: this.creationTicks,
+        jobName: `Local\\poracode-execd-${this.authority.rootId}-${this.execution.executionGenerationId}`,
+      };
+    },
+    retirementOutcome: () => {
+      if (!this.confirmed) return undefined;
+      if (!this.startSent) return "not-attempted" as const;
+      if (this.notAdmitted) return "not-admitted" as const;
+      return this.retirementProved ? ("retired" as const) : undefined;
+    },
+  };
 
   constructor(
     command: string,
     args: string[],
     options: IWindowsPtyForkOptions,
-    private readonly executorPath: string,
+    private readonly service: ExecdExecutorService,
+    private readonly execution: ControlledPtyExecution,
+    private readonly authority: ExecdAuthority,
   ) {
     const env = sanitizeEnv(options.env ?? sanitizedProcessEnv);
     for (const key of Object.keys(env))
@@ -105,16 +116,22 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     this.columns = parsed.data.options.cols;
     this.lines = parsed.data.options.rows;
     this.flowControl = parsed.data.options.handleFlowControl ?? false;
-    const start = this.startFrame();
+    const testFrame = {
+      v: EXECD_SERVICE_PROTOCOL_VERSION,
+      serviceNonce: "0".repeat(48),
+      rootId: authority.rootId,
+      ...execution,
+      streamGenerationId: 1,
+      ...this.startFrame(),
+    };
     if (
-      !execdRequestSchema.safeParse({ ...this.identity, ...start }).success ||
-      Buffer.byteLength(JSON.stringify({ ...this.identity, ...start })) >= EXECD_FRAME_MAX_BYTES
+      !execdServiceRequestSchema.safeParse(testFrame).success ||
+      Buffer.byteLength(JSON.stringify(testFrame)) >= EXECD_FRAME_MAX_BYTES
     )
       throw new Error("Unsupported or oversized Windows executor PTY launch options.");
     registerManagedPty(this, this);
     void this.ready.catch(() => {});
     void this.closeResult.promise.catch(() => {});
-    // Admission returns before the executor is spawned, so same-turn cancellation has no effect.
     queueMicrotask(() => this.initialize());
   }
 
@@ -225,17 +242,20 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       this.closeRequested = true;
       this.readyResult.reject(new Error("Windows PTY startup cancelled."));
       this.pendingInput.length = 0;
-      if (this.bound) this.sendClose();
-      else this.child?.stdin.end();
-      clearTimeout(this.handshakeTimer);
-      if (this.child) this.armRetirementTimeout();
+      this.discardControls();
+      if (!this.startSent) this.finish();
+      if (this.startSent && !this.exited) this.sendClose();
+      else if (this.startSent) this.armRetirementTimeout();
     }
     return this.closeResult.promise;
   }
 
-  private startFrame(): RequestBody {
+  private startFrame() {
     return {
-      type: "start",
+      type: "start" as const,
+      rootEpoch: this.authority.rootEpoch,
+      authorityInstanceId: this.authority.authorityInstanceId,
+      scopeKey: this.execution.scopeKey,
       command: this.launch.command,
       args: this.launch.args,
       cwd: this.launch.options.cwd,
@@ -244,79 +264,66 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
       rows: this.lines,
     };
   }
-
   private initialize(): void {
     if (this.closeRequested) {
-      // No process was ever created. This is completion, not a retired acknowledgement.
-      this.finishWithoutProcess();
+      this.finish();
       return;
     }
-    let child: ChildProcessWithoutNullStreams;
-    try {
-      child = spawn(
-        this.executorPath,
-        ["--serve", this.identity.nonce, this.identity.leaseId, this.identity.controlEpoch],
-        {
-          env: ptyBootstrapEnvironment(process.env),
-          stdio: ["pipe", "pipe", "pipe"],
-          windowsHide: true,
-        },
-      );
-    } catch {
-      this.fail(new Error("Windows PTY executor could not start."));
-      this.finishWithoutProcess();
-      return;
-    }
-    this.child = child;
-    this.handshakeTimer = setTimeout(() => {
-      this.fail(new Error("Windows PTY executor ready handshake timed out."));
-    }, 5_000);
-    child.stdout.on("data", (chunk: Buffer) => this.receiveBytes(chunk));
-    // Executor diagnostics are never terminal data and may contain private details.
-    child.stderr.resume();
-    child.on("error", () => this.fail(new Error("Windows PTY executor could not start.")));
-    for (const stream of [child.stdin, child.stdout, child.stderr])
-      stream.on("error", () => this.fail(new Error("Windows PTY executor pipe failed.")));
-    child.once("close", () => this.executorClosed());
+    this.send(this.startFrame());
   }
-
-  private send(body: RequestBody, callback?: () => void): void {
-    const child = this.child;
-    if (!child || child.stdin.destroyed || !child.stdin.writable) {
-      this.fail(new Error("Windows PTY executor control channel is disconnected."));
+  private send(
+    body: Parameters<ExecdExecutorService["sendExecution"]>[1],
+    callback?: () => void,
+  ): void {
+    if (this.pendingControls.length + Number(this.controlInFlight) >= MAX_PENDING_CONTROLS) {
+      this.fail(new Error("Windows PTY executor control queue is full."), true);
       return;
     }
-    const text = `${JSON.stringify({ ...this.identity, ...body })}\n`;
-    const size = Buffer.byteLength(text);
-    if (size > EXECD_FRAME_MAX_BYTES || this.controlBytes + size > EXECD_FRAME_MAX_BYTES) {
-      this.fail(new Error("Windows PTY executor control queue exceeds its limit."));
-      return;
-    }
-    this.controlBytes += size;
+    this.pendingControls.push({ body, ...(callback ? { callback } : {}) });
+    this.pumpControls();
+  }
+  private pumpControls(): void {
+    if (this.finished || this.controlInFlight || this.pendingControls.length === 0) return;
+    if (!this.sendControl()) this.service.waitForControl(this.sendControl);
+  }
+  private readonly sendControl = (): boolean => {
+    const control = this.pendingControls[0];
+    if (!control || this.finished || this.controlInFlight) return true;
+    this.controlInFlight = true;
+    if (control.body.type === "start") this.startSent = true;
     try {
-      child.stdin.write(text, (error) => {
-        this.controlBytes -= size;
-        if (error) this.fail(new Error("Windows PTY executor control send failed."));
-        else callback?.();
+      const sent = this.service.sendExecution(this.execution, control.body, () => {
+        this.controlInFlight = false;
+        control.callback?.();
+        this.pumpControls();
       });
+      if (!sent) {
+        this.controlInFlight = false;
+        if (control.body.type === "start") this.startSent = false;
+        return false;
+      }
+      this.pendingControls.shift();
     } catch {
-      this.controlBytes -= size;
-      this.fail(new Error("Windows PTY executor control send failed."));
+      this.service.fail(new Error("Windows PTY executor control send failed."));
     }
+    return true;
+  };
+  private discardControls(): void {
+    this.pendingControls.length = 0;
+    this.service.cancelControlWait(this.sendControl);
   }
-
   private sendClose(): void {
-    if (this.closeSent || this.retired || this.exited) return;
+    if (this.closeSent || this.confirmed || this.exited) return;
+    this.armRetirementTimeout();
     this.closeSent = true;
     this.send({ type: "close" });
   }
-
   private pumpInput(): void {
     if (!this.started || this.closeRequested || this.inputInFlight) return;
     const bytes = this.pendingInput.shift();
     if (!bytes) return;
-    if (this.inputSeq >= Number.MAX_SAFE_INTEGER) {
-      this.fail(new Error("Windows PTY input sequence is exhausted."));
+    if (this.inputSeq >= Number.MAX_SAFE_INTEGER - 1) {
+      this.fail(new Error("Windows PTY input sequence is exhausted."), true);
       return;
     }
     this.inputInFlight = true;
@@ -327,184 +334,117 @@ export class ExecdWindowsPty implements IPty, ManagedPtyCustody {
     });
   }
 
-  private receiveBytes(chunk: Buffer): void {
-    let offset = 0;
-    while (offset < chunk.length && !this.finished) {
-      const end = chunk.indexOf(10, offset);
-      const part = chunk.subarray(offset, end === -1 ? chunk.length : end);
-      this.frameBytes += part.length;
-      if (this.frameBytes >= EXECD_FRAME_MAX_BYTES) {
-        this.fail(new Error("Windows PTY executor frame exceeds its limit."));
-        this.frameParts.length = 0;
-        this.frameBytes = 0;
-        this.child?.stdout.destroy();
-        return;
-      }
-      this.frameParts.push(part);
-      if (end === -1) return;
-      const bytes = Buffer.concat(this.frameParts, this.frameBytes);
-      this.frameParts.length = 0;
-      this.frameBytes = 0;
-      offset = end + 1;
-      try {
-        const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-        this.receive(value);
-      } catch {
-        this.fail(new Error("Windows PTY executor protocol differs."));
-      }
-    }
+  matches(frame: ExecutionReply): boolean {
+    return (
+      frame.operationId === this.execution.operationId &&
+      frame.operationSeq === this.execution.operationSeq &&
+      frame.executionGenerationId === this.execution.executionGenerationId &&
+      frame.leaseId === this.execution.leaseId &&
+      frame.streamGenerationId === 1
+    );
   }
-
-  private receive(value: unknown): void {
-    const parsed = execdReplySchema.safeParse(value);
-    if (
-      !parsed.success ||
-      Object.entries(this.identity).some(
-        ([key, expected]) => parsed.data[key as keyof Identity] !== expected,
-      )
-    ) {
-      this.fail(new Error("Windows PTY executor protocol or identity differs."));
-      return;
-    }
-    const frame: ExecdReply = parsed.data;
-    if (this.retired) {
-      this.fail(new Error("Windows PTY executor replied after retirement."));
-      return;
-    }
+  receive(frame: ExecutionReply): void {
+    if (this.finished) return this.service.fail(new Error("Executor replied after retirement."));
     switch (frame.type) {
-      case "ready":
-        if (this.bound || frame.pid !== this.child?.pid || frame.arch !== process.arch) {
-          this.fail(new Error("Windows PTY executor identity differs."));
-          return;
-        }
-        this.bound = true;
-        clearTimeout(this.handshakeTimer);
-        if (this.closeRequested) {
-          if (!this.child?.stdin.destroyed && this.child?.stdin.writable) this.sendClose();
-        } else {
-          this.startSent = true;
-          this.send(this.startFrame());
-        }
-        return;
       case "started":
-        if (!this.bound || !this.startSent || this.started) {
-          this.fail(new Error("Windows PTY executor startup reply is out of order."));
-          return;
-        }
+        if (!this.startSent || this.started || !frame.creationTicks)
+          return this.service.fail(
+            new Error("Executor startup reply is out of order or lacks process identity."),
+          );
         this.started = true;
         this.processId = frame.pid;
+        this.creationTicks = frame.creationTicks;
         if (!this.closeRequested) {
           if (frame.cols !== this.columns || frame.rows !== this.lines)
             this.send({ type: "resize", cols: this.columns, rows: this.lines });
           if (!this.closeRequested && this.paused) this.send({ type: "pause" });
           this.pumpInput();
-          if (!this.failure) this.readyResult.resolve();
+          this.readyResult.resolve();
         }
         return;
       case "output": {
-        if (!this.started || this.exited) {
-          this.fail(new Error("Windows PTY executor output is out of order."));
-          return;
-        }
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor output is out of order."));
         const bytes = Buffer.from(frame.data, "base64");
         if (
           bytes.toString("base64") !== frame.data ||
           frame.fromByte !== this.outputCursor ||
           frame.toByte - frame.fromByte !== bytes.length
-        ) {
-          this.fail(new Error("Windows PTY executor output cursor differs."));
-          return;
-        }
+        )
+          return this.service.fail(new Error("Windows PTY executor output cursor differs."));
         this.outputCursor = frame.toByte;
         const decoded = this.decoder.write(bytes);
         if (decoded) for (const listener of this.dataListeners) listener(decoded);
         return;
       }
-      case "exited":
-        if (!this.started || this.exited) {
-          this.fail(new Error("Windows PTY executor exit reply is out of order."));
-          return;
-        }
+      case "exited": {
+        if (!this.started || this.exited)
+          return this.service.fail(new Error("Executor exit reply is out of order."));
         this.exited = true;
         this.closeRequested = true;
         this.exitCode = frame.exitCode;
         const tail = this.decoder.end();
         if (tail) for (const listener of this.dataListeners) listener(tail);
         this.pendingInput.length = 0;
+        this.discardControls();
         this.armRetirementTimeout();
         return;
+      }
       case "retired":
-        if (!this.bound || (!this.closeRequested && !this.exited)) {
-          this.fail(new Error("Windows PTY executor retirement reply is out of order."));
-          return;
-        }
-        this.retired = true;
+        if (!this.startSent || (!this.closeRequested && !this.exited))
+          return this.service.fail(new Error("Executor retirement reply is out of order."));
+        this.retirementProved = true;
+        this.finish();
         return;
       case "error":
-        if (!this.bound) {
-          this.fail(new Error("Windows PTY executor error is out of order."));
+        if (frame.code === "protocol" || frame.code === "transport")
+          return this.service.fail(new Error("Windows PTY executor protocol or transport failed."));
+        if (frame.code === "launch" && frame.detail === NOT_ADMITTED_DETAIL) {
+          if (!this.startSent || this.started)
+            return this.service.fail(new Error("Executor no-admission reply is out of order."));
+          this.notAdmitted = true;
+          this.fail(new Error("Windows PTY executor refused launch."));
+          this.finish();
           return;
         }
         this.fail(new Error(`Windows PTY executor refused ${frame.code}.`));
     }
   }
-
-  private fail(error: Error): void {
+  serviceFailed(error: Error): void {
+    this.fail(error);
+    if (this.startSent && !this.finished) {
+      clearTimeout(this.retirementTimer);
+      this.closeResult.reject(new Error("Windows PTY executor retirement remains unconfirmed."));
+    }
+  }
+  private fail(error: Error, closeExecution = false): void {
     if (this.finished) return;
     const report = !this.failure && !this.closeRequested;
-    clearTimeout(this.handshakeTimer);
     this.failure ??= error;
-    this.readyResult.reject(error);
     this.closeRequested = true;
+    this.readyResult.reject(error);
     this.pendingInput.length = 0;
-    // EOF invalidates the lease; never replay an input or launch after an ambiguous send.
-    this.child?.stdin.end();
-    if (this.child) this.armRetirementTimeout();
+    this.discardControls();
     if (report)
       for (const listener of this.dataListeners) listener(`\r\n[poracode] ${error.message}\r\n`);
+    if (!this.startSent) this.finish();
+    else if (closeExecution && !this.exited) this.sendClose();
+    else this.armRetirementTimeout();
   }
-
   private armRetirementTimeout(): void {
     if (this.retirementTimer || this.finished) return;
     this.retirementTimer = setTimeout(() => {
-      this.child?.stdin.end();
-      // Rust has five seconds to drain after receiving EOF; leave a margin before killing it.
-      this.retirementTimer = setTimeout(() => {
-        this.child?.kill();
-        this.retirementTimer = setTimeout(() => {
-          this.closeResult.reject(
-            new Error("Windows PTY executor retirement remains unconfirmed."),
-          );
-        }, 1_000);
-      }, 6_000);
-    }, 2_000);
-  }
-
-  private finishWithoutProcess(): void {
-    this.finished = true;
-    this.confirmed = true;
-    try {
-      for (const listener of this.exitListeners) listener({ exitCode: this.failure ? 1 : 0 });
-    } finally {
-      this.closedResult.resolve();
-      this.closeResult.resolve();
-    }
-  }
-
-  private executorClosed(): void {
-    clearTimeout(this.retirementTimer);
-    clearTimeout(this.handshakeTimer);
-    if (this.frameBytes) this.fail(new Error("Windows PTY executor frame was truncated."));
-    if (!this.closeRequested) this.fail(new Error("Windows PTY executor closed unexpectedly."));
-    if (this.startSent && !this.retired) {
-      this.fail(new Error("Windows PTY executor closed without retirement confirmation."));
-      this.finished = true;
-      clearTimeout(this.retirementTimer);
       this.closeResult.reject(new Error("Windows PTY executor retirement remains unconfirmed."));
-      return;
-    }
+    }, 8_000);
+    this.retirementTimer.unref?.();
+  }
+  private finish(): void {
+    if (this.finished) return;
     this.finished = true;
     this.confirmed = true;
+    clearTimeout(this.retirementTimer);
+    this.discardControls();
+    this.service.forget(this.execution, this);
     this.readyResult.reject(this.failure ?? new Error("Windows PTY closed before startup."));
     try {
       if (!this.exited) {

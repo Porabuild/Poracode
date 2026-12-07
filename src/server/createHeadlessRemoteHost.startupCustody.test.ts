@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nativeBindingEnv, sqliteAvailable } from "@/host/db/runtimeItems.testFixtures";
 import type { HeadlessRemoteHost } from "./createHeadlessRemoteHost";
+import type { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 
 const state = vi.hoisted(() => ({
   supervisorError: null as Error | null,
@@ -76,6 +77,7 @@ function makeHost(baseDir: string): Promise<HeadlessRemoteHost> {
 describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () => {
   let root: string;
   let baseDir: string;
+  let custody: ExecutionCustodyJournal | undefined;
   const owners: HostOwner[] = [];
 
   beforeEach(async () => {
@@ -89,6 +91,12 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     state.closeAttempts = 0;
 
     vi.resetModules();
+    const journalModule = await import("@/backend/executionCustody/ExecutionCustodyJournal");
+    const openJournal = journalModule.ExecutionCustodyJournal.open;
+    vi.spyOn(journalModule.ExecutionCustodyJournal, "open").mockImplementation((options) => {
+      custody = openJournal(options);
+      return custody;
+    });
     connection = await import("@/host/db/connection");
     ({ createHeadlessRemoteHost } = await import("./createHeadlessRemoteHost"));
     ({ HostOwnerController } = await import("@/backend/ownership/HostOwnerController"));
@@ -114,6 +122,8 @@ describe.skipIf(!sqliteAvailable)("headless failed-startup custody handoff", () 
     } catch {
       // No open handle left (the one-shot case already closed it).
     }
+    custody?.close();
+    custody = undefined;
     await Promise.all(owners.splice(0).map((owner) => owner.close()));
     vi.restoreAllMocks();
     rmSync(root, { recursive: true, force: true });

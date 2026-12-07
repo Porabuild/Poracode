@@ -572,7 +572,15 @@ void test("the reusable workflow builds once, qualifies the exact artifact, and 
     "${{ github.workspace }}/resources/execd/win32-x64/execd-v1.exe",
   );
   assert.match(execdIntegration.run, /execdWindowsPty\.test\.ts/u);
-  assert.match(execdIntegration.run, /runs a controlled Windows PTY through the real executor/u);
+  assert.match(execdIntegration.run, /-t "real Windows"/u);
+  const execdIntegrationTest = await readFile(
+    new URL("../src/supervisor/pty/execdWindowsPty.test.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    execdIntegrationTest,
+    /it\.runIf\(realExecutor !== undefined\)\(\s*"runs a real Windows executor and retires its ConPTY"/u,
+  );
 
   // One node script installs without a toolchain on every OS; the POSIX-only
   // bash symlink recipe is gone.

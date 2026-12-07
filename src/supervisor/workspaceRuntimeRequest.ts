@@ -45,6 +45,7 @@ export function createWorkspaceRuntimeRequestHandler(threads: {
           action: "start",
           operationId: request.operationId,
           launch: request.launch,
+          ...(request.executionIdentity ? { executionIdentity: request.executionIdentity } : {}),
         },
         request.scope,
       );

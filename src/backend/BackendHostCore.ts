@@ -1,5 +1,5 @@
 import { resolveProviderRuntimeStart } from "@/shared/providerRuntimeSelection";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { retirePendingThreadState } from "@/host/remote/server/pendingInterruptedTurns";
 import {
@@ -62,6 +62,7 @@ import {
 } from "@/host/db/threadForks";
 import { prepareLaunchMemory, recordMemoryUsage } from "@/host/memory/runtime";
 import { HostDataFence } from "@/backend/ownership/hostDataFence";
+import { HOST_ROOT_SUFFIX } from "@/backend/ownership/hostRootPaths";
 import { ExecutionCustodyJournal } from "@/backend/executionCustody/ExecutionCustodyJournal";
 import {
   persistSupervisorEvent,
@@ -145,6 +146,8 @@ export interface RetainedStartupCustody {
 
 export interface BackendHostCoreOptions {
   baseDir: string;
+  /** Override for isolated executor-store fixtures. */
+  executorStateDir?: string;
   dbPath: string;
   /** The owning host lease generation; direct database harnesses may omit it. */
   ownerGeneration?: string;
@@ -176,7 +179,10 @@ export interface BackendHostCoreOptions {
    * failed process instead (desktop backend child) omit it.
    */
   onStartupCustodyRetained?(custody: RetainedStartupCustody): void;
-  supervisor: Omit<SupervisorClientOptions, "baseDir" | "onEvent" | "onReset" | "onOutputShed">;
+  supervisor: Omit<
+    SupervisorClientOptions,
+    "baseDir" | "executorStateDir" | "onEvent" | "onReset" | "onOutputShed"
+  >;
   onEvent(event: SupervisorEvent): void;
   onReset(): void;
   /**
@@ -314,9 +320,14 @@ export class BackendHostCore {
           console.error("[backend] runtime usage persistence failed:", error);
         },
       });
+      const dataRoot = resolve(options.baseDir);
+      const namespace = dataRoot.endsWith(HOST_ROOT_SUFFIX)
+        ? dataRoot.slice(0, -HOST_ROOT_SUFFIX.length)
+        : dataRoot;
       this.supervisorClient = new SupervisorClient({
         ...options.supervisor,
         baseDir: options.baseDir,
+        executorStateDir: options.executorStateDir ?? `${namespace}.host-executor-v1`,
         executionCustody: this.executionCustody,
         // B1 pre-launch bridge: every host launch funnels through
         // `SupervisorClient.call` for `startThread`/`ensureThreadRunning`, and

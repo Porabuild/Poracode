@@ -428,6 +428,13 @@ export class ThreadSessionManager {
     this.spawnPipeline = new SpawnPipeline({
       options: this.options,
       isExecutionControlled: (threadId) => this.executionControl.ownsThread(threadId),
+      getControlledPtyExecution: (threadId) => this.executionControl.getPtyExecution(threadId),
+      attachControlledPty: (threadId, custody) =>
+        this.executionControl.attachPty(threadId, custody),
+      markExecutorStartNotAttempted: (threadId) =>
+        this.executionControl.markExecutorStartNotAttempted(threadId),
+      markExecutorStartAttempted: (threadId) =>
+        this.executionControl.markExecutorStartAttempted(threadId),
       sessions: this.sessions,
       pendingStartInterrupts: this.pendingStartInterrupts,
       pendingStartAborts: this.pendingStartAborts,
@@ -1320,6 +1327,10 @@ export class ThreadSessionManager {
     controlled = false,
     attemptOutcome?: StartThreadAttemptOutcome,
   ): Promise<StartThreadResult> {
+    // Controlled custody has not reached the PTY factory. Its attempt or
+    // attachment clears this evidence before any executor effect can occur.
+    if (controlled && payload.threadId)
+      this.executionControl.markExecutorStartNotAttempted(payload.threadId);
     let resourceLease: ReturnType<typeof acquireOrHandoff>;
     let predecessorLease: ReturnType<typeof acquireOrHandoff> | undefined;
     let isSessionReplacement = false;
@@ -1344,10 +1355,16 @@ export class ThreadSessionManager {
       // A requested presentation must be one the adapter declares. This runs
       // before coalescing, admission, teardown or any process effect so a
       // nonstandard client can never co-produce an undeclared runtime surface.
-      assertAdapterSupportsPresentation(
-        this.options.adapters.get(payload.agentKind),
-        payload.presentationMode,
-      );
+      try {
+        assertAdapterSupportsPresentation(
+          this.options.adapters.get(payload.agentKind),
+          payload.presentationMode,
+        );
+      } catch (error) {
+        if (controlled && payload.threadId)
+          this.executionControl.markExecutorStartNotAttempted(payload.threadId);
+        throw error;
+      }
       threadId = payload.threadId ?? randomUUID();
       const pending = this.startLocks.get(threadId);
       if (pending) {
@@ -1394,10 +1411,21 @@ export class ThreadSessionManager {
       // Admit before any teardown or queue mutation. A capacity refusal here
       // leaves the current runtime untouched; a same-logical-execution
       // replacement hands the single slot over instead of needing a second one.
-      resourceLease = acquireOrHandoff(this.hostResourceAdmission, currentSession?.resourceLease, {
-        resourceClass: "agent-session",
-        key: threadId,
-      });
+      try {
+        resourceLease = acquireOrHandoff(
+          this.hostResourceAdmission,
+          currentSession?.resourceLease,
+          {
+            resourceClass: "agent-session",
+            key: threadId,
+          },
+        );
+      } catch (error) {
+        // This refusal precedes entry into the spawn pipeline and its PTY factory.
+        if (controlled && !currentSession)
+          this.executionControl.markExecutorStartNotAttempted(threadId);
+        throw error;
+      }
       predecessorLease = currentSession?.resourceLease;
     } catch (error) {
       if (

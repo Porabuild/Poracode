@@ -1,8 +1,8 @@
-//! Input budget covers protocol-queued, pending, and in-flight pipe writes.
+//! Each execution's budget covers controller-queued, pending, and in-flight pipe writes.
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 
-const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+pub(super) const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_INPUT_CHUNKS: usize = 4096;
 
 #[derive(Default)]
@@ -127,6 +127,15 @@ mod tests {
         assert!(budget.reserve(0).is_none());
         drop(chunks);
         assert!(budget.reserve(MAX_INPUT_BYTES).is_some());
+    }
+
+    #[test]
+    fn budgets_are_independent_for_multiplexed_executions() {
+        let first = InputBudget::default();
+        let second = InputBudget::default();
+        let _full = first.reserve(MAX_INPUT_BYTES).unwrap();
+        assert!(first.reserve(1).is_none());
+        assert!(second.reserve(MAX_INPUT_BYTES).is_some());
     }
 
     #[test]

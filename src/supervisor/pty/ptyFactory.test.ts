@@ -1,10 +1,15 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, type IPty } from "node-pty";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { EXECD_HELPER_VERSION, EXECD_PROTOCOL_VERSION } from "@/shared/contracts/execd";
-import { createSupervisorPtyFactory } from "./ptyFactory";
+import {
+  EXECD_SERVICE_HELPER_VERSION,
+  EXECD_SERVICE_PROTOCOL_VERSION,
+} from "@/shared/contracts/execd";
+import { createSupervisorPtyFactory, resolveSupervisorExecdPath } from "./ptyFactory";
+import type { ExecdExecutorService } from "./execdExecutorService";
+import type { TerminalPtyFactory } from "./managedPty";
 
 const native = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 const execd = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
@@ -16,14 +21,6 @@ vi.mock("./windowsPty", () => ({
     }
   },
 }));
-vi.mock("./execdWindowsPty", () => ({
-  ExecdWindowsPty: class {
-    constructor(...args: unknown[]) {
-      execd(...args);
-    }
-  },
-}));
-
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
 const originalArch = Object.getOwnPropertyDescriptor(process, "arch")!;
 const roots: string[] = [];
@@ -77,7 +74,18 @@ function fixture() {
     },
   };
   writeFileSync(manifestPath, JSON.stringify(manifest));
-  const factory = createSupervisorPtyFactory({ resourcesDirectory, bundleDirectory });
+  const operationId = randomUUID();
+  const execution = {
+    operationId,
+    executionGenerationId: operationId,
+    operationSeq: 1,
+    leaseId: randomUUID(),
+    scopeKey: "thread",
+  };
+  const service = { selected: false, openPty: execd } as unknown as ExecdExecutorService;
+  const rawFactory = createSupervisorPtyFactory({ resourcesDirectory, bundleDirectory }, service);
+  const factory: TerminalPtyFactory = (command, args, options, location, controlled) =>
+    rawFactory(command, args, options, location, controlled, execution);
   const location = { kind: "windows" as const, path: root };
   const options = { name: "xterm-color", cols: 80, rows: 24, cwd: root, env: {} };
   return {
@@ -90,6 +98,8 @@ function fixture() {
     factory,
     location,
     options,
+    execution,
+    service,
   };
 }
 
@@ -104,8 +114,8 @@ function stageExecd(f: ReturnType<typeof fixture>, arch: "x64" | "arm64" = "x64"
   const manifestPath = join(f.resourcesDirectory, "execd", "manifest.json");
   const manifest = {
     formatVersion: 1,
-    protocolVersion: EXECD_PROTOCOL_VERSION,
-    helperVersion: EXECD_HELPER_VERSION,
+    protocolVersion: EXECD_SERVICE_PROTOCOL_VERSION,
+    helperVersion: EXECD_SERVICE_HELPER_VERSION,
     sourceSha256: "b".repeat(64),
     targets: {
       [target]: {
@@ -156,11 +166,32 @@ it("admits the explicit executor only with both opt-ins and samples each admissi
   expect(execd).not.toHaveBeenCalled();
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   f.factory("second", ["arg"], f.options, f.location, true);
-  expect(execd).toHaveBeenCalledExactlyOnceWith("second", ["arg"], f.options, f.helperPath);
+  expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
+    f.helperPath,
+  );
+  expect(execd).toHaveBeenCalledExactlyOnceWith("second", ["arg"], f.options, f.execution);
   expect(native).toHaveBeenCalledOnce();
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "0");
   f.factory("third", [], f.options, f.location, true);
   expect(native).toHaveBeenCalledTimes(2);
+});
+
+it("refuses an executor without the supervisor-owned service and controlled identity", () => {
+  const f = fixture();
+  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
+  vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
+  expect(() =>
+    createSupervisorPtyFactory({ resourcesDirectory: f.resourcesDirectory })(
+      "selected",
+      [],
+      f.options,
+      f.location,
+      true,
+    ),
+  ).toThrow("authority was not established");
+  expect(native).not.toHaveBeenCalled();
+  expect(spawn).not.toHaveBeenCalled();
+  expect(execd).not.toHaveBeenCalled();
 });
 
 it.each([undefined, "", "0", "true", "1 "])(
@@ -187,10 +218,8 @@ it.each(["x64", "arm64"] as const)(
     vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
     vi.stubEnv("PORACODE_WSL_HELPERS_DIR", join(f.root, "wrong-resources", "wsl-helpers"));
     f.factory("selected", ["arg"], f.options, f.location, true);
-    expect(execd).toHaveBeenCalledExactlyOnceWith(
-      "selected",
-      ["arg"],
-      f.options,
+    expect(execd).toHaveBeenCalledExactlyOnceWith("selected", ["arg"], f.options, f.execution);
+    expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
       staged.executorPath,
     );
     expect(native).not.toHaveBeenCalled();
@@ -203,14 +232,16 @@ it("uses the owner resource root inferred from the configured helpers directory"
   const staged = stageExecd(f);
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   vi.stubEnv("PORACODE_WSL_HELPERS_DIR", join(f.resourcesDirectory, "wsl-helpers"));
-  createSupervisorPtyFactory({ bundleDirectory: f.bundleDirectory })(
+  createSupervisorPtyFactory({ bundleDirectory: f.bundleDirectory }, f.service)(
     "selected",
     [],
     f.options,
     f.location,
     true,
+    f.execution,
   );
-  expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, staged.executorPath);
+  expect(resolveSupervisorExecdPath()).toBe(staged.executorPath);
+  expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, f.execution);
   expect(native).not.toHaveBeenCalled();
 });
 
@@ -225,7 +256,10 @@ it.each(["missing", "directory", "empty"])(
       kind === "missing" ? join(f.root, "missing.exe") : kind === "directory" ? f.root : "",
     );
     f.factory("selected", [], f.options, f.location, true);
-    expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, staged.executorPath);
+    expect(resolveSupervisorExecdPath({ resourcesDirectory: f.resourcesDirectory })).toBe(
+      staged.executorPath,
+    );
+    expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, f.execution);
     expect(native).not.toHaveBeenCalled();
   },
 );
@@ -285,14 +319,14 @@ it.each([
         staged.manifestPath,
         JSON.stringify({
           ...staged.manifest,
-          helperVersion: kind === "older helper" ? "0.0.9" : "0.1.1",
+          helperVersion: kind === "older helper" ? "0.1.0" : "0.2.1",
         }),
       );
       break;
     case "future protocol":
       writeFileSync(
         staged.manifestPath,
-        JSON.stringify({ ...staged.manifest, protocolVersion: 2 }),
+        JSON.stringify({ ...staged.manifest, protocolVersion: 3 }),
       );
       break;
   }
@@ -392,7 +426,7 @@ it("admits an opted-in executor on native Windows arm64", () => {
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD", "1");
   vi.stubEnv("PORACODE_CONTROLLED_WINDOWS_EXECD_PATH", f.helperPath);
   f.factory("selected", [], f.options, f.location, true);
-  expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, f.helperPath);
+  expect(execd).toHaveBeenCalledExactlyOnceWith("selected", [], f.options, f.execution);
   expect(native).not.toHaveBeenCalled();
 });
 

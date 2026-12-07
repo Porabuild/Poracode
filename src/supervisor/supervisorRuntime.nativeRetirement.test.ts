@@ -16,6 +16,7 @@ function runtimeFixture(disposeNativeRuntime: () => Promise<void>) {
   const closeHooks = vi.fn<() => Promise<void>>(async () => {});
   const closeAuthentications = vi.fn<() => Promise<void>>(async () => {});
   const closeOAuth = vi.fn<() => Promise<void>>(async () => {});
+  const closeExecutor = vi.fn<() => Promise<void>>(async () => {});
   const disposeHexVoice = vi.fn<() => Promise<void>>(async () => {});
   const runtime = Object.assign(Object.create(SupervisorRuntime.prototype), {
     disposeNativeRuntime,
@@ -33,14 +34,30 @@ function runtimeFixture(disposeNativeRuntime: () => Promise<void>) {
     mcpAppsService: { dispose: async () => {} },
     lspManager: { dispose },
     threadSessionManager: { dispose: closeThreads },
+    executorService: { shutdown: closeExecutor },
     subagentRunManager: { retryRetirements: async () => {} },
     crossagentMcpIngress: { dispose },
     sharedSettingsCache: { dispose },
     cliHookPluginCoordinator: { dispose: closeHooks },
     adapters: new Map(),
   }) as SupervisorRuntime;
-  return { runtime, closeThreads, closeHooks, closeAuthentications, closeOAuth, disposeHexVoice };
+  return {
+    runtime,
+    closeThreads,
+    closeHooks,
+    closeAuthentications,
+    closeOAuth,
+    closeExecutor,
+    disposeHexVoice,
+  };
 }
+
+it("reports an unconfirmed executor shutdown", async () => {
+  const failure = new Error("executor shutdown was not confirmed");
+  const f = runtimeFixture(async () => {});
+  f.closeExecutor.mockRejectedValue(failure);
+  await expect(f.runtime.disposeAsync()).rejects.toMatchObject({ errors: [failure] });
+});
 
 it("starts ordinary child teardown while native extraction retirement is still joining", async () => {
   let release!: () => void;

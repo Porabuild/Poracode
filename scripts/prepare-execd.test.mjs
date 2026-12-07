@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -16,8 +17,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { after, test } from "node:test";
 import { prepareExecd } from "./prepare-execd.mjs";
 import { verifyDesktopExecdTargets } from "./build-desktop-artifact.mjs";
+import { nativeLauncherSourceFingerprint } from "../src/build/nativeLauncherIdentity.ts";
 import { readExecdArtifact } from "../src/shared/execdArtifact.ts";
-import { execdResource } from "../src/shared/runtimeResourceInventory.ts";
+import { execdResource, runtimeDirectoryFiles } from "../src/shared/runtimeResourceInventory.ts";
 
 const scratch = resolve("tmp");
 mkdirSync(scratch, { recursive: true });
@@ -75,10 +77,16 @@ function guiBytes(triple) {
 }
 const correctHello = {
   helper: "poracode-execd",
-  helperVersion: "0.1.0",
-  protocolVersion: 1,
+  helperVersion: "0.2.0",
+  protocolVersion: 2,
   platform: "win32",
   arch: "x64",
+  capabilities: [
+    "windows-conpty-v2",
+    "executor-inventory-v1",
+    "epoch-barrier-v1",
+    "named-job-custody-v1",
+  ],
 };
 function fakeCompiler(command, args, options) {
   if (command !== "cargo") {
@@ -97,6 +105,35 @@ function fakeCompiler(command, args, options) {
   writeFileSync(`${file}.pdb`, "temporary sidecar");
 }
 const build = (f, options = {}) => prepareExecd({ ...f, run: fakeCompiler, ...options });
+
+function legacyStaging(f, targets = ["win32-x64"]) {
+  const manifest = {
+    formatVersion: 1,
+    protocolVersion: 1,
+    helperVersion: "0.1.0",
+    sourceSha256: nativeLauncherSourceFingerprint(f.sourceRoot, "execd"),
+    targets: {},
+  };
+  for (const target of targets) {
+    const bytes = guiBytes(target === "win32-x64" ? "x86_64" : "aarch64");
+    bytes.write("legacy", 200);
+    const relativePath = `${target}/execd-v1.exe`;
+    const file = join(f.outDir, relativePath);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, bytes);
+    manifest.targets[target] = {
+      relativePath,
+      bytes: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    };
+  }
+  writeFileSync(join(f.outDir, "manifest.json"), JSON.stringify(manifest));
+  return manifest;
+}
+
+function stagedFiles(f) {
+  return runtimeDirectoryFiles(f.outDir).map(({ path, source }) => [path, readFileSync(source)]);
+}
 
 test("refuses unsupported hosts without writing or invoking cargo", () => {
   const f = fixture("unsupported");
@@ -124,6 +161,9 @@ test("handshakes the host, structurally checks the cross target, and removes Car
   assert.deepEqual(triples, ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]);
   assert.equal(helloPaths.length, 1);
   assert(helloPaths[0].includes("x86_64-pc-windows-msvc"));
+  assert.equal(manifest.formatVersion, 1);
+  assert.equal(manifest.protocolVersion, 2);
+  assert.equal(manifest.helperVersion, "0.2.0");
   assert.deepEqual(Object.keys(manifest.targets), ["win32-x64", "win32-arm64"]);
   for (const target of Object.keys(manifest.targets))
     assert.equal(
@@ -213,9 +253,10 @@ test("reuses same-source targets, retries a missing cross target and never rewri
   });
   assert.deepEqual(commands, ["hello", "aarch64-pc-windows-msvc"]);
   assert.deepEqual(full.targets["win32-x64"], first.targets["win32-x64"]);
-  const before = readFileSync(join(f.outDir, "manifest.json"));
+  const before = stagedFiles(f);
   assert.deepEqual(
     build(f, {
+      rename: () => assert.fail("unchanged staging must not be published again"),
       run: (command, args, options) => {
         assert.notEqual(command, "cargo");
         return fakeCompiler(command, args, options);
@@ -223,7 +264,238 @@ test("reuses same-source targets, retries a missing cross target and never rewri
     }),
     full,
   );
-  assert.deepEqual(readFileSync(join(f.outDir, "manifest.json")), before);
+  assert.deepEqual(stagedFiles(f), before);
+});
+
+for (const hostOnly of [true, false]) {
+  test(`replaces valid v1 staging with v2 through pending publication (hostOnly=${hostOnly})`, () => {
+    const f = fixture(`legacy-replace-${hostOnly}`);
+    const old = legacyStaging(f, hostOnly ? ["win32-x64"] : ["win32-x64", "win32-arm64"]);
+    const before = stagedFiles(f);
+    assert.throws(() => readExecdArtifact(f.outDir, "win32-x64"));
+    assert.throws(() => execdResource(f.outDir));
+    const commands = [];
+    let renames = 0;
+    const manifest = build(f, {
+      hostOnly,
+      run: (command, args, options) => {
+        commands.push(command === "cargo" ? args[args.indexOf("--target") + 1] : "hello");
+        if (command !== "cargo") assert(!command.startsWith(f.outDir));
+        return fakeCompiler(command, args, options);
+      },
+      rename: (from, to) => {
+        renames++;
+        assert(existsSync(join(f.outDir, "manifest.json.pending")));
+        assert.throws(() => readExecdArtifact(f.outDir, "win32-x64"), /partial/);
+        renameSync(from, to);
+      },
+    });
+    assert.deepEqual(
+      commands,
+      hostOnly
+        ? ["x86_64-pc-windows-msvc", "hello"]
+        : ["x86_64-pc-windows-msvc", "hello", "aarch64-pc-windows-msvc"],
+    );
+    assert.equal(renames, hostOnly ? 2 : 3);
+    assert.equal(manifest.sourceSha256, old.sourceSha256);
+    assert.equal(manifest.protocolVersion, 2);
+    assert.equal(manifest.helperVersion, "0.2.0");
+    assert.notDeepEqual(stagedFiles(f), before);
+    assert.deepEqual(execdResource(f.outDir).manifest, manifest);
+    for (const target of Object.keys(old.targets))
+      assert.equal(
+        readExecdArtifact(f.outDir, target).artifact.sha256,
+        manifest.targets[target].sha256,
+      );
+  });
+}
+
+test("rebuilds changed-source v1 staging for an arm64 host", () => {
+  const f = fixture("legacy-arm64");
+  const old = legacyStaging(f, ["win32-arm64"]);
+  writeFileSync(join(f.sourceRoot, "native/execd/src/main.rs"), "new source");
+  const commands = [];
+  const manifest = build(f, {
+    hostArch: "arm64",
+    hostOnly: true,
+    run: (command, args, options) => {
+      commands.push(command === "cargo" ? args[args.indexOf("--target") + 1] : "hello");
+      return command === "cargo"
+        ? fakeCompiler(command, args, options)
+        : JSON.stringify({ ...correctHello, arch: "arm64" });
+    },
+  });
+  assert.deepEqual(commands, ["aarch64-pc-windows-msvc", "hello"]);
+  assert.notEqual(manifest.sourceSha256, old.sourceSha256);
+  assert.equal(manifest.protocolVersion, 2);
+  assert(readExecdArtifact(f.outDir, "win32-arm64"));
+});
+
+test("v1 replacement preserves a staged cross target on host-only or cross build failure", () => {
+  const f = fixture("legacy-cross-failure");
+  legacyStaging(f, ["win32-x64", "win32-arm64"]);
+  const before = stagedFiles(f);
+  let calls = 0;
+  assert.throws(
+    () => build(f, { hostOnly: true, run: () => calls++ }),
+    /rerun without --host-only/,
+  );
+  assert.equal(calls, 0);
+  assert.throws(
+    () =>
+      build(f, {
+        run: (command, args, options) => {
+          if (command === "cargo" && args.includes("aarch64-pc-windows-msvc"))
+            throw new Error("cross build failed");
+          return fakeCompiler(command, args, options);
+        },
+      }),
+    /cross build failed/,
+  );
+  assert.deepEqual(stagedFiles(f), before);
+});
+
+for (const [name, corrupt] of Object.entries({
+  sourceDigest: ({ manifest }) => (manifest.sourceSha256 = "a"),
+  extraField: ({ manifest }) => (manifest.foreign = true),
+  extraTarget: ({ manifest }) => (manifest.targets.foreign = {}),
+  badPath: ({ manifest }) => (manifest.targets["win32-x64"].relativePath = "../execd-v1.exe"),
+  badSize: ({ manifest }) => manifest.targets["win32-x64"].bytes++,
+  badDigest: ({ manifest }) => (manifest.targets["win32-x64"].sha256 = "a".repeat(64)),
+  foreignFile: ({ f }) => writeFileSync(join(f.outDir, "personal.txt"), "preserve"),
+  missingArtifact: ({ f }) => rmSync(join(f.outDir, "win32-x64/execd-v1.exe")),
+  partialHostReplacement: ({ f }) =>
+    writeFileSync(join(f.outDir, "win32-x64/execd-v1.exe"), guiBytes("x86_64")),
+  partialCrossReplacement: ({ f }) =>
+    writeFileSync(join(f.outDir, "win32-arm64/execd-v1.exe"), guiBytes("aarch64")),
+  pendingManifest: ({ f }) => writeFileSync(join(f.outDir, "manifest.json.pending"), "preserve"),
+  pendingArtifact: ({ f }) =>
+    writeFileSync(join(f.outDir, "win32-x64/execd-v1.exe.pending.exe"), "preserve"),
+  wrongArch: ({ f, manifest }) => {
+    const bytes = guiBytes("aarch64");
+    writeFileSync(join(f.outDir, "win32-x64/execd-v1.exe"), bytes);
+    manifest.targets["win32-x64"].sha256 = createHash("sha256").update(bytes).digest("hex");
+  },
+  foreignExecutable: ({ f, manifest }) => {
+    const bytes = Buffer.alloc(512);
+    writeFileSync(join(f.outDir, "win32-x64/execd-v1.exe"), bytes);
+    manifest.targets["win32-x64"].sha256 = createHash("sha256").update(bytes).digest("hex");
+  },
+})) {
+  test(`refuses and preserves ${name} in v1-looking staging`, () => {
+    const f = fixture(`legacy-invalid-${name}`);
+    const manifest = legacyStaging(f, ["win32-x64", "win32-arm64"]);
+    corrupt({ f, manifest });
+    writeFileSync(join(f.outDir, "manifest.json"), JSON.stringify(manifest));
+    const before = stagedFiles(f);
+    let calls = 0;
+    assert.throws(() => build(f, { run: () => calls++ }));
+    assert.equal(calls, 0);
+    assert.deepEqual(stagedFiles(f), before);
+  });
+}
+
+test("refuses a legacy artifact reached through a junction", () => {
+  const f = fixture("legacy-junction");
+  legacyStaging(f);
+  const directory = join(f.outDir, "win32-x64");
+  const destination = join(dirname(f.outDir), "saved-artifact");
+  renameSync(directory, destination);
+  symlinkSync(destination, directory, process.platform === "win32" ? "junction" : "dir");
+  const before = readFileSync(join(destination, "execd-v1.exe"));
+  let calls = 0;
+  assert.throws(() => build(f, { run: () => calls++ }), /symbolic links/);
+  assert.equal(calls, 0);
+  assert.deepEqual(readFileSync(join(destination, "execd-v1.exe")), before);
+});
+
+test("rejects an interrupted v1 replacement and preserves its pending files", () => {
+  const f = fixture("legacy-interrupted");
+  legacyStaging(f, ["win32-x64", "win32-arm64"]);
+  let renames = 0;
+  assert.throws(
+    () =>
+      build(f, {
+        rename: (from, to) => {
+          if (++renames === 2) throw new Error("power loss");
+          renameSync(from, to);
+        },
+      }),
+    /power loss/,
+  );
+  const before = stagedFiles(f);
+  assert.throws(() => readExecdArtifact(f.outDir, "win32-x64"), /partial/);
+  assert.throws(() => build(f), /partial/);
+  assert.deepEqual(stagedFiles(f), before);
+});
+
+test("refuses a v2 manifest mixed with a previous v1 target", () => {
+  const f = fixture("legacy-mixed-v2-manifest");
+  build(f);
+  const oldBytes = guiBytes("aarch64");
+  oldBytes.write("legacy", 200);
+  writeFileSync(join(f.outDir, "win32-arm64/execd-v1.exe"), oldBytes);
+  const before = stagedFiles(f);
+  let calls = 0;
+  assert.throws(() => build(f, { run: () => calls++ }), /digest/);
+  assert.equal(calls, 0);
+  assert.deepEqual(stagedFiles(f), before);
+});
+
+test("an overlapping v1 replacement leaves the winning v2 publication intact", () => {
+  const f = fixture("legacy-overlapping");
+  legacyStaging(f);
+  let winner;
+  assert.throws(
+    () =>
+      build(f, {
+        hostOnly: true,
+        run: (command, args, options) => {
+          const result = fakeCompiler(command, args, options);
+          if (command === "cargo") winner = build(f, { hostOnly: true });
+          return result;
+        },
+      }),
+    /staging changed/,
+  );
+  assert(winner);
+  assert(!existsSync(join(f.outDir, "manifest.json.pending")));
+  assert.deepEqual(execdResource(f.outDir).manifest, winner);
+});
+
+test("refuses source and staging drift during v1 replacement", () => {
+  const source = fixture("legacy-source-drift");
+  legacyStaging(source);
+  const before = stagedFiles(source);
+  assert.throws(
+    () =>
+      build(source, {
+        hostOnly: true,
+        run: (command, args, options) => {
+          if (command === "cargo")
+            writeFileSync(join(source.sourceRoot, "native/execd/src/main.rs"), "changed");
+          return fakeCompiler(command, args, options);
+        },
+      }),
+    /inputs changed during the build/,
+  );
+  assert.deepEqual(stagedFiles(source), before);
+
+  const staging = fixture("legacy-staging-drift");
+  legacyStaging(staging);
+  assert.throws(
+    () =>
+      build(staging, {
+        hostOnly: true,
+        run: (command, args, options) => {
+          if (command === "cargo") writeFileSync(join(staging.outDir, "personal.txt"), "preserve");
+          return fakeCompiler(command, args, options);
+        },
+      }),
+    /staging changed/,
+  );
+  assert.equal(readFileSync(join(staging.outDir, "personal.txt"), "utf8"), "preserve");
+  assert(!existsSync(join(staging.outDir, "manifest.json.pending")));
 });
 
 test("allows a missing optional cross target and retries it on the next run", () => {
@@ -392,7 +664,9 @@ test("refuses unexpected files and concurrent staging mutations", () => {
 });
 
 for (const [name, value] of Object.entries({
-  future: { protocolVersion: 2 },
+  legacyProtocol: { protocolVersion: 1 },
+  legacyHelper: { helperVersion: "0.1.0" },
+  future: { protocolVersion: 3 },
   format: { formatVersion: 2 },
   fields: { future: true },
   invalid: null,
@@ -403,16 +677,36 @@ for (const [name, value] of Object.entries({
     const file = join(f.outDir, "manifest.json");
     writeFileSync(file, value ? JSON.stringify({ ...manifest, ...value }) : "{");
     const before = readFileSync(file);
+    const artifactPath = join(f.outDir, "win32-x64/execd-v1.exe");
+    const artifactBefore = readFileSync(artifactPath);
     let calls = 0;
     assert.throws(() => build(f, { run: () => calls++ }));
     assert.equal(calls, 0);
     assert.deepEqual(readFileSync(file), before);
+    assert.deepEqual(readFileSync(artifactPath), artifactBefore);
   });
 }
 
 for (const [name, response] of Object.entries({
   invalid: "{",
   version: JSON.stringify({ ...correctHello, helperVersion: "2" }),
+  legacy: JSON.stringify({ ...correctHello, helperVersion: "0.1.0", protocolVersion: 1 }),
+  legacyProtocol: JSON.stringify({ ...correctHello, protocolVersion: 1 }),
+  legacyHelper: JSON.stringify({ ...correctHello, helperVersion: "0.1.0" }),
+  futureProtocol: JSON.stringify({ ...correctHello, protocolVersion: 3 }),
+  missingCapability: JSON.stringify({
+    ...correctHello,
+    capabilities: correctHello.capabilities.slice(1),
+  }),
+  extraCapability: JSON.stringify({
+    ...correctHello,
+    capabilities: [...correctHello.capabilities, "future"],
+  }),
+  reorderedCapabilities: JSON.stringify({
+    ...correctHello,
+    capabilities: [...correctHello.capabilities].reverse(),
+  }),
+  invalidCapabilities: JSON.stringify({ ...correctHello, capabilities: "windows-conpty-v2" }),
   arch: JSON.stringify({ ...correctHello, arch: "arm64" }),
   extra: JSON.stringify({ ...correctHello, extra: true }),
 })) {

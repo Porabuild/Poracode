@@ -3,10 +3,7 @@ import { chmodSync, lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolveBetterSqliteNativeBindingOptions } from "@/host/db/nativeBinding";
 import { LATEST_SCHEMA_VERSION } from "@/host/db/migrations";
-import {
-  EXECUTION_CUSTODY_SCHEMA_VERSION,
-  readAndValidateSchema,
-} from "../executionCustody/schema";
+import { readAndValidateSchema } from "../executionCustody/schema";
 import {
   EXECUTION_CUSTODY_DATABASE_FILE,
   EXECUTION_CUSTODY_DATABASE_FILES,
@@ -44,7 +41,8 @@ export function assertNoExecutionCustodyJournals(source: string): void {
 }
 
 function validateExecutionCustody(database: InstanceType<typeof Database>): void {
-  if (readAndValidateSchema(database) !== EXECUTION_CUSTODY_SCHEMA_VERSION) {
+  // Initialized older schemas remain valid until the activated journal migrates them.
+  if (readAndValidateSchema(database) === 0) {
     throw new Error("Execution custody database uses an unsupported schema version.");
   }
 }

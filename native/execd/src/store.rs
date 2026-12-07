@@ -1,0 +1,975 @@
+//! Executor-local, non-secret custody evidence. The host checks rollback witnesses.
+use crate::protocol::{Authority, Execution, MAX_FRAME_BYTES, MAX_SAFE_INTEGER, is_uuid};
+use rusqlite::{Connection, Error, ErrorCode, OpenFlags, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::path::Path;
+use std::time::Duration;
+use uuid::Uuid;
+
+// Unreleased v3 stores do not contain durable refusal or saturation evidence.
+const SCHEMA_VERSION: i64 = 4;
+const APPLICATION_ID: i64 = 0x5045_5844;
+// Never prune rows while they are absence evidence. Admission also checks the
+// serialized inventory size because the protocol has no paging in this slice.
+const MAX_RECORDS: i64 = 4096;
+// Longer than the executor's seven-second drain deadline; the supervisor also
+// bounds readiness and retries only a positively identified busy lock.
+const STORE_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoreOpenError {
+    Busy,
+    Invalid,
+}
+
+impl From<()> for StoreOpenError {
+    fn from(_: ()) -> Self {
+        Self::Invalid
+    }
+}
+
+fn immutable_uri(path: &Path) -> Result<String, ()> {
+    let absolute = std::path::absolute(path).map_err(|_| ())?;
+    let path = absolute.to_str().ok_or(())?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    #[cfg(windows)]
+    let path = if let Some(unc) = path.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+    };
+    let path = path
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    let path = if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    };
+    Ok(format!("file://{path}?immutable=1"))
+}
+
+pub struct Store {
+    db: Connection,
+    root_id: String,
+    pub store_id: String,
+    pub highest_epoch: u64,
+    pub authority: Option<String>,
+    pub highest_seq: u64,
+    pub saturated: bool,
+    pub session: String,
+}
+
+#[derive(Debug)]
+pub struct Record {
+    pub execution: Execution,
+    pub scope: String,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub creation: Option<String>,
+    pub job: String,
+    pub session: String,
+    pub proof: bool,
+}
+
+impl Record {
+    fn inventory(&self) -> Value {
+        json!({"operationId":self.execution.operation_id, "operationSeq":self.execution.operation_seq,
+            "executionGenerationId":self.execution.generation_id, "leaseId":self.execution.lease_id,
+            "scopeKey":self.scope, "state":self.state, "pid":self.pid,
+            "creationTicks":self.creation, "jobName":self.job,
+            "proof":if self.proof { Some(json!({"executorConfirmed":true,"kernelEmpty":true,
+                "resourcesJoined":true,"launchEffectsFenced":true})) } else { None }})
+    }
+}
+
+impl Store {
+    /// `create` is explicit so a missing previously provisioned store cannot be
+    /// mistaken for first use. A failed initialization leaves an invalid file.
+    pub fn open(
+        dir: &Path,
+        root: &str,
+        create: bool,
+        instance: &str,
+        boot: &str,
+        process: (u32, &str),
+        session: &str,
+    ) -> Result<Self, StoreOpenError> {
+        let (pid, creation) = process;
+        if !is_uuid(root)
+            || !is_uuid(instance)
+            || !is_uuid(boot)
+            || pid == 0
+            || creation.parse::<u64>().ok().filter(|n| *n > 0).is_none()
+            || session.is_empty()
+        {
+            return Err(StoreOpenError::Invalid);
+        }
+        let path = dir.join("custody.sqlite3");
+        if create {
+            fs::create_dir_all(dir).map_err(|_| ())?;
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|_| ())?;
+        }
+        if !create {
+            // Inspect the on-disk header before SQLite can create WAL sidecars or
+            // recover a journal. This store only writes DELETE-mode databases.
+            let mut header = [0u8; 100];
+            File::open(&path)
+                .map_err(|_| ())?
+                .read_exact(&mut header)
+                .map_err(|_| ())?;
+            if &header[..16] != b"SQLite format 3\0"
+                || header[18..20] != [1, 1]
+                || i64::from(u32::from_be_bytes(
+                    header[60..64].try_into().map_err(|_| ())?,
+                )) != SCHEMA_VERSION
+                || i64::from(u32::from_be_bytes(
+                    header[68..72].try_into().map_err(|_| ())?,
+                )) != APPLICATION_ID
+                || path.with_file_name("custody.sqlite3-wal").exists()
+            {
+                return Err(StoreOpenError::Invalid);
+            }
+            // Immutable inspection cannot recover a hot journal. It only guards
+            // the root before opening for recovery; all state is rechecked under lock.
+            let readonly = Connection::open_with_flags(
+                immutable_uri(&path)?,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+            )
+            .map_err(|_| ())?;
+            let stored_root: String = readonly
+                .query_row("SELECT root_id FROM state WHERE id=1", [], |r| r.get(0))
+                .map_err(|_| ())?;
+            if stored_root != root {
+                return Err(StoreOpenError::Invalid);
+            }
+        }
+        let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_| ())?;
+        if create {
+            db.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE; COMMIT;").map_err(|_| ())?;
+            db.execute_batch("BEGIN EXCLUSIVE;
+                PRAGMA application_id=1346721860; PRAGMA user_version=4;
+                CREATE TABLE state(id INTEGER PRIMARY KEY CHECK(id=1), root_id TEXT NOT NULL, store_id TEXT NOT NULL,
+                  highest_epoch INTEGER NOT NULL CHECK(highest_epoch>=0), authority TEXT,
+                  highest_seq INTEGER NOT NULL CHECK(highest_seq>=0), admitted_count INTEGER NOT NULL CHECK(admitted_count>=0),
+                  saturated INTEGER NOT NULL CHECK(saturated IN (0,1)));
+                CREATE TABLE instances(id TEXT PRIMARY KEY, boot_id TEXT NOT NULL, pid INTEGER NOT NULL,
+                  creation_ticks TEXT NOT NULL, session_id TEXT NOT NULL, closed INTEGER NOT NULL CHECK(closed IN (0,1)), created_at INTEGER NOT NULL);
+                CREATE TABLE executions(generation_id TEXT COLLATE NOCASE PRIMARY KEY, operation_id TEXT COLLATE NOCASE NOT NULL UNIQUE,
+                  operation_seq INTEGER NOT NULL UNIQUE CHECK(operation_seq>0), lease_id TEXT COLLATE NOCASE NOT NULL UNIQUE,
+                  scope_key TEXT NOT NULL, claim_epoch INTEGER NOT NULL CHECK(claim_epoch>0),
+                  state TEXT NOT NULL CHECK(state IN ('starting','running','exited','retiring','retired','unresolved','not-admitted')),
+                  pid INTEGER, creation_ticks TEXT, job_name TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, cols INTEGER NOT NULL, rows INTEGER NOT NULL,
+                  exit_code INTEGER, proof INTEGER NOT NULL DEFAULT 0 CHECK(proof IN (0,1)),
+                  error TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);").map_err(|_| ())?;
+            let store_id = Uuid::new_v4().to_string();
+            db.execute(
+                "INSERT INTO state VALUES(1,?1,?2,0,NULL,0,0,0)",
+                params![root, store_id],
+            )
+            .map_err(|_| ())?;
+            db.execute_batch("COMMIT").map_err(|_| ())?;
+        } else {
+            // BEGIN EXCLUSIVE permits ordinary rollback recovery, and exclusive
+            // locking mode retains custody after COMMIT while validation runs.
+            db.busy_timeout(STORE_LOCK_WAIT).map_err(|_| ())?;
+            db.execute_batch(
+                "PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=FULL; BEGIN EXCLUSIVE; COMMIT;",
+            )
+            .map_err(|error| match error {
+                Error::SqliteFailure(code, _) if code.code == ErrorCode::DatabaseBusy => {
+                    StoreOpenError::Busy
+                }
+                _ => StoreOpenError::Invalid,
+            })?;
+            // Restore rusqlite's normal timeout once exclusive custody is held.
+            db.busy_timeout(Duration::from_secs(5)).map_err(|_| ())?;
+        }
+        let app: i64 = db
+            .pragma_query_value(None, "application_id", |r| r.get(0))
+            .map_err(|_| ())?;
+        let version: i64 = db
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|_| ())?;
+        let integrity: String = db
+            .pragma_query_value(None, "integrity_check", |r| r.get(0))
+            .map_err(|_| ())?;
+        if app != APPLICATION_ID || version != SCHEMA_VERSION || integrity != "ok" {
+            return Err(StoreOpenError::Invalid);
+        }
+        let (stored_root, store_id, highest_epoch, authority, highest_seq, admitted_count, saturated): (
+            String,
+            String,
+            i64,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+        ) = db
+            .query_row(
+                "SELECT root_id,store_id,highest_epoch,authority,highest_seq,admitted_count,saturated FROM state WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            )
+            .map_err(|_| ())?;
+        let (count, max_seq, max_epoch): (i64, i64, i64) = db.query_row(
+            "SELECT COUNT(*),COALESCE(MAX(operation_seq),0),COALESCE(MAX(claim_epoch),0) FROM executions", [],
+            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_| ())?;
+        if stored_root != root
+            || !is_uuid(&store_id)
+            || highest_epoch < 0
+            || highest_seq < 0
+            || highest_epoch as u64 > MAX_SAFE_INTEGER
+            || highest_seq as u64 > MAX_SAFE_INTEGER
+            || (highest_epoch == 0) != authority.is_none()
+            || authority.as_ref().is_some_and(|s| !is_uuid(s))
+            || count > MAX_RECORDS
+            || count != admitted_count
+            || max_seq != highest_seq
+            || max_epoch > highest_epoch
+            || !matches!(saturated, 0 | 1)
+        {
+            return Err(StoreOpenError::Invalid);
+        }
+        let store = Self {
+            db,
+            root_id: root.to_owned(),
+            store_id,
+            highest_epoch: highest_epoch as u64,
+            authority,
+            highest_seq: highest_seq as u64,
+            saturated: saturated == 1,
+            session: session.to_owned(),
+        };
+        // Reading every record also validates identities and proof/state invariants.
+        store.records()?;
+        store
+            .db
+            .execute(
+                "INSERT INTO instances VALUES(?1,?2,?3,?4,?5,0,unixepoch())",
+                params![instance, boot, pid, creation, session],
+            )
+            .map_err(|_| ())?;
+        Ok(store)
+    }
+
+    pub fn unclosed_instances(
+        &self,
+        current: &str,
+    ) -> Result<Vec<(String, u32, String, String)>, ()> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT id,boot_id,pid,creation_ticks,session_id FROM instances WHERE closed=0 AND id!=?1",
+            )
+            .map_err(|_| ())?;
+        let instances = stmt
+            .query_map(params![current], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u32>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(|_| ())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ())?;
+        let mut result = Vec::new();
+        for (id, boot, pid, creation, session) in instances {
+            if !is_uuid(&id)
+                || !is_uuid(&boot)
+                || pid == 0
+                || creation.parse::<u64>().ok().filter(|n| *n > 0).is_none()
+            {
+                return Err(());
+            }
+            result.push((id, pid, creation, session));
+        }
+        Ok(result)
+    }
+    pub fn close_instance(&self, id: &str) -> Result<(), ()> {
+        let n = self
+            .db
+            .execute(
+                "UPDATE instances SET closed=1 WHERE id=?1 AND closed=0",
+                params![id],
+            )
+            .map_err(|_| ())?;
+        if n == 1 { Ok(()) } else { Err(()) }
+    }
+
+    pub fn accepts_offer(&self, authority: &Authority) -> bool {
+        authority.epoch > self.highest_epoch
+            || (authority.epoch == self.highest_epoch
+                && self.authority.as_deref() == Some(authority.instance.as_str()))
+    }
+
+    pub fn open_epoch(&mut self, authority: &Authority) -> Result<(), ()> {
+        if !self.accepts_offer(authority) {
+            return Err(());
+        }
+        self.db
+            .execute(
+                "UPDATE state SET highest_epoch=?1,authority=?2 WHERE id=1",
+                params![authority.epoch, authority.instance],
+            )
+            .map_err(|_| ())?;
+        self.highest_epoch = authority.epoch;
+        self.authority = Some(authority.instance.clone());
+        Ok(())
+    }
+
+    pub fn admit(
+        &mut self,
+        authority: &Authority,
+        execution: &Execution,
+        scope: &str,
+        job: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, ()> {
+        self.record_start(authority, execution, scope, job, (cols, rows), "starting")
+    }
+
+    pub fn refuse(
+        &mut self,
+        authority: &Authority,
+        execution: &Execution,
+        scope: &str,
+        job: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<bool, ()> {
+        self.record_start(
+            authority,
+            execution,
+            scope,
+            job,
+            (cols, rows),
+            "not-admitted",
+        )
+    }
+
+    pub fn has_capacity(
+        &mut self,
+        execution: &Execution,
+        scope: &str,
+        job: &str,
+    ) -> Result<bool, ()> {
+        if self.saturated {
+            return Ok(false);
+        }
+        let count: i64 = self
+            .db
+            .query_row("SELECT COUNT(*) FROM executions", [], |r| r.get(0))
+            .map_err(|_| ())?;
+        let candidate = Record {
+            execution: execution.clone(),
+            scope: scope.to_owned(),
+            state: "not-admitted".into(),
+            pid: None,
+            creation: None,
+            job: job.to_owned(),
+            session: self.session.clone(),
+            proof: false,
+        };
+        // Reserve growth of every retained row so later retirement cannot overflow a frame.
+        if count >= MAX_RECORDS
+            || self.inventory()?.to_string().len()
+                + candidate.inventory().to_string().len()
+                + (count as usize + 1) * 200
+                + 1024
+                >= MAX_FRAME_BYTES
+        {
+            self.db
+                .execute("UPDATE state SET saturated=1 WHERE id=1", [])
+                .map_err(|_| ())?;
+            self.saturated = true;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn record_start(
+        &mut self,
+        authority: &Authority,
+        execution: &Execution,
+        scope: &str,
+        job: &str,
+        dimensions: (u16, u16),
+        state: &str,
+    ) -> Result<bool, ()> {
+        if authority.epoch != self.highest_epoch
+            || self.authority.as_deref() != Some(authority.instance.as_str())
+            || execution.operation_seq <= self.highest_seq
+        {
+            return Err(());
+        }
+        if !self.has_capacity(execution, scope, job)? {
+            return Ok(false);
+        }
+        let tx = self.db.transaction().map_err(|_| ())?;
+        tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,created_at,updated_at)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,unixepoch(),unixepoch())",
+            params![execution.generation_id,execution.operation_id,execution.operation_seq,execution.lease_id,scope,authority.epoch,state,job,self.session,dimensions.0,dimensions.1]).map_err(|_| ())?;
+        tx.execute(
+            "UPDATE state SET highest_seq=?1,admitted_count=admitted_count+1 WHERE id=1",
+            params![execution.operation_seq],
+        )
+        .map_err(|_| ())?;
+        tx.commit().map_err(|_| ())?;
+        self.highest_seq = execution.operation_seq;
+        Ok(true)
+    }
+
+    pub fn started(&self, id: &str, pid: u32, creation: &str) -> Result<(), ()> {
+        if pid == 0 || creation.parse::<u64>().ok().filter(|v| *v > 0).is_none() {
+            return Err(());
+        }
+        let n = self.db.execute("UPDATE executions SET state='running',pid=?2,creation_ticks=?3,updated_at=unixepoch() WHERE generation_id=?1 AND state='starting'",
+            params![id,pid,creation]).map_err(|_| ())?;
+        if n == 1 { Ok(()) } else { Err(()) }
+    }
+    pub fn transition(
+        &self,
+        id: &str,
+        state: &str,
+        exit: Option<u32>,
+        proof: bool,
+        error: Option<&str>,
+    ) -> Result<(), ()> {
+        if !matches!(state, "exited" | "retiring" | "retired" | "unresolved")
+            || (state == "retired") != proof
+        {
+            return Err(());
+        }
+        let n = self.db.execute("UPDATE executions SET state=?2,exit_code=COALESCE(?3,exit_code),proof=?4,error=?5,updated_at=unixepoch() WHERE generation_id=?1 AND state NOT IN ('retired','not-admitted')",
+            params![id,state,exit,proof,error]).map_err(|_| ())?;
+        if n == 1 { Ok(()) } else { Err(()) }
+    }
+
+    pub fn records(&self) -> Result<Vec<Record>, ()> {
+        let mut stmt = self.db.prepare("SELECT operation_id,operation_seq,generation_id,lease_id,scope_key,state,pid,creation_ticks,job_name,proof,session_id FROM executions ORDER BY operation_seq").map_err(|_| ())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(Record {
+                    execution: Execution {
+                        operation_id: r.get(0)?,
+                        operation_seq: r.get(1)?,
+                        generation_id: r.get(2)?,
+                        lease_id: r.get(3)?,
+                    },
+                    scope: r.get(4)?,
+                    state: r.get(5)?,
+                    pid: r.get(6)?,
+                    creation: r.get(7)?,
+                    job: r.get(8)?,
+                    proof: r.get(9)?,
+                    session: r.get(10)?,
+                })
+            })
+            .map_err(|_| ())?;
+        let records = rows.collect::<Result<Vec<_>, _>>().map_err(|_| ())?;
+        for r in &records {
+            if !is_uuid(&r.execution.operation_id)
+                || r.execution.operation_id != r.execution.generation_id
+                || !is_uuid(&r.execution.lease_id)
+                || r.execution.operation_seq == 0
+                || r.execution.operation_seq > self.highest_seq
+                || r.scope.is_empty()
+                || r.scope.encode_utf16().count() > 200
+                || r.scope.contains('\0')
+                || r.session.is_empty()
+                || r.session.len() > 100
+                || r.job
+                    != format!(
+                        "Local\\poracode-execd-{}-{}",
+                        self.root_id, r.execution.generation_id
+                    )
+                || (r.state == "retired") != r.proof
+                || !matches!(
+                    r.state.as_str(),
+                    "starting"
+                        | "running"
+                        | "exited"
+                        | "retiring"
+                        | "retired"
+                        | "unresolved"
+                        | "not-admitted"
+                )
+                || (r.state == "not-admitted" && (r.pid.is_some() || r.creation.is_some()))
+                || r.pid == Some(0)
+                || (matches!(r.state.as_str(), "running" | "exited") && r.pid.is_none())
+                || r.creation
+                    .as_ref()
+                    .is_some_and(|s| s.parse::<u64>().ok().filter(|v| *v > 0).is_none())
+                || r.pid.is_some() != r.creation.is_some()
+            {
+                return Err(());
+            }
+        }
+        Ok(records)
+    }
+    pub fn inventory(&self) -> Result<Value, ()> {
+        Ok(
+            json!({"executorStoreId":self.store_id,"highestAcceptedEpoch":self.highest_epoch,
+            "highestAdmittedOperationSeq":self.highest_seq,
+            "items":self.records()?.iter().map(Record::inventory).collect::<Vec<_>>()}),
+        )
+    }
+    #[allow(dead_code)]
+    pub fn has_record(&self, id: &str) -> Result<bool, ()> {
+        self.db
+            .query_row(
+                "SELECT 1 FROM executions WHERE generation_id=?1",
+                params![id],
+                |_| Ok(()),
+            )
+            .optional()
+            .map(|x| x.is_some())
+            .map_err(|_| ())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+    use std::path::PathBuf;
+    use std::process::Command;
+    const ROOT: &str = "3b241101-e2bb-4255-8caf-4136c566a962";
+    const OWNER: &str = "3b241101-e2bb-4255-8caf-4136c566a963";
+    const INSTANCE: &str = "3b241101-e2bb-4255-8caf-4136c566a964";
+    const BOOT: &str = "3b241101-e2bb-4255-8caf-4136c566a965";
+    struct Dir(PathBuf);
+    impl Dir {
+        fn new() -> Self {
+            Self(std::env::temp_dir().join(format!("execd-store-test-{}", Uuid::new_v4())))
+        }
+    }
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn execution(seq: u64) -> Execution {
+        let id = Uuid::new_v4().to_string();
+        Execution {
+            operation_id: id.clone(),
+            operation_seq: seq,
+            generation_id: id,
+            lease_id: Uuid::new_v4().to_string(),
+        }
+    }
+    fn job(e: &Execution) -> String {
+        format!("Local\\poracode-execd-{ROOT}-{}", e.generation_id)
+    }
+    fn open(
+        dir: &Path,
+        root: &str,
+        create: bool,
+        instance: &str,
+        boot: &str,
+    ) -> Result<Store, StoreOpenError> {
+        Store::open(
+            dir,
+            root,
+            create,
+            instance,
+            boot,
+            (std::process::id(), "1"),
+            "test-session",
+        )
+    }
+    #[test]
+    fn durable_epoch_and_admission_witness_are_monotonic() {
+        let dir = Dir::new();
+        assert!(open(&dir.0, ROOT, false, INSTANCE, BOOT).is_err());
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        assert!(store.open_epoch(&owner).is_ok());
+        assert!(!store.accepts_offer(&Authority {
+            epoch: 1,
+            instance: INSTANCE.into()
+        }));
+        let e = execution(4);
+        store.admit(&owner, &e, "scope", &job(&e), 80, 24).unwrap();
+        assert!(
+            store
+                .admit(&owner, &execution(3), "other", "bad", 80, 24)
+                .is_err()
+        );
+        assert_eq!(store.inventory().unwrap()["highestAdmittedOperationSeq"], 4);
+        drop(store);
+        let reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        assert_eq!(reopened.highest_seq, 4);
+        assert_eq!(reopened.highest_epoch, 1);
+        assert_eq!(reopened.records().unwrap()[0].state, "starting");
+        drop(reopened);
+        assert!(open(&dir.0, INSTANCE, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+        assert!(open(&dir.0, ROOT, true, &Uuid::new_v4().to_string(), BOOT).is_err());
+    }
+
+    #[test]
+    fn existing_store_stays_exclusively_locked_after_validation() {
+        let dir = Dir::new();
+        let store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        drop(store);
+        let reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        let timeout: i64 = reopened
+            .db
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        assert!(matches!(
+            open(&dir.0, INSTANCE, false, &Uuid::new_v4().to_string(), BOOT),
+            Err(StoreOpenError::Invalid)
+        ));
+        assert!(matches!(
+            open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT),
+            Err(StoreOpenError::Busy)
+        ));
+        drop(reopened);
+        assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_ok());
+    }
+
+    #[test]
+    fn existing_store_open_waits_for_exclusive_lock_release() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = Dir::new();
+        let store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let path = dir.0.clone();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let result = open(&path, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_ok();
+            done_tx.send(result).unwrap();
+        });
+        started_rx.recv().unwrap();
+        // The previous executor can hold its lock throughout the seven-second drain.
+        assert!(done_rx.recv_timeout(Duration::from_millis(7_100)).is_err());
+        drop(store);
+        assert!(done_rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        thread.join().unwrap();
+    }
+    #[test]
+    fn corrupt_or_rolled_back_witness_fails_closed() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 2,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let e = execution(2);
+        store.admit(&owner, &e, "scope", &job(&e), 80, 24).unwrap();
+        store
+            .db
+            .execute("UPDATE state SET highest_seq=1", [])
+            .unwrap();
+        drop(store);
+        assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+    }
+    #[test]
+    fn older_store_without_pre_admission_exclusivity_fails_closed() {
+        for version in [1, 2, 3] {
+            let dir = Dir::new();
+            let store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+            store
+                .db
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            drop(store);
+            let before = fs::read(dir.0.join("custody.sqlite3")).unwrap();
+            assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+            assert_eq!(before, fs::read(dir.0.join("custody.sqlite3")).unwrap());
+        }
+    }
+    #[test]
+    fn future_and_foreign_databases_are_rejected_without_writes_or_sidecars() {
+        for (future, wal) in [(true, false), (true, true), (false, false)] {
+            let dir = Dir::new();
+            let store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+            if future {
+                store
+                    .db
+                    .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                    .unwrap();
+            } else {
+                store
+                    .db
+                    .pragma_update(None, "application_id", APPLICATION_ID + 1)
+                    .unwrap();
+            }
+            drop(store);
+            if wal {
+                let db = Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+                db.pragma_update(None, "journal_mode", "WAL").unwrap();
+                drop(db);
+            }
+            let path = dir.0.join("custody.sqlite3");
+            let before = fs::read(&path).unwrap();
+            let entries = || {
+                let mut e: Vec<_> = fs::read_dir(&dir.0)
+                    .unwrap()
+                    .map(|x| x.unwrap().file_name())
+                    .collect();
+                e.sort();
+                e
+            };
+            let before_entries = entries();
+            assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+            assert_eq!(before, fs::read(path).unwrap());
+            assert_eq!(before_entries, entries());
+        }
+    }
+
+    #[test]
+    fn hot_rollback_journal_recovers_after_identity_guards() {
+        if let Some(dir) = std::env::var_os("PORACODE_EXECD_HOT_JOURNAL_DIR") {
+            let path = Path::new(&dir).join("custody.sqlite3");
+            let db = Connection::open(path.with_file_name("custody.sqlite3")).unwrap();
+            db.execute_batch(
+                "PRAGMA cache_size=1; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;
+                UPDATE state SET highest_epoch=77;
+                UPDATE instances SET session_id=hex(zeroblob(1500));",
+            )
+            .unwrap();
+            let journal = fs::read(path.with_file_name("custody.sqlite3-journal")).unwrap();
+            assert_eq!(
+                &journal[..8],
+                &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]
+            );
+            std::process::exit(73);
+        }
+
+        let dir = Dir(std::env::temp_dir().join(format!("execd-hot-#%-{}", Uuid::new_v4())));
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let tx = store.db.transaction().unwrap();
+        for _ in 0..128 {
+            tx.execute(
+                "INSERT INTO instances VALUES(?1,?2,1,'1','fixture',1,1)",
+                params![Uuid::new_v4().to_string(), BOOT],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        drop(store);
+        let path = dir.0.join("custody.sqlite3");
+        let before_crash = fs::read(&path).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::tests::hot_rollback_journal_recovers_after_identity_guards",
+                "--nocapture",
+            ])
+            .env("PORACODE_EXECD_HOT_JOURNAL_DIR", &dir.0)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(73),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let journal = dir.0.join("custody.sqlite3-journal");
+        let hot_db = fs::read(&path).unwrap();
+        let hot_journal = fs::read(&journal).unwrap();
+        assert_ne!(hot_db, before_crash);
+        let readonly =
+            Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert!(
+            readonly
+                .query_row("SELECT root_id FROM state", [], |r| r.get::<_, String>(0))
+                .is_err()
+        );
+        drop(readonly);
+        assert!(open(&dir.0, INSTANCE, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+        assert_eq!(fs::read(&path).unwrap(), hot_db);
+        assert_eq!(fs::read(&journal).unwrap(), hot_journal);
+
+        let set_version = |version: u32| {
+            let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+            file.seek(SeekFrom::Start(60)).unwrap();
+            file.write_all(&version.to_be_bytes()).unwrap();
+            file.flush().unwrap();
+        };
+        set_version((SCHEMA_VERSION + 1) as u32);
+        let future = fs::read(&path).unwrap();
+        assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+        assert_eq!(fs::read(&path).unwrap(), future);
+        assert_eq!(fs::read(&journal).unwrap(), hot_journal);
+        set_version(SCHEMA_VERSION as u32);
+
+        let recovered = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        assert_eq!(recovered.highest_epoch, 0);
+        assert_eq!(recovered.highest_seq, 0);
+        let dirty_rows: i64 = recovered
+            .db
+            .query_row(
+                "SELECT count(*) FROM instances WHERE length(session_id)=3000",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(dirty_rows, 0);
+    }
+    #[test]
+    fn missing_older_admission_fails_closed_even_when_max_sequence_matches() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        for seq in [1, 2] {
+            let e = execution(seq);
+            store.admit(&owner, &e, "scope", &job(&e), 80, 24).unwrap();
+        }
+        store
+            .db
+            .execute("DELETE FROM executions WHERE operation_seq=1", [])
+            .unwrap();
+        drop(store);
+        assert!(open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).is_err());
+    }
+    #[test]
+    fn only_proven_retirement_is_reported() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let e = execution(1);
+        store.admit(&owner, &e, "scope", &job(&e), 80, 24).unwrap();
+        store.started(&e.generation_id, 42, "123456").unwrap();
+        store
+            .transition(
+                &e.generation_id,
+                "unresolved",
+                None,
+                false,
+                Some("unresolved"),
+            )
+            .unwrap();
+        assert!(store.inventory().unwrap()["items"][0]["proof"].is_null());
+        store
+            .transition(&e.generation_id, "retired", None, true, None)
+            .unwrap();
+        assert_eq!(
+            store.inventory().unwrap()["items"][0]["proof"]["kernelEmpty"],
+            true
+        );
+    }
+
+    #[test]
+    fn record_capacity_refuses_without_admitting() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let tx = store.db.transaction().unwrap();
+        for seq in 1..=MAX_RECORDS as u64 {
+            let e = execution(seq);
+            tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,'scope',1,'not-admitted',?4,'test-session',80,24,0,unixepoch(),unixepoch())", params![e.generation_id,seq,e.lease_id,job(&e)]).unwrap();
+        }
+        tx.execute(
+            "UPDATE state SET highest_seq=?1,admitted_count=?1 WHERE id=1",
+            params![MAX_RECORDS],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        store.highest_seq = MAX_RECORDS as u64;
+        let candidate = execution(MAX_RECORDS as u64 + 1);
+        assert_eq!(
+            store.admit(&owner, &candidate, "scope", &job(&candidate), 80, 24),
+            Ok(false)
+        );
+        assert_eq!(store.highest_seq, MAX_RECORDS as u64);
+        assert!(!store.has_record(&candidate.generation_id).unwrap());
+        drop(store);
+        let reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        assert!(reopened.saturated);
+        assert_eq!(reopened.records().unwrap().len(), MAX_RECORDS as usize);
+    }
+
+    #[test]
+    fn refusal_is_durable_inventory_evidence_without_process_identity() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        let e = execution(1);
+        assert_eq!(
+            store.refuse(&owner, &e, "scope", &job(&e), 80, 24),
+            Ok(true)
+        );
+        assert!(store.started(&e.generation_id, 42, "123").is_err());
+        assert!(
+            store
+                .transition(&e.generation_id, "retired", None, true, None)
+                .is_err()
+        );
+        drop(store);
+        let reopened = open(&dir.0, ROOT, false, &Uuid::new_v4().to_string(), BOOT).unwrap();
+        let inventory = reopened.inventory().unwrap();
+        assert_eq!(inventory["highestAdmittedOperationSeq"], 1);
+        assert_eq!(inventory["items"][0]["state"], "not-admitted");
+        assert_eq!(inventory["items"][0]["operationId"], e.operation_id);
+        assert_eq!(
+            inventory["items"][0]["executionGenerationId"],
+            e.generation_id
+        );
+        assert_eq!(inventory["items"][0]["operationSeq"], e.operation_seq);
+        assert_eq!(inventory["items"][0]["leaseId"], e.lease_id);
+        assert_eq!(inventory["items"][0]["scopeKey"], "scope");
+        assert_eq!(inventory["items"][0]["jobName"], job(&e));
+        assert!(inventory["items"][0]["pid"].is_null());
+        assert!(inventory["items"][0]["creationTicks"].is_null());
+        assert!(inventory["items"][0]["proof"].is_null());
+    }
+
+    #[test]
+    fn failed_refusal_commit_does_not_advance_the_witness() {
+        let dir = Dir::new();
+        let mut store = open(&dir.0, ROOT, true, INSTANCE, BOOT).unwrap();
+        let owner = Authority {
+            epoch: 1,
+            instance: OWNER.into(),
+        };
+        store.open_epoch(&owner).unwrap();
+        store.db.execute_batch("CREATE TRIGGER fail_refusal BEFORE INSERT ON executions WHEN NEW.state='not-admitted' BEGIN SELECT RAISE(FAIL, 'test'); END;").unwrap();
+        let e = execution(1);
+        assert!(store.refuse(&owner, &e, "scope", &job(&e), 80, 24).is_err());
+        assert_eq!(store.highest_seq, 0);
+        assert!(store.records().unwrap().is_empty());
+    }
+}

@@ -15,7 +15,9 @@ import {
   controlThreadExecutionPayloadSchema,
   controlThreadExecutionResultSchema,
   threadExecutionReservationPayloadSchema,
+  threadExecutionReservationResultSchema,
   type ThreadExecutionReservationPayload,
+  type ThreadExecutionReservationResult,
   type ControlThreadExecutionPayload,
   type ControlThreadExecutionResult,
   controlledThreadRequestPayloadSchema,
@@ -214,13 +216,13 @@ export const threadProcedures = {
   ),
   reserveThreadExecution: definePayloadProcedure<
     ThreadExecutionReservationPayload,
-    ControlThreadExecutionResult,
+    ThreadExecutionReservationResult,
     "supervisor"
   >(
     "reserveThreadExecution",
     "supervisor",
     threadExecutionReservationPayloadSchema,
-    controlThreadExecutionResultSchema,
+    threadExecutionReservationResultSchema,
   ),
   getCrossagentRouting: defineNoArgProcedure<CrossagentRoutingState, "supervisor">(
     "getCrossagentRouting",

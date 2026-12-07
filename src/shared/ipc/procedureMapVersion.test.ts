@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { controlledThreadLaunchSchema } from "@/shared/contracts/threadExecution";
 import {
   assertIpcProcedureMapVersion,
   IPC_PROCEDURE_MAP_VERSION,
@@ -273,6 +275,14 @@ describe("IPC procedure map versioning", () => {
       threadId: "thread",
     };
     expect(procedure.payloadSchema.parse(payload)).toEqual(payload);
+    const oldReply = {
+      version: 1,
+      operationId: payload.operationId,
+      threadId: payload.threadId,
+      state: "prepared",
+    };
+    expect(procedure.resultSchema!.parse(oldReply)).toEqual(oldReply);
+    expect(procedure.resultSchema!.safeParse({ ...oldReply, version: 2 }).success).toBe(false);
     expect(ipcProcedureMap.controlThreadExecution.payloadSchema.safeParse(payload).success).toBe(
       false,
     );
@@ -333,25 +343,65 @@ describe("IPC procedure map versioning", () => {
     const procedure = ipcProcedureMap.controlThreadExecution;
     expect(procedure.transport).toBe("supervisor");
     expect(isRemoteProcedure("controlThreadExecution")).toBe(false);
-    const prepare = { version: 1, action: "prepare", threadId: "thread" };
+    const prepare = { version: 2, action: "prepare", threadId: "thread" };
     expect(procedure.payloadSchema.safeParse(prepare).success).toBe(true);
     for (const input of [
-      { ...prepare, version: 2 },
+      { ...prepare, version: 1 },
+      { ...prepare, version: 3 },
       { ...prepare, operationId: "d41082c9-a0ae-49cd-a9e4-8ee7bce11f3d" },
       { ...prepare, signal: {} },
       { ...prepare, action: "replace" },
     ])
       expect(procedure.payloadSchema.safeParse(input).success).toBe(false);
     expect(
-      procedure.payloadSchema.safeParse({ version: 1, action: "cancel", operationId: "not-a-uuid" })
+      procedure.payloadSchema.safeParse({ version: 2, action: "cancel", operationId: "not-a-uuid" })
         .success,
     ).toBe(false);
     expect(
       procedure.payloadSchema.safeParse({
-        version: 1,
+        version: 2,
         action: "cancel",
         operationId: "d41082c9-a0ae-49cd-a9e4-8ee7bce11f3d",
         threadId: "foreign",
+      }).success,
+    ).toBe(false);
+  });
+  it("rejects v1 controlled starts on the new boundary and v2 starts on the v1 boundary", () => {
+    const operationId = "d41082c9-a0ae-49cd-a9e4-8ee7bce11f3d";
+    const launch = {
+      threadId: "thread",
+      agentKind: "fixture",
+      projectLocation: { kind: "posix", path: "/fixture" },
+      config: { model: "model" },
+      prompt: "",
+      initialSize: { cols: 80, rows: 24 },
+    };
+    const v1 = z.strictObject({
+      version: z.literal(1),
+      action: z.literal("start"),
+      operationId: z.uuid(),
+      launch: controlledThreadLaunchSchema,
+    });
+    const oldRequest = { version: 1, action: "start", operationId, launch };
+    const nextRequest = {
+      ...oldRequest,
+      version: 2,
+      executionIdentity: {
+        operationSeq: 1,
+        executionGenerationId: operationId,
+        leaseId: "29d45701-4ff7-4e31-b9ed-d9a80cb1bf7b",
+        scopeKey: "thread",
+      },
+    };
+    const current = ipcProcedureMap.controlThreadExecution.payloadSchema;
+    expect(v1.safeParse(oldRequest).success).toBe(true);
+    expect(v1.safeParse(nextRequest).success).toBe(false);
+    expect(current.safeParse(oldRequest).success).toBe(false);
+    expect(current.safeParse(nextRequest).success).toBe(true);
+    expect(
+      current.safeParse({
+        ...nextRequest,
+        launch: { ...launch, executionIdentity: nextRequest.executionIdentity },
       }).success,
     ).toBe(false);
   });

@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HostOwnerController } from "./HostOwnerController";
 import { ExecutionCustodyJournal } from "../executionCustody/ExecutionCustodyJournal";
+import { readAndValidateSchema } from "../executionCustody/schema";
+import { createSchema as createV1Schema } from "../executionCustody/schema.v1.fixture";
 import { HostOwnerLease } from "./hostOwnerLease";
 import {
   HOST_ACTIVATION_ARCHIVE_DIR,
@@ -38,7 +40,7 @@ import {
   writeHostRootManifest,
 } from "./hostRootManifest";
 import { resolveDesktopHostRootPaths, resolveHostRootPaths } from "./hostRootPaths";
-import { stageHostImport } from "./stageHostImport";
+import { readHostImportReceiptFromPaths, stageHostImport } from "./stageHostImport";
 import {
   HOST_KEY_ADOPTION_OFFER_FILE,
   HostCredentialAdoptionService,
@@ -114,6 +116,102 @@ function stagedReceiptCreatedAt(namespace: string): string {
 }
 
 describe("staged host activation (Gate 2.5 S5.1)", () => {
+  it("stages and activates a v1 custody snapshot before migrating it on journal open", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    const source = buildOfflineBackup(root, { name: "secret-key.headless", value: headlessKey(4) });
+    const sourceCustody = join(source, "execution-custody.sqlite");
+    const rootId = randomUUID();
+    const authorityId = randomUUID();
+    const ownerGeneration = randomUUID();
+    const writerGeneration = randomUUID();
+    const executionId = randomUUID();
+    const digest = "a".repeat(64);
+    const original = new Database(sourceCustody);
+    try {
+      createV1Schema(original);
+      original
+        .prepare("INSERT INTO execution_authority VALUES (1, ?, 1, ?, ?, ?, 1, 1)")
+        .run(rootId, authorityId, ownerGeneration, writerGeneration);
+      original
+        .prepare("INSERT INTO execution_epochs VALUES (1, ?, ?, ?, ?, 1)")
+        .run(rootId, authorityId, ownerGeneration, writerGeneration);
+      original
+        .prepare(`INSERT INTO execution_claims (execution_generation_id, root_id, scope_kind,
+        scope_key, launch_digest, launch_schema_version, state, desired_state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', 'offline-thread', ?, 1, 'dispatching', 'run', 1, 1)`)
+        .run(executionId, rootId, digest);
+      original
+        .prepare(`INSERT INTO execution_operations (operation_id, execution_generation_id,
+        scope_kind, scope_key, kind, request_digest, state, created_at, updated_at)
+        VALUES (?, ?, 'controlled-windows-terminal', 'offline-thread', 'launch', ?, 'dispatching', 1, 1)`)
+        .run(executionId, executionId, digest);
+    } finally {
+      original.close();
+    }
+
+    await stageBackup(namespace, source);
+    const paths = resolveHostRootPaths(namespace);
+    const stagedPath = join(paths.dataRoot, "execution-custody.sqlite");
+    const stagedBytes = readFileSync(stagedPath);
+    expect(readHostImportReceiptFromPaths(paths)).toMatchObject({
+      formatVersion: 2,
+      executionCustodySha256: createHash("sha256").update(stagedBytes).digest("hex"),
+    });
+    const staged = new Database(stagedPath, { readonly: true });
+    try {
+      expect(readAndValidateSchema(staged)).toBe(1);
+      expect(staged.prepare("SELECT scope_key FROM execution_claims").pluck().get()).toBe(
+        "offline-thread",
+      );
+    } finally {
+      staged.close();
+    }
+
+    const result = await activateStagedHostRoot({ profileNamespace: namespace });
+    expect(result.dataRoot).toBe(paths.dataRoot);
+    expect(readFileSync(stagedPath)).toEqual(stagedBytes);
+    const journal = ExecutionCustodyJournal.open({
+      path: stagedPath,
+      ownerGeneration: randomUUID(),
+      writerGeneration: randomUUID(),
+    });
+    try {
+      expect(journal.authority).toMatchObject({ rootId, rootEpoch: 2 });
+      expect(journal.getClaim(executionId)).toMatchObject({
+        scopeKey: "offline-thread",
+        state: "dispatching",
+        rootEpoch: null,
+      });
+      expect(journal.getOperation(executionId)).toMatchObject({
+        state: "dispatching",
+        rootEpoch: null,
+      });
+    } finally {
+      journal.close();
+    }
+    const migrated = new Database(stagedPath, { readonly: true });
+    const sourceCopy = new Database(sourceCustody, { readonly: true });
+    try {
+      expect(readAndValidateSchema(migrated)).toBe(4);
+      expect(readAndValidateSchema(sourceCopy)).toBe(1);
+    } finally {
+      migrated.close();
+      sourceCopy.close();
+    }
+  });
+
+  it("refuses an uninitialized custody snapshot", async () => {
+    const root = scratch();
+    const namespace = join(realpathSync.native(root), "profile");
+    const source = buildOfflineBackup(root);
+    const custody = new Database(join(source, "execution-custody.sqlite"));
+    custody.exec("CREATE TABLE temporary_custody (value TEXT); DROP TABLE temporary_custody");
+    custody.close();
+    await expect(stageBackup(namespace, source)).rejects.toThrow(/unsupported schema version/u);
+    expect(existsSync(resolveHostRootPaths(namespace).dataRoot)).toBe(false);
+  });
+
   it("activates an intact staged execution custody snapshot", async () => {
     const root = scratch();
     const namespace = join(realpathSync.native(root), "profile");

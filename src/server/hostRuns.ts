@@ -36,6 +36,7 @@ import {
 } from "@/shared/contracts/hostRun";
 import {
   controlThreadExecutionResultSchema,
+  threadExecutionReservationResultSchema,
   controlledThreadLaunchSchema,
   THREAD_EXECUTION_CONTROL_VERSION,
   THREAD_EXECUTION_RESERVATION_VERSION,
@@ -796,7 +797,11 @@ export class HostRuns {
         throw new Error(
           "Supervisor reservation custody is uncertain. Run doctor; no runtime retirement was claimed.",
         );
-      const result = controlThreadExecutionResultSchema.parse(
+      const result = (
+        job.selection.resume
+          ? threadExecutionReservationResultSchema
+          : controlThreadExecutionResultSchema
+      ).parse(
         await (job.selection.resume
           ? this.options.call("reserveThreadExecution", {
               version: THREAD_EXECUTION_RESERVATION_VERSION,
@@ -842,7 +847,11 @@ export class HostRuns {
         admit();
         if (job.selection.resume) job.operationId = randomUUID();
         job.reservationRequested = true;
-        const reserved = controlThreadExecutionResultSchema.parse(
+        const reserved = (
+          job.selection.resume
+            ? threadExecutionReservationResultSchema
+            : controlThreadExecutionResultSchema
+        ).parse(
           await (job.selection.resume
             ? this.options.call("reserveThreadExecution", {
                 version: THREAD_EXECUTION_RESERVATION_VERSION,

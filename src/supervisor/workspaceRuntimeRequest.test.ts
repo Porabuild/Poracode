@@ -41,7 +41,7 @@ function fixture() {
 }
 
 describe("host-only workspace runtime request", () => {
-  it("dispatches v2 scope only through its exact controlled operation", async () => {
+  it("dispatches v3 scope and executor identity only through its exact controlled operation", async () => {
     const f = fixture();
     const controlThreadExecution = vi.fn<
       NonNullable<
@@ -50,7 +50,7 @@ describe("host-only workspace runtime request", () => {
     >(async (input) => {
       if (input.action !== "start") throw new Error("Expected a controlled start.");
       return {
-        version: 1,
+        version: 2,
         state: "started",
         operationId: input.operationId,
         threadId: input.launch.threadId,
@@ -58,36 +58,43 @@ describe("host-only workspace runtime request", () => {
     });
     const handle = createWorkspaceRuntimeRequestHandler({ ...f, controlThreadExecution });
     const peer = (await handle(
-      { action: "support", version: 2 },
+      { action: "support", version: 3 },
       CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
     )) as { incarnation: string };
     const payload = {
-      version: 2,
+      version: 3,
       action: "launch",
       incarnation: peer.incarnation,
       operationId: peer.incarnation,
       launch,
+      executionIdentity: {
+        operationSeq: 1,
+        executionGenerationId: peer.incarnation,
+        leaseId: "29d45701-4ff7-4e31-b9ed-d9a80cb1bf7b",
+        scopeKey: launch.threadId,
+      },
       scope,
     };
     await handle(payload, CONTROLLED_WORKSPACE_RUNTIME_REQUEST);
     expect(controlThreadExecution).toHaveBeenCalledExactlyOnceWith(
       {
-        version: 1,
+        version: 2,
         action: "start",
         operationId: peer.incarnation,
         launch: startThreadPayloadSchema.parse(launch),
+        executionIdentity: payload.executionIdentity,
       },
       scope,
     );
     expect(f.startThread).not.toHaveBeenCalled();
     expect(f.ensureThreadRunning).not.toHaveBeenCalled();
     expect(
-      controlledWorkspaceRuntimePayloadSchema.safeParse({ ...payload, version: 3 }).success,
+      controlledWorkspaceRuntimePayloadSchema.safeParse({ ...payload, version: 2 }).success,
     ).toBe(false);
     expect(threadWorkspaceRuntimePayloadSchema.safeParse(payload).success).toBe(false);
     await expect(handle(payload)).rejects.toThrow(ZodError);
     await expect(
-      f.handle({ action: "support", version: 2 }, CONTROLLED_WORKSPACE_RUNTIME_REQUEST),
+      f.handle({ action: "support", version: 3 }, CONTROLLED_WORKSPACE_RUNTIME_REQUEST),
     ).rejects.toThrow("not supported");
     const other = createWorkspaceRuntimeRequestHandler({ ...f, controlThreadExecution });
     await expect(other(payload, CONTROLLED_WORKSPACE_RUNTIME_REQUEST)).rejects.toThrow(
@@ -104,7 +111,7 @@ describe("host-only workspace runtime request", () => {
     const close = vi.fn<() => Promise<{ confirmed: boolean }>>(async () => ({ confirmed: true }));
     const controller = new ThreadExecutionControl({ assertAvailable() {}, start, close });
     const prepared = await controller.control({
-      version: 1,
+      version: 2,
       action: "prepare",
       threadId: launch.threadId,
     });
@@ -114,17 +121,17 @@ describe("host-only workspace runtime request", () => {
         controller.control(payload, workspaceScope),
     });
     const peer = (await handle(
-      { action: "support", version: 2 },
+      { action: "support", version: 3 },
       CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
     )) as { incarnation: string };
-    await controller.control({ version: 1, action: "cancel", operationId: prepared.operationId });
+    await controller.control({ version: 2, action: "cancel", operationId: prepared.operationId });
     const successor = await controller.control({
-      version: 1,
+      version: 2,
       action: "prepare",
       threadId: launch.threadId,
     });
     const payload = {
-      version: 2,
+      version: 3,
       action: "launch",
       incarnation: peer.incarnation,
       operationId: prepared.operationId,
@@ -144,7 +151,7 @@ describe("host-only workspace runtime request", () => {
       ...startThreadPayloadSchema.parse(launch),
       workspaceScope: scope,
     });
-    await controller.control({ version: 1, action: "cancel", operationId: prepared.operationId });
+    await controller.control({ version: 2, action: "cancel", operationId: prepared.operationId });
     expect(controller.ownsThread(launch.threadId)).toBe(true);
     expect(close).not.toHaveBeenCalled();
     expect(await controller.dispose()).toBe(true);

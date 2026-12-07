@@ -757,7 +757,7 @@ it("retires a known reservation even if its prepare reply was lost", async () =>
 it("refuses a busy saved session without observing, stopping or changing its incumbent execution", async () => {
   const f = await fixture(true);
   const incumbent = await f.controller.control({
-    version: 1,
+    version: 2,
     action: "prepare",
     threadId: f.saved.id,
   });
@@ -772,7 +772,7 @@ it("refuses a busy saved session without observing, stopping or changing its inc
   expect(f.controller.ownsThread(f.saved.id)).toBe(true);
   expect(f.launchPort).not.toHaveBeenCalled();
   expect(f.retirePort).not.toHaveBeenCalled();
-  await f.controller.control({ version: 1, action: "cancel", operationId: incumbent.operationId });
+  await f.controller.control({ version: 2, action: "cancel", operationId: incumbent.operationId });
 });
 
 it("ignores incumbent output while a saved-session reservation is still routing", async () => {
@@ -1594,6 +1594,7 @@ it("run-prepare honors disabled crossagents settings", async () => {
   const second = await prepareHostRunSelection(f1.command, f1.context, f1.call, () => f1.settings);
   expect(second.config.crossagentMcp).toBeUndefined();
 
+  closeDatabase();
   const f2 = await fixture();
   f2.settings.disabledBuiltInMcpServers = { crossagents: true };
   const third = await prepareHostRunSelection(f2.command, f2.context, f2.call, () => f2.settings);

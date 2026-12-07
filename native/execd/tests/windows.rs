@@ -3,38 +3,96 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::io::AsRawHandle;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use uuid::Uuid;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, FILETIME, GetLastError, HANDLE,
+    SetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList, OpenJobObjectW,
+    QueryInformationJobObject,
+};
+use windows::Win32::System::Pipes::{GetNamedPipeInfo, PeekNamedPipe};
 use windows::Win32::System::Threading::{
-    CreateEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, SetEvent,
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     WaitForSingleObject,
 };
 use windows::core::PCWSTR;
 
 const NONCE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const LEASE: &str = "3b241101-e2bb-4255-8caf-4136c566a962";
-const EPOCH: &str = "3b241101-e2bb-4255-8caf-4136c566a963";
-fn envelope(kind: &str, body: Value) -> Value {
-    let mut result = body;
-    for (key, value) in [
-        ("v", json!(1)),
-        ("nonce", json!(NONCE)),
-        ("leaseId", json!(LEASE)),
-        ("controlEpoch", json!(EPOCH)),
-        ("executionGeneration", json!(1)),
-        ("streamGeneration", json!(1)),
-        ("type", json!(kind)),
-    ] {
-        result[key] = value;
+const ROOT: &str = "3b241101-e2bb-4255-8caf-4136c566a962";
+const AUTHORITY: &str = "3b241101-e2bb-4255-8caf-4136c566a963";
+
+struct Dir(PathBuf);
+impl Dir {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("execd-integration-{}", Uuid::new_v4())))
     }
-    result
 }
-fn test_environment() -> std::collections::BTreeMap<String, String> {
-    [
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct JobGuard(HANDLE);
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+struct ChildGuard(Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn record_starting(dir: &Dir, e: &Value, job: &str) {
+    let mut db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,created_at,updated_at) VALUES(?1,?2,?3,?4,'scope',1,'starting',?5,(SELECT session_id FROM instances LIMIT 1),80,24,unixepoch(),unixepoch())",
+        rusqlite::params![e["executionGenerationId"].as_str().unwrap(),e["operationId"].as_str().unwrap(),e["operationSeq"].as_u64().unwrap(),e["leaseId"].as_str().unwrap(),job]).unwrap();
+    tx.execute(
+        "UPDATE state SET highest_seq=?1,admitted_count=admitted_count+1 WHERE id=1",
+        rusqlite::params![e["operationSeq"].as_u64().unwrap()],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+}
+
+fn authority(epoch: u64, authority: &str) -> Value {
+    json!({"rootEpoch":epoch,"authorityInstanceId":authority})
+}
+fn execution(seq: u64) -> Value {
+    let id = Uuid::new_v4().to_string();
+    json!({"operationId":id,"executionGenerationId":id,"operationSeq":seq,
+        "leaseId":Uuid::new_v4().to_string(),"streamGenerationId":1})
+}
+fn merge(mut a: Value, b: Value) -> Value {
+    a.as_object_mut()
+        .unwrap()
+        .extend(b.as_object().unwrap().clone());
+    a
+}
+fn envelope(kind: &str, body: Value) -> Value {
+    merge(
+        json!({"v":2,"serviceNonce":NONCE,"rootId":ROOT,"type":kind}),
+        body,
+    )
+}
+fn environment() -> std::collections::BTreeMap<String, String> {
+    let mut env: std::collections::BTreeMap<_, _> = [
         "SystemRoot",
         "windir",
         "ComSpec",
@@ -45,16 +103,22 @@ fn test_environment() -> std::collections::BTreeMap<String, String> {
     ]
     .into_iter()
     .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
-    .collect()
+    .collect();
+    env.insert(
+        "EXECD_TEST_SECRET".into(),
+        "PRIVATE_EXECD_ENV_MARKER".into(),
+    );
+    env
 }
-struct Executor {
+struct Service {
     child: Child,
     frames: Receiver<Value>,
 }
-impl Executor {
-    fn new() -> Self {
+impl Service {
+    fn new(dir: &Dir, mode: &str) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-            .args(["--serve", NONCE, LEASE, EPOCH])
+            .args(["--serve", NONCE, ROOT, mode])
+            .arg(&dir.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -67,35 +131,57 @@ impl Executor {
                 let Ok(line) = line else {
                     break;
                 };
-                let Ok(value) = serde_json::from_str(&line) else {
+                let Ok(frame) = serde_json::from_str(&line) else {
                     break;
                 };
-                if tx.send(value).is_err() {
+                if tx.send(frame).is_err() {
                     break;
                 }
             }
         });
-        let mut result = Self { child, frames };
-        let ready = result.next();
-        assert_eq!(ready["type"], "ready");
-        assert_eq!(ready["executorVersion"], "0.1.0");
-        assert_eq!(ready["protocolVersion"], 1);
-        assert!(
-            ready["capabilities"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|c| c == "windows-conpty-v1")
+        let mut service = Self { child, frames };
+        let ready = service.next();
+        assert_eq!(ready["type"], "service-ready");
+        assert_eq!(ready["protocolVersion"], 2);
+        assert_eq!(ready["executorVersion"], "0.2.0");
+        assert_eq!(
+            ready["capabilities"],
+            json!([
+                "windows-conpty-v2",
+                "executor-inventory-v2",
+                "epoch-barrier-v1",
+                "named-job-custody-v1"
+            ])
         );
-        result
+        service
     }
     fn send(&mut self, kind: &str, body: Value) {
         let stdin = self.child.stdin.as_mut().unwrap();
         writeln!(stdin, "{}", envelope(kind, body)).unwrap();
         stdin.flush().unwrap();
     }
-    fn start(&mut self, command: &str) {
+    fn next(&mut self) -> Value {
+        let frame = self
+            .frames
+            .recv_timeout(Duration::from_secs(12))
+            .expect("frame deadline");
+        assert_eq!(frame["v"], 2);
+        assert_eq!(frame["serviceNonce"], NONCE);
+        assert_eq!(frame["rootId"], ROOT);
+        frame
+    }
+    fn open(&mut self, epoch: u64) -> Value {
+        self.send("epoch-offer", authority(epoch, AUTHORITY));
+        let barrier = self.next();
+        assert_eq!(barrier["type"], "epoch-barrier");
+        self.send("epoch-open", authority(epoch, AUTHORITY));
+        assert_eq!(self.next()["type"], "epoch-opened");
+        barrier
+    }
+    fn start(&mut self, e: &Value, scope: &str, command: &str) {
         self.start_program(
+            e,
+            scope,
             "cmd.exe",
             vec![
                 "/d".into(),
@@ -106,74 +192,35 @@ impl Executor {
             ],
         );
     }
-    fn start_program(&mut self, command: &str, args: Vec<String>) {
-        self.send("start", json!({"command":command, "args":args, "cwd":std::env::current_dir().unwrap().to_string_lossy(), "env":test_environment(), "cols":80, "rows":24}));
+    fn start_program(&mut self, e: &Value, scope: &str, command: &str, args: Vec<String>) {
+        self.send("start", merge(merge(authority(1, AUTHORITY), e.clone()), json!({"scopeKey":scope,
+            "command":command,"args":args,
+            "cwd":std::env::current_dir().unwrap().to_string_lossy(),"env":environment(),"cols":80,"rows":24})));
     }
-    fn next(&mut self) -> Value {
-        let frame = self
-            .frames
-            .recv_timeout(Duration::from_secs(12))
-            .expect("executor frame deadline");
-        assert_eq!(frame["nonce"], NONCE);
-        assert_eq!(frame["leaseId"], LEASE);
-        assert_ne!(
-            frame["type"], "error",
-            "executor returned sanitized error: {frame}"
-        );
-        frame
-    }
-    fn started(&mut self) -> Value {
-        let frame = self.next();
-        assert_eq!(frame["type"], "started");
-        if let Some(ticks) = frame.get("creationTicks") {
-            assert!(ticks.as_str().unwrap().parse::<u64>().unwrap() > 0);
-        }
-        frame
-    }
-    fn drain(&mut self, mut cursor: u64) -> (Vec<u8>, Vec<String>) {
-        let mut bytes = Vec::new();
-        let mut kinds = Vec::new();
+    fn shutdown(&mut self) {
+        self.send("shutdown", authority(1, AUTHORITY));
         loop {
-            let frame = self.next();
-            let kind = frame["type"].as_str().unwrap().to_owned();
-            if kind == "output" {
-                assert!(!kinds.iter().any(|k| k == "exited"));
-                let chunk = STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
-                assert!(chunk.len() <= 64 * 1024);
-                assert_eq!(frame["fromByte"].as_u64().unwrap(), cursor);
-                cursor += chunk.len() as u64;
-                assert_eq!(frame["toByte"].as_u64().unwrap(), cursor);
-                bytes.extend(chunk);
-            }
-            kinds.push(kind.clone());
-            if kind == "retired" {
-                return (bytes, kinds);
+            if self.next()["type"] == "shutdown-complete" {
+                break;
             }
         }
+        assert!(self.wait().success());
     }
     fn wait(&mut self) -> std::process::ExitStatus {
-        let limit = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(12);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
-                let mut stderr = Vec::new();
-                self.child
-                    .stderr
-                    .take()
-                    .unwrap()
-                    .read_to_end(&mut stderr)
-                    .unwrap();
-                assert!(stderr.is_empty(), "terminal bytes escaped to stderr");
                 return status;
             }
-            if Instant::now() >= limit {
-                self.child.kill().ok();
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
                 panic!("executor did not exit");
             }
             thread::sleep(Duration::from_millis(10));
         }
     }
 }
-impl Drop for Executor {
+impl Drop for Service {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
             let _ = self.child.kill();
@@ -183,350 +230,1751 @@ impl Drop for Executor {
 }
 
 #[test]
-fn failed_launch_reports_sanitized_error_and_confirmed_retirement() {
-    let mut e = Executor::new();
-    e.start_program(
-        "Z:\\PRIVATE_COMMAND_DOES_NOT_EXIST.exe",
-        vec!["PRIVATE_ARGUMENT".into()],
+fn busy_store_reports_a_distinct_pre_ready_error() {
+    let dir = Dir::new();
+    let mut owner = Service::new(&dir, "create");
+    owner.open(1);
+    let output = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        .args(["--serve", NONCE, ROOT, "open"])
+        .arg(&dir.0)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        envelope(
+            "error",
+            json!({"code":"control","detail":"executor store busy"})
+        )
     );
-    let error = e.frames.recv_timeout(Duration::from_secs(12)).unwrap();
-    assert_eq!(error["type"], "error");
-    assert_eq!(error["code"], "launch");
-    let serialized = error.to_string();
-    assert!(!serialized.contains("PRIVATE_COMMAND"));
-    assert!(!serialized.contains("PRIVATE_ARGUMENT"));
-    assert_eq!(e.next()["type"], "retired");
-    assert!(!e.wait().success());
-}
-#[test]
-fn real_conpty_input_resize_order_and_natural_exit() {
-    let mut e = Executor::new();
-    e.start("set /p answer=&echo REPLY_!answer!");
-    e.started();
-    e.send("resize", json!({"cols":100,"rows":40}));
-    e.send(
-        "input",
-        json!({"inputSeq":1,"data":STANDARD.encode(b"hello\r\n")}),
-    );
-    let (bytes, kinds) = e.drain(0);
-    assert!(
-        String::from_utf8_lossy(&bytes).contains("REPLY_hello"),
-        "{}",
-        String::from_utf8_lossy(&bytes)
-    );
-    assert!(kinds.iter().any(|k| k == "exited"));
-    assert!(e.wait().success());
+    owner.shutdown();
 }
 
 #[test]
-fn real_conpty_launch_collapses_environment_aliases_deterministically() {
-    let mut e = Executor::new();
-    let mut env = test_environment();
-    env.insert("PATH".into(), "UPPER_PATH".into());
-    env.insert("Path".into(), "MIXED_PATH".into());
-    env.insert("path".into(), "LOWER_PATH".into());
-    env.insert("PORACODE_ALIAS".into(), "UPPER_VALUE".into());
-    env.insert("Poracode_Alias".into(), "MIXED_VALUE".into());
-    e.send(
-        "start",
-        json!({
-            "command":"cmd.exe",
-            "args":["/d", "/q", "/v:on", "/c", "echo PATH_RESULT_!PATH!&echo ALIAS_RESULT_!PORACODE_ALIAS!&set PORACODE_ALIAS"],
-            "cwd":std::env::current_dir().unwrap().to_string_lossy(),
-            "env":env, "cols":80, "rows":24
-        }),
+fn named_job_collision_reports_no_admission_without_touching_foreign_job() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let refused = execution(1);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        refused["executionGenerationId"].as_str().unwrap()
     );
-    e.started();
-    let (bytes, kinds) = e.drain(0);
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("PATH_RESULT_UPPER_PATH"), "{text}");
-    assert!(text.contains("ALIAS_RESULT_UPPER_VALUE"), "{text}");
-    assert!(text.contains("PORACODE_ALIAS=UPPER_VALUE"), "{text}");
-    assert!(!text.contains("MIXED_"), "{text}");
-    assert!(!text.contains("LOWER_PATH"), "{text}");
-    assert!(kinds.iter().any(|kind| kind == "exited"));
-    assert!(e.wait().success());
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    unsafe { SetLastError(WIN32_ERROR(0)) };
+    let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+    assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
+    let mut foreign = ChildGuard(
+        Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    unsafe { AssignProcessToJobObject(job.0, HANDLE(foreign.0.as_raw_handle())).unwrap() };
+    let marker = dir.0.join("collision-launched");
+    service.start(
+        &refused,
+        "scope",
+        &format!("echo spawned > \"{}\"", marker.display()),
+    );
+    assert_eq!(
+        service.next(),
+        envelope(
+            "error",
+            merge(
+                refused.clone(),
+                json!({"code":"launch","detail":"terminal launch not admitted"})
+            )
+        )
+    );
+    service.send("close", refused.clone());
+    service.send("inventory", authority(1, AUTHORITY));
+    let inventory = service.next();
+    assert_eq!(inventory["type"], "inventory");
+    assert_eq!(inventory["highestAdmittedOperationSeq"], 1);
+    assert_eq!(inventory["items"][0]["state"], "not-admitted");
+    assert!(inventory["items"][0]["pid"].is_null());
+    assert!(!marker.exists());
+    assert!(foreign.0.try_wait().unwrap().is_none());
+
+    let other = execution(2);
+    service.start(&other, "scope", "ping -n 30 127.0.0.1 >nul");
+    assert_eq!(service.next()["type"], "started");
+    service.send("close", other);
+    while service.next()["type"] != "retired" {}
+    assert!(foreign.0.try_wait().unwrap().is_none());
+    service.shutdown();
+    assert!(!marker.exists());
+    assert!(foreign.0.try_wait().unwrap().is_none());
 }
 
-fn send_busy_input_burst(e: &mut Executor) {
-    const FRAME_BYTES: usize = 48 * 1024;
-    const TOTAL_BYTES: usize = 4 * 1024 * 1024;
-    let bytes = vec![b'x'; FRAME_BYTES];
-    for (index, offset) in (0..TOTAL_BYTES).step_by(FRAME_BYTES).enumerate() {
-        let length = FRAME_BYTES.min(TOTAL_BYTES - offset);
-        e.send(
-            "input",
-            json!({"inputSeq":index + 1,"data":STANDARD.encode(&bytes[..length])}),
+#[test]
+fn durable_refusal_replays_after_restart_and_rejects_partial_overlaps() {
+    for variant in ["same", "alias", "generation", "lease", "sequence", "scope"] {
+        let dir = Dir::new();
+        let mut service = Service::new(&dir, "create");
+        service.open(1);
+        let refused = execution(1);
+        let name = format!(
+            "Local\\poracode-execd-{ROOT}-{}",
+            refused["executionGenerationId"].as_str().unwrap()
         );
-    }
-}
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+        service.start(&refused, "scope", "echo refused");
+        assert_eq!(service.next()["detail"], "terminal launch not admitted");
+        service.shutdown();
+        drop(service);
+        drop(job);
 
-#[test]
-fn four_mib_busy_pty_input_does_not_prevent_close_or_eof() {
-    for eof in [false, true] {
-        let mut e = Executor::new();
-        e.start("ping -n 30 127.0.0.1 >nul");
-        e.started();
-        send_busy_input_burst(&mut e);
-        if eof {
-            drop(e.child.stdin.take());
-        } else {
-            e.send("close", json!({}));
-        }
-        e.drain(0);
-        assert!(e.wait().success());
-    }
-}
-
-#[test]
-fn natural_exit_discards_busy_pty_input() {
-    let name = format!("Local\\poracode-execd-test-{}", uuid::Uuid::new_v4());
-    let wide_name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-    let signal = unsafe { CreateEventW(None, true, false, PCWSTR(wide_name.as_ptr())).unwrap() };
-    let script = format!(
-        "$event = [System.Threading.EventWaitHandle]::OpenExisting('{name}'); $null = $event.WaitOne(); [Console]::WriteLine('NATURAL_EXIT_WITH_INPUT')"
-    );
-    let encoded = STANDARD.encode(
-        script
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
-    let mut e = Executor::new();
-    e.start_program(
-        "powershell.exe",
-        vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
-    );
-    e.started();
-    send_busy_input_burst(&mut e);
-    unsafe { SetEvent(signal).unwrap() };
-    let (bytes, kinds) = e.drain(0);
-    assert!(String::from_utf8_lossy(&bytes).contains("NATURAL_EXIT_WITH_INPUT"));
-    assert!(kinds.iter().any(|kind| kind == "exited"));
-    assert!(e.wait().success());
-    unsafe { CloseHandle(signal).unwrap() };
-}
-
-#[test]
-fn pause_and_resume_preserve_input_and_output() {
-    let mut e = Executor::new();
-    e.start("set /p first=&set /p second=&echo RESUMED_!second!");
-    e.started();
-    e.send("pause", json!({}));
-    e.send(
-        "input",
-        json!({"inputSeq":1,"data":STANDARD.encode(b"one\r\ntwo\r\n")}),
-    );
-    e.send("resume", json!({}));
-    let (bytes, kinds) = e.drain(0);
-    assert!(String::from_utf8_lossy(&bytes).contains("RESUMED_two"));
-    assert!(kinds.iter().any(|kind| kind == "exited"));
-    assert!(e.wait().success());
-}
-#[test]
-fn pause_does_not_deadlock_natural_exit() {
-    let mut e = Executor::new();
-    e.start("ping -n 2 127.0.0.1 >nul & echo PAUSED_EXIT");
-    e.started();
-    e.send("pause", json!({}));
-    let (bytes, kinds) = e.drain(0);
-    assert!(String::from_utf8_lossy(&bytes).contains("PAUSED_EXIT"));
-    assert!(kinds.iter().any(|k| k == "exited"));
-    assert!(e.wait().success());
-}
-#[test]
-fn close_during_startup_retires() {
-    let mut e = Executor::new();
-    e.start("ping -n 30 127.0.0.1 >nul");
-    e.send("close", json!({}));
-    let first = e.next();
-    if first["type"] == "started" {
-        e.drain(0);
-    } else {
-        assert_eq!(first["type"], "retired");
-    }
-    assert!(e.wait().success());
-}
-fn grandchild(e: &mut Executor) -> (u32, u64) {
-    // The marker exposes only a test PID; retain its process handle across the
-    // retirement acknowledgement so PID reuse cannot produce a false pass.
-    let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','ping -n 30 127.0.0.1' -PassThru -NoNewWindow; [Console]::WriteLine('GRANDCHILD_' + $p.Id); $p.WaitForExit()";
-    let encoded = STANDARD.encode(
-        script
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>(),
-    );
-    e.start_program(
-        "powershell.exe",
-        vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
-    );
-    e.started();
-    let mut data = Vec::new();
-    let mut cursor = 0;
-    loop {
-        let frame = e.next();
-        assert_eq!(frame["type"], "output");
-        let chunk = STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
-        assert_eq!(frame["fromByte"].as_u64().unwrap(), cursor);
-        cursor += chunk.len() as u64;
-        data.extend(chunk);
-        let text = String::from_utf8_lossy(&data);
-        if let Some(tail) = text.split("GRANDCHILD_").nth(1) {
-            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-            if !digits.is_empty() && tail.len() > digits.len() {
-                return (digits.parse().unwrap(), cursor);
+        let mut restarted = Service::new(&dir, "open");
+        let barrier = restarted.open(1);
+        assert_eq!(barrier["highestAdmittedOperationSeq"], 1);
+        assert_eq!(barrier["items"][0]["state"], "not-admitted");
+        assert!(barrier["items"][0]["pid"].is_null());
+        let mut replay = match variant {
+            "same" | "alias" | "scope" => refused.clone(),
+            "generation" => {
+                let mut e = refused.clone();
+                e["operationSeq"] = json!(2);
+                e["leaseId"] = json!(Uuid::new_v4().to_string());
+                e
             }
+            "lease" => {
+                let mut e = execution(2);
+                e["leaseId"] = refused["leaseId"].clone();
+                e
+            }
+            "sequence" => execution(1),
+            _ => unreachable!(),
+        };
+        if variant == "generation" || variant == "alias" {
+            replay["operationId"] = json!(replay["operationId"].as_str().unwrap().to_uppercase());
+            replay["executionGenerationId"] = replay["operationId"].clone();
+        }
+        let marker = dir.0.join("must-not-start");
+        restarted.start(
+            &replay,
+            if variant == "scope" {
+                "different"
+            } else {
+                "scope"
+            },
+            &format!("echo spawned > \"{}\"", marker.display()),
+        );
+        let error = restarted.next();
+        assert_eq!(error["type"], "error");
+        if variant == "same" || variant == "alias" {
+            assert_eq!(error["detail"], "terminal launch not admitted");
+            assert!(!marker.exists());
+            assert_eq!(
+                unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())) }
+                    .unwrap_err()
+                    .code(),
+                ERROR_FILE_NOT_FOUND.to_hresult()
+            );
+            restarted.shutdown();
+        } else {
+            assert_eq!(error["code"], "protocol");
+            assert!(!restarted.wait().success());
         }
     }
 }
-fn terminate_with_confirmation(eof: bool) {
-    let mut e = Executor::new();
-    let (pid, cursor) = grandchild(&mut e);
+
+#[test]
+fn durable_capacity_preserves_active_execution_and_remains_closed_after_restart() {
+    let dir = Dir::new();
+    let mut initial = Service::new(&dir, "create");
+    initial.open(1);
+    initial.shutdown();
+    drop(initial);
+    let mut db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let tx = db.transaction().unwrap();
+    for seq in 1..=1200 {
+        let e = execution(seq);
+        let name = format!(
+            "Local\\poracode-execd-{ROOT}-{}",
+            e["executionGenerationId"].as_str().unwrap()
+        );
+        tx.execute("INSERT INTO executions(generation_id,operation_id,operation_seq,lease_id,scope_key,claim_epoch,state,job_name,session_id,cols,rows,proof,created_at,updated_at) VALUES(?1,?1,?2,?3,?4,1,'retired',?5,(SELECT session_id FROM instances LIMIT 1),80,24,1,unixepoch(),unixepoch())", rusqlite::params![e["executionGenerationId"].as_str().unwrap(),seq,e["leaseId"].as_str().unwrap(),"s".repeat(200),name]).unwrap();
+    }
+    tx.execute(
+        "UPDATE state SET highest_seq=1200,admitted_count=1200 WHERE id=1",
+        [],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    drop(db);
+    let mut service = Service::new(&dir, "open");
+    service.open(1);
+    let running = execution(1201);
+    service.start_program(&running, "active", "powershell.exe", vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), "if ([Console]::ReadLine() -eq 'wake') { [Console]::WriteLine('AFTER_CAPACITY_OK') }; Start-Sleep -Seconds 120".into()]);
+    let started = loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            break frame;
+        }
+    };
     let process = unsafe {
         OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            PROCESS_SYNCHRONIZE,
             false,
-            pid,
+            started["pid"].as_u64().unwrap() as u32,
         )
         .unwrap()
     };
-    if eof {
-        drop(e.child.stdin.take());
-    } else {
-        e.send("close", json!({}));
-    }
-    e.drain(cursor);
-    assert_eq!(
-        unsafe { WaitForSingleObject(process, 0) },
-        WAIT_OBJECT_0,
-        "retired while grandchild remained alive"
+    let first = execution(1202);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        first["executionGenerationId"].as_str().unwrap()
     );
-    unsafe {
-        CloseHandle(process).unwrap();
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+    service.start(&first, "refused", "echo must-not-start");
+    loop {
+        let frame = service.next();
+        if frame["type"] == "error" {
+            assert_eq!(frame["detail"], "terminal launch not admitted");
+            break;
+        }
     }
-    assert!(e.wait().success());
-}
-#[test]
-fn close_kills_grandchild_before_retirement() {
-    terminate_with_confirmation(false);
-}
-#[test]
-fn eof_kills_grandchild_before_retirement() {
-    terminate_with_confirmation(true);
+    drop(job);
+    let mut saturated = None;
+    for seq in 1203..1600 {
+        let candidate = execution(seq);
+        let name = format!(
+            "Local\\poracode-execd-{ROOT}-{}",
+            candidate["executionGenerationId"].as_str().unwrap()
+        );
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+        service.start(&candidate, &"\u{1}".repeat(200), "echo must-not-start");
+        let error = loop {
+            let frame = service.next();
+            if frame["type"] == "error" {
+                break frame;
+            }
+        };
+        drop(job);
+        if error["detail"] == "terminal launch failed" {
+            saturated = Some(candidate);
+            break;
+        }
+        assert_eq!(error["detail"], "terminal launch not admitted");
+    }
+    let refused = saturated.expect("inventory capacity was not reached");
+    assert_eq!(unsafe { WaitForSingleObject(process, 0) }, WAIT_TIMEOUT);
+    let same_scope = execution(refused["operationSeq"].as_u64().unwrap() + 1);
+    service.start(&same_scope, "active", "echo must-not-start");
+    loop {
+        let frame = service.next();
+        if frame["type"] == "error" {
+            assert_eq!(frame["detail"], "terminal launch failed");
+            break;
+        }
+    }
+    for (kind, fields) in [
+        ("close", json!({})),
+        (
+            "input",
+            json!({"inputSeq":1,"data":STANDARD.encode(b"late")}),
+        ),
+        ("resize", json!({"cols":80,"rows":24})),
+    ] {
+        service.send(kind, merge(refused.clone(), fields));
+    }
+    service.send(
+        "input",
+        merge(
+            running.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"wake\r\n")}),
+        ),
+    );
+    let mut output = Vec::new();
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "output" {
+            output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            if String::from_utf8_lossy(&output).contains("AFTER_CAPACITY_OK") {
+                break;
+            }
+        }
+    }
+    assert_eq!(unsafe { WaitForSingleObject(process, 0) }, WAIT_TIMEOUT);
+    service.start(&first, "refused", "echo must-not-start");
+    loop {
+        let frame = service.next();
+        if frame["type"] == "error" {
+            assert_eq!(frame["detail"], "terminal launch not admitted");
+            break;
+        }
+    }
+    service.send("inventory", authority(1, AUTHORITY));
+    let inventory = loop {
+        let frame = service.next();
+        if frame["type"] == "inventory" {
+            break frame;
+        }
+    };
+    assert!(inventory["items"].as_array().unwrap().iter().any(
+        |item| item["executionGenerationId"] == first["executionGenerationId"]
+            && item["state"] == "not-admitted"
+    ));
+    assert!(
+        !inventory["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["executionGenerationId"] == refused["executionGenerationId"])
+    );
+    // A replay of durable live evidence remains fatal even when saturated.
+    service.start(&running, "active", "echo must-not-start");
+    loop {
+        let frame = service.next();
+        if frame["type"] == "error" {
+            assert_eq!(frame["code"], "protocol");
+            break;
+        }
+    }
+    assert!(!service.wait().success());
+    assert_eq!(unsafe { WaitForSingleObject(process, 0) }, WAIT_OBJECT_0);
+    unsafe { CloseHandle(process).unwrap() };
+    drop(service);
+    let mut restarted = Service::new(&dir, "open");
+    restarted.open(1);
+    let fresh = execution(refused["operationSeq"].as_u64().unwrap() + 2);
+    let marker = dir.0.join("saturated-must-not-start");
+    restarted.start(
+        &fresh,
+        "fresh",
+        &format!("echo spawned > \"{}\"", marker.display()),
+    );
+    assert_eq!(restarted.next()["detail"], "terminal launch failed");
+    assert!(!marker.exists());
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        fresh["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    assert_eq!(
+        unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())) }
+            .unwrap_err()
+            .code(),
+        ERROR_FILE_NOT_FOUND.to_hresult()
+    );
+    restarted.start(&first, "refused", "echo must-not-start");
+    assert_eq!(restarted.next()["detail"], "terminal launch not admitted");
+    restarted.shutdown();
 }
 
 #[test]
-fn full_stdout_pipe_cannot_prevent_shutdown_forever() {
-    // Stop reading after the first two frames. Filling the pipe may prevent a
-    // retired reply; the executor must still terminate within its deadline.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-        .args(["--serve", NONCE, LEASE, EPOCH])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+fn shutdown_and_eof_kill_descendants_before_service_exit() {
+    for eof in [false, true] {
+        let dir = Dir::new();
+        let mut s = Service::new(&dir, "create");
+        s.open(1);
+        let e = execution(1);
+        let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','ping -n 30 127.0.0.1' -PassThru -NoNewWindow; [Console]::WriteLine('CHILD_' + $p.Id); $p.WaitForExit()";
+        let encoded = STANDARD.encode(
+            script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        s.start_program(
+            &e,
+            "scope",
+            "powershell.exe",
+            vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
+        );
+        let mut output = Vec::new();
+        let child_pid = loop {
+            let frame = s.next();
+            assert_ne!(frame["type"], "error");
+            if frame["type"] != "output" {
+                continue;
+            }
+            output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            let text = String::from_utf8_lossy(&output);
+            if let Some(tail) = text.split("CHILD_").nth(1) {
+                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                if !digits.is_empty() && tail.len() > digits.len() {
+                    break digits.parse::<u32>().unwrap();
+                }
+            }
+        };
+        let child = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                false,
+                child_pid,
+            )
+            .unwrap()
+        };
+        if eof {
+            drop(s.child.stdin.take());
+            assert!(s.wait().success());
+        } else {
+            s.shutdown();
+        }
+        assert_eq!(unsafe { WaitForSingleObject(child, 5000) }, WAIT_OBJECT_0);
+        unsafe {
+            CloseHandle(child).unwrap();
+        }
+        drop(s);
+        let mut replacement = Service::new(&dir, "open");
+        assert_eq!(replacement.open(1)["items"][0]["state"], "retired");
+        replacement.shutdown();
+    }
+}
+
+#[test]
+fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
+    let dir = Dir::new();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+            .args(["--serve", NONCE, ROOT, "create"])
+            .arg(&dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
     let mut line = String::new();
     stdout.read_line(&mut line).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&line).unwrap()["type"],
-        "ready"
+        "service-ready"
     );
-    let env = test_environment();
-    let start = envelope(
-        "start",
-        json!({"command":"cmd.exe", "args":["/d","/q","/c","for /l %i in (1,1,100000) do @echo 123456789012345678901234567890"], "cwd":std::env::current_dir().unwrap().to_string_lossy(), "env":env, "cols":80, "rows":24}),
-    );
-    let stdin = child.stdin.as_mut().unwrap();
-    writeln!(stdin, "{start}").unwrap();
+    let stdin = child.0.stdin.as_mut().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        envelope("epoch-offer", authority(1, AUTHORITY))
+    )
+    .unwrap();
     stdin.flush().unwrap();
     line.clear();
     stdout.read_line(&mut line).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&line).unwrap()["type"],
-        "started"
+        "epoch-barrier"
     );
-    thread::sleep(Duration::from_millis(500));
-    writeln!(stdin, "{}", envelope("pause", json!({}))).unwrap();
-    writeln!(stdin, "{}", envelope("close", json!({}))).unwrap();
+    writeln!(stdin, "{}", envelope("epoch-open", authority(1, AUTHORITY))).unwrap();
     stdin.flush().unwrap();
-    let limit = Instant::now() + Duration::from_secs(9);
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        if Instant::now() >= limit {
-            child.kill().ok();
-            panic!("blocked output prevented executor shutdown");
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-#[test]
-fn disconnected_stdout_kills_the_child() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-        .args(["--serve", NONCE, LEASE, EPOCH])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
+    line.clear();
     stdout.read_line(&mut line).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&line).unwrap()["type"],
-        "ready"
+        "epoch-opened"
     );
-    let start = envelope(
-        "start",
-        json!({"command":"cmd.exe", "args":["/d","/q","/c","for /l %i in (1,1,100000) do @echo 123456789012345678901234567890"], "cwd":std::env::current_dir().unwrap().to_string_lossy(), "env":test_environment(), "cols":80, "rows":24}),
+    let execution = execution(1);
+    let start = merge(
+        merge(authority(1, AUTHORITY), execution.clone()),
+        json!({"scopeKey":"scope", "command":"cmd.exe",
+        "args":["/d","/q","/c","for /l %i in (1,1,100000) do @echo 123456789012345678901234567890"],
+        "cwd":std::env::current_dir().unwrap().to_string_lossy(), "env":environment(), "cols":80, "rows":24}),
     );
-    let stdin = child.stdin.as_mut().unwrap();
-    writeln!(stdin, "{start}").unwrap();
+    writeln!(stdin, "{}", envelope("start", start)).unwrap();
     stdin.flush().unwrap();
     line.clear();
     stdout.read_line(&mut line).unwrap();
     let started: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(started["type"], "started");
-    let pid = started["pid"].as_u64().unwrap() as u32;
     let process = unsafe {
         OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
             false,
-            pid,
+            started["pid"].as_u64().unwrap() as u32,
         )
         .unwrap()
     };
-    drop(stdout);
-    let limit = Instant::now() + Duration::from_secs(9);
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let fill_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut available = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+        if available > capacity {
+            break;
+        }
+        assert!(Instant::now() < fill_deadline, "stdout pipe did not fill");
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(300));
+    writeln!(stdin, "{}", envelope("close", execution)).unwrap();
+    stdin.flush().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
+        if let Some(status) = child.0.try_wait().unwrap() {
             break status;
         }
-        if Instant::now() >= limit {
-            child.kill().ok();
-            panic!("disconnected stdout prevented retirement");
+        if Instant::now() >= deadline {
+            let _ = child.0.kill();
+            let _ = child.0.wait();
+            panic!("blocked output prevented close");
         }
         thread::sleep(Duration::from_millis(10));
     };
     assert!(!status.success());
-    assert_eq!(
-        unsafe { WaitForSingleObject(process, 5_000) },
-        WAIT_OBJECT_0
-    );
+    assert_eq!(unsafe { WaitForSingleObject(process, 5000) }, WAIT_OBJECT_0);
     unsafe {
         CloseHandle(process).unwrap();
     }
-    let mut stderr = Vec::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_end(&mut stderr)
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let execution: (String, bool) = db
+        .query_row("SELECT state,proof FROM executions", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
         .unwrap();
-    assert!(stderr.is_empty(), "terminal bytes escaped to stderr");
+    assert_eq!(execution, ("retired".into(), true));
+    let closed: bool = db
+        .query_row("SELECT closed FROM instances", [], |row| row.get(0))
+        .unwrap();
+    assert!(closed);
+}
+
+#[test]
+fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
+    fn send(stdin: &mut impl Write, kind: &str, body: Value) {
+        writeln!(stdin, "{}", envelope(kind, body)).unwrap();
+        stdin.flush().unwrap();
+    }
+    fn read(stdout: &mut impl BufRead) -> Value {
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    fn start(e: &Value, scope: &str, command: &str, args: Vec<String>, env: Value) -> Value {
+        merge(
+            merge(authority(1, AUTHORITY), e.clone()),
+            json!({"scopeKey":scope,"command":command,"args":args,
+                "cwd":std::env::current_dir().unwrap().to_string_lossy(),
+                "env":env,"cols":80,"rows":24}),
+        )
+    }
+    fn waiting_start(e: &Value, scope: &str, marker: &std::path::Path) -> Value {
+        let mut env = environment();
+        env.insert("EXECD_ORDER_MARKER".into(), marker.to_string_lossy().into());
+        start(
+            e,
+            scope,
+            "powershell.exe",
+            vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
+                "[Console]::ReadLine() | Out-Null; [IO.File]::WriteAllText($env:EXECD_ORDER_MARKER, 'ok'); Start-Sleep -Seconds 120".into()],
+            json!(env),
+        )
+    }
+
+    let dir = Dir::new();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+            .args(["--serve", NONCE, ROOT, "create"])
+            .arg(&dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    assert_eq!(read(&mut stdout)["type"], "service-ready");
+    send(&mut stdin, "epoch-offer", authority(1, AUTHORITY));
+    assert_eq!(read(&mut stdout)["type"], "epoch-barrier");
+    send(&mut stdin, "epoch-open", authority(1, AUTHORITY));
+    assert_eq!(read(&mut stdout)["type"], "epoch-opened");
+
+    let active = execution(1);
+    let active_marker = dir.0.join("active-input");
+    send(
+        &mut stdin,
+        "start",
+        waiting_start(&active, "active", &active_marker),
+    );
+    let active_started = read(&mut stdout);
+    assert_eq!(active_started["type"], "started");
+    let active_process = JobGuard(unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            false,
+            active_started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    });
+    let noisy = execution(2);
+    send(
+        &mut stdin,
+        "start",
+        start(
+            &noisy,
+            "noisy",
+            "cmd.exe",
+            vec![
+                "/d".into(),
+                "/q".into(),
+                "/c".into(),
+                "for /l %i in (1,1,1000000) do @echo 123456789012345678901234567890".into(),
+            ],
+            json!(environment()),
+        ),
+    );
+    assert_eq!(read(&mut stdout)["type"], "started");
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let fill_deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let mut available = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+        if available > capacity {
+            break;
+        }
+        assert!(Instant::now() < fill_deadline, "stdout pipe did not fill");
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Let the writer channel and dispatcher output queue fill as well.
+    thread::sleep(Duration::from_millis(400));
+    // Fill the control-response reserve as well. A cancellation must still
+    // leave unrelated input able to reach its running execution.
+    for _ in 0..8 {
+        send(&mut stdin, "inventory", authority(1, AUTHORITY));
+    }
+
+    let earlier = execution(3);
+    let earlier_marker = dir.0.join("earlier-input");
+    send(
+        &mut stdin,
+        "start",
+        waiting_start(&earlier, "earlier", &earlier_marker),
+    );
+    let canceled = execution(4);
+    let canceled_marker = dir.0.join("canceled-process");
+    let canceled_command = format!("echo spawned > \"{}\"", canceled_marker.display());
+    send(
+        &mut stdin,
+        "start",
+        start(
+            &canceled,
+            "canceled",
+            "cmd.exe",
+            vec!["/d".into(), "/c".into(), canceled_command.clone()],
+            json!(environment()),
+        ),
+    );
+    send(
+        &mut stdin,
+        "input",
+        merge(
+            canceled.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"before-close\r\n")}),
+        ),
+    );
+    send(&mut stdin, "close", canceled.clone());
+    send(
+        &mut stdin,
+        "input",
+        merge(
+            active.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"wake\r\n")}),
+        ),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !active_marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "unrelated input did not complete under backpressure"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        unsafe { WaitForSingleObject(active_process.0, 0) },
+        WAIT_TIMEOUT
+    );
+    let job_name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        canceled["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = job_name.encode_utf16().chain(Some(0)).collect();
+    assert_eq!(
+        unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())) }
+            .unwrap_err()
+            .code(),
+        ERROR_FILE_NOT_FOUND.to_hresult()
+    );
+    assert!(!canceled_marker.exists());
+
+    send(
+        &mut stdin,
+        "input",
+        merge(
+            earlier.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"wake\r\n")}),
+        ),
+    );
+    let following = execution(5);
+    let following_marker = dir.0.join("following-input");
+    send(
+        &mut stdin,
+        "start",
+        waiting_start(&following, "following", &following_marker),
+    );
+    send(
+        &mut stdin,
+        "input",
+        merge(
+            following.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"wake\r\n")}),
+        ),
+    );
+    send(&mut stdin, "close", noisy);
+    let (tx, frames) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in stdout.lines() {
+            let Ok(line) = line else { break };
+            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
+                break;
+            };
+            if tx.send(frame).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut refusal = false;
+    let mut following_started = false;
+    while !refusal || !following_started || !earlier_marker.exists() || !following_marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "ordered actions did not complete"
+        );
+        let frame = frames.recv_timeout(Duration::from_millis(100));
+        if let Ok(frame) = frame {
+            if frame["executionGenerationId"] == canceled["executionGenerationId"] {
+                assert_ne!(frame["type"], "started");
+                assert_eq!(frame["type"], "error");
+                assert_eq!(frame["code"], "launch");
+                assert_eq!(frame["detail"], "terminal launch not admitted");
+                refusal = true;
+            } else {
+                assert_ne!(frame["type"], "error");
+                following_started |= frame["type"] == "started"
+                    && frame["executionGenerationId"] == following["executionGenerationId"];
+            }
+        }
+    }
+    assert!(!canceled_marker.exists());
+    assert_eq!(
+        unsafe { WaitForSingleObject(active_process.0, 0) },
+        WAIT_TIMEOUT
+    );
+    send(&mut stdin, "shutdown", authority(1, AUTHORITY));
+    loop {
+        let frame = frames
+            .recv_timeout(Duration::from_secs(12))
+            .expect("shutdown deadline");
+        if frame["type"] == "shutdown-complete" {
+            break;
+        }
+        assert_ne!(frame["type"], "error");
+        assert_ne!(
+            frame["executionGenerationId"],
+            canceled["executionGenerationId"]
+        );
+    }
+    assert!(child.0.wait().unwrap().success());
+    drop(stdin);
+    reader.join().unwrap();
+    let mut restarted = Service::new(&dir, "open");
+    let barrier = restarted.open(1);
+    let row = barrier["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["executionGenerationId"] == canceled["executionGenerationId"])
+        .unwrap();
+    assert_eq!(row["state"], "not-admitted");
+    assert_eq!(row["operationId"], canceled["operationId"]);
+    assert_eq!(row["operationSeq"], canceled["operationSeq"]);
+    assert_eq!(row["leaseId"], canceled["leaseId"]);
+    assert_eq!(row["scopeKey"], "canceled");
+    assert!(row["pid"].is_null());
+    assert!(row["creationTicks"].is_null());
+    restarted.start(&canceled, "canceled", &canceled_command);
+    assert_eq!(restarted.next()["detail"], "terminal launch not admitted");
+    assert!(!canceled_marker.exists());
+    assert_eq!(
+        unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())) }
+            .unwrap_err()
+            .code(),
+        ERROR_FILE_NOT_FOUND.to_hresult()
+    );
+    restarted.shutdown();
+}
+
+#[test]
+fn multiplexed_terminals_keep_streams_and_inventory_separate() {
+    let dir = Dir::new();
+    let mut s = Service::new(&dir, "create");
+    let barrier = s.open(1);
+    assert_eq!(barrier["highestAdmittedOperationSeq"], 0);
+    let a = execution(1);
+    let b = execution(2);
+    s.start(&a, "scope-a", "set /p x=&echo FIRST_!x!");
+    s.start(&b, "scope-b", "set /p x=&echo SECOND_!x!");
+    let mut started = 0;
+    while started < 2 {
+        let f = s.next();
+        assert_ne!(f["type"], "error");
+        if f["type"] == "started" {
+            started += 1;
+        }
+    }
+    s.send(
+        "input",
+        merge(
+            a.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"one\r\n")}),
+        ),
+    );
+    s.send(
+        "input",
+        merge(
+            b.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(b"two\r\n")}),
+        ),
+    );
+    let mut output = [Vec::new(), Vec::new()];
+    let mut cursors = [0u64; 2];
+    let mut retired = 0;
+    while retired < 2 {
+        let f = s.next();
+        assert_ne!(f["type"], "error");
+        let index = if f["executionGenerationId"] == a["executionGenerationId"] {
+            0
+        } else {
+            1
+        };
+        if f["type"] == "output" {
+            assert_eq!(f["fromByte"], cursors[index]);
+            let bytes = STANDARD.decode(f["data"].as_str().unwrap()).unwrap();
+            cursors[index] += bytes.len() as u64;
+            assert_eq!(f["toByte"], cursors[index]);
+            output[index].extend(bytes);
+        }
+        if f["type"] == "retired" {
+            retired += 1;
+        }
+    }
+    assert!(String::from_utf8_lossy(&output[0]).contains("FIRST_one"));
+    assert!(String::from_utf8_lossy(&output[1]).contains("SECOND_two"));
+    s.send("inventory", authority(1, AUTHORITY));
+    let inventory = s.next();
+    assert_eq!(inventory["highestAdmittedOperationSeq"], 2);
+    assert_eq!(inventory["items"].as_array().unwrap().len(), 2);
+    assert!(!inventory.to_string().contains("FIRST_"));
+    assert!(
+        inventory["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["state"] == "retired" && i["proof"]["kernelEmpty"] == true)
+    );
+    s.shutdown();
+    let database = std::fs::read(dir.0.join("custody.sqlite3")).unwrap();
+    for secret in ["FIRST_!x!", "FIRST_one", "PRIVATE_EXECD_ENV_MARKER"] {
+        assert!(
+            !database
+                .windows(secret.len())
+                .any(|part| part == secret.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn late_controls_for_retired_execution_are_ignored_but_identity_mismatches_fail() {
+    let dir = Dir::new();
+    let e = execution(1);
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.start(&e, "scope", "echo done");
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    for (kind, fields) in [
+        ("close", json!({})),
+        (
+            "input",
+            json!({"inputSeq":1,"data":STANDARD.encode(b"late")}),
+        ),
+        ("resize", json!({"cols":80,"rows":24})),
+        ("pause", json!({})),
+        ("resume", json!({})),
+        ("clear", json!({})),
+    ] {
+        service.send(kind, merge(e.clone(), fields));
+    }
+    service.send("inventory", authority(1, AUTHORITY));
+    assert_eq!(service.next()["type"], "inventory");
+    service.shutdown();
+    drop(service);
+    for field in [
+        "executionGenerationId",
+        "operationId",
+        "operationSeq",
+        "leaseId",
+    ] {
+        let mut service = Service::new(&dir, "open");
+        service.open(1);
+        let mut wrong = e.clone();
+        wrong[field] = if field == "operationSeq" {
+            json!(2)
+        } else {
+            json!(Uuid::new_v4().to_string())
+        };
+        service.send("close", wrong);
+        let error = service.next();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], "protocol");
+        assert!(!service.wait().success());
+    }
+}
+
+#[test]
+fn other_sessions_never_authorize_job_absence_or_termination() {
+    let dir = Dir::new();
+    let mut initial = Service::new(&dir, "create");
+    initial.open(1);
+    initial.shutdown();
+    drop(initial);
+    let present = execution(1);
+    let absent = execution(2);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        present["executionGenerationId"].as_str().unwrap()
+    );
+    let missing_name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        absent["executionGenerationId"].as_str().unwrap()
+    );
+    record_starting(&dir, &present, &name);
+    record_starting(&dir, &absent, &missing_name);
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    db.execute("UPDATE executions SET session_id='different-session'", [])
+        .unwrap();
+    drop(db);
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+    let mut foreign = ChildGuard(
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap(),
+    );
+    unsafe {
+        AssignProcessToJobObject(job.0, HANDLE(foreign.0.as_raw_handle())).unwrap();
+    }
+    let mut service = Service::new(&dir, "open");
+    let barrier = service.open(1);
+    assert_eq!(barrier["items"].as_array().unwrap().len(), 2);
+    assert!(
+        barrier["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["state"] == "unresolved" && item["proof"].is_null())
+    );
+    assert!(foreign.0.try_wait().unwrap().is_none());
+    service.shutdown();
+    assert!(foreign.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn input_pressure_is_budgeted_per_terminal() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let first = execution(1);
+    let second = execution(2);
+    service.start(&first, "first", "ping -n 30 127.0.0.1 >nul");
+    service.start(&second, "second", "ping -n 30 127.0.0.1 >nul");
+    let mut started = 0;
+    while started < 2 {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            started += 1;
+        }
+    }
+    let data = STANDARD.encode(vec![b'x'; 64 * 1024]);
+    for seq in 1..=48 {
+        for execution in [&first, &second] {
+            service.send(
+                "input",
+                merge(execution.clone(), json!({"inputSeq":seq,"data":data})),
+            );
+        }
+    }
+    service.send("inventory", authority(1, AUTHORITY));
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "inventory" {
+            break;
+        }
+    }
+    service.send("close", first);
+    service.send("close", second);
+    let mut retired = 0;
+    while retired < 2 {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "retired" {
+            retired += 1;
+        }
+    }
+    service.shutdown();
+}
+
+#[test]
+fn input_budget_exhaustion_retires_only_the_affected_terminal() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let first = execution(1);
+    let second = execution(2);
+    service.start(&first, "first", "ping -n 30 127.0.0.1 >nul");
+    service.start(&second, "second", "ping -n 30 127.0.0.1 >nul");
+    let mut started = 0;
+    while started < 2 {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            started += 1;
+        }
+    }
+    let data = STANDARD.encode(vec![b'x'; 64 * 1024]);
+    let mut pressure = None;
+    for seq in 1..=512 {
+        service.send(
+            "input",
+            merge(first.clone(), json!({"inputSeq":seq,"data":data})),
+        );
+        while let Ok(frame) = service.frames.try_recv() {
+            if frame["type"] == "error" {
+                pressure = Some(frame);
+                break;
+            }
+        }
+        if pressure.is_some() {
+            break;
+        }
+    }
+    let pressure = pressure.expect("input budget did not fill");
+    assert_eq!(pressure["code"], "control");
+    assert_eq!(pressure["detail"], "terminal input budget exhausted");
+    assert_eq!(
+        pressure["executionGenerationId"],
+        first["executionGenerationId"]
+    );
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "retired" {
+            assert_eq!(
+                frame["executionGenerationId"],
+                first["executionGenerationId"]
+            );
+            break;
+        }
+    }
+    assert!(service.child.try_wait().unwrap().is_none());
+    service.send("inventory", authority(1, AUTHORITY));
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "inventory" {
+            assert!(frame["items"].as_array().unwrap().iter().any(
+                |item| item["executionGenerationId"] == second["executionGenerationId"]
+                    && item["state"] == "running"
+            ));
+            break;
+        }
+    }
+    service.send("close", second.clone());
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "retired" {
+            assert_eq!(
+                frame["executionGenerationId"],
+                second["executionGenerationId"]
+            );
+            break;
+        }
+    }
+    service.shutdown();
+}
+
+#[test]
+fn invalid_input_sequence_is_service_fatal() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let first = execution(1);
+    let second = execution(2);
+    service.start(&first, "first", "ping -n 30 127.0.0.1 >nul");
+    service.start(&second, "second", "ping -n 30 127.0.0.1 >nul");
+    let mut started = 0;
+    while started < 2 {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            started += 1;
+        }
+    }
+    service.send(
+        "input",
+        merge(first, json!({"inputSeq":2,"data":STANDARD.encode(b"x")})),
+    );
+    loop {
+        let frame = service.next();
+        if frame["type"] == "error" {
+            assert_eq!(frame["code"], "protocol");
+            assert!(frame.get("executionGenerationId").is_none());
+            break;
+        }
+    }
+    assert!(!service.wait().success());
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let retired: u32 = db
+        .query_row(
+            "SELECT count(*) FROM executions WHERE state='retired' AND proof=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retired, 2);
+}
+
+#[test]
+fn shutdown_does_not_acknowledge_failed_instance_close() {
+    let dir = Dir::new();
+    let mut first = Service::new(&dir, "create");
+    first.open(1);
+    first.shutdown();
+    drop(first);
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_instance_close BEFORE UPDATE OF closed ON instances
+        WHEN OLD.closed=0 BEGIN SELECT RAISE(FAIL, 'test close failure'); END;",
+    )
+    .unwrap();
+    drop(db);
+
+    let mut service = Service::new(&dir, "open");
+    service.open(1);
+    service.send("shutdown", authority(1, AUTHORITY));
+    assert!(!service.wait().success());
+    loop {
+        match service.frames.recv_timeout(Duration::from_secs(2)) {
+            Ok(frame) => assert_ne!(frame["type"], "shutdown-complete"),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("executor output reader did not finish"),
+        }
+    }
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let unclosed: u32 = db
+        .query_row("SELECT count(*) FROM instances WHERE closed=0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(unclosed, 1);
+}
+
+#[test]
+fn immediate_epoch_offer_retires_an_admitted_launch_before_the_barrier() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let e = execution(1);
+    service.start(&e, "scope", "ping -n 30 127.0.0.1 >nul");
+    service.send("epoch-offer", authority(2, AUTHORITY));
+    let barrier = loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "epoch-barrier" {
+            break frame;
+        }
+    };
+    assert_eq!(barrier["items"][0]["state"], "retired");
+    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
+    service.send("epoch-open", authority(2, AUTHORITY));
+    assert_eq!(service.next()["type"], "epoch-opened");
+    service.send("shutdown", authority(2, AUTHORITY));
+    assert_eq!(service.next()["type"], "shutdown-complete");
+    assert!(service.wait().success());
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let unclosed: u32 = db
+        .query_row("SELECT count(*) FROM instances WHERE closed=0", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(unclosed, 0);
+}
+
+#[test]
+fn contradictory_live_root_membership_never_terminates_foreign_job() {
+    let dir = Dir::new();
+    let mut s = Service::new(&dir, "create");
+    s.open(1);
+    let e = execution(1);
+    s.start(&e, "scope", "ping -n 30 127.0.0.1 >nul");
+    let started = loop {
+        let f = s.next();
+        if f["type"] == "started" {
+            break f;
+        }
+        assert_ne!(f["type"], "error");
+    };
+    let old_process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    };
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    assert_eq!(
+        unsafe { WaitForSingleObject(old_process, 5000) },
+        WAIT_OBJECT_0
+    );
+    unsafe {
+        CloseHandle(old_process).unwrap();
+    }
+    drop(s);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let job = unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() };
+    let mut foreign_member = Command::new("cmd.exe")
+        .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    let mut foreign_root = Command::new("cmd.exe")
+        .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    unsafe {
+        AssignProcessToJobObject(job, HANDLE(foreign_member.as_raw_handle())).unwrap();
+    }
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    unsafe {
+        GetProcessTimes(
+            HANDLE(foreign_root.as_raw_handle()),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+        .unwrap();
+    }
+    let ticks =
+        ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string();
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE executions SET pid=?1,creation_ticks=?2",
+        rusqlite::params![foreign_root.id(), ticks],
+    )
+    .unwrap();
+    drop(db);
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["items"][0]["state"], "unresolved");
+    assert!(barrier["items"][0]["proof"].is_null());
+    assert!(foreign_member.try_wait().unwrap().is_none());
+    assert!(foreign_root.try_wait().unwrap().is_none());
+    replacement.shutdown();
+    foreign_member.kill().unwrap();
+    foreign_member.wait().unwrap();
+    foreign_root.kill().unwrap();
+    foreign_root.wait().unwrap();
+    unsafe {
+        CloseHandle(job).unwrap();
+    }
+}
+
+#[test]
+fn live_prior_service_identity_blocks_inventory_without_signalling_it() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.shutdown();
+    drop(service);
+    let mut foreign = Command::new("cmd.exe")
+        .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    unsafe {
+        GetProcessTimes(
+            HANDLE(foreign.as_raw_handle()),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+        .unwrap();
+    }
+    let ticks =
+        ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).to_string();
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO instances VALUES(?1,?2,?3,?4,(SELECT session_id FROM instances LIMIT 1),0,unixepoch())",
+        rusqlite::params![
+            Uuid::new_v4().to_string(),
+            Uuid::new_v4().to_string(),
+            foreign.id(),
+            ticks
+        ],
+    )
+    .unwrap();
+    drop(db);
+    let output = Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+        .args(["--serve", NONCE, ROOT, "open"])
+        .arg(&dir.0)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let frame: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(frame["type"], "error");
+    assert!(foreign.try_wait().unwrap().is_none());
+    foreign.kill().unwrap();
+    foreign.wait().unwrap();
+}
+
+#[test]
+fn crash_with_absent_job_and_exited_root_stays_unresolved() {
+    let dir = Dir::new();
+    let mut s = Service::new(&dir, "create");
+    s.open(1);
+    let e = execution(1);
+    s.start_program(
+        &e,
+        "scope",
+        "ping.exe",
+        vec!["-n".into(), "30".into(), "127.0.0.1".into()],
+    );
+    let started = loop {
+        let f = s.next();
+        if f["type"] == "started" {
+            break f;
+        }
+        assert_ne!(f["type"], "error");
+    };
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    };
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    assert_eq!(unsafe { WaitForSingleObject(process, 5000) }, WAIT_OBJECT_0);
+    drop(s);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let error = unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())) }.unwrap_err();
+    assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
+    let db = rusqlite::Connection::open(dir.0.join("custody.sqlite3")).unwrap();
+    let (state, pid, creation): (String, u32, String) = db
+        .query_row(
+            "SELECT state,pid,creation_ticks FROM executions WHERE generation_id=?1",
+            [e["executionGenerationId"].as_str().unwrap()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "running");
+    assert_eq!(pid as u64, started["pid"].as_u64().unwrap());
+    assert_eq!(creation, started["creationTicks"].as_str().unwrap());
+    drop(db);
+    let mut replacement = Service::new(&dir, "open");
+    for _ in 0..2 {
+        let barrier = replacement.open(1);
+        assert_eq!(barrier["highestAdmittedOperationSeq"], 1);
+        assert_eq!(barrier["items"][0]["pid"], started["pid"]);
+        assert_eq!(
+            barrier["items"][0]["creationTicks"],
+            started["creationTicks"]
+        );
+        assert_eq!(barrier["items"][0]["state"], "unresolved");
+        assert!(barrier["items"][0]["proof"].is_null());
+    }
+    replacement.shutdown();
+    drop(replacement);
+    let mut reopened = Service::new(&dir, "open");
+    let barrier = reopened.open(1);
+    assert_eq!(barrier["items"][0]["state"], "unresolved");
+    assert!(barrier["items"][0]["proof"].is_null());
+    reopened.start(&execution(2), "scope", "exit 0");
+    let error = reopened.next();
+    assert_eq!(error["type"], "error");
+    assert_eq!(error["code"], "protocol");
+    assert!(!reopened.wait().success());
+    unsafe {
+        CloseHandle(process).unwrap();
+    }
+}
+
+#[test]
+fn close_reports_retirement_only_after_root_process_is_signaled() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let e = execution(1);
+    service.start_program(
+        &e,
+        "scope",
+        "ping.exe",
+        vec!["-n".into(), "30".into(), "127.0.0.1".into()],
+    );
+    let started = loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "started" {
+            break frame;
+        }
+    };
+    let process = unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            false,
+            started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    };
+    service.send("close", e);
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "retired" {
+            break;
+        }
+    }
+    assert_eq!(unsafe { WaitForSingleObject(process, 0) }, WAIT_OBJECT_0);
+    unsafe { CloseHandle(process).unwrap() };
+    service.shutdown();
+}
+
+#[test]
+fn earlier_exited_child_without_a_retained_handle_remains_unresolved() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    let e = execution(1);
+    let script = "$p=Start-Process -FilePath $env:ComSpec -ArgumentList '/d','/c','exit 0' -PassThru -NoNewWindow; $p.WaitForExit(); $id=$p.Id; $p.Dispose(); [Console]::WriteLine('CHILD_DONE_'+$id); Start-Sleep -Seconds 120";
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    service.start_program(
+        &e,
+        "scope",
+        "powershell.exe",
+        vec!["-NoProfile".into(), "-EncodedCommand".into(), encoded],
+    );
+    let mut output = Vec::new();
+    let child_pid = loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "error");
+        if frame["type"] == "output" {
+            output.extend(STANDARD.decode(frame["data"].as_str().unwrap()).unwrap());
+            let text = String::from_utf8_lossy(&output);
+            if let Some(tail) = text.split("CHILD_DONE_").nth(1) {
+                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                if !digits.is_empty() && tail.len() > digits.len() {
+                    break digits.parse::<usize>().unwrap();
+                }
+            }
+        }
+    };
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let job = JobGuard(unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())).unwrap() });
+    #[repr(C)]
+    struct ProcessList {
+        assigned: u32,
+        listed: u32,
+        ids: [usize; 16],
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let mut list = ProcessList {
+            assigned: 0,
+            listed: 0,
+            ids: [0; 16],
+        };
+        unsafe {
+            QueryInformationJobObject(
+                Some(job.0),
+                JobObjectBasicProcessIdList,
+                (&mut list as *mut ProcessList).cast(),
+                std::mem::size_of::<ProcessList>() as u32,
+                None,
+            )
+            .unwrap()
+        };
+        if !list.ids[..list.listed as usize].contains(&child_pid) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exited child remained in the job list"
+        );
+        thread::yield_now();
+    }
+    service.send("close", e.clone());
+    loop {
+        let frame = service.next();
+        assert_ne!(frame["type"], "retired");
+        if frame["type"] == "error" {
+            assert_eq!(frame["code"], "retirement");
+            assert_eq!(frame["executionGenerationId"], e["executionGenerationId"]);
+            break;
+        }
+    }
+    service.send("inventory", authority(1, AUTHORITY));
+    let inventory = loop {
+        let frame = service.next();
+        if frame["type"] == "inventory" {
+            break frame;
+        }
+    };
+    assert_eq!(inventory["items"][0]["state"], "unresolved");
+    assert!(inventory["items"][0]["proof"].is_null());
+    service.shutdown();
+    drop(service);
+    drop(job);
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["items"][0]["state"], "unresolved");
+    assert!(barrier["items"][0]["proof"].is_null());
+    replacement.shutdown();
+}
+
+#[test]
+fn absent_job_without_started_identity_remains_unresolved() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.shutdown();
+    drop(service);
+    let e = execution(1);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+    }
+    let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+    assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
+    record_starting(&dir, &e, &name);
+    drop(job); // Simulate executor death before CreateProcess.
+    let error = unsafe { OpenJobObjectW(0x0004, false, PCWSTR(wide.as_ptr())) }.unwrap_err();
+    assert_eq!(error.code(), ERROR_FILE_NOT_FOUND.to_hresult());
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["highestAdmittedOperationSeq"], 1);
+    assert!(barrier["items"][0]["pid"].is_null());
+    assert_eq!(barrier["items"][0]["state"], "unresolved");
+    assert!(barrier["items"][0]["proof"].is_null());
+    replacement.shutdown();
+}
+
+#[test]
+fn created_process_before_started_commit_is_terminated_via_named_job() {
+    let dir = Dir::new();
+    let mut service = Service::new(&dir, "create");
+    service.open(1);
+    service.shutdown();
+    drop(service);
+    let e = execution(1);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        SetLastError(WIN32_ERROR(0));
+    }
+    let job = JobGuard(unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() });
+    assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
+    record_starting(&dir, &e, &name);
+    let mut process = ChildGuard(
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .spawn()
+            .unwrap(),
+    );
+    let mut second = ChildGuard(
+        Command::new("ping.exe")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    unsafe {
+        AssignProcessToJobObject(job.0, HANDLE(process.0.as_raw_handle())).unwrap();
+        AssignProcessToJobObject(job.0, HANDLE(second.0.as_raw_handle())).unwrap();
+    }
+    assert!(process.0.try_wait().unwrap().is_none());
+    assert!(second.0.try_wait().unwrap().is_none());
+    let mut replacement = Service::new(&dir, "open");
+    replacement.send("epoch-offer", authority(1, AUTHORITY));
+    let barrier = replacement.next();
+    assert_eq!(barrier["type"], "epoch-barrier");
+    assert_eq!(barrier["highestAdmittedOperationSeq"], 1);
+    assert!(barrier["items"][0]["pid"].is_null());
+    assert_eq!(barrier["items"][0]["state"], "retired");
+    assert_eq!(barrier["items"][0]["proof"]["kernelEmpty"], true);
+    assert_eq!(
+        unsafe { WaitForSingleObject(HANDLE(process.0.as_raw_handle()), 0) },
+        WAIT_OBJECT_0
+    );
+    assert_eq!(
+        unsafe { WaitForSingleObject(HANDLE(second.0.as_raw_handle()), 0) },
+        WAIT_OBJECT_0
+    );
+    replacement.send("epoch-open", authority(1, AUTHORITY));
+    assert_eq!(replacement.next()["type"], "epoch-opened");
+    replacement.shutdown();
+}
+
+#[test]
+fn existing_generation_named_job_is_not_terminated() {
+    let dir = Dir::new();
+    let mut s = Service::new(&dir, "create");
+    s.open(1);
+    let e = execution(1);
+    let name = format!(
+        "Local\\poracode-execd-{ROOT}-{}",
+        e["executionGenerationId"].as_str().unwrap()
+    );
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let job = unsafe { CreateJobObjectW(None, PCWSTR(wide.as_ptr())).unwrap() };
+    let mut foreign = Command::new("cmd.exe")
+        .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+        .spawn()
+        .unwrap();
+    unsafe {
+        AssignProcessToJobObject(job, HANDLE(foreign.as_raw_handle())).unwrap();
+    }
+    s.start(&e, "scope", "echo NEVER_RUN");
+    let failure = loop {
+        let f = s.next();
+        if f["type"] == "error" {
+            break f;
+        }
+    };
+    assert_eq!(failure["code"], "launch");
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        foreign.try_wait().unwrap().is_none(),
+        "foreign job was terminated"
+    );
+    s.send("inventory", authority(1, AUTHORITY));
+    let inventory = loop {
+        let f = s.next();
+        if f["type"] == "inventory" {
+            break f;
+        }
+    };
+    assert_eq!(inventory["items"][0]["state"], "not-admitted");
+    assert_eq!(inventory["highestAdmittedOperationSeq"], 1);
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    drop(s);
+    let mut replacement = Service::new(&dir, "open");
+    let barrier = replacement.open(1);
+    assert_eq!(barrier["items"][0]["state"], "not-admitted");
+    assert_eq!(barrier["highestAdmittedOperationSeq"], 1);
+    replacement.shutdown();
+    assert!(foreign.try_wait().unwrap().is_none());
+    foreign.kill().unwrap();
+    foreign.wait().unwrap();
+    unsafe {
+        CloseHandle(job).unwrap();
+    }
+}
+
+#[test]
+fn stale_epoch_and_lower_operation_sequence_fail_closed() {
+    let dir = Dir::new();
+    let mut s = Service::new(&dir, "create");
+    s.open(1);
+    s.send("epoch-offer", authority(1, &Uuid::new_v4().to_string()));
+    assert_eq!(s.next()["type"], "error");
+    assert!(!s.wait().success());
+    let mut s = Service::new(&dir, "open");
+    s.open(1);
+    let a = execution(2);
+    s.start(&a, "first", "ping -n 30 127.0.0.1 >nul");
+    loop {
+        let f = s.next();
+        if f["type"] == "started" {
+            break;
+        }
+        assert_ne!(f["type"], "error");
+    }
+    let b = execution(1);
+    s.start(&b, "second", "echo NEVER_RUN");
+    loop {
+        let f = s.next();
+        if f["type"] == "error" {
+            break;
+        }
+    }
+    assert!(!s.wait().success());
 }

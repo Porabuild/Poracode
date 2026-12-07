@@ -1,10 +1,10 @@
 //! Bounded protocol and pipe workers; the controller owns their shutdown.
 use super::POLL;
-use super::input::{InputBudget, InputChunk, InputPermit};
+use super::input::InputChunk;
 use crate::protocol::{self, Identity, Request};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -29,7 +29,7 @@ pub(super) fn join_finished<T>(handle: &mut Option<JoinHandle<T>>) -> bool {
 }
 
 pub(super) enum Control {
-    Request(Request, Option<InputPermit>),
+    Request(Box<Request>),
     Eof,
     Protocol,
     Transport,
@@ -41,6 +41,7 @@ pub(super) enum Output {
 }
 pub(super) enum WriteItem {
     Frame(Vec<u8>),
+    Completion(Vec<u8>, String),
     Finish,
 }
 fn send_control(tx: &mpsc::SyncSender<Control>, stop: &AtomicBool, mut event: Control) {
@@ -61,29 +62,13 @@ pub(super) fn control_thread(
     identity: Identity,
     tx: mpsc::SyncSender<Control>,
     stop: Arc<AtomicBool>,
-    input_budget: InputBudget,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut input = BufReader::new(io::stdin().lock());
         while !stop.load(Ordering::Acquire) {
             let event = match protocol::read_frame(&mut input) {
                 Ok(Some(bytes)) => match protocol::parse(&bytes, &identity) {
-                    Ok(Request::Input { seq, bytes }) => {
-                        if let Some(permit) = input_budget.reserve(bytes.len()) {
-                            Control::Request(Request::Input { seq, bytes }, Some(permit))
-                        } else {
-                            // Keep the sequence for state/fencing checks, but discard
-                            // the payload before reporting an over-limit request.
-                            Control::Request(
-                                Request::Input {
-                                    seq,
-                                    bytes: Vec::new(),
-                                },
-                                None,
-                            )
-                        }
-                    }
-                    Ok(req) => Control::Request(req, None),
+                    Ok(req) => Control::Request(Box::new(req)),
                     Err(()) => Control::Protocol,
                 },
                 Ok(None) => Control::Eof,
@@ -100,7 +85,7 @@ pub(super) fn control_thread(
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            let terminal = !matches!(event, Control::Request(_, _));
+            let terminal = !matches!(event, Control::Request(_));
             send_control(&tx, &stop, event);
             if terminal {
                 break;
@@ -177,26 +162,127 @@ pub(super) fn writer_thread(
     rx: mpsc::Receiver<WriteItem>,
     failed: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    completion_tx: mpsc::Sender<String>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
-        let mut stdout = io::stdout().lock();
-        for item in rx {
-            match item {
-                WriteItem::Frame(frame) => {
-                    if stdout
-                        .write_all(&frame)
-                        .and_then(|()| stdout.flush())
-                        .is_err()
-                    {
-                        failed.store(true, Ordering::Release);
-                        return;
-                    }
-                }
-                WriteItem::Finish => {
-                    done.store(true, Ordering::Release);
+        // A cancelled buffered stdout write must not be retried by stdio cleanup.
+        let stdout = io::stdout();
+        let Ok(handle) = stdout.as_handle().try_clone_to_owned() else {
+            failed.store(true, Ordering::Release);
+            return;
+        };
+        let mut output = File::from(handle);
+        write_loop(&mut output, rx, failed, done, stop, completion_tx);
+    })
+}
+
+fn write_loop(
+    stdout: &mut impl Write,
+    rx: mpsc::Receiver<WriteItem>,
+    failed: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    completion_tx: mpsc::Sender<String>,
+) {
+    for item in rx {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        match item {
+            WriteItem::Frame(frame) => {
+                if stdout
+                    .write_all(&frame)
+                    .and_then(|()| stdout.flush())
+                    .is_err()
+                {
+                    failed.store(true, Ordering::Release);
                     return;
                 }
             }
+            WriteItem::Completion(frame, id) => {
+                if stdout
+                    .write_all(&frame)
+                    .and_then(|()| stdout.flush())
+                    .is_err()
+                {
+                    failed.store(true, Ordering::Release);
+                    return;
+                }
+                let _ = completion_tx.send(id);
+            }
+            WriteItem::Finish => {
+                done.store(true, Ordering::Release);
+                return;
+            }
         }
-    })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct BlockingFlush {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl Write for BlockingFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.entered.send(()).unwrap();
+            self.release.recv().unwrap();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn completion_is_acknowledged_only_after_flush() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (write_tx, write_rx) = mpsc::channel();
+        let (completion_tx, completion_rx) = mpsc::channel();
+        let failed = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_failed = failed.clone();
+        let worker_done = done.clone();
+        let worker = thread::spawn(move || {
+            let mut output = BlockingFlush {
+                entered: entered_tx,
+                release: release_rx,
+            };
+            write_loop(
+                &mut output,
+                write_rx,
+                worker_failed,
+                worker_done,
+                stop,
+                completion_tx,
+            );
+        });
+        write_tx
+            .send(WriteItem::Completion(b"retired\n".to_vec(), "id".into()))
+            .unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            completion_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        release_tx.send(()).unwrap();
+        assert_eq!(
+            completion_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "id"
+        );
+        write_tx.send(WriteItem::Finish).unwrap();
+        worker.join().unwrap();
+        assert!(done.load(Ordering::Acquire));
+        assert!(!failed.load(Ordering::Acquire));
+    }
 }

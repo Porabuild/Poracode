@@ -6,7 +6,7 @@ import { readExecdArtifact } from "@/shared/execdArtifact";
 import { execdResource } from "@/shared/runtimeResourceInventory";
 import { readPtyJobOwnerArtifact } from "@/shared/ptyJobOwnerArtifact";
 import { resolveWslHelpersDir } from "../wsl/wslDeploy";
-import { ExecdWindowsPty } from "./execdWindowsPty";
+import type { ExecdExecutorService } from "./execdExecutorService";
 import type { TerminalPtyFactory } from "./managedPty";
 import { WindowsPty } from "./windowsPty";
 
@@ -16,8 +16,34 @@ interface PtyAssets {
   resourcesDirectory?: string;
 }
 
-export function createSupervisorPtyFactory(assets: PtyAssets = {}): TerminalPtyFactory {
-  return (command, args, options, location, controlled) => {
+export function resolveSupervisorExecdPath(assets: PtyAssets = {}): string | undefined {
+  if (process.env.PORACODE_CONTROLLED_WINDOWS_EXECD !== "1") return undefined;
+  const executorPath = process.env.PORACODE_CONTROLLED_WINDOWS_EXECD_PATH;
+  if (executorPath) {
+    const executable = resolve(executorPath);
+    try {
+      if (statSync(executable).isFile()) return executable;
+    } catch {
+      // Check the staged artifact before falling back to the legacy owner.
+    }
+  }
+  const helpers = resolveWslHelpersDir();
+  const resources = assets.resourcesDirectory ?? (helpers ? dirname(helpers) : undefined);
+  if (!resources) return undefined;
+  try {
+    const root = join(resources, "execd");
+    execdResource(root);
+    return readExecdArtifact(root, process.arch === "arm64" ? "win32-arm64" : "win32-x64").path;
+  } catch {
+    return undefined;
+  }
+}
+
+export function createSupervisorPtyFactory(
+  assets: PtyAssets = {},
+  service?: ExecdExecutorService,
+): TerminalPtyFactory {
+  return (command, args, options, location, controlled, execution) => {
     if (!controlled || process.platform !== "win32") return spawn(command, args, options);
     if (location.kind === "wsl" || /^(?:wsl|wsl\.exe)$/iu.test(win32.basename(command)))
       throw new Error(
@@ -27,18 +53,10 @@ export function createSupervisorPtyFactory(assets: PtyAssets = {}): TerminalPtyF
       throw new Error(
         "Controlled Windows terminal execution requires a native Windows project and an x64 or arm64 runtime.",
       );
-    // Sample the private seam only at admission, before creating either process.
-    const executorEnabled = process.env.PORACODE_CONTROLLED_WINDOWS_EXECD === "1";
-    const executorPath = process.env.PORACODE_CONTROLLED_WINDOWS_EXECD_PATH;
-    if (executorEnabled && executorPath) {
-      const executable = resolve(executorPath);
-      let isFile = false;
-      try {
-        isFile = statSync(executable).isFile();
-      } catch {
-        // A missing override continues to staged artifact validation.
-      }
-      if (isFile) return new ExecdWindowsPty(command, args, options, executable);
+    if (service?.selected || resolveSupervisorExecdPath(assets)) {
+      if (!service || !execution)
+        throw new Error("Executor authority was not established before admission.");
+      return service.openPty(command, args, options, execution);
     }
     const helpers = resolveWslHelpersDir();
     const resources = assets.resourcesDirectory ?? (helpers ? dirname(helpers) : undefined);
@@ -47,17 +65,6 @@ export function createSupervisorPtyFactory(assets: PtyAssets = {}): TerminalPtyF
         "Windows PTY owner resources are not configured. Rebuild or reinstall the selected runtime.",
       );
     const target = process.arch === "arm64" ? "win32-arm64" : "win32-x64";
-    if (executorEnabled) {
-      let stagedExecutor: string | undefined;
-      try {
-        const root = join(resources, "execd");
-        execdResource(root);
-        stagedExecutor = readExecdArtifact(root, target).path;
-      } catch {
-        // A missing or incompatible artifact can fall back before executor construction.
-      }
-      if (stagedExecutor) return new ExecdWindowsPty(command, args, options, stagedExecutor);
-    }
     let owner: ReturnType<typeof readPtyJobOwnerArtifact>;
     try {
       owner = readPtyJobOwnerArtifact(join(resources, "pty-job-owner"), target);

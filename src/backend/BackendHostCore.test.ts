@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
 import { HOME_PROJECT_ID } from "@/shared/homeScope";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type { SupervisorClient } from "@/host/supervisor/SupervisorClient";
@@ -213,6 +214,19 @@ describe("BackendHostCore", () => {
       expect(mocks.closeDatabase.mock.invocationCallOrder[0]).toBeLessThan(
         mocks.custodyClose.mock.invocationCallOrder[0]!,
       );
+    });
+
+    it("keeps executor state outside the owned host root and supports isolated fixtures", async () => {
+      const baseDir = `${resolve("fixture-profile")}.host-v1`;
+      const host = createHost({ baseDir });
+      expect(mocks.supervisorOptions).toMatchObject({
+        executorStateDir: `${resolve("fixture-profile")}.host-executor-v1`,
+      });
+      await host.dispose();
+      const fixtureDir = resolve("fixture-executor");
+      const isolated = createHost({ baseDir, executorStateDir: fixtureDir });
+      expect(mocks.supervisorOptions).toMatchObject({ executorStateDir: fixtureDir });
+      await isolated.dispose();
     });
 
     it("does not open the main database when execution custody cannot open", () => {

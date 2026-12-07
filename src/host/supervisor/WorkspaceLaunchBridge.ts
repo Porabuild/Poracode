@@ -32,8 +32,8 @@ function snapshot(selection: WorkspaceLaunchSelection): WorkspaceLaunchSelection
 /** Support is scoped to the actual transport object, not a status cache or saved capability. */
 export class WorkspaceLaunchBridge {
   private readonly supports = {
-    1: new WeakMap<object, Promise<{ version: 1 | 2; incarnation: string }>>(),
-    2: new WeakMap<object, Promise<{ version: 1 | 2; incarnation: string }>>(),
+    1: new WeakMap<object, Promise<{ version: 1 | 3; incarnation: string }>>(),
+    3: new WeakMap<object, Promise<{ version: 1 | 3; incarnation: string }>>(),
   };
 
   async prepare(

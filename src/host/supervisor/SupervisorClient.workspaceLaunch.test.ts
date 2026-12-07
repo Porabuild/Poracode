@@ -85,7 +85,7 @@ describe("SupervisorClient committed workspace launches", () => {
         .call(
           "controlThreadExecution",
           {
-            version: 1,
+            version: 2,
             action: "start",
             operationId: support.incarnation,
             launch: { ...launch, threadId: "thread" },
@@ -99,7 +99,7 @@ describe("SupervisorClient committed workspace launches", () => {
       if (boundary === "transition") {
         state.restartPromise = null;
         transition.resolve();
-      } else f.reply(f.requests()[0]!, { ...support, version: 2 });
+      } else f.reply(f.requests()[0]!, { ...support, version: 3 });
       await expect(run).resolves.toMatchObject({
         message: "Saved execution selection changed fixture",
       });
@@ -112,7 +112,7 @@ describe("SupervisorClient committed workspace launches", () => {
     async (control) => {
       const f = fixture();
       const run = f.client.call("controlThreadExecution", {
-        version: 1,
+        version: 2,
         action: "start",
         operationId: support.incarnation,
         launch: { ...launch, threadId: "thread" },
@@ -122,13 +122,13 @@ describe("SupervisorClient committed workspace launches", () => {
       const supportRequest = f.requests()[0]!;
       expect(supportRequest).toMatchObject({
         type: CONTROLLED_WORKSPACE_RUNTIME_REQUEST,
-        payload: { action: "support", version: 2 },
+        payload: { action: "support", version: 3 },
       });
       const close = f.client.call(control, { threadId: "thread" });
       await vi.waitFor(() => expect(f.requests()).toHaveLength(2));
       f.reply(f.requests()[1]!, undefined);
       await close;
-      f.reply(supportRequest, { ...support, version: 2 });
+      f.reply(supportRequest, { ...support, version: 3 });
       await expect(rejected).resolves.toBeInstanceOf(WorkspaceLaunchUnavailableError);
       expect(f.requests().filter((r) => r.payload.action === "launch")).toHaveLength(0);
     },
@@ -174,7 +174,7 @@ describe("SupervisorClient committed workspace launches", () => {
           procedure,
           procedure === "controlThreadExecution"
             ? {
-                version: 1,
+                version: 2,
                 action: "start",
                 operationId: support.incarnation,
                 launch: { ...launch, threadId: "thread" },

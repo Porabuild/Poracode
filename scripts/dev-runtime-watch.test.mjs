@@ -269,8 +269,8 @@ await test(
     await writeFile(join(stage, "win32-x64/execd-v1.exe"), bytes);
     const manifest = {
       formatVersion: 1,
-      protocolVersion: 1,
-      helperVersion: "0.1.0",
+      protocolVersion: 2,
+      helperVersion: "0.2.0",
       sourceSha256: nativeLauncherSourceFingerprint(root, "execd"),
       targets: {
         "win32-x64": {

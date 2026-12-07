@@ -85,7 +85,9 @@ import { disposeGitExecWorker, disposeNativeGitHelper } from "./git/exec";
 import { gitProcessAdmissionUsage } from "./git/gitProcessAdmission";
 import { type SessionRuntime, type ShellSessionRuntime } from "./runtime/sessionTypes";
 import { ThreadSessionManager, writeSubmittedPrompt } from "./runtime/threadSessionManager";
-import { createSupervisorPtyFactory } from "./pty/ptyFactory";
+import { createSupervisorPtyFactory, resolveSupervisorExecdPath } from "./pty/ptyFactory";
+import { ExecdExecutorService } from "./pty/execdExecutorService";
+import { execdAuthorityRequestSchema } from "@/shared/contracts/execd";
 import { CliHookPluginCoordinator } from "./runtime/cliHookPluginCoordinator";
 import { CrossagentMcpIngress } from "./crossagentMcp/CrossagentMcpIngress";
 import { SubagentRunManager } from "./crossagentMcp/SubagentRunManager";
@@ -161,6 +163,7 @@ export type SupervisorRuntimeEmit = (
 ) => void;
 
 export class SupervisorRuntime {
+  private readonly executorService = new ExecdExecutorService(() => resolveSupervisorExecdPath());
   private readonly isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
   private readonly baseDir: string;
   private readonly logsDir: string;
@@ -585,7 +588,7 @@ export class SupervisorRuntime {
 
     this.threadSessionManager = new ThreadSessionManager({
       emit,
-      createPty: createSupervisorPtyFactory(),
+      createPty: createSupervisorPtyFactory({}, this.executorService),
       isDev: this.isDev,
       logsDir: this.logsDir,
       settingsPath: this.settingsPath,
@@ -1349,6 +1352,22 @@ export class SupervisorRuntime {
     void this.disposeAsync();
   }
 
+  async executionAuthority(input: unknown): Promise<unknown> {
+    const request = execdAuthorityRequestSchema.parse(input);
+    switch (request.action) {
+      case "prepare": {
+        const ready = await this.executorService.prepare(request.authority, request.storeMode);
+        return ready ? { version: 1, ready } : { version: 1, unavailable: true };
+      }
+      case "offer":
+        return { version: 1, barrier: await this.executorService.offer(request.authority) };
+      case "open":
+        return { version: 1, opened: await this.executorService.open(request.authority) };
+      case "inventory":
+        return { version: 1, inventory: await this.executorService.inventory(request.authority) };
+    }
+  }
+
   async disposeAsync(): Promise<void> {
     await joinRuntimeShutdown([
       () => this.disposeNativeRuntime(),
@@ -1378,6 +1397,7 @@ export class SupervisorRuntime {
         if (!ptysExited) {
           throw new Error("Supervisor PTY shutdown was not confirmed before the deadline.");
         }
+        await this.executorService.shutdown();
         this.crossagentMcpIngress.dispose();
         this.sharedSettingsCache.dispose();
         await this.cliHookPluginCoordinator.dispose().catch((error) => {
