@@ -325,11 +325,6 @@ msgstr "download {0} MB"
 msgid "{0} memories · {1} waiting · {2} skill suggestions"
 msgstr "{0} memórias · {1} aguardando · {2} skills sugeridos"
 
-#. placeholder {0}: capabilities.models.length
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "{0} models"
-#~ msgstr "{0} modelos"
-
 #. placeholder {0}: agent.name
 #. placeholder {0}: props.agentLabel
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
@@ -831,14 +826,6 @@ msgstr "{sourceAgentLabel} não está configurado em {targetLabel}, e nenhum out
 msgid "{sourceAgentLabel} isn't set up on {targetLabel}. Pick the agent that continues there."
 msgstr "{sourceAgentLabel} não está configurado em {targetLabel}. Escolha o agente que continua lá."
 
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "{sourceCrewName} comes along."
-#~ msgstr "{sourceCrewName} vem junto."
-
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "{sourceCrewName} stays behind: {targetProviderLabel} can't lead a crew."
-#~ msgstr "{sourceCrewName} fica para trás: {targetProviderLabel} não pode liderar uma equipe."
-
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentMessageList.tsx
 msgid "{stepCount, plural, one {# step} other {# steps}}"
 msgstr "{stepCount, plural, one {# passo} other {# passos}}"
@@ -1085,10 +1072,6 @@ msgstr "7d"
 msgid "A candidate is no longer on its experiment branch."
 msgstr "Um candidato não está mais na ramificação do experimento."
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "A Cursor profile with this name already exists."
-#~ msgstr "Já existe um perfil do Cursor com este nome."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "A delete never waits on a model. Text is saved first, then read later."
@@ -1308,14 +1291,6 @@ msgstr "ACP"
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "ACP Agents"
 msgstr "Agentes ACP"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "ACP installed"
-#~ msgstr "ACP instalado"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "ACP not installed"
-#~ msgstr "ACP não instalado"
 
 #: src/renderer/views/ProjectSettingsOverlay/parts/ActionsSection.tsx
 msgid "Action command"
@@ -2155,10 +2130,6 @@ msgstr "Responda a esta pergunta para continuar"
 #: src/renderer/components/providers/antigravity/manifest.ts
 msgid "Antigravity"
 msgstr "Antigravity"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#~ msgid "Antigravity ACP"
-#~ msgstr "Antigravity ACP"
 
 #: src/renderer/components/common/EffortContextMenu/ContextSizeReloadPopover.tsx
 msgid "Any subagents still running when the session reloads will be stopped."
@@ -3757,10 +3728,6 @@ msgstr "Escolha como você grava e onde sua fala será transcrita."
 msgid "Choose import destination"
 msgstr "Escolher destino da importação"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Choose OpenCode, then the Ollama model for a Crew role."
-msgstr "Escolha o OpenCode e depois o modelo Ollama para uma função de Crew."
-
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Choose or enter a model ID"
 msgstr "Escolha ou insira um ID de modelo"
@@ -4295,10 +4262,6 @@ msgstr "Lista de repositórios em nuvem"
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Cloud sessions use their own workspace. Local files and local MCP processes are unavailable."
 msgstr "As sessões na nuvem usam o espaço de trabalho delas. Arquivos locais e processos MCP locais ficam indisponíveis."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Cloud-only tags are excluded from this list."
-msgstr "Tags somente na nuvem são excluídas desta lista."
 
 #: src/renderer/views/SettingsOverlay/parts/ThreadSettings.tsx
 msgid "Cmd+Enter"
@@ -5022,10 +4985,6 @@ msgstr "Continue de onde parou"
 msgid "Continue where you left off."
 msgstr "Continue de onde parou."
 
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "Continue with"
-#~ msgstr "Continuar com"
-
 #: src/renderer/components/thread/ThreadHistoryNoticeDock.tsx
 msgid "Continue with incomplete history"
 msgstr "Continuar com o histórico incompleto"
@@ -5522,10 +5481,6 @@ msgstr "Criar uma pull request para o candidato {0} ({label})"
 msgid "Create a schedule"
 msgstr "Criar um agendamento"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Create a second Cursor account with its own User API key. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-#~ msgstr "Crie uma segunda conta Cursor com sua própria chave de API de usuário. Cursor CLI e ACP compartilham um único login na máquina, então eles ficam no cartão principal do Cursor."
-
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a theme"
 msgstr "Criar um tema"
@@ -5537,10 +5492,6 @@ msgstr "Crie uma rotina útil com um clique e ajuste-a quando quiser."
 #: src/renderer/components/newsLine/featureCatalog.ts
 msgid "Create a workspace"
 msgstr "Criar um espaço de trabalho"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Create another Grok Build SDK profile with its own User API key."
-#~ msgstr "Crie outro perfil do Grok Build SDK com sua própria chave de API de usuário."
 
 #: src/renderer/views/SettingsOverlay/parts/CustomThemes.tsx
 msgid "Create custom theme"
@@ -5871,73 +5822,6 @@ msgstr "sequência atual"
 #: src/renderer/views/ProfileOverlay/parts/StatStrip.tsx
 msgid "Current streak"
 msgstr "Sequência atual"
-
-#: src/renderer/components/providers/cursor/manifest.ts
-#~ msgid "Cursor"
-#~ msgstr "Cursor"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor can't summarize the conversation while a turn is running. Send /summarize again once it finishes."
-#~ msgstr "O Cursor não pode resumir a conversa enquanto um turno está em execução. Envie /summarize novamente quando ele terminar."
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Cursor CLI (ACP)"
-#~ msgstr "Cursor CLI (ACP)"
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor couldn't summarize the conversation, so it was left unchanged."
-#~ msgstr "O Cursor não conseguiu resumir a conversa, então ela foi mantida inalterada."
-
-#: src/renderer/i18n/sharedMessages.ts
-#~ msgid "Cursor couldn't write a summary, so it saved a trimmed copy of the conversation instead."
-#~ msgstr "O Cursor não conseguiu escrever um resumo, então salvou uma cópia reduzida da conversa."
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor profile API key"
-#~ msgstr "Chave de API do perfil do Cursor"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor profile API key saved."
-#~ msgstr "Chave de API do perfil do Cursor salva."
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Cursor profile name"
-#~ msgstr "Nome do perfil do Cursor"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Cursor profile renamed."
-#~ msgstr "Perfil do Cursor renomeado."
-
-#: src/renderer/components/providers/cursor/index.tsx
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Cursor SDK"
-#~ msgstr "Cursor SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key"
-#~ msgstr "Chave de API do SDK do Cursor"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key removed."
-#~ msgstr "Chave de API do SDK do Cursor removida."
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK API key saved."
-#~ msgstr "Chave de API do SDK do Cursor salva."
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Cursor SDK is up to date."
-#~ msgstr "O SDK do Cursor está atualizado."
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Cursor SDK update targets"
-#~ msgstr "Destinos de atualização do SDK do Cursor"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Cursor SDK updated to v{nextVersion}."
-#~ msgstr "O SDK do Cursor foi atualizado para v{nextVersion}."
 
 #: src/renderer/commands/shortcutCatalog.ts
 #: src/renderer/components/providers/codex/index.tsx
@@ -6778,10 +6662,6 @@ msgstr "Descobrir"
 #: src/renderer/components/plugins/PluginMarketplace.tsx
 msgid "Discover skills and MCP servers from your marketplace sources."
 msgstr "Descubra habilidades e servidores MCP das suas fontes do marketplace."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Discovered routes"
-msgstr "Rotas descobertas"
 
 #: src/renderer/components/thread/AgentDiscoveryOverlay.tsx
 msgid "Discovering agents…"
@@ -8356,10 +8236,6 @@ msgid "First-class Command Code CLI integration using Poracode's native runtime.
 msgstr "Integração de primeira classe da CLI Command Code usando o tempo de execução nativo do Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "First-class Cursor integration using ACP or the public SDK runtime."
-#~ msgstr "Integração completa com o Cursor usando ACP ou o ambiente de execução público do SDK."
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Factory Droid integration using Poracode's ACP runtime."
 msgstr "Integração de primeira classe com o Factory Droid usando o runtime ACP do Poracode."
 
@@ -8370,10 +8246,6 @@ msgstr "Integração de primeira classe do Gemini CLI usando o runtime nativo do
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class GitHub Copilot CLI integration using Poracode's native runtime."
 msgstr "Integração de primeira classe do GitHub Copilot CLI usando o runtime nativo do Poracode."
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "First-class Grok Build CLI integration using Poracode's native runtime."
-#~ msgstr "Integração Grok Build CLI de primeira classe usando o tempo de execução nativo do Poracode."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "First-class Kimi Code CLI integration using Poracode's native runtime."
@@ -8530,10 +8402,6 @@ msgstr "Fontes e rolagem"
 #: src/renderer/utils/projectIcons.ts
 msgid "Food & drink"
 msgstr "Comida e bebida"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#~ msgid "For GUI chats, install Antigravity ACP."
-#~ msgstr "Para chats na interface gráfica, instale o Antigravity ACP."
 
 #: src/renderer/views/MainView/parts/Sidebar/parts/ForceDeleteBranchDialog.tsx
 msgid "Force Delete"
@@ -9050,10 +8918,6 @@ msgstr "Agrupado por projeto"
 msgid "GUI chat font size"
 msgstr "Tamanho da fonte do bate-papo da GUI"
 
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "GUI runtime"
-#~ msgstr "Runtime da interface"
-
 #: src/renderer/views/PullRequestsOverlay/detail/usePrDetailTabs.tsx
 msgid "Guide"
 msgstr "Guia"
@@ -9085,14 +8949,6 @@ msgstr "Transferir a liderança?"
 #: src/renderer/components/thread/ThreadHandoffMenuButton.tsx
 msgid "Hand off thread"
 msgstr "Transferir tópico"
-
-#: src/renderer/components/crew/LeadHandoffConfirm.tsx
-#~ msgid "Hand off to {targetLabel}?"
-#~ msgstr "Transferir para {targetLabel}?"
-
-#: src/renderer/components/crew/CrewMemberRow.tsx
-#~ msgid "Hand off to another lead…"
-#~ msgstr "Transferir para outro líder…"
 
 #: src/renderer/views/ProfileOverlay/parts/EditProfileDialog.tsx
 msgid "handle"
@@ -9241,10 +9097,6 @@ msgstr "Ocultar tudo"
 msgid "Hide browser"
 msgstr "Ocultar navegador"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Hide canonical runtime item inspector"
-#~ msgstr "Ocultar o inspetor de itens de tempo de execução canônico"
-
 #: src/renderer/components/thread/ThreadContextIndicator.tsx
 #: src/renderer/components/thread/ThreadUsageBubble.tsx
 msgid "Hide context usage details"
@@ -9303,10 +9155,6 @@ msgstr "Ocultar skills de {0}"
 #: src/renderer/components/thread/ThreadBackgroundTasksDock.tsx
 msgid "Hide tasks; they keep running"
 msgstr "Ocultar tarefas; elas continuam em execução"
-
-#: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/RightTerminalLayout.tsx
-#~ msgid "Hide terminal"
-#~ msgstr "Ocultar terminal"
 
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Hide this"
@@ -9867,10 +9715,6 @@ msgstr "Dentro deste projeto"
 msgid "Inspect"
 msgstr "Inspecionar"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Inspect canonical runtime items"
-#~ msgstr "Inspecione itens de tempo de execução canônicos"
-
 #: src/renderer/components/plugins/pluginCopy.ts
 msgid "Inspect threads and terminal panes, and drive git, pull requests, and schedules."
 msgstr "Inspecione tópicos e painéis de terminal e controle git, pull requests e agendamentos."
@@ -9911,23 +9755,6 @@ msgstr "Instale {0}."
 #: src/renderer/views/SettingsOverlay/parts/SingleAgentSettings/SingleAgentSettings.tsx
 msgid "Install {badge}"
 msgstr "Instalar {badge}"
-
-#: src/renderer/components/providers/antigravity/index.tsx
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-#~ msgid "Install ACP"
-#~ msgstr "Instalar ACP"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install ACP + SDK"
-#~ msgstr "Instalar ACP + SDK"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install ACP + SDK in {environment}"
-#~ msgstr "Instalar ACP + SDK em {environment}"
-
-#: src/renderer/views/SettingsOverlay/parts/antigravityRuntimeInstall.ts
-#~ msgid "Install ACP in {environment}"
-#~ msgstr "Instalar ACP em {environment}"
 
 #: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
 msgid "Install agents from the ACP registry"
@@ -9978,23 +9805,6 @@ msgstr "Instalar CLI / ACP em {environment}"
 msgid "Install CLI hooks"
 msgstr "Instale ganchos CLI"
 
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor Agent (ACP)"
-#~ msgstr "Instalar Cursor Agent (ACP)"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor Agent (ACP) in {environment}"
-#~ msgstr "Instalar Cursor Agent (ACP) em {environment}"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Install Cursor SDK"
-#~ msgstr "Instalar o SDK do Cursor"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Install Cursor SDK in {environment}"
-#~ msgstr "Instalar o SDK do Cursor em {environment}"
-
 #: src/renderer/components/common/GithubPollingNotice.tsx
 msgid "Install GitHub CLI (gh) on {executionHost}, then retry."
 msgstr "Instale o GitHub CLI (gh) no host {executionHost} e tente novamente."
@@ -10020,14 +9830,6 @@ msgstr "Instale Meta idb e idb_companion neste host para entrada e acessibilidad
 #: src/renderer/views/SettingsOverlay/parts/AcpRegistrySettings.tsx
 msgid "Install native providers first; use ACP for additional protocol agents."
 msgstr "Instale os provedores nativos primeiro; use ACP para agentes de protocolo adicionais."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Install Ollama on this host from <0>ollama.com/download</0>, then keep it running with <1>ollama serve</1>."
-msgstr "Instale o Ollama neste host em <0>ollama.com/download</0> e mantenha-o em execução com <1>ollama serve</1>."
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Install OpenCode for this host to detect Ollama models."
-msgstr "Instale o OpenCode para este host para detectar modelos Ollama."
 
 #: src/renderer/components/providers/opencode/OpenCodePluginsSettings.tsx
 msgid "Install OpenCode to manage its plugins."
@@ -10355,10 +10157,6 @@ msgstr "Paisagem à direita"
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
 msgid "Language"
 msgstr "Idioma"
-
-#: src/renderer/views/SettingsOverlay/parts/MobileSettingsIndex.tsx
-#~ msgid "Language and sidebar shortcuts"
-#~ msgstr "Idioma e atalhos da barra lateral"
 
 #: src/renderer/views/SettingsOverlay/parts/GeneralSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/settingsSearchIndex.ts
@@ -11217,10 +11015,6 @@ msgstr "Marcar como não lido"
 msgid "Mark as viewed"
 msgstr "Marcar como visto"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Mark done"
-#~ msgstr "Marcar como concluído"
-
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Mark Done"
@@ -11855,10 +11649,6 @@ msgstr "Modelos"
 msgid "Models available on the connected host for the selected language."
 msgstr "Modelos disponíveis no host conectado para o idioma selecionado."
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Models OpenCode discovered from this host's configured Ollama endpoint."
-msgstr "Modelos que o OpenCode descobriu no endpoint Ollama configurado neste host."
-
 #: src/renderer/components/providers/settings/CursorProviderSettings.tsx
 #: src/renderer/views/SettingsOverlay/parts/ProfileSettings.tsx
 msgid "Modes"
@@ -12261,10 +12051,6 @@ msgstr "Diretório home do novo perfil do Codex"
 #: src/renderer/views/SettingsOverlay/parts/CrewsSettings.tsx
 msgid "New crew"
 msgstr "Nova Crew"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "New Cursor profile API key"
-#~ msgstr "Chave de API do novo perfil do Cursor"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "New environment"
@@ -12806,10 +12592,6 @@ msgstr "Nenhum modelo disponível para {agent}. Verifique o agente nas Configura
 msgid "No models found"
 msgstr "Nenhum modelo encontrado"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "No Ollama models detected. Pull a model, then Refresh."
-msgstr "Nenhum modelo Ollama detectado. Baixe um modelo e atualize."
-
 #: src/renderer/views/SettingsOverlay/parts/MemorySettings.tsx
 msgid "No online paired hosts to sync with."
 msgstr "Nenhum host pareado online para sincronizar."
@@ -13084,10 +12866,6 @@ msgstr "Não é um repositório git"
 msgid "Not a Git repository"
 msgstr "Não é um repositório Git"
 
-#: src/renderer/components/thread/MoveThreadDialog.tsx
-#~ msgid "Not available on {targetLabel}: {crewRoleNames}. They stay in the crew but can't run there."
-#~ msgstr "Indisponível em {targetLabel}: {crewRoleNames}. Continuam na Crew, mas não podem ser executados lá."
-
 #: src/renderer/views/SettingsOverlay/parts/machineScope/MachineScopeRows.tsx
 msgid "Not detected on this machine yet."
 msgstr "Ainda não detectado nesta máquina."
@@ -13150,10 +12928,6 @@ msgstr "Não compatível"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServerProjectList.tsx
 msgid "Not synced"
 msgstr "Não sincronizado"
-
-#: src/renderer/components/thread/ContinueInProviderDialog.tsx
-#~ msgid "Note for {targetProviderLabel} (optional)"
-#~ msgstr "Nota para {targetProviderLabel} (opcional)"
 
 #: src/renderer/components/layout/PanelDock/panelTabMeta.ts
 #: src/renderer/components/thread/ThreadToolRail.tsx
@@ -13298,10 +13072,6 @@ msgstr "O Ollama não está acessível no host selecionado. Inicie o Ollama lá 
 #: src/renderer/views/SettingsOverlay/parts/OllamaModelDownloadPanel.tsx
 msgid "Ollama model download progress"
 msgstr "Progresso do download do modelo Ollama"
-
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Ollama models"
-msgstr "Modelos Ollama"
 
 #: src/renderer/views/SettingsOverlay/parts/AgentProfileDialog.tsx
 msgid "Ollama on {machineHostLabel}"
@@ -13628,10 +13398,6 @@ msgstr "Abrir no navegador"
 msgid "Open in editor"
 msgstr "Abrir no editor"
 
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Open in new window"
-#~ msgstr "Abrir em nova janela"
-
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
 msgid "Open in New Window"
 msgstr "Abrir em nova janela"
@@ -13880,10 +13646,6 @@ msgstr "Operador"
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Optional"
 msgstr "Opcional"
-
-#: src/renderer/components/privacy/TelemetryConsentPrompt.tsx
-#~ msgid "Optional and off by default. Poracode sends no telemetry unless you turn it on here or in Settings → Privacy."
-#~ msgstr "Opcional e desativado por padrão. O Poracode não envia telemetria a menos que você a ative aqui ou em Configurações → Privacidade."
 
 #: src/renderer/components/thread/ThreadRuntimeRequestPanel/parts/PlanReviewModal.tsx
 msgid "Optional comments on the plan as a whole"
@@ -14243,11 +14005,6 @@ msgstr "Colar chave de API"
 msgid "Paste as plain text"
 msgstr "Colar como texto simples"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Paste Cursor API key"
-#~ msgstr "Cole a chave de API do Cursor"
-
 #: src/renderer/components/mcp/McpServerEditor.tsx
 msgid "Paste either a named server object or an object wrapped in an mcpServers key."
 msgstr "Cole um objeto de servidor nomeado ou um objeto envolvido por uma chave mcpServers."
@@ -14408,10 +14165,6 @@ msgstr "Escolha um da lista para lê-lo, revisar as mudanças ou mesclá-lo."
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Pick the profile whose login to share"
 msgstr "Escolha o perfil cujo login será compartilhado"
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Pick the runtime that backs new Cursor GUI chats. Each runtime installs and authenticates on its own; open chats keep the runtime they started with."
-#~ msgstr "Escolha o tempo de execução usado pelos novos chats de GUI do Cursor. Cada um é instalado e autenticado separadamente; chats abertos mantêm aquele com que foram iniciados."
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/hooks/useElementPicker.ts
 msgid "Picker failed"
@@ -15282,10 +15035,6 @@ msgstr "Puxar ({behind})"
 msgid "Pull ↓{behind}"
 msgstr "Puxar ↓{behind}"
 
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
-msgid "Pull a model in a terminal with <0>ollama pull <model></0>, then Refresh."
-msgstr "Baixe um modelo em um terminal com <0>ollama pull <model></0> e atualize."
-
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Pull did not complete. Your local changes remain in a Poracode stash."
 msgstr "O pull não foi concluído. Suas alterações locais permanecem em um stash do Poracode."
@@ -15700,7 +15449,6 @@ msgid "Reference"
 msgstr "Referência"
 
 #. Button: re-fetch provider usage now
-#: src/renderer/components/providers/opencode/OpenCodeLocalModelsSettings.tsx
 #: src/renderer/components/providers/opencode/OpenCodePluginManager.tsx
 #: src/renderer/components/providers/settings/UsageProviderRow.tsx
 #: src/renderer/components/providers/UsageProviderCardView.tsx
@@ -15957,10 +15705,6 @@ msgstr "Remover conexão"
 msgid "Remove connection and environments"
 msgstr "Remover conexão e ambientes"
 
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Remove Cursor SDK API key"
-#~ msgstr "Remover chave de API do SDK do Cursor"
-
 #: src/renderer/views/SettingsOverlay/parts/HexVoiceSettings.tsx
 msgid "Remove engine"
 msgstr "Remover motor"
@@ -16097,10 +15841,6 @@ msgstr "Remover árvore de trabalho?"
 #: src/renderer/views/SettingsOverlay/parts/RemoteServersSettings.tsx
 msgid "Removes this device's saved connection and credentials. It does not stop the host or revoke access on other devices."
 msgstr "Remove a conexão e as credenciais salvas neste dispositivo. Não interrompe o host nem revoga o acesso em outros dispositivos."
-
-#: src/renderer/views/SettingsOverlay/parts/CursorProfileSettings.tsx
-#~ msgid "Removing {profileName} deletes its saved API key. Threads that use this profile will no longer find their agent."
-#~ msgstr "Remover {profileName} exclui a chave de API salva. Os tópicos que usam este perfil não encontrarão mais seu agente."
 
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Removing {profileName} drops it from Poracode. Its home directory and the Codex credentials inside it stay on disk."
@@ -17028,10 +16768,6 @@ msgid "Run gh auth login in a terminal on {executionHost}, then retry. If GH_TOK
 msgstr "Execute gh auth login em um terminal no host {executionHost} e tente novamente. Se GH_TOKEN ou GITHUB_TOKEN estiver definido, atualize ou remova o token inválido nesse host."
 
 #: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
-#~ msgid "Run Grok Build chats using the public SDK."
-#~ msgstr "Use o SDK público para conversar no Grok Build."
-
-#: src/renderer/views/SettingsOverlay/parts/agentRegistryNative.ts
 msgid "Run Grok Build in a terminal or use ACP for chat."
 msgstr "Execute o Grok Build em um terminal ou use ACP para conversar."
 
@@ -17247,18 +16983,6 @@ msgstr "Salvar perfil do Claude"
 #: src/renderer/components/providers/codex/profileSettings.tsx
 msgid "Save Codex profile"
 msgstr "Salvar perfil do Codex"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Save Cursor profile API key"
-#~ msgstr "Salvar chave de API do perfil do Cursor"
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "Save Cursor profile name"
-#~ msgstr "Salvar o nome do perfil do Cursor"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Save Cursor SDK API key"
-#~ msgstr "Salvar chave de API do SDK do Cursor"
 
 #: src/renderer/components/providers/devin/profileSettings.tsx
 msgid "Save Devin profile"
@@ -19277,10 +19001,6 @@ msgstr "Armazenado no host selecionado e compartilhado entre suas sessões."
 msgid "Stored on this device; the desktop keeps its own values."
 msgstr "Armazenado neste dispositivo; o desktop mantém os próprios valores."
 
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "Structured runtime"
-#~ msgstr "Runtime estruturado"
-
 #: src/renderer/components/providers/settings/CodexAdvancedSettings.tsx
 msgid "Sub-agent and planning defaults. They override config.toml and apply when a Codex session starts; running sessions keep their current values."
 msgstr "Padrões de subagentes e planejamento. Eles substituem o config.toml e valem quando uma sessão do Codex começa; sessões em andamento mantêm seus valores atuais."
@@ -20638,14 +20358,6 @@ msgstr "Este agente não oferece suporte às opções de modelo selecionadas. Es
 msgid "This agent is not installed."
 msgstr "Este agente não está instalado."
 
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "This API key authenticates this profile's SDK chats and its usage card."
-#~ msgstr "Esta chave de API autentica os chats SDK deste perfil e o cartão de uso."
-
-#: src/renderer/components/providers/settings/CursorProfileIdentity.tsx
-#~ msgid "This API key authenticates this profile's SDK chats and its usage card. It does not change the main Cursor CLI login."
-#~ msgstr "Esta chave de API autentica os chats SDK deste perfil e o cartão de uso. Ela não altera o login CLI do cartão principal do Cursor."
-
 #: src/renderer/views/PullRequestsOverlay/detail/header/PrCheckoutMenu.tsx
 msgid "This branch is already checked out in a worktree"
 msgstr "Este branch já está em checkout em uma árvore de trabalho"
@@ -20898,10 +20610,6 @@ msgstr "Este perfil não pode ser iniciado com o login e a configuração atuais
 #: src/renderer/components/providers/opencode/profileSettings.tsx
 msgid "This profile launches its own OpenCode server on the selected host. The model endpoint is not shared with the base OpenCode agent."
 msgstr "Este perfil inicia seu próprio servidor OpenCode no host selecionado. O endpoint do modelo não é compartilhado com o agente OpenCode base."
-
-#: src/renderer/components/providers/settings/CursorProviderSettings.tsx
-#~ msgid "This profile runs on the Cursor SDK. Cursor CLI and ACP share one machine login, so they stay on the main Cursor tile."
-#~ msgstr "Este perfil é executado no Cursor SDK. Cursor CLI e ACP compartilham um único login na máquina, então eles ficam no cartão principal do Cursor."
 
 #. placeholder {0}: status.label
 #: src/renderer/components/providers/devin/profileSettings.tsx
@@ -21940,10 +21648,6 @@ msgstr "Não foi possível atualizar {agentLabel}."
 msgid "Unable to update {updateLabel}."
 msgstr "Não foi possível atualizar {updateLabel}."
 
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Unable to update Cursor SDK."
-#~ msgstr "Não foi possível atualizar o SDK do Cursor."
-
 #: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
 #: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
 msgid "Unable to update Grok Build SDK."
@@ -22111,10 +21815,6 @@ msgstr "Descarregar tópico"
 #: src/renderer/components/layout/UnifiedRightPanel.tsx
 msgid "Unlock panel from the open thread"
 msgstr "Desafixar o painel do tópico aberto"
-
-#: src/renderer/components/thread/ThreadView.tsx
-#~ msgid "Unmark done"
-#~ msgstr "Desmarcar como concluído"
 
 #: src/renderer/components/thread/CompactThreadHeader.tsx
 #: src/renderer/views/MainView/parts/Sidebar/parts/useThreadActionMenu.tsx
@@ -22287,19 +21987,6 @@ msgstr "Atualizar branch"
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update checks are not available in development mode."
 msgstr "As verificações de atualização não estão disponíveis no modo de desenvolvimento."
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Update Cursor SDK"
-#~ msgstr "Atualizar o SDK do Cursor"
-
-#: src/renderer/views/SettingsOverlay/parts/cursorRuntimeInstall.ts
-#~ msgid "Update Cursor SDK in {environment}"
-#~ msgstr "Atualizar o SDK do Cursor em {environment}"
-
-#: src/renderer/views/SettingsOverlay/parts/CursorSdkRuntimeSetup.tsx
-#~ msgid "Update Cursor SDK to v{availableVersion}"
-#~ msgstr "Atualizar o SDK do Cursor para v{availableVersion}"
 
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Update error: {detail}"
