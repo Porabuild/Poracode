@@ -10,6 +10,7 @@ import type { RuntimeChatItem } from "@/renderer/state/slices/runtimeEventSlice"
 import { ChatPaneActionsContext } from "../../chatPaneActionsContext";
 import { resolveThreadHtmlVisualFileReferences } from "../../../threadTranscriptMarkdown";
 import { AssistantMessage } from "./AssistantMessage";
+import { SuppressInitialStreamReveal } from "@/renderer/hooks/streamRevealProgress";
 
 const sandbox = vi.hoisted(() => ({ endpoint: undefined as string | undefined }));
 vi.mock("./mcpAppSandboxEndpoint", () => ({
@@ -852,6 +853,147 @@ describe("AssistantMessage", () => {
       expect(view.container.querySelector(".poracode-message-action-strip")).toHaveClass(
         "[@media(hover:hover)]:opacity-0",
       );
+    });
+  });
+
+  describe("background stream progression and initial reveal suppression", () => {
+    it("renders background-streamed text as already caught up when mounted after elapsed time", () => {
+      let clock = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+      try {
+        const threadId = "bg-thread-full";
+        const itemId = "bg-item-1";
+        const text = "Background streamed response. ".repeat(20).trimEnd();
+        act(() => {
+          useAppStore.getState().clearThreadRuntimeEvents(threadId);
+          useAppStore.getState().applyRuntimeEvents(threadId, [
+            { type: "item.started", threadId, itemId, itemType: "assistant_message" },
+            {
+              type: "content.delta",
+              threadId,
+              itemId,
+              stream: "assistant_text",
+              delta: text,
+            },
+          ]);
+        });
+
+        clock += 5_000;
+        const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]![itemId]!;
+        const { container } = render(
+          <AppProvider>
+            <AssistantMessage threadId={threadId} item={item} isTurnActive />
+          </AppProvider>,
+        );
+        expect(container.textContent).toBe(text);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    });
+
+    it("resumes mid-chunk from background progress rather than restarting from empty", () => {
+      let clock = 1_000;
+      vi.spyOn(performance, "now").mockImplementation(() => clock);
+      const frames = new Map<number, FrameRequestCallback>();
+      let nextFrame = 0;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        frames.set(++nextFrame, callback);
+        return nextFrame;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+      try {
+        const threadId = "bg-thread-mid";
+        const itemId = "bg-item-mid";
+        const chunk1 = "First background chunk. ".repeat(10);
+        const chunk2 = "Second background chunk. ".repeat(40);
+        act(() => {
+          useAppStore.getState().clearThreadRuntimeEvents(threadId);
+          useAppStore.getState().applyRuntimeEvents(threadId, [
+            { type: "item.started", threadId, itemId, itemType: "assistant_message" },
+            {
+              type: "content.delta",
+              threadId,
+              itemId,
+              stream: "assistant_text",
+              delta: chunk1,
+            },
+          ]);
+        });
+
+        clock += 2_000;
+        act(() => {
+          useAppStore.getState().applyRuntimeEvents(threadId, [
+            {
+              type: "content.delta",
+              threadId,
+              itemId,
+              stream: "assistant_text",
+              delta: chunk2,
+            },
+          ]);
+        });
+
+        clock += 100;
+        const item = useAppStore.getState().runtimeItemsByIdByThread[threadId]![itemId]!;
+        const { container } = render(
+          <AppProvider>
+            <AssistantMessage threadId={threadId} item={item} isTurnActive />
+          </AppProvider>,
+        );
+
+        expect(container.textContent!.length).toBeGreaterThan(chunk1.length);
+        expect(container.textContent!.length).toBeLessThan((chunk1 + chunk2).length);
+        expect(frames.size).toBe(1);
+      } finally {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("shows buffered text immediately when SuppressInitialStreamReveal is true and types later deltas smoothly", () => {
+      const frames = new Map<number, FrameRequestCallback>();
+      let nextFrame = 0;
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        frames.set(++nextFrame, callback);
+        return nextFrame;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+      try {
+        const initial = "Buffered subagent history. ".repeat(10).trimEnd();
+        const item: RuntimeChatItem = {
+          id: "subagent-suppress-item",
+          type: "assistant_message",
+          state: "updated",
+          streams: { assistant_text: initial },
+          observedLive: true,
+        };
+        const view = render(
+          <AppProvider>
+            <SuppressInitialStreamReveal value={true}>
+              <AssistantMessage threadId="subagent-thread" item={item} isTurnActive />
+            </SuppressInitialStreamReveal>
+          </AppProvider>,
+        );
+        expect(view.container.textContent).toBe(initial);
+        expect(frames.size).toBe(0);
+
+        const nextText = `${initial}${"New live delta. ".repeat(20)}`;
+        view.rerender(
+          <AppProvider>
+            <SuppressInitialStreamReveal value={false}>
+              <AssistantMessage
+                threadId="subagent-thread"
+                item={{ ...item, streams: { assistant_text: nextText } }}
+                isTurnActive
+              />
+            </SuppressInitialStreamReveal>
+          </AppProvider>,
+        );
+        expect(view.container.textContent).toBe(initial);
+        expect(frames.size).toBe(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   });
 

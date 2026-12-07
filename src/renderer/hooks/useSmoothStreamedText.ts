@@ -1,13 +1,20 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   INITIAL_STREAM_REVEAL_RATE,
+  advanceStreamReveal,
   streamArrivalRate,
-  streamRevealVelocity,
 } from "@/shared/streamReveal";
+import { PaneVisibility } from "@/renderer/paneVisibility";
+import {
+  SuppressInitialStreamReveal,
+  nowMs,
+  readStreamRevealProgress,
+  syncStreamRevealProgress,
+} from "./streamRevealProgress";
 
-const MAX_FRAME_SECONDS = 0.05;
 const IDLE_GRACE_MS = 200;
 const FRAME_TIME_TOLERANCE_MS = 0.5;
+const STALLED_FRAME_THRESHOLD_MS = 120;
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 let reducedMotionMedia: MediaQueryList | null = null;
@@ -35,33 +42,66 @@ function getReducedMotionSnapshot(): boolean {
   return getReducedMotionMedia()?.matches ?? false;
 }
 
+function subscribeToDocumentHidden(onChange: () => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", onChange);
+  return () => {
+    document.removeEventListener("visibilitychange", onChange);
+  };
+}
+
+function getDocumentHiddenSnapshot(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
 const subscribeToNothing = () => () => {};
 const getFalseSnapshot = () => false;
+
+export interface SmoothStreamedTextOptions {
+  progressKey?: string;
+  initialVelocity?: number;
+  initialArrivalRate?: number;
+}
 
 export function useSmoothStreamedText(
   text: string,
   isStreaming: boolean,
   minEmitIntervalMs = 0,
   initialText = text,
+  options?: SmoothStreamedTextOptions,
 ): string {
   const reduceMotion = useSyncExternalStore(
     isStreaming ? subscribeToReducedMotion : subscribeToNothing,
     isStreaming ? getReducedMotionSnapshot : getFalseSnapshot,
     getFalseSnapshot,
   );
-  const animate = isStreaming && !reduceMotion;
+  const documentHidden = useSyncExternalStore(
+    isStreaming ? subscribeToDocumentHidden : subscribeToNothing,
+    isStreaming ? getDocumentHiddenSnapshot : getFalseSnapshot,
+    getFalseSnapshot,
+  );
+  const paneVisible = useContext(PaneVisibility);
+  const suppressInitialReveal = useContext(SuppressInitialStreamReveal);
+  const animate = isStreaming && !reduceMotion && !suppressInitialReveal;
+  const isVisible = paneVisible && !documentHidden;
+
   const [revealed, setRevealed] = useState(initialText);
   const targetRef = useRef(text);
   const shownRef = useRef(initialText.length);
   const emittedRef = useRef(initialText.length);
-  const velocityRef = useRef(0);
-  const arrivalRateRef = useRef(INITIAL_STREAM_REVEAL_RATE);
+  const velocityRef = useRef(options?.initialVelocity ?? 0);
+  const arrivalRateRef = useRef(options?.initialArrivalRate ?? INITIAL_STREAM_REVEAL_RATE);
   const lastChunkTimeRef = useRef(0);
   const idleSinceRef = useRef<number | null>(null);
   const frameRef = useRef<number | null>(null);
-  const lastFrameRef = useRef(0);
+  const lastFrameRef = useRef<number | null>(null);
+  const lastClockRef = useRef<number>(nowMs());
+  const pendingFrameQueuedAtRef = useRef<number | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
   const nextEmitAtRef = useRef<number | null>(null);
   const minEmitIntervalRef = useRef(minEmitIntervalMs);
+  const progressKeyRef = useRef(options?.progressKey);
+  const isVisibleRef = useRef(isVisible);
   const tickRef = useRef<(now: number) => void>(() => undefined);
 
   useEffect(() => {
@@ -69,39 +109,54 @@ export function useSmoothStreamedText(
     nextEmitAtRef.current = null;
   }, [minEmitIntervalMs]);
 
+  useEffect(() => {
+    progressKeyRef.current = options?.progressKey;
+    isVisibleRef.current = isVisible;
+  }, [options?.progressKey, isVisible]);
+
   // Latest-tick holder: assigned in an effect (never during render). The tick
   // closure only touches refs and the stable setRevealed, so one assignment on
   // mount stays fresh; rAF callbacks always read through the ref.
   useEffect(() => {
     tickRef.current = (now: number) => {
       frameRef.current = null;
+      if (!isVisibleRef.current) return;
+
       const previous = lastFrameRef.current;
-      const elapsed = previous ? Math.min((now - previous) / 1_000, MAX_FRAME_SECONDS) : 0.016;
+      let elapsed: number;
+      if (previous !== null) {
+        elapsed = Math.max(0, (now - previous) / 1_000);
+      } else {
+        const wallGapMs =
+          pendingFrameQueuedAtRef.current !== null ? nowMs() - pendingFrameQueuedAtRef.current : 0;
+        elapsed = wallGapMs > STALLED_FRAME_THRESHOLD_MS ? wallGapMs / 1_000 : 0.016;
+      }
       lastFrameRef.current = now;
+      pendingFrameQueuedAtRef.current = null;
+
+      const wallNow = nowMs();
+      lastClockRef.current = wallNow;
 
       const target = targetRef.current;
       if (shownRef.current > target.length) shownRef.current = target.length;
       const backlog = target.length - shownRef.current;
-      velocityRef.current = streamRevealVelocity(
-        velocityRef.current,
-        arrivalRateRef.current,
-        backlog,
+      const advanced = advanceStreamReveal(
+        {
+          shown: shownRef.current,
+          velocity: velocityRef.current,
+          arrivalRate: arrivalRateRef.current,
+        },
+        target.length,
+        elapsed,
       );
+      shownRef.current = advanced.shown;
+      velocityRef.current = advanced.velocity;
 
       if (backlog > 0) {
         idleSinceRef.current = null;
-        shownRef.current = Math.min(
-          target.length,
-          shownRef.current + velocityRef.current * elapsed,
-        );
-        if (target.length - shownRef.current < 0.25) {
-          shownRef.current = target.length;
-        }
-      } else {
+      } else if (idleSinceRef.current === null) {
         // Backlog is drained; record when idle began for the grace window
-        if (idleSinceRef.current === null) {
-          idleSinceRef.current = now;
-        }
+        idleSinceRef.current = now;
       }
 
       const nextCount = Math.floor(shownRef.current);
@@ -125,6 +180,20 @@ export function useSmoothStreamedText(
         setRevealed(nextCount >= target.length ? target : target.slice(0, nextCount));
       }
 
+      if (progressKeyRef.current) {
+        syncStreamRevealProgress(
+          progressKeyRef.current,
+          target.length,
+          {
+            shown: shownRef.current,
+            velocity: velocityRef.current,
+            arrivalRate: arrivalRateRef.current,
+          },
+          lastChunkTimeRef.current,
+          wallNow,
+        );
+      }
+
       if (target.length > shownRef.current) {
         frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
       } else if (idleSinceRef.current !== null && now - idleSinceRef.current < IDLE_GRACE_MS) {
@@ -135,31 +204,16 @@ export function useSmoothStreamedText(
         // position has caught up; keep the frame loop alive until it is emitted.
         frameRef.current = requestAnimationFrame((nextNow) => tickRef.current(nextNow));
       } else {
-        lastFrameRef.current = 0;
+        lastFrameRef.current = null;
         idleSinceRef.current = null;
       }
     };
   }, []);
 
   useEffect(() => {
+    const now = nowMs();
     const previousTarget = targetRef.current;
     const isAppendOnly = text.startsWith(previousTarget);
-    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-
-    if (isAppendOnly && text.length > previousTarget.length) {
-      const deltaChars = text.length - previousTarget.length;
-      const lastChunkTime = lastChunkTimeRef.current;
-      if (lastChunkTime > 0) {
-        arrivalRateRef.current = streamArrivalRate(
-          arrivalRateRef.current,
-          deltaChars,
-          (now - lastChunkTime) / 1_000,
-        );
-      }
-      lastChunkTimeRef.current = now;
-    }
-
-    targetRef.current = text;
 
     if (!animate || !isAppendOnly) {
       if (frameRef.current !== null) {
@@ -172,22 +226,182 @@ export function useSmoothStreamedText(
       arrivalRateRef.current = INITIAL_STREAM_REVEAL_RATE;
       lastChunkTimeRef.current = 0;
       idleSinceRef.current = null;
-      lastFrameRef.current = 0;
+      lastFrameRef.current = null;
+      pendingFrameQueuedAtRef.current = null;
       nextEmitAtRef.current = null;
+      hiddenAtRef.current = null;
+      lastClockRef.current = now;
+      targetRef.current = text;
       setRevealed(text);
+      if (progressKeyRef.current && text.length > 0 && suppressInitialReveal) {
+        syncStreamRevealProgress(
+          progressKeyRef.current,
+          text.length,
+          {
+            shown: text.length,
+            velocity: 0,
+            arrivalRate: INITIAL_STREAM_REVEAL_RATE,
+          },
+          0,
+          now,
+        );
+      }
       return;
     }
 
+    const wasHidden = hiddenAtRef.current !== null;
+
+    const noteChunkArrival = () => {
+      const deltaChars = text.length - previousTarget.length;
+      const lastChunkTime = lastChunkTimeRef.current;
+      if (lastChunkTime > 0) {
+        arrivalRateRef.current = streamArrivalRate(
+          arrivalRateRef.current,
+          deltaChars,
+          (now - lastChunkTime) / 1_000,
+        );
+      }
+      lastChunkTimeRef.current = now;
+    };
+
+    if (!isVisible) {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
+      lastFrameRef.current = null;
+      pendingFrameQueuedAtRef.current = null;
+      const justHid = hiddenAtRef.current === null;
+      if (justHid) {
+        hiddenAtRef.current = now;
+      }
+      const advanced = advanceStreamReveal(
+        {
+          shown: shownRef.current,
+          velocity: velocityRef.current,
+          arrivalRate: arrivalRateRef.current,
+        },
+        previousTarget.length,
+        Math.max(0, (now - lastClockRef.current) / 1_000),
+      );
+      shownRef.current = advanced.shown;
+      velocityRef.current = advanced.velocity;
+      if (text.length > previousTarget.length) noteChunkArrival();
+      targetRef.current = text;
+      lastClockRef.current = now;
+      if (justHid && progressKeyRef.current) {
+        syncStreamRevealProgress(
+          progressKeyRef.current,
+          text.length,
+          {
+            shown: shownRef.current,
+            velocity: velocityRef.current,
+            arrivalRate: arrivalRateRef.current,
+          },
+          lastChunkTimeRef.current,
+          now,
+        );
+      }
+      return;
+    }
+
+    if (wasHidden) {
+      hiddenAtRef.current = null;
+      if (text.length > previousTarget.length) noteChunkArrival();
+      targetRef.current = text;
+
+      const shared = progressKeyRef.current
+        ? readStreamRevealProgress(progressKeyRef.current, text.length, now)
+        : null;
+      if (shared && shared.targetLength === text.length) {
+        shownRef.current = Math.max(shownRef.current, shared.shown);
+        velocityRef.current = shownRef.current >= text.length ? 0 : shared.velocity;
+        arrivalRateRef.current = shared.arrivalRate;
+        lastChunkTimeRef.current = shared.lastChunkTime;
+      } else {
+        const elapsed = Math.max(0, (now - lastClockRef.current) / 1_000);
+        const advanced = advanceStreamReveal(
+          {
+            shown: shownRef.current,
+            velocity: velocityRef.current,
+            arrivalRate: arrivalRateRef.current,
+          },
+          text.length,
+          elapsed,
+        );
+        shownRef.current = advanced.shown;
+        velocityRef.current = advanced.velocity;
+      }
+
+      lastClockRef.current = now;
+      lastFrameRef.current = null;
+      nextEmitAtRef.current = null;
+      idleSinceRef.current = null;
+
+      const nextCount = Math.floor(shownRef.current);
+      if (nextCount !== emittedRef.current) {
+        emittedRef.current = nextCount;
+        setRevealed(nextCount >= text.length ? text : text.slice(0, nextCount));
+      }
+      if (text.length > shownRef.current && frameRef.current === null) {
+        pendingFrameQueuedAtRef.current = now;
+        frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
+      }
+      return;
+    }
+
+    if (text.length > previousTarget.length) {
+      if (
+        now - lastClockRef.current > STALLED_FRAME_THRESHOLD_MS &&
+        shownRef.current < previousTarget.length
+      ) {
+        const advanced = advanceStreamReveal(
+          {
+            shown: shownRef.current,
+            velocity: velocityRef.current,
+            arrivalRate: arrivalRateRef.current,
+          },
+          previousTarget.length,
+          Math.max(0, (now - lastClockRef.current) / 1_000),
+        );
+        shownRef.current = advanced.shown;
+        velocityRef.current = advanced.velocity;
+        lastClockRef.current = now;
+      }
+      noteChunkArrival();
+    }
+
+    targetRef.current = text;
+
     if (text.length > shownRef.current && frameRef.current === null) {
+      lastClockRef.current = now;
+      pendingFrameQueuedAtRef.current = now;
       frameRef.current = requestAnimationFrame((frameNow) => tickRef.current(frameNow));
     }
-  }, [animate, text]);
+  }, [animate, text, isVisible, suppressInitialReveal]);
 
   useEffect(
     () => () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
-      lastFrameRef.current = 0;
+      lastFrameRef.current = null;
+      pendingFrameQueuedAtRef.current = null;
+      const now = nowMs();
+      hiddenAtRef.current = now;
+      lastClockRef.current = now;
+      if (progressKeyRef.current) {
+        syncStreamRevealProgress(
+          progressKeyRef.current,
+          targetRef.current.length,
+          {
+            shown: shownRef.current,
+            velocity: velocityRef.current,
+            arrivalRate: arrivalRateRef.current,
+          },
+          lastChunkTimeRef.current,
+          now,
+        );
+      }
     },
     [],
   );

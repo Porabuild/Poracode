@@ -1,6 +1,12 @@
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useContext, useEffect, useMemo, useState } from "react";
 import type { ProjectLocation } from "@/shared/contracts";
+import { INITIAL_STREAM_REVEAL_RATE } from "@/shared/streamReveal";
 import { useSmoothStreamedText } from "@/renderer/hooks/useSmoothStreamedText";
+import {
+  SuppressInitialStreamReveal,
+  readStreamRevealProgress,
+  streamRevealPaintScope,
+} from "@/renderer/hooks/streamRevealProgress";
 import { useChatPaneActions } from "../../chatPaneActionsContext";
 import { normalizeChatProjectPath } from "../../chatPathUtils";
 import { ChatExternalLink } from "./ChatExternalLink";
@@ -36,9 +42,28 @@ export function SmoothItemMarkdown({
   isStreaming,
   initialRevealKey,
 }: SmoothItemMarkdownProps) {
-  const [initialText] = useState(() =>
-    initialRevealKey && !revealedStreamKeys.has(initialRevealKey) ? "" : text,
-  );
+  const suppressInitialReveal = useContext(SuppressInitialStreamReveal);
+  const [initialReveal] = useState(() => {
+    if (suppressInitialReveal || !initialRevealKey) {
+      return { text, velocity: 0, arrivalRate: INITIAL_STREAM_REVEAL_RATE };
+    }
+    if (
+      revealedStreamKeys.has(initialRevealKey) ||
+      revealedStreamKeys.has(streamRevealPaintScope(initialRevealKey))
+    ) {
+      return { text, velocity: 0, arrivalRate: INITIAL_STREAM_REVEAL_RATE };
+    }
+    const progress = readStreamRevealProgress(initialRevealKey, text.length);
+    if (progress) {
+      const count = Math.min(text.length, Math.floor(progress.shown));
+      return {
+        text: count >= text.length ? text : text.slice(0, count),
+        velocity: progress.velocity,
+        arrivalRate: progress.arrivalRate,
+      };
+    }
+    return { text: "", velocity: 0, arrivalRate: INITIAL_STREAM_REVEAL_RATE };
+  });
   const chunkedPlainText = shouldUseChunkedPlainText(text);
   // Long plain output is still readable as it arrives; limiting DOM updates
   // avoids repeatedly re-laying out an ever-growing paragraph every frame.
@@ -47,7 +72,12 @@ export function SmoothItemMarkdown({
     text,
     isStreaming,
     chunkedPlainText ? 1_000 : 1_000 / 60,
-    initialText,
+    initialReveal.text,
+    {
+      ...(initialRevealKey ? { progressKey: initialRevealKey } : {}),
+      initialVelocity: initialReveal.velocity,
+      initialArrivalRate: initialReveal.arrivalRate,
+    },
   );
   const hasRevealedText = smoothedText.length > 0;
   useEffect(() => {

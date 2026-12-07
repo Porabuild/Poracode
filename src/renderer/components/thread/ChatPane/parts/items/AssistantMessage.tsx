@@ -32,6 +32,7 @@ import { HtmlVisualFile } from "./HtmlVisualFile";
 import type { HtmlVisualFilePart, SplitHtmlVisualFileReferences } from "./htmlVisualFileReference";
 import { NativeVisual } from "./NativeVisual";
 import { SmoothItemMarkdown } from "./ItemMarkdown";
+import { streamRevealKey, streamRevealSegmentKey } from "@/renderer/hooks/streamRevealProgress";
 import { WindowedPlainText } from "./WindowedPlainText";
 import { useWindowedAssistantText } from "./useWindowedAssistantText";
 import { isMessageReplyFormFallback } from "../../../messageReplyForms";
@@ -121,7 +122,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         threadId={threadId}
         itemId={item.id}
         isTurnActive={isTurnActive}
-        initialRevealKey={item.observedLive && isTurnActive ? `${threadId}\0${item.id}` : undefined}
+        initialRevealKey={
+          item.observedLive && isTurnActive
+            ? streamRevealKey(threadId, item.id, "assistant_text")
+            : undefined
+        }
         {...(retention ? { retention } : {})}
       />
     ) : null;
@@ -263,7 +268,9 @@ function AssistantTextBody({
           key={index}
           text={part.text}
           isStreaming={isStreaming}
-          initialRevealKey={initialRevealKey}
+          initialRevealKey={
+            initialRevealKey ? streamRevealSegmentKey(initialRevealKey, index) : undefined
+          }
         />
       ),
     );

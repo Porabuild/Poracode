@@ -28,6 +28,11 @@ import {
 import { hydrateRuntimeStream } from "./runtimeStreamRetention";
 import type { RuntimeChatItem } from "./runtimeChatItem";
 import {
+  clearThreadStreamRevealProgress,
+  recordRuntimeStreamEvents,
+  resetAllStreamRevealProgress,
+} from "@/renderer/hooks/streamRevealProgress";
+import {
   getRuntimeItemPayload as readRuntimeItemPayload,
   type CheckpointRuntimeItem,
 } from "@/shared/runtimeItemVisibility";
@@ -278,6 +283,7 @@ export function createInitialRuntimeEventState(): Pick<
   | "runtimeHydrationStatus"
 > {
   runtimeHydrationPendingStartedAtMs.clear();
+  resetAllStreamRevealProgress();
   return {
     runtimeItemIdsByThread: {},
     runtimeItemsByIdByThread: {},
@@ -319,20 +325,53 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
 
   applyRuntimeEvent: (threadId, event) => {
     markLiveCrossagentItems(threadId, [event]);
-    const next = applyRuntimeEventsToState(get(), threadId, [event]);
-    if (Object.keys(next).length > 0) set(next);
+    const prevState = get();
+    const next = applyRuntimeEventsToState(prevState, threadId, [event]);
+    if (Object.keys(next).length > 0) {
+      const nextItemsByThread = next.runtimeItemsByIdByThread ?? prevState.runtimeItemsByIdByThread;
+      recordRuntimeStreamEvents(
+        threadId,
+        [event],
+        prevState.runtimeItemsByIdByThread[threadId],
+        nextItemsByThread[threadId],
+      );
+      set(next);
+    }
   },
 
   applyRuntimeEvents: (threadId, events) => {
     markLiveCrossagentItems(threadId, events);
-    const next = applyRuntimeEventsToState(get(), threadId, events);
-    if (Object.keys(next).length > 0) set(next);
+    const prevState = get();
+    const next = applyRuntimeEventsToState(prevState, threadId, events);
+    if (Object.keys(next).length > 0) {
+      const nextItemsByThread = next.runtimeItemsByIdByThread ?? prevState.runtimeItemsByIdByThread;
+      recordRuntimeStreamEvents(
+        threadId,
+        events,
+        prevState.runtimeItemsByIdByThread[threadId],
+        nextItemsByThread[threadId],
+      );
+      set(next);
+    }
   },
 
   applyRuntimeEventBatches: (batches) => {
     for (const batch of batches) markLiveCrossagentItems(batch.threadId, batch.events);
-    const next = applyRuntimeEventBatchesToState(get(), batches);
-    if (Object.keys(next).length > 0) set(next);
+    const prevState = get();
+    const next = applyRuntimeEventBatchesToState(prevState, batches);
+    if (Object.keys(next).length > 0) {
+      const nextItemsByThread = next.runtimeItemsByIdByThread ?? prevState.runtimeItemsByIdByThread;
+      for (const batch of batches) {
+        if (batch.events.length === 0) continue;
+        recordRuntimeStreamEvents(
+          batch.threadId,
+          batch.events,
+          prevState.runtimeItemsByIdByThread[batch.threadId],
+          nextItemsByThread[batch.threadId],
+        );
+      }
+      set(next);
+    }
   },
 
   clearThreadRuntimeEvents: (threadId, options) =>
@@ -340,6 +379,9 @@ export const createRuntimeEventSlice: SliceCreator<RuntimeEventSlice> = (set, ge
       if (options?.keepTranscript || options?.keepPromptIndex)
         invalidateThreadPromptIndex(threadId);
       else forgetThreadPromptIndex(threadId);
+      if (!options?.keepTranscript) {
+        clearThreadStreamRevealProgress(threadId);
+      }
       clearRuntimeStructuralChangeHint(threadId);
       forgetThreadGalleryCache(threadId);
       if (
