@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Button, Dropdown, Label, Tooltip } from "@heroui/react";
+import { Dropdown, Label, Tooltip } from "@heroui/react";
 import {
   ArrowLeft,
   Ellipsis,
@@ -15,7 +15,7 @@ import {
   Maximize2,
   PanelRightClose,
   PictureInPicture2,
-  X,
+  type LucideIcon,
 } from "lucide-react";
 import { useLingui } from "@lingui/react/macro";
 import { AgentPanelTitleRow } from "./AgentPanelTitleRow";
@@ -97,7 +97,6 @@ export function UnifiedRightPanel(props: {
   showDocksTab?: boolean;
   showSubagentTab?: boolean;
   showBrowserTab?: boolean;
-  onCloseSubagent?: () => void;
   onBackSubagent?: () => void;
   projectName: string | undefined;
   onExpandGitToOverlay?: () => void;
@@ -159,7 +158,6 @@ export function UnifiedRightPanel(props: {
     showDocksTab = false,
     showSubagentTab = false,
     showBrowserTab = true,
-    onCloseSubagent,
     onBackSubagent,
     projectName,
     onExpandGitToOverlay,
@@ -338,6 +336,48 @@ export function UnifiedRightPanel(props: {
     },
   ] as const;
 
+  // The subagent page lives inside the Thread Info ("docks") slot: the strip
+  // keeps one button there whose glyph, label and press target follow the live
+  // subagent context instead of adding a second icon.
+  type StripTab = {
+    id: RightPanelTab;
+    label: string;
+    icon: LucideIcon;
+    visible: boolean;
+    onOpen?: (() => void) | undefined;
+    /** Custom press action; falls back to `onOpen`, then `onTabChange(id)`. */
+    onPress?: (() => void) | undefined;
+    slotTabs: readonly RightPanelTab[];
+  };
+  const stripTabs: StripTab[] = tabs.flatMap((tab): StripTab[] => {
+    if (tab.id === "subagent") return [];
+    if (tab.id !== "docks") {
+      return [
+        {
+          id: tab.id,
+          label: tab.label,
+          icon: tab.icon,
+          visible: tab.visible,
+          onOpen: tab.onOpen,
+          slotTabs: [tab.id] as const,
+        },
+      ];
+    }
+    return [
+      {
+        id: "docks" as const,
+        label: activeTab === "subagent" ? labels.subagent : labels.docks,
+        icon: activeTab === "subagent" ? PANEL_TAB_ICONS.subagent : PANEL_TAB_ICONS.docks,
+        visible: tab.visible || showSubagentTab,
+        // While the subagent page is showing, the merged slot is a second exit:
+        // it runs the same clear-and-return action as the header back arrow
+        // instead of a plain tab switch that would leave stale context.
+        onPress: activeTab === "subagent" ? onBackSubagent : undefined,
+        slotTabs: ["docks", "subagent"] as const,
+      },
+    ];
+  });
+
   const splitEntry =
     splitTab && splitTab !== activeTab
       ? tabs.find((tab) => tab.id === splitTab && tab.visible && tab.content !== undefined)
@@ -354,9 +394,10 @@ export function UnifiedRightPanel(props: {
   const isTabOnScreen = (tab: RightPanelTab) =>
     tab === activeTab || tab === splitEntry?.id || dockedTabs.includes(tab);
 
-  const visibleTabs = tabs.filter((tab) => tab.visible);
-  const pressTab = (tab: (typeof tabs)[number]) => {
-    if (tab.onOpen) tab.onOpen();
+  const visibleTabs = stripTabs.filter((tab) => tab.visible);
+  const pressTab = (tab: (typeof stripTabs)[number]) => {
+    const action = tab.onPress ?? tab.onOpen;
+    if (action) action();
     else onTabChange(tab.id);
   };
 
@@ -386,7 +427,8 @@ export function UnifiedRightPanel(props: {
     ? t`Switching threads updates this panel to the focused thread's project and worktree.`
     : t`Switching threads keeps this panel on the current project and worktree.`;
   const overflowActive =
-    overflowedTabs.some((tab) => isTabOnScreen(tab.id)) || (lockOverflowed && followsThread);
+    overflowedTabs.some((tab) => tab.slotTabs.some(isTabOnScreen)) ||
+    (lockOverflowed && followsThread);
 
   const visibleTabSignature = visibleTabs.map((tab) => tab.id).join(",");
   const overflowKey = headerOverflow.overflowed.join(",");
@@ -531,9 +573,10 @@ export function UnifiedRightPanel(props: {
     if (overflowed.has(tab.id)) return null;
     const Icon = tab.icon;
     // Lit whenever the panel is painted somewhere — the active layer, the
-    // split half, or a bottom dock slot.
-    const onScreen = isTabOnScreen(tab.id);
-    const isPrimary = tab.id === activeTab;
+    // split half, or a bottom dock slot. Merged slots (Thread Info hosting
+    // the subagent page) light up for either of their tabs.
+    const onScreen = tab.slotTabs.some(isTabOnScreen);
+    const isPrimary = tab.slotTabs.includes(activeTab);
     const isSecondary = onScreen && !isPrimary;
     const buttonClass = `relative z-[1] ${panelHeaderTabIconButtonClass(
       isPrimary,
@@ -677,36 +720,30 @@ export function UnifiedRightPanel(props: {
   );
 
   const subagentBar = hasSubagentTitle ? (
-    <AgentPanelTitleRow
-      className="poracode-right-panel-subagent-meta"
-      title={subagentTitle}
-      leading={
-        onBackSubagent ? (
-          <Button
-            isIconOnly
-            size="sm"
-            variant="ghost"
-            className={`${dragCtl} ${panelHeaderIconButtonClass} size-5 min-h-0 min-w-0`}
-            aria-label={t`Back to Thread Info`}
-            onPress={onBackSubagent}
-          >
-            <ArrowLeft className="size-3.5" />
-          </Button>
-        ) : null
-      }
-      actions={
-        !onBackSubagent && onCloseSubagent ? (
-          <button
-            type="button"
-            className={`${dragCtl} ${panelHeaderIconButtonClass}`}
-            title={t`Close subagent`}
-            onClick={onCloseSubagent}
-          >
-            <X className="size-3.5" />
-          </button>
-        ) : null
-      }
-    />
+    <div
+      key={headerMotionKey ?? "initial"}
+      className={headerMotionKey ? "poracode-right-panel-header-in" : undefined}
+    >
+      <AgentPanelTitleRow
+        className="poracode-right-panel-subagent-meta"
+        title={subagentTitle}
+        leading={
+          onBackSubagent ? (
+            // Generous ghost hit zone: ArrowLeft reads as "back to Thread Info"
+            // where a chevron would echo the panel's disclosure controls.
+            <button
+              type="button"
+              className={`${dragCtl} flex size-7 shrink-0 items-center justify-center rounded-lg text-muted transition-[color,background-color,transform] duration-150 hover:bg-[var(--row-hover)] hover:text-foreground active:scale-[0.94] motion-reduce:active:scale-100`}
+              aria-label={t`Back to Thread Info`}
+              title={t`Back to Thread Info`}
+              onClick={onBackSubagent}
+            >
+              <ArrowLeft className="size-3.5" />
+            </button>
+          ) : null
+        }
+      />
+    </div>
   ) : null;
 
   return (

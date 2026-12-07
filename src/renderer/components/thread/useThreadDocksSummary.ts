@@ -1,6 +1,11 @@
 import { useAppStore } from "@/renderer/state/appStore";
 import { usePanelStore } from "@/renderer/state/panelStore";
-import { selectActiveSubAgentParentItemIds } from "@/renderer/state/subAgentSelectors";
+import {
+  selectActiveSubAgentParentItemIds,
+  selectTerminalSubAgentParentItemIds,
+  selectTerminalSubAgentParentItemsInView,
+} from "@/renderer/state/subAgentSelectors";
+import { useThreadHistoryIndexEntry } from "@/renderer/state/threadHistoryIndex";
 import { useThreadSubAgentDockStore } from "@/renderer/state/threadSubAgentDockStore";
 import {
   threadGoalDockFingerprint,
@@ -27,8 +32,10 @@ const EMPTY_TASKS: readonly BackgroundTask[] = Object.freeze([]) as readonly Bac
 export interface ThreadDocksSummary {
   goal: ThreadGoalDockState | null;
   plan: ThreadTodoDockState | null;
-  /** Visible (non-dismissed) running agent rows: subagents, crossagents, workflows. */
+  /** Visible (non-dismissed) agent dock rows: running plus settled Older rows. */
   agentCount: number;
+  /** Visible (non-dismissed) still-running agent rows — composer placement stays active-only. */
+  activeAgentCount: number;
   backgroundTaskCount: number;
 }
 
@@ -49,7 +56,10 @@ export function selectThreadHasDockContent(
     return true;
   }
   if (selectVisibleThreadGoalDockState(state, threadId, dismissedGoal) !== null) return true;
-  if (selectActiveSubAgentParentItemIds(state, threadId).some((id) => !dismissedAgentIds?.[id])) {
+  if (
+    selectActiveSubAgentParentItemIds(state, threadId).some((id) => !dismissedAgentIds?.[id]) ||
+    selectTerminalSubAgentParentItemIds(state, threadId).some((id) => !dismissedAgentIds?.[id])
+  ) {
     return true;
   }
   const backgroundTasks = state.runtimeBackgroundTasksByThread[threadId] ?? [];
@@ -108,10 +118,27 @@ export function useThreadDocksSummary(
   plan: ThreadTodoDockState | null,
 ): ThreadDocksSummary {
   const activeIds = useAppStore((s) => selectActiveSubAgentParentItemIds(s, threadId));
+  const historyIndexEntry = useThreadHistoryIndexEntry(threadId);
+  const terminalSelection = useAppStore((s) =>
+    selectTerminalSubAgentParentItemsInView(
+      threadId,
+      s.runtimeItemIdsByThread[threadId],
+      s.runtimeItemsByIdByThread[threadId],
+      s.runtimeStructuralVersionByThread?.[threadId] ?? 0,
+      historyIndexEntry,
+    ),
+  );
+  const terminalIds = terminalSelection.itemIds;
   const dismissed = useThreadSubAgentDockStore((s) => s.dismissedByThread[threadId]);
-  const agentCount = dismissed ? activeIds.filter((id) => !dismissed[id]).length : activeIds.length;
+  const visibleAgentCount = (ids: readonly string[]) =>
+    dismissed ? ids.filter((id) => !dismissed[id]).length : ids.length;
+  const activeAgentCount = visibleAgentCount(activeIds);
+  // The right-panel Agents dock keeps settled runs under its "Older"
+  // disclosure, so its count covers active plus terminal rows; composer
+  // consumers use activeAgentCount to stay live-only.
+  const agentCount = activeAgentCount + visibleAgentCount(terminalIds);
   const backgroundTaskCount = useVisibleThreadBackgroundTasks(threadId).length;
-  return { goal, plan, agentCount, backgroundTaskCount };
+  return { goal, plan, agentCount, activeAgentCount, backgroundTaskCount };
 }
 
 /** Plan dock state for a thread unless the user dismissed that plan. */

@@ -59,7 +59,7 @@ export function CrewMemberRow(props: {
   /** Optional extra trailing action (e.g. stop running subagents for this role). */
   extraTrailing?: ReactNode;
   /** Provider icon tone; defaults to "inactive" in popovers and "active" in Thread Info. */
-  providerTone?: "active" | "inactive";
+  providerTone?: "active" | "inactive" | "working";
   /** Show provider label alongside reasoning on the secondary line. */
   showProviderInMeta?: boolean;
   /** Optional host status fallback when a provider is absent from helperOptions.providers. */

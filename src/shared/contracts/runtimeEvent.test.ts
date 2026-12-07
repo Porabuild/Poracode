@@ -528,6 +528,32 @@ describe("item payload schemas", () => {
     expect(toolCallPayloadSchema.parse(structuredClone(legacy))).toEqual(legacy);
   });
 
+  it("toolCallPayload carries the optional crossagent provider marker", () => {
+    const payload = {
+      name: "Crossagent",
+      status: "running",
+      isCrossagent: true,
+      crossagentStatus: "running",
+      crossagentProvider: "codex",
+    };
+    expect(toolCallPayloadSchema.parse(roundTrip(payload))).toEqual(payload);
+    // A row persisted before the field existed stays valid without it.
+    const legacy = {
+      name: "Crossagent",
+      status: "running",
+      isCrossagent: true,
+      crossagentStatus: "running",
+    };
+    expect(toolCallPayloadSchema.parse(structuredClone(legacy))).toEqual(legacy);
+    expect(
+      toolCallPayloadSchema.safeParse({
+        name: "Crossagent",
+        status: "running",
+        crossagentProvider: "",
+      }).success,
+    ).toBe(false);
+  });
+
   it("webSearchPayload requires query", () => {
     expect(webSearchPayloadSchema.parse({ query: "hello", resultCount: 5 })).toEqual({
       query: "hello",

@@ -483,11 +483,6 @@ function ProjectAuxiliaryPanelContent(props: {
     props.onClose?.();
   }
 
-  function handleCloseSubAgent() {
-    usePanelStore.getState().setSubAgentPanelContext(null);
-    handleClose();
-  }
-
   function handleBackFromSubAgent() {
     const panel = usePanelStore.getState();
     if (panel.subAgentPanelContext) {
@@ -628,13 +623,6 @@ function ProjectAuxiliaryPanelContent(props: {
       conversationModel={
         activeTab === "sideChat" && sideChatEntry ? (
           <SideChatModelText entry={sideChatEntry} />
-        ) : activeTab === "subagent" && renderSubAgentContent ? (
-          <SubAgentHeaderText
-            threadId={subAgentPanelContext.threadId}
-            parentItemId={subAgentPanelContext.parentItemId}
-            compact
-            part="description"
-          />
         ) : undefined
       }
       usageHeaderActions={
@@ -697,13 +685,10 @@ function ProjectAuxiliaryPanelContent(props: {
                 threadId={subAgentPanelContext.threadId}
                 parentItemId={subAgentPanelContext.parentItemId}
                 compact
-                part="title"
+                part="all"
               />
             ),
-            onCloseSubagent: handleCloseSubAgent,
-            ...(subAgentPanelContext.returnToThreadInfo
-              ? { onBackSubagent: handleBackFromSubAgent }
-              : {}),
+            onBackSubagent: handleBackFromSubAgent,
           }
         : {})}
       projectName={projectName}

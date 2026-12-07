@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   forgetRuntimeHistoryBoundary,
   runtimeHistoryBoundary,
@@ -19,6 +19,18 @@ import { useThreadComposerControlStore } from "@/renderer/state/threadComposerCo
 import { ThreadDocksPanel } from "./ThreadDocksPanel";
 import { ThreadDockBubbles } from "./ThreadDockBubbles";
 import { selectThreadHasDockContent, useThreadDocksSummary } from "./useThreadDocksSummary";
+
+// Spy-through: counts panel-triggered index loads while preserving the real
+// loader so the history-walk tests below keep working.
+vi.mock("@/renderer/state/threadHistoryIndex", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/renderer/state/threadHistoryIndex")>();
+  return {
+    ...actual,
+    ensureThreadHistoryIndexLoaded: vi.fn<typeof actual.ensureThreadHistoryIndexLoaded>(
+      actual.ensureThreadHistoryIndexLoaded,
+    ),
+  };
+});
 
 function TaskBubbles() {
   const summary = useThreadDocksSummary("thread-1", null, null);
@@ -310,7 +322,6 @@ describe("ThreadDocksPanel", () => {
     expect(usePanelStore.getState().subAgentPanelContext).toEqual({
       threadId: "thread-agent",
       parentItemId: "agent-1",
-      returnToThreadInfo: true,
     });
   });
 
@@ -680,5 +691,26 @@ describe("ThreadDocksPanel history index trigger", () => {
     expect(useThreadHistoryIndexStore.getState().byThreadId[panelThreadId]?.status).toBe(
       "complete",
     );
+  });
+
+  it("starts loading the thread history index when the docks panel opens", () => {
+    vi.mocked(ensureThreadHistoryIndexLoaded).mockClear();
+    const threadId = "thread-index-on-open";
+    useAppStore.setState({
+      runtimeItemIdsByThread: { [threadId]: [] },
+      runtimeItemsByIdByThread: {},
+      runtimeStructuralVersionByThread: {},
+    });
+
+    render(
+      <AppProvider>
+        <ThreadDocksPanel threadId={threadId} visible />
+      </AppProvider>,
+    );
+
+    // Panel-level trigger: fires for the open thread even when no dock
+    // section has content yet (agents rows may exist only deep in history).
+    expect(ensureThreadHistoryIndexLoaded).toHaveBeenCalledTimes(1);
+    expect(ensureThreadHistoryIndexLoaded).toHaveBeenCalledWith(threadId);
   });
 });

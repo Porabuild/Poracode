@@ -424,6 +424,7 @@ export class SubagentRunManager {
       status: "running",
       isCrossagent: true,
       crossagentStatus: "running",
+      crossagentProvider: firstAttempt.provider,
       ...(record.continuedFrom ? { isSubAgentResume: true } : {}),
       ...(plan.crewRole ? { subAgentType: plan.crewRole.label } : {}),
     };
@@ -1016,6 +1017,7 @@ export class SubagentRunManager {
           ...(record.plan.title ? { title: record.plan.title } : {}),
           status: "running",
           isCrossagent: true,
+          crossagentProvider: attempt.provider,
           ...(record.continuedFrom ? { isSubAgentResume: true } : {}),
           ...(record.plan.crewRole ? { subAgentType: record.plan.crewRole.label } : {}),
           progress: { stepCount: record.stepCount },
@@ -1356,12 +1358,14 @@ export class SubagentRunManager {
       };
     }
     record.transcript.releaseSegments(text);
+    const settlingProvider = record.plan.attempts[record.attemptIndex]?.provider;
     const payload: ToolCallPayload = {
       name: record.label,
       ...(record.plan.title ? { title: record.plan.title } : {}),
       status: record.status === "completed" ? "success" : "error",
       isCrossagent: true,
       crossagentStatus: record.status,
+      ...(settlingProvider ? { crossagentProvider: settlingProvider } : {}),
       ...(record.continuedFrom ? { isSubAgentResume: true } : {}),
       ...(record.plan.crewRole ? { subAgentType: record.plan.crewRole.label } : {}),
       ...(record.stepCount > 0 ? { progress: { stepCount: record.stepCount } } : {}),

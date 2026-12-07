@@ -3279,6 +3279,7 @@ msgstr "ワークフローをキャンセル"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "キャンセルを確認できませんでした。モデルのダウンロードがまだ実行中の可能性があります。"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4079,12 +4080,12 @@ msgid "Close Crossagent"
 msgstr "Crossagentを閉じる"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "Crossagentsを閉じる"
+#~ msgid "Close Crossagents"
+#~ msgstr "Crossagentsを閉じる"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "Crossagentsパネルを閉じる"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "Crossagentsパネルを閉じる"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4209,18 +4210,17 @@ msgstr "サイドチャットを閉じる"
 msgid "Close Split"
 msgstr "分割を閉じる"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "サブエージェントを閉じる"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "サブエージェントを閉じる"
+#~ msgid "Close subagents"
+#~ msgstr "サブエージェントを閉じる"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "サブエージェントパネルを閉じる"
+#~ msgid "Close subagents panel"
+#~ msgstr "サブエージェントパネルを閉じる"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4252,12 +4252,12 @@ msgid "Close usage details"
 msgstr "使用状況の詳細を閉じる"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "ワークフローを閉じる"
+#~ msgid "Close workflows"
+#~ msgstr "ワークフローを閉じる"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "ワークフローパネルを閉じる"
+#~ msgid "Close workflows panel"
+#~ msgstr "ワークフローパネルを閉じる"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7958,6 +7958,7 @@ msgstr "目"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7995,6 +7996,7 @@ msgstr "プル リクエストの作成に失敗しました:{detail}"
 msgid "Failed to load"
 msgstr "読み込みに失敗しました"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "以前のメッセージを読み込めませんでした。"
@@ -13254,6 +13256,18 @@ msgstr "オフラインのスナップショットです（読み取り専用）
 msgid "Old side"
 msgstr "旧側"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "以前"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "以前, {count, plural, one {# 回} other {# 回}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "以前, {count, plural, one {# 回} other {# 回}}, {failedCount, plural, one {# 失敗しました} other {# 失敗しました}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14275,6 +14289,10 @@ msgstr "目標を一時停止"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "ニュースを一時停止"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "一時停止中"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -17072,6 +17090,7 @@ msgstr "直接のツール呼び出しの代わりに、サンドボックス化
 msgid "Run workflow"
 msgstr "ワークフローを実行"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"

@@ -3280,6 +3280,7 @@ msgstr "İş akışını iptal et"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "İptal doğrulanamadı; model indirme hâlâ çalışıyor olabilir."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4080,12 +4081,12 @@ msgid "Close Crossagent"
 msgstr "Crossagent'ı kapat"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "Crossagents'i kapat"
+#~ msgid "Close Crossagents"
+#~ msgstr "Crossagents'i kapat"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "Crossagents panelini kapat"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "Crossagents panelini kapat"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4210,18 +4211,17 @@ msgstr "Yan sohbeti kapat"
 msgid "Close Split"
 msgstr "Bölmeyi Kapat"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "Alt aracıyı kapat"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "Alt aracıları kapat"
+#~ msgid "Close subagents"
+#~ msgstr "Alt aracıları kapat"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "Alt aracılar panelini kapat"
+#~ msgid "Close subagents panel"
+#~ msgstr "Alt aracılar panelini kapat"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4253,12 +4253,12 @@ msgid "Close usage details"
 msgstr "Kullanım ayrıntılarını kapat"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "İş akışlarını kapat"
+#~ msgid "Close workflows"
+#~ msgstr "İş akışlarını kapat"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "İş akışları panelini kapat"
+#~ msgid "Close workflows panel"
+#~ msgstr "İş akışları panelini kapat"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7959,6 +7959,7 @@ msgstr "Gözler"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7996,6 +7997,7 @@ msgstr "Çekme isteği oluşturulamadı: {detail}"
 msgid "Failed to load"
 msgstr "Yüklenemedi"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "Önceki mesajlar yüklenemedi."
@@ -13256,6 +13258,18 @@ msgstr "Çevrimdışı anlık görüntü, salt okunur."
 msgid "Old side"
 msgstr "Eski taraf"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "Eski"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "Eski, {count, plural, one {# çalıştırma} other {# çalıştırma}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Eski, {count, plural, one {# çalıştırma} other {# çalıştırma}}, {failedCount, plural, one {# başarısız oldu} other {# başarısız oldu}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14277,6 +14291,10 @@ msgstr "Hedefi duraklat"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "Haberleri duraklat"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "Duraklatıldı"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -17074,6 +17092,7 @@ msgstr "Araçları doğrudan çağrılar yerine korumalı alan içindeki TypeScr
 msgid "Run workflow"
 msgstr "İş akışını çalıştır"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"

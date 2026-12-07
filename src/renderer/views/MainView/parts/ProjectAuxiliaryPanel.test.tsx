@@ -58,7 +58,6 @@ interface CapturedRightPanelProps {
   terminalContent?: ReactElement<{ visible?: boolean }>;
   onClose: () => void;
   onBackSubagent?: () => void;
-  onCloseSubagent?: () => void;
 }
 
 const unifiedRightPanelProps = vi.hoisted(() => ({
@@ -806,7 +805,6 @@ describe("ProjectAuxiliaryPanel", () => {
         subAgentPanelContext: {
           threadId: threadA.id,
           parentItemId: "agent-1",
-          returnToThreadInfo: true,
         },
       });
       render(
@@ -816,7 +814,7 @@ describe("ProjectAuxiliaryPanel", () => {
       );
 
       expect(unifiedRightPanelProps.current?.activeTab).toBe("subagent");
-      expect(unifiedRightPanelProps.current?.conversationModel).toBeDefined();
+      expect(unifiedRightPanelProps.current?.conversationModel).toBeUndefined();
       expect(unifiedRightPanelProps.current?.subagentTitle).toBeDefined();
       expect(unifiedRightPanelProps.current?.onBackSubagent).toBeTypeOf("function");
       act(() => unifiedRightPanelProps.current?.onBackSubagent?.());

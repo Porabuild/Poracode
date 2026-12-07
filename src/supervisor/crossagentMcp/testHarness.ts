@@ -1,5 +1,6 @@
 import type {
   AgentCapability,
+  AgentKind,
   ProjectLocation,
   RuntimeEvent,
   SessionRef,
@@ -111,6 +112,8 @@ export function makeHarness(options?: {
   agentSettings?: Record<string, boolean | string>;
   /** Agent-setting keys the fake provider declares for structured children. */
   subagentAgentSettingKeys?: readonly string[];
+  /** Extra fake providers sharing the codex adapter's capabilities and handles. */
+  extraProviders?: ReadonlyArray<{ kind: string; label: string }>;
   resume?: {
     sessionId: string;
     open?: (handle: FakeHandle, sessionRef: SessionRef | undefined) => Promise<string>;
@@ -246,8 +249,12 @@ export function makeHarness(options?: {
 
   const hasStatusCapabilities = options?.statusCapabilities !== undefined;
   const statusCapabilities = options?.statusCapabilities;
+  const adapters = new Map<AgentKind, AgentAdapter>([["codex", adapter]]);
+  for (const provider of options?.extraProviders ?? []) {
+    adapters.set(provider.kind, { ...adapter, kind: provider.kind, label: provider.label });
+  }
   const manager = new SubagentRunManager({
-    adapters: new Map([["codex" as never, adapter]]),
+    adapters,
     ...(hasStatusCapabilities ? { getStatusCapabilities: () => statusCapabilities } : {}),
     ...(options?.admission ? { admission: options.admission } : {}),
     environment: options?.environment ?? makeTestAttemptEnvironment(),

@@ -3280,6 +3280,7 @@ msgstr "Скасувати робочий процес"
 msgid "Cancellation could not be confirmed; the model download may still be running."
 msgstr "Не вдалося підтвердити скасування; завантаження моделі може все ще тривати."
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "cancelled"
@@ -4080,12 +4081,12 @@ msgid "Close Crossagent"
 msgstr "Закрити Crossagent"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents"
-msgstr "Закрити Crossagents"
+#~ msgid "Close Crossagents"
+#~ msgstr "Закрити Crossagents"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close Crossagents panel"
-msgstr "Закрити панель Crossagents"
+#~ msgid "Close Crossagents panel"
+#~ msgstr "Закрити панель Crossagents"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 msgid "Close device settings"
@@ -4210,18 +4211,17 @@ msgstr "Закрити бічний чат"
 msgid "Close Split"
 msgstr "Закрити розділення"
 
-#: src/renderer/components/layout/UnifiedRightPanel.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentOverlay.tsx
 msgid "Close subagent"
 msgstr "Закрити субагент"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents"
-msgstr "Закрити субагенти"
+#~ msgid "Close subagents"
+#~ msgstr "Закрити субагенти"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close subagents panel"
-msgstr "Закрити панель субагентів"
+#~ msgid "Close subagents panel"
+#~ msgstr "Закрити панель субагентів"
 
 #: src/renderer/views/MainView/parts/RightPanel/parts/BrowserPanel/parts/BrowserTabStrip.tsx
 #: src/renderer/views/MainView/parts/RightPanel/parts/DevTerminalPanel/parts/BottomTerminalLayout.tsx
@@ -4253,12 +4253,12 @@ msgid "Close usage details"
 msgstr "Закрити деталі використання"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows"
-msgstr "Закрити робочі процеси"
+#~ msgid "Close workflows"
+#~ msgstr "Закрити робочі процеси"
 
 #: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
-msgid "Close workflows panel"
-msgstr "Закрити панель робочих процесів"
+#~ msgid "Close workflows panel"
+#~ msgstr "Закрити панель робочих процесів"
 
 #: src/renderer/components/devices/DeviceWorkspace.tsx
 #: src/renderer/utils/prStatus.ts
@@ -7959,6 +7959,7 @@ msgstr "Очі"
 msgid "Factory Droid"
 msgstr "Factory Droid"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 #: src/renderer/views/LoginTerminalOverlay/LoginTerminalOverlay.tsx
 msgid "failed"
@@ -7996,6 +7997,7 @@ msgstr "Не вдалося створити pull request: {detail}"
 msgid "Failed to load"
 msgstr "Не вдалося завантажити"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ThreadDocksPanel.tsx
 msgid "Failed to load earlier messages."
 msgstr "Не вдалося завантажити раніші повідомлення."
@@ -13256,6 +13258,18 @@ msgstr "Офлайн-знімок, лише для читання."
 msgid "Old side"
 msgstr "Старий бік"
 
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older"
+msgstr "Старі"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}"
+msgstr "Старі, {count, plural, one {# запуск} few {# запуски} many {# запусків} other {# запуску}}"
+
+#: src/renderer/components/thread/ThreadDockUI.tsx
+msgid "Older, {count, plural, one {# run} other {# runs}}, {failedCount, plural, one {# failed} other {# failed}}"
+msgstr "Старі, {count, plural, one {# запуск} few {# запуски} many {# запусків} other {# запуску}}, {failedCount, plural, one {# не вдалося} few {# не вдалося} many {# не вдалося} other {# не вдалося}}"
+
 #: src/renderer/views/PullRequestsOverlay/summary/ActivityFeed.tsx
 #: src/renderer/views/PullRequestsOverlay/timeline/TimelineTab.tsx
 msgid "Oldest first"
@@ -14277,6 +14291,10 @@ msgstr "Призупинити мету"
 #: src/renderer/components/newsLine/NewsLine.tsx
 msgid "Pause news"
 msgstr "Призупинити новини"
+
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
+msgid "paused"
+msgstr "Призупинено"
 
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ThreadFollowUpQueue.tsx
@@ -17074,6 +17092,7 @@ msgstr "Запускає інструменти через ізольовані 
 msgid "Run workflow"
 msgstr "Запустити робочий процес"
 
+#: src/renderer/components/thread/ChatPane/parts/items/ActiveSubAgentTile.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/SubAgentToolCall.tsx
 #: src/renderer/components/thread/ChatPane/parts/items/WorkflowOverlayBody.tsx
 msgid "running"
