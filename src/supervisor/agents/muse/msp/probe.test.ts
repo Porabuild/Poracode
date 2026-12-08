@@ -1,3 +1,6 @@
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectLocation } from "@/shared/contracts";
 import { terminateChildProcessTree } from "@/shared/processTree";
@@ -143,6 +146,24 @@ function spawnHostFor(
   return { host, calls, spawnHost };
 }
 
+function emberRefreshScript(): ReadonlyArray<Record<string, unknown>> {
+  const ember = (modelId: string, isDefault = false) => ({
+    ...LIVE_CATALOG.models[0],
+    modelId,
+    displayLabel: modelId,
+    isDefault,
+  });
+  const cached = {
+    ...LIVE_CATALOG,
+    models: [ember("muse-spark-1.3", true), ember("muse-ember-1.0")],
+  };
+  const refreshed = {
+    ...LIVE_CATALOG,
+    models: [ember("muse-spark-1.3", true), ember("muse-ember-1.1"), ember("muse-ember-1.0")],
+  };
+  return [cached, cached, cached, cached, cached, cached, cached, cached, refreshed];
+}
+
 describe("probeMuseModelCatalog", () => {
   it("maps the live catalog and passes serve args through", async () => {
     const { host, calls, spawnHost } = spawnHostFor(LIVE_CATALOG);
@@ -151,6 +172,8 @@ describe("probeMuseModelCatalog", () => {
       executablePath: "/usr/bin/muse",
       probeEnv: { MUSE_NO_AUTO_UPDATE: "1" },
       settleMs: 0,
+      catalogCacheDir: null,
+      refreshWindowMs: 20,
       spawnHost: spawnHost as never,
     });
     expect(result).toEqual({
@@ -180,14 +203,12 @@ describe("probeMuseModelCatalog", () => {
       extraEnv: { MUSE_NO_AUTO_UPDATE: "1" },
       serveArgs: ["serve", "--no-session-log", "--trust-workspace"],
     });
-    // Handshake plus a second list so a stale first snapshot cannot stick.
-    expect(host.written.map((frame) => ("method" in frame ? frame.method : "<response>"))).toEqual([
-      "initialize",
-      "initialized",
-      "model/list",
-      "model/list",
-      "permissionProfile/list",
-    ]);
+    // Handshake, then repeated lists through the refresh window so a stale
+    // cached snapshot cannot stick.
+    const methods = host.written.map((frame) => ("method" in frame ? frame.method : "<response>"));
+    expect(methods.slice(0, 3)).toEqual(["initialize", "initialized", "model/list"]);
+    expect(methods.at(-1)).toBe("permissionProfile/list");
+    expect(methods.filter((method) => method === "model/list").length).toBeGreaterThan(2);
     expect(host.written[0]).toMatchObject({
       params: {
         capabilities: { experimentalApi: true, requestedCapabilities: ["sessionMcp"] },
@@ -208,6 +229,7 @@ describe("probeMuseModelCatalog", () => {
       const result = await probeMuseModelCatalog(location, {
         executablePath: "/usr/bin/muse",
         settleMs: 0,
+        catalogCacheDir: null,
         spawnHost: (async () => ({ child: { pid: 4242 } as never, transport: host })) as never,
       });
       expect(result?.models).toEqual([]);
@@ -236,6 +258,7 @@ describe("probeMuseModelCatalog", () => {
     const result = await probeMuseModelCatalog(location, {
       executablePath: "/usr/bin/muse",
       settleMs: 0,
+      catalogCacheDir: null,
       spawnHost: spawnHost as never,
     });
     expect(result?.models.map((model) => model.id)).toEqual([
@@ -245,6 +268,271 @@ describe("probeMuseModelCatalog", () => {
     expect(
       host.written.filter((frame) => "method" in frame && frame.method === "model/list"),
     ).toHaveLength(3);
+  });
+
+  it("adopts a refreshed catalog that lands after the cached snapshot repeats", async () => {
+    const ember = (modelId: string, isDefault = false) => ({
+      ...LIVE_CATALOG.models[0],
+      modelId,
+      displayLabel: modelId,
+      isDefault,
+    });
+    const cached = {
+      ...LIVE_CATALOG,
+      models: [ember("muse-spark-1.3", true), ember("muse-ember-1.0")],
+    };
+    const refreshed = {
+      ...LIVE_CATALOG,
+      models: [ember("muse-spark-1.3", true), ember("muse-ember-1.1"), ember("muse-ember-1.0")],
+    };
+    // Muse 1.4.x serves the cache for several reads before the network catalog lands.
+    const { host, spawnHost } = spawnHostFor([cached, cached, cached, cached, cached, refreshed]);
+    const result = await probeMuseModelCatalog(location, {
+      executablePath: "/usr/bin/muse",
+      settleMs: 0,
+      catalogCacheDir: null,
+      refreshWindowMs: 2_000,
+      spawnHost: spawnHost as never,
+    });
+    expect(result?.models.map((model) => model.id)).toEqual([
+      "muse-spark-1.3",
+      "muse-ember-1.1",
+      "muse-ember-1.0",
+    ]);
+    // Returned once the refreshed rows held for one interval, not at the window end.
+    expect(
+      host.written.filter((frame) => "method" in frame && frame.method === "model/list"),
+    ).toHaveLength(7);
+  });
+
+  it("adopts a refresh that changes row details but not model ids", async () => {
+    const updated = {
+      ...LIVE_CATALOG,
+      models: [{ ...LIVE_CATALOG.models[0], contextLimit: 2_097_152 }, LIVE_CATALOG.models[1]],
+    };
+    const { spawnHost } = spawnHostFor([LIVE_CATALOG, LIVE_CATALOG, updated]);
+    const result = await probeMuseModelCatalog(location, {
+      executablePath: "/usr/bin/muse",
+      settleMs: 0,
+      catalogCacheDir: null,
+      refreshWindowMs: 2_000,
+      spawnHost: spawnHost as never,
+    });
+    expect(result?.models[0]).toMatchObject({ id: "muse-spark-1.3", contextLimit: 2_097_152 });
+  });
+
+  it("keeps the cached catalog when nothing changes within the refresh window", async () => {
+    const { host, spawnHost } = spawnHostFor(LIVE_CATALOG);
+    const started = Date.now();
+    const result = await probeMuseModelCatalog(location, {
+      executablePath: "/usr/bin/muse",
+      settleMs: 0,
+      catalogCacheDir: null,
+      refreshWindowMs: 30,
+      spawnHost: spawnHost as never,
+    });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(30);
+    expect(result?.models.map((model) => model.id)).toEqual([
+      "muse-spark-1.3",
+      "muse-spark-1.3-contributor",
+    ]);
+    expect(
+      host.written.filter((frame) => "method" in frame && frame.method === "model/list").length,
+    ).toBeGreaterThan(2);
+  });
+
+  it("extends past the refresh window until Muse's cache refresh lands", async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), "muse-probe-cache-"));
+    try {
+      const { spawnHost } = spawnHostFor(emberRefreshScript());
+      const result = await probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 10,
+        refreshWindowMs: 20,
+        extendedRefreshWindowMs: 2_000,
+        catalogCacheDir: cacheDir,
+        spawnHost: spawnHost as never,
+      });
+      expect(result?.models.map((model) => model.id)).toContain("muse-ember-1.1");
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not extend when the window passes with refreshing disabled", async () => {
+    const { spawnHost } = spawnHostFor(emberRefreshScript());
+    const result = await probeMuseModelCatalog(location, {
+      executablePath: "/usr/bin/muse",
+      settleMs: 10,
+      refreshWindowMs: 20,
+      extendedRefreshWindowMs: 2_000,
+      catalogCacheDir: null,
+      spawnHost: spawnHost as never,
+    });
+    expect(result?.models.map((model) => model.id)).toEqual(["muse-spark-1.3", "muse-ember-1.0"]);
+  });
+
+  it("does not extend for a bundled catalog that never refreshes", async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), "muse-probe-cache-"));
+    try {
+      const { spawnHost } = spawnHostFor({ ...LIVE_CATALOG, source: "bundledCatalog" });
+      const started = Date.now();
+      const result = await probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 10,
+        refreshWindowMs: 20,
+        extendedRefreshWindowMs: 5_000,
+        catalogCacheDir: cacheDir,
+        spawnHost: spawnHost as never,
+      });
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(result?.source).toBe("bundledCatalog");
+      expect(result?.models.map((model) => model.id)).toEqual([
+        "muse-spark-1.3",
+        "muse-spark-1.3-contributor",
+      ]);
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops at the window when Muse already rewrote its cache", async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), "muse-probe-cache-"));
+    try {
+      const freshJson = join(cacheDir, "x.json");
+      await writeFile(freshJson, "{}");
+      await utimes(freshJson, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+      const { spawnHost } = spawnHostFor(LIVE_CATALOG);
+      const started = Date.now();
+      const result = await probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 10,
+        refreshWindowMs: 20,
+        extendedRefreshWindowMs: 5_000,
+        catalogCacheDir: cacheDir,
+        spawnHost: spawnHost as never,
+      });
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(result?.models.map((model) => model.id)).toEqual([
+        "muse-spark-1.3",
+        "muse-spark-1.3-contributor",
+      ]);
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops waiting shortly after the cache write lands during the extension", async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), "muse-probe-cache-"));
+    try {
+      const writer = setTimeout(() => {
+        void (async () => {
+          const landedJson = join(cacheDir, "x.json");
+          await writeFile(landedJson, "{}");
+          await utimes(landedJson, new Date(Date.now() + 5_000), new Date(Date.now() + 5_000));
+        })().catch(() => undefined);
+      }, 100);
+      const started = Date.now();
+      try {
+        const { spawnHost } = spawnHostFor(LIVE_CATALOG);
+        const result = await probeMuseModelCatalog(location, {
+          executablePath: "/usr/bin/muse",
+          settleMs: 10,
+          refreshWindowMs: 20,
+          extendedRefreshWindowMs: 5_000,
+          catalogCacheDir: cacheDir,
+          spawnHost: spawnHost as never,
+        });
+        expect(Date.now() - started).toBeLessThan(1_500);
+        expect(result?.models.map((model) => model.id)).toEqual([
+          "muse-spark-1.3",
+          "muse-spark-1.3-contributor",
+        ]);
+      } finally {
+        clearTimeout(writer);
+      }
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores json-less or older cache files", async () => {
+    const cacheDir = await mkdtemp(join(tmpdir(), "muse-probe-cache-"));
+    try {
+      await writeFile(join(cacheDir, "notes.txt"), "not json");
+      const oldJson = join(cacheDir, "old.json");
+      await writeFile(oldJson, "{}");
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      await utimes(oldJson, hourAgo, hourAgo);
+      const { spawnHost } = spawnHostFor(LIVE_CATALOG);
+      const started = Date.now();
+      const result = await probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 10,
+        refreshWindowMs: 20,
+        extendedRefreshWindowMs: 300,
+        catalogCacheDir: cacheDir,
+        spawnHost: spawnHost as never,
+      });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+      expect(result?.models.map((model) => model.id)).toEqual([
+        "muse-spark-1.3",
+        "muse-spark-1.3-contributor",
+      ]);
+    } finally {
+      await rm(cacheDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the catalog when the probe timeout budget is shorter than the refresh window", async () => {
+    const { spawnHost } = spawnHostFor(LIVE_CATALOG);
+    const result = await probeMuseModelCatalog(location, {
+      executablePath: "/usr/bin/muse",
+      settleMs: 0,
+      catalogCacheDir: null,
+      timeoutMs: 300,
+      refreshWindowMs: 5_000,
+      extendedRefreshWindowMs: 5_000,
+      spawnHost: spawnHost as never,
+    });
+    expect(result?.models.map((model) => model.id)).toEqual([
+      "muse-spark-1.3",
+      "muse-spark-1.3-contributor",
+    ]);
+  });
+
+  it("ignores a transient empty snapshot during the refresh window", async () => {
+    const empty = { ...LIVE_CATALOG, models: [] };
+    const { spawnHost } = spawnHostFor([LIVE_CATALOG, empty, LIVE_CATALOG]);
+    const result = await probeMuseModelCatalog(location, {
+      executablePath: "/usr/bin/muse",
+      settleMs: 0,
+      refreshWindowMs: 20,
+      catalogCacheDir: null,
+      spawnHost: spawnHost as never,
+    });
+    expect(result?.models.map((model) => model.id)).toEqual([
+      "muse-spark-1.3",
+      "muse-spark-1.3-contributor",
+    ]);
+  });
+
+  it("stops reading the catalog when aborted during the refresh window", async () => {
+    const { spawnHost } = spawnHostFor(LIVE_CATALOG);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    const started = Date.now();
+    await expect(
+      probeMuseModelCatalog(location, {
+        executablePath: "/usr/bin/muse",
+        settleMs: 0,
+        catalogCacheDir: null,
+        refreshWindowMs: 5_000,
+        signal: controller.signal,
+        spawnHost: spawnHost as never,
+      }),
+    ).resolves.toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it("retains per-model effort metadata from the current host", async () => {
@@ -263,6 +551,8 @@ describe("probeMuseModelCatalog", () => {
     const result = await probeMuseModelCatalog(location, {
       executablePath: "/usr/bin/muse",
       settleMs: 0,
+      catalogCacheDir: null,
+      refreshWindowMs: 20,
       spawnHost: spawnHost as never,
     });
     expect(result?.models[0]).toMatchObject({
@@ -273,7 +563,7 @@ describe("probeMuseModelCatalog", () => {
   });
 
   it("returns empty catalogs (caller decides the fallback)", async () => {
-    const { spawnHost } = spawnHostFor({
+    const { host, spawnHost } = spawnHostFor({
       models: [],
       profileId: "tbh",
       providerId: "meta",
@@ -282,10 +572,14 @@ describe("probeMuseModelCatalog", () => {
     const result = await probeMuseModelCatalog(location, {
       executablePath: "/usr/bin/muse",
       settleMs: 0,
+      catalogCacheDir: null,
       spawnHost: spawnHost as never,
     });
     expect(result?.models).toEqual([]);
     expect(result?.source).toBe("bundledCatalog");
+    expect(
+      host.written.filter((frame) => "method" in frame && frame.method === "model/list"),
+    ).toHaveLength(1);
   });
 
   it("resolves undefined when the handshake fails or spawn throws", async () => {
@@ -336,6 +630,8 @@ describe("probeMuseModelCatalog", () => {
       const result = await probeMuseModelCatalog(location, {
         executablePath: "/usr/bin/muse",
         settleMs: 0,
+        catalogCacheDir: null,
+        refreshWindowMs: 20,
         spawnHost,
       });
       expect(result?.models).toHaveLength(2);
