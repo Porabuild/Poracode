@@ -224,6 +224,70 @@ impl ContainedRoot {
         let inner = self.inner.open_root_dir()?;
         Ok(ContainedDir { inner })
     }
+
+    /// Open an existing regular file for writing. The handle is NOT
+    /// truncated at open: callers performing fenced writes must compare
+    /// metadata first and only then truncate or overwrite through the same
+    /// handle. Links are always rejected, in every component including the
+    /// final one.
+    pub fn open_file_write(&self, relative: &Path) -> Result<std::fs::File, ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.open_file_write(&components)
+    }
+
+    /// Create a new regular file exclusively, failing when anything —
+    /// including a link — already exists at the final component. Parent
+    /// components are walked with the reject policy.
+    pub fn create_file_new(&self, relative: &Path) -> Result<std::fs::File, ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.create_file_new(&components)
+    }
+
+    /// Create a directory. With `recursive`, missing intermediate
+    /// components are created as needed and an already-existing final
+    /// directory is success; otherwise exactly the final component is
+    /// created and existing or missing parents fail. Links are rejected in
+    /// every walked component.
+    pub fn create_dir(&self, relative: &Path, recursive: bool) -> Result<(), ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.create_dir(&components, recursive)
+    }
+
+    /// Remove a file or link. Directories fail; use `remove_dir` or
+    /// `remove_dir_all` for those. The final component is never followed:
+    /// a link at the target is unlinked as a link, never traversed.
+    pub fn remove_file(&self, relative: &Path) -> Result<(), ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.remove_file(&components)
+    }
+
+    /// Remove an empty directory. Links are rejected including the final
+    /// component: a link is never treated as a directory.
+    pub fn remove_dir(&self, relative: &Path) -> Result<(), ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.remove_dir(&components)
+    }
+
+    /// Remove a directory tree. Descent happens through pinned directory
+    /// handles, never by revalidated pathnames, so a racing rename inside
+    /// the tree cannot redirect deletion outside the root. Links inside
+    /// the tree are unlinked as entries, never followed; a link at the
+    /// target itself is refused rather than treated as a directory.
+    pub fn remove_dir_all(&self, relative: &Path) -> Result<(), ContainmentError> {
+        let components = validate_components(relative)?;
+        self.inner.remove_dir_all(&components)
+    }
+
+    /// Rename within the root with platform replace semantics. Both parent
+    /// chains resolve through pinned handles, so neither endpoint can be
+    /// redirected outside the root; links are rejected in every walked
+    /// component including both final components — renaming a link itself,
+    /// or replacing one, is refused.
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<(), ContainmentError> {
+        let from_components = validate_components(from)?;
+        let to_components = validate_components(to)?;
+        self.inner.rename(&from_components, &to_components)
+    }
 }
 
 impl ContainedDir {

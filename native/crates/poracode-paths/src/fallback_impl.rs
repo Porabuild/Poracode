@@ -66,6 +66,50 @@ impl DirHandle {
     }
 }
 
+impl RootHandle {
+    pub(crate) fn open_file_write(
+        &self,
+        _components: &[&str],
+    ) -> Result<std::fs::File, ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn create_file_new(
+        &self,
+        _components: &[&str],
+    ) -> Result<std::fs::File, ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn create_dir(
+        &self,
+        _components: &[&str],
+        _recursive: bool,
+    ) -> Result<(), ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn remove_file(&self, _components: &[&str]) -> Result<(), ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn remove_dir(&self, _components: &[&str]) -> Result<(), ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn remove_dir_all(&self, _components: &[&str]) -> Result<(), ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+
+    pub(crate) fn rename(
+        &self,
+        _from_components: &[&str],
+        _to_components: &[&str],
+    ) -> Result<(), ContainmentError> {
+        Err(refused(Refusal::UnsupportedPlatform))
+    }
+}
+
 pub(crate) fn validate_platform_component(_text: &str) -> Result<(), ContainmentError> {
     Ok(())
 }
