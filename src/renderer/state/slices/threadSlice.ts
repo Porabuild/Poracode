@@ -105,6 +105,7 @@ export interface ThreadSlice {
   runtimeLaunchConfigByThreadId: Record<string, ThreadConfig>;
   /** Launch-time availability for structured @thread references in each live session. */
   threadMentionToolsAvailableByThreadId: Record<string, boolean>;
+  crossHostThreadReadsAvailableByThreadId: Record<string, boolean>;
   /**
    * Ephemeral timestamp (ms) of the last time each thread was visible in a
    * pane. Used by `sweepStaleThreads` so that opening an old thread resets its
@@ -188,6 +189,7 @@ export interface ThreadSlice {
       /** Undefined preserves the current snapshot; null clears an authoritative snapshot. */
       launchConfig?: ThreadConfig | null;
       threadMentionToolsAvailable?: boolean;
+      crossHostThreadReadsAvailable?: boolean;
       sessionRef?: SessionRef;
       slashCommands?: Thread["slashCommands"];
       sessionConfigOptions?: Thread["sessionConfigOptions"];
@@ -257,6 +259,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
   lastRuntimeConfigByThreadId: {},
   runtimeLaunchConfigByThreadId: {},
   threadMentionToolsAvailableByThreadId: {},
+  crossHostThreadReadsAvailableByThreadId: {},
   lastViewedAtByThreadId: {},
   mcpLaunchCustomServerNamesByThreadId: {},
   setThreadMcpLaunchCustomServerNames: (threadId, names) =>
@@ -299,12 +302,14 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
 
       const hasLaunchState =
         Object.keys(state.runtimeLaunchConfigByThreadId).length > 0 ||
-        Object.keys(state.threadMentionToolsAvailableByThreadId).length > 0;
+        Object.keys(state.threadMentionToolsAvailableByThreadId).length > 0 ||
+        Object.keys(state.crossHostThreadReadsAvailableByThreadId).length > 0;
       return changed || hasLaunchState
         ? {
             threads,
             runtimeLaunchConfigByThreadId: {},
             threadMentionToolsAvailableByThreadId: {},
+            crossHostThreadReadsAvailableByThreadId: {},
           }
         : {};
     }),
@@ -474,6 +479,8 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         state.runtimeLaunchConfigByThreadId;
       const { [threadId]: _droppedMentionTools, ...threadMentionToolsAvailableByThreadId } =
         state.threadMentionToolsAvailableByThreadId;
+      const { [threadId]: _droppedCrossHostReads, ...crossHostThreadReadsAvailableByThreadId } =
+        state.crossHostThreadReadsAvailableByThreadId;
       // Any approval or user-input prompt still open belongs to the session
       // being abandoned. Nothing resolves it once that session is gone, so
       // leaving it would block the pane on an answer no agent is waiting for.
@@ -529,6 +536,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         pendingThreadConfigByThreadId,
         runtimeLaunchConfigByThreadId,
         threadMentionToolsAvailableByThreadId,
+        crossHostThreadReadsAvailableByThreadId,
         ...(state.runtimeRequestsByThread[threadId] ? { runtimeRequestsByThread } : {}),
         ...(state.runtimeContextByThread[threadId] ? { runtimeContextByThread } : {}),
         ...(state.runtimeBackgroundTasksByThread[threadId]
@@ -593,6 +601,8 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         state.runtimeLaunchConfigByThreadId;
       const { [threadId]: _droppedMentionTools, ...threadMentionToolsAvailableByThreadId } =
         state.threadMentionToolsAvailableByThreadId;
+      const { [threadId]: _droppedCrossHostReads, ...crossHostThreadReadsAvailableByThreadId } =
+        state.crossHostThreadReadsAvailableByThreadId;
       const { [threadId]: _droppedLastViewed, ...lastViewedAtByThreadId } =
         state.lastViewedAtByThreadId;
       const { [threadId]: _droppedMcpLaunch, ...mcpLaunchCustomServerNamesByThreadId } =
@@ -629,6 +639,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         pendingThreadConfigByThreadId,
         runtimeLaunchConfigByThreadId,
         threadMentionToolsAvailableByThreadId,
+        crossHostThreadReadsAvailableByThreadId,
         lastViewedAtByThreadId,
         keepAlivePaneIds,
         view: nextView,
@@ -970,13 +981,25 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
             },
           }
         : undefined;
+      const crossHostReadsPatch =
+        input.crossHostThreadReadsAvailable !== undefined &&
+        state.crossHostThreadReadsAvailableByThreadId[threadId] !==
+          input.crossHostThreadReadsAvailable
+          ? {
+              crossHostThreadReadsAvailableByThreadId: {
+                ...state.crossHostThreadReadsAvailableByThreadId,
+                [threadId]: input.crossHostThreadReadsAvailable,
+              },
+            }
+          : undefined;
 
       if (!changed) {
         if (
           !pendingConfigMapPatch &&
           !runtimeConfigMapPatch &&
           !launchConfigMapPatch &&
-          !mentionToolsPatch
+          !mentionToolsPatch &&
+          !crossHostReadsPatch
         ) {
           return {};
         }
@@ -985,6 +1008,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           ...(runtimeConfigMapPatch ?? {}),
           ...(launchConfigMapPatch ?? {}),
           ...(mentionToolsPatch ?? {}),
+          ...(crossHostReadsPatch ?? {}),
         };
       }
       const turnsChanged =
@@ -996,6 +1020,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         ...(runtimeConfigMapPatch ?? {}),
         ...(launchConfigMapPatch ?? {}),
         ...(mentionToolsPatch ?? {}),
+        ...(crossHostReadsPatch ?? {}),
       };
     }),
   archiveThread: (threadId) =>
@@ -1181,6 +1206,8 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         state.runtimeLaunchConfigByThreadId;
       const { [threadId]: droppedMentionTools, ...threadMentionToolsAvailableByThreadId } =
         state.threadMentionToolsAvailableByThreadId;
+      const { [threadId]: droppedCrossHostReads, ...crossHostThreadReadsAvailableByThreadId } =
+        state.crossHostThreadReadsAvailableByThreadId;
       // Background work dies with the agent process, and a session can exit
       // without a draining `background_tasks.changed` (CLI crash, close,
       // unload) — the list must not outlive it.
@@ -1190,6 +1217,10 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       const mentionToolsPatch = droppedMentionTools
         ? { threadMentionToolsAvailableByThreadId }
         : undefined;
+      const crossHostReadsPatch =
+        droppedCrossHostReads !== undefined
+          ? { crossHostThreadReadsAvailableByThreadId }
+          : undefined;
       const backgroundTasksPatch = droppedBackgroundTasks
         ? { runtimeBackgroundTasksByThread }
         : undefined;
@@ -1198,6 +1229,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           ...(turnsChanged ? turnUpdate : {}),
           ...(launchConfigPatch ?? {}),
           ...(mentionToolsPatch ?? {}),
+          ...(crossHostReadsPatch ?? {}),
           ...(backgroundTasksPatch ?? {}),
         };
       }
@@ -1206,6 +1238,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         ...(turnsChanged ? turnUpdate : {}),
         ...(launchConfigPatch ?? {}),
         ...(mentionToolsPatch ?? {}),
+        ...(crossHostReadsPatch ?? {}),
         ...(backgroundTasksPatch ?? {}),
       };
     }),
@@ -1265,6 +1298,18 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       const acceptedSnapshots = snapshots.filter(
         (snapshot) => !retiredOwnerIds.has(snapshot.threadId),
       );
+      const preserveEligibility = (id: string) => {
+        if (retiredOwnerIds.has(id)) return true;
+        if (snapshotsById.has(id)) return false;
+        if (requestedThreadIds && !requestedThreadIds.has(id)) return true;
+        const thread = state.threads.find((candidate) => candidate.id === id);
+        return (
+          thread !== undefined &&
+          (thread.remoteServerId !== undefined ||
+            thread.threadStatusSource === "server" ||
+            options?.preserveHostOwnedRootRows === true)
+        );
+      };
 
       const runtimeLaunchConfigByThreadId = Object.fromEntries([
         ...Object.entries(state.runtimeLaunchConfigByThreadId).filter(([id]) =>
@@ -1276,12 +1321,22 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
       ]);
       const threadMentionToolsAvailableByThreadId = Object.fromEntries([
         ...Object.entries(state.threadMentionToolsAvailableByThreadId).filter(([id]) =>
-          retiredOwnerIds.has(id),
+          preserveEligibility(id),
         ),
         ...acceptedSnapshots.flatMap((snapshot) =>
           snapshot.threadMentionToolsAvailable === undefined
             ? []
             : [[snapshot.threadId, snapshot.threadMentionToolsAvailable]],
+        ),
+      ]);
+      const crossHostThreadReadsAvailableByThreadId = Object.fromEntries([
+        ...Object.entries(state.crossHostThreadReadsAvailableByThreadId).filter(([id]) =>
+          preserveEligibility(id),
+        ),
+        ...acceptedSnapshots.flatMap((snapshot) =>
+          snapshot.crossHostThreadReadsAvailable === undefined
+            ? []
+            : [[snapshot.threadId, snapshot.crossHostThreadReadsAvailable]],
         ),
       ]);
       let changed = false;
@@ -1455,6 +1510,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
           ...(runtimeConfigPatch ?? {}),
           runtimeLaunchConfigByThreadId,
           threadMentionToolsAvailableByThreadId,
+          crossHostThreadReadsAvailableByThreadId,
         };
       }
       return {
@@ -1464,6 +1520,7 @@ export const createThreadSlice: SliceCreator<ThreadSlice> = (set, get) => ({
         ...(runtimeConfigPatch ?? {}),
         runtimeLaunchConfigByThreadId,
         threadMentionToolsAvailableByThreadId,
+        crossHostThreadReadsAvailableByThreadId,
       };
     }),
   reorderThreads: (sourceId, targetId, placement) =>

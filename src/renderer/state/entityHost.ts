@@ -2,6 +2,7 @@ import { pinThreadRow } from "@/renderer/state/threadLaunchIntents";
 import type { PromptSegment, RemoteThreadCommand, RuntimeEvent, Thread } from "@/shared/contracts";
 import type { HostSession } from "@/renderer/hostTransport/hostSession";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
+import { parsePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import type { RemoteProjectCommand, RemoteThreadSnapshot } from "@/shared/remote";
 import type { PersistedRuntimeItem } from "@/shared/ipc";
 import type { RemoteDesktopClient } from "@/shared/remote/client";
@@ -14,7 +15,10 @@ import {
   managedRootHostSession,
   refreshManagedRootCatalogSoon,
 } from "./managedRootCatalog/rootCatalogAdapter";
-import { getManagedParentAuthorityState } from "./remoteServers/managedLoopbackOwner";
+import {
+  getManagedParentAuthorityState,
+  managedHostSupportsCrossHostThreadReads,
+} from "./remoteServers/managedLoopbackOwner";
 import {
   isApplyingHostOriginatedManagedRootMutation,
   managedRootOfflineError,
@@ -154,9 +158,8 @@ export interface EntityHost {
    */
   readonly runsOnThisMachine: boolean;
   /**
-   * Maps prompt segments into this host's namespace. A thread mention this
-   * host cannot resolve (a thread on another host) degrades to its inline
-   * text, so the agent still sees the reference.
+   * Maps prompt segments into this host's namespace. Mentions the host cannot
+   * resolve degrade to their inline text unless desktop mediation is available.
    */
   toHostSegments(segments: readonly PromptSegment[]): PromptSegment[];
   /** Installs a thread row this host returned, as the store row it maps to. */
@@ -177,6 +180,7 @@ function mapThreadMentions(
 ): PromptSegment[] {
   return segments.map((segment) => {
     if (segment.kind !== "thread") return segment;
+    if (parsePortableCrossHostThreadReference(segment.threadId)) return segment;
     const threadId = hostThreadId(segment.threadId);
     return threadId
       ? { ...segment, threadId }
@@ -369,7 +373,10 @@ function managedHost(hostId: string): EntityHost {
     catalogOrder: managedCatalogOrder,
     toHostSegments: (segments) =>
       mapThreadMentions(segments, (viewThreadId) =>
-        isProjectedRemoteEntityId(viewThreadId, "thread") ? undefined : viewThreadId,
+        isProjectedRemoteEntityId(viewThreadId, "thread") &&
+        !managedHostSupportsCrossHostThreadReads()
+          ? undefined
+          : viewThreadId,
       ),
     refreshCatalog: refreshManagedRootCatalogSoon,
     adoptThreadRow: (row) => {

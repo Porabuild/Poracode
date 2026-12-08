@@ -328,6 +328,8 @@ export async function performDesktopRemoteAccessStart(
         : {}),
       truncateThreadRuntime: options.truncateThreadRuntime,
       ...(options.runtimeHistoryGap ? { runtimeHistoryGap: options.runtimeHistoryGap } : {}),
+      ...(options.crossHostThreadReads ? { crossHostThreadReads: true } : {}),
+      ...(options.crossHostReadRelay ? { crossHostReadRelay: options.crossHostReadRelay } : {}),
       ...(options.revertCheckpoint ? { revertCheckpoint: options.revertCheckpoint } : {}),
       ...(options.runThreadMutation ? { runThreadMutation: options.runThreadMutation } : {}),
       ...(options.captureThreadControlState

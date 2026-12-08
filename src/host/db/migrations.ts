@@ -1467,6 +1467,28 @@ export const DATABASE_MIGRATIONS = [
     rollback: "forward-only",
     migrate: migrateGrokSdkRuntimeSelections,
   },
+  {
+    // Older databases have no grants; upgrading leaves them denied until a
+    // trusted prompt is delivered. The additive table permits rollback.
+    version: 82,
+    name: "cross-host thread read grants",
+    rollback: "rollback-compatible",
+    migrate: (sqlite) => {
+      sqlite.exec(`
+        CREATE TABLE IF NOT EXISTS thread_cross_host_read_grants (
+          receiving_thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+          foreign_thread_ref TEXT NOT NULL,
+          source_host_id TEXT NOT NULL,
+          source_thread_id TEXT NOT NULL,
+          source_item_id TEXT NOT NULL,
+          grant_id TEXT NOT NULL,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'active')),
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (receiving_thread_id, foreign_thread_ref, grant_id)
+        )
+      `);
+    },
+  },
 ] as const satisfies readonly DatabaseMigration[];
 
 // Worktree link reconciliation refreshes existing path/branch columns from Git;
@@ -1890,6 +1912,16 @@ const REQUIRED_COLUMNS = {
     "height",
   ],
   thread_runtime_item_image_refs: ["thread_id", "item_id", "path_json", "blob_hash"],
+  thread_cross_host_read_grants: [
+    "receiving_thread_id",
+    "foreign_thread_ref",
+    "source_host_id",
+    "source_thread_id",
+    "source_item_id",
+    "grant_id",
+    "state",
+    "created_at",
+  ],
 } as const;
 
 export function assertRequiredDatabaseSchema(sqlite: SqliteDatabase): void {

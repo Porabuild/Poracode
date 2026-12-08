@@ -24,6 +24,7 @@ import { BackendHostClient } from "./backend/BackendHostClient";
 import { requestDesktopThreadTransfer } from "./backend/desktopThreadTransferBroker";
 import {
   requestDesktopExperiment,
+  requestDesktopCrossHostThreadRead,
   requestDesktopMemorySync,
   requestDesktopProviderLogin,
 } from "./backend/desktopActionBroker";
@@ -102,6 +103,10 @@ function createNativeRequestHandler(
       case "memory-sync":
         return ensureReadyMainWindowForDesktopAction({ show: false }).then((window) =>
           requestDesktopMemorySync(window, request.payload),
+        );
+      case "cross-host-thread-read":
+        return ensureReadyMainWindowForDesktopAction({ show: false }).then((window) =>
+          requestDesktopCrossHostThreadRead(window, request.payload),
         );
       case "experiment-workflow":
         return ensureReadyMainWindowForDesktopAction({ show: false }).then((window) =>

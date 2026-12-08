@@ -57,11 +57,11 @@ const UI_DISPOSITIONS = [
 ] as const;
 
 const EXPECTED_COUNTS = {
-  httpRoutes: 134,
+  httpRoutes: 136,
   procedures: 195,
-  webSocketClientMessages: 11,
+  webSocketClientMessages: 12,
   // 10 shared + the desktop-internal `desktop-event` frame (V5 plan 2.5).
-  webSocketServerMessages: 12,
+  webSocketServerMessages: 14,
   replayableEventTypes: 17,
   runtimeEventTypes: 16,
 } as const;
@@ -260,6 +260,26 @@ const PLANNED_ABSENCE_TOKENS: Record<
   string,
   ReadonlyArray<{ platform: Platform; token: string }>
 > = {
+  "cross-host-read-relay-register": [
+    { platform: "ios", token: "/api/threads/cross-host-read-relay" },
+    { platform: "android", token: "/api/threads/cross-host-read-relay" },
+  ],
+  "cross-host-read-result": [
+    { platform: "ios", token: "cross-host-read-result" },
+    { platform: "android", token: "cross-host-read-result" },
+  ],
+  "cross-host-read-request": [
+    { platform: "ios", token: "cross-host-read-request" },
+    { platform: "android", token: "cross-host-read-request" },
+  ],
+  "cross-host-read-cancel": [
+    { platform: "ios", token: "cross-host-read-cancel" },
+    { platform: "android", token: "cross-host-read-cancel" },
+  ],
+  "thread-history-conversation": [
+    { platform: "ios", token: "/history/conversation" },
+    { platform: "android", token: "/history/conversation" },
+  ],
   // B5b one-time image tickets: contracted for the web client's <img> flow,
   // not yet implemented natively (natives still use the legacy query-token
   // GET, which remains on the wire). The tokens are the generated binding

@@ -30,6 +30,11 @@ import { RemoteClientError } from "./clientErrors";
 import { parseResponse } from "./clientParse";
 import { endpointUrl, LONG_REMOTE_REQUEST_TIMEOUT_MS } from "./clientTypes";
 import {
+  crossHostReadRelayRegistrationSchema,
+  crossHostReadRelayRegistrationResponseSchema,
+  type CrossHostReadRelayRegistration,
+} from "@/shared/contracts/appCrossHostThreadRead";
+import {
   isRemoteProjectCatalogCommand,
   type RemoteProjectCatalogCommand,
 } from "./protocol/catalogMutations";
@@ -63,6 +68,17 @@ export function remoteWebSocketUrl(
 }
 
 export abstract class RemoteClientWorkspaceApi extends RemoteClientMediaApi {
+  async registerCrossHostReadRelay(registration: CrossHostReadRelayRegistration): Promise<string> {
+    return parseResponse(
+      crossHostReadRelayRegistrationResponseSchema,
+      await this.requestJson("/api/threads/cross-host-read-relay", {
+        method: "POST",
+        body: crossHostReadRelayRegistrationSchema.parse(registration),
+        timeoutMs: 5_000,
+      }),
+      "cross-host read relay registration",
+    ).reference;
+  }
   /**
    * Add (existing folder / scratch / clone) or remove a project on the paired
    * desktop or server. Requires the `projects:manage` scope. Legacy kinds

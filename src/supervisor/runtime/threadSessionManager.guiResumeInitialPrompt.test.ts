@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,8 @@ import type { AppThreadRequestsPayload } from "@/shared/contracts/appThreadReque
 import { crewFingerprint } from "@/shared/crew";
 import { decodeThreadIdentity } from "@/shared/browserMcpThread";
 import * as browserMcp from "../agents/browserMcp";
+import * as terminalEnv from "./threadSession/terminalEnv";
+import { unwrapConfirmedIpcThreadLaunchFailure } from "./threadSession/unpublishedStartFailure";
 import type { SupervisorEvent } from "@/shared/ipc";
 import type {
   AgentAdapter,
@@ -44,6 +47,11 @@ vi.mock("node-pty", () => ({
     onExit: vi.fn<() => void>(),
     write: vi.fn<() => void>(),
   })),
+}));
+
+vi.mock("../agents/appControlsMcp/deviceProof", () => ({
+  withDeviceProof: (identity: { threadId?: string } | undefined) =>
+    identity?.threadId ? { ...identity, deviceProof: "fixture-proof" } : identity,
 }));
 
 import { ThreadSessionManager, type ThreadSessionManagerOptions } from "./threadSessionManager";
@@ -102,6 +110,136 @@ function deferred<T = void>(): {
 /** The router batches runtime events behind a short flush timer. */
 const flushRuntimeEvents = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
 
+it("does not publish a GUI session stopped during the terminal environment probe", async () => {
+  const ready = deferred();
+  const release = deferred();
+  const original = terminalEnv.resolveTerminalColorEnvAsync;
+  vi.spyOn(terminalEnv, "resolveTerminalColorEnvAsync").mockImplementation(async (...args) => {
+    ready.resolve();
+    await release.promise;
+    return original(...args);
+  });
+  const gui = createStructuredSession();
+  const { adapter } = createAdapter(gui);
+  const manager = createManager(adapter, () => {});
+  const launch = manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "ordinary",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+  });
+  await ready.promise;
+  await manager.interruptThread({ threadId: THREAD_ID });
+  release.resolve();
+  await launch;
+  expect(gui.startTurn).not.toHaveBeenCalled();
+  expect(manager.sessions.has(THREAD_ID)).toBe(false);
+});
+
+it("reserves deferred terminal admission during grant staging", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const { adapter } = createAdapter(createStructuredSession());
+  adapter.capabilities = { ...adapter.capabilities, presentationModes: ["gui", "terminal"] };
+  adapter.resolveLaunchCapabilities = ({ presentationMode }) =>
+    presentationMode === "terminal"
+      ? { ...adapter.capabilities, presentationMode, liveInputMode: "terminal" }
+      : adapter.capabilities;
+  adapter.buildLaunchArgv = () => ({ binary: "fixture-agent", args: [] });
+  adapter.shouldDeferPromptToTerminal = () => true;
+  adapter.isReadyForInitialPrompt = (text) => text.includes("ready");
+  adapter.buildDirectInput = (text) => [text, "\r"];
+  const confirmation = deferred();
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    () => confirmation.promise,
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: () => {},
+    revokeCrossHostThreadReads: async () => {},
+  });
+  let onData: ((text: string) => void) | undefined;
+  const write = vi.fn<(text: string) => void>();
+  vi.mocked(spawn).mockReturnValueOnce({
+    pid: 123,
+    kill() {},
+    onData(callback: (text: string) => void) {
+      onData = callback;
+      return { dispose() {} };
+    },
+    onExit() {
+      return { dispose() {} };
+    },
+    write,
+  } as unknown as ReturnType<typeof spawn>);
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "first",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "terminal",
+    trustedUserPrompt: true,
+    segments: [{ kind: "thread", title: "Source", threadId: foreignThreadReference() }],
+  });
+  onData?.("ready");
+  await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+  const second = manager.sendThreadInput(
+    { threadId: THREAD_ID, config: { model: "fixture" }, prompt: "second" },
+    true,
+  );
+  await flushRuntimeEvents();
+  expect(write).not.toHaveBeenCalled();
+  confirmation.resolve();
+  await second;
+  expect(write.mock.calls[0]?.[0]).toContain(foreignThreadReference());
+  expect(write.mock.calls.slice(1).map(([text]) => text)).toEqual(["\r", "second", "\r"]);
+});
+
+it("reserves draining steer admission during grant staging", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const { adapter } = createAdapter(gui);
+  const confirmation = deferred();
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    () => confirmation.promise,
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: () => {},
+    revokeCrossHostThreadReads: async () => {},
+  });
+  const base = { threadId: THREAD_ID, config: { model: "fixture" } };
+  await manager.startThread({
+    ...base,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    prompt: "",
+  });
+  const first = manager.setPendingSteer(
+    {
+      ...base,
+      prompt: "one",
+      segments: [{ kind: "thread", title: "Source", threadId: foreignThreadReference() }],
+    },
+    { trustedUserPrompt: true },
+  );
+  await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+  const second = manager.sendThreadInput({ ...base, prompt: "two" }, true);
+  await flushRuntimeEvents();
+  expect(gui.startTurn).not.toHaveBeenCalled();
+  confirmation.resolve();
+  await Promise.all([first, second]);
+  expect(gui.startTurn.mock.calls[0]?.[0]).toContain(foreignThreadReference());
+});
+
 type StartTurnCall = {
   prompt: string;
   config: unknown;
@@ -116,7 +254,7 @@ type StartTurnCall = {
     | undefined;
 };
 
-function createStructuredSession() {
+function createStructuredSession(autoAdmit = true) {
   const startTurnCalls: StartTurnCall[] = [];
   let listener: StructuredSessionListener | undefined;
   return {
@@ -134,6 +272,7 @@ function createStructuredSession() {
           options: options as StartTurnCall["options"],
         });
         listener?.onUpdate({ status: "working", attention: "working" });
+        if (autoAdmit) options?.onPromptSubmitted?.();
         return undefined;
       },
     ),
@@ -170,6 +309,7 @@ function createAdapter(structured: StructuredSessionHandle): {
       liveInputMode: "server",
       presentationMode: "gui",
       presentationModes: ["gui"],
+      mcpScope: { terminal: "launch", gui: "always" },
       settingDefs: [],
     },
     createStructuredSession: structuredFactory,
@@ -186,6 +326,10 @@ function createManager(
     | "filterPluginSkillSegments"
     | "buildSkillTurnInjection"
     | "crossagentMcp"
+    | "grantCrossHostThreadReads"
+    | "activateCrossHostThreadReads"
+    | "revokeCrossHostThreadReads"
+    | "wslHostAccess"
   > = {},
 ): ThreadSessionManager {
   const tempDir = mkdtempSync(join(tmpdir(), "poracode-gui-resume-prompt-"));
@@ -207,6 +351,717 @@ function createManager(
   managersToDispose.push(manager);
   return manager;
 }
+
+it.each(["missing ingress", "disabled tool", "provider settings", "wsl host access"])(
+  "rejects a foreign mention before publication when %s is unavailable",
+  async (reason) => {
+    vi.stubEnv(
+      "PORACODE_APP_CONTROLS_MCP_URL",
+      reason === "missing ingress" ? "" : "http://127.0.0.1:12345",
+    );
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+    const gui = createStructuredSession();
+    const { adapter, createStructuredSession: factory } = createAdapter(gui);
+    if (reason === "provider settings")
+      adapter.capabilities = { ...adapter.capabilities, mcpConfigSource: "agentSettings" };
+    const emit = vi.fn<(event: SupervisorEvent) => void>();
+    const manager = createManager(
+      adapter,
+      emit,
+      reason === "wsl host access"
+        ? { wslHostAccess: { resolveHostAccess: async () => undefined } as never }
+        : {},
+    );
+    const error = await manager
+      .startThreadForIpc({
+        threadId: THREAD_ID,
+        agentKind: AGENT_KIND,
+        projectLocation:
+          reason === "wsl host access"
+            ? {
+                kind: "wsl",
+                distro: "Ubuntu",
+                linuxPath: "/repo",
+                uncPath: "\\\\wsl.localhost\\Ubuntu\\repo",
+              }
+            : PROJECT_LOCATION,
+        config: { model: "fixture" },
+        prompt: "look",
+        initialSize: INITIAL_SIZE,
+        presentationMode: "gui",
+        trustedUserPrompt: true,
+        segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+        ...(reason === "disabled tool"
+          ? { disabledBuiltInMcpTools: { "app-controls": ["read_thread"] } }
+          : {}),
+      })
+      .catch((failure: unknown) => failure);
+    expect(unwrapConfirmedIpcThreadLaunchFailure(error)).toMatchObject({
+      confirmedLaunchFailure: true,
+      rawError: { code: "thread_read_unavailable" },
+    });
+    expect(factory).not.toHaveBeenCalled();
+    await flushRuntimeEvents();
+    expect(userMessageItemIds(emit.mock.calls.map(([event]) => event))).toEqual([]);
+  },
+);
+
+it("uses the built-in app-controls despite a custom server with the same id", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const { adapter } = createAdapter(gui);
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads:
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>(),
+    revokeCrossHostThreadReads: vi.fn<
+      NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>
+    >(async () => {}),
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "look",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    trustedUserPrompt: true,
+    segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    mcpServers: [
+      {
+        id: "app-controls",
+        name: "custom",
+        description: "",
+        enabled: true,
+        timeoutMs: 15000,
+        disabledTools: ["read_thread"],
+        transport: { type: "stdio", command: "custom", args: [], env: {} },
+      },
+    ],
+  });
+  expect(gui.startTurn).toHaveBeenCalledOnce();
+  expect(grant).toHaveBeenCalledOnce();
+});
+
+it("keeps pooled provider-owned MCP available for foreign mentions", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const { adapter: baseAdapter, createStructuredSession: factory } = createAdapter(gui);
+  const adapter: AgentAdapter = {
+    ...baseAdapter,
+    poolsDirectoryMcp: true,
+    capabilities: { ...baseAdapter.capabilities, mcpConfigSource: "agentSettings" },
+  };
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads:
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>(),
+    revokeCrossHostThreadReads: vi.fn<
+      NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>
+    >(async () => {}),
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "look",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    trustedUserPrompt: true,
+    segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+  });
+  const server = factory.mock.calls[0]![0].mcpServers?.find((item) => item.id === "app-controls");
+  expect(server?.transport.type).toBe("http");
+  expect(
+    server?.transport.type === "http" && decodeThreadIdentity(server.transport.url).pooled,
+  ).toBe(true);
+  expect(grant).toHaveBeenCalledOnce();
+});
+
+it.each(["fresh", "resume"] as const)(
+  "activates a %s GUI grant only after provider admission",
+  async (kind) => {
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+    const gui = createStructuredSession();
+    const completion = deferred();
+    gui.startTurn.mockImplementation(() => completion.promise);
+    const { adapter } = createAdapter(gui);
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, () => {}, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    await manager.startThread({
+      threadId: THREAD_ID,
+      agentKind: AGENT_KIND,
+      projectLocation: PROJECT_LOCATION,
+      config: { model: "fixture" },
+      prompt: "look",
+      initialSize: INITIAL_SIZE,
+      presentationMode: "gui",
+      trustedUserPrompt: true,
+      segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      ...(kind === "resume" ? { sessionRef: OWNED_REF } : {}),
+    });
+    expect(grant).toHaveBeenCalledOnce();
+    expect(activate).not.toHaveBeenCalled();
+    gui.startTurn.mock.calls[0]?.[3]?.onPromptSubmitted?.();
+    expect(activate).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+    completion.resolve();
+  },
+);
+
+it("does not deliver a GUI prompt when its session stops during staging", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const { adapter } = createAdapter(gui);
+  const confirmation = deferred();
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    () => confirmation.promise,
+  );
+  const activate =
+    vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+  const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: activate,
+    revokeCrossHostThreadReads: revoke,
+  });
+  const starting = manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "look",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    trustedUserPrompt: true,
+    segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+  });
+  await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+  await manager.interruptThread({ threadId: THREAD_ID });
+  confirmation.resolve();
+  await starting;
+  expect(gui.startTurn).not.toHaveBeenCalled();
+  expect(activate).not.toHaveBeenCalled();
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+});
+
+it.each(["before readiness", "during staging"] as const)(
+  "does not deliver a deferred terminal prompt after Stop %s",
+  async (stopAt) => {
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+    const gui = createStructuredSession();
+    const { adapter } = createAdapter(gui);
+    adapter.capabilities = { ...adapter.capabilities, presentationModes: ["gui", "terminal"] };
+    adapter.resolveLaunchCapabilities = ({ presentationMode }) =>
+      presentationMode === "terminal"
+        ? { ...adapter.capabilities, presentationMode, liveInputMode: "terminal" }
+        : adapter.capabilities;
+    adapter.buildLaunchArgv = () => ({ binary: "fixture-agent", args: [] });
+    adapter.shouldDeferPromptToTerminal = () => true;
+    adapter.isReadyForInitialPrompt = (text) => text.includes("ready");
+    let onData: ((text: string) => void) | undefined;
+    const write = vi.fn<(text: string) => void>();
+    vi.mocked(spawn).mockReturnValueOnce({
+      pid: 123,
+      kill() {},
+      onData(listener: (text: string) => void) {
+        onData = listener;
+        return { dispose() {} };
+      },
+      onExit() {
+        return { dispose() {} };
+      },
+      write,
+    } as unknown as ReturnType<typeof spawn>);
+    const confirmation = deferred();
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      () => confirmation.promise,
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, () => {}, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    await manager.startThread({
+      threadId: THREAD_ID,
+      agentKind: AGENT_KIND,
+      projectLocation: PROJECT_LOCATION,
+      config: { model: "fixture" },
+      prompt: "look",
+      initialSize: INITIAL_SIZE,
+      presentationMode: "terminal",
+      trustedUserPrompt: true,
+      segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    });
+    if (stopAt === "before readiness") await manager.interruptThread({ threadId: THREAD_ID });
+    onData?.("ready");
+    const expectedCalls = stopAt === "during staging" ? 1 : 0;
+    await vi.waitFor(() => expect(grant).toHaveBeenCalledTimes(expectedCalls));
+    if (stopAt === "during staging") await manager.interruptThread({ threadId: THREAD_ID });
+    confirmation.resolve();
+    await flushRuntimeEvents();
+    await vi.waitFor(() => expect(revoke).toHaveBeenCalledTimes(expectedCalls));
+    expect(revoke.mock.calls).toEqual(expectedCalls ? [[THREAD_ID, grant.mock.calls[0]![3]]] : []);
+    expect(write).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+  },
+);
+
+it("does not deliver a staged native steer after Stop", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
+  const { adapter } = createAdapter({ ...gui, steerTurn });
+  const confirmation = deferred();
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    () => confirmation.promise,
+  );
+  const activate =
+    vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+  const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: activate,
+    revokeCrossHostThreadReads: revoke,
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+  });
+  manager.sessions.get(THREAD_ID)!.status = "working";
+  const pending = manager.sendThreadInput(
+    {
+      threadId: THREAD_ID,
+      prompt: "look",
+      config: { model: "fixture" },
+      segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    },
+    true,
+  );
+  await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+  await manager.interruptThread({ threadId: THREAD_ID });
+  confirmation.resolve();
+  await expect(pending).rejects.toThrow("Thread was stopped before the steer was delivered.");
+  expect(steerTurn).not.toHaveBeenCalled();
+  expect(activate).not.toHaveBeenCalled();
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+});
+
+it("reserves direct input until a staged grant reaches the provider, not turn completion", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const completion = deferred();
+  gui.startTurn.mockImplementation(() => completion.promise);
+  const { adapter } = createAdapter(gui);
+  const confirmation = deferred();
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    () => confirmation.promise,
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads:
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>(),
+    revokeCrossHostThreadReads: async () => {},
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+  });
+  const first = manager.sendThreadInput(
+    {
+      threadId: THREAD_ID,
+      prompt: "first",
+      config: { model: "fixture" },
+      segments: [
+        { kind: "text", content: "first " },
+        { kind: "thread", threadId: foreignThreadReference(), title: "Source" },
+      ],
+    },
+    true,
+  );
+  await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+  let secondSettled = false;
+  const second = manager
+    .sendThreadInput({ threadId: THREAD_ID, prompt: "second", config: { model: "fixture" } }, true)
+    .then(() => {
+      secondSettled = true;
+    });
+  await Promise.resolve();
+  expect(gui.startTurn).not.toHaveBeenCalled();
+  expect(secondSettled).toBe(false);
+  confirmation.resolve();
+  await vi.waitFor(() => expect(gui.startTurn).toHaveBeenCalledOnce());
+  gui.startTurn.mock.calls[0]?.[3]?.onPromptSubmitted?.();
+  await first;
+  await second;
+  expect(gui.startTurn).toHaveBeenCalledOnce();
+  expect(gui.startTurn.mock.calls[0]![0]).toContain("first");
+  expect(manager.sessions.get(THREAD_ID)?.pendingSteer?.prompt).toContain("second");
+  completion.resolve();
+});
+
+it.each(["initial", "steer"] as const)(
+  "prevents Send overtaking %s provider admission",
+  async (path) => {
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+    const gui = createStructuredSession();
+    const completion = deferred();
+    let submit: (() => void) | undefined;
+    if (path === "initial")
+      gui.startTurn.mockImplementation((_prompt, _config, _segments, options) => {
+        submit = options?.onPromptSubmitted;
+        return completion.promise;
+      });
+    const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
+    if (path === "steer")
+      steerTurn.mockImplementationOnce((_prompt, _config, _segments, options) => {
+        submit = options?.onPromptSubmitted;
+        return completion.promise;
+      });
+    const { adapter } = createAdapter({ ...gui, steerTurn });
+    const confirmation = deferred();
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      () => confirmation.promise,
+    );
+    const manager = createManager(adapter, () => {}, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: () => {},
+      revokeCrossHostThreadReads: async () => {},
+    });
+    const base = {
+      threadId: THREAD_ID,
+      agentKind: AGENT_KIND,
+      projectLocation: PROJECT_LOCATION,
+      config: { model: "fixture" },
+      initialSize: INITIAL_SIZE,
+      presentationMode: "gui" as const,
+    };
+    const mention = {
+      prompt: "first",
+      segments: [
+        { kind: "text" as const, content: "first " },
+        { kind: "thread" as const, threadId: foreignThreadReference(), title: "Source" },
+      ],
+    };
+    let first: Promise<unknown>;
+    if (path === "initial")
+      first = manager.startThread({ ...base, ...mention, trustedUserPrompt: true });
+    else {
+      await manager.startThread({ ...base, prompt: "" });
+      manager.sessions.get(THREAD_ID)!.status = "working";
+      first = manager.setPendingSteer(
+        { threadId: THREAD_ID, config: base.config, ...mention },
+        { trustedUserPrompt: true },
+      );
+    }
+    await vi.waitFor(() => expect(grant).toHaveBeenCalledOnce());
+    const second = manager.sendThreadInput(
+      { threadId: THREAD_ID, prompt: "second", config: base.config },
+      true,
+    );
+    await flushRuntimeEvents();
+    expect(steerTurn).not.toHaveBeenCalled();
+    confirmation.resolve();
+    await vi.waitFor(() => expect(submit).toBeDefined());
+    await flushRuntimeEvents();
+    expect(steerTurn).toHaveBeenCalledTimes(path === "steer" ? 1 : 0);
+    submit?.();
+    await Promise.all([first, second]);
+    expect(steerTurn).toHaveBeenCalledTimes(path === "steer" ? 2 : 1);
+    completion.resolve();
+  },
+);
+
+it("does not steer after Stop during skill preparation", async () => {
+  const gui = createStructuredSession();
+  const steerTurn = vi.fn<NonNullable<StructuredSessionHandle["steerTurn"]>>(async () => {});
+  const { adapter } = createAdapter({ ...gui, steerTurn, interruptTurn: async () => {} });
+  const preparing = deferred();
+  const resume = deferred();
+  const manager = createManager(adapter, () => {}, {
+    buildSkillTurnInjection: async () => {
+      preparing.resolve();
+      await resume.promise;
+      return "skill";
+    },
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    prompt: "",
+  });
+  manager.sessions.get(THREAD_ID)!.status = "working";
+  const send = manager.setPendingSteer(
+    {
+      threadId: THREAD_ID,
+      config: { model: "fixture" },
+      prompt: "follow up",
+      segments: [
+        {
+          kind: "skill",
+          name: "fixture",
+          path: "/fixture/SKILL.md",
+          invocation: "$fixture",
+          provider: "fixture",
+          scope: "global",
+        },
+      ],
+    },
+    { trustedUserPrompt: true },
+  );
+  await preparing.promise;
+  await manager.interruptThread({ threadId: THREAD_ID });
+  resume.resolve();
+  await expect(send).rejects.toThrow("Thread was stopped before the steer was delivered.");
+  expect(steerTurn).not.toHaveBeenCalled();
+});
+
+it.each(["partial text", "\r"])(
+  "fences a deferred terminal prompt when Stop follows %s",
+  async (stopAfter) => {
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+    vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+    const { adapter } = createAdapter(createStructuredSession());
+    adapter.capabilities = { ...adapter.capabilities, presentationModes: ["gui", "terminal"] };
+    adapter.resolveLaunchCapabilities = ({ presentationMode }) =>
+      presentationMode === "terminal"
+        ? { ...adapter.capabilities, presentationMode, liveInputMode: "terminal" }
+        : adapter.capabilities;
+    adapter.buildLaunchArgv = () => ({ binary: "fixture-agent", args: [] });
+    adapter.shouldDeferPromptToTerminal = () => true;
+    adapter.isReadyForInitialPrompt = (text) => text.includes("ready");
+    adapter.buildDirectInput = () => ["partial text", "\r"];
+    let onData: ((text: string) => void) | undefined;
+    let stop: Promise<void> | undefined;
+    const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const activate =
+      vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+    const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+      async () => {},
+    );
+    const manager = createManager(adapter, () => {}, {
+      grantCrossHostThreadReads: grant,
+      activateCrossHostThreadReads: activate,
+      revokeCrossHostThreadReads: revoke,
+    });
+    const write = vi.fn<(text: string) => void>((text) => {
+      if (text === stopAfter) stop = manager.interruptThread({ threadId: THREAD_ID });
+    });
+    vi.mocked(spawn).mockReturnValueOnce({
+      pid: 123,
+      kill() {},
+      onData(listener: (text: string) => void) {
+        onData = listener;
+        return { dispose() {} };
+      },
+      onExit() {
+        return { dispose() {} };
+      },
+      write,
+    } as unknown as ReturnType<typeof spawn>);
+    await manager.startThread({
+      threadId: THREAD_ID,
+      agentKind: AGENT_KIND,
+      projectLocation: PROJECT_LOCATION,
+      config: { model: "fixture" },
+      prompt: "look",
+      initialSize: INITIAL_SIZE,
+      presentationMode: "terminal",
+      trustedUserPrompt: true,
+      segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+    });
+    onData?.("ready");
+    const stoppedBeforeEnter = stopAfter === "partial text";
+    await vi.waitFor(() => expect(stoppedBeforeEnter ? revoke : activate).toHaveBeenCalledOnce());
+    await stop;
+    expect(write.mock.calls).toEqual(
+      stoppedBeforeEnter ? [["partial text"]] : [["partial text"], ["\r"]],
+    );
+    expect(activate.mock.calls).toEqual(
+      stoppedBeforeEnter ? [] : [[THREAD_ID, grant.mock.calls[0]![3]]],
+    );
+    expect(revoke.mock.calls).toEqual(
+      stoppedBeforeEnter ? [[THREAD_ID, grant.mock.calls[0]![3]]] : [],
+    );
+  },
+);
+
+it("revokes a GUI grant when admission arrives after Stop", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const completion = deferred();
+  gui.startTurn.mockImplementation(() => completion.promise);
+  const { adapter } = createAdapter(gui);
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const activate =
+    vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+  const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: activate,
+    revokeCrossHostThreadReads: revoke,
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "look",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    trustedUserPrompt: true,
+    segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+  });
+  await manager.interruptThread({ threadId: THREAD_ID });
+  gui.startTurn.mock.calls[0]?.[3]?.onPromptSubmitted?.();
+  completion.resolve();
+  await Promise.resolve();
+  expect(activate).not.toHaveBeenCalled();
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+});
+
+it("does not activate a GUI grant when a provider resolves without submission", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  gui.startTurn.mockImplementation(async () => undefined);
+  const { adapter } = createAdapter(gui);
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const activate =
+    vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+  const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: activate,
+    revokeCrossHostThreadReads: revoke,
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "look",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+    trustedUserPrompt: true,
+    segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+  });
+  await Promise.resolve();
+  expect(activate).not.toHaveBeenCalled();
+  await manager.interruptThread({ threadId: THREAD_ID });
+  expect(revoke).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+});
+
+it("keeps a direct Send accepted when Stop immediately follows provider admission", async () => {
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_URL", "http://127.0.0.1:12345/mcp");
+  vi.stubEnv("PORACODE_APP_CONTROLS_MCP_TOKEN", "fixture-token");
+  const gui = createStructuredSession();
+  const completion = deferred();
+  const { adapter } = createAdapter(gui);
+  const grant = vi.fn<NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const activate =
+    vi.fn<NonNullable<ThreadSessionManagerOptions["activateCrossHostThreadReads"]>>();
+  const revoke = vi.fn<NonNullable<ThreadSessionManagerOptions["revokeCrossHostThreadReads"]>>(
+    async () => {},
+  );
+  const manager = createManager(adapter, () => {}, {
+    grantCrossHostThreadReads: grant,
+    activateCrossHostThreadReads: activate,
+    revokeCrossHostThreadReads: revoke,
+  });
+  await manager.startThread({
+    threadId: THREAD_ID,
+    agentKind: AGENT_KIND,
+    projectLocation: PROJECT_LOCATION,
+    config: { model: "fixture" },
+    prompt: "",
+    initialSize: INITIAL_SIZE,
+    presentationMode: "gui",
+  });
+  let stop: Promise<void> | undefined;
+  gui.startTurn.mockImplementation((_prompt, _config, _segments, options) => {
+    options?.onPromptSubmitted?.();
+    stop = manager.interruptThread({ threadId: THREAD_ID });
+    return completion.promise;
+  });
+  await expect(
+    manager.sendThreadInput(
+      {
+        threadId: THREAD_ID,
+        prompt: "look",
+        config: { model: "fixture" },
+        segments: [{ kind: "thread", threadId: foreignThreadReference(), title: "Source" }],
+      },
+      true,
+    ),
+  ).resolves.toBeUndefined();
+  await stop;
+  expect(activate).toHaveBeenCalledExactlyOnceWith(THREAD_ID, grant.mock.calls[0]![3]);
+  expect(revoke).not.toHaveBeenCalled();
+  completion.resolve();
+});
 
 it("pins the terminal launch view and submits its deferred prompt exactly once", async () => {
   const gui = createStructuredSession();
@@ -820,7 +1675,7 @@ describe("live built-in MCP resolution", () => {
 
 describe("GUI resume initial prompt admission", () => {
   it("forces Crossagents for an initial crew turn and records brief delivery on the session", async () => {
-    const structured = createStructuredSession();
+    const structured = createStructuredSession(false);
     const { adapter, createStructuredSession: factory } = createAdapter(structured);
     adapter.capabilities.mcpScope = { gui: "always" };
     const crew = {
@@ -1193,3 +2048,11 @@ describe("GUI resume initial prompt admission", () => {
     ).toBe(false);
   });
 });
+
+function foreignThreadReference(sourceThreadId = "source", sourceHostId = "mac"): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId,
+    sourceThreadId,
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

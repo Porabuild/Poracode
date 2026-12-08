@@ -6,6 +6,53 @@ import kotlinx.serialization.descriptors.*
 import kotlinx.serialization.encoding.*
 import kotlinx.serialization.json.*
 @Serializable
+enum class RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb {
+    @SerialName("home") HOME,
+    @SerialName("back") BACK,
+    @SerialName("enter") ENTER,
+    @SerialName("backspace") BACKSPACE,
+}
+
+@Serializable
+enum class RoutedeviceU2DActionRequestU2DOptionU2D4U2DKind_14221269d8 {
+    @SerialName("key") KEY,
+}
+
+@Serializable
+data class RoutedeviceU2DActionRequestU2DOptionU2D4_83384e1a09(
+    @SerialName("key") val key: RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb,
+    @SerialName("kind") val kind: RoutedeviceU2DActionRequestU2DOptionU2D4U2DKind_14221269d8,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
+            RemoteFieldDescriptor("key", "RoutedeviceU2DActionRequestU2DOptionU2D4U2DKey_35c107fafb", true, false, null, null, null, null, null, null, null, null, listOf()),
+            RemoteFieldDescriptor("kind", "RoutedeviceU2DActionRequestU2DOptionU2D4U2DKind_14221269d8", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+enum class RoutedeviceU2DActionRequestU2DOptionU2D5U2DKind_60fc988aef {
+    @SerialName("start") START,
+}
+
+@Serializable
+data class RoutedeviceU2DActionRequestU2DOptionU2D5_a36830c34a(
+    @SerialName("kind") val kind: RoutedeviceU2DActionRequestU2DOptionU2D5U2DKind_60fc988aef,
+) {
+    companion object {
+        val descriptor = RemoteModelDescriptor(RemoteUnknownFieldPolicy.REJECT, listOf(
+            RemoteFieldDescriptor("kind", "RoutedeviceU2DActionRequestU2DOptionU2D5U2DKind_60fc988aef", true, false, null, null, null, null, null, null, null, null, listOf()),
+        ), listOf())
+    }
+}
+
+@Serializable
+enum class RoutedeviceU2DActionRequestU2DOptionU2D6U2DKind_6c7cb6fb41 {
+    @SerialName("fold") FOLD,
+}
+
+@Serializable
 data class RoutedeviceU2DActionRequestU2DOptionU2D6_452106e10e(
     @SerialName("angle") val angle: Long,
     @SerialName("kind") val kind: RoutedeviceU2DActionRequestU2DOptionU2D6U2DKind_6c7cb6fb41,

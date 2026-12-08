@@ -83,6 +83,30 @@ describe("supervisorIpcMessagePolicy addressing and routing", () => {
     expect(laneForMessage({ type: "thread-exited", threadId: "t", exitCode: 0 })).toBe("control");
     expect(
       laneForMessage({
+        type: "cross-host-thread-grants-requested",
+        requestId: "r",
+        threadId: "t",
+        sourceItemId: "i",
+        grantId: "g",
+        references: [],
+      }),
+    ).toBe("control");
+    expect(
+      laneForMessage({ type: "cross-host-thread-grants-activated", threadId: "t", grantId: "g" }),
+    ).toBe("control");
+    expect(laneForMessage({ type: "cross-host-thread-grants-retired", threadId: "t" })).toBe(
+      "control",
+    );
+    expect(
+      laneForMessage({
+        type: "cross-host-thread-grants-revoked",
+        requestId: "r",
+        threadId: "t",
+        grantId: "g",
+      }),
+    ).toBe("control");
+    expect(
+      laneForMessage({
         kind: "supervisor-flow-control-capabilities",
         versions: [1],
       } as never),

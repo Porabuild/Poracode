@@ -7,6 +7,9 @@ import {
 import { LAUNCH_REMOTE_SERVER_SCRIPT } from "../sshRemoteScripts";
 import {
   PORACODE_REMOTE_PROTOCOL_VERSION,
+  hostSupportsCrossHostThreadReads,
+  hostSupportsThreadConversationReads,
+  remoteEnvironmentCapabilitiesSchema,
   REMOTE_SETTINGS_KEYS,
   pickRemoteSettings,
   remotePushRegistrationSchema,
@@ -23,6 +26,26 @@ import {
   TERMINAL_CURSOR_SYNC_VERSION,
   TERMINAL_CURSOR_SYNC_V2_VERSION,
 } from "./protocol";
+
+it("negotiates desktop-mediated thread reads without changing old descriptors", () => {
+  const old = remoteEnvironmentCapabilitiesSchema.parse({});
+  expect(hostSupportsCrossHostThreadReads(old.crossHostThreadReads)).toBe(false);
+  const current = remoteEnvironmentCapabilitiesSchema.parse({
+    crossHostThreadReads: { versions: [1] },
+  });
+  expect(hostSupportsCrossHostThreadReads(current.crossHostThreadReads)).toBe(true);
+  expect(hostSupportsCrossHostThreadReads({ versions: [2] })).toBe(false);
+});
+
+it("negotiates conversation reads on new hosts while accepting old descriptors", () => {
+  const old = remoteEnvironmentCapabilitiesSchema.parse({});
+  expect(hostSupportsThreadConversationReads(old.threadConversationReads)).toBe(false);
+  const current = remoteEnvironmentCapabilitiesSchema.parse({
+    threadConversationReads: { versions: [1] },
+  });
+  expect(hostSupportsThreadConversationReads(current.threadConversationReads)).toBe(true);
+  expect(hostSupportsThreadConversationReads({ versions: [2] })).toBe(false);
+});
 
 describe("device-local terminal settings", () => {
   it("carries helper visibility preferences without adding defaults to older hosts or sparse patches", () => {

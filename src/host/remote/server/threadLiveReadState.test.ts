@@ -136,6 +136,36 @@ const working = {
   canResumeWithConfig: true,
 };
 
+it("keeps foreign-read eligibility owner-fenced and retires it on exit", () => {
+  const state = new ThreadLiveReadState();
+  state.observe({ ...working, crossHostThreadReadsAvailable: true });
+  state.observe(working);
+  expect(state.projectSnapshotRuntime(thread).crossHostThreadReadsAvailable).toBe(true);
+  state.observe({ ...working, crossHostThreadReadsAvailable: false });
+  expect(state.projectSnapshotRuntime(thread).crossHostThreadReadsAvailable).toBe(false);
+  state.observe({ type: "thread-exited", threadId: thread.id, exitCode: 0 });
+  expect(state.projectSnapshotRuntime(thread)).not.toHaveProperty("crossHostThreadReadsAvailable");
+
+  state.observe({ ...working, crossHostThreadReadsAvailable: true });
+  expect(state.projectSnapshotRuntime({ ...thread, agentKind: "replacement" })).not.toHaveProperty(
+    "crossHostThreadReadsAvailable",
+  );
+  expect(state.projectSnapshotRuntime(thread)).not.toHaveProperty("crossHostThreadReadsAvailable");
+});
+
+it("does not restore eligibility from a seed older than a live refusal or exit", () => {
+  for (const exit of [false, true]) {
+    const state = new ThreadLiveReadState();
+    const seed = state.beginRuntimeSeed();
+    if (exit) state.observe({ type: "thread-exited", threadId: thread.id, exitCode: 0 });
+    else state.observe({ ...working, crossHostThreadReadsAvailable: false });
+    seed([{ ...working, crossHostThreadReadsAvailable: true }]);
+    expect(state.projectSnapshotRuntime(thread).crossHostThreadReadsAvailable).toBe(
+      exit ? undefined : false,
+    );
+  }
+});
+
 it("projects failure details before persistence, and clears them when work resumes", () => {
   const state = new ThreadLiveReadState();
   const errorMessage = "Weekly quota exhausted.";

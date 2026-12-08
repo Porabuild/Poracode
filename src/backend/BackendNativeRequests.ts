@@ -9,11 +9,13 @@ import { AsyncWorkTracker } from "@/shared/asyncWorkTracker";
 import { APP_THREAD_TRANSFER_CLIENT_TIMEOUT_MS } from "@/shared/contracts/appThreadTransfer";
 import { APP_MEMORY_SYNC_CLIENT_TIMEOUT_MS } from "@/shared/contracts/appMemorySync";
 import { APP_EXPERIMENT_CLIENT_TIMEOUT_MS } from "@/shared/contracts/appExperiment";
+import { APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS } from "@/shared/contracts/appCrossHostThreadRead";
 
 const DESKTOP_ACTION_TIMEOUTS: Partial<Record<BackendNativeRequest["operation"], number>> = {
   "thread-transfer": APP_THREAD_TRANSFER_CLIENT_TIMEOUT_MS,
   "memory-sync": APP_MEMORY_SYNC_CLIENT_TIMEOUT_MS,
   "experiment-workflow": APP_EXPERIMENT_CLIENT_TIMEOUT_MS,
+  "cross-host-thread-read": APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS,
 };
 
 /** Reverse IPC remains alive while admitted backend work drains. */

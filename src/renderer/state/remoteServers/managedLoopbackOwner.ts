@@ -70,6 +70,7 @@ export interface ManagedParentAuthority {
   readonly endpoint: string;
   readonly sshEnvironments: boolean;
   readonly bulkThreadRemoval?: boolean;
+  readonly crossHostThreadReads?: boolean;
   readonly generation: number;
   readonly scopes: readonly RemoteAccessScope[];
   readonly client: RemoteDesktopClient;
@@ -106,6 +107,12 @@ export function getManagedParentAuthorityState(): ManagedParentAuthorityState {
   return authorityState;
 }
 
+export function managedHostSupportsCrossHostThreadReads(): boolean {
+  return (
+    authorityState.status === "ready" && authorityState.authority.crossHostThreadReads === true
+  );
+}
+
 /** The ready authority for a ref, or `null` for idle/failed/another root. */
 export function getManagedParentAuthority(ref: {
   readonly kind: "managed";
@@ -132,6 +139,7 @@ export function publishManagedParentAuthority(input: {
   readonly endpoint: string;
   readonly sshEnvironments: boolean;
   readonly bulkThreadRemoval?: boolean;
+  readonly crossHostThreadReads?: boolean;
   readonly scopes: readonly RemoteAccessScope[];
   readonly client: RemoteDesktopClient;
   readonly accessToken: () => string | undefined;
@@ -150,6 +158,9 @@ export function publishManagedParentAuthority(input: {
     sshEnvironments: input.sshEnvironments,
     ...(input.bulkThreadRemoval !== undefined
       ? { bulkThreadRemoval: input.bulkThreadRemoval }
+      : {}),
+    ...(input.crossHostThreadReads !== undefined
+      ? { crossHostThreadReads: input.crossHostThreadReads }
       : {}),
     generation: authorityGeneration,
     scopes: input.scopes,

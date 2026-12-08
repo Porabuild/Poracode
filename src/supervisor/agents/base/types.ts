@@ -136,6 +136,8 @@ export interface StartTurnOptions {
   questionAnswer?: QuestionAnswerItemPayload;
   /** Called after the provider accepts the prompt, including a retained follow-up. */
   onPromptSubmitted?: () => void;
+  /** Called when queued input is definitively discarded before provider admission. */
+  onPromptRejected?: (error: Error) => void;
   /**
    * Portable-skills fallback: inline SKILL.md instructions for invoked skills
    * the provider cannot load natively. Appended to the outgoing provider

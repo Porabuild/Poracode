@@ -52,6 +52,12 @@ export async function materializeDraftSegments(
   segments: readonly PromptSegment[],
   attachmentThreadId: string,
   isTargetCurrent: () => boolean = () => true,
+  options: {
+    deferReadThreadAvailability?: boolean;
+    forceSnapshot?: boolean;
+    targetThreadId?: string;
+    deferCrossHostMentions?: boolean;
+  } = {},
 ): Promise<PromptSegment[]> {
   if (!isTargetCurrent()) throw new Error(i18n._(msg`Remote server not found.`));
   const targetOwner = entityHost(target);
@@ -139,10 +145,12 @@ export async function materializeDraftSegments(
       ? { ...segment, ...copied.get(segment.path)! }
       : segment,
   );
+  if (options.deferCrossHostMentions) return uploadedSegments;
   return materializeCrossHostThreadMentions({
     target,
     segments: uploadedSegments,
     uploadBytes,
+    ...options,
   });
 }
 

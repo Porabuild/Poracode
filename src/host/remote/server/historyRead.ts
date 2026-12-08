@@ -30,6 +30,7 @@ export { mapHistoryPersistenceRefusal } from "./historyReadFence";
 export {
   handleBoundedThreadHistory,
   handleBoundedThreadHistoryItems,
+  handleBoundedThreadConversation,
   handleBoundedThreadTurns,
 } from "./historyReadHandlers";
 export { parseHistoryReadNegotiation, type HistoryReadNegotiation } from "./historyReadNegotiation";

@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,6 +14,13 @@ import { defaultMemorySettings } from "@/shared/memory";
 import type { SettingsMutationResult } from "@/shared/settingsTransactions";
 import type { RemoteForgeActivityEvent } from "@/shared/remote/protocol/forgeActivity";
 import { BackendDurableServices } from "./BackendDurableServices";
+import {
+  dbActivateCrossHostThreadReads,
+  dbDiscardPendingCrossHostThreadReads,
+  dbGrantCrossHostThreadReads,
+  dbHasCrossHostThreadReadGrant,
+  dbHasPendingCrossHostThreadReadGrant,
+} from "@/host/db/crossHostThreadGrants";
 import type { BackendDurableServicesOptions } from "./BackendDurableServices";
 import {
   dbArchiveDoneThreads,
@@ -66,6 +74,20 @@ vi.mock("node:os", async (importOriginal) => ({
   setPriority: vi.fn<(pid: number, priority: number) => void>(),
 }));
 vi.mock("@/shared/processTree", () => ({ terminateChildProcessTree: vi.fn<() => void>() }));
+vi.mock("@/host/db/crossHostThreadGrants", () => ({
+  dbActivateCrossHostThreadReads:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbActivateCrossHostThreadReads>(),
+  dbDiscardPendingCrossHostThreadReads:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbDiscardPendingCrossHostThreadReads>(),
+  dbGrantCrossHostThreadReads:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbGrantCrossHostThreadReads>(),
+  dbHasCrossHostThreadReadGrant:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbHasCrossHostThreadReadGrant>(),
+  dbHasPendingCrossHostThreadReadGrant:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbHasPendingCrossHostThreadReadGrant>(),
+  dbRevokeCrossHostThreadReads:
+    vi.fn<typeof import("@/host/db/crossHostThreadGrants").dbRevokeCrossHostThreadReads>(),
+}));
 
 vi.mock("@/host/db", () => ({
   dbAdmitScheduleExecution: vi.fn<(task: ScheduledTask) => void>(),
@@ -287,6 +309,153 @@ it.each([true, false])(
 );
 
 describe("headless routing durability", () => {
+  it("persists a delivered prompt grant before confirming it to the supervisor", async () => {
+    const confirm = vi.fn<(requestId: string, ok: boolean) => Promise<void>>(async () => {
+      expect(dbGrantCrossHostThreadReads).toHaveBeenCalledWith(
+        "receiver",
+        [foreignThreadReference()],
+        "item-1",
+        "grant-1",
+      );
+    });
+    const durable = createDurable({
+      supervisor: {
+        confirmCrossHostThreadGrants: confirm,
+      } as unknown as BackendDurableServicesOptions["supervisor"],
+    });
+    try {
+      expect(
+        durable.observeSupervisorEvent({
+          type: "cross-host-thread-grants-requested",
+          requestId: "request-1",
+          threadId: "receiver",
+          sourceItemId: "item-1",
+          grantId: "grant-1",
+          references: [foreignThreadReference()],
+        }),
+      ).toBe(true);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith("request-1", true);
+    } finally {
+      await durable.dispose();
+    }
+  });
+
+  it("discards pending attempts on owner reset and ignores their late activation", async () => {
+    const confirm = vi.fn<(requestId: string, ok: boolean) => Promise<void>>(async () => {});
+    vi.mocked(dbDiscardPendingCrossHostThreadReads).mockClear();
+    const durable = createDurable({
+      supervisor: {
+        confirmCrossHostThreadGrants: confirm,
+      } as unknown as BackendDurableServicesOptions["supervisor"],
+    });
+    try {
+      expect(dbDiscardPendingCrossHostThreadReads).toHaveBeenCalledOnce();
+      vi.mocked(dbActivateCrossHostThreadReads).mockClear();
+      vi.mocked(dbDiscardPendingCrossHostThreadReads).mockClear();
+      durable.observeSupervisorEvent({
+        type: "cross-host-thread-grants-requested",
+        requestId: "request",
+        threadId: "receiver",
+        sourceItemId: "item",
+        grantId: "attempt",
+        references: [foreignThreadReference()],
+      });
+      durable.handleSupervisorReset();
+      expect(dbDiscardPendingCrossHostThreadReads).toHaveBeenCalledOnce();
+      durable.observeSupervisorEvent({
+        type: "cross-host-thread-grants-activated",
+        threadId: "receiver",
+        grantId: "attempt",
+      });
+      expect(dbActivateCrossHostThreadReads).not.toHaveBeenCalled();
+    } finally {
+      await durable.dispose();
+    }
+  });
+
+  it("activates only a staged attempt and drops pending attempts when its session exits", async () => {
+    const confirm = vi.fn<(requestId: string, ok: boolean) => Promise<void>>(async () => {});
+    const durable = createDurable({
+      supervisor: {
+        confirmCrossHostThreadGrants: confirm,
+      } as unknown as BackendDurableServicesOptions["supervisor"],
+    });
+    try {
+      vi.mocked(dbActivateCrossHostThreadReads).mockClear();
+      vi.mocked(dbDiscardPendingCrossHostThreadReads).mockClear();
+      const request = {
+        type: "cross-host-thread-grants-requested" as const,
+        requestId: "request",
+        threadId: "receiver",
+        sourceItemId: "item",
+        grantId: "attempt",
+        references: [foreignThreadReference()],
+      };
+      durable.observeSupervisorEvent(request);
+      durable.observeSupervisorEvent({
+        type: "cross-host-thread-grants-activated",
+        threadId: "receiver",
+        grantId: "attempt",
+      });
+      expect(dbActivateCrossHostThreadReads).toHaveBeenCalledExactlyOnceWith("receiver", "attempt");
+      durable.observeSupervisorEvent({ ...request, grantId: "pending" });
+      expect(
+        durable.observeSupervisorEvent({
+          type: "cross-host-thread-grants-retired",
+          threadId: "receiver",
+        }),
+      ).toBe(true);
+      durable.observeSupervisorEvent({
+        type: "cross-host-thread-grants-activated",
+        threadId: "receiver",
+        grantId: "pending",
+      });
+      expect(dbActivateCrossHostThreadReads).toHaveBeenCalledOnce();
+      expect(dbDiscardPendingCrossHostThreadReads).toHaveBeenCalledWith("receiver");
+    } finally {
+      await durable.dispose();
+    }
+  });
+
+  it("wakes a waiting read only after its staged grant becomes active", async () => {
+    const confirm = vi.fn<(requestId: string, ok: boolean) => Promise<void>>(async () => {});
+    const durable = createDurable({
+      supervisor: {
+        confirmCrossHostThreadGrants: confirm,
+      } as unknown as BackendDurableServicesOptions["supervisor"],
+    });
+    const active = vi.mocked(dbHasCrossHostThreadReadGrant);
+    const pending = vi.mocked(dbHasPendingCrossHostThreadReadGrant);
+    try {
+      active.mockReturnValue(false);
+      pending.mockReturnValue(true);
+      durable.observeSupervisorEvent({
+        type: "cross-host-thread-grants-requested",
+        requestId: "request",
+        threadId: "receiver",
+        sourceItemId: "item",
+        grantId: "attempt",
+        references: [foreignThreadReference()],
+      });
+      const read = (
+        durable as unknown as {
+          waitForCrossHostThreadReadGrant(caller: string, reference: string): Promise<boolean>;
+        }
+      ).waitForCrossHostThreadReadGrant("receiver", foreignThreadReference());
+      active.mockReturnValue(true);
+      durable.observeSupervisorEvent({
+        type: "cross-host-thread-grants-activated",
+        threadId: "receiver",
+        grantId: "attempt",
+      });
+      await expect(read).resolves.toBe(true);
+    } finally {
+      active.mockReset();
+      pending.mockReset();
+      await durable.dispose();
+    }
+  });
+
   it("still confirms a persistence failure if diagnostic reporting itself throws", async () => {
     const error = new Error("Fixture persistence failed");
     const confirm = vi.fn<() => Promise<null>>(async () => null);
@@ -1426,3 +1595,11 @@ describe("BackendDurableServices project watch re-apply on real supervisor resta
     }
   });
 });
+
+function foreignThreadReference(): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId: "mac",
+    sourceThreadId: "source",
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

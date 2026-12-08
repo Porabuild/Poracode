@@ -5,6 +5,10 @@ import {
 import { defineRoute, remoteOkResponseSchema } from "../helpers";
 import { z } from "zod";
 import { agentVisionResponseSchema } from "../../../agentVision";
+import {
+  crossHostReadRelayRegistrationSchema,
+  crossHostReadRelayRegistrationResponseSchema,
+} from "../../../contracts/appCrossHostThreadRead";
 import { auditEvent, noAudit } from "../../auditKinds";
 import {
   checkpointRevertBodySchema,
@@ -41,6 +45,8 @@ import { persistedPromptIndexSchema } from "../../../ipc/schemas";
 import type { RemoteHttpRouteContract } from "../types";
 import { historyItemDetailSchema, historyItemDetailQuerySchema } from "../../historyPresentation";
 import { historyResumeQuerySchema, historyResumeResponseSchema } from "../../historyResume";
+import { boundedRuntimeItemsPageSchema } from "../../historyReadSchemas";
+import { decodedThreadConversationQuerySchema } from "../queryCodecs";
 import {
   runtimeItemPresentationRequestSchema,
   runtimeItemPresentationResponseSchema,
@@ -48,6 +54,21 @@ import {
 } from "../../../contracts/runtimeItemPresentation";
 
 export const threadRoutes: readonly RemoteHttpRouteContract[] = [
+  defineRoute({
+    id: "cross-host-read-relay-register",
+    requiresCurrentProtocol: true,
+    method: "POST",
+    path: "/api/threads/cross-host-read-relay",
+    auth: "bearer",
+    scopes: ["session:operate"],
+    audit: auditEvent("mutate"),
+    request: { bodyKind: "json", jsonSchema: crossHostReadRelayRegistrationSchema },
+    response: {
+      wireKind: "json",
+      status: 200,
+      jsonSchema: crossHostReadRelayRegistrationResponseSchema,
+    },
+  }),
   defineRoute({
     id: "thread-item-presentations",
     method: "POST",
@@ -155,6 +176,17 @@ export const threadRoutes: readonly RemoteHttpRouteContract[] = [
       status: 200,
       jsonSchema: remoteThreadListPageSchema,
     },
+  }),
+  defineRoute({
+    id: "thread-history-conversation",
+    method: "GET",
+    path: "/api/threads/{threadId}/history/conversation",
+    auth: "bearer",
+    scopes: ["session:read"],
+    audit: noAudit("read"),
+    queryParameters: ["reads", "notices", "beforePosition", "limit", "maxBytes", "maxDecodeBytes"],
+    request: { bodyKind: "empty", querySchema: decodedThreadConversationQuerySchema },
+    response: { wireKind: "json", status: 200, jsonSchema: boundedRuntimeItemsPageSchema },
   }),
   defineRoute({
     id: "thread-history-items",

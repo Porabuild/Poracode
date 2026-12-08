@@ -49,6 +49,14 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
+  static let routeU2ECrossU2DHostU2DReadU2DRelayU2DRegisterU2ERequest: RemoteRootCodec<RoutecrossU2DHostU2DReadU2DRelayU2DRegisterRequest_fdb0af2172> = .init(id: "route.cross-host-read-relay-register.request", schema: RemoteSchemas.schema_fdb0af2172cf6fdc)
+}
+
+public extension RemoteRootCodecs {
+  static let routeU2ECrossU2DHostU2DReadU2DRelayU2DRegisterU2EResponse: RemoteRootCodec<RoutecrossU2DHostU2DReadU2DRelayU2DRegisterResponse_d9295b2a55> = .init(id: "route.cross-host-read-relay-register.response", schema: RemoteSchemas.schema_d9295b2a55cfb00f)
+}
+
+public extension RemoteRootCodecs {
   static let routeU2EDeviceU2DActionU2EPath: RemoteRootCodec<RoutedeviceU2DActionPath_eef64882a7> = .init(id: "route.device-action.path", schema: RemoteSchemas.schema_eef64882a7b017fb)
 }
 

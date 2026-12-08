@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Thread } from "@/shared/contracts";
 import { RemoteClientError, type RemoteDesktopClient } from "@/shared/remote/client";
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
+import type { CrossHostThreadSource } from "@/renderer/actions/crossHostThreadRead";
 import type { RemoteServersState } from "./types";
 import {
   CLIENT_ENGINE_LANE_MAX_PENDING,
@@ -20,7 +23,10 @@ import {
 import { recordBoundedHistoryTail } from "./catalog/boundedHistoryTail.testSupport";
 import {
   __resetEventSocketRegistryForTest,
+  bumpRemoteServerGeneration,
   bumpRemoteServerSnapshotSeq,
+  clearRemoteServerEventSocketConnectTimeout,
+  clearRemoteServerEventSocketHealth,
   deleteRemoteServerEventSocketEntry,
   getRemoteServerEventSocketEntry,
   remoteServerSnapshotEpoch,
@@ -469,6 +475,175 @@ afterEach(async () => {
 });
 
 // ── Tests ────────────────────────────────────────────────────────────
+
+describe("cross-host read relay socket continuity", () => {
+  function relayHarness() {
+    const { deps, store } = makeHarness(DESKTOP_ID, {
+      initialCapabilities: { crossHostReadRelay: true },
+      environment: async () =>
+        ({ capabilities: { crossHostReadRelay: { versions: [1] } } }) as Awaited<
+          ReturnType<RemoteDesktopClient["environment"]>
+        >,
+    });
+    const server = { ...deps.server, scopes: ["session:operate" as const] };
+    store.servers = [server];
+    let broker = new CrossHostThreadReadRelay();
+    const disconnectors = new Map<FakeSocket, () => void>();
+    const originalClient = (store.clientFactory as () => RemoteDesktopClient)();
+    const register = vi.fn<RemoteDesktopClient["registerCrossHostReadRelay"]>(async (input) => {
+      const issued = broker.register("session-a", input);
+      if (!issued) throw new RemoteClientError("refused", 409, "relay_registration_refused");
+      return issued;
+    });
+    originalClient.registerCrossHostReadRelay = register;
+    store.clientFactory = () => originalClient;
+    store.socketFactory = (url: string) => {
+      const socket = new FakeSocket(url);
+      const socketBroker = broker;
+      const nonce = new URL(url).searchParams.get("crossHostReadRelay")!.slice(3);
+      disconnectors.set(
+        socket,
+        socketBroker.connect("session-a", nonce, (frame) => {
+          socket.deliver(JSON.stringify(frame));
+          return true;
+        }),
+      );
+      socket.send = (value) =>
+        socketBroker.respond("session-a", nonce, JSON.parse(value) as unknown);
+      return socket;
+    };
+    const read = vi.fn<() => Promise<{ items: never[]; nextCursor: null }>>(async () => ({
+      items: [],
+      nextCursor: null,
+    }));
+    const sourceClient = {
+      environment: async () => ({ desktopId: "source-host" }),
+      boundedThreadConversationItems: read,
+    } as unknown as RemoteDesktopClient;
+    const source: CrossHostThreadSource = {
+      hostId: "source",
+      isCurrent: () => true,
+      isConnected: () => true,
+      withClient: (run) => run(sourceClient),
+    };
+    const portable = encodePortableCrossHostThreadReference({
+      sourceHostId: "source-host",
+      sourceThreadId: "source",
+      grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+    });
+    const close = (socket: FakeSocket) => {
+      socket.readyState = 3;
+      disconnectors.get(socket)?.();
+      socket.onclose?.();
+    };
+    const retire = () => {
+      const entry = getRemoteServerEventSocketEntry(DESKTOP_ID);
+      deleteRemoteServerEventSocketEntry(DESKTOP_ID);
+      if (!entry) return;
+      entry.disposeFrames?.();
+      entry.dispose?.();
+      if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer);
+      clearRemoteServerEventSocketConnectTimeout(entry);
+      clearRemoteServerEventSocketHealth(entry);
+    };
+    const stop = async () => {
+      store.servers = [];
+      retire();
+      for (const disconnect of disconnectors.values()) disconnect();
+      await flushAsync(1);
+    };
+    return {
+      deps: { ...deps, server },
+      register,
+      source,
+      portable,
+      read,
+      close,
+      retire,
+      stop,
+      broker: () => broker,
+      restartBroker: () => {
+        broker = new CrossHostThreadReadRelay();
+      },
+    };
+  }
+
+  it("replays the original receipt after automatic and forced socket replacement", async () => {
+    const f = relayHarness();
+    try {
+      await startRemoteServerEventStream(f.deps);
+      const original = getRemoteServerEventSocketEntry(DESKTOP_ID)!.crossHostReadRelay!;
+      const reference = (await original.register("target", f.portable, f.source))!;
+      await expect(
+        f.broker().read("target", { version: 1, threadId: reference }),
+      ).resolves.toMatchObject({
+        threadId: reference,
+      });
+
+      f.close(FakeSocket.instances[0]!);
+      await vi.waitFor(() => expect(f.register).toHaveBeenCalledTimes(2));
+      expect(f.register.mock.calls[1]![0].reference).toBe(reference);
+      await expect(
+        f.broker().read("target", { version: 1, threadId: reference }),
+      ).resolves.toMatchObject({
+        threadId: reference,
+      });
+
+      f.retire();
+      f.close(FakeSocket.instances[1]!);
+      await startRemoteServerEventStream(f.deps);
+      await vi.waitFor(() => expect(f.register).toHaveBeenCalledTimes(3));
+      expect(f.register.mock.calls[2]![0].reference).toBe(reference);
+      await expect(
+        f.broker().read("target", { version: 1, threadId: reference }),
+      ).resolves.toMatchObject({
+        threadId: reference,
+      });
+      expect(f.read).toHaveBeenCalledTimes(3);
+    } finally {
+      await f.stop();
+    }
+  });
+
+  it("fails closed after a broker epoch change without minting a substitute", async () => {
+    const f = relayHarness();
+    try {
+      await startRemoteServerEventStream(f.deps);
+      const relay = getRemoteServerEventSocketEntry(DESKTOP_ID)!.crossHostReadRelay!;
+      const reference = (await relay.register("target", f.portable, f.source))!;
+      f.restartBroker();
+      f.close(FakeSocket.instances[0]!);
+      await vi.waitFor(() => expect(f.register).toHaveBeenCalledTimes(2));
+      expect(f.register.mock.calls[1]![0].reference).toBe(reference);
+      expect(f.broker().hasBinding("target", reference)).toBe(false);
+      await expect(
+        f.broker().read("target", { version: 1, threadId: reference }),
+      ).rejects.toMatchObject({
+        code: "unavailable",
+      });
+      expect(f.read).not.toHaveBeenCalled();
+    } finally {
+      await f.stop();
+    }
+  });
+
+  it("does not replay a previous pairing's receipt after its generation changes", async () => {
+    const f = relayHarness();
+    try {
+      await startRemoteServerEventStream(f.deps);
+      const entry = getRemoteServerEventSocketEntry(DESKTOP_ID)!;
+      await entry.crossHostReadRelay!.register("target", f.portable, f.source);
+      f.retire();
+      f.close(FakeSocket.instances[0]!);
+      bumpRemoteServerGeneration(DESKTOP_ID);
+      await startRemoteServerEventStream(f.deps);
+      await flushAsync(10);
+      expect(f.register).toHaveBeenCalledOnce();
+    } finally {
+      await f.stop();
+    }
+  });
+});
 
 describe("remote event socket session (V5 2.1)", () => {
   it("retires the session instead of looping when a refused connect has no grant", async () => {

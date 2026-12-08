@@ -3,7 +3,11 @@ import {
   HOST_RESOURCE_BUSY_CODE,
   HOST_RESOURCE_POLICY_UNAVAILABLE_CODE,
 } from "@/shared/hostResourceAdmission";
-import { THREAD_LAUNCH_FAILED_REFUSAL_CODE } from "@/shared/threadLaunchRefusal";
+import {
+  THREAD_LAUNCH_FAILED_REFUSAL_CODE,
+  THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
+  ThreadReadUnavailableRefusalError,
+} from "@/shared/threadLaunchRefusal";
 import {
   THREAD_SESSION_ABSENCE_REFUSAL_CODE,
   ThreadSessionAbsenceRefusalError,
@@ -22,6 +26,20 @@ import {
 import { classifySupervisorIpcFailure } from "./diagnostics/sentry";
 
 describe("handleSupervisorIpcFailure", () => {
+  it("only sends the retry-safe read refusal for a confirmed start", () => {
+    const error = new ThreadReadUnavailableRefusalError();
+    expect(
+      handleSupervisorIpcFailure(
+        wrapConfirmedIpcThreadLaunchFailure(error),
+        "startThread",
+        "request",
+        () => {},
+      ),
+    ).toMatchObject({ ok: false, errorCode: THREAD_READ_UNAVAILABLE_REFUSAL_CODE });
+    expect(
+      handleSupervisorIpcFailure(error, "startThread", "request", () => {}),
+    ).not.toHaveProperty("errorCode");
+  });
   it("preserves the caller rejection while reporting the original failure for classification", () => {
     const error = new Error("Unknown thread session: caller-visible-id");
     const capture = vi.fn<(error: unknown, operation: string) => void>();

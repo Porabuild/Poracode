@@ -31,6 +31,7 @@ import {
 } from "@/host/remote/portForward/forwardOriginIdentity";
 import { readOrCreateForwardOriginSecret } from "@/host/remote/portForward/forwardOriginSecret";
 import { createRemoteAuditLog } from "@/host/remote/server/auditLog";
+import { CrossHostThreadReadRelay } from "@/host/remote/server/crossHostThreadReadRelay";
 import {
   setImageCardVariantGenerator,
   setImageCardVariantStoreDir,
@@ -561,7 +562,10 @@ export async function composeHeadlessRemoteHost(
       },
     });
 
+    const crossHostReadRelay = new CrossHostThreadReadRelay();
     durableServices = new BackendDurableServices({
+      readCrossHostThread: (request, receivingThreadId, signal) =>
+        crossHostReadRelay.read(receivingThreadId, request, signal),
       editCatalog: async (command, operationKey) => {
         if (!serverRef) throw new Error("The owning host is not ready to edit its catalog.");
         return serverRef.editAppCatalog(command, operationKey);
@@ -733,6 +737,7 @@ export async function composeHeadlessRemoteHost(
       // B1: the durable gap/notice store is this composition's own backend
       // host, so the capability is advertised and the routes serve real state.
       runtimeHistoryGap: createRuntimeHistoryGapPort(backendHost),
+      crossHostReadRelay,
       runThreadMutation: (threadId, operation) =>
         supervisorClient.runThreadMutation(threadId, operation),
       captureThreadControlState: (threadId, expectedControls) =>

@@ -133,7 +133,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EEnvironmentU2DLegacyU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_d9686c3505> = .init(id: "route.environment-legacy.response", schema: RemoteSchemas.schema_d9686c350538f5a2)
+  static let routeU2EEnvironmentU2DLegacyU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_d1f7ed9729> = .init(id: "route.environment-legacy.response", schema: RemoteSchemas.schema_d1f7ed97298db608)
 }
 
 public extension RemoteRootCodecs {
@@ -237,7 +237,7 @@ public extension RemoteRootCodecs {
 }
 
 public extension RemoteRootCodecs {
-  static let routeU2EEnvironmentU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_d9686c3505> = .init(id: "route.environment.response", schema: RemoteSchemas.schema_d9686c350538f5a2)
+  static let routeU2EEnvironmentU2EResponse: RemoteRootCodec<RouteenvironmentU2DLegacyResponse_d1f7ed9729> = .init(id: "route.environment.response", schema: RemoteSchemas.schema_d1f7ed97298db608)
 }
 
 public extension RemoteRootCodecs {

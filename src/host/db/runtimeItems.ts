@@ -29,6 +29,7 @@ import {
   projectSavedCrossagentRoute,
   runtimeItemState,
   selectRuntimePageRows,
+  TOP_LEVEL_CONVERSATION_PREDICATE,
   type RuntimeTimelineItemRow,
   type RuntimeTimelineKind,
 } from "./runtimeTimelineReads";
@@ -756,8 +757,7 @@ export function dbReadThreadConversationItemsPage(
             .prepare(
               `SELECT item_id, position, type, state, payload, streams, parent_item_id
            FROM thread_runtime_items
-           WHERE thread_id = ? AND parent_item_id IS NULL
-             AND type IN ('user_message', 'assistant_message')
+           WHERE thread_id = ? AND ${TOP_LEVEL_CONVERSATION_PREDICATE}
            ORDER BY position DESC
            LIMIT ?`,
             )
@@ -766,8 +766,7 @@ export function dbReadThreadConversationItemsPage(
             .prepare(
               `SELECT item_id, position, type, state, payload, streams, parent_item_id
            FROM thread_runtime_items
-           WHERE thread_id = ? AND position < ? AND parent_item_id IS NULL
-             AND type IN ('user_message', 'assistant_message')
+           WHERE thread_id = ? AND position < ? AND ${TOP_LEVEL_CONVERSATION_PREDICATE}
            ORDER BY position DESC
            LIMIT ?`,
             )

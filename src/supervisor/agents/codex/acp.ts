@@ -986,11 +986,10 @@ export class CodexStructuredSession implements StructuredSessionHandle {
         await this.dispatchCodexGoalCommand(threadId, goalCommand);
       } catch (error) {
         this.pendingTurnInterrupt = false;
-        const message = error instanceof Error ? error.message : String(error);
-        this.emitRuntimeEvents([{ type: "error", threadId: this.threadId, message }]);
         this.settleGoalCommandStatus();
-        return;
+        throw error;
       }
+      options?.onPromptSubmitted?.();
       if (expectsModelTurn || (canStartModelTurn && this.activeTurnId)) {
         // The server owns the turn lifecycle from here: `turn/started` (or the
         // already-running turn) drives status, `turn/completed` settles it.
@@ -1105,6 +1104,7 @@ export class CodexStructuredSession implements StructuredSessionHandle {
         expectedTurnId,
         ...(options?.userMessageItemId ? { clientUserMessageId: options.userMessageItemId } : {}),
       });
+      options?.onPromptSubmitted?.();
       const acceptedTurnId = typeof result?.turnId === "string" ? result.turnId : undefined;
       if (acceptedTurnId && acceptedTurnId !== expectedTurnId) {
         this.activeTurnId = acceptedTurnId;

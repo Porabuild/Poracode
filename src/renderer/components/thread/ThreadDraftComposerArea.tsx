@@ -898,6 +898,7 @@ export function ThreadDraftComposerArea(props: {
           submission.segments,
           `draft-${submission.id}`,
           submission.isTargetCurrent,
+          { deferReadThreadAvailability: true, targetThreadId: submission.id },
         );
         if (wireSegments.length > 0) launchInput.segments = wireSegments;
         else delete launchInput.segments;

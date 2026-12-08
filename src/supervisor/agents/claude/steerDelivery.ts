@@ -26,6 +26,7 @@ function sendNowRequest(query: Query): SendNowRequest | undefined {
 /** Tracks unanswered input: several steers can fold into one SDK cycle. */
 export class ClaudeSteerDelivery {
   private pending = new Map<string, ClaudeSteer>();
+  private submittedGrants = new Set<string>();
   private delivered = new Set<string>();
   private backgrounded = new Set<string>();
   private taskTools = new Map<string, string>();
@@ -49,8 +50,14 @@ export class ClaudeSteerDelivery {
     this.pending.set(uuid, steer);
   }
 
+  recordSubmitted(uuid: string): void {
+    if (this.pending.has(uuid) && this.pending.get(uuid)?.[3].onPromptRejected)
+      this.submittedGrants.add(uuid);
+  }
+
   clear(): void {
     this.pending.clear();
+    this.submittedGrants.clear();
     this.delivered.clear();
     this.queued.clear();
     for (const control of this.nativeControls) control.abort();
@@ -149,10 +156,17 @@ export class ClaudeSteerDelivery {
         message.capabilities?.includes("interrupt_send_now_v1") === true &&
         message.capabilities.includes("msg_lifecycle_v1");
     }
-    if (message.type !== "user" || message.parent_tool_use_id || !message.uuid) return;
+    if (
+      message.type !== "user" ||
+      message.parent_tool_use_id ||
+      ("agent_id" in message && message.agent_id)
+    )
+      return;
+    if (!message.uuid) return;
     const steer = this.pending.get(message.uuid);
     if (steer) {
       this.pending.delete(message.uuid);
+      this.submittedGrants.delete(message.uuid);
       this.queued.delete(message.uuid);
       this.delivered.add(message.uuid);
     }
@@ -211,26 +225,48 @@ export class ClaudeSteerDelivery {
   }
 
   /** A replay acknowledges delivery; only its cycle's result acknowledges an answer. */
-  settleResult(message: Extract<SDKMessage, { type: "result" }>, interrupted: boolean): void {
-    const uuids =
-      message.user_message_uuids ??
-      (message.user_message_uuid ? [message.user_message_uuid] : undefined);
-    if (uuids) {
+  settleResult(
+    message: Extract<SDKMessage, { type: "result" }>,
+    interrupted: boolean,
+  ): { admitted: ClaudeSteer[]; rejected: ClaudeSteer[] } {
+    const admitted: ClaudeSteer[] = [];
+    const rejected: ClaudeSteer[] = [];
+    const uuids = new Set([
+      ...(message.user_message_uuids ?? []),
+      ...(message.user_message_uuid ? [message.user_message_uuid] : []),
+    ]);
+    if (uuids.size > 0) {
       // Main-thread cycles answer input in replay order. A coalesced result
       // from an older CLI names only its last member; acknowledge that prefix
       // while leaving later replays and unrelated generation results alone.
       const delivered = [...this.delivered];
-      const lastAnswered = delivered.findLastIndex((uuid) => uuids.includes(uuid));
+      const lastAnswered = delivered.findLastIndex((uuid) => uuids.has(uuid));
       for (const uuid of delivered.slice(0, lastAnswered + 1)) this.delivered.delete(uuid);
       for (const uuid of uuids) {
+        const steer = this.pending.get(uuid);
+        if (steer) {
+          (interrupted ? rejected : admitted).push(steer);
+          this.pending.delete(uuid);
+          this.submittedGrants.delete(uuid);
+        }
+        this.queued.delete(uuid);
+      }
+    } else {
+      // An uncorrelated result cannot identify which submitted inputs ended.
+      // Reject all ambiguous grant-bearing steers rather than leave a grant
+      // pending indefinitely or authorize the wrong input.
+      for (const uuid of this.submittedGrants) {
+        const steer = this.pending.get(uuid);
+        if (steer) rejected.push(steer);
         this.pending.delete(uuid);
         this.queued.delete(uuid);
       }
-    } else if (!interrupted) {
+      this.submittedGrants.clear();
       // Older producers omit result correlation. A normal result answers the
       // replayed input, while an aborted generation may precede its answer.
-      this.delivered.clear();
+      if (!interrupted) this.delivered.clear();
     }
+    return { admitted, rejected };
   }
 }
 

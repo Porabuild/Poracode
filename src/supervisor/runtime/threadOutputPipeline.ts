@@ -13,6 +13,8 @@ import type {
   ThreadOutputPipelineCallbacks,
 } from "./sessionTypes";
 import { writeSubmittedPrompt } from "./threadSessionManager";
+import { grantCrossHostPrompt, trackPromptAdmission } from "./threadSession/crossHostPromptGrant";
+import type { ThreadSessionManagerOptions } from "./threadSession/managerOptions";
 
 const STATUS_STABILIZATION_DELAY: Partial<Record<ThreadStatus, number>> = {
   working: 150,
@@ -32,6 +34,14 @@ function isPoracodeOscDebugEnabled(): boolean {
 }
 
 export interface ThreadOutputPipelineOptions extends ThreadOutputPipelineCallbacks {
+  grantCrossHostThreadReads?: NonNullable<ThreadSessionManagerOptions["grantCrossHostThreadReads"]>;
+  activateCrossHostThreadReads?: NonNullable<
+    ThreadSessionManagerOptions["activateCrossHostThreadReads"]
+  >;
+  revokeCrossHostThreadReads?: NonNullable<
+    ThreadSessionManagerOptions["revokeCrossHostThreadReads"]
+  >;
+  isCurrentSession?(session: SessionRuntime): boolean;
   emit(event: import("@/shared/ipc").SupervisorEvent): void;
   isDev: boolean;
   logWriter: BufferedLogWriter;
@@ -194,6 +204,9 @@ export class ThreadOutputPipeline {
       ...(session.threadMentionToolsAvailable !== undefined
         ? { threadMentionToolsAvailable: session.threadMentionToolsAvailable }
         : {}),
+      ...(session.crossHostThreadReadsAvailable !== undefined
+        ? { crossHostThreadReadsAvailable: session.crossHostThreadReadsAvailable }
+        : {}),
       canResumeWithConfig: session.canResumeWithConfig,
       threadStatusSource: resolveThreadStatusSource(
         session,
@@ -340,20 +353,69 @@ export class ThreadOutputPipeline {
     if (session.pendingTerminalPrompt && !session.pendingTerminalWriteInFlight) {
       const prompt = session.pendingTerminalPrompt;
       const segments = session.pendingTerminalSegments;
+      const pendingTurn = session.pendingCrossHostTurn;
+      const stopGeneration = session.stopGeneration ?? 0;
+      const isCurrent = () =>
+        (session.stopGeneration ?? 0) === stopGeneration &&
+        (!this.options.isCurrentSession || this.options.isCurrentSession(session));
+      // Keep later inputs behind the deferred prompt, including grant staging.
+      const admission =
+        session.pendingTerminalAdmission ?? trackPromptAdmission(session, this.options, isCurrent);
+      session.pendingTerminalAdmission = admission;
       session.pendingTerminalPrompt = undefined;
       session.pendingTerminalSegments = undefined;
-      void sleep(500).then(() =>
-        writeSubmittedPrompt(
-          pty,
-          session.adapter.buildDirectInput?.(
-            prompt,
-            segments,
-            session.config,
-            session.projectLocation,
-          ) ?? [prompt, "\r"],
-          session.projectLocation,
-        ),
-      );
+      session.pendingCrossHostTurn = undefined;
+      session.pendingTerminalWriteInFlight = true;
+      void sleep(500)
+        .then(async () => {
+          if (!isCurrent()) return;
+          const grant = pendingTurn
+            ? grantCrossHostPrompt(this.options, session.threadId, pendingTurn)
+            : undefined;
+          const staged = grant ? await grant : undefined;
+          if (!isCurrent()) {
+            if (staged)
+              await this.options.revokeCrossHostThreadReads!(session.threadId, staged.grantId);
+            return;
+          }
+          try {
+            await writeSubmittedPrompt(
+              pty,
+              session.adapter.buildDirectInput?.(
+                prompt,
+                segments,
+                session.config,
+                session.projectLocation,
+              ) ?? [prompt, "\r"],
+              session.projectLocation,
+              isCurrent,
+              (write) =>
+                admission.submitFinal(write, () => {
+                  if (staged)
+                    this.options.activateCrossHostThreadReads!(session.threadId, staged.grantId);
+                }),
+            );
+          } catch (error) {
+            if (staged)
+              await this.options.revokeCrossHostThreadReads!(session.threadId, staged.grantId);
+            throw error;
+          }
+        })
+        .catch((error: unknown) => {
+          if (isCurrent())
+            this.updateState(
+              session,
+              "error",
+              "none",
+              error instanceof Error ? error.message : String(error),
+            );
+        })
+        .finally(() => {
+          admission.cancel();
+          if (session.pendingTerminalAdmission === admission)
+            session.pendingTerminalAdmission = undefined;
+          session.pendingTerminalWriteInFlight = false;
+        });
     }
   }
 

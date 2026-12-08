@@ -82,7 +82,11 @@ it("waits for queued turn admission before steering another prompt", async () =>
   const { manager, session, startTurn, steerTurn, finish } = createHarness();
   const queuedAdmission = Promise.withResolvers<void>();
   const queue = followUpQueueFor(manager);
-  startTurn.mockImplementationOnce(() => queuedAdmission.promise);
+  let admitQueued: (() => void) | undefined;
+  startTurn.mockImplementationOnce((_prompt, _config, _segments, options) => {
+    admitQueued = options?.onPromptSubmitted;
+    return queuedAdmission.promise;
+  });
 
   try {
     await manager.queueThreadFollowUp({
@@ -110,6 +114,7 @@ it("waits for queued turn admission before steering another prompt", async () =>
       threadId: session.threadId,
       turnId: "queued-first-turn",
     });
+    admitQueued?.();
     await vi.waitFor(() => expect(steerTurn).toHaveBeenCalledOnce());
     await steering;
     expect(startTurn).toHaveBeenCalledTimes(1);

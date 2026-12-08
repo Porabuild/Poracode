@@ -223,7 +223,11 @@ it("waits direct input while a fallback start is awaiting canonical admission", 
   session.status = "working";
   delete session.structuredSession!.steerTurn;
   const fallbackCompletion = Promise.withResolvers<void>();
-  startTurn.mockImplementationOnce(() => fallbackCompletion.promise);
+  let admitFallback: (() => void) | undefined;
+  startTurn.mockImplementationOnce((_prompt, _config, _segments, options) => {
+    admitFallback = options?.onPromptSubmitted;
+    return fallbackCompletion.promise;
+  });
   const steerCoordinator = (
     manager as unknown as {
       steerCoordinator: {
@@ -256,6 +260,7 @@ it("waits direct input while a fallback start is awaiting canonical admission", 
     expect(startTurn).toHaveBeenCalledTimes(1);
 
     steerCoordinator.noteSteerTurnStarted(session);
+    admitFallback?.();
     await steering;
     await direct;
     // The admitted replacement is still working. Direct input must stage a

@@ -100,7 +100,10 @@ export class FollowUpQueueCoordinator {
     });
   }
 
-  async queueThreadFollowUp(payload: SetPendingSteerPayload): Promise<void> {
+  async queueThreadFollowUp(
+    payload: SetPendingSteerPayload,
+    trustedUserPrompt = false,
+  ): Promise<void> {
     // Keep this copy before the first await so receipt order and raw content
     // do not depend on attachment/skill preparation latency.
     const snapshot = snapshotPayload(payload);
@@ -114,6 +117,7 @@ export class FollowUpQueueCoordinator {
         stagedAt: Date.now(),
         payload: snapshot,
         userMessageItemId: `user-${randomUUID()}`,
+        ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
       });
       if (
         session.status === "error" ||
@@ -148,7 +152,10 @@ export class FollowUpQueueCoordinator {
     });
   }
 
-  async editQueuedThreadFollowUp(input: EditQueuedThreadFollowUpPayload): Promise<void> {
+  async editQueuedThreadFollowUp(
+    input: EditQueuedThreadFollowUpPayload,
+    trustedUserPrompt = false,
+  ): Promise<void> {
     await this.mutate(input.threadId, () => {
       const { record, entry, index } = this.findPending(input);
       if (
@@ -158,8 +165,11 @@ export class FollowUpQueueCoordinator {
         throw new Error(msg("supervisor.followUpQueue.itemChanged"));
       }
       this.cancelPreparation(record, entry);
+      const unchangedEntry = { ...entry };
+      delete unchangedEntry.trustedUserPrompt;
       record.items[index] = {
-        ...entry,
+        ...unchangedEntry,
+        ...(trustedUserPrompt ? { trustedUserPrompt: true } : {}),
         stagedAt: Math.max(Date.now(), entry.stagedAt + 1),
         payload: snapshotPayload({
           threadId: input.threadId,
@@ -189,6 +199,7 @@ export class FollowUpQueueCoordinator {
           awaitReplacement: true,
           awaitCanonicalStart: true,
           userMessageItemId: entry.userMessageItemId,
+          ...(entry.trustedUserPrompt ? { trustedUserPrompt: true } : {}),
         });
         const index = record.items.indexOf(entry);
         if (index >= 0) record.items.splice(index, 1);
@@ -748,6 +759,7 @@ export class FollowUpQueueCoordinator {
       const turn: QueuedStructuredTurn = {
         ...prepared,
         userMessageItemId: entry.userMessageItemId,
+        ...(entry.trustedUserPrompt ? { trustedUserPrompt: true } : {}),
       };
       if (restarting || modeRestart) {
         if (!this.ctx.restartStructuredTurn) {

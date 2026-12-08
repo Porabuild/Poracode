@@ -15547,6 +15547,10 @@ msgstr "Der {env}-{0}-Authentifizierungsstatus wird aktualisiert."
 msgid "Relationship diagram"
 msgstr "Beziehungsdiagramm"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Relay registration returned a different source."
+msgstr "Die Relay-Registrierung hat eine andere Quelle zurückgegeben."
+
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "Release note"
 msgstr "Versionshinweis"
@@ -18584,6 +18588,14 @@ msgstr "Der Quellverwaltungsbefehl {command} ist fehlgeschlagen. Prüfe Installa
 msgid "Source host {host} returned HTTP {status}."
 msgstr "Quellhost {host} hat HTTP {status} zurückgegeben."
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity does not match the paired host."
+msgstr "Die Identität des Quellhosts stimmt nicht mit dem gekoppelten Host überein."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity is unavailable."
+msgstr "Die Identität des Quellhosts ist nicht verfügbar."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Source host login configuration could not be read."
 msgstr "Die Anmeldekonfiguration des Quellhosts konnte nicht gelesen werden."
@@ -19891,6 +19903,10 @@ msgstr "Der Host hat die Anfrage abgelehnt."
 #: src/renderer/state/remoteServers/environmentManagement.ts
 msgid "The host returned an invalid environment pairing endpoint."
 msgstr "Der Host hat einen ungültigen Umgebungs-Kopplungsendpunkt zurückgegeben."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "The host returned history for a different thread."
+msgstr "Der Host hat den Verlauf eines anderen Threads zurückgegeben."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "The host stops and restarts this environment's owner with the bundled runtime. The child's data directory is not touched."

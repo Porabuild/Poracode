@@ -678,6 +678,8 @@ export const remoteThreadSnapshotSchema = z.object({
    * old readers ignore this flag; old hosts omit it and require other proof.
    */
   runtimeStateCurrent: z.boolean().optional(),
+  /** Volatile foreign-read eligibility; older remote-v3 readers ignore this field. */
+  crossHostThreadReadsAvailable: z.boolean().optional(),
   runtimeItems: z.array(historyRuntimeItemSchema),
   /** Cursor for older runtime items when the server returned a tail page. */
   runtimeNextCursor: z.number().int().nonnegative().nullable().optional(),

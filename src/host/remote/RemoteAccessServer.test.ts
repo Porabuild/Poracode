@@ -5185,6 +5185,7 @@ describe("RemoteAccessServer", () => {
         userMessageItemId: "user-optimistic",
         ...mcpSnapshot,
       }),
+      { trustedUserPrompt: true },
     );
     expect(dispatched).toEqual([
       expect.objectContaining({
@@ -5356,6 +5357,7 @@ describe("RemoteAccessServer", () => {
     expect(callSupervisor).toHaveBeenCalledWith(
       "startThread",
       expect.objectContaining({ threadId: "thread-worktree" }),
+      { trustedUserPrompt: true },
     );
     const startShellOrder =
       callSupervisor.mock.invocationCallOrder[
@@ -5446,6 +5448,7 @@ describe("RemoteAccessServer", () => {
     expect(callSupervisor).toHaveBeenCalledWith(
       "startThread",
       expect.objectContaining({ threadId: "thread-offline" }),
+      { trustedUserPrompt: true },
     );
   });
 
@@ -5667,14 +5670,18 @@ describe("RemoteAccessServer", () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ threadId: "thread-1" });
     expect(callSupervisor).toHaveBeenCalledTimes(1);
-    expect(callSupervisor).toHaveBeenCalledWith("startThread", {
-      ...payload,
-      config: { ...payload.config, ...toolChoices },
-      disabledBuiltInMcpServerIds: [],
-      disabledBuiltInMcpTools: {},
-      mcpServers: [],
-      threadId: "thread-1",
-    });
+    expect(callSupervisor).toHaveBeenCalledWith(
+      "startThread",
+      {
+        ...payload,
+        config: { ...payload.config, ...toolChoices },
+        disabledBuiltInMcpServerIds: [],
+        disabledBuiltInMcpTools: {},
+        mcpServers: [],
+        threadId: "thread-1",
+      },
+      { trustedUserPrompt: true },
+    );
   });
 
   it("replays a completed remote start receipt without launching twice", async () => {

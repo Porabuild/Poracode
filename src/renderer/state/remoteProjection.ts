@@ -2,6 +2,8 @@ import type { Project, PromptSegment, Thread, ThreadFollowUpQueueState } from "@
 import type { PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import type { RemoteThreadSnapshot } from "@/shared/remote";
 import { inlinePromptSegmentText } from "@/shared/promptContent";
+import { parsePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
+import { managedHostSupportsCrossHostThreadReads } from "./remoteServers/managedLoopbackOwner";
 
 interface RemotelyProjectedEntity {
   readonly remoteServerId?: string | undefined;
@@ -254,7 +256,8 @@ function projectRemoteContentBlock(remoteServerId: string, value: unknown): unkn
   if (
     block.kind === "thread" &&
     typeof block.threadId === "string" &&
-    !isProjectedRemoteEntityId(block.threadId, "thread")
+    !isProjectedRemoteEntityId(block.threadId, "thread") &&
+    !parsePortableCrossHostThreadReference(block.threadId)
   ) {
     return { ...block, threadId: remoteThreadId(remoteServerId, block.threadId) };
   }
@@ -273,9 +276,7 @@ function threadMentionTextSegment(
 }
 
 /**
- * Degrade renderer-projected thread mentions destined for a LOCAL host: a
- * `remote:<desktopId>:thread:<id>` mention references another desktop's thread
- * and can never be resolved by the local supervisor's `read_thread`.
+ * Degrade foreign mentions for hosts without desktop-mediated thread reads.
  */
 export function downgradeProjectedThreadMentionSegments(
   segments: readonly PromptSegment[],
@@ -290,9 +291,8 @@ export function downgradeProjectedThreadMentionSegments(
 /**
  * Prepare prompt segments for `readBridge()` thread input/steer/queue calls.
  * Projected target threads keep their store ids so `resolveThreadRoute` can
- * unproject same-host mentions and degrade foreign ones; unprojected threads
- * never own `remote:<desktopId>:thread:<id>` mentions, so degrade those before
- * local or browser-bridge dispatch.
+ * unproject same-host mentions and degrade foreign ones. A capable managed
+ * desktop retains foreign mentions for its mediated read path.
  */
 export function bridgeThreadInputSegments(
   targetThread: { readonly id: string; readonly remoteServerId?: string | undefined },
@@ -302,5 +302,6 @@ export function bridgeThreadInputSegments(
   if (targetThread.remoteServerId || isProjectedRemoteEntityId(targetThread.id, "thread")) {
     return segments;
   }
+  if (managedHostSupportsCrossHostThreadReads()) return segments;
   return downgradeProjectedThreadMentionSegments(segments);
 }

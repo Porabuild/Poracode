@@ -10,6 +10,7 @@ import {
   isRemoteAgentUpdateProcedure,
   isRemoteFollowUpQueueProcedure,
   isRemoteProcedure,
+  hostSupportsThreadConversationReads,
   remoteRuntimeGapAcknowledgeResultSchema,
   remoteRuntimeGapReadResultSchema,
   remoteRuntimeItemsPageSchema,
@@ -49,6 +50,7 @@ import {
 import type { PersistedCompletedTurn, PersistedRuntimeItem } from "@/shared/ipc/schemas";
 import { AGENT_UPDATE_REQUEST_TIMEOUT_MS } from "../agents/updatePolicy";
 import { HISTORY_COMPLETED_TURNS_MAX_LIMIT, HISTORY_ITEMS_MAX_LIMIT } from "./historyReadContract";
+import { boundedRuntimeItemsPageSchema } from "./historyReadSchemas";
 import {
   isRemoteThreadCatalogCommand,
   type RemoteThreadCatalogCommand,
@@ -57,8 +59,10 @@ import {
   REMOTE_BOUNDED_HISTORY_ITEMS_DEFAULT_LIMIT,
   REMOTE_BOUNDED_MAX_LIMIT,
   REMOTE_BOUNDED_READS_CAPABILITY,
+  REMOTE_BOUNDED_READ_DEFAULT_MAX_WIRE_BYTES,
   REMOTE_BOUNDED_THREAD_DEFAULT_LIMIT,
   REMOTE_BOUNDED_TURNS_DEFAULT_LIMIT,
+  REMOTE_THREAD_CONVERSATION_READS_UNSUPPORTED_CODE,
   appendRemoteBoundedReadBudget,
   assertRemoteBoundedCompletedTurnCursor,
   assertRemoteBoundedThreadCursor,
@@ -70,8 +74,12 @@ import {
   parseBoundedThreadHistoryPage,
   parseBoundedThreadListPage,
   parseBoundedTurnsPage,
+  parseStrictBoundedRead,
   performRemoteBoundedRead,
+  type RemoteBoundedReadByteBudget,
   type RemoteBoundedHistoryItemsInput,
+  type RemoteBoundedConversationItemsInput,
+  type RemoteBoundedHistoryItemsPage,
   type RemoteBoundedHistoryItemsResult,
   type RemoteBoundedThreadHistoryOptions,
   type RemoteBoundedThreadHistoryPage,
@@ -118,6 +126,19 @@ const COMPLETED_TURNS_WALK_PAGE_LIMIT = HISTORY_COMPLETED_TURNS_MAX_LIMIT;
 const COMPLETED_TURNS_WALK_MAX_PAGES = 4;
 
 export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
+  /** Never advertise a wire budget this transport would refuse before decode. */
+  private transportBoundedReadBudget(
+    budget: RemoteBoundedReadByteBudget,
+  ): RemoteBoundedReadByteBudget {
+    return {
+      ...budget,
+      maxBytes: Math.min(
+        budget.maxBytes ?? REMOTE_BOUNDED_READ_DEFAULT_MAX_WIRE_BYTES,
+        this.maxResponseBodyBytes,
+      ),
+    };
+  }
+
   private async requireThreadRuntimeSelection(): Promise<void> {
     const unsupported = (cause?: unknown) =>
       new RemoteClientError(
@@ -270,7 +291,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
       ),
     );
     if (options.cursor !== undefined) search.set("cursor", options.cursor);
-    appendRemoteBoundedReadBudget(search, options);
+    appendRemoteBoundedReadBudget(search, this.transportBoundedReadBudget(options));
     return performRemoteBoundedRead({
       what: "thread list page",
       declaredOnly: false,
@@ -330,7 +351,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
     if (options.noticesCapable) {
       search.set("notices", REMOTE_RUNTIME_HISTORY_NOTICES_DECLARATION);
     }
-    appendRemoteBoundedReadBudget(search, options);
+    appendRemoteBoundedReadBudget(search, this.transportBoundedReadBudget(options));
     return performRemoteBoundedRead({
       what: "thread history",
       declaredOnly: false,
@@ -341,13 +362,18 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
         ),
       parse: (body) => {
         const result = parseBoundedThreadHistoryPage(body);
+        if (result.page.thread.id !== threadId) {
+          throw boundedReadProtocolError(
+            "bounded_response_invalid",
+            "The host returned history for a different thread.",
+          );
+        }
         if (!result.page.historyCache?.unchanged) return result;
         const cached = options.historyCache;
         if (
           result.negotiation !== "bounded" ||
           !cached ||
           cached === true ||
-          result.page.thread.id !== threadId ||
           result.page.historyCache.revision !== cached.revision
         ) {
           throw boundedReadProtocolError(
@@ -372,13 +398,14 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
 
   /**
    * B4 declared read: one older runtime-items page. `beforePosition` is a
-   * continuation of the bounded history `runtimeNextCursor`, so it requires
-   * the bounded page proof; a first page reports the negotiation verdict.
+   * continuation of the bounded history `runtimeNextCursor`. Pass its bounded
+   * proof, or require a bounded response when resuming an independently stored
+   * cursor. A first page otherwise reports the negotiation verdict.
    */
   async boundedThreadHistoryItems(
     input: RemoteBoundedHistoryItemsInput,
   ): Promise<RemoteBoundedHistoryItemsResult> {
-    if (input.beforePosition !== undefined && input.after === undefined) {
+    if (input.beforePosition !== undefined && input.after === undefined && !input.requireBounded) {
       throw invalidReadsRequest(
         "A bounded history-items beforePosition is a continuation: pass the bounded page it came from as `after`.",
       );
@@ -410,7 +437,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
     if (input.noticesCapable) {
       search.set("notices", REMOTE_RUNTIME_HISTORY_NOTICES_DECLARATION);
     }
-    appendRemoteBoundedReadBudget(search, input);
+    appendRemoteBoundedReadBudget(search, this.transportBoundedReadBudget(input));
     return performRemoteBoundedRead({
       what: "thread history items page",
       declaredOnly: false,
@@ -419,7 +446,92 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
           `/api/threads/${encodeURIComponent(input.threadId)}/history/items?${search.toString()}`,
           input.signal !== undefined ? { signal: input.signal } : {},
         ),
-      parse: (body) => parseBoundedHistoryItemsPage(body, input.after !== undefined),
+      parse: (body) =>
+        parseBoundedHistoryItemsPage(
+          body,
+          input.after !== undefined || input.requireBounded === true,
+        ),
+    });
+  }
+
+  /** One negotiated, fenced page of top-level conversation messages. */
+  async boundedThreadConversationItems(
+    input: RemoteBoundedConversationItemsInput & { readonly expectedSourceHostId?: string },
+  ): Promise<RemoteBoundedHistoryItemsPage> {
+    if (input.beforePosition !== undefined && input.after === undefined && !input.requireBounded) {
+      throw invalidReadsRequest("A conversation cursor requires a bounded page or requireBounded.");
+    }
+    // Identity is re-verified for every page: a cached descriptor would let a
+    // substituted host at the same endpoint serve later pages after passing
+    // verification once.
+    const descriptor = await this.environment({
+      timeoutMs: 5_000,
+      ...(input.signal !== undefined ? { signal: input.signal } : {}),
+    });
+    if (
+      input.expectedSourceHostId !== undefined &&
+      descriptor.desktopId !== input.expectedSourceHostId
+    )
+      throw new RemoteClientError(
+        "Source host identity does not match the paired host.",
+        409,
+        "host_identity_mismatch",
+      );
+    if (!hostSupportsThreadConversationReads(descriptor.capabilities?.threadConversationReads)) {
+      throw new RemoteClientError(
+        "The host does not support bounded conversation reads.",
+        501,
+        REMOTE_THREAD_CONVERSATION_READS_UNSUPPORTED_CODE,
+      );
+    }
+    const limit = boundedReadLimit(
+      input.limit,
+      REMOTE_BOUNDED_HISTORY_ITEMS_DEFAULT_LIMIT,
+      HISTORY_ITEMS_MAX_LIMIT,
+      "limit",
+    );
+    const search = new URLSearchParams({
+      reads: REMOTE_BOUNDED_READS_CAPABILITY,
+      limit: String(limit),
+    });
+    if (input.beforePosition !== undefined)
+      search.set("beforePosition", String(input.beforePosition));
+    if (input.noticesCapable) search.set("notices", REMOTE_RUNTIME_HISTORY_NOTICES_DECLARATION);
+    appendRemoteBoundedReadBudget(search, this.transportBoundedReadBudget(input));
+    return performRemoteBoundedRead({
+      what: "thread conversation page",
+      // A 404 can mean a deleted thread, so preserve the authoritative refusal.
+      declaredOnly: false,
+      send: () =>
+        this.requestJson(
+          `/api/threads/${encodeURIComponent(input.threadId)}/history/conversation?${search.toString()}`,
+          input.signal !== undefined ? { signal: input.signal } : {},
+        ),
+      parse: (body) => {
+        const page = parseStrictBoundedRead(
+          body,
+          boundedRuntimeItemsPageSchema,
+          "thread conversation page",
+        );
+        if (
+          page.items.length > limit ||
+          page.items.some(
+            (item) =>
+              item.parentItemId !== undefined ||
+              (item.type !== "user_message" && item.type !== "assistant_message"),
+          ) ||
+          (page.items.length === 0 && page.nextCursor !== null) ||
+          (page.nextCursor !== null &&
+            input.beforePosition !== undefined &&
+            page.nextCursor >= input.beforePosition)
+        ) {
+          throw boundedReadProtocolError(
+            "bounded_response_invalid",
+            "The host returned an invalid conversation page.",
+          );
+        }
+        return page;
+      },
     });
   }
 
@@ -448,7 +560,7 @@ export abstract class RemoteClientThreadsApi extends RemoteClientHostApi {
     if (input.noticesCapable) {
       search.set("notices", REMOTE_RUNTIME_HISTORY_NOTICES_DECLARATION);
     }
-    appendRemoteBoundedReadBudget(search, input);
+    appendRemoteBoundedReadBudget(search, this.transportBoundedReadBudget(input));
     return performRemoteBoundedRead({
       what: "completed turns page",
       declaredOnly: true,

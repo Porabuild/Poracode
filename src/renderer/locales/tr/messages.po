@@ -15547,6 +15547,10 @@ msgstr "{env} {0} kimlik doğrulama durumu yenileniyor."
 msgid "Relationship diagram"
 msgstr "İlişki diyagramı"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Relay registration returned a different source."
+msgstr "Aktarma kaydı farklı bir kaynak döndürdü."
+
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "Release note"
 msgstr "Sürüm notu"
@@ -18584,6 +18588,14 @@ msgstr "Kaynak denetimi komutu {command} başarısız oldu. Kurulumunu ve sunucu
 msgid "Source host {host} returned HTTP {status}."
 msgstr "Kaynak sunucusu {host}, HTTP {status} döndürdü."
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity does not match the paired host."
+msgstr "Kaynak ana makinenin kimliği eşleştirilmiş ana makineyle eşleşmiyor."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity is unavailable."
+msgstr "Kaynak ana makinenin kimliği kullanılamıyor."
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Source host login configuration could not be read."
 msgstr "Kaynak sunucusunun oturum açma yapılandırması okunamadı."
@@ -19891,6 +19903,10 @@ msgstr "Ana makine isteği reddetti."
 #: src/renderer/state/remoteServers/environmentManagement.ts
 msgid "The host returned an invalid environment pairing endpoint."
 msgstr "Ana makine geçersiz bir ortam eşleştirme uç noktası döndürdü."
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "The host returned history for a different thread."
+msgstr "Ana makine başka bir konuşmanın geçmişini döndürdü."
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "The host stops and restarts this environment's owner with the bundled runtime. The child's data directory is not touched."

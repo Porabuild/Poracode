@@ -20,9 +20,12 @@ const tokenRefreshes = new Map<string, Promise<RemoteTokenSnapshot>>();
 
 export abstract class RemoteClientAuth extends RemoteClientTransport {
   async environment(
-    options: { readonly timeoutMs?: number } = {},
+    options: { readonly timeoutMs?: number; readonly signal?: AbortSignal } = {},
   ): Promise<RemoteEnvironmentDescriptor> {
-    const init = options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {};
+    const init = {
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    };
     let raw: unknown;
     try {
       raw = await this.requestJson("/.well-known/poracode/environment", init);

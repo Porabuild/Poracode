@@ -1000,6 +1000,7 @@ export class MuseMspStructuredSession implements StructuredSessionHandle {
           input,
           ...(config.effort ? { reasoningEffort: config.effort } : {}),
         });
+        options?.onPromptSubmitted?.();
         return;
       } catch (error) {
         this.pendingUserItems.delete(commandId);

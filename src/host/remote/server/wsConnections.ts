@@ -49,6 +49,10 @@ import { PrincipalOverloadError, type PrincipalSocketLease } from "./principalAd
 import { buildTerminalWatchResultMessage, unavailableWatchResult } from "./terminalCursorSync";
 import { MAX_TERMINAL_WATCHES_PER_CLIENT, handleReliableTerminalWatch } from "./wsTerminalWatch";
 import { reportEventInterestFailures } from "./eventInterestFailures";
+import {
+  CROSS_HOST_READ_RELAY_WS_PARAM,
+  crossHostReadRelayRegistrationSchema,
+} from "@/shared/contracts/appCrossHostThreadRead";
 
 export {
   DEFAULT_WEBSOCKET_HEARTBEAT_INTERVAL_MS,
@@ -297,6 +301,10 @@ export async function handleUpgrade(
     const initialItemInterests = parseThreadItemInterests(url.searchParams);
     const noticesCapable = parseNoticesCapability(url.searchParams);
     const boundedCatalogChanges = parseBoundedCatalogChangesDeclaration(url.searchParams);
+    const relayDeclaration = url.searchParams.get(CROSS_HOST_READ_RELAY_WS_PARAM);
+    const relayNonce = relayDeclaration?.startsWith("v1.")
+      ? crossHostReadRelayRegistrationSchema.shape.socketNonce.safeParse(relayDeclaration.slice(3))
+      : undefined;
     const epochResume = parseEventEpochResume(url.searchParams);
     const desktopInternal = desktopInternalRequested(ctx, req, url.searchParams);
     const lastDesktopSeq = desktopInternal ? parseLastDesktopSeq(url.searchParams) : null;
@@ -330,6 +338,7 @@ export async function handleUpgrade(
           lastDesktopSeq,
           socketLease,
           epochResume,
+          relayNonce?.success ? relayNonce.data : undefined,
         );
       });
     } finally {
@@ -372,6 +381,7 @@ function handleConnection(
   lastDesktopSeq: number | null = null,
   socketLease: PrincipalSocketLease | null = null,
   epochResume: EventStreamEpochResume | null = null,
+  relayNonce?: string,
 ): void {
   if (ctx.stopping) {
     socketLease?.release();
@@ -386,6 +396,26 @@ function handleConnection(
   ctx.replayingClients.add(ws);
   ctx.clientLiveness.set(ws, true);
   ctx.terminalWatches.set(ws, new Set());
+  let disconnectRelay: (() => void) | undefined;
+  if (relayNonce && session.scopes.includes("session:operate") && ctx.options.crossHostReadRelay) {
+    try {
+      disconnectRelay = ctx.options.crossHostReadRelay.connect(
+        session.sessionId,
+        relayNonce,
+        (frame) =>
+          ctx.clients.get(ws) === session &&
+          (ctx.auth.accessSessionExpiresAtMs(session.sessionId) ?? 0) > Date.now() &&
+          ctx.sendRaw(ws, JSON.stringify(frame)),
+      );
+    } catch {
+      ctx.clients.delete(ws);
+      ctx.replayingClients.delete(ws);
+      ctx.clientLiveness.delete(ws);
+      ctx.terminalWatches.delete(ws);
+      ws.terminate();
+      return;
+    }
+  }
   if (initialItemInterests && session.scopes.includes("session:read")) {
     ctx.itemInterests.set(ws, initialItemInterests);
   }
@@ -426,6 +456,7 @@ function handleConnection(
     expiryTimer.unref?.();
   };
   ws.on("close", () => {
+    disconnectRelay?.();
     ctx.replayingClients.delete(ws);
     if (expiryTimer) {
       clearTimeout(expiryTimer);
@@ -490,6 +521,11 @@ function handleConnection(
       const message = remoteWebSocketClientMessageSchema.parse(
         JSON.parse(data.toString()) as unknown,
       );
+      if (message.type === "cross-host-read-result") {
+        if (disconnectRelay && relayNonce)
+          ctx.options.crossHostReadRelay?.respond(session.sessionId, relayNonce, message);
+        return;
+      }
       if (message.type === "ping") {
         ctx.terminalBaselineStreams.noteControlSend(ws);
         ctx.send(ws, {

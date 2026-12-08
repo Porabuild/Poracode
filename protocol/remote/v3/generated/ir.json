@@ -14,14 +14,14 @@
     "jsonProcedureResults": 128,
     "procedures": 195,
     "replayableEventTypes": 17,
-    "routes": 134,
+    "routes": 136,
     "runtimeEventTypes": 16,
     "voidProcedureResults": 67,
-    "webSocketClientMessages": 11,
-    "webSocketServerMessages": 12
+    "webSocketClientMessages": 12,
+    "webSocketServerMessages": 14
   },
   "manifestFormatVersion": 1,
-  "manifestHash": "sha256:8d255d8ac1eb7fecea3e131aa8d9011550f3901a64475d79211396b99102be69",
+  "manifestHash": "sha256:83680cd7e1c4b14a7af85a1a2706a56bafbc29a8a8868cbf567609d168c7726a",
   "portableTransformIds": [
     "agent-settings.strip-sensitive",
     "push.routing.client-connection-id.lowercase",
@@ -49546,6 +49546,101 @@
     },
     {
       "auth": "bearer",
+      "id": "cross-host-read-relay-register",
+      "method": "POST",
+      "path": "/api/threads/cross-host-read-relay",
+      "request": {
+        "bodyKind": "json",
+        "jsonSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "grantId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "reference": {
+              "maxLength": 2048,
+              "pattern": "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "responder": {
+              "enum": [
+                "relay",
+                "managed"
+              ],
+              "type": "string"
+            },
+            "socketNonce": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "sourceHostId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sourceThreadId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "targetThreadId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "ttlMs": {
+              "maximum": 3600000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "targetThreadId",
+            "sourceHostId",
+            "sourceThreadId",
+            "grantId",
+            "responder",
+            "ttlMs"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        }
+      },
+      "response": {
+        "jsonSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "ok": {
+              "const": true,
+              "type": "boolean"
+            },
+            "reference": {
+              "maxLength": 2048,
+              "pattern": "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "ok",
+            "reference"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "status": 200,
+        "wireKind": "json"
+      },
+      "scopes": [
+        "session:operate"
+      ]
+    },
+    {
+      "auth": "bearer",
       "id": "device-action",
       "method": "POST",
       "path": "/api/threads/{threadId}/devices/{sessionId}/actions",
@@ -52817,6 +52912,32 @@
                   "type": "object",
                   "x-poracode-unknownFields": "strip"
                 },
+                "crossHostReadRelay": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
+                "crossHostThreadReads": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
                 "deviceWorkspace": {
                   "additionalProperties": true,
                   "properties": {
@@ -52970,6 +53091,19 @@
                   "x-poracode-unknownFields": "strip"
                 },
                 "terminalCursorSync": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
+                "threadConversationReads": {
                   "additionalProperties": true,
                   "properties": {
                     "versions": {
@@ -55569,6 +55703,32 @@
                   "type": "object",
                   "x-poracode-unknownFields": "strip"
                 },
+                "crossHostReadRelay": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
+                "crossHostThreadReads": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
                 "deviceWorkspace": {
                   "additionalProperties": true,
                   "properties": {
@@ -55722,6 +55882,19 @@
                   "x-poracode-unknownFields": "strip"
                 },
                 "terminalCursorSync": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "versions": {
+                      "$ref": "#/$defs/__schema0"
+                    }
+                  },
+                  "required": [
+                    "versions"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "strip"
+                },
+                "threadConversationReads": {
                   "additionalProperties": true,
                   "properties": {
                     "versions": {
@@ -84084,6 +84257,9 @@
                 }
               ]
             },
+            "crossHostThreadReadsAvailable": {
+              "type": "boolean"
+            },
             "followUpQueue": {
               "anyOf": [
                 {
@@ -86405,6 +86581,9 @@
               "type": "boolean"
             },
             "__schema14": {
+              "type": "boolean"
+            },
+            "__schema15": {
               "items": {
                 "additionalProperties": true,
                 "properties": {
@@ -86437,17 +86616,17 @@
               },
               "type": "array"
             },
-            "__schema15": {
+            "__schema16": {
               "anyOf": [
                 {
-                  "$ref": "#/$defs/__schema16"
+                  "$ref": "#/$defs/__schema17"
                 },
                 {
                   "type": "null"
                 }
               ]
             },
-            "__schema16": {
+            "__schema17": {
               "additionalProperties": true,
               "properties": {
                 "breakdown": {
@@ -86492,13 +86671,13 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
-            "__schema17": {
+            "__schema18": {
               "items": {
-                "$ref": "#/$defs/__schema18"
+                "$ref": "#/$defs/__schema19"
               },
               "type": "array"
             },
-            "__schema18": {
+            "__schema19": {
               "additionalProperties": true,
               "properties": {
                 "category": {
@@ -86531,7 +86710,7 @@
                   "type": "number"
                 },
                 "outputAction": {
-                  "$ref": "#/$defs/__schema19"
+                  "$ref": "#/$defs/__schema20"
                 },
                 "progress": {
                   "maxLength": 4096,
@@ -86542,7 +86721,7 @@
                   "type": "number"
                 },
                 "stopAction": {
-                  "$ref": "#/$defs/__schema19"
+                  "$ref": "#/$defs/__schema20"
                 },
                 "taskId": {
                   "minLength": 1,
@@ -86553,33 +86732,6 @@
                 "taskId",
                 "kind",
                 "description"
-              ],
-              "type": "object",
-              "x-poracode-unknownFields": "strip"
-            },
-            "__schema19": {
-              "additionalProperties": true,
-              "properties": {
-                "id": {
-                  "maxLength": 120,
-                  "minLength": 1,
-                  "type": "string"
-                },
-                "payload": {
-                  "additionalProperties": {
-                    "maxLength": 512,
-                    "type": "string"
-                  },
-                  "propertyNames": {
-                    "maxLength": 120,
-                    "type": "string"
-                  },
-                  "type": "object"
-                }
-              },
-              "required": [
-                "id",
-                "payload"
               ],
               "type": "object",
               "x-poracode-unknownFields": "strip"
@@ -86665,6 +86817,33 @@
               ]
             },
             "__schema20": {
+              "additionalProperties": true,
+              "properties": {
+                "id": {
+                  "maxLength": 120,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "payload": {
+                  "additionalProperties": {
+                    "maxLength": 512,
+                    "type": "string"
+                  },
+                  "propertyNames": {
+                    "maxLength": 120,
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "id",
+                "payload"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            },
+            "__schema21": {
               "anyOf": [
                 {
                   "additionalProperties": true,
@@ -86914,7 +87093,7 @@
                 }
               ]
             },
-            "__schema21": {
+            "__schema22": {
               "additionalProperties": true,
               "properties": {
                 "acknowledgedCount": {
@@ -86982,7 +87161,7 @@
               "type": "object",
               "x-poracode-unknownFields": "strip"
             },
-            "__schema22": {
+            "__schema23": {
               "maximum": 9007199254740991,
               "minimum": 0,
               "type": "integer"
@@ -87101,10 +87280,10 @@
                   "additionalProperties": true,
                   "properties": {
                     "backgroundTasks": {
-                      "$ref": "#/$defs/__schema17"
+                      "$ref": "#/$defs/__schema18"
                     },
                     "completedTurns": {
-                      "$ref": "#/$defs/__schema14"
+                      "$ref": "#/$defs/__schema15"
                     },
                     "completedTurnsNextCursor": {
                       "anyOf": [
@@ -87118,10 +87297,13 @@
                       ]
                     },
                     "contextUsage": {
-                      "$ref": "#/$defs/__schema15"
+                      "$ref": "#/$defs/__schema16"
+                    },
+                    "crossHostThreadReadsAvailable": {
+                      "$ref": "#/$defs/__schema14"
                     },
                     "followUpQueue": {
-                      "$ref": "#/$defs/__schema20"
+                      "$ref": "#/$defs/__schema21"
                     },
                     "historyCache": {
                       "additionalProperties": true,
@@ -87212,7 +87394,7 @@
                       ]
                     },
                     "runtimeNotice": {
-                      "$ref": "#/$defs/__schema21"
+                      "$ref": "#/$defs/__schema22"
                     },
                     "runtimeResumeCursor": {
                       "minLength": 1,
@@ -87281,7 +87463,7 @@
               "additionalProperties": true,
               "properties": {
                 "backgroundTasks": {
-                  "$ref": "#/$defs/__schema17"
+                  "$ref": "#/$defs/__schema18"
                 },
                 "batches": {
                   "items": {
@@ -87532,7 +87714,7 @@
                                   "type": "string"
                                 },
                                 "usage": {
-                                  "$ref": "#/$defs/__schema16"
+                                  "$ref": "#/$defs/__schema17"
                                 }
                               },
                               "required": [
@@ -87635,19 +87817,19 @@
                                       "additionalProperties": true,
                                       "properties": {
                                         "cacheRead": {
-                                          "$ref": "#/$defs/__schema22"
+                                          "$ref": "#/$defs/__schema23"
                                         },
                                         "cacheWrite": {
-                                          "$ref": "#/$defs/__schema22"
+                                          "$ref": "#/$defs/__schema23"
                                         },
                                         "cacheWrite1h": {
-                                          "$ref": "#/$defs/__schema22"
+                                          "$ref": "#/$defs/__schema23"
                                         },
                                         "input": {
-                                          "$ref": "#/$defs/__schema22"
+                                          "$ref": "#/$defs/__schema23"
                                         },
                                         "output": {
-                                          "$ref": "#/$defs/__schema22"
+                                          "$ref": "#/$defs/__schema23"
                                         }
                                       },
                                       "required": [
@@ -87687,7 +87869,7 @@
                               "properties": {
                                 "tasks": {
                                   "items": {
-                                    "$ref": "#/$defs/__schema18"
+                                    "$ref": "#/$defs/__schema19"
                                   },
                                   "type": "array"
                                 },
@@ -87916,7 +88098,7 @@
                   "type": "array"
                 },
                 "completedTurns": {
-                  "$ref": "#/$defs/__schema14"
+                  "$ref": "#/$defs/__schema15"
                 },
                 "completedTurnsNextCursor": {
                   "anyOf": [
@@ -87930,17 +88112,20 @@
                   ]
                 },
                 "contextUsage": {
-                  "$ref": "#/$defs/__schema15"
+                  "$ref": "#/$defs/__schema16"
+                },
+                "crossHostThreadReadsAvailable": {
+                  "$ref": "#/$defs/__schema14"
                 },
                 "followUpQueue": {
-                  "$ref": "#/$defs/__schema20"
+                  "$ref": "#/$defs/__schema21"
                 },
                 "kind": {
                   "const": "events",
                   "type": "string"
                 },
                 "runtimeNotice": {
-                  "$ref": "#/$defs/__schema21"
+                  "$ref": "#/$defs/__schema22"
                 },
                 "runtimeResumeCursor": {
                   "minLength": 1,
@@ -87969,6 +88154,278 @@
               "x-poracode-unknownFields": "strip"
             }
           ]
+        },
+        "status": 200,
+        "wireKind": "json"
+      },
+      "scopes": [
+        "session:read"
+      ]
+    },
+    {
+      "auth": "bearer",
+      "id": "thread-history-conversation",
+      "method": "GET",
+      "path": "/api/threads/{threadId}/history/conversation",
+      "pathParameters": [
+        "threadId"
+      ],
+      "queryCodecs": [
+        {
+          "kind": "string",
+          "name": "reads",
+          "optional": false,
+          "repeated": false
+        },
+        {
+          "kind": "string",
+          "name": "notices",
+          "optional": true,
+          "repeated": false
+        },
+        {
+          "kind": "int",
+          "name": "beforePosition",
+          "optional": true,
+          "repeated": false
+        },
+        {
+          "kind": "int",
+          "name": "limit",
+          "optional": true,
+          "repeated": false
+        },
+        {
+          "kind": "int",
+          "name": "maxBytes",
+          "optional": true,
+          "repeated": false
+        },
+        {
+          "kind": "int",
+          "name": "maxDecodeBytes",
+          "optional": true,
+          "repeated": false
+        }
+      ],
+      "queryParameters": [
+        "reads",
+        "notices",
+        "beforePosition",
+        "limit",
+        "maxBytes",
+        "maxDecodeBytes"
+      ],
+      "request": {
+        "bodyKind": "empty",
+        "pathSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": true,
+          "properties": {
+            "threadId": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "threadId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        },
+        "querySchema": {
+          "$defs": {
+            "__schema0": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": true,
+          "properties": {
+            "beforePosition": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "limit": {
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxBytes": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "maxDecodeBytes": {
+              "$ref": "#/$defs/__schema0"
+            },
+            "notices": {
+              "const": "v1",
+              "type": "string"
+            },
+            "reads": {
+              "const": "bounded-v1",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reads"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
+        }
+      },
+      "response": {
+        "jsonSchema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": true,
+          "properties": {
+            "historyProjection": {
+              "const": "details-v1",
+              "type": "string"
+            },
+            "items": {
+              "items": {
+                "additionalProperties": true,
+                "properties": {
+                  "detailsDeferred": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "parentItemId": {
+                    "type": "string"
+                  },
+                  "payload": {},
+                  "state": {
+                    "enum": [
+                      "started",
+                      "updated",
+                      "completed"
+                    ],
+                    "type": "string"
+                  },
+                  "streams": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "type": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "type",
+                  "state",
+                  "streams"
+                ],
+                "type": "object",
+                "x-poracode-unknownFields": "strip"
+              },
+              "type": "array"
+            },
+            "nextCursor": {
+              "anyOf": [
+                {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reads": {
+              "const": "bounded-v1",
+              "type": "string"
+            },
+            "runtimeNotice": {
+              "additionalProperties": true,
+              "properties": {
+                "acknowledgedCount": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 9007199254740991,
+                  "type": "integer"
+                },
+                "firstAcknowledgedAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "kind": {
+                  "const": "history-incomplete",
+                  "type": "string"
+                },
+                "lastAcknowledgedAt": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "reason": {
+                  "enum": [
+                    "thread-events",
+                    "thread-bytes",
+                    "global-events",
+                    "global-bytes",
+                    "oversize",
+                    "age",
+                    "degraded",
+                    "rebase-dropped",
+                    "shutdown",
+                    "unclean-epoch"
+                  ],
+                  "type": "string"
+                },
+                "refusedBytes": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "refusedEvents": {
+                  "maximum": 9007199254740991,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source": {
+                  "enum": [
+                    "exact",
+                    "suspect"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "source",
+                "reason",
+                "refusedEvents",
+                "refusedBytes",
+                "acknowledgedCount",
+                "firstAcknowledgedAt",
+                "lastAcknowledgedAt"
+              ],
+              "type": "object",
+              "x-poracode-unknownFields": "strip"
+            }
+          },
+          "required": [
+            "items",
+            "nextCursor",
+            "reads"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "strip"
         },
         "status": 200,
         "wireKind": "json"
@@ -99722,7 +100179,7 @@
     "void-envelope.omit-result",
     "void-result.omit-field"
   ],
-  "sourceHash": "sha256:ece814bf76d70ad73bfc53d41f3c54ee0e9b78dc2a760d980afde4f1c2346697",
+  "sourceHash": "sha256:9eab4fd28cc581e83365e70ed0e5eb6525b6b4c491cc7e939dd2ffaa0861dcb5",
   "unknownObjectFields": "ignore",
   "webSocket": {
     "clientMessages": [
@@ -99731,6 +100188,7 @@
       "browser-input",
       "browser-unwatch",
       "browser-watch",
+      "cross-host-read-result",
       "git-state-interests",
       "ping",
       "terminal-unwatch",
@@ -99741,11 +100199,54 @@
     "clientSchema": {
       "$defs": {
         "__schema0": {
+          "additionalProperties": false,
+          "properties": {
+            "itemId": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "role": {
+              "enum": [
+                "user",
+                "assistant"
+              ],
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "started",
+                "updated",
+                "completed"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "truncated": {
+              "const": true,
+              "type": "boolean"
+            },
+            "type": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "itemId",
+            "role",
+            "type",
+            "state"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        "__schema1": {
           "maximum": 9007199254740991,
           "minimum": 0,
           "type": "integer"
         },
-        "__schema1": {
+        "__schema2": {
           "oneOf": [
             {
               "additionalProperties": true,
@@ -99830,13 +100331,132 @@
             }
           ]
         },
-        "__schema2": {
+        "__schema3": {
           "minLength": 1,
           "type": "string"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "grantId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "outcome": {
+              "oneOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "page": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/$defs/__schema0"
+                          },
+                          "maxItems": 100,
+                          "type": "array"
+                        },
+                        "messageCount": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "nextCursor": {
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "threadId": {
+                          "minLength": 1,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "threadId",
+                        "messageCount",
+                        "items"
+                      ],
+                      "type": "object",
+                      "x-poracode-unknownFields": "reject"
+                    },
+                    "status": {
+                      "const": "ok",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "page"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "reject"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "401",
+                        "403",
+                        "404",
+                        "409",
+                        "500",
+                        "unavailable",
+                        "cancelled",
+                        "timeout"
+                      ],
+                      "type": "string"
+                    },
+                    "status": {
+                      "const": "error",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "code"
+                  ],
+                  "type": "object",
+                  "x-poracode-unknownFields": "reject"
+                }
+              ]
+            },
+            "reference": {
+              "maxLength": 2048,
+              "pattern": "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "requestId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "targetThreadId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "type": {
+              "const": "cross-host-read-result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "targetThreadId",
+            "reference",
+            "grantId",
+            "outcome"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
         {
           "additionalProperties": true,
           "properties": {
@@ -100076,7 +100696,7 @@
                   "additionalProperties": true,
                   "properties": {
                     "cursor": {
-                      "$ref": "#/$defs/__schema0"
+                      "$ref": "#/$defs/__schema1"
                     },
                     "generation": {
                       "minLength": 1,
@@ -100149,7 +100769,7 @@
               "additionalProperties": true,
               "properties": {
                 "throughCursor": {
-                  "$ref": "#/$defs/__schema0"
+                  "$ref": "#/$defs/__schema1"
                 },
                 "version": {
                   "const": 2,
@@ -100190,7 +100810,7 @@
           "properties": {
             "interests": {
               "items": {
-                "$ref": "#/$defs/__schema1"
+                "$ref": "#/$defs/__schema2"
               },
               "maxItems": 500,
               "type": "array"
@@ -100212,7 +100832,7 @@
           "properties": {
             "threadIds": {
               "items": {
-                "$ref": "#/$defs/__schema2"
+                "$ref": "#/$defs/__schema3"
               },
               "maxItems": 200,
               "type": "array"
@@ -100251,6 +100871,12 @@
         "repeated": false
       },
       {
+        "kind": "string",
+        "name": "crossHostReadRelay",
+        "optional": true,
+        "repeated": false
+      },
+      {
         "kind": "0-or-1",
         "name": "desktopInternal",
         "optional": true,
@@ -100280,6 +100906,8 @@
       "browser-frame",
       "browser-mirror-status",
       "browser-state",
+      "cross-host-read-cancel",
+      "cross-host-read-request",
       "desktop-event",
       "event",
       "pong",
@@ -100507,6 +101135,103 @@
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "before": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "grantId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "limit": {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "maxChars": {
+              "maximum": 10000,
+              "minimum": 500,
+              "type": "integer"
+            },
+            "reference": {
+              "maxLength": 2048,
+              "pattern": "^xhost-thread-read:v[12]\\.[A-Za-z0-9_-]+$",
+              "type": "string"
+            },
+            "requestId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "sourceHostId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            "sourceThreadId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "targetThreadId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            "timeoutMs": {
+              "maximum": 60000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "const": "cross-host-read-request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targetThreadId",
+            "reference",
+            "sourceHostId",
+            "sourceThreadId",
+            "grantId",
+            "requestId",
+            "timeoutMs"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "grantId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "requestId": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12})$",
+              "type": "string"
+            },
+            "type": {
+              "const": "cross-host-read-cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "grantId"
+          ],
+          "type": "object",
+          "x-poracode-unknownFields": "reject"
+        },
         {
           "additionalProperties": true,
           "properties": {

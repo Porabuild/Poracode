@@ -2601,9 +2601,12 @@ describe("CodexStructuredSession", () => {
     });
     runtimeEvents.length = 0;
 
+    const submitted = vi.fn<() => void>();
     await structuredSession.steerTurn("focus on tests first", { model: "gpt-5.4" }, undefined, {
       userMessageItemId: "user-steer",
+      onPromptSubmitted: submitted,
     });
+    expect(submitted).toHaveBeenCalledOnce();
 
     expect(requests).toEqual([
       {
@@ -2945,6 +2948,30 @@ describe("CodexStructuredSession", () => {
     // turn — a locally-minted turn.started would be orphaned.
     expect(runtimeEvents.map((event) => event.type)).toEqual(["item.started", "item.completed"]);
     expect(updates.at(-1)).toEqual({ status: "idle", attention: "none" });
+  });
+
+  it("rejects a failed goal RPC without reporting admission or emitting a duplicate error", async () => {
+    const structuredSession = makeStructuredSession([]);
+    const events: RuntimeEvent[] = [];
+    (structuredSession as unknown as Record<string, unknown>)["listener"] = {
+      onRuntimeEvent: (event: RuntimeEvent) => events.push(event),
+      onUpdate: () => {},
+    };
+    (structuredSession as unknown as Record<string, unknown>)["rpc"] = {
+      claimThread: () => {},
+      ownsThread: () => true,
+      request: async () => {
+        throw new Error("goal rejected");
+      },
+    };
+    const submitted = vi.fn<() => void>();
+    await expect(
+      structuredSession.startTurn("/goal reject", { model: "gpt-5.4" }, undefined, {
+        onPromptSubmitted: submitted,
+      }),
+    ).rejects.toThrow("goal rejected");
+    expect(submitted).not.toHaveBeenCalled();
+    expect(events.filter((event) => event.type === "error")).toEqual([]);
   });
 
   it("does not force idle when a goal command runs while a turn is still active", async () => {

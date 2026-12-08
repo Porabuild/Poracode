@@ -10,6 +10,7 @@ import type { ProtocolManifest } from "./manifest.ts";
 import type { ReplayRing } from "./replayRing.ts";
 import type { RemoteScope } from "./constants.ts";
 import type { ObservationLedger } from "./observationLedger.ts";
+import type { CrossHostReadRelayRegistration } from "../../../src/shared/contracts/appCrossHostThreadRead.ts";
 
 export interface LabConnection {
   readonly ws: WebSocket;
@@ -26,6 +27,8 @@ export interface LabConnection {
    * exactly the real server's admission gate, so the flag is honored as-is;
    * ordinary native clients never set it and never observe desktop frames. */
   desktopInternal: boolean;
+  relayNonce?: string;
+  relayRegistration?: CrossHostReadRelayRegistration;
 }
 
 export interface LabRuntime {

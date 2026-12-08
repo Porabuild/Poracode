@@ -9,6 +9,12 @@ import {
   type AppMemorySyncRequest,
   type AppMemorySyncResult,
 } from "@/shared/contracts/appMemorySync";
+import {
+  APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS,
+  appCrossHostThreadReadReplySchema,
+  type AppCrossHostThreadReadRequest,
+  type AppCrossHostThreadReadResult,
+} from "@/shared/contracts/appCrossHostThreadRead";
 import { IPC_EVENT_CHANNELS } from "@/shared/ipc/channels";
 import {
   appProviderLoginReplySchema,
@@ -47,6 +53,20 @@ export function requestDesktopMemorySync(
     unavailable: "Memory sync requires the desktop's main window.",
     disconnected: "The desktop memory sync client disconnected.",
     timedOut: "The desktop stopped waiting for memory sync. Sync may still be running.",
+  });
+}
+
+export function requestDesktopCrossHostThreadRead(
+  window: BrowserWindow | null | undefined,
+  request: AppCrossHostThreadReadRequest,
+): Promise<AppCrossHostThreadReadResult | AppDesktopActionNotStarted> {
+  return requestDesktopAction(window, request, {
+    channel: IPC_EVENT_CHANNELS.appCrossHostThreadRead,
+    parseReply: (value) => appCrossHostThreadReadReplySchema.safeParse(value),
+    timeoutMs: APP_CROSS_HOST_THREAD_READ_TIMEOUT_MS,
+    unavailable: "Cross-host thread reads require the desktop's main window.",
+    disconnected: "The desktop thread reader disconnected.",
+    timedOut: "The desktop thread read timed out.",
   });
 }
 

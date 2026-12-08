@@ -5,6 +5,7 @@ import type {
   Query,
   SDKControlGetContextUsageResponse,
   SDKMessage,
+  SDKUserMessage,
   SpawnOptions,
   SpawnedProcess,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -417,13 +418,23 @@ describe("ClaudeSdkSession", () => {
     const admitted = vi.fn<() => void>();
     await session.openThread(config);
     await session.startTurn("continue fork", config, undefined, { onPromptSubmitted: admitted });
+    const queryInput = mockSdk.query.mock.calls.at(-1)![0] as {
+      prompt: AsyncIterable<SDKUserMessage>;
+    };
+    const submitted = (await queryInput.prompt[Symbol.asyncIterator]().next()).value!;
     expect(admitted).not.toHaveBeenCalled();
     fake.emitMessage(
       sdkAssistantMessage("session-fork", "reply-1", "The inherited context is present."),
     );
     await flushAsyncWork();
+    expect(admitted).not.toHaveBeenCalled();
+    fake.emitMessage({
+      ...sdkAssistantMessage("session-fork", "reply-2", "The inherited context is present."),
+      user_message_uuid: submitted.uuid,
+    } as SDKMessage);
+    await flushAsyncWork();
     expect(admitted).toHaveBeenCalledOnce();
-    fake.emitMessage(sdkAssistantMessage("session-fork", "reply-2", "Still working."));
+    fake.emitMessage(sdkAssistantMessage("session-fork", "reply-3", "Still working."));
     await flushAsyncWork();
     expect(admitted).toHaveBeenCalledOnce();
     await session.dispose();

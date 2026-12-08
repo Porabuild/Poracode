@@ -38,6 +38,7 @@ import {
   isThreadSessionAbsenceRefusal,
 } from "@/shared/threadSessionRefusal";
 import { msg } from "@/shared/messages";
+import { isThreadReadUnavailableRefusal } from "@/shared/threadLaunchRefusal";
 import { dbGetProject, dbGetThread } from "@/host/db";
 import { RemoteHttpError } from "../auth";
 import {
@@ -65,7 +66,11 @@ import {
   toRemoteRuntimeHistoryNotice,
 } from "./runtimeHistoryNoticeGate";
 import { handleCatalogThreadList } from "./catalogPages";
-import { handleBoundedThreadHistoryItems, handleBoundedThreadTurns } from "./historyRead";
+import {
+  handleBoundedThreadConversation,
+  handleBoundedThreadHistoryItems,
+  handleBoundedThreadTurns,
+} from "./historyRead";
 import { handleLegacyAdmittedThreadHistory } from "./legacyAdmittedReads";
 import { handleHistoryItemDetails } from "./historyItemDetails";
 import { handleHistoryPromptIndex } from "./historyPromptIndex";
@@ -108,6 +113,7 @@ async function forwardThreadBodyPost(
 }
 
 type ThreadRouteId =
+  | "cross-host-read-relay-register"
   | "thread-item-presentations"
   | "thread-agent-vision"
   | "thread-history-changes"
@@ -115,6 +121,7 @@ type ThreadRouteId =
   | "thread-history-prompts"
   | "thread-list"
   | "thread-history-items"
+  | "thread-history-conversation"
   | "thread-history"
   | "thread-turns"
   | "thread-start-existing"
@@ -139,6 +146,19 @@ type ThreadRouteId =
 
 /** Thread-group HTTP route handlers (contract `threadRoutes`). */
 export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> = {
+  "cross-host-read-relay-register": async ({ ctx, req, res, session }) => {
+    if (!ctx.options.crossHostReadRelay)
+      throw new RemoteHttpError("relay_unavailable", "Cross-host read relay is unavailable.", 503);
+    const body = await readJsonBody(req, 8_192);
+    const reference = session && ctx.options.crossHostReadRelay.register(session.sessionId, body);
+    if (!reference)
+      throw new RemoteHttpError(
+        "relay_registration_refused",
+        "Cross-host read relay registration was refused.",
+        409,
+      );
+    writeJson(res, 200, { ok: true, reference });
+  },
   "thread-item-presentations": handleRuntimeItemPresentations,
   "thread-agent-vision": async ({ ctx, res, params, url }) => {
     const threadId = requirePathParam(params, "threadId");
@@ -156,6 +176,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
   "thread-list": handleCatalogThreadList,
 
   "thread-history-items": handleBoundedThreadHistoryItems,
+  "thread-history-conversation": handleBoundedThreadConversation,
 
   // B4: the undeclared full-history variant is wrapped by the explicit legacy
   // bulk admission + stored-byte pre-check; declared clients get the bounded
@@ -245,10 +266,16 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
               ctx,
               { ...payload, config, threadId, ...mcpSnapshot },
               markDispatched,
+              undefined,
+              true,
             );
           }
           markDispatched();
-          return ctx.options.callSupervisor("startThread", { ...selection, ...mcpSnapshot });
+          return ctx.options.callSupervisor(
+            "startThread",
+            { ...selection, ...mcpSnapshot },
+            { trustedUserPrompt: true },
+          );
         },
       });
     } catch (error) {
@@ -414,6 +441,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
                 markDispatched();
               }
             : undefined,
+          true,
         );
         if (requiresRenderer && (await ctx.options.dispatchThreadCommand?.(command)) !== true) {
           throw new RemoteHttpError(
@@ -487,20 +515,31 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
     // validation refusal stays a definite failure: the commit signal fires
     // only after a real write.
     const catalogCommand = isRemoteThreadCatalogCommand(command);
-    const result =
-      command.kind === "start" || catalogCommand
-        ? await runRemoteCommand({
-            commandId: catalogCommand
-              ? requireRemoteCommandId(req, command.kind)
-              : remoteCommandId(req),
-            route: versionedRoute
-              ? `/api/threads/${encodeURIComponent(commandThreadId)}/command`
-              : url.pathname,
-            principalId: session?.sessionId ?? null,
-            requestPayload: command,
-            operation: (markDispatched) => dispatch(markDispatched),
-          })
-        : await dispatch();
+    let result: unknown;
+    try {
+      result =
+        command.kind === "start" || catalogCommand
+          ? await runRemoteCommand({
+              commandId: catalogCommand
+                ? requireRemoteCommandId(req, command.kind)
+                : remoteCommandId(req),
+              route: versionedRoute
+                ? `/api/threads/${encodeURIComponent(commandThreadId)}/command`
+                : url.pathname,
+              principalId: session?.sessionId ?? null,
+              requestPayload: command,
+              operation: (markDispatched) => dispatch(markDispatched),
+              // Only the created row and prepared checkout survive this refusal;
+              // the supervisor confirmed that no provider or prompt was admitted.
+              isRetainedPreparationFailure: (error) =>
+                command.kind === "start" &&
+                isThreadReadUnavailableRefusal(error) &&
+                dbGetThread(command.threadId)?.projectId === command.projectId,
+            })
+          : await dispatch();
+    } catch (error) {
+      rethrowPlainThreadStartRefusal(error, command.kind === "start" ? undefined : true);
+    }
     writeJson(res, 200, result);
   },
 
@@ -530,7 +569,7 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         operation: async (markDispatched) => {
           const finishActivityTouch = beginHostThreadActivityTouch(ctx, threadId);
           markDispatched();
-          await ctx.options.callSupervisor("sendThreadInput", payload);
+          await ctx.options.callSupervisor("sendThreadInput", payload, { trustedUserPrompt: true });
           finishActivityTouch();
           return { ok: true };
         },
@@ -581,7 +620,9 @@ export const THREAD_ROUTE_HANDLERS: Pick<HttpRouteHandlerTable, ThreadRouteId> =
         requirePathParam(call.params, "threadId"),
         { forceBroadcast: true },
       );
-      await callSupervisor("setPendingSteer", setPendingSteerPayloadSchema.parse(body));
+      await callSupervisor("setPendingSteer", setPendingSteerPayloadSchema.parse(body), {
+        trustedUserPrompt: true,
+      });
       finishActivityTouch();
     }),
 

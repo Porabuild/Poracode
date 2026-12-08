@@ -50,6 +50,8 @@ import {
 } from "@/shared/gitProcessAdmission";
 import {
   ThreadLaunchFailedRefusalError,
+  ThreadReadUnavailableRefusalError,
+  THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
   isThreadLaunchFailedRefusalCode,
 } from "@/shared/threadLaunchRefusal";
 import {
@@ -77,6 +79,9 @@ function createSupervisorFailureError(message: Extract<SupervisorReply, { ok: fa
   }
   if (isThreadLaunchFailedRefusalCode(errorCode)) {
     return new ThreadLaunchFailedRefusalError(message.error);
+  }
+  if (errorCode === THREAD_READ_UNAVAILABLE_REFUSAL_CODE) {
+    return new ThreadReadUnavailableRefusalError(message.error);
   }
   const retryAfterMs = admissionRetryAfterMsOf(message);
   if (isGitProcessAdmissionRefusalCode(errorCode)) {
@@ -266,6 +271,12 @@ function threadIdForProcedure(type: SupervisorProcedureName, payload: unknown): 
 }
 
 export interface SupervisorCallOptions {
+  /**
+   * Private provenance set only at an authenticated client submission boundary.
+   * Host and supervisor ship together; older supervisors ignore this additive
+   * envelope field and cannot mint grants, so no remote protocol changes.
+   */
+  readonly trustedUserPrompt?: true;
   /** Host-local execution selection guard; never serialized into a launch. */
   readonly assertLaunchCurrent?: () => void;
   /** Internal use while a compound operation already owns the thread lock. */
@@ -1020,6 +1031,7 @@ export class SupervisorClient {
           controlledStart ? CONTROLLED_WORKSPACE_RUNTIME_REQUEST : THREAD_WORKSPACE_RUNTIME_REQUEST,
           scopedPayload,
           options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS,
+          options.trustedUserPrompt,
         );
       }
     }
@@ -1035,6 +1047,19 @@ export class SupervisorClient {
         type === "authenticateAcpAgent"
           ? AGENT_UPDATE_REQUEST_TIMEOUT_MS
           : REQUEST_TIMEOUT_MS),
+      options.trustedUserPrompt,
+    );
+  }
+
+  /** Reply only to the currently connected supervisor; never start a replacement. */
+  confirmCrossHostThreadGrants(requestId: string, ok: boolean): Promise<void> {
+    const child = this.child;
+    if (!child?.connected) return Promise.reject(new SupervisorUnavailableError());
+    return this.sendRequest(
+      child,
+      "cross-host-grants-confirm-v1",
+      { requestId, ok },
+      REQUEST_TIMEOUT_MS,
     );
   }
 
@@ -1044,9 +1069,10 @@ export class SupervisorClient {
     type: string,
     payload: unknown,
     timeoutMs: number,
+    trustedUserPrompt?: true,
   ): Promise<Result> {
     const id = randomUUID();
-    const request = { id, type, payload };
+    const request = { id, type, payload, ...(trustedUserPrompt ? { trustedUserPrompt } : {}) };
 
     return new Promise<Result>((resolve, reject) => {
       const timeout = setTimeout(() => {

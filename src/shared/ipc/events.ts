@@ -213,6 +213,29 @@ export type SupervisorReply =
 
 export type SupervisorEvent =
   | {
+      type: "cross-host-thread-grants-requested";
+      requestId: string;
+      threadId: string;
+      sourceItemId: string;
+      grantId: string;
+      references: string[];
+    }
+  | {
+      type: "cross-host-thread-grants-activated";
+      threadId: string;
+      grantId: string;
+    }
+  | {
+      type: "cross-host-thread-grants-retired";
+      threadId: string;
+    }
+  | {
+      type: "cross-host-thread-grants-revoked";
+      requestId: string;
+      threadId: string;
+      grantId: string;
+    }
+  | {
       /**
        * Supervisor-owned settings records (ACP registry installs, hook-support
        * verdicts) committed through the canonical settings owner, which
@@ -324,6 +347,7 @@ export type SupervisorEvent =
        * predating the field, which leaves the client's cached value alone.
        */
       threadMentionToolsAvailable?: boolean;
+      crossHostThreadReadsAvailable?: boolean;
       sessionRef?: SessionRef;
       canResumeWithConfig: boolean;
       errorMessage?: string;

@@ -15546,6 +15546,10 @@ msgstr "正在刷新{env}{0}身份验证状态。"
 msgid "Relationship diagram"
 msgstr "关系图"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Relay registration returned a different source."
+msgstr "中继注册返回了不同的来源。"
+
 #: src/renderer/components/newsLine/NewsHighlightCard.tsx
 msgid "Release note"
 msgstr "发布说明"
@@ -18583,6 +18587,14 @@ msgstr "源代码管理命令 {command} 失败。请检查其安装情况和平�
 msgid "Source host {host} returned HTTP {status}."
 msgstr "源托管平台 {host} 返回了 HTTP {status}。"
 
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity does not match the paired host."
+msgstr "源主机的身份与已配对主机不匹配。"
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "Source host identity is unavailable."
+msgstr "源主机的身份不可用。"
+
 #: src/renderer/i18n/sharedMessages.ts
 msgid "Source host login configuration could not be read."
 msgstr "无法读取源托管平台的登录配置。"
@@ -19890,6 +19902,10 @@ msgstr "主机拒绝了该请求。"
 #: src/renderer/state/remoteServers/environmentManagement.ts
 msgid "The host returned an invalid environment pairing endpoint."
 msgstr "主机返回了无效的环境配对端点。"
+
+#: src/renderer/actions/crossHostThreadMention.ts
+msgid "The host returned history for a different thread."
+msgstr "主机返回了其他线程的历史记录。"
 
 #: src/renderer/views/SettingsOverlay/parts/EnvironmentSettingsSection.tsx
 msgid "The host stops and restarts this environment's owner with the bundled runtime. The child's data directory is not touched."

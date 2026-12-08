@@ -1,3 +1,4 @@
+import { encodePortableCrossHostThreadReference } from "@/shared/contracts/appCrossHostThreadRead";
 import type { AppControlsRuntime } from "./mcp/tools/types";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -504,6 +505,11 @@ describe("AppControlsMcpIngress", () => {
         readOnlyHint: true,
         destructiveHint: false,
         openWorldHint: false,
+      });
+      expect(annotations("read_thread")).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+        openWorldHint: true,
       });
       expect(annotations("gh_get_pr")).toEqual({
         readOnlyHint: true,
@@ -2020,6 +2026,47 @@ describe("AppControlsMcpIngress", () => {
     });
   });
 
+  it("forwards a foreign read_thread call through the desktop mediation port", async () => {
+    const request = { version: 1 as const, threadId: foreignThreadReference(), limit: 1 };
+    const result = {
+      threadId: request.threadId,
+      messageCount: 1,
+      items: [
+        {
+          itemId: "u1",
+          role: "user" as const,
+          type: "user_message",
+          state: "completed" as const,
+          text: "live",
+        },
+      ],
+    };
+    const readCrossHostThread = vi.fn<
+      NonNullable<AppControlsMcpIngressDeps["readCrossHostThread"]>
+    >(async () => result);
+    ingress = new AppControlsMcpIngress(
+      deps({
+        readCrossHostThread,
+        hasCrossHostThreadReadGrant: (caller, reference) =>
+          caller === thread.id && reference === request.threadId,
+        deviceWorkspace: {
+          authorizeAgent: (caller: string, proof: string | undefined) => {
+            if (caller !== thread.id || proof !== "valid-proof") throw new Error("denied");
+          },
+        } as NonNullable<AppControlsMcpIngressDeps["deviceWorkspace"]>,
+      }),
+    );
+    const { url, token } = await ingress.start();
+    await expect(
+      callTool(url, token, "read_thread", { threadId: request.threadId, limit: 1 }, "valid-proof"),
+    ).resolves.toMatchObject({ payload: result });
+    expect(readCrossHostThread).toHaveBeenCalledExactlyOnceWith(
+      request,
+      thread.id,
+      expect.any(AbortSignal),
+    );
+  });
+
   it("reports saved and live composer selections with the session's advertised controls", async () => {
     const d = deps();
     const savedConfig = { ...thread.config, fast: false };
@@ -3239,3 +3286,11 @@ it.skipIf(!sqliteAvailable)("persists headless MCP done state across a later arc
     }
   }
 });
+
+function foreignThreadReference(): string {
+  return encodePortableCrossHostThreadReference({
+    sourceHostId: "mac",
+    sourceThreadId: "source",
+    grantId: "5704a46b-a965-44fe-983e-e00a0d2288b0",
+  });
+}

@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { REMOTE_COMMAND_OUTCOME_UNCERTAIN_CODE } from "@/shared/remote/clientErrors";
 import { isHostResourceAdmissionRefusal } from "@/shared/hostResourceAdmission";
-import { isThreadLaunchFailedRefusal } from "@/shared/threadLaunchRefusal";
+import {
+  isThreadLaunchFailedRefusal,
+  isThreadReadUnavailableRefusal,
+} from "@/shared/threadLaunchRefusal";
 import { isThreadSessionAbsenceRefusal } from "@/shared/threadSessionRefusal";
 import {
   dbClaimRemoteCommand,
@@ -109,6 +112,8 @@ export interface RunRemoteCommandOptions<T> {
    * allowlist in {@link isProvenPreEffectRefusal} is closed.
    */
   readonly isPreEffectFailure?: (error: unknown) => boolean;
+  /** A start may retain its created row/worktree after a confirmed refusal. */
+  readonly isRetainedPreparationFailure?: (error: unknown) => boolean;
   /** Validates (and may adjust) a completed receipt before it is replayed. */
   readonly mapCompletedResponse?: (cached: T) => T;
   /** Vouches for an unbound pre-upgrade completed receipt (journal proof only). */
@@ -138,7 +143,8 @@ function isProvenPreEffectRefusal(
   if (
     !isHostResourceAdmissionRefusal(error) &&
     !isThreadSessionAbsenceRefusal(error) &&
-    !isThreadLaunchFailedRefusal(error)
+    !isThreadLaunchFailedRefusal(error) &&
+    !isThreadReadUnavailableRefusal(error)
   ) {
     return false;
   }
@@ -231,6 +237,12 @@ export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): 
       ) {
         throw commandOutcomeUncertainFromRefusal(error);
       }
+      if (
+        isThreadReadUnavailableRefusal(error) &&
+        !isProvenPreEffectRefusal(error, options.isPreEffectFailure) &&
+        options.isRetainedPreparationFailure?.(error) !== true
+      )
+        throw commandOutcomeUncertainFromRefusal(error);
       throw error;
     }
   }
@@ -311,9 +323,13 @@ export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): 
   } catch (error) {
     const admissionRefusal = isHostResourceAdmissionRefusal(error);
     const provenPreEffect = isProvenPreEffectRefusal(error, options.isPreEffectFailure);
+    const retainedPreparation =
+      isThreadReadUnavailableRefusal(error) &&
+      options.isRetainedPreparationFailure?.(error) === true;
     // A resumed `uncertain` receipt is never downgraded: even a current
     // attempt proven pre-effect cannot erase the earlier ambiguity.
-    const receiptUncertain = claim.state === "uncertain" || (dispatched && !provenPreEffect);
+    const receiptUncertain =
+      claim.state === "uncertain" || (dispatched && !provenPreEffect && !retainedPreparation);
     try {
       if (receiptUncertain) {
         dbMarkRemoteCommandUncertain(commandId);
@@ -324,6 +340,9 @@ export async function runRemoteCommand<T>(options: RunRemoteCommandOptions<T>): 
       reportReceiptWriteError(recordError);
     }
     if (receiptUncertain && admissionRefusal) {
+      throw commandOutcomeUncertainFromRefusal(error);
+    }
+    if (receiptUncertain && isThreadReadUnavailableRefusal(error)) {
       throw commandOutcomeUncertainFromRefusal(error);
     }
     throw error;

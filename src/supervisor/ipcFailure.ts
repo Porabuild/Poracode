@@ -6,6 +6,8 @@ import {
 } from "@/shared/hostResourceAdmission";
 import {
   THREAD_LAUNCH_FAILED_REFUSAL_CODE,
+  THREAD_READ_UNAVAILABLE_REFUSAL_CODE,
+  isThreadReadUnavailableRefusal,
   isThreadLaunchFailedRefusal,
 } from "@/shared/threadLaunchRefusal";
 import {
@@ -40,6 +42,13 @@ export function handleSupervisorIpcFailure(
   const { rawError, confirmedLaunchFailure } = unwrapConfirmedIpcThreadLaunchFailure(error);
   capture(rawError, operation);
   const message = rawError instanceof Error ? rawError.message : String(rawError);
+  if (
+    operation === "startThread" &&
+    confirmedLaunchFailure &&
+    isThreadReadUnavailableRefusal(rawError)
+  ) {
+    return { replyTo, ok: false, error: message, errorCode: THREAD_READ_UNAVAILABLE_REFUSAL_CODE };
+  }
   // Not a pressure condition: there is no retry hint to promise.
   if (isThreadSessionAbsenceRefusal(rawError)) {
     return {

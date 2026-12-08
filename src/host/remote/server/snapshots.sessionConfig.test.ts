@@ -11,9 +11,13 @@ import type {
   ThreadRuntimeSnapshot,
 } from "@/shared/contracts";
 import { agentStatusSchema } from "@/shared/contracts";
-import { remoteAgentStatusesSchema } from "@/shared/remote/protocol/resources";
+import {
+  remoteAgentStatusesSchema,
+  remoteThreadSnapshotSchema,
+} from "@/shared/remote/protocol/resources";
+import { historyResumeResponseSchema } from "@/shared/remote/historyResume";
 import type { RuntimeFenceToken } from "@/host/db/runtimePersistenceTypes";
-import type { RemoteServerContext } from "./context";
+import type { RemoteBroadcastEvent, RemoteServerContext } from "./context";
 import {
   notePendingInterruptedTurn,
   resetPendingInterruptedTurnsForTests,
@@ -197,6 +201,37 @@ describe("agent snapshot WSL scope", () => {
 });
 
 describe("session-config pull enrichment", () => {
+  it("seeds foreign-read eligibility without a config inventory and serves it to reconnecting clients", async () => {
+    const callSupervisor = vi.fn<RemoteServerContext["options"]["callSupervisor"]>(
+      async (method) =>
+        (method === "getThreadSnapshots"
+          ? [runtimeSnapshot({ crossHostThreadReadsAvailable: true })]
+          : null) as never,
+    );
+    const ctx = context(new SessionConfigInventory(), callSupervisor);
+    const published: RemoteBroadcastEvent[] = [];
+    await seedThreadLiveReadState(ctx, (event) => published.push(event));
+    expect(published).toContainEqual(
+      expect.objectContaining({ type: "thread-state", crossHostThreadReadsAvailable: true }),
+    );
+    const snapshot = await buildThreadSnapshot(ctx, "thread-1");
+    expect(snapshot.crossHostThreadReadsAvailable).toBe(true);
+
+    const oldReader = remoteThreadSnapshotSchema.omit({ crossHostThreadReadsAvailable: true });
+    const oldShape = oldReader.parse(snapshot);
+    expect(oldShape).not.toHaveProperty("crossHostThreadReadsAvailable");
+    expect(remoteThreadSnapshotSchema.parse(oldShape)).not.toHaveProperty(
+      "crossHostThreadReadsAvailable",
+    );
+    const resume = historyResumeResponseSchema.parse({
+      ...snapshot,
+      kind: "events",
+      runtimeResumeCursor: "hr1.cursor",
+      batches: [],
+    });
+    expect(resume).toHaveProperty("crossHostThreadReadsAvailable", true);
+  });
+
   it("overlays the event inventory onto shell snapshot rows and prunes deleted threads", () => {
     const inventory = new SessionConfigInventory();
     inventory.observeThreadState({

@@ -284,6 +284,10 @@ export interface RemoteExperimentAuthority {
 
 export interface RemoteAccessServerOptions {
   readonly appVersion: string;
+  /** Desktop composition has wired cross-host thread read mediation. */
+  readonly crossHostThreadReads?: boolean;
+  /** Socket-scoped routing only; durable mention grants authorize each read. */
+  readonly crossHostReadRelay?: import("./server/crossHostThreadReadRelay").CrossHostThreadReadRelay;
   /** Adapter hosting this shared server core. Defaults to the Electron desktop. */
   readonly hostMode?: RemoteHostMode;
   /**

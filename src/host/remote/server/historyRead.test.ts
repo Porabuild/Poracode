@@ -41,6 +41,7 @@ import {
   buildBoundedThreadSnapshot,
   handleBoundedThreadHistory,
   handleBoundedThreadHistoryItems,
+  handleBoundedThreadConversation,
   handleBoundedThreadTurns,
   mapHistoryPersistenceRefusal,
   parseHistoryReadNegotiation,
@@ -48,7 +49,12 @@ import {
 import { buildThreadRuntimeItemsPage, buildThreadSnapshot } from "./snapshots";
 import { handleHistoryItemDetails } from "./historyItemDetails";
 import { handleHistoryPromptIndex } from "./historyPromptIndex";
-import { runThreadRuntimeMutation } from "@/host/db/runtimePersistenceRuntime";
+import {
+  beginRuntimeFence,
+  flushRuntimeFence,
+  releaseRuntimeFence,
+  runThreadRuntimeMutation,
+} from "@/host/db/runtimePersistenceRuntime";
 import { runtimeHistoryRevision } from "@/host/db/runtimeHistoryRevision";
 import { persistThreadStateEvent } from "./threadStatePersistence";
 
@@ -207,6 +213,28 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
     rmSync(dir, { recursive: true, force: true });
     delete process.env.PORACODE_BETTER_SQLITE3_NATIVE_BINDING;
     vi.useRealTimers();
+  });
+
+  it("includes current foreign-read eligibility in bounded reconnect snapshots", async () => {
+    const ctx = context();
+    ctx.threadLiveReadState.observe({
+      type: "thread-state",
+      threadId: "thread-1",
+      agentKind: testThread().agentKind,
+      status: "idle",
+      attention: "none",
+      canResumeWithConfig: false,
+      crossHostThreadReadsAvailable: true,
+    });
+    const snapshot = boundedThreadSnapshotSchema.parse(
+      JSON.parse(await buildBoundedThreadSnapshot(ctx, "thread-1", negotiation())),
+    );
+    expect(snapshot.crossHostThreadReadsAvailable).toBe(true);
+    ctx.threadLiveReadState.observe({ type: "thread-exited", threadId: "thread-1", exitCode: 0 });
+    const afterExit = boundedThreadSnapshotSchema.parse(
+      JSON.parse(await buildBoundedThreadSnapshot(ctx, "thread-1", negotiation())),
+    );
+    expect(afterExit).not.toHaveProperty("crossHostThreadReadsAvailable");
   });
 
   it("returns the saved provider error after restart without a live supervisor session", async () => {
@@ -561,6 +589,97 @@ describe.skipIf(!sqliteAvailable)("B4 bounded history server composition", () =>
         "http://host/api/threads/thread-1/turns?limit=5",
       ),
     ).rejects.toMatchObject({ code: "invalid_reads_capability" });
+  });
+
+  it("pages only top-level conversation rows and stops before older tool-only rows", async () => {
+    await dbReplaceThreadRuntimeItems("thread-1", [
+      item(0, { type: "tool_call" }),
+      item(1, { type: "user_message" }),
+      item(2, { type: "tool_call" }),
+      item(3, { type: "user_message", parentItemId: "item-002" }),
+      item(4),
+      item(5, { type: "tool_call" }),
+      item(6, { type: "user_message" }),
+      item(7, { type: "tool_call" }),
+    ]);
+    const handler = handleBoundedThreadConversation as unknown as (call: never) => Promise<void>;
+    let first!: FakeResponse;
+    const sql = await captureSqlAsync(async () => {
+      first = await invoke(
+        handler,
+        "http://host/api/threads/thread-1/history/conversation?reads=bounded-v1&limit=2",
+      );
+    });
+    expect(sql.some((statement) => statement.includes("SELECT DISTINCT parent_item_id"))).toBe(
+      false,
+    );
+    const page = JSON.parse(first.body) as { items: { id: string }[]; nextCursor: number | null };
+    expect(page.items.map((row) => row.id)).toEqual(["item-004", "item-006"]);
+    expect(page.nextCursor).toBe(4);
+    const older = await invoke(
+      handler,
+      `http://host/api/threads/thread-1/history/conversation?reads=bounded-v1&limit=2&beforePosition=${page.nextCursor}`,
+    );
+    const previous = JSON.parse(older.body) as typeof page;
+    expect(previous.items.map((row) => row.id)).toEqual(["item-001"]);
+    expect(previous.nextCursor).toBeNull();
+    await expect(
+      invoke(handler, "http://host/api/threads/thread-1/history/conversation?limit=1"),
+    ).rejects.toMatchObject({ code: "invalid_reads_capability" });
+  });
+
+  it("keeps byte-cut conversation pages contiguous and refuses an oversized boundary row", async () => {
+    await dbReplaceThreadRuntimeItems("thread-1", [
+      item(0, { streams: { assistant_text: "a".repeat(60_000) } }),
+      item(1, { type: "tool_call" }),
+      item(2, { streams: { assistant_text: "b".repeat(60_000) } }),
+      item(3, { streams: { assistant_text: "c".repeat(60_000) } }),
+    ]);
+    const handler = handleBoundedThreadConversation as unknown as (call: never) => Promise<void>;
+    const pages: string[] = [];
+    let before: number | null = null;
+    for (let count = 0; count < 4; count += 1) {
+      const cursor = before === null ? "" : `&beforePosition=${before}`;
+      const response = await invoke(
+        handler,
+        `http://host/api/threads/thread-1/history/conversation?reads=bounded-v1&limit=3&maxBytes=100000${cursor}`,
+      );
+      expect(serializedWireByteLength(response.body)).toBeLessThanOrEqual(100_000);
+      const page = JSON.parse(response.body) as {
+        items: { id: string }[];
+        nextCursor: number | null;
+      };
+      pages.push(...page.items.map((row) => row.id));
+      before = page.nextCursor;
+      if (before === null) break;
+    }
+    expect(pages).toEqual(["item-003", "item-002", "item-000"]);
+    expect(before).toBeNull();
+    const refused = await invoke(
+      handler,
+      "http://host/api/threads/thread-1/history/conversation?reads=bounded-v1&limit=3&maxBytes=1000",
+    );
+    expect(refused.statusCode).toBe(422);
+    expect(historyItemTooLargeBodySchema.parse(JSON.parse(refused.body)).readItem.id).toBe(
+      "item-003",
+    );
+  });
+
+  it("refuses a conversation read when the persistence fence is busy", async () => {
+    const held = beginRuntimeFence("thread-1");
+    expect((await flushRuntimeFence(held)).kind).toBe("committed");
+    const queued = [beginRuntimeFence("thread-1"), beginRuntimeFence("thread-1")];
+    try {
+      await expect(
+        invoke(
+          handleBoundedThreadConversation as unknown as (call: never) => Promise<void>,
+          "http://host/api/threads/thread-1/history/conversation?reads=bounded-v1&limit=1",
+        ),
+      ).rejects.toMatchObject({ code: "persistence_read_refused", status: 503 });
+    } finally {
+      releaseRuntimeFence(held);
+      for (const token of queued) releaseRuntimeFence(token);
+    }
   });
 
   it("walks items pages with a small client cap with no holes, duplicates, or run splits", async () => {

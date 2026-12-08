@@ -239,6 +239,22 @@ export const TERMINAL_CURSOR_SYNC_V2_VERSION = 2 as const;
 /** Positive capability version integers; unknown future versions are accepted. */
 export const remoteCapabilityVersionsSchema = z.array(z.number().int().positive()).min(1);
 
+/** Desktop-mediated foreign conversation reads; absent on standalone owners. */
+export const REMOTE_CROSS_HOST_THREAD_READS_VERSION = 1 as const;
+export function hostSupportsCrossHostThreadReads(
+  capability: { readonly versions: readonly number[] } | undefined,
+): boolean {
+  return capability?.versions.includes(REMOTE_CROSS_HOST_THREAD_READS_VERSION) === true;
+}
+
+/** Additive route and capability: old hosts and clients remain valid on protocol v16. */
+export const REMOTE_THREAD_CONVERSATION_READS_VERSION = 1 as const;
+export function hostSupportsThreadConversationReads(
+  capability: { readonly versions: readonly number[] } | undefined,
+): boolean {
+  return capability?.versions.includes(REMOTE_THREAD_CONVERSATION_READS_VERSION) === true;
+}
+
 export const remoteTerminalCursorSyncCapabilitySchema = z.object({
   versions: remoteCapabilityVersionsSchema,
 });
@@ -429,6 +445,9 @@ export function hostSupportsBulkThreadRemoval(
 }
 
 export const remoteEnvironmentCapabilitiesSchema = z.object({
+  crossHostThreadReads: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
+  crossHostReadRelay: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
+  threadConversationReads: z.object({ versions: remoteCapabilityVersionsSchema }).optional(),
   /** Device workspace v1. Optional so pre-feature readers strip it safely. */
   deviceWorkspace: z
     .object({
