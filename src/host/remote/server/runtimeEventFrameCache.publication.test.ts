@@ -11,6 +11,7 @@ import type { RemoteBroadcastEvent } from "./context";
 import { SessionConfigInventory } from "./sessionConfigInventory";
 import { replayEvents } from "./eventReplay";
 import { outboundFrameBytes } from "./outboundBudget";
+import { TerminalLiveDeliveryTracker } from "./terminalLiveDelivery";
 import {
   PrincipalAdmissionController,
   resolvePrincipalAdmissionLimits,
@@ -75,6 +76,7 @@ function fixture(count: number, options: Partial<RemoteAccessServerOptions> = {}
     noticeCapableClients: new Set(),
     boundedCatalogChangeClients: new Set(),
     terminalCursorSync: { clearConnection: () => {} },
+    terminalLiveDelivery: new TerminalLiveDeliveryTracker(),
     detachDesktopInternalClient: () => {},
     notifyEventInterestsChanged: () => {},
   } as unknown as RemoteAccessServerHost;

@@ -101,8 +101,8 @@ val RemoteRootCodecs.websocketU2EClientU2ETerminalU2DWatchU2DBaselineU2DAck: Rem
 val RemoteRootCodecs.websocketU2EClientU2EThreadU2DItemU2DInterests: RemoteRootCodec<WebSocketClientMessageU2DOptionU2D11_93bef3a552>
     get() = RemoteRootCodec("websocket.client.thread-item-interests", serializer<WebSocketClientMessageU2DOptionU2D11_93bef3a552>(), schema_93bef3a552bf787e)
 
-val RemoteRootCodecs.websocketU2EServer: RemoteRootCodec<WebSocketServerMessage_faee39be7b>
-    get() = RemoteRootCodec("websocket.server", serializer<WebSocketServerMessage_faee39be7b>(), schema_faee39be7b751959)
+val RemoteRootCodecs.websocketU2EServer: RemoteRootCodec<WebSocketServerMessage_63a16e00d7>
+    get() = RemoteRootCodec("websocket.server", serializer<WebSocketServerMessage_63a16e00d7>(), schema_63a16e00d7d81f6c)
 
 val RemoteRootCodecs.websocketU2EServerU2EAgentU2DVisionU2DFrame: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D1_48916cddaa>
     get() = RemoteRootCodec("websocket.server.agent-vision-frame", serializer<WebSocketServerMessageU2DOptionU2D1_48916cddaa>(), schema_48916cddaaeb3b09)
@@ -134,8 +134,8 @@ val RemoteRootCodecs.websocketU2EServerU2EResyncU2DRequired: RemoteRootCodec<Web
 val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DOutput: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D9_603f34fb30>
     get() = RemoteRootCodec("websocket.server.terminal-output", serializer<WebSocketServerMessageU2DOptionU2D9_603f34fb30>(), schema_603f34fb30f27dd4)
 
-val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DBaselineU2DChunk: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D11_be70182f42>
-    get() = RemoteRootCodec("websocket.server.terminal-watch-baseline-chunk", serializer<WebSocketServerMessageU2DOptionU2D11_be70182f42>(), schema_be70182f42f8818b)
+val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DBaselineU2DChunk: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D11_6f3e43ed76>
+    get() = RemoteRootCodec("websocket.server.terminal-watch-baseline-chunk", serializer<WebSocketServerMessageU2DOptionU2D11_6f3e43ed76>(), schema_6f3e43ed761d6806)
 
-val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DResult: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D10_ae488cfbae>
-    get() = RemoteRootCodec("websocket.server.terminal-watch-result", serializer<WebSocketServerMessageU2DOptionU2D10_ae488cfbae>(), schema_ae488cfbae55d2ab)
+val RemoteRootCodecs.websocketU2EServerU2ETerminalU2DWatchU2DResult: RemoteRootCodec<WebSocketServerMessageU2DOptionU2D10_3bb130ec71>
+    get() = RemoteRootCodec("websocket.server.terminal-watch-result", serializer<WebSocketServerMessageU2DOptionU2D10_3bb130ec71>(), schema_3bb130ec71cc3096)

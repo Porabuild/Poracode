@@ -292,7 +292,11 @@ function publishAppliedSupervisorEventNow(
   updateBackgroundTasks(host, event);
   updateSessionConfigInventory(host, event);
   host.threadLiveReadState.observe(event);
-  if (event.type === "thread-reset") host.threadHistoryReplay.invalidate(event.threadId);
+  if (event.type === "thread-reset") {
+    host.threadHistoryReplay.invalidate(event.threadId);
+    host.terminalLiveDelivery.forget(event.threadId);
+  }
+  if (event.type === "thread-exited") host.terminalLiveDelivery.forget(event.threadId);
 
   // Terminal output is high-volume and ephemeral: keep it off the replayable
   // event stream (replaying PTY bytes would garble the screen) and only send
@@ -696,6 +700,7 @@ function broadcastTerminalOutput(
   const id = event.threadId;
   const data = event.data;
   let legacySerialized: string | null = null;
+  let streamedLive = false;
   for (const [client, watched] of host.terminalWatches) {
     if (!watched.has(id)) continue;
     if (client.readyState !== client.OPEN) continue;
@@ -711,15 +716,30 @@ function broadcastTerminalOutput(
         event.outputLength,
         event.terminalColumns,
       );
-      sendRaw(host, client, JSON.stringify(tagged));
+      if (sendRaw(host, client, JSON.stringify(tagged))) {
+        const sentLive = host.terminalCursorSync.recordSent(
+          client,
+          id,
+          event.terminalInstanceId,
+          event.outputLength,
+        );
+        streamedLive ||= sentLive;
+      }
       continue;
     }
 
     // Legacy path: drop frames on a congested socket.
     if (client.bufferedAmount > 1_500_000) continue;
     legacySerialized ??= JSON.stringify({ type: "terminal-output", id, data });
-    sendRaw(host, client, legacySerialized);
+    if (sendRaw(host, client, legacySerialized)) streamedLive = true;
   }
+  host.terminalLiveDelivery.observeOutput(
+    id,
+    event.terminalInstanceId,
+    event.outputLength - data.length,
+    event.outputLength,
+    streamedLive,
+  );
 }
 
 /**

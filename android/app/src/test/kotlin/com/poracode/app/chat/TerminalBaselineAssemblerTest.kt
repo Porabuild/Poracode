@@ -174,6 +174,24 @@ class TerminalBaselineAssemblerTest {
         assertEquals(emptyList<TerminalCursorColumnChange>(), emptyDone.frame.columnChanges)
     }
 
+    @Test
+    fun completionCarriesRepliesFromCursorFromFinalChunk() {
+        val assembler = TerminalBaselineAssembler()
+        assembler.offer(
+            chunk(index = 0, from = 100, to = 103, data = "abc", count = 2, repliesFromCursor = 100L),
+        )
+        val done = assembler.offer(
+            chunk(index = 1, from = 103, to = 106, data = "def", count = 2, repliesFromCursor = 104L),
+        ) as TerminalBaselineAssembler.Outcome.Complete
+        assertEquals(104L, done.frame.repliesFromCursor)
+
+        val historical = TerminalBaselineAssembler()
+        val absentDone = historical.offer(
+            chunk(index = 0, from = 0, to = 3, data = "abc", count = 1),
+        ) as TerminalBaselineAssembler.Outcome.Complete
+        assertEquals(null, absentDone.frame.repliesFromCursor)
+    }
+
     private fun chunk(
         index: Int,
         from: Long,
@@ -183,6 +201,7 @@ class TerminalBaselineAssemblerTest {
         generation: String = "generation-1",
         resume: Boolean = false,
         columns: Int? = null,
+        repliesFromCursor: Long? = null,
     ) = TerminalBaselineChunk(
         terminalId = "terminal-1",
         watchId = "watch-2",
@@ -196,5 +215,6 @@ class TerminalBaselineAssemblerTest {
         dimensions = if (index == count - 1) TerminalDimensions(80, 24) else null,
         resumeServed = resume,
         terminalColumns = columns,
+        repliesFromCursor = repliesFromCursor,
     )
 }

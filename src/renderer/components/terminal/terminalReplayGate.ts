@@ -29,6 +29,11 @@ const KITTY_GRAPHICS_REPLY = /^\x1b_Gi=\d+(?:,p=\d+)?;(?:OK|E[A-Z]+:[^\x1b]*)\x1
  * unowned; live output flushed after completion parses with the session
  * ended — both stay allowed. User keyboard/paste reach onData from their own
  * macrotasks while no scope can be pending, and stdin is never disabled.
+ *
+ * A replay may also carry a live suffix (`repliesFromOffset`): bytes from
+ * that offset on were never streamed live, so they parse with suppression
+ * released (when the session is still current and not cancelled) while the
+ * historical prefix before it stays suppressed.
  */
 
 interface ReplaySession {
@@ -41,6 +46,8 @@ interface ReplaySession {
 }
 
 export interface ReplaySessionOptions {
+  /** Offset into the replay text (for `beginSegments`, into the concatenated segment data) from which bytes parse as live output with query replies enabled. Omitted: the whole replay is historical. */
+  repliesFromOffset?: number | undefined;
   /** Runs inside the barrier, before the replay bytes are queued (e.g. reset). */
   before?: (() => void) | undefined;
   /** Runs once the replay has fully parsed; stale sessions never run it. */
@@ -122,13 +129,30 @@ export class TerminalReplayGate {
       if (this.current !== session) {
         return;
       }
-      this.suppressOwner = session;
+      const repliesFromOffset = this.repliesOffset(opts, bytes.length);
+      if (repliesFromOffset === undefined || repliesFromOffset === bytes.length) {
+        this.suppressOwner = session;
+        opts.before?.();
+        session.replayHandled = true;
+        if (bytes.length > 0) {
+          this.terminal.write(bytes, () => this.finish(session, opts.complete));
+        } else {
+          this.finish(session, opts.complete);
+        }
+        return;
+      }
       opts.before?.();
       session.replayHandled = true;
-      if (bytes.length > 0) {
-        this.terminal.write(bytes, () => this.finish(session, opts.complete));
+      const historical = bytes.slice(0, repliesFromOffset);
+      const live = bytes.slice(repliesFromOffset);
+      if (historical.length > 0) {
+        this.suppressOwner = session;
+        this.terminal.write(historical, () => {
+          this.releaseForLive(session);
+          this.terminal.write(live, () => this.finish(session, opts.complete));
+        });
       } else {
-        this.finish(session, opts.complete);
+        this.terminal.write(live, () => this.finish(session, opts.complete));
       }
     });
   }
@@ -150,10 +174,41 @@ export class TerminalReplayGate {
       if (this.current !== session) {
         return;
       }
-      this.suppressOwner = session;
+      const nonEmpty = segments.filter((segment) => segment.data.length > 0);
+      const totalLength = nonEmpty.reduce((sum, segment) => sum + segment.data.length, 0);
+      const repliesFromOffset = this.repliesOffset(opts, totalLength);
+      let pending = nonEmpty;
+      let firstLiveIndex: number | undefined;
+      if (repliesFromOffset !== undefined && repliesFromOffset < totalLength) {
+        // Split the spans at the live boundary so the suffix parses with
+        // replies enabled; a straddling span becomes two at the same width.
+        const split: TerminalReplaySegment[] = [];
+        let remaining = repliesFromOffset;
+        for (const segment of nonEmpty) {
+          const columns = segment.columns === undefined ? {} : { columns: segment.columns };
+          if (remaining >= segment.data.length) {
+            split.push(segment);
+            remaining -= segment.data.length;
+          } else if (remaining > 0) {
+            split.push({ data: segment.data.slice(0, remaining), ...columns });
+            firstLiveIndex = split.length;
+            split.push({ data: segment.data.slice(remaining), ...columns });
+            remaining = 0;
+          } else {
+            if (firstLiveIndex === undefined) {
+              firstLiveIndex = split.length;
+            }
+            split.push(segment);
+          }
+        }
+        pending = split;
+      }
+      // An all-live replay (first live span at index 0) never suppresses.
+      if (firstLiveIndex !== 0) {
+        this.suppressOwner = session;
+      }
       opts.before?.();
       session.replayHandled = true;
-      const pending = segments.filter((segment) => segment.data.length > 0);
       if (pending.length === 0) {
         this.finish(session, opts.complete);
         return;
@@ -165,10 +220,14 @@ export class TerminalReplayGate {
       let index = 0;
       const advance = () => {
         if (this.current === session && index < pending.length) {
+          const segmentIndex = index;
           const segment = pending[index++]!;
           const columns = segment.columns ?? initialCols;
           if (this.terminal.cols !== columns) {
             this.terminal.resize(columns, this.terminal.rows);
+          }
+          if (segmentIndex === firstLiveIndex) {
+            this.releaseForLive(session);
           }
           this.terminal.write(segment.data, advance);
           return;
@@ -184,6 +243,12 @@ export class TerminalReplayGate {
       };
       advance();
     });
+  }
+
+  private repliesOffset(opts: ReplaySessionOptions, length: number): number | undefined {
+    return opts.repliesFromOffset === undefined
+      ? undefined
+      : Math.min(length, Math.max(0, opts.repliesFromOffset));
   }
 
   /**
@@ -214,8 +279,22 @@ export class TerminalReplayGate {
     }
     this.current = null;
     session.cancelled = true;
+    // Bytes already queued for a cancelled session are stale for the next PTY,
+    // including a live suffix that was parsing with replies enabled.
+    if (session.replayHandled) this.suppressOwner = session;
     if (session.replayHandled && cleanupAfterParse) {
       session.cleanupAfterParse = cleanupAfterParse;
+    }
+  }
+
+  /**
+   * Release suppression before a session's live suffix parses. A superseded
+   * or cancelled session keeps suppressing its live part: those bytes are
+   * stale for the new PTY and must never answer its queries.
+   */
+  private releaseForLive(session: ReplaySession): void {
+    if (this.suppressOwner === session && !session.cancelled && this.current === session) {
+      this.suppressOwner = null;
     }
   }
 

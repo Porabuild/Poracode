@@ -607,4 +607,213 @@ describe("TerminalReplayGate", () => {
       terminal.dispose();
     }
   });
+
+  it("answers a DA1 in the live suffix and drops one in the historical prefix", async () => {
+    const { gate, pty, dropped, topLine } = setup();
+    const historical = "hist\x1b[0c";
+    await new Promise<void>((resolve) =>
+      gate.begin(historical + "live\x1b[0c", {
+        repliesFromOffset: historical.length,
+        complete: resolve,
+      }),
+    );
+    expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+    expect(pty.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+    expect(topLine()).toBe("histlive");
+    expect(gate.shouldDropReply("\x1b[?1;2c")).toBe(false);
+  });
+
+  it("answers a DA1 at repliesFromOffset 0", async () => {
+    const { gate, pty, dropped } = setup();
+    await new Promise<void>((resolve) =>
+      gate.begin("\x1b[0c", { repliesFromOffset: 0, complete: resolve }),
+    );
+    expect(pty.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+    expect(dropped).toHaveLength(0);
+  });
+
+  it("answers only the suffix query when a segment straddles repliesFromOffset and restores width", async () => {
+    const terminal = new Terminal({ ...TERM_OPTIONS, cols: 100, rows: 24 });
+    const gate = new TerminalReplayGate(terminal);
+    const pty: string[] = [];
+    const dropped: string[] = [];
+    terminal.onData((data) => {
+      (gate.shouldDropReply(data) ? dropped : pty).push(data);
+    });
+    try {
+      const historicalPart = "first\x1b[0csecond";
+      await new Promise<void>((resolve) =>
+        gate.beginSegments(
+          [
+            { data: historicalPart + "\x1b[0c", columns: 48 },
+            { data: "third", columns: 100 },
+          ],
+          { repliesFromOffset: historicalPart.length, complete: resolve },
+        ),
+      );
+      expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+      expect(pty.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+      expect(logicalScreen(terminal).join("\n")).toContain("firstsecondthird");
+      expect(terminal.cols).toBe(100);
+      expect(terminal.rows).toBe(24);
+      expect(gate.replayingAtRecordedColumns).toBe(false);
+      expect(gate.suppressing).toBe(false);
+    } finally {
+      gate.dispose();
+      terminal.dispose();
+    }
+  });
+
+  it("never answers a live suffix when cancelled before the barrier", async () => {
+    const { gate, pty, dropped, parse } = setup();
+    let completed = false;
+    gate.begin("hist\x1b[0c", {
+      repliesFromOffset: 4,
+      complete: () => (completed = true),
+    });
+    gate.cancel();
+    await parse("");
+    expect(completed).toBe(false);
+    expect(pty).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  it("never answers a live suffix when cancelled while the historical prefix parses", async () => {
+    const { terminal, gate, pty, dropped, parse } = setup();
+    const pause = armParsePause(terminal);
+    let completed = false;
+    let cleaned = false;
+    try {
+      const historical = "stale\x1b[Z\x1b[0c";
+      gate.begin(historical + "LIVE\x1b[0c", {
+        repliesFromOffset: historical.length,
+        complete: () => (completed = true),
+      });
+      await waitFor(() => pause.paused());
+      gate.cancel(() => {
+        cleaned = true;
+        terminal.reset();
+      });
+      pause.release();
+      await waitFor(() => cleaned);
+      await parse("");
+    } finally {
+      pause.release();
+      pause.dispose();
+    }
+    expect(completed).toBe(false);
+    expect(pty).toEqual([]);
+    expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(2);
+    expect(gate.shouldDropReply("\x1b[?1;2c")).toBe(false);
+  });
+
+  it("never answers a live suffix of a superseded session", async () => {
+    const { terminal, gate, pty, dropped, parse, topLine } = setup();
+    const completions: string[] = [];
+    const pause = armParsePause(terminal);
+    try {
+      const historicalA = "AAAA\x1b[Z\x1b[0c";
+      gate.begin(historicalA + "OLDLIVE\x1b[0c", {
+        repliesFromOffset: historicalA.length,
+        complete: () => completions.push("A"),
+      });
+      await waitFor(() => pause.paused());
+      gate.begin("BBBB", {
+        before: () => terminal.reset(),
+        complete: () => completions.push("B"),
+      });
+      pause.release();
+      await waitFor(() => completions.includes("B"));
+      await parse("");
+    } finally {
+      pause.release();
+      pause.dispose();
+    }
+    expect(completions).toEqual(["B"]);
+    expect(pty).toEqual([]);
+    expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(2);
+    expect(topLine()).toContain("BBBB");
+    expect(gate.shouldDropReply("\x1b[?1;2c")).toBe(false);
+  });
+
+  it("never answers an all-live replay cancelled after the barrier", async () => {
+    const { terminal, gate, pty, dropped, parse } = setup();
+    const pause = armParsePause(terminal);
+    let completed = false;
+    try {
+      gate.begin("\x1b[Z\x1b[0c", {
+        repliesFromOffset: 0,
+        complete: () => (completed = true),
+      });
+      // The barrier fired and the live write is queued/parsing, paused at
+      // CSI Z before its DA1; its write callback has not run yet.
+      await waitFor(() => pause.paused());
+      gate.cancel();
+      expect(gate.suppressing).toBe(true);
+      pause.release();
+      await parse("");
+    } finally {
+      pause.release();
+      pause.dispose();
+    }
+    expect(completed).toBe(false);
+    expect(pty).toEqual([]);
+    expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+    expect(gate.suppressing).toBe(false);
+    expect(gate.shouldDropReply("\x1b[?1;2c")).toBe(false);
+  });
+
+  it("never answers an all-live segment replay cancelled after the barrier", async () => {
+    const { terminal, gate, pty, dropped, parse } = setup();
+    const pause = armParsePause(terminal);
+    let completed = false;
+    try {
+      gate.beginSegments([{ data: "\x1b[Z\x1b[0c" }], {
+        repliesFromOffset: 0,
+        complete: () => (completed = true),
+      });
+      await waitFor(() => pause.paused());
+      gate.cancel();
+      expect(gate.suppressing).toBe(true);
+      pause.release();
+      await parse("");
+    } finally {
+      pause.release();
+      pause.dispose();
+    }
+    expect(completed).toBe(false);
+    expect(pty).toEqual([]);
+    expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+    expect(gate.suppressing).toBe(false);
+    expect(gate.shouldDropReply("\x1b[?1;2c")).toBe(false);
+  });
+
+  it("never answers a live suffix cancelled after the historical prefix released suppression", async () => {
+    const { terminal, gate, pty, dropped, parse } = setup();
+    const pause = armParsePause(terminal);
+    let completed = false;
+    try {
+      const historical = "hist";
+      gate.begin(historical + "\x1b[Z\x1b[0c", {
+        repliesFromOffset: historical.length,
+        complete: () => (completed = true),
+      });
+      // CSI Z starts the live suffix, so being paused there means the
+      // historical prefix already parsed and releaseForLive already ran.
+      await waitFor(() => pause.paused());
+      expect(gate.suppressing).toBe(false);
+      gate.cancel();
+      expect(gate.suppressing).toBe(true);
+      pause.release();
+      await parse("");
+    } finally {
+      pause.release();
+      pause.dispose();
+    }
+    expect(completed).toBe(false);
+    expect(pty).toEqual([]);
+    expect(dropped.filter((d) => escReply(/^\[\?1;2c$/)(d))).toHaveLength(1);
+    expect(gate.suppressing).toBe(false);
+    expect(gate.shouldDropReply("\x1b[?1;2c")).toBe(false);
+  });
 });

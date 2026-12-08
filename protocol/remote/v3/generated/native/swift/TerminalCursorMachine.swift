@@ -26,7 +26,11 @@ public struct TerminalCursorFrame: Sendable, Equatable {
   public let data: String
   /// Optional width markers; only nonempty spans carry width.
   public let columnChanges: [TerminalCursorColumnChange]
-  public init(kind: TerminalCursorFrameKind, terminalID: String, watchID: String, generation: String?, fromCursor: Int64, toCursor: Int64, data: String, columnChanges: [TerminalCursorColumnChange] = []) { self.kind = kind; self.terminalID = terminalID; self.watchID = watchID; self.generation = generation; self.fromCursor = fromCursor; self.toCursor = toCursor; self.data = data; self.columnChanges = columnChanges }
+  /// Optional absolute cursor from which baseline bytes are live (terminal
+  /// query replies enabled); nil means the whole baseline is historical.
+  /// Clamp to [fromCursor, toCursor].
+  public let repliesFromCursor: Int64?
+  public init(kind: TerminalCursorFrameKind, terminalID: String, watchID: String, generation: String?, fromCursor: Int64, toCursor: Int64, data: String, columnChanges: [TerminalCursorColumnChange] = [], repliesFromCursor: Int64? = nil) { self.kind = kind; self.terminalID = terminalID; self.watchID = watchID; self.generation = generation; self.fromCursor = fromCursor; self.toCursor = toCursor; self.data = data; self.columnChanges = columnChanges; self.repliesFromCursor = repliesFromCursor }
 }
 
 public struct TerminalCursorPosition: Sendable, Equatable {

@@ -1165,10 +1165,22 @@ export const XTermSurface = forwardRef<
         data: segment.data,
         ...(segment.columns === null ? {} : { columns: segment.columns }),
       }));
+      const repliesOption =
+        snapshot.repliesFromCursor === undefined
+          ? {}
+          : { repliesFromOffset: snapshot.repliesFromCursor - snapshot.fromCursor };
       if (segments.some((segment) => segment.columns !== undefined)) {
-        replayGate.beginSegments(segments, { before: resetTerminal, complete });
+        replayGate.beginSegments(segments, {
+          before: resetTerminal,
+          complete,
+          ...repliesOption,
+        });
       } else {
-        replayGate.begin(snapshot.data, { before: resetTerminal, complete });
+        replayGate.begin(snapshot.data, {
+          before: resetTerminal,
+          complete,
+          ...repliesOption,
+        });
       }
     };
 

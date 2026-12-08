@@ -47,6 +47,12 @@ export interface TerminalCursorFrame {
    * generation-mismatched frames never apply it.
    */
   readonly columnChanges?: readonly TerminalColumnChange[];
+  /**
+   * Optional absolute cursor at which baseline bytes become live (terminal
+   * query replies enabled); absent means the whole baseline is historical.
+   * Clients clamp it to [fromCursor, toCursor]. See the core schema doc.
+   */
+  readonly repliesFromCursor?: number;
 }
 
 export interface TerminalCursorPosition {
@@ -557,6 +563,9 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
     }
     const columnChanges =
       data.length > 0 ? decodeColumnChanges(resultObject.columnChanges) : undefined;
+    const rawRepliesFromCursor = exactInt(resultObject.repliesFromCursor);
+    const repliesFromCursor =
+      rawRepliesFromCursor !== null && rawRepliesFromCursor >= 0 ? rawRepliesFromCursor : undefined;
     const frame: TerminalCursorFrame = {
       kind: "baseline",
       terminalId,
@@ -566,6 +575,7 @@ export function decodeTerminalCursorFrameMessage(value: unknown): TerminalCursor
       toCursor,
       data,
       ...(columnChanges === undefined ? {} : { columnChanges }),
+      ...(repliesFromCursor === undefined ? {} : { repliesFromCursor }),
     };
     return isValidTerminalCursorFrame(frame) ? frame : null;
   }

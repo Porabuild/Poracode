@@ -65,6 +65,7 @@ import {
   rejectUpgrade,
 } from "./server/wsConnections";
 import { TerminalCursorSyncRegistry } from "./server/terminalCursorSync";
+import { TerminalLiveDeliveryTracker } from "./server/terminalLiveDelivery";
 import { registerDesktopInternalStreamHost } from "./server/desktopInternalStream";
 import { writeError } from "./server/httpResponses";
 import {
@@ -237,6 +238,8 @@ export class RemoteAccessServer {
   private readonly terminalWatches = new Map<WebSocket, Set<string>>();
   /** Opt-in reliable (cursor-sync) watch state, keyed per connection/terminal. */
   private readonly terminalCursorSync = new TerminalCursorSyncRegistry();
+  /** Never-streamed-live output tracking for baseline query replies. */
+  private readonly terminalLiveDelivery = new TerminalLiveDeliveryTracker();
   /** Cursor-sync v2 chunked-baseline delivery scheduler. */
   private readonly terminalBaselineStreams: TerminalBaselineStreamScheduler;
   /** Per-connection Git interests, so PR bodies only reach clients that asked. */
@@ -460,6 +463,7 @@ export class RemoteAccessServer {
       clientLiveness: this.clientLiveness,
       terminalWatches: this.terminalWatches,
       terminalCursorSync: this.terminalCursorSync,
+      terminalLiveDelivery: this.terminalLiveDelivery,
       terminalBaselineStreams: this.terminalBaselineStreams,
       gitStateInterests: this.gitStateInterests,
       itemInterests: this.itemInterests,

@@ -223,7 +223,9 @@ describe("remote v3 native binding generator", () => {
         // native mirrors re-chunk (Swift gains two shards, Kotlin loses one).
         // Chunked attachment uploads add three routes and an optional capability.
         // Protocol stays 16; both hashes move and the schema inventory grows.
-        sourceHash: "sha256:ece814bf76d70ad73bfc53d41f3c54ee0e9b78dc2a760d980afde4f1c2346697",
+        // Optional repliesFromCursor on ready results and baseline chunks moves
+        // the source hash and re-chunks Swift into one more shard.
+        sourceHash: "sha256:37173fc33f139aee4d10d0990782050599f37547f29c876dfc35a14d157fd38a",
         manifestHash: "sha256:8d255d8ac1eb7fecea3e131aa8d9011550f3901a64475d79211396b99102be69",
         counts: {
           routes: 134,
@@ -238,7 +240,7 @@ describe("remote v3 native binding generator", () => {
           semanticValidators: 31,
           // Content-defined shards (emitterCommon.shardDeclarations) average
           // ~200 lines, so a contract change rewrites only nearby files.
-          swiftFiles: 183,
+          swiftFiles: 184,
           kotlinFiles: 153,
           stateMachines: 5,
         },
