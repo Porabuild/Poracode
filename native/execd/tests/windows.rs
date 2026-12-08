@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -109,6 +109,77 @@ fn environment() -> std::collections::BTreeMap<String, String> {
         "PRIVATE_EXECD_ENV_MARKER".into(),
     );
     env
+}
+fn append_output(frame: &Value, cursor: &mut u64, output: &mut Vec<u8>) {
+    assert_eq!(frame["type"], "output");
+    assert_eq!(frame["fromByte"], *cursor);
+    let bytes = STANDARD.decode(frame["data"].as_str().unwrap()).unwrap();
+    *cursor += bytes.len() as u64;
+    assert_eq!(frame["toByte"], *cursor);
+    output.extend(bytes);
+}
+fn send_frame(stdin: &mut impl Write, kind: &str, body: Value) {
+    writeln!(stdin, "{}", envelope(kind, body)).unwrap();
+    stdin.flush().unwrap();
+}
+fn read_frame(stdout: &mut impl BufRead) -> Value {
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+fn raw_service(dir: &Dir) -> (ChildGuard, ChildStdin, BufReader<ChildStdout>) {
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
+            .args(["--serve", NONCE, ROOT, "create"])
+            .arg(&dir.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
+    assert_eq!(read_frame(&mut stdout)["type"], "service-ready");
+    send_frame(&mut stdin, "epoch-offer", authority(1, AUTHORITY));
+    assert_eq!(read_frame(&mut stdout)["type"], "epoch-barrier");
+    send_frame(&mut stdin, "epoch-open", authority(1, AUTHORITY));
+    assert_eq!(read_frame(&mut stdout)["type"], "epoch-opened");
+    (child, stdin, stdout)
+}
+fn fill_stdout(stdout: &BufReader<ChildStdout>) -> (HANDLE, u32) {
+    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
+    let mut capacity = 0;
+    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
+    assert!(capacity > 0);
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let mut available = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+        if available > capacity {
+            return (pipe, capacity);
+        }
+        assert!(Instant::now() < deadline, "stdout pipe did not fill");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+fn read_before(
+    stdout: &mut BufReader<ChildStdout>,
+    pipe: HANDLE,
+    deadline: Instant,
+    detail: &str,
+) -> Value {
+    loop {
+        // Check the bound before returning a frame too: a continuous stream of
+        // unrelated output must not hide a missing target frame.
+        assert!(Instant::now() < deadline, "{detail}");
+        let mut available = 0;
+        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+        if !stdout.buffer().is_empty() || available > 0 {
+            return read_frame(stdout);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 struct Service {
     child: Child,
@@ -744,15 +815,173 @@ fn close_remains_bounded_when_supervisor_stops_reading_stdout() {
 }
 
 #[test]
-fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
-    fn send(stdin: &mut impl Write, kind: &str, body: Value) {
-        writeln!(stdin, "{}", envelope(kind, body)).unwrap();
-        stdin.flush().unwrap();
+fn natural_exit_after_backpressure_delivers_output_before_retirement() {
+    fn start(e: &Value, scope: &str, command: &str, args: Vec<String>) -> Value {
+        merge(
+            merge(authority(1, AUTHORITY), e.clone()),
+            json!({"scopeKey":scope,"command":command,"args":args,
+                "cwd":std::env::current_dir().unwrap().to_string_lossy(),
+                "env":environment(),"cols":80,"rows":24}),
+        )
     }
-    fn read(stdout: &mut impl BufRead) -> Value {
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
+
+    let dir = Dir::new();
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
+
+    let target = execution(1);
+    send_frame(
+        &mut stdin,
+        "start",
+        start(
+            &target,
+            "natural",
+            "cmd.exe",
+            vec![
+                "/d".into(),
+                "/q".into(),
+                "/v:on".into(),
+                "/c".into(),
+                "set /p x=& echo NATURAL_!x!& exit /b 0".into(),
+            ],
+        ),
+    );
+    let target_started = read_frame(&mut stdout);
+    assert_eq!(target_started["type"], "started");
+    assert_eq!(
+        target_started["executionGenerationId"],
+        target["executionGenerationId"]
+    );
+    let process = JobGuard(unsafe {
+        OpenProcess(
+            PROCESS_SYNCHRONIZE,
+            false,
+            target_started["pid"].as_u64().unwrap() as u32,
+        )
+        .unwrap()
+    });
+
+    let mut cursor = 0u64;
+    let mut output = Vec::new();
+    let noisy = execution(2);
+    send_frame(
+        &mut stdin,
+        "start",
+        start(
+            &noisy,
+            "noisy",
+            "cmd.exe",
+            vec![
+                "/d".into(),
+                "/q".into(),
+                "/c".into(),
+                "for /l %i in (1,1,1000000) do @echo 123456789012345678901234567890".into(),
+            ],
+        ),
+    );
+    loop {
+        let frame = read_frame(&mut stdout);
+        if frame["type"] == "started"
+            && frame["executionGenerationId"] == noisy["executionGenerationId"]
+        {
+            break;
+        }
+        assert_eq!(
+            frame["executionGenerationId"],
+            target["executionGenerationId"]
+        );
+        append_output(&frame, &mut cursor, &mut output);
+    }
+
+    let (pipe, capacity) = fill_stdout(&stdout);
+    thread::sleep(Duration::from_millis(400));
+
+    let token = format!("tok-{}", Uuid::new_v4());
+    send_frame(
+        &mut stdin,
+        "input",
+        merge(
+            target.clone(),
+            json!({"inputSeq":1,"data":STANDARD.encode(format!("{token}\r\n"))}),
+        ),
+    );
+    assert_eq!(
+        unsafe { WaitForSingleObject(process.0, 5000) },
+        WAIT_OBJECT_0,
+        "natural target did not exit under backpressure"
+    );
+    let mut available = 0;
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(
+        available > capacity,
+        "stdout resumed before the retained output was read"
+    );
+    // Mere output backpressure must not consume the natural drain bound: a
+    // reader that stays paused beyond DRAIN_LIMIT still gets every frame,
+    // then exited and retired, after it resumes.
+    thread::sleep(Duration::from_secs(6));
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(
+        available > capacity,
+        "stdout resumed while the reader was still paused"
+    );
+
+    let mut exited = false;
+    let mut retired = false;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !retired {
+        let frame = read_before(
+            &mut stdout,
+            pipe,
+            deadline,
+            "natural exit did not retire under backpressure",
+        );
+        if frame["executionGenerationId"] != target["executionGenerationId"] {
+            continue;
+        }
+        match frame["type"].as_str().unwrap() {
+            "output" => {
+                assert!(!exited, "output after exited");
+                append_output(&frame, &mut cursor, &mut output);
+            }
+            "exited" => {
+                assert_eq!(frame["exitCode"], 0);
+                assert!(!exited);
+                assert!(
+                    String::from_utf8_lossy(&output).contains(&format!("NATURAL_{token}")),
+                    "output token missing before exited"
+                );
+                exited = true;
+            }
+            "retired" => {
+                assert!(exited, "retired before exited");
+                retired = true;
+            }
+            other => panic!("unexpected target frame {other}"),
+        }
+    }
+
+    send_frame(&mut stdin, "shutdown", authority(1, AUTHORITY));
+    let shutdown_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        if read_before(&mut stdout, pipe, shutdown_deadline, "shutdown deadline")["type"]
+            == "shutdown-complete"
+        {
+            break;
+        }
+    }
+    assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
+fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
+    fn wait_marker(path: &std::path::Path, expected: &str, deadline: Instant, detail: &str) {
+        loop {
+            if std::fs::read_to_string(path).is_ok_and(|contents| contents == expected) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{detail}");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
     fn start(e: &Value, scope: &str, command: &str, args: Vec<String>, env: Value) -> Value {
         merge(
@@ -774,35 +1003,60 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             json!(env),
         )
     }
+    fn pressure_start(
+        e: &Value,
+        scope: &str,
+        ready: &std::path::Path,
+        emitted: &std::path::Path,
+        marker: &std::path::Path,
+    ) -> Value {
+        let mut env = environment();
+        env.insert("EXECD_READY_MARKER".into(), ready.to_string_lossy().into());
+        env.insert("EXECD_EMIT_MARKER".into(), emitted.to_string_lossy().into());
+        env.insert("EXECD_ORDER_MARKER".into(), marker.to_string_lossy().into());
+        start(
+            e,
+            scope,
+            "powershell.exe",
+            vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(),
+                "[IO.File]::WriteAllText($env:EXECD_READY_MARKER, 'ready'); $emit = [Console]::ReadLine(); [Console]::WriteLine('ACTIVE_OUTPUT_' + $emit); [IO.File]::WriteAllText($env:EXECD_EMIT_MARKER, $emit); $input = [Console]::ReadLine(); [IO.File]::WriteAllText($env:EXECD_ORDER_MARKER, $input); Start-Sleep -Seconds 120".into()],
+            json!(env),
+        )
+    }
 
     let dir = Dir::new();
-    let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_poracode-execd"))
-            .args(["--serve", NONCE, ROOT, "create"])
-            .arg(&dir.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let mut stdin = child.0.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
-    assert_eq!(read(&mut stdout)["type"], "service-ready");
-    send(&mut stdin, "epoch-offer", authority(1, AUTHORITY));
-    assert_eq!(read(&mut stdout)["type"], "epoch-barrier");
-    send(&mut stdin, "epoch-open", authority(1, AUTHORITY));
-    assert_eq!(read(&mut stdout)["type"], "epoch-opened");
+    let (mut child, mut stdin, mut stdout) = raw_service(&dir);
 
     let active = execution(1);
+    let active_ready = dir.0.join("active-ready");
+    let active_emitted = dir.0.join("active-emitted");
     let active_marker = dir.0.join("active-input");
-    send(
+    send_frame(
         &mut stdin,
         "start",
-        waiting_start(&active, "active", &active_marker),
+        pressure_start(
+            &active,
+            "active",
+            &active_ready,
+            &active_emitted,
+            &active_marker,
+        ),
     );
-    let active_started = read(&mut stdout);
+    let active_started = read_frame(&mut stdout);
     assert_eq!(active_started["type"], "started");
+    assert_eq!(
+        active_started["executionGenerationId"],
+        active["executionGenerationId"]
+    );
+    let ready_deadline = Instant::now() + Duration::from_secs(8);
+    wait_marker(
+        &active_ready,
+        "ready",
+        ready_deadline,
+        "active PowerShell was not ready before pressure",
+    );
+    let mut active_cursor = 0u64;
+    let mut active_output = Vec::new();
     let active_process = JobGuard(unsafe {
         OpenProcess(
             PROCESS_SYNCHRONIZE,
@@ -812,7 +1066,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
         .unwrap()
     });
     let noisy = execution(2);
-    send(
+    send_frame(
         &mut stdin,
         "start",
         start(
@@ -828,32 +1082,31 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             json!(environment()),
         ),
     );
-    assert_eq!(read(&mut stdout)["type"], "started");
-    let pipe = HANDLE(stdout.get_ref().as_raw_handle());
-    let mut capacity = 0;
-    unsafe { GetNamedPipeInfo(pipe, None, Some(&mut capacity), None, None).unwrap() };
-    assert!(capacity > 0);
-    let fill_deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        let mut available = 0;
-        unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
-        if available > capacity {
-            break;
-        }
-        assert!(Instant::now() < fill_deadline, "stdout pipe did not fill");
-        thread::sleep(Duration::from_millis(5));
+    // Multiplexed output from the active execution may interleave while this start is pending.
+    let mut first = read_frame(&mut stdout);
+    while first["type"] == "output"
+        && first["executionGenerationId"] == active["executionGenerationId"]
+    {
+        append_output(&first, &mut active_cursor, &mut active_output);
+        first = read_frame(&mut stdout);
     }
+    assert_eq!(first["type"], "started");
+    assert_eq!(
+        first["executionGenerationId"],
+        noisy["executionGenerationId"]
+    );
+    let (pipe, capacity) = fill_stdout(&stdout);
     // Let the writer channel and dispatcher output queue fill as well.
     thread::sleep(Duration::from_millis(400));
     // Fill the control-response reserve as well. A cancellation must still
     // leave unrelated input able to reach its running execution.
     for _ in 0..8 {
-        send(&mut stdin, "inventory", authority(1, AUTHORITY));
+        send_frame(&mut stdin, "inventory", authority(1, AUTHORITY));
     }
 
     let earlier = execution(3);
     let earlier_marker = dir.0.join("earlier-input");
-    send(
+    send_frame(
         &mut stdin,
         "start",
         waiting_start(&earlier, "earlier", &earlier_marker),
@@ -861,7 +1114,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     let canceled = execution(4);
     let canceled_marker = dir.0.join("canceled-process");
     let canceled_command = format!("echo spawned > \"{}\"", canceled_marker.display());
-    send(
+    send_frame(
         &mut stdin,
         "start",
         start(
@@ -872,7 +1125,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             json!(environment()),
         ),
     );
-    send(
+    send_frame(
         &mut stdin,
         "input",
         merge(
@@ -880,24 +1133,52 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             json!({"inputSeq":1,"data":STANDARD.encode(b"before-close\r\n")}),
         ),
     );
-    send(&mut stdin, "close", canceled.clone());
-    send(
+    send_frame(&mut stdin, "close", canceled.clone());
+    let emit_input = format!("emit-{}", Uuid::new_v4());
+    send_frame(
         &mut stdin,
         "input",
         merge(
             active.clone(),
-            json!({"inputSeq":1,"data":STANDARD.encode(b"wake\r\n")}),
+            json!({"inputSeq":1,"data":STANDARD.encode(format!("{emit_input}\r\n"))}),
         ),
     );
+    let emit_deadline = Instant::now() + Duration::from_secs(8);
+    wait_marker(
+        &active_emitted,
+        &emit_input,
+        emit_deadline,
+        "active execution did not emit its triggered output",
+    );
+    // The triggered frame is now queued behind the full dispatcher. Give its
+    // controller time to consume it and block on the shared event channel.
+    thread::sleep(Duration::from_millis(300));
+    let mut available = 0;
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(available > capacity, "stdout was no longer stalled");
 
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while !active_marker.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "unrelated input did not complete under backpressure"
-        );
-        thread::sleep(Duration::from_millis(10));
-    }
+    let wake_input = format!("wake-{}", Uuid::new_v4());
+    send_frame(
+        &mut stdin,
+        "input",
+        merge(
+            active.clone(),
+            json!({"inputSeq":2,"data":STANDARD.encode(format!("{wake_input}\r\n"))}),
+        ),
+    );
+    let input_deadline = Instant::now() + Duration::from_secs(8);
+    wait_marker(
+        &active_marker,
+        &wake_input,
+        input_deadline,
+        "unrelated input did not complete under backpressure",
+    );
+    let mut available = 0;
+    unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut available), None).unwrap() };
+    assert!(
+        available > capacity,
+        "stdout resumed before the input marker arrived"
+    );
     assert_eq!(
         unsafe { WaitForSingleObject(active_process.0, 0) },
         WAIT_TIMEOUT
@@ -915,7 +1196,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     );
     assert!(!canceled_marker.exists());
 
-    send(
+    send_frame(
         &mut stdin,
         "input",
         merge(
@@ -925,12 +1206,12 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
     );
     let following = execution(5);
     let following_marker = dir.0.join("following-input");
-    send(
+    send_frame(
         &mut stdin,
         "start",
         waiting_start(&following, "following", &following_marker),
     );
-    send(
+    send_frame(
         &mut stdin,
         "input",
         merge(
@@ -938,7 +1219,7 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             json!({"inputSeq":1,"data":STANDARD.encode(b"wake\r\n")}),
         ),
     );
-    send(&mut stdin, "close", noisy);
+    send_frame(&mut stdin, "close", noisy);
     let (tx, frames) = mpsc::channel();
     let reader = thread::spawn(move || {
         for line in stdout.lines() {
@@ -951,10 +1232,17 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             }
         }
     });
+    let expected_output = format!("ACTIVE_OUTPUT_{emit_input}");
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut refusal = false;
     let mut following_started = false;
-    while !refusal || !following_started || !earlier_marker.exists() || !following_marker.exists() {
+    let mut active_output_seen = false;
+    while !refusal
+        || !following_started
+        || !active_output_seen
+        || !earlier_marker.exists()
+        || !following_marker.exists()
+    {
         assert!(
             Instant::now() < deadline,
             "ordered actions did not complete"
@@ -967,6 +1255,12 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
                 assert_eq!(frame["code"], "launch");
                 assert_eq!(frame["detail"], "terminal launch not admitted");
                 refusal = true;
+            } else if frame["executionGenerationId"] == active["executionGenerationId"] {
+                // The triggered frame was retained while stdout was stalled; it
+                // must arrive after resume without gaps or reordering.
+                append_output(&frame, &mut active_cursor, &mut active_output);
+                active_output_seen =
+                    String::from_utf8_lossy(&active_output).contains(&expected_output);
             } else {
                 assert_ne!(frame["type"], "error");
                 following_started |= frame["type"] == "started"
@@ -974,12 +1268,13 @@ fn deferred_start_close_is_durable_and_does_not_block_other_executions() {
             }
         }
     }
+    assert!(active_output_seen);
     assert!(!canceled_marker.exists());
     assert_eq!(
         unsafe { WaitForSingleObject(active_process.0, 0) },
         WAIT_TIMEOUT
     );
-    send(&mut stdin, "shutdown", authority(1, AUTHORITY));
+    send_frame(&mut stdin, "shutdown", authority(1, AUTHORITY));
     loop {
         let frame = frames
             .recv_timeout(Duration::from_secs(12))

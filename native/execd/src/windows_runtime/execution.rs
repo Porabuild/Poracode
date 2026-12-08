@@ -78,7 +78,6 @@ impl Controller {
         let thread = thread::spawn(move || {
             let failure_id = worker_id.clone();
             let failure_events = events.clone();
-            let failure_gate = worker_gate.clone();
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run(worker_id, start, job, rx, events, worker_gate)
             }))
@@ -91,7 +90,6 @@ impl Controller {
                         retired: false,
                         workers_joined: false,
                     },
-                    &failure_gate.stopped,
                 );
             }
         });
@@ -147,32 +145,16 @@ impl Controller {
     }
 }
 
-fn send(
-    events: &mpsc::SyncSender<Event>,
-    id: &Execution,
-    kind: EventKind,
-    stop: &AtomicBool,
-) -> bool {
-    if matches!(kind, EventKind::Output { .. }) && stop.load(Ordering::Acquire) {
-        return true;
-    }
-    let mut event = Event {
-        execution: id.clone(),
-        kind,
-    };
-    loop {
-        match events.try_send(event) {
-            Ok(()) => return true,
-            Err(mpsc::TrySendError::Disconnected(_)) => return false,
-            Err(mpsc::TrySendError::Full(e)) => {
-                if matches!(e.kind, EventKind::Output { .. }) && stop.load(Ordering::Acquire) {
-                    return true;
-                }
-                event = e;
-                thread::sleep(POLL);
-            }
-        }
-    }
+// Control events remain strictly ordered and wait for dispatcher room. Output
+// never enters this path: its sender retains one unsent frame and retries
+// without blocking input handling.
+fn send(events: &mpsc::SyncSender<Event>, id: &Execution, kind: EventKind) -> bool {
+    events
+        .send(Event {
+            execution: id.clone(),
+            kind,
+        })
+        .is_ok()
 }
 
 fn run(
@@ -192,7 +174,6 @@ fn run(
                     &events,
                     &id,
                     EventKind::Error("launch", "terminal launch failed"),
-                    stop,
                 );
             }
             let _ = send(
@@ -202,7 +183,6 @@ fn run(
                     retired: matches!(failure, LaunchFailure::ConfirmedRetired),
                     workers_joined: true,
                 },
-                stop,
             );
             return;
         }
@@ -215,7 +195,6 @@ fn run(
                 retired: false,
                 workers_joined: true,
             },
-            stop,
         );
         return;
     };
@@ -228,7 +207,6 @@ fn run(
             cols: run.cols,
             rows: run.rows,
         },
-        stop,
     ) {
         return;
     }
@@ -258,9 +236,34 @@ fn run(
     let mut output_eof = false;
     let mut exit_code = None;
     let mut exit_sent = false;
+    let mut blocked_output: Option<Event> = None;
     loop {
+        // Natural-exit cleanup starts immediately, but a supervisor that stops
+        // reading must still receive every retained frame. Extend only that
+        // already-active drain deadline; forced stop and failures stay bounded.
+        if deadline.is_some()
+            && blocked_output.is_some()
+            && exit_code.is_some()
+            && !stop.load(Ordering::Acquire)
+            && !input_failed.load(Ordering::Acquire)
+            && !failed
+        {
+            deadline = Some(Instant::now() + DRAIN_LIMIT);
+        }
         if deadline.is_some_and(|t| Instant::now() >= t) {
             break;
+        }
+        // A full dispatcher channel must not stop this controller from handling
+        // input and controls. Keep at most one output frame and retry it on the
+        // next tick; dropping it on stop matches the previous send semantics.
+        if let Some(event) = blocked_output.take()
+            && !stop.load(Ordering::Acquire)
+        {
+            match events.try_send(event) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(event)) => blocked_output = Some(event),
+                Err(mpsc::TrySendError::Disconnected(_)) => return,
+            }
         }
         if stop.load(Ordering::Acquire) || input_failed.load(Ordering::Acquire) || failed {
             deadline.get_or_insert_with(|| Instant::now() + DRAIN_LIMIT);
@@ -296,7 +299,6 @@ fn run(
                                 "protocol",
                                 "invalid terminal input sequence or budget",
                             ),
-                            stop,
                         );
                         deadline = Some(Instant::now() + DRAIN_LIMIT);
                     } else if let Some(permit) = permit {
@@ -347,7 +349,7 @@ fn run(
                 }
             }
         }
-        if !output_eof {
+        if !output_eof && blocked_output.is_none() {
             for _ in 0..4 {
                 match output_rx.try_recv() {
                     Ok(Output::Data(data)) => {
@@ -358,10 +360,25 @@ fn run(
                             failed = true;
                             break;
                         };
-                        if !send(&events, &id, EventKind::Output { from: cursor, data }, stop) {
-                            return;
-                        }
+                        // The cursor advances only for frames this controller
+                        // owns, so a retained frame stays first in per-execution
+                        // order even while its send is deferred.
+                        let output = Event {
+                            execution: id.clone(),
+                            kind: EventKind::Output { from: cursor, data },
+                        };
                         cursor = to;
+                        if stop.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        match events.try_send(output) {
+                            Ok(()) => {}
+                            Err(mpsc::TrySendError::Full(output)) => {
+                                blocked_output = Some(output);
+                                break;
+                            }
+                            Err(mpsc::TrySendError::Disconnected(_)) => return,
+                        }
                     }
                     Ok(Output::Eof) => {
                         output_eof = true;
@@ -380,7 +397,7 @@ fn run(
             && !exit_sent
             && let Some(code) = exit_code
         {
-            if !send(&events, &id, EventKind::Exited(code), stop) {
+            if !send(&events, &id, EventKind::Exited(code)) {
                 return;
             }
             exit_sent = true;
@@ -406,7 +423,6 @@ fn run(
                         retired: !failed && complete == Ok(true),
                         workers_joined: true,
                     },
-                    stop,
                 );
                 return;
             }
@@ -424,7 +440,6 @@ fn run(
             retired: false,
             workers_joined: false,
         },
-        stop,
     );
 }
 
