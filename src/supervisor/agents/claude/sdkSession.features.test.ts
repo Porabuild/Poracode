@@ -8,6 +8,7 @@ import type {
 import type { RuntimeEvent, ThreadServerRequestId } from "@/shared/contracts";
 import type { CreateStructuredSessionInput, StructuredSessionUpdate } from "../base";
 import { ClaudeSdkSession } from "./sdkSession";
+import { CLAUDE_GUI_SYSTEM_PROMPT } from "./sdkSystemPrompt";
 import { createClaudeTestQuery, flushSdkMessages, resultMessage } from "./sdkSessionTestHarness";
 
 const sdk = vi.hoisted(() => ({ query: vi.fn<typeof query>() }));
@@ -96,7 +97,7 @@ describe("Claude SDK native features", () => {
     expect(h.options).toMatchObject({
       extraArgs: { chrome: null, "replay-user-messages": null },
       settingSources: ["user", "project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code" },
+      systemPrompt: CLAUDE_GUI_SYSTEM_PROMPT,
     });
     expect(h.options.allowedTools).toBeUndefined();
     expect(h.options.disallowedTools).toBeUndefined();
